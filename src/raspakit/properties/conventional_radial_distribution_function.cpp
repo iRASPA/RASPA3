@@ -24,11 +24,13 @@ void PropertyConventionalRadialDistributionFunction::sample(const SimulationBox 
   // a configuration without integer molecules is no sample (a fractional molecule is no member of the ensemble)
   if (std::ranges::none_of(moleculeAtoms, [](const Atom &atom) { return !atom.isFractional; })) return;
 
-  // the counts, the pairs and the volume carry the weight of the configuration (one, unless a biased walk is
-  // reweighted)
+  // the counts and the pairs carry the weight of the configuration (one, unless a biased walk is reweighted). A pair
+  // is counted over the volume of its own sample, <n_pairs / V>: the ideal-gas count of a shell is n_pairs v_shell / V
+  // sample by sample. The run average <V> over <n_pairs> made the ideal gas (N + 1) / N under NPT and <V>^2 / <V^2>
+  // with a fluctuating number as well, and the blocks, all normalized with the volume of the run, spread with it.
   volumeCumulative += weight * simulationBox.volume;
   volumeSampleCount += weight;
-
+  const double pairDensity = weight / simulationBox.volume;
 
   for (std::span<Atom>::iterator it1 = frameworkAtoms.begin(); it1 != frameworkAtoms.end(); ++it1)
   {
@@ -43,10 +45,10 @@ void PropertyConventionalRadialDistributionFunction::sample(const SimulationBox 
 
       pairCount[channel(typeA, typeB)]++;
       pairCount[channel(typeB, typeA)]++;
-      pairWeight[channel(typeA, typeB)] += weight;
-      pairWeight[channel(typeB, typeA)] += weight;
-      pairWeightPerBlock[block][channel(typeA, typeB)] += weight;
-      pairWeightPerBlock[block][channel(typeB, typeA)] += weight;
+      pairWeight[channel(typeA, typeB)] += pairDensity;
+      pairWeight[channel(typeB, typeA)] += pairDensity;
+      pairWeightPerBlock[block][channel(typeA, typeB)] += pairDensity;
+      pairWeightPerBlock[block][channel(typeB, typeA)] += pairDensity;
 
       dr = posA - posB;
       dr = simulationBox.applyPeriodicBoundaryConditions(dr);
@@ -84,10 +86,10 @@ void PropertyConventionalRadialDistributionFunction::sample(const SimulationBox 
 
         pairCount[channel(typeA, typeB)]++;
         pairCount[channel(typeB, typeA)]++;
-        pairWeight[channel(typeA, typeB)] += weight;
-        pairWeight[channel(typeB, typeA)] += weight;
-        pairWeightPerBlock[block][channel(typeA, typeB)] += weight;
-        pairWeightPerBlock[block][channel(typeB, typeA)] += weight;
+        pairWeight[channel(typeA, typeB)] += pairDensity;
+        pairWeight[channel(typeB, typeA)] += pairDensity;
+        pairWeightPerBlock[block][channel(typeA, typeB)] += pairDensity;
+        pairWeightPerBlock[block][channel(typeB, typeA)] += pairDensity;
 
         dr = posA - posB;
         dr = simulationBox.applyPeriodicBoundaryConditions(dr);
@@ -108,18 +110,18 @@ void PropertyConventionalRadialDistributionFunction::sample(const SimulationBox 
 }
 
 std::pair<std::vector<double>, std::vector<double>> PropertyConventionalRadialDistributionFunction::normalized(
-    std::size_t atomTypeA, std::size_t atomTypeB, double averageVolume) const
+    std::size_t atomTypeA, std::size_t atomTypeB) const
 {
   const std::size_t ab = channel(atomTypeA, atomTypeB);
   const std::size_t ba = channel(atomTypeB, atomTypeA);
 
   // g(r) of a bin is the pairs counted in it over the pairs an ideal gas of the same density has there: the pairs
-  // sampled, n_pairs, times the volume of the shell over the volume of the box.
+  // sampled over the volume of their box, n_pairs / V (summed in 'pairWeight'), times the volume of the shell.
   // https://www.ncbi.nlm.nih.gov/pmc/articles/PMC3085256/
   // The volume of the shell is (4 pi / 3) ((b + 1)^3 - b^3) dr^3 = 4 pi (b^2 + b + 1/3) dr^3. The mid-point value
   // 4 pi (b + 1/2)^2 dr^3 is smaller by dr^3 pi / 3: g(r) was too large by a third in the first bin and by 3.7% in
   // the second.
-  const double prefactor = averageVolume / (2.0 * std::numbers::pi * deltaR * deltaR * deltaR);
+  const double prefactor = 1.0 / (2.0 * std::numbers::pi * deltaR * deltaR * deltaR);
   auto shell = [](std::size_t bin)
   {
     const double b = static_cast<double>(bin);
@@ -168,9 +170,7 @@ PropertyConventionalRadialDistributionFunction::result() const
     {
       if (pairCount[channel(atomTypeB, atomTypeA)] > 0)
       {
-        // (samples of no weight: no volume, rather than 0 / 0)
-        const double averageVolume = volumeSampleCount > 0.0 ? volumeCumulative / volumeSampleCount : 0.0;
-        const auto [y, error_y] = normalized(atomTypeA, atomTypeB, averageVolume);
+        const auto [y, error_y] = normalized(atomTypeA, atomTypeB);
         std::vector<double> x(numberOfBins);
         for (std::size_t bin = 0; bin != numberOfBins; ++bin) x[bin] = (static_cast<double>(bin) + 0.5) * deltaR;
 
@@ -183,7 +183,7 @@ PropertyConventionalRadialDistributionFunction::result() const
 }
 
 void PropertyConventionalRadialDistributionFunction::writeOutput(
-    const ForceField &forceField, std::size_t systemId, double volume,
+    const ForceField &forceField, std::size_t systemId, [[maybe_unused]] double volume,
     [[maybe_unused]] std::vector<std::size_t> &numberOfPseudoAtomsType, std::size_t currentCycle)
 {
   if (!writeEvery.has_value()) return;
@@ -206,9 +206,7 @@ void PropertyConventionalRadialDistributionFunction::writeOutput(
         stream_rdf_output << "# column 2: normalize rdf []\n";
         stream_rdf_output << "# column 3: error normalize rdf []\n";
 
-        // the average volume of the samples: the current volume differs from it under NPT
-        const double averageVolume = volumeSampleCount > 0.0 ? volumeCumulative / volumeSampleCount : volume;
-        const auto [y, error_y] = normalized(atomTypeA, atomTypeB, averageVolume);
+        const auto [y, error_y] = normalized(atomTypeA, atomTypeB);
 
         for (std::size_t bin = 0; bin != numberOfBins; ++bin)
         {

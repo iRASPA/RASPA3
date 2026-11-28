@@ -4751,6 +4751,8 @@ Component Component::makeSphericalProbe(const ForceField &forceField, std::size_
   {
     component.totalMass = 28.0134;
     if (!component.definedAtoms.empty()) component.definedAtoms.front().second = 28.0134;
+    // atomMass() reads the per-type table first: without this the massless probe type still gave zero there
+    if (type.value() < component.pseudoAtomMasses.size()) component.pseudoAtomMasses[type.value()] = 28.0134;
   }
   return component;
 }

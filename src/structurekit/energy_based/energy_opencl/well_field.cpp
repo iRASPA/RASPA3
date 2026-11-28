@@ -1448,6 +1448,8 @@ __kernel void RefineWellVertices(__global float4 *corners,
   reduceOrientations(energiesO, clearancesO, dummyHitO, numberOfOrientations, beta, kT, ceiling, &bestOrientation,
                      &nearest);
   if(pocket < nearest) return;
+  // no dispersing atom within the cut-off: the softmin would weigh against the 1e10 sentinel
+  if(!(nearest < 1.0e9f)) return;
 
   float4 directionSum = (float4)(0.0f);
   float weightSum = 0.0f;

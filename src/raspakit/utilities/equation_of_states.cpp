@@ -55,6 +55,35 @@ static StableRootSelection selectStableRoot(const std::vector<std::vector<double
   return {0uz, EquationOfState::FluidState::VaporLiquid};
 }
 
+// The state of a fluid with a single root, from the (pseudo-)critical point of the whole fluid: one state for the
+// mixture, as with three roots. Above the critical temperature and below the critical pressure the fluid is a gas
+// (methane, nitrogen, hydrogen, helium, argon at 300 K and 1 bar), which was left unknown; a fluid without critical
+// constants is an ideal gas, which was taken for a supercritical fluid (0 > 0 holds for neither temperature nor
+// pressure, and T > 0 and P > 0 for both); and each component was classified by its own critical point.
+// The pseudo-critical point is Kay's rule, the critical constants averaged over the mole fractions of the
+// components that have them.
+template <typename PropertiesOf>
+static EquationOfState::FluidState singleRootFluidState(double temperature, double pressure,
+                                                        std::size_t numberOfComponents, PropertiesOf propertiesOf)
+{
+  double weight = 0.0, criticalTemperature = 0.0, criticalPressure = 0.0;
+  for (std::size_t i = 0; i < numberOfComponents; ++i)
+  {
+    const auto [y, Tc, Pc] = propertiesOf(i);
+    if (!(y > 0.0) || !EquationOfState::hasCriticalConstants(Tc, Pc)) continue;
+    weight += y;
+    criticalTemperature += y * Tc;
+    criticalPressure += y * Pc;
+  }
+  if (!(weight > 0.0)) return EquationOfState::FluidState::Gas;
+  criticalTemperature /= weight;
+  criticalPressure /= weight;
+  if (temperature > criticalTemperature)
+    return pressure > criticalPressure ? EquationOfState::FluidState::SuperCriticalFluid
+                                       : EquationOfState::FluidState::Gas;
+  return pressure > criticalPressure ? EquationOfState::FluidState::Liquid : EquationOfState::FluidState::Vapor;
+}
+
 void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type,
                                                       EquationOfState::MixingRules rules,
                                                       double temperature, double pressure,
@@ -286,6 +315,13 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
           ? selectStableRoot(fugacityCoefficients, components.size(),
                              [&](std::size_t i) { return components[i].swappable ? components[i].molFraction : 0.0; })
           : StableRootSelection{0uz, FluidState::Unknown};
+  const FluidState singleRootState = singleRootFluidState(
+      temperature, pressure, components.size(),
+      [&](std::size_t i)
+      {
+        return std::tuple{components[i].swappable ? components[i].molFraction : 0.0,
+                          components[i].criticalTemperature, components[i].criticalPressure};
+      });
 
   // get the gas-phase fugacity coefficient
   for (std::size_t i = 0; i < components.size(); ++i)
@@ -305,12 +341,7 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
             (components[i].molFraction * pressure / (compressibility[0] * Units::MolarGasConstant * temperature)) *
             components[i].totalMass / 1000.0;
         components[i].compressibility = compressibility[0];
-        if ((temperature > components[i].criticalTemperature) && (pressure > components[i].criticalPressure))
-          fluidState = FluidState::SuperCriticalFluid;
-        else if ((temperature < components[i].criticalTemperature) && (pressure < components[i].criticalPressure))
-          fluidState = FluidState::Vapor;
-        else if ((temperature < components[i].criticalTemperature) && (pressure > components[i].criticalPressure))
-          fluidState = FluidState::Liquid;
+        fluidState = singleRootState;
       }
       else
       {
@@ -344,12 +375,7 @@ void EquationOfState::computeComponentFluidProperties(EquationOfState::Type type
               (components[i].molFraction * pressure / (compressibility[0] * Units::MolarGasConstant * temperature)) *
               components[i].totalMass / 1000.0;
           components[i].compressibility = compressibility[0];
-          if ((temperature > components[i].criticalTemperature) && (pressure > components[i].criticalPressure))
-            fluidState = FluidState::SuperCriticalFluid;
-          else if ((temperature < components[i].criticalTemperature) && (pressure < components[i].criticalPressure))
-            fluidState = FluidState::Vapor;
-          else if ((temperature < components[i].criticalTemperature) && (pressure > components[i].criticalPressure))
-            fluidState = FluidState::Liquid;
+          fluidState = singleRootState;
         }
       }
     }
@@ -605,6 +631,14 @@ std::vector<EquationOfState::FluidResult> EquationOfState::computeFluidPropertie
                 fugacityCoefficients, equationOfStateProperties.size(), [&](std::size_t i)
                 { return equationOfStateProperties[i].swappable ? equationOfStateProperties[i].molFraction : 0.0; })
           : StableRootSelection{0uz, FluidState::Unknown};
+  const FluidState singleRootState = singleRootFluidState(
+      temperature, pressure, equationOfStateProperties.size(),
+      [&](std::size_t i)
+      {
+        return std::tuple{equationOfStateProperties[i].swappable ? equationOfStateProperties[i].molFraction : 0.0,
+                          equationOfStateProperties[i].criticalTemperature,
+                          equationOfStateProperties[i].criticalPressure};
+      });
 
   // get the gas-phase fugacity coefficient
   for (std::size_t i = 0; i < equationOfStateProperties.size(); ++i)
@@ -624,12 +658,7 @@ std::vector<EquationOfState::FluidResult> EquationOfState::computeFluidPropertie
         //    (mol_fraction_i * pressure / (compressibility[0] * Units::MolarGasConstant * temperature)) *
         //    components[i].totalMass / 1000.0;
         result[i].compressibility = compressibility[0];
-        if ((temperature > equationOfStateProperties[i].criticalTemperature) && (pressure > equationOfStateProperties[i].criticalPressure))
-          result[i].fluidState = FluidState::SuperCriticalFluid;
-        else if ((temperature < equationOfStateProperties[i].criticalTemperature) && (pressure < equationOfStateProperties[i].criticalPressure))
-          result[i].fluidState = FluidState::Vapor;
-        else if ((temperature < equationOfStateProperties[i].criticalTemperature) && (pressure > equationOfStateProperties[i].criticalPressure))
-          result[i].fluidState = FluidState::Liquid;
+        result[i].fluidState = singleRootState;
       }
       else
       {
@@ -657,12 +686,7 @@ std::vector<EquationOfState::FluidResult> EquationOfState::computeFluidPropertie
           //    (components[i].molFraction * pressure / (compressibility[0] * Units::MolarGasConstant * temperature)) *
           //    components[i].totalMass / 1000.0;
           result[i].compressibility = compressibility[0];
-          if ((temperature > equationOfStateProperties[i].criticalTemperature) && (pressure > equationOfStateProperties[i].criticalPressure))
-            result[i].fluidState = FluidState::SuperCriticalFluid;
-          else if ((temperature < equationOfStateProperties[i].criticalTemperature) && (pressure < equationOfStateProperties[i].criticalPressure))
-            result[i].fluidState = FluidState::Vapor;
-          else if ((temperature < equationOfStateProperties[i].criticalTemperature) && (pressure > equationOfStateProperties[i].criticalPressure))
-            result[i].fluidState = FluidState::Liquid;
+          result[i].fluidState = singleRootState;
         }
       }
     }

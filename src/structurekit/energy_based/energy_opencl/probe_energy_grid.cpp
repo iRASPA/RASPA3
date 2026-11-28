@@ -137,39 +137,17 @@ ProbeEnergyGrid ProbeEnergyGridOpenCL::compute(const PairInteractions &interacti
     throw std::runtime_error(std::format("ProbeEnergyGridOpenCL: OpenCL clCreateKernel failed at {}\n", __LINE__));
   }
 
-  cl_int shiftError;
-  cl_int positionError, epsilonError, sigmaError, energyError;
-  cl_mem positionBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                   sizeof(cl_float4) * positions.size(), nullptr, &positionError));
-  cl_mem epsilonBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                  sizeof(cl_float) * epsilonTimesFour.size(), nullptr, &epsilonError));
-  cl_mem sigmaBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                sizeof(cl_float) * sigmaSquared.size(), nullptr, &sigmaError));
-  cl_mem shiftBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                sizeof(cl_float) * shiftValue.size(), nullptr, &shiftError));
-  cl_mem energyBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
-                                                 sizeof(cl_float) * numberOfVoxels, nullptr, &energyError));
-  cl_int strongestError;
-  cl_mem strongestBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
-                                                    sizeof(cl_int) * numberOfVoxels, nullptr, &strongestError));
-  if (positionError != CL_SUCCESS || epsilonError != CL_SUCCESS || sigmaError != CL_SUCCESS ||
-      shiftError != CL_SUCCESS || energyError != CL_SUCCESS || strongestError != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("ProbeEnergyGridOpenCL: OpenCL clCreateBuffer failed at {}\n", __LINE__));
-  }
+  cl_mem positionBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float4) * positions.size()));
+  cl_mem epsilonBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * epsilonTimesFour.size()));
+  cl_mem sigmaBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * sigmaSquared.size()));
+  cl_mem shiftBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * shiftValue.size()));
+  cl_mem energyBuffer = made.keep(OpenCL::createBuffer(CL_MEM_WRITE_ONLY, sizeof(cl_float) * numberOfVoxels));
+  cl_mem strongestBuffer = made.keep(OpenCL::createBuffer(CL_MEM_WRITE_ONLY, sizeof(cl_int) * numberOfVoxels));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), positionBuffer, CL_TRUE, 0,
-                             sizeof(cl_float4) * positions.size(), positions.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), epsilonBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * epsilonTimesFour.size(), epsilonTimesFour.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), sigmaBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * sigmaSquared.size(), sigmaSquared.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), shiftBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * shiftValue.size(), shiftValue.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("ProbeEnergyGridOpenCL: OpenCL clEnqueueWriteBuffer failed at {}\n", __LINE__));
-  }
+  OpenCL::writeBuffer(positionBuffer, sizeof(cl_float4) * positions.size(), positions.data());
+  OpenCL::writeBuffer(epsilonBuffer, sizeof(cl_float) * epsilonTimesFour.size(), epsilonTimesFour.data());
+  OpenCL::writeBuffer(sigmaBuffer, sizeof(cl_float) * sigmaSquared.size(), sigmaSquared.data());
+  OpenCL::writeBuffer(shiftBuffer, sizeof(cl_float) * shiftValue.size(), shiftValue.data());
 
   cl_float4 cellRow0 = {{cl_float(cell[0][0]), cl_float(cell[1][0]), cl_float(cell[2][0]), 0.0f}};
   cl_float4 cellRow1 = {{cl_float(cell[0][1]), cl_float(cell[1][1]), cl_float(cell[2][1]), 0.0f}};
@@ -213,14 +191,8 @@ ProbeEnergyGrid ProbeEnergyGridOpenCL::compute(const PairInteractions &interacti
     throw std::runtime_error(std::format("ProbeEnergyGridOpenCL: OpenCL clEnqueueNDRangeKernel failed at {}\n", __LINE__));
   }
 
-  err = clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), energyBuffer, CL_TRUE, 0, sizeof(cl_float) * numberOfVoxels,
-                            grid.energy.data(), 0, nullptr, nullptr);
-  err |= clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), strongestBuffer, CL_TRUE, 0,
-                             sizeof(cl_int) * numberOfVoxels, grid.strongestAtom.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("ProbeEnergyGridOpenCL: OpenCL clEnqueueReadBuffer failed at {}\n", __LINE__));
-  }
+  OpenCL::readBuffer(energyBuffer, sizeof(cl_float) * numberOfVoxels, grid.energy.data());
+  OpenCL::readBuffer(strongestBuffer, sizeof(cl_int) * numberOfVoxels, grid.strongestAtom.data());
 
   clFinish(OpenCL::clCommandQueue.value());
 

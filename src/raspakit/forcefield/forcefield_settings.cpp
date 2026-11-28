@@ -5,6 +5,7 @@ module forcefield_settings;
 import std;
 
 import archive;
+import finite_value;
 import json;
 import units;
 import uint3;
@@ -209,11 +210,21 @@ void ForceFieldSettings::readFromJSON(const nlohmann::basic_json<nlohmann::raspa
   if (parsed_data.contains("SpacingVDWGrid"))
   {
     spacingVDWGrid = parsed_data.value("SpacingVDWGrid", parsed_data["SpacingVDWGrid"]);
+    // a spacing of zero or below gave a grid of no (or infinitely many) points
+    if (!isFiniteValue(spacingVDWGrid) || !(spacingVDWGrid > 0.0))
+    {
+      throw std::runtime_error(std::format("[ForceField reader]: 'SpacingVDWGrid' {} must be positive\n", spacingVDWGrid));
+    }
   }
 
   if (parsed_data.contains("SpacingCoulombGrid"))
   {
     spacingCoulombGrid = parsed_data.value("SpacingCoulombGrid", parsed_data["SpacingCoulombGrid"]);
+    // a spacing of zero or below gave a grid of no (or infinitely many) points
+    if (!isFiniteValue(spacingCoulombGrid) || !(spacingCoulombGrid > 0.0))
+    {
+      throw std::runtime_error(std::format("[ForceField reader]: 'SpacingCoulombGrid' {} must be positive\n", spacingCoulombGrid));
+    }
   }
 
   if (parsed_data.contains("NumberOfVDWGridPoints"))

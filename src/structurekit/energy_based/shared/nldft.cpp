@@ -671,6 +671,18 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     inverse = fftw_plan_dft_c2r_3d(static_cast<int>(nz), static_cast<int>(ny), static_cast<int>(nx), scratch.get(),
                                    muHS.get(), FFTW_MEASURE);
   }
+  // the plans are destroyed however the routine is left: a throw on the way past them kept them for good
+  struct PlanGuard
+  {
+    fftw_plan &forward;
+    fftw_plan &inverse;
+    ~PlanGuard()
+    {
+      std::lock_guard<std::mutex> lock(fftwPlannerMutex);
+      if (forward != nullptr) fftw_destroy_plan(forward);
+      if (inverse != nullptr) fftw_destroy_plan(inverse);
+    }
+  } planGuard{forward, inverse};
 
   std::vector<double> w2Hat(nC), w3Hat(nC), uHat(nC), vHatX(nC), vHatY(nC), vHatZ(nC), kAbs(nC);
   double kMax = 0.0;
@@ -1696,12 +1708,6 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     // at this pressure is no crossing of their grand potentials)
     if (takeDown && apart && up.stationary && down.stationary && result.equilibriumTransition == 0.0)
       result.equilibriumTransition = chosen.relativePressure;
-  }
-
-  {
-    std::lock_guard<std::mutex> lock(fftwPlannerMutex);
-    fftw_destroy_plan(forward);
-    fftw_destroy_plan(inverse);
   }
 
   return result;

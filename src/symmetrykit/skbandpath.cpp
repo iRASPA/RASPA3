@@ -827,10 +827,12 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 conventionalCell, std::s
   result.primitiveCell = usedConventionalCell * P;
   result.primitiveReciprocalCell = (2.0 * std::numbers::pi) * reciprocalLattice(result.primitiveCell);
 
-  // Q maps the (possibly re-standardized) primitive cell back onto the conventional cell that was passed in;
-  // it equals P except for the triclinic case where the cell is re-standardized.
-  result.conventionalToPrimitiveTransformation = conventionalCell.inverse() * result.primitiveCell;
-  result.conventionalToAnalyzedTransformation = double3x3::identity();
+  // both maps are in the basis of the stored (for aP re-standardized) conventional cell, so that
+  // conventionalCell * Q = primitiveCell and conventionalCell * M = the analyzed cell; for aP, M first takes the
+  // standardized cell back onto the conventional cell that was passed in (Q in that old basis and the stored cell
+  // in the new one broke both relations)
+  result.conventionalToPrimitiveTransformation = P;
+  result.conventionalToAnalyzedTransformation = usedConventionalCell.inverse() * conventionalCell;
 
   return result;
 }
@@ -866,7 +868,8 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 unitCell,
   if (path)
   {
     // transformationMatrix maps the conventional cell onto the analyzed unit cell: unitCell = conventional * M.
-    path->conventionalToAnalyzedTransformation = found->transformationMatrix;
+    // (after the map from the stored, for aP re-standardized, conventional cell onto the one passed in)
+    path->conventionalToAnalyzedTransformation = path->conventionalToAnalyzedTransformation * found->transformationMatrix;
   }
   return path;
 }

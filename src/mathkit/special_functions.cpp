@@ -90,6 +90,8 @@ double hypergeometric(double a, double b, double c, double x)
 
   for (int n = 0; n < nMax; ++n)
   {
+    // a zero numerator ends the polynomial; checked first so that a = c = -m does not divide 0 by 0
+    if (a + n == 0.0 || b + n == 0.0) break;
     // the ratio of successive terms tends to x, but for large a or b the early terms grow before they decay
     const double ratio = (a + n) * (b + n) * x / ((c + n) * (n + 1.0));
     term *= ratio;
@@ -292,6 +294,9 @@ double hypergeometric2F1(double a, double b, double c, double z)
     // Pfaff: z' = z / (z - 1) lies in (1/3, 1), and its distance from 1 is 1 / (1 - z), formed as that: as 1 - z' it
     // lost the digits of |z| and was exactly 1 (an infinity, at z' = 1) for z below -2^53, where the function decays
     // as (-z)^-min(a, b)
+    // 2F1 is symmetric in a and b: transform with the smaller one, so that (1 - z)^(-a) does not underflow while
+    // w^(b - a) in the connection formula overflows (0 * inf) for a > b
+    if (a > b) std::swap(a, b);
     const double pfaffB = c - b;
     const double zPfaff = z / (z - 1.0);
     const double prefactor = std::pow(1.0 - z, -a);

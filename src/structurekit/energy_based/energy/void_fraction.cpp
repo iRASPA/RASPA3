@@ -129,7 +129,8 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
 
       if (pocket < 0.0) energy = std::max(energy, std::min(-pocket * blockedEnergyPerAngstrom, ceiling));
 
-      sumBoltzmannWeight += std::exp(-beta * energy);
+      // held below the overflow of exp: a well deeper than 700 kT is no real framework
+      sumBoltzmannWeight += std::exp(std::min(-beta * energy, 700.0));
       count++;
     }
   }

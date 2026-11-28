@@ -72,6 +72,17 @@ ForceField::ForceField(std::vector<PseudoAtom> pseudoAtoms, std::vector<VDWParam
   cutOffMoleculeVDWAutomatic = false;
   cutOffCoulombAutomatic = false;
 
+  // a cut-off that is not positive is a division by zero in the shifts, tail corrections and Ewald tables
+  for (const auto& [name, cutOff] : {std::pair{"framework-molecule van der Waals", cutOffFrameworkVDW},
+                                     std::pair{"molecule-molecule van der Waals", cutOffMoleculeVDW},
+                                     std::pair{"Coulomb", cutOffCoulomb}})
+  {
+    if (!isFiniteValue(cutOff) || !(cutOff > 0.0))
+    {
+      throw std::invalid_argument(std::format("[ForceField]: the {} cut-off must be positive (got {})\n", name, cutOff));
+    }
+  }
+
   //PseudoAtom unitPseudoAtom("unit", false, 1.0, 1.0, 0.0, 0, false);
   //this->pseudoAtoms.push_back(unitPseudoAtom);
 
@@ -1550,14 +1561,27 @@ void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
     // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
     // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
     // the last logarithm passes one and its root is that of a negative number.
+    // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
+    // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
     const double tolArgument = eps * cutOffCoulomb;
-    double tol = std::sqrt(std::abs(std::log(tolArgument)));
-    const double alphaArgument = tolArgument * tol;
-    const double alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
-    const double tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
-                                (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
-    if (!(cutOffCoulomb > 0.0) || !(tolArgument > 0.0) || !(tolArgument < 1.0) || !(alphaArgument > 0.0) ||
-        !(alphaArgument < 1.0) || !(tol1Argument > 0.0) || !(tol1Argument < 1.0))
+    double tol{0.0};
+    double alphaTimesCutOff{0.0};
+    double tol1Argument{0.0};
+    bool validArguments = (cutOffCoulomb > 0.0) && (tolArgument > 0.0) && (tolArgument < 1.0);
+    if (validArguments)
+    {
+      tol = std::sqrt(std::abs(std::log(tolArgument)));
+      const double alphaArgument = tolArgument * tol;
+      validArguments = (alphaArgument > 0.0) && (alphaArgument < 1.0);
+      if (validArguments)
+      {
+        alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
+        tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
+                       (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
+        validArguments = (tol1Argument > 0.0) && (tol1Argument < 1.0);
+      }
+    }
+    if (!validArguments)
     {
       // (a force field that does not use the Ewald summation keeps the parameters it has)
       if (useCharge && chargeMethod == ChargeMethod::Ewald)
@@ -1631,14 +1655,27 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
     // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
     // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
     // the last logarithm passes one and its root is that of a negative number.
+    // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
+    // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
     const double tolArgument = eps * cutOffCoulomb;
-    double tol = std::sqrt(std::abs(std::log(tolArgument)));
-    const double alphaArgument = tolArgument * tol;
-    const double alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
-    const double tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
-                                (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
-    if (!(cutOffCoulomb > 0.0) || !(tolArgument > 0.0) || !(tolArgument < 1.0) || !(alphaArgument > 0.0) ||
-        !(alphaArgument < 1.0) || !(tol1Argument > 0.0) || !(tol1Argument < 1.0))
+    double tol{0.0};
+    double alphaTimesCutOff{0.0};
+    double tol1Argument{0.0};
+    bool validArguments = (cutOffCoulomb > 0.0) && (tolArgument > 0.0) && (tolArgument < 1.0);
+    if (validArguments)
+    {
+      tol = std::sqrt(std::abs(std::log(tolArgument)));
+      const double alphaArgument = tolArgument * tol;
+      validArguments = (alphaArgument > 0.0) && (alphaArgument < 1.0);
+      if (validArguments)
+      {
+        alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
+        tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
+                       (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
+        validArguments = (tol1Argument > 0.0) && (tol1Argument < 1.0);
+      }
+    }
+    if (!validArguments)
     {
       // (a force field that does not use the Ewald summation keeps the parameters it has)
       if (useCharge && chargeMethod == ChargeMethod::Ewald)

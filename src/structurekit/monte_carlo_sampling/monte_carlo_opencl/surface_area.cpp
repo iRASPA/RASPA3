@@ -35,29 +35,41 @@ MC_OpenCL_SurfaceArea::MC_OpenCL_SurfaceArea()
       throw std::runtime_error(std::format("OpenCL clCreateProgramWithSource failed at {}\n", __LINE__));
     }
 
-    err = clBuildProgram(surfaceAreaProgram, 0, nullptr, nullptr, nullptr, nullptr);
-    if (err != CL_SUCCESS)
+    // a constructor that throws runs no destructor: what was made by then is released here
+    try
     {
-      size_t len;
-      char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
-      clGetProgramBuildInfo(surfaceAreaProgram, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer,
-                            &len);
-      std::string message =
-          std::format("MC_OpenCL_SurfaceArea: OpenCL Failed to build program at {} (line {} error: {})\n", __FILE__,
-                      __LINE__, std::string(buffer));
-      throw std::runtime_error(message);
-    }
+      err = clBuildProgram(surfaceAreaProgram, 0, nullptr, nullptr, nullptr, nullptr);
+      if (err != CL_SUCCESS)
+      {
+        size_t len;
+        char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
+        clGetProgramBuildInfo(surfaceAreaProgram, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer,
+                              &len);
+        std::string message =
+            std::format("MC_OpenCL_SurfaceArea: OpenCL Failed to build program at {} (line {} error: {})\n", __FILE__,
+                        __LINE__, std::string(buffer));
+        throw std::runtime_error(message);
+      }
 
-    surfaceAreaKernel = clCreateKernel(surfaceAreaProgram, "ComputeSurfaceArea", &err);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error(std::format("OpenCL clCreateKernel failed {} : {}\n", __FILE__, __LINE__));
+      surfaceAreaKernel = clCreateKernel(surfaceAreaProgram, "ComputeSurfaceArea", &err);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error(std::format("OpenCL clCreateKernel failed {} : {}\n", __FILE__, __LINE__));
+      }
+      err = clGetKernelWorkGroupInfo(surfaceAreaKernel, OpenCL::clDeviceId.value(), CL_KERNEL_WORK_GROUP_SIZE,
+                                     sizeof(size_t), &surfaceAreaWorkGroupSize, nullptr);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error(std::format("OpenCL clGetKernelWorkGroupInfo failed at {} : {}\n", __FILE__, __LINE__));
+      }
     }
-    err = clGetKernelWorkGroupInfo(surfaceAreaKernel, OpenCL::clDeviceId.value(), CL_KERNEL_WORK_GROUP_SIZE,
-                                   sizeof(size_t), &surfaceAreaWorkGroupSize, nullptr);
-    if (err != CL_SUCCESS)
+    catch (...)
     {
-      throw std::runtime_error(std::format("OpenCL clGetKernelWorkGroupInfo failed at {} : {}\n", __FILE__, __LINE__));
+      if (surfaceAreaKernel != nullptr) clReleaseKernel(surfaceAreaKernel);
+      if (surfaceAreaProgram != nullptr) clReleaseProgram(surfaceAreaProgram);
+      surfaceAreaKernel = nullptr;
+      surfaceAreaProgram = nullptr;
+      throw;
     }
   }
 }

@@ -292,6 +292,10 @@ export struct PropertyPartialMolarProperties : BlockAverage<PartialMolarProperti
 
   bool operator==(PropertyPartialMolarProperties const &) const = default;
 
+  /// Whether the volume fluctuates (an isobaric ensemble), set with every sample: the partial molar volume is
+  /// defined only then, and the energy derivative is at constant pressure rather than at constant volume.
+  bool variableVolume{false};
+
   void resize(std::size_t newNumberOfComponents)
   {
     BlockAverage<PartialMolarPropertiesTerms>::resize(PartialMolarPropertiesTerms(newNumberOfComponents));

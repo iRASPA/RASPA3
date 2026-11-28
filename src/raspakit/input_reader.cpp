@@ -4417,6 +4417,21 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
 
       systems[systemId].reactions.list = std::move(jsonReactions[systemId]);
+      // the stoichiometries index every component: check their length before the fractional molecules use them
+      for (std::size_t reactionId = 0uz; const Reaction& reaction : systems[systemId].reactions.list)
+      {
+        if (reaction.reactantStoichiometry.size() != systems[systemId].numerOfAdsorbateComponents() ||
+            reaction.productStoichiometry.size() != systems[systemId].numerOfAdsorbateComponents())
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: reaction {} of system {} has a mismatched stoichiometry ({} given, not "
+                          "equal to twice the number of components {})\n",
+                          reactionId, systemId,
+                          reaction.productStoichiometry.size() + reaction.reactantStoichiometry.size(),
+                          2uz * systems[systemId].numerOfAdsorbateComponents()));
+        }
+        ++reactionId;
+      }
       if (!systems[systemId].reactions.list.empty() && systems[systemId].usesReactionConventionalCFCMC())
       {
         systems[systemId].createReactionFractionalMolecules();
@@ -5474,6 +5489,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         if (thermostatChainLength == 0 || barostatChainLength == 0 || numberOfRespaSteps == 0)
           throw std::runtime_error(
               "[Input reader]: thermostat/barostat chain lengths and NumberOfRespaSteps must be positive");
+        // the thermostat masses scale with its time-scale squared: zero divides by zero on the first step
+        if (!isFiniteValue(timeScaleParameterThermostat) || !(timeScaleParameterThermostat > 0.0))
+          throw std::runtime_error(
+              std::format("[Input reader]: 'TimeScaleParameterThermostat' must be a finite positive number, got {}\n",
+                          timeScaleParameterThermostat));
 
         std::string ensembleString = value["Ensemble"].get<std::string>();
         const std::optional<MolecularDynamicsEnsemble> ensemble = molecularDynamicsEnsembleFromString(ensembleString);

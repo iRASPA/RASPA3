@@ -92,6 +92,12 @@ PropertyEndToEndAutoCorrelationFunction::PropertyEndToEndAutoCorrelationFunction
 
     EndToEndACFSettings &settings = this->settingsPerComponent[c].value();
     settings.sampleEvery = std::max<std::size_t>(1, settings.sampleEvery);
+    // a writing interval of zero was a modulo by zero at the first write
+    if (settings.writeEvery.has_value() && settings.writeEvery.value() == 0uz)
+    {
+      throw std::runtime_error(
+          std::format("[End-to-end ACF]: component {}: the writing interval must be at least 1\n", c));
+    }
     settings.numberOfBlockElements = std::max<std::size_t>(2, settings.numberOfBlockElements);
 
     const std::size_t n = settings.numberOfBlockElements;

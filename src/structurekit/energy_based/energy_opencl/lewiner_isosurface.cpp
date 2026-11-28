@@ -594,14 +594,16 @@ struct LewinerGpu
   cl_kernel emit{};
   bool ready{false};
 
+  // each handle by itself: a build that throws part of the way has made some of them and is not ready
   void release()
   {
-    if (!ready) return;
-    clReleaseKernel(emit);
-    clReleaseKernel(addBlocks);
-    clReleaseKernel(scan);
-    clReleaseKernel(classify);
-    clReleaseProgram(program);
+    if (emit != nullptr) clReleaseKernel(emit);
+    if (addBlocks != nullptr) clReleaseKernel(addBlocks);
+    if (scan != nullptr) clReleaseKernel(scan);
+    if (classify != nullptr) clReleaseKernel(classify);
+    if (program != nullptr) clReleaseProgram(program);
+    emit = addBlocks = scan = classify = nullptr;
+    program = nullptr;
     ready = false;
   }
 
@@ -620,6 +622,8 @@ struct LewinerGpu
     addBlocks = other.addBlocks;
     emit = other.emit;
     ready = other.ready;
+    other.program = nullptr;
+    other.classify = other.scan = other.addBlocks = other.emit = nullptr;
     other.ready = false;
     return *this;
   }
@@ -648,7 +652,7 @@ LewinerGpu buildGpu()
     std::string log(length, '\0');
     clGetProgramBuildInfo(gpu.program, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, length, log.data(),
                           nullptr);
-    clReleaseProgram(gpu.program);
+    // (the program is released with 'gpu' as the throw leaves)
     throw std::runtime_error(std::format("LewinerIsosurface: OpenCL failed to build program (error: {})\n", log));
   }
 

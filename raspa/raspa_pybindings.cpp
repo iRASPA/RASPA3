@@ -20,6 +20,7 @@ import double3;
 import double4;
 import double3x3;
 import units;
+import finite_value;
 import atom;
 import cif_reader;
 import simulationbox;
@@ -1612,6 +1613,12 @@ EXPAND_MODULE(MODULE_NAME)
                               "order)",
                               pseudo_atoms.size(), parameters.size()));
             }
+            // a cut-off of zero or below divided by zero in the shifts and the tail corrections
+            for (const double cutOff : {cutoff_framework_vdw, cutoff_molecule_vdw, cutoff_coulomb})
+            {
+              if (!isFiniteValue(cutOff) || !(cutOff > 0.0))
+                throw std::invalid_argument("ForceField: the cut-offs must be positive and finite");
+            }
             if (!parameters_14.empty() && parameters_14.size() != pseudo_atoms.size())
             {
               throw std::invalid_argument(
@@ -2537,6 +2544,8 @@ EXPAND_MODULE(MODULE_NAME)
                 const std::vector<std::vector<std::size_t>>& repeat_units,
                 std::optional<std::array<std::size_t, 2>> end_to_end_atoms)
              {
+               // a molecule without atoms has no centre of mass (the geometric centre divided zero by zero)
+               if (defined_atoms.empty()) throw std::invalid_argument("Component: defined_atoms must not be empty");
                for (const Atom& atom : defined_atoms)
                {
                  if (static_cast<std::size_t>(atom.type) >= force_field.pseudoAtoms.size())
@@ -3673,6 +3682,16 @@ EXPAND_MODULE(MODULE_NAME)
              // The number of blocks is that of the components when it is not given (they then have to agree), and
              // the components are sized for it when it is.
              if (blocks_given == 0uz) throw std::invalid_argument("System: number_of_blocks must be positive");
+             // without a box or a framework the system had a cell of zero volume (every density divided by zero)
+             if (!simulation_box.has_value() && !framework_components.has_value())
+               throw std::invalid_argument("System: give a simulation_box or framework_components");
+             if (simulation_box.has_value() &&
+                 (!isFiniteValue(simulation_box->volume) || !(simulation_box->volume > 0.0)))
+               throw std::invalid_argument("System: the simulation_box must have a positive, finite volume");
+             // as the input reader: a reservoir of negative pressure has no fugacity the swap moves can take
+             if (external_pressure.has_value() &&
+                 (!isFiniteValue(external_pressure.value()) || !(external_pressure.value() >= 0.0)))
+               throw std::invalid_argument("System: external_pressure must be finite and not negative");
              std::size_t number_of_blocks = blocks_given.value_or(5);
              if (!blocks_given.has_value() && !components.empty())
              {

@@ -280,7 +280,8 @@ SKSymmetryCell SKSymmetryCell::idealized(std::size_t pointGroupNumber, std::stri
         double angle = std::acos(std::clamp((std::cos(_gamma) + std::cos(_beta) + std::cos(_alpha)) / 3.0, -1.0, 1.0));
         // Reference, https://homepage.univie.ac.at/michael.leitner/lattice/struk/rgr.html
         double ahex = 2.0 * avg * std::sin(0.5 * angle);
-        double chex = (_a + _b + _c) / 3.0 * std::sqrt(3.0 * (1.0 + 2.0 * std::cos(angle)));
+        // (clamped: for a flat cell, angle near 120 degrees, rounding puts the radicand below zero)
+        double chex = (_a + _b + _c) / 3.0 * std::sqrt(std::max(0.0, 3.0 * (1.0 + 2.0 * std::cos(angle))));
         return SKSymmetryCell::createFromUnitCell(
             double3x3(double3(ahex / 2.0, -ahex / (2.0 * std::sqrt(3.0)), chex / 3.0),
                       double3(0.0, ahex / std::sqrt(3.0), chex / 3.0),

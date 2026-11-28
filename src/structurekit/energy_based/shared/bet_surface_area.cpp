@@ -530,9 +530,11 @@ double solveOccupancyBranch(double lo, double hi, double t, double W, double kT)
 double latticeOccupancy(double t, double W, double kT)
 {
   constexpr double edge = 1.0e-18;
+  // 1.0 - 1.0e-18 rounds to 1.0, where the logarithms diverge; take the largest double below one
+  constexpr double top = 1.0 - 0x1.0p-53;
   if (!(std::fabs(W) > 4.0 * kT))
   {
-    return solveOccupancyBranch(edge, 1.0 - edge, t, W, kT);
+    return solveOccupancyBranch(edge, top, t, W, kT);
   }
   double disc = std::sqrt(1.0 - 4.0 * kT / std::fabs(W));
   double thetaLow = 0.5 * (1.0 - disc);   // upper spinodal of the dilute branch
@@ -543,10 +545,10 @@ double latticeOccupancy(double t, double W, double kT)
   if (hasDilute && hasFilled)
   {
     double dilute = solveOccupancyBranch(edge, thetaLow, t, W, kT);
-    double filled = solveOccupancyBranch(thetaHigh, 1.0 - edge, t, W, kT);
+    double filled = solveOccupancyBranch(thetaHigh, top, t, W, kT);
     return (sitePotential(dilute, t, W, kT) <= sitePotential(filled, t, W, kT)) ? dilute : filled;
   }
-  if (hasFilled) return solveOccupancyBranch(thetaHigh, 1.0 - edge, t, W, kT);
+  if (hasFilled) return solveOccupancyBranch(thetaHigh, top, t, W, kT);
   return solveOccupancyBranch(edge, thetaLow, t, W, kT);
 }
 

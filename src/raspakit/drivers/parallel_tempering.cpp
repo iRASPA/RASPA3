@@ -54,7 +54,8 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   if (system.propertyDensityGrid.has_value())
   {
     system.propertyDensityGrid->writeOutput(replicaId, system.simulationBox, system.forceField, system.framework,
-                                            system.components, cycle);
+                                            system.components, cycle,
+                                            system.spanOfFrameworkAtoms());
   }
   if (system.averageEnergyHistogram.has_value())
   {
@@ -614,9 +615,36 @@ void ParallelTempering::runStage(SimulationStage stage, std::size_t numberOfCycl
     std::flush(stream);
   }
 
+  // the stage wall time is added up to every checkpoint the barrier completion writes, so that a mid-stage or
+  // shutdown restart file holds the time spent so far (it was only added once the stage loop had returned)
+  std::chrono::steady_clock::time_point stageTimeMark = t1;
+  auto accumulateStageTime = [this, stage, &stageTimeMark]() noexcept
+  {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    switch (stage)
+    {
+      case SimulationStage::PreInitialization:
+        totalPreInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Initialization:
+        totalInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Equilibration:
+        totalEquilibrationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Production:
+        totalProductionSimulationTime += (now - stageTimeMark);
+        break;
+      default:
+        break;
+    }
+    totalSimulationTime += (now - stageTimeMark);
+    stageTimeMark = now;
+  };
+
   // one worker thread per replica; the barrier completion performs the swap sweeps and writes the
   // periodic binary restart file (all worker threads are parked, so the state is consistent)
-  auto onAllArrived = [this, stage, numberOfCycles]() noexcept
+  auto onAllArrived = [this, &accumulateStageTime, stage, numberOfCycles]() noexcept
   {
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
     if (parallelTemperingSwapEvery != 0uz && completedCycles % parallelTemperingSwapEvery == 0uz)
@@ -629,6 +657,7 @@ void ParallelTempering::runStage(SimulationStage stage, std::size_t numberOfCycl
         (completedCycles % writeBinaryRestartEvery == 0uz || completedCycles == numberOfCycles);
     if (binaryRestartDue || stopRequested)
     {
+      accumulateStageTime();
       writeBinaryRestartFile(completedCycles);
     }
     // all worker threads are parked on this barrier, so the checkpoint just written is a
@@ -816,25 +845,7 @@ void ParallelTempering::runStage(SimulationStage stage, std::size_t numberOfCycl
 
   absoluteCycleOffset += numberOfCycles;
 
-  std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
-  switch (stage)
-  {
-    case SimulationStage::PreInitialization:
-      totalPreInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Initialization:
-      totalInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Equilibration:
-      totalEquilibrationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Production:
-      totalProductionSimulationTime += (t2 - t1);
-      break;
-    default:
-      break;
-  }
-  totalSimulationTime += (t2 - t1);
+  accumulateStageTime();
 }
 
 void ParallelTempering::output()

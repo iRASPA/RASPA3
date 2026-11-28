@@ -295,6 +295,8 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
 
   equationOfState = EquationOfState(EquationOfState::Type::PengRobinson, EquationOfState::MixingRules::VanDerWaals, T,
                                     P.value_or(0.0), simulationBox, heliumVoidFraction, components);
+  // the excess molecules are those of this box: they scale with the volume where it fluctuates
+  averageLoadings.excessReferenceVolume = simulationBox.volume;
 
   averageEnthalpiesOfAdsorption.resize(swappableComponents.size());
   averagePartialMolarProperties.resize(swappableComponents.size());
@@ -814,6 +816,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   PartialMolarPropertiesTerms partialMolarTerms =
       PartialMolarPropertiesTerms(swappableComponents, numberOfIntegerMoleculesPerComponent,
                                   runningEnergies.potentialEnergy(), simulationBox.volume);
+  averagePartialMolarProperties.variableVolume = isobaric;
   averagePartialMolarProperties.addSample(currentBlock, partialMolarTerms, w);
 
   // the mobile framework points count with the molecules (an empty flexible framework reported only its virial)
@@ -2527,6 +2530,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
 
   archive << s.averageEnergies;
   archive << s.averageLoadings;
+  archive << s.averageLoadings.excessReferenceVolume;
   archive << s.averageEnthalpiesOfAdsorption;
   archive << s.averagePartialMolarProperties;
   archive << s.averageTemperature;
@@ -2708,6 +2712,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
 
   archive >> s.averageEnergies;
   archive >> s.averageLoadings;
+  archive >> s.averageLoadings.excessReferenceVolume;
   archive >> s.averageEnthalpiesOfAdsorption;
   archive >> s.averagePartialMolarProperties;
   archive >> s.averageTemperature;

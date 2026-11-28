@@ -558,6 +558,8 @@ void CommandLine::run(int argc, char *argv[])
       if (prmtop_cutoff) options.cutOff = *prmtop_cutoff;
       if (prmtop_truncation) options.truncationMethod = *prmtop_truncation;
       if (prmtop_switching_distance) options.switchingDistance = *prmtop_switching_distance;
+      // the converted input's 'ExternalTemperature' (the reader keeps its own default when none is given)
+      if (temperature_set) options.temperature = temperature;
       AMBER::ReadResult converted =
           AMBER::readPrmtop(std::filesystem::path(*from_prmtop), coordinateFile, options);
       AMBER::writeRaspaInput(converted, std::filesystem::path(outputDirectory));

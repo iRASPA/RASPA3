@@ -632,6 +632,12 @@ struct DeviceCell
 
   explicit DeviceCell(const UnitCell &unitCell)
   {
+    // a cell without volume has widths of zero: their inverse an infinity, and the image loops of the kernels ran
+    // from minus to plus infinity
+    if (!(std::fabs(unitCell.volume) > 0.0))
+    {
+      throw std::invalid_argument("mc_opencl_backend: the unit cell has no volume (coplanar or zero cell vectors)\n");
+    }
     const double3x3 &cell = unitCell.cell;
     const double3x3 &inverse = unitCell.inverseCell;
 

@@ -1495,7 +1495,8 @@ void MolecularDynamicsSpatialDecomposition::production()
       if (system.propertyDensityGrid.has_value())
       {
         system.propertyDensityGrid->writeOutput(system_id, system.simulationBox, system.forceField, system.framework,
-                                                system.components, currentCycle);
+                                                system.components, currentCycle,
+                                            system.spanOfFrameworkAtoms());
       }
       if (system.propertyMSD.has_value())
       {
@@ -1567,7 +1568,8 @@ void MolecularDynamicsSpatialDecomposition::production()
     if (system.propertyDensityGrid.has_value())
     {
       system.propertyDensityGrid->writeOutput(system_id, system.simulationBox, system.forceField, system.framework,
-                                              system.components, 0uz);
+                                              system.components, 0uz,
+                                            system.spanOfFrameworkAtoms());
     }
     if (system.propertyMSD.has_value())
     {

@@ -93,7 +93,8 @@ static void writeWalkerAnalysisOutputs(System& system, std::size_t walkerId, std
   if (system.propertyDensityGrid.has_value())
   {
     system.propertyDensityGrid->writeOutput(walkerId, system.simulationBox, system.forceField, system.framework,
-                                            system.components, cycle);
+                                            system.components, cycle,
+                                            system.spanOfFrameworkAtoms());
   }
   if (system.averageEnergyHistogram.has_value())
   {
@@ -1268,17 +1269,48 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
 
   const std::size_t stageCycleOffset = absoluteCycleOffset;
 
+  // the stage wall time is added up to every checkpoint the barrier completion writes, so that a mid-stage or
+  // shutdown restart file holds the time spent so far (it was only added once the stage loop had returned)
+  std::chrono::steady_clock::time_point stageTimeMark = t1;
+  auto accumulateStageTime = [this, stage, &stageTimeMark]() noexcept
+  {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    switch (stage)
+    {
+      case SimulationStage::PreInitialization:
+        totalPreInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Initialization:
+        totalInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Equilibration:
+        totalEquilibrationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Production:
+        totalProductionSimulationTime += (now - stageTimeMark);
+        break;
+      default:
+        break;
+    }
+    totalSimulationTime += (now - stageTimeMark);
+    stageTimeMark = now;
+  };
+
   // the walkers are fully independent within a stage; the barrier is only used for the periodic
   // binary-restart checkpoint (every walker runs the same cycle count, so they all agree on when
   // a checkpoint is due). The completion runs while all worker threads are parked, so the full
   // driver state is consistent. With 'writeBinaryRestartEvery' disabled the barrier is never used.
-  auto onAllArrived = [this, numberOfCycles]() noexcept
+  auto onAllArrived = [this, &accumulateStageTime, numberOfCycles]() noexcept
   {
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
     const bool stopRequested = GracefulShutdown::requested();
     const bool binaryRestartDue = writeBinaryRestartEvery != 0uz && (completedCycles % writeBinaryRestartEvery == 0uz ||
                                                                      completedCycles == numberOfCycles);
-    if (binaryRestartDue || stopRequested) writeBinaryRestartFile(completedCycles);
+    if (binaryRestartDue || stopRequested)
+    {
+      accumulateStageTime();
+      writeBinaryRestartFile(completedCycles);
+    }
     // all worker threads are parked on this barrier, so the checkpoint just written is a
     // consistent snapshot: safe to exit here on a shutdown signal
     if (stopRequested)
@@ -1490,25 +1522,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
 
   absoluteCycleOffset += numberOfCycles;
 
-  std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
-  switch (stage)
-  {
-    case SimulationStage::PreInitialization:
-      totalPreInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Initialization:
-      totalInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Equilibration:
-      totalEquilibrationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Production:
-      totalProductionSimulationTime += (t2 - t1);
-      break;
-    default:
-      break;
-  }
-  totalSimulationTime += (t2 - t1);
+  accumulateStageTime();
 }
 
 void ParallelTMMC::output()

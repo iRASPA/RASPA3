@@ -77,10 +77,16 @@ UnitCell::UnitCell(double a, double b, double c, double alpha, double beta, doub
 {
   // exact zeros for right angles (see 'double3x3::fromCellParameters')
   this->cell = double3x3::fromCellParameters(a, b, c, alpha, beta, gamma);
+  // three lengths are not enough: angles that lay the vectors in one plane leave a cell of no volume, and
+  // its inverse would be divided by a determinant of nought
   if (a != 0.0 && b != 0.0 && c != 0.0)
   {
-    this->inverseCell = this->cell.inverse();
-    this->volume = std::fabs(this->cell.determinant());
+    const double determinant = std::fabs(this->cell.determinant());
+    if (determinant > 0.0)
+    {
+      this->inverseCell = this->cell.inverse();
+      this->volume = determinant;
+    }
   }
   settle();
 }

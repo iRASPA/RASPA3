@@ -99,6 +99,15 @@ MonteCarlo::MonteCarlo(const SimulationSchedule &schedule, const std::vector<Sys
   }
 }
 
+// the phases write to the streams that 'setup' opens: called before it they indexed an empty vector
+static void requireOpenedOutput(bool outputToFiles, std::size_t numberOfStreams, std::size_t numberOfSystems)
+{
+  if (outputToFiles && numberOfStreams < numberOfSystems)
+  {
+    throw std::runtime_error("[Monte Carlo]: output not opened, did you forget to call 'setup'?\n");
+  }
+}
+
 System& MonteCarlo::randomSystem()
 {
   return systems[std::size_t(random.uniform() * static_cast<double>(systems.size()))];
@@ -139,6 +148,50 @@ continueProductionStage:
 
 void MonteCarlo::setup()
 {
+  // The input reader refuses these; a set of systems put together in code reaches the driver without the checks.
+  // The Gibbs moves pair a system with a neighbour in the list (see randomPairAdjacentIntegers): with one system
+  // the pair is that system twice. The volume moves scale the molecules and leave every framework atom in place.
+  for (std::size_t i = 0uz; i < systems.size(); ++i)
+  {
+    const System& system = systems[i];
+    const bool volumeExchange = system.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
+    const bool transfer = std::ranges::any_of(
+        system.components,
+        [](const Component& component)
+        {
+          return std::ranges::any_of(
+              std::array{Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC, Move::Types::GibbsSwapCFCMC,
+                         Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,
+                         Move::Types::GibbsConventionalCBCFCMC, Move::Types::GibbsIdentityChangeCBMC},
+              [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+        });
+    if ((volumeExchange || transfer) && systems.size() < 2uz)
+    {
+      throw std::runtime_error(
+          std::format("[Monte Carlo]: system {} enables a Gibbs move, which needs a second system\n", i));
+    }
+    if (system.framework.has_value() &&
+        (system.mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+         system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0))
+    {
+      throw std::runtime_error(
+          std::format("[Monte Carlo]: system {} has a framework, which the volume move would not scale\n", i));
+    }
+    if (volumeExchange)
+    {
+      for (std::size_t j : {i - 1uz, i + 1uz})
+      {
+        if (j >= systems.size()) continue;
+        if (system.framework.has_value() || systems[j].framework.has_value())
+        {
+          throw std::runtime_error(std::format(
+              "[Monte Carlo]: the Gibbs volume move of system {} would scale a framework (systems {} and {})\n", i, i,
+              j));
+        }
+      }
+    }
+  }
+
   // this case only happens at first run, not when using a binary-restart file
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -203,6 +256,7 @@ void MonteCarlo::tearDown()
 {
   if (outputToFiles)
   {
+    requireOpenedOutput(outputToFiles, streams.size(), systems.size());
     output();
   }
 }
@@ -214,6 +268,9 @@ void MonteCarlo::createOutputFiles()
   const std::ios::openmode mode =
       (simulationStage != SimulationStage::Uninitialized) ? std::ios::app : std::ios::out;
 
+  // a second call (a restart after setup) replaces the streams: appended ones were never indexed
+  streams.clear();
+  outputJsonFileNames.clear();
   std::filesystem::create_directories("output");
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -667,6 +724,7 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
 {
   std::chrono::steady_clock::time_point t1, t2;
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Equilibration) goto continueEquilibrationStage;
   simulationStage = SimulationStage::Equilibration;
   productionCycleLength.clear();
@@ -831,6 +889,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
 {
   std::chrono::steady_clock::time_point t1, t2;
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
   simulationStage = SimulationStage::Production;
 

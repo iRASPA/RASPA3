@@ -124,13 +124,18 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
   std::print(stream, "    Lambda statistics:\n");
   std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
   // Without whole molecules (a single fractional molecule in an otherwise empty box) there is no density and no
-  // ideal-gas term: the total chemical potential and the measured fugacity below are then the excess part alone,
-  // which was printed as if it were the whole.
+  // ideal-gas term, and without samples at both ends of the lambda path no excess term: the total chemical potential
+  // and the measured fugacity have no estimate and are printed as zero (the remaining terms alone were printed as if
+  // they were the whole).
   if (!(averagedDensity() > 0.0))
   {
-    std::print(stream, "    WARNING: the average density is zero (no whole molecules): the ideal-gas chemical potential is\n"
-                       "             not defined, and the total chemical potential and the measured fugacity below hold the\n"
-                       "             excess part only\n");
+    std::print(stream, "    WARNING: the average density is zero (no whole molecules): the ideal-gas chemical potential,\n"
+                       "             the total chemical potential and the measured fugacity below are not defined (zero)\n");
+  }
+  else if (!sampledAtBothEnds())
+  {
+    std::print(stream, "    WARNING: lambda = 0 and lambda = 1 were not both sampled: the excess and total chemical\n"
+                       "             potentials and the measured fugacity below are not defined (zero)\n");
   }
 
   // the profile is reported relative to its minimum; the minimum is kept in internal energy units and
@@ -147,6 +152,9 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       found = true;
     }
   }
+  // (an unsampled bin stays at zero, its stand-in, rather than minus the minimum)
+  auto shiftedFreeEnergy = [&](std::size_t bin)
+  { return histogram_avg.first[bin] > 0.0 ? freeEnergy.first[bin] - minimum_free_energy : 0.0; };
 
   switch (Units::unitSystem)
   {
@@ -155,7 +163,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
       {
         std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [K]\n", "    ", i,
-                   static_cast<double>(i) * delta, conv * (freeEnergy.first[i] - minimum_free_energy),
+                   static_cast<double>(i) * delta, conv * shiftedFreeEnergy(i),
                    conv * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
@@ -215,7 +223,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
       {
         std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [-]\n", "    ", i,
-                   static_cast<double>(i) * delta, beta * (freeEnergy.first[i] - minimum_free_energy),
+                   static_cast<double>(i) * delta, beta * shiftedFreeEnergy(i),
                    beta * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");

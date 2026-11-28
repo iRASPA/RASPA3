@@ -229,29 +229,13 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
     radii[i] = cl_float(grid.atomRadii[i]);
   }
 
-  cl_int positionError, radiusError, clearanceError, atomError;
-  cl_mem positionBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                   sizeof(cl_float4) * positions.size(), nullptr, &positionError));
-  cl_mem radiusBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                 sizeof(cl_float) * radii.size(), nullptr, &radiusError));
-  cl_mem clearanceBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
-                                                    sizeof(cl_float) * numberOfVoxels, nullptr, &clearanceError));
-  cl_mem atomBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
-                                               sizeof(cl_int) * numberOfVoxels, nullptr, &atomError));
-  if (positionError != CL_SUCCESS || radiusError != CL_SUCCESS || clearanceError != CL_SUCCESS ||
-      atomError != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("ClearanceGrid: OpenCL clCreateBuffer failed at {}\n", __LINE__));
-  }
+  cl_mem positionBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float4) * positions.size()));
+  cl_mem radiusBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * radii.size()));
+  cl_mem clearanceBuffer = made.keep(OpenCL::createBuffer(CL_MEM_WRITE_ONLY, sizeof(cl_float) * numberOfVoxels));
+  cl_mem atomBuffer = made.keep(OpenCL::createBuffer(CL_MEM_WRITE_ONLY, sizeof(cl_int) * numberOfVoxels));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), positionBuffer, CL_TRUE, 0,
-                             sizeof(cl_float4) * positions.size(), positions.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), radiusBuffer, CL_TRUE, 0, sizeof(cl_float) * radii.size(),
-                              radii.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("ClearanceGrid: OpenCL clEnqueueWriteBuffer failed at {}\n", __LINE__));
-  }
+  OpenCL::writeBuffer(positionBuffer, sizeof(cl_float4) * positions.size(), positions.data());
+  OpenCL::writeBuffer(radiusBuffer, sizeof(cl_float) * radii.size(), radii.data());
 
   // The nearest copy of an atom is looked for in the compact cell of the lattice and not in the cell as
   // given. The two are the same lattice, and the grid and the atoms keep the fractions of the cell they came
@@ -335,14 +319,8 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
     throw std::runtime_error(std::format("ClearanceGrid: OpenCL clEnqueueNDRangeKernel failed at {}\n", __LINE__));
   }
 
-  err = clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), clearanceBuffer, CL_TRUE, 0,
-                            sizeof(cl_float) * numberOfVoxels, grid.clearance.data(), 0, nullptr, nullptr);
-  err |= clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), atomBuffer, CL_TRUE, 0, sizeof(cl_int) * numberOfVoxels,
-                             grid.closestAtom.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("ClearanceGrid: OpenCL clEnqueueReadBuffer failed at {}\n", __LINE__));
-  }
+  OpenCL::readBuffer(clearanceBuffer, sizeof(cl_float) * numberOfVoxels, grid.clearance.data());
+  OpenCL::readBuffer(atomBuffer, sizeof(cl_int) * numberOfVoxels, grid.closestAtom.data());
 
   clFinish(OpenCL::clCommandQueue.value());
 

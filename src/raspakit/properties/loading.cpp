@@ -33,6 +33,7 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
     for (std::size_t i = 0; i < components.size(); ++i)
     {
       const double toMgPerG = 1000.0 * components[i].totalMass / frameworkMass.value();
+      const double excessOfAverage = excessMolecules(components[i].amountOfExcessMolecules, loadingAverage.first);
 
       std::print(stream, "Component {} ({})\n", i, components[i].name);
 
@@ -70,7 +71,8 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
       {
         LoadingData blockAverage = averaged(j);
         std::print(stream, "    Block[ {:2d}] {: .6e}\n", j,
-                   blockAverage.numberOfMolecules[i] - components[i].amountOfExcessMolecules);
+                   blockAverage.numberOfMolecules[i] -
+                       excessMolecules(components[i].amountOfExcessMolecules, blockAverage));
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
 
@@ -78,22 +80,22 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
       {
         case Units::System::RASPA:
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [molecules/cell]\n",
-                     loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules,
+                     loadingAverage.first.numberOfMolecules[i] - excessOfAverage,
                      loadingAverage.second.numberOfMolecules[i]);
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [molecules/uc]\n",
                      to_molecules_per_unit_cell *
-                         (loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules),
+                         (loadingAverage.first.numberOfMolecules[i] - excessOfAverage),
                      to_molecules_per_unit_cell * loadingAverage.second.numberOfMolecules[i]);
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [mol/kg-framework]\n",
-                     toMolePerKg * (loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules),
+                     toMolePerKg * (loadingAverage.first.numberOfMolecules[i] - excessOfAverage),
                      toMolePerKg * loadingAverage.second.numberOfMolecules[i]);
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [mg/g-framework]\n",
-                     toMgPerG * (loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules),
+                     toMgPerG * (loadingAverage.first.numberOfMolecules[i] - excessOfAverage),
                      toMgPerG * loadingAverage.second.numberOfMolecules[i]);
           break;
         case Units::System::ReducedUnits:
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [molecules/cell]\n",
-                     loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules,
+                     loadingAverage.first.numberOfMolecules[i] - excessOfAverage,
                      loadingAverage.second.numberOfMolecules[i]);
           break;
       }
@@ -195,7 +197,7 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
 
     if (frameworkMass.has_value())
     {
-      const double excess = components[i].amountOfExcessMolecules;
+      const double excess = excessMolecules(components[i].amountOfExcessMolecules, loadingAverage.first);
       component["excess"]["mean"]["[molecules/cell]"] = mean - excess;
       component["excess"]["confidence"]["[molecules/cell]"] = error;
       if (!reduced)
@@ -453,6 +455,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Loadin
   archive << l.numberOfMolecules;
   archive << l.numberDensities;
   archive << l.inverseNumberDensities;
+  archive << l.volume;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -478,6 +481,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, LoadingData 
   archive >> l.numberOfMolecules;
   archive >> l.numberDensities;
   archive >> l.inverseNumberDensities;
+  archive >> l.volume;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

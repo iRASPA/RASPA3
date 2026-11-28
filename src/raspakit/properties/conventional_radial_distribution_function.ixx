@@ -75,9 +75,8 @@ export struct PropertyConventionalRadialDistributionFunction
     return histogram.average(channel(atomTypeA, atomTypeB));
   }
 
-  /// g(r) of a pair of types and its error, per bin, for the given volume.
-  std::pair<std::vector<double>, std::vector<double>> normalized(std::size_t atomTypeA, std::size_t atomTypeB,
-                                                                 double averageVolume) const;
+  /// g(r) of a pair of types and its error, per bin.
+  std::pair<std::vector<double>, std::vector<double>> normalized(std::size_t atomTypeA, std::size_t atomTypeB) const;
 
   std::vector<std::vector<std::tuple<std::vector<double>, std::vector<double>, std::vector<double>>>> result() const;
 
@@ -89,7 +88,8 @@ export struct PropertyConventionalRadialDistributionFunction
   std::optional<std::size_t> writeEvery;
   BlockHistogram<double> histogram;
   std::vector<std::size_t> pairCount;
-  /// The ordered pairs sampled per channel, each with the weight of its configuration: the denominator of g(r).
+  /// The ordered pairs sampled per channel, each with the weight of its configuration over its volume: the
+  /// denominator of g(r).
   std::vector<double> pairWeight;
   /// The same per block, [block][channel]: a block is normalized by its own pairs (see 'normalized').
   std::vector<std::vector<double>> pairWeightPerBlock;

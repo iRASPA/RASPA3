@@ -750,6 +750,15 @@ MolecularDynamics::MolecularDynamics(const SimulationSchedule& schedule, const s
   }
 }
 
+// the phases write to the streams that 'setup' opens: called before it they indexed an empty vector
+static void requireOpenedOutput(bool outputToFiles, std::size_t numberOfStreams, std::size_t numberOfSystems)
+{
+  if (outputToFiles && numberOfStreams < numberOfSystems)
+  {
+    throw std::runtime_error("[Molecular dynamics]: output not opened, did you forget to call 'setup'?\n");
+  }
+}
+
 System& MolecularDynamics::randomSystem()
 {
   return systems[std::size_t(random.uniform() * static_cast<double>(systems.size()))];
@@ -800,6 +809,8 @@ void MolecularDynamics::createOutputFiles()
   const std::ios::openmode mode =
       (simulationStage != SimulationStage::Uninitialized) ? std::ios::app : std::ios::out;
 
+  // a second call (a restart after setup) replaces the streams: appended ones were never indexed
+  streams.clear();
   std::filesystem::create_directories("output");
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -850,6 +861,22 @@ void MolecularDynamics::createInterpolationGrids()
 
 void MolecularDynamics::setup()
 {
+  // the Monte Carlo steps of the (pre-)initialization pair two systems and address the component of both by one
+  // index (as MonteCarlo::performCycle refuses)
+  if (std::ranges::any_of(
+          systems, [&](const System& system) { return system.components.size() != systems.front().components.size(); }))
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: the systems must have the same components: a Monte Carlo step pairs two systems and "
+        "addresses the component of both by one index\n");
+  }
+  if (numberOfPreInitializationCycles + numberOfInitializationCycles > 0uz && !systems.empty() &&
+      systems.front().components.empty())
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: the Monte Carlo (pre-)initialization needs at least one component\n");
+  }
+
   for (std::size_t system_id{0}; System& system : systems)
   {
     // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
@@ -980,6 +1007,7 @@ void MolecularDynamics::tearDown()
 {
   if (outputToFiles)
   {
+    requireOpenedOutput(outputToFiles, streams.size(), systems.size());
     output();
   }
 }
@@ -990,6 +1018,7 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::PreInitialization) goto continuePreInitializationStage;
   simulationStage = SimulationStage::PreInitialization;
 
@@ -1081,6 +1110,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Initialization) goto continueInitializationStage;
   simulationStage = SimulationStage::Initialization;
 
@@ -1171,6 +1201,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
 
 void MolecularDynamics::equilibrate(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Equilibration) goto continueEquilibrationStage;
   simulationStage = SimulationStage::Equilibration;
 
@@ -1316,7 +1347,16 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
 {
   std::chrono::steady_clock::time_point t1, t2;
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
+  // 'equilibrate' draws the velocities and sets the masses of the thermostat and barostat chains: without it the
+  // production step divided by masses of zero
+  if (simulationStage != SimulationStage::Equilibration)
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: 'production' needs 'equilibrate' first (with zero cycles, if none are wanted): it sets "
+        "up the velocities and the thermostat and barostat masses\n");
+  }
   simulationStage = SimulationStage::Production;
 
   for (std::size_t system_id{0}; System& system : systems)
@@ -1518,7 +1558,8 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
       if (system.propertyDensityGrid.has_value())
       {
         system.propertyDensityGrid->writeOutput(system_id, system.simulationBox, system.forceField, system.framework,
-                                                system.components, currentCycle);
+                                                system.components, currentCycle,
+                                            system.spanOfFrameworkAtoms());
       }
 
       if (system.propertyMSD.has_value())
@@ -1597,7 +1638,8 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
     if (system.propertyDensityGrid.has_value())
     {
       system.propertyDensityGrid->writeOutput(system_id, system.simulationBox, system.forceField, system.framework,
-                                              system.components, 0uz);
+                                              system.components, 0uz,
+                                            system.spanOfFrameworkAtoms());
     }
 
     if (system.propertyMSD.has_value())

@@ -29,6 +29,7 @@ BanVlugtPoreSizeDistribution::BanVlugtPoreSizeDistribution(uint3 grid_size):
 {
   OpenCL::initialize();
   if(OpenCL::clContext.has_value() && OpenCL::clDeviceId.has_value())
+  try
   {
     cl_int err;
 
@@ -51,6 +52,15 @@ BanVlugtPoreSizeDistribution::BanVlugtPoreSizeDistribution(uint3 grid_size):
 
     err = clGetKernelWorkGroupInfo(PSDKernel, OpenCL::clDeviceId.value(), CL_KERNEL_WORK_GROUP_SIZE, sizeof(std::size_t), &PSDWorkGroupSize, nullptr);
     if (err != CL_SUCCESS) {throw std::runtime_error(std::format("OpenCL clGetKernelWorkGroupInfo failed at {} : {}\n", __FILE__, __LINE__));}
+  }
+  catch (...)
+  {
+    // no destructor runs for an object whose constructor throws: what was made is released here
+    if (PSDKernel != nullptr) clReleaseKernel(PSDKernel);
+    if (PSDProgram != nullptr) clReleaseProgram(PSDProgram);
+    PSDKernel = nullptr;
+    PSDProgram = nullptr;
+    throw;
   }
 }
 
@@ -91,15 +101,26 @@ void BanVlugtPoreSizeDistribution::run(const ForceField &forceField, const Frame
 
     // The sizes are floats kept as their bits, which is what lets the device swap a wider one in atomically.
     std::vector<cl_int> pore_sizes_host(nGrid, std::bit_cast<cl_int>(0.0f));
-    cl_mem pore_sizes = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+    // the buffers are released on every way out, a throw included
+    cl_mem pore_sizes = nullptr, inputPos = nullptr, inputRadius = nullptr;
+    struct ReleaseBuffers
+    {
+      cl_mem *buffers[3];
+      ~ReleaseBuffers()
+      {
+        for (cl_mem *buffer : buffers)
+          if (*buffer != nullptr) clReleaseMemObject(*buffer);
+      }
+    } releaseBuffers{{&pore_sizes, &inputPos, &inputRadius}};
+    pore_sizes = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
                                       sizeof(cl_int) * nGrid, pore_sizes_host.data(), &err);
     if (err != CL_SUCCESS) {throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));}
 
-    cl_mem inputPos = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
+    inputPos = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
                                     sizeof(cl_float4) * pos.size(), pos.data(), &err);
     if (err != CL_SUCCESS) {throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));}
 
-    cl_mem inputRadius = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
+    inputRadius = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
                                        sizeof(cl_float) * radius.size(), radius.data(), &err);
     if (err != CL_SUCCESS) {throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));}
 
@@ -137,9 +158,6 @@ void BanVlugtPoreSizeDistribution::run(const ForceField &forceField, const Frame
 
     for (std::size_t i = 0; i < nGrid; ++i) poreSizes[i] = std::bit_cast<float>(pore_sizes_host[i]);
 
-    clReleaseMemObject(inputPos);
-    clReleaseMemObject(inputRadius);
-    clReleaseMemObject(pore_sizes);
   }
 
   time_end = std::chrono::steady_clock::now();

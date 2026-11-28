@@ -121,7 +121,8 @@ std::string System::writePreInitializationStatusReport(std::size_t currentCycle,
   for (std::size_t componentId{0}; const Component& c : components)
   {
     std::print(stream, "{}",
-               loadings.printStatus(componentId, c.name, c.totalMass, c.amountOfExcessMolecules, frameworkMass(),
+               loadings.printStatus(componentId, c.name, c.totalMass,
+                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings), frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
     ++componentId;
   }
@@ -242,7 +243,8 @@ std::string System::writeInitializationStatusReport(std::size_t currentCycle, st
   for (std::size_t componentId{0}; const Component& c : components)
   {
     std::print(stream, "{}",
-               loadings.printStatus(componentId, c.name, c.totalMass, c.amountOfExcessMolecules, frameworkMass(),
+               loadings.printStatus(componentId, c.name, c.totalMass,
+                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings), frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
     ++componentId;
   }
@@ -328,7 +330,8 @@ std::string System::writeEquilibrationStatusReportMC(std::size_t currentCycle, s
   for (std::size_t componentId{0}; const Component& c : components)
   {
     std::print(stream, "{}",
-               loadings.printStatus(componentId, c.name, c.totalMass, c.amountOfExcessMolecules, frameworkMass(),
+               loadings.printStatus(componentId, c.name, c.totalMass,
+                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings), frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
     ++componentId;
   }
@@ -519,7 +522,8 @@ std::string System::writeEquilibrationStatusReportMD(std::size_t currentCycle, s
   for (std::size_t componentId{0}; const Component& c : components)
   {
     std::print(stream, "{}",
-               loadings.printStatus(componentId, c.name, c.totalMass, c.amountOfExcessMolecules, frameworkMass(),
+               loadings.printStatus(componentId, c.name, c.totalMass,
+                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings), frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
     ++componentId;
   }
@@ -740,7 +744,9 @@ void System::writeSampledPropertiesMC(std::size_t systemId, std::size_t currentC
   }
   if (propertyDensityGrid.has_value())
   {
-    propertyDensityGrid->writeOutput(systemId, simulationBox, forceField, framework, components, currentCycle);
+    // the framework atoms as they are now: those of the framework are those of the start, which a flexible one left
+    propertyDensityGrid->writeOutput(systemId, simulationBox, forceField, framework, components, currentCycle,
+                                     spanOfFrameworkAtoms());
   }
   if (averageEnergyHistogram.has_value())
   {
@@ -765,6 +771,11 @@ void System::writeSampledPropertiesMC(std::size_t systemId, std::size_t currentC
   if (propertyMoleculeBackbone.has_value())
   {
     propertyMoleculeBackbone->writeOutput(systemId, components, currentCycle);
+  }
+  // sampled every cycle in Monte Carlo as well, and written only by the molecular-dynamics drivers
+  if (propertyMSD.has_value())
+  {
+    propertyMSD->writeOutput(systemId, components, currentCycle);
   }
 }
 
@@ -861,7 +872,8 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
   for (std::size_t componentId{0}; const Component& c : components)
   {
     std::print(stream, "{}",
-               loadings.printStatus(componentId, c.name, c.totalMass, c.amountOfExcessMolecules,
+               loadings.printStatus(componentId, c.name, c.totalMass,
+                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadingData.first),
                                     loadingData.first, loadingData.second, frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; }),
                                     averageLoadings.averageMoleFraction(componentId)));
@@ -1179,7 +1191,8 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
   for (std::size_t componentId{0}; const Component& c : components)
   {
     std::print(stream, "{}",
-               loadings.printStatus(componentId, c.name, c.totalMass, c.amountOfExcessMolecules,
+               loadings.printStatus(componentId, c.name, c.totalMass,
+                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadingData.first),
                                     loadingData.first, loadingData.second, frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; }),
                                     averageLoadings.averageMoleFraction(componentId)));
@@ -1374,9 +1387,13 @@ std::string System::writeMCMoveStatistics() const
     }
     else if (component.hasFractionalMolecule && usesGCLambda(componentId))
     {
-      double imposedChemicalPotential = std::log(beta * component.fugacityCoefficient.value_or(1.0) * 
-                                                 component.molFraction * pressure) / beta;
-      double imposedFugacity = component.fugacityCoefficient.value_or(1.0) * component.molFraction * pressure;
+      // (no imposed fugacity, a zero pressure or mole fraction as in NVT: no imposed chemical potential, rather
+      // than the minus infinity of log(0))
+      const double fugacity = component.fugacityCoefficient.value_or(1.0) * component.molFraction * pressure;
+      const std::optional<double> imposedFugacity =
+          fugacity > 0.0 ? std::optional<double>(fugacity) : std::nullopt;
+      const std::optional<double> imposedChemicalPotential =
+          fugacity > 0.0 ? std::optional<double>(std::log(beta * fugacity) / beta) : std::nullopt;
 
       std::print(stream, "{}",
                  component.lambdaGC.writeAveragesStatistics(beta, imposedChemicalPotential, imposedFugacity));
@@ -1393,9 +1410,13 @@ std::string System::writeMCMoveStatistics() const
 
     if (component.mc_moves_probabilities.getProbability(Move::Types::Widom) > 0.0)
     {
-      double imposedChemicalPotential =
-          std::log(beta * component.molFraction * component.fugacityCoefficient.value_or(1.0) * pressure) / beta;
-      double imposedFugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * pressure;
+      // (no imposed fugacity, a zero pressure or mole fraction as in NVT: no imposed chemical potential, rather
+      // than the minus infinity of log(0))
+      const double fugacity = component.fugacityCoefficient.value_or(1.0) * component.molFraction * pressure;
+      const std::optional<double> imposedFugacity =
+          fugacity > 0.0 ? std::optional<double>(fugacity) : std::nullopt;
+      const std::optional<double> imposedChemicalPotential =
+          fugacity > 0.0 ? std::optional<double>(std::log(beta * fugacity) / beta) : std::nullopt;
       std::print(stream, "{}",
                  component.averageRosenbluthWeights.writeAveragesRosenbluthWeightStatistics(
                      temperature, simulationBox.volume, frameworkMass(),
@@ -1458,9 +1479,13 @@ nlohmann::json System::jsonMCMoveStatistics() const
 
     if (component.hasFractionalMolecule && usesGCLambda(componentId) && !tmmcOwnsGCLambda(componentId))
     {
-      double imposedChemicalPotential =
-          std::log(beta * component.fugacityCoefficient.value_or(1.0) * component.molFraction * pressure) / beta;
-      double imposedFugacity = component.fugacityCoefficient.value_or(1.0) * component.molFraction * pressure;
+      // (no imposed fugacity, a zero pressure or mole fraction as in NVT: no imposed chemical potential, rather
+      // than the minus infinity of log(0))
+      const double fugacity = component.fugacityCoefficient.value_or(1.0) * component.molFraction * pressure;
+      const std::optional<double> imposedFugacity =
+          fugacity > 0.0 ? std::optional<double>(fugacity) : std::nullopt;
+      const std::optional<double> imposedChemicalPotential =
+          fugacity > 0.0 ? std::optional<double>(std::log(beta * fugacity) / beta) : std::nullopt;
 
       status[component.name]["lambdaStatistics"]["CFCMC"] =
           component.lambdaGC.jsonAveragesStatistics(beta, imposedChemicalPotential, imposedFugacity);
@@ -1478,9 +1503,13 @@ nlohmann::json System::jsonMCMoveStatistics() const
 
     if (component.mc_moves_probabilities.getProbability(Move::Types::Widom) > 0.0)
     {
-      double imposedChemicalPotential =
-          std::log(beta * component.molFraction * component.fugacityCoefficient.value_or(1.0) * pressure) / beta;
-      double imposedFugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * pressure;
+      // (no imposed fugacity, a zero pressure or mole fraction as in NVT: no imposed chemical potential, rather
+      // than the minus infinity of log(0))
+      const double fugacity = component.fugacityCoefficient.value_or(1.0) * component.molFraction * pressure;
+      const std::optional<double> imposedFugacity =
+          fugacity > 0.0 ? std::optional<double>(fugacity) : std::nullopt;
+      const std::optional<double> imposedChemicalPotential =
+          fugacity > 0.0 ? std::optional<double>(std::log(beta * fugacity) / beta) : std::nullopt;
       status[component.name]["widom"]["rosenbluthWeight"] =
           component.averageRosenbluthWeights.jsonAveragesRosenbluthWeightStatistics(
               temperature, simulationBox.volume, frameworkMass(),

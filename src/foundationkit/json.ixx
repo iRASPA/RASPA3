@@ -15,6 +15,16 @@ import std.compat;
 
 import stringutils;
 
+// a NaN, read off its bits (a non-finite exponent with a non-zero mantissa): std::isnan and std::isinf are folded
+// away under the fast-math flags, as std::isfinite is
+inline bool isNaNValue(double value)
+{
+  volatile std::uint64_t bits = std::bit_cast<std::uint64_t>(value);
+  const std::uint64_t copy = bits;
+  return ((copy >> 52) & 0x7FFu) == 0x7FFu && (copy & 0xFFFFFFFFFFFFFu) != 0u;
+}
+inline bool isInfiniteValue(double value) { return !isFiniteValue(value) && !isNaNValue(value); }
+
 //     __ _____ _____ _____
 //  __|  |   __|     |   | |  JSON for Modern C++
 // |  |  |__   |  |  | | | |  version 3.11.3
@@ -14855,14 +14865,14 @@ class binary_writer
 
       case value_t::number_float:
       {
-        if (std::isnan(j.m_data.m_value.number_float))
+        if (isNaNValue(static_cast<double>(j.m_data.m_value.number_float)))
         {
           // NaN is 0xf97e00 in CBOR
           oa->write_character(to_char_type(0xF9));
           oa->write_character(to_char_type(0x7E));
           oa->write_character(to_char_type(0x00));
         }
-        else if (std::isinf(j.m_data.m_value.number_float))
+        else if (isInfiniteValue(static_cast<double>(j.m_data.m_value.number_float)))
         {
           // Infinity is 0xf97c00, -Infinity is 0xf9fc00
           oa->write_character(to_char_type(0xf9));
@@ -22599,8 +22609,8 @@ class basic_json  // NOLINT(cppcoreguidelines-special-member-functions,hicpp-spe
       static bool
       compares_unordered(const_reference lhs, const_reference rhs, bool inverse = false) noexcept
   {
-    if ((lhs.is_number_float() && std::isnan(lhs.m_data.m_value.number_float) && rhs.is_number()) ||
-        (rhs.is_number_float() && std::isnan(rhs.m_data.m_value.number_float) && lhs.is_number()))
+    if ((lhs.is_number_float() && isNaNValue(static_cast<double>(lhs.m_data.m_value.number_float)) && rhs.is_number()) ||
+        (rhs.is_number_float() && isNaNValue(static_cast<double>(rhs.m_data.m_value.number_float)) && lhs.is_number()))
     {
       return true;
     }

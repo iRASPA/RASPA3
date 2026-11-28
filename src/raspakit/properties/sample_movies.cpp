@@ -42,6 +42,16 @@ void SampleMovie::update(const ForceField &forceField, std::size_t systemId, con
                simulationBox.lengthB, simulationBox.lengthC, simulationBox.angleAlpha * 180.0 / std::numbers::pi,
                simulationBox.angleBeta * 180.0 / std::numbers::pi, simulationBox.angleGamma * 180.0 / std::numbers::pi);
 
+    // an atomic number past the table of elements (a pseudo-atom given a wrong one) is written without a symbol
+    const auto chemicalSymbol = [](std::size_t atomicNumber) -> std::string
+    {
+      return atomicNumber < PredefinedElements::predefinedElements.size()
+                 ? PredefinedElements::predefinedElements[atomicNumber]._chemicalSymbol
+                 : std::string{};
+    };
+    // the serial number has five columns: it wraps around past 99999, as is the custom for large PDB files
+    const auto pdbSerial = [](std::size_t serial) { return serial % 100000uz; };
+
     std::size_t serialNumber{1};
     for (const Atom &atom : frameworkAtoms)
     {
@@ -52,13 +62,14 @@ void SampleMovie::update(const ForceField &forceField, std::size_t systemId, con
       }
       std::size_t atomicNumber = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].atomicNumber;
       std::string name = std::format("{:<4}", forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].name);
-      std::string chemicalElement = PredefinedElements::predefinedElements[atomicNumber]._chemicalSymbol;
+      std::string chemicalElement = chemicalSymbol(atomicNumber);
       bool print_to_output = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].printToPDB;
       if (print_to_output)
       {
         std::print(stream,
                    "ATOM  {:>5} {:4}{:1}{:>3} {:1}{:>4}{:1}   {:8.3f}{:8.3f}{:8.3f}{:6.2f}{:6.2f}      {:<4}{:>2}\n",
-                   serialNumber, name.substr(0, 4), ' ', " ", ' ', 0, ' ', position.x, position.y, position.z, 1.0,
+                   pdbSerial(serialNumber), name.substr(0, 4), ' ', " ", ' ', 0, ' ', position.x, position.y,
+                   position.z, 1.0,
                    0.0, ' ', chemicalElement);
         ++serialNumber;
       }
@@ -71,7 +82,12 @@ void SampleMovie::update(const ForceField &forceField, std::size_t systemId, con
 
       for (std::size_t m = 0; m != numberOfMoleculesPerComponent[l]; ++m)
       {
-        std::span<Atom> span = std::span(&moleculeAtomPositions[index], size);
+        // '&moleculeAtomPositions[index]' was formed past the end for a molecule of no atoms or a short span
+        if (index + size > moleculeAtomPositions.size())
+        {
+          throw std::runtime_error("SampleMovie: fewer atoms than the molecules of the components hold\n");
+        }
+        std::span<Atom> span = moleculeAtomPositions.subspan(index, size);
 
         double3 shift_to_unit_box{};
         if(restrictToBox)
@@ -88,7 +104,7 @@ void SampleMovie::update(const ForceField &forceField, std::size_t systemId, con
           double3 position = atom.position - shift_to_unit_box;
           std::size_t atomicNumber = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].atomicNumber;
           std::string name = std::format("{:<4}", forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].name);
-          std::string chemicalElement = PredefinedElements::predefinedElements[atomicNumber]._chemicalSymbol;
+          std::string chemicalElement = chemicalSymbol(atomicNumber);
           bool print_to_output = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].printToPDB;
           if(print_to_output)
           {
@@ -98,7 +114,8 @@ void SampleMovie::update(const ForceField &forceField, std::size_t systemId, con
             const double occupancy = atom.isFractional ? std::clamp(atom.scalingVDW, 0.0, 1.0) : 1.0;
             std::print(stream,
                        "ATOM  {:>5} {:4}{:1}{:>3} {:1}{:>4}{:1}   {:8.3f}{:8.3f}{:8.3f}{:6.2f}{:6.2f}      {:<4}{:>2}\n",
-                       serialNumber, name.substr(0, 4), ' ', " ", ' ', 0, ' ', position.x, position.y, position.z,
+                       pdbSerial(serialNumber), name.substr(0, 4), ' ', " ", ' ', 0, ' ', position.x, position.y,
+                       position.z,
                        occupancy, 0.0, ' ', chemicalElement);
             ++serialNumber;
           }

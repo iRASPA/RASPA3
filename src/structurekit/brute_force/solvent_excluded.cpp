@@ -275,6 +275,11 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
                                                              double probeRadius, std::size_t samplesPerAtom,
                                                              std::size_t creaseSteps, std::size_t cornerSamples)
 {
+  // no samples is an area of nought times an infinity per sample
+  if (samplesPerAtom == 0)
+  {
+    throw std::invalid_argument("BruteForceSolventExcluded: the number of samples per atom must be at least one\n");
+  }
   std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
 
   BruteForceSolventExcluded self;

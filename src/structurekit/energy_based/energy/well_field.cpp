@@ -822,6 +822,8 @@ void refineVertices(std::vector<double3> &corners, std::vector<double> &energies
                  }
 
                  if (pocket < nearest) return;
+                 // no dispersing atom within the cut-off: the softmin would weigh against the 1e10 sentinel
+                 if (!(nearest < 1.0e9)) return;
 
                  double reliability = 0.0;
                  double3 direction = neighbourhood.softminDirection(nearby, bestOrientation, nearest, reliability);

@@ -152,6 +152,9 @@ export union double3
 
   inline double3 rotateAroundAxis(const double3& coord, double angle) const
   {
+    // the zero axis (coincident points that were to define it) is no rotation, as in 'simd_quatd::fromAxisAngle';
+    // the matrix below scaled 'coord' by cos(angle) there
+    if (this->x == 0.0 && this->y == 0.0 && this->z == 0.0) return coord;
     double c = std::cos(angle);
     double w = 1.0 - c;
     // Use sin(angle) directly: 'sqrt(1 - c^2)' with a sign flip for negative angles only reproduces

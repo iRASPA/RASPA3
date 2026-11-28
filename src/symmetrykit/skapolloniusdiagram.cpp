@@ -414,6 +414,14 @@ std::vector<std::size_t> coincidentGroups(const double3x3& unitCell, const doubl
                                           const double3& perpendicularWidths, const std::vector<double3>& positions,
                                           double tolerance)
 {
+  // no positive tolerance: nothing coincides, and the bucket width below would divide by it
+  if (!(tolerance > 0.0))
+  {
+    std::vector<std::size_t> alone(positions.size());
+    std::iota(alone.begin(), alone.end(), std::size_t{0});
+    return alone;
+  }
+
   constexpr std::int32_t mostDivisions = 1 << 20;
   auto divisionsAlong = [&](double width)
   { return std::clamp(static_cast<std::int32_t>(std::min(width / tolerance, 1.0e9)), 1, mostDivisions); };

@@ -178,7 +178,8 @@ std::string OpenCL::printBestOpenCLDevice()
     if (err == CL_SUCCESS) stream << "CL_DEVICE_MAX_COMPUTE_UNITS: " << compute_units << "\n";
 
     // CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS
-    size_t workitem_dims;
+    // the query returns a cl_uint, not a size_t
+    cl_uint workitem_dims = 0;
     err = clGetDeviceInfo(clDeviceId.value(), CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS, sizeof(workitem_dims), &workitem_dims,
                           NULL);
     if (err == CL_SUCCESS) stream << "CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS:" << workitem_dims << "\n";

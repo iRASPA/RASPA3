@@ -228,10 +228,13 @@ void HDF5Writer::writeVector<std::string>(const std::string& groupName, const st
   checkElementCount(groupName, datasetName, dataspace, data.size());
   if (data.empty()) return;
 
+  // a null-terminated type keeps the last byte of each slot for the terminator: a string of 'maxLength' or more
+  // characters filled its slot without one
+  const size_t copyLength = (strtype.getStrpad() == H5T_STR_NULLTERM && maxLength > 0) ? maxLength - 1 : maxLength;
   std::vector<char> buffer(data.size() * maxLength, '\0');
   for (size_t i = 0; i < data.size(); ++i)
   {
-    std::strncpy(&buffer[i * maxLength], data[i].c_str(), maxLength);
+    std::memcpy(&buffer[i * maxLength], data[i].data(), std::min(data[i].size(), copyLength));
   }
 
   dataset.write(buffer.data(), strtype);

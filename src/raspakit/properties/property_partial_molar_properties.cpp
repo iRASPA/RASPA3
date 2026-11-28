@@ -35,7 +35,9 @@ std::string PropertyPartialMolarProperties::writeAveragesStatistics(std::vector<
       std::print(stream, "Component {} [{}]\n", index, components[index].name);
       std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
 
-      std::print(stream, "  Partial molar internal energy:\n");
+      // the potential energy is sampled (no ideal-gas thermal energy), and its fluctuation with N is the derivative
+      // at constant volume where the volume is fixed, at constant pressure where it fluctuates
+      std::print(stream, "  Partial molar potential energy (dU_pot/dN at constant T and {}):\n", variableVolume ? "P" : "V");
       for (std::size_t i = 0; i < numberOfBlocks; ++i)
       {
         PartialMolarPropertiesData average = averaged(i);
@@ -61,7 +63,13 @@ std::string PropertyPartialMolarProperties::writeAveragesStatistics(std::vector<
                    Units::EnergyToKJPerMol * properties.second.partialMolarEnergy[k]);
       }
 
-      std::print(stream, "  Partial molar volume:\n");
+      std::print(stream, "  Partial molar volume (dV/dN at constant T and P):\n");
+      if (!variableVolume)
+      {
+        // a fixed volume does not fluctuate with N: the covariance was the rounding of the volume
+        std::print(stream, "    undefined (the volume is fixed in this ensemble)\n\n");
+        continue;
+      }
       for (std::size_t i = 0; i < numberOfBlocks; ++i)
       {
         PartialMolarPropertiesData average = averaged(i);
@@ -136,6 +144,7 @@ nlohmann::json PropertyPartialMolarProperties::jsonAveragesStatistics(std::vecto
       status[components[index].name]["partialMolarEnergy"]["confidence"]["[kJ/mol]"] =
           Units::EnergyToKJPerMol * properties.second.partialMolarEnergy[k];
 
+      status[components[index].name]["partialMolarEnergy"]["constant"] = variableVolume ? "T,P" : "T,V";
       status[components[index].name]["partialMolarVolume"]["block"] = blockVolume;
       status[components[index].name]["partialMolarVolume"]["mean"]["[A^3]"] = properties.first.partialMolarVolume[k];
       status[components[index].name]["partialMolarVolume"]["confidence"]["[A^3]"] =
@@ -152,6 +161,11 @@ nlohmann::json PropertyPartialMolarProperties::jsonAveragesStatistics(std::vecto
           status[components[index].name][property]["mean"] = nullptr;
           status[components[index].name][property]["confidence"] = nullptr;
         }
+      }
+      if (!variableVolume)
+      {
+        // a fixed volume: no partial molar volume
+        status[components[index].name]["partialMolarVolume"] = nullptr;
       }
     }
   }

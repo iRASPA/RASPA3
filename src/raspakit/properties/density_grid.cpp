@@ -195,7 +195,8 @@ void PropertyDensityGrid::sample(const std::optional<Framework> &framework, cons
 
 void PropertyDensityGrid::writeOutput(std::size_t systemId, [[maybe_unused]] const SimulationBox &simulationBox,
                                       const ForceField &forceField, const std::optional<Framework> &framework,
-                                      const std::vector<Component> &components, std::size_t currentCycle)
+                                      const std::vector<Component> &components, std::size_t currentCycle,
+                                      std::span<const Atom> currentFrameworkAtoms)
 {
   if (currentCycle % writeEvery != 0uz) return;
 
@@ -233,7 +234,11 @@ void PropertyDensityGrid::writeOutput(std::size_t systemId, [[maybe_unused]] con
               : std::format("density_grids/grid_cell_component_{}_{}.s{}.cube", components[i].name, channelName, systemId));
     const double3x3 cell = simulationBox.cell;
 
-    std::vector<Atom> frameworkAtoms = framework.has_value() ? framework->atoms : std::vector<Atom>{};
+    // a flexible framework moves: its current atoms (when the caller passes them) instead of those it started with
+    std::vector<Atom> frameworkAtoms =
+        !currentFrameworkAtoms.empty()
+            ? std::vector<Atom>(currentFrameworkAtoms.begin(), currentFrameworkAtoms.end())
+            : (framework.has_value() ? framework->atoms : std::vector<Atom>{});
 
     std::print(ostream, "Cube density file\n");
     std::print(ostream, "Written by RASPA-3\n");

@@ -50,10 +50,14 @@ export class Matrix
     if (_rows != _columns) return false;
     if (_rows == 0) return true;
 
+    if (_rows > static_cast<std::size_t>(std::numeric_limits<blas_int>::max())) return false;
     blas_int N = static_cast<blas_int>(_rows);
-    blas_int LWORK = N * N;
+    // dgetri needs a workspace of at least N (N times the block size is optimal): N * N overflowed a 32-bit
+    // blas_int from N = 46341 on
+    const std::size_t workSize = std::min(_rows * _rows, _rows * std::size_t{64});
+    blas_int LWORK = static_cast<blas_int>(workSize);
     std::vector<blas_int> IPIV(_rows);
-    std::vector<double> WORK(_rows * _rows);
+    std::vector<double> WORK(workSize);
     blas_int INFO = 0;
 
     dgetrf_(&N, &N, _grid.data(), &N, IPIV.data(), &INFO);

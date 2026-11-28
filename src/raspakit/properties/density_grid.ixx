@@ -39,14 +39,9 @@ export struct PropertyDensityGrid
       : numberOfFrameworks(numberOfFrameworks),
         numberOfComponents(numberOfComponents),
         numberOfChannels((densityGridPseudoAtomsList.empty() ? 1uz : densityGridPseudoAtomsList.size())),
-        grid_cell(numberOfComponents * numberOfChannels *
-                  static_cast<std::size_t>(numberOfGridPoints.x) * static_cast<std::size_t>(numberOfGridPoints.y) *
-                      static_cast<std::size_t>(numberOfGridPoints.z)),
-        grid_unitcell(numberOfComponents * numberOfChannels *
-                      static_cast<std::size_t>(numberOfGridPoints.x) * static_cast<std::size_t>(numberOfGridPoints.y) *
-                      static_cast<std::size_t>(numberOfGridPoints.z)),
-        totalGridSize(static_cast<std::size_t>(numberOfGridPoints.x) * static_cast<std::size_t>(numberOfGridPoints.y) *
-                      static_cast<std::size_t>(numberOfGridPoints.z)),
+        grid_cell(numberOfComponents * numberOfChannels * checkedGridSize(numberOfGridPoints)),
+        grid_unitcell(numberOfComponents * numberOfChannels * checkedGridSize(numberOfGridPoints)),
+        totalGridSize(checkedGridSize(numberOfGridPoints)),
         numberOfGridPoints(numberOfGridPoints),
         gridSize(static_cast<double>(numberOfGridPoints.x), static_cast<double>(numberOfGridPoints.y),
                  static_cast<double>(numberOfGridPoints.z)),
@@ -61,6 +56,22 @@ export struct PropertyDensityGrid
       throw std::runtime_error("PropertyDensityGrid: the sampling interval must be at least 1\n");
     if (writeEvery == 0uz)
       throw std::runtime_error("PropertyDensityGrid: the writing interval must be at least 1\n");
+  }
+
+  // the number of grid points, refused when a count is not positive: cast to std::size_t a negative count wrapped
+  // around, and the product could overflow into a grid smaller than the indices the sampling writes to
+  static std::size_t checkedGridSize(int3 numberOfGridPoints)
+  {
+    if (numberOfGridPoints.x <= 0 || numberOfGridPoints.y <= 0 || numberOfGridPoints.z <= 0)
+      throw std::runtime_error(std::format("PropertyDensityGrid: the numbers of grid points ({}, {}, {}) must be "
+                                           "positive\n",
+                                           numberOfGridPoints.x, numberOfGridPoints.y, numberOfGridPoints.z));
+    const std::size_t size = static_cast<std::size_t>(numberOfGridPoints.x) *
+                             static_cast<std::size_t>(numberOfGridPoints.y) *
+                             static_cast<std::size_t>(numberOfGridPoints.z);
+    if (size > (std::size_t{1} << 32))
+      throw std::runtime_error("PropertyDensityGrid: too many grid points\n");
+    return size;
   }
 
   std::uint64_t versionNumber{1};
@@ -86,7 +97,7 @@ export struct PropertyDensityGrid
               std::span<const Atom> moleculeAtoms, std::size_t currentCycle, double weight = 1.0);
   void writeOutput(std::size_t systemId, const SimulationBox &simulationBox, const ForceField &forceField,
                    const std::optional<Framework> &frameworkComponents, const std::vector<Component> &components,
-                   std::size_t currentCycle);
+                   std::size_t currentCycle, std::span<const Atom> currentFrameworkAtoms = {});
 
   friend Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const PropertyDensityGrid &temp);
   friend Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyDensityGrid &temp);

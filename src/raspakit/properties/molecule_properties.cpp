@@ -5,6 +5,7 @@ module property_molecule_properties;
 import std;
 
 import archive;
+import finite_value;
 import double3;
 import atom;
 import component;
@@ -100,6 +101,20 @@ PropertyMoleculeProperties::PropertyMoleculeProperties(std::size_t numberOfBlock
 
     MoleculePropertiesSettings settings = component.moleculePropertiesSettings.value();
     settings.sampleEvery = std::max<std::size_t>(1, settings.sampleEvery);
+    // a writing interval of zero was a modulo by zero at the first write
+    if (settings.writeEvery.has_value() && settings.writeEvery.value() == 0uz)
+    {
+      throw std::runtime_error(
+          std::format("[Molecule properties]: component '{}': the writing interval must be at least 1\n", component.name));
+    }
+    // a bond range of zero is a bin width of zero; a negative end-to-end range cast to a negative bin count
+    if (!isFiniteValue(settings.bondRange) || !(settings.bondRange > 0.0) ||
+        (settings.endToEndRange.has_value() &&
+         (!isFiniteValue(settings.endToEndRange.value()) || !(settings.endToEndRange.value() > 0.0))))
+    {
+      throw std::runtime_error(std::format(
+          "[Molecule properties]: component '{}': the bond and end-to-end ranges must be positive\n", component.name));
+    }
     settings.numberOfBins = std::max<std::size_t>(1, settings.numberOfBins);
     settingsPerComponent[c] = settings;
 

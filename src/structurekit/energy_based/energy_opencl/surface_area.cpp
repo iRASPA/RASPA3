@@ -45,30 +45,42 @@ EnergyOpenCLSurfaceArea::EnergyOpenCLSurfaceArea()
       throw std::runtime_error(std::format("OpenCL clCreateProgramWithSource failed at {}\n", __LINE__));
     }
 
-    err = clBuildProgram(energyGridProgram, 0, nullptr, nullptr, nullptr, nullptr);
-    if (err != CL_SUCCESS)
+    // a constructor that throws runs no destructor: what was made by then is released here
+    try
     {
-      std::size_t len;
-      char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
-      clGetProgramBuildInfo(energyGridProgram, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer,
-                            &len);
-      std::string message =
-          std::format("SKComputeIsosurface: OpenCL Failed to build program at {} (line {} error: {})\n", __FILE__,
-                      __LINE__, std::string(buffer));
-      throw std::runtime_error(message);
-    }
+      err = clBuildProgram(energyGridProgram, 0, nullptr, nullptr, nullptr, nullptr);
+      if (err != CL_SUCCESS)
+      {
+        std::size_t len;
+        char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
+        clGetProgramBuildInfo(energyGridProgram, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer,
+                              &len);
+        std::string message =
+            std::format("SKComputeIsosurface: OpenCL Failed to build program at {} (line {} error: {})\n", __FILE__,
+                        __LINE__, std::string(buffer));
+        throw std::runtime_error(message);
+      }
 
-    energyGridKernel = clCreateKernel(energyGridProgram, "ComputeEnergyGrid", &err);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error(std::format("OpenCL clCreateKernel failed {} : {}\n", __FILE__, __LINE__));
-    }
+      energyGridKernel = clCreateKernel(energyGridProgram, "ComputeEnergyGrid", &err);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error(std::format("OpenCL clCreateKernel failed {} : {}\n", __FILE__, __LINE__));
+      }
 
-    err = clGetKernelWorkGroupInfo(energyGridKernel, OpenCL::clDeviceId.value(), CL_KERNEL_WORK_GROUP_SIZE,
-                                   sizeof(std::size_t), &energyGridWorkGroupSize, nullptr);
-    if (err != CL_SUCCESS)
+      err = clGetKernelWorkGroupInfo(energyGridKernel, OpenCL::clDeviceId.value(), CL_KERNEL_WORK_GROUP_SIZE,
+                                     sizeof(std::size_t), &energyGridWorkGroupSize, nullptr);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error(std::format("OpenCL clGetKernelWorkGroupInfo failed at {} : {}\n", __FILE__, __LINE__));
+      }
+    }
+    catch (...)
     {
-      throw std::runtime_error(std::format("OpenCL clGetKernelWorkGroupInfo failed at {} : {}\n", __FILE__, __LINE__));
+      if (energyGridKernel != nullptr) clReleaseKernel(energyGridKernel);
+      if (energyGridProgram != nullptr) clReleaseProgram(energyGridProgram);
+      energyGridKernel = nullptr;
+      energyGridProgram = nullptr;
+      throw;
     }
   }
 };
@@ -213,74 +225,28 @@ void EnergyOpenCLSurfaceArea::run(const PairInteractions &interactions, const Cr
   // by hand at the end only, and an error on the way left it on the device)
   OpenCL::Handles made;
   cl_mem inputPos = made.keep(
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(float4) * pos.size(), nullptr, &err));
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+      OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(float4) * pos.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputPos, CL_TRUE, 0, sizeof(float4) * pos.size(),
-                             pos.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCommandQueue failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputPos, sizeof(float4) * pos.size(), pos.data());
 
-  cl_mem inputGridPos = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                 sizeof(cl_float4) * gridPositions.size(), nullptr, &err));
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  cl_mem inputGridPos = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float4) * gridPositions.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputGridPos, CL_TRUE, 0,
-                             sizeof(cl_float4) * gridPositions.size(), gridPositions.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputGridPos, sizeof(cl_float4) * gridPositions.size(), gridPositions.data());
 
   cl_mem inputEpsilon = made.keep(
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(cl_float) * epsilon.size(), nullptr, &err));
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+      OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * epsilon.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputEpsilon, CL_TRUE, 0,
-                             sizeof(cl_float) * epsilon.size(), epsilon.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputEpsilon, sizeof(cl_float) * epsilon.size(), epsilon.data());
 
   cl_mem inputSigma = made.keep(
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(cl_float) * sigma.size(), nullptr, &err));
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+      OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * sigma.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputSigma, CL_TRUE, 0, sizeof(cl_float) * sigma.size(),
-                             sigma.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCommandQueue failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputSigma, sizeof(cl_float) * sigma.size(), sigma.data());
 
   cl_mem inputShift = made.keep(
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(cl_float) * shift.size(), nullptr, &err));
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+      OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * shift.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputShift, CL_TRUE, 0, sizeof(cl_float) * shift.size(),
-                             shift.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputShift, sizeof(cl_float) * shift.size(), shift.data());
 
   std::size_t totalNumberOfReplicas = static_cast<std::size_t>(numberOfReplicas.x) *
                                       static_cast<std::size_t>(numberOfReplicas.y) *
@@ -302,32 +268,13 @@ void EnergyOpenCLSurfaceArea::run(const PairInteractions &interactions, const Cr
     }
   }
 
-  cl_mem replicaCellBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                      sizeof(cl_float4) * replicaVector.size(), nullptr, &err));
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  cl_mem replicaCellBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float4) * replicaVector.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), replicaCellBuffer, CL_TRUE, 0,
-                             sizeof(cl_float4) * replicaVector.size(), replicaVector.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(replicaCellBuffer, sizeof(cl_float4) * replicaVector.size(), replicaVector.data());
 
   cl_mem outputMemory = made.keep(
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_WRITE, sizeof(cl_float) * output.size(), nullptr, &err));
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), outputMemory, CL_TRUE, 0, sizeof(cl_float) * output.size(),
-                             output.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+      OpenCL::createBuffer(CL_MEM_READ_WRITE, sizeof(cl_float) * output.size()));
+  OpenCL::writeBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
 
   double3x3 replicaCell = double3x3(double(numberOfReplicas.x) * unitCell[0], double(numberOfReplicas.y) * unitCell[1],
                                     double(numberOfReplicas.z) * unitCell[2]);
@@ -342,8 +289,9 @@ void EnergyOpenCLSurfaceArea::run(const PairInteractions &interactions, const Cr
   cl_float clCutOffSquared = cl_float(cutoff * cutoff);
 
   // The ceiling every builder of an energy field holds an overlap at, so that this field is comparable with
-  // theirs and the pockets written onto it below are no higher than its own walls.
-  cl_float clCeiling = cl_float(probeEnergyCeilingInKelvin * Units::KelvinToEnergy);
+  // theirs and the pockets written onto it below are no higher than its own walls; the one asked for, so
+  // the walls and the pockets share it.
+  cl_float clCeiling = cl_float(ceiling);
 
   std::size_t unitsOfWorkDone = 0;
   std::size_t sizeOfWorkBatch = 4096;
@@ -382,12 +330,7 @@ void EnergyOpenCLSurfaceArea::run(const PairInteractions &interactions, const Cr
 
 
   // Hand the energy field to the iso-surface extraction, which no longer cares how the field was made.
-  err = clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), outputMemory, CL_TRUE, 0, sizeof(cl_float) * output.size(),
-                            output.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueReadBuffer failed at {} line {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::readBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
   clFinish(OpenCL::clCommandQueue.value());
 
   // The pockets the probe cannot reach, written onto the field the way the backend writes them onto its own.

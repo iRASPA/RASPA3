@@ -25,6 +25,7 @@ import skspacegroupsetting;
 import skrotationalchangeofbasis;
 import skspacegroupdatabase;
 import skspacegroup;
+import property_lambda_probability_histogram;
 
 namespace
 {
@@ -158,4 +159,33 @@ TEST(BUG_REPORT_FIXES, screw_translation_is_measured_in_the_lattice)
                   .has_value());
   EXPECT_FALSE(SKSpaceGroup::matchSpaceGroup(p6, hexagonal, Centring::primitive, operations, 0.2).has_value());
   EXPECT_TRUE(SKSpaceGroup::matchSpaceGroup(p61, hexagonal, Centring::primitive, operations, 0.2).has_value());
+}
+
+// Without samples at lambda = 1, or without molecules, the total chemical potential and the fugacity have no
+// estimate: zero, rather than the ideal-gas term alone (the ideal-gas pressure as the fugacity), or the excess
+// term alone.
+TEST(BUG_REPORT_FIXES, lambda_histogram_reports_no_chemical_potential_without_an_estimate)
+{
+  const double beta = 1.0 / 300.0;
+  PropertyLambdaProbabilityHistogram lambda(5, 11);
+  for (std::size_t block = 0; block < 5; ++block)
+  {
+    lambda.setCurrentBin(0);
+    lambda.sampleHistogram(block, 1.0e-3, 0.0, true, 1.0, false);
+  }
+  ASSERT_FALSE(lambda.sampledAtBothEnds());
+  EXPECT_EQ(lambda.averageTotalChemicalPotential(beta, 0.0).first, 0.0);
+  EXPECT_EQ(lambda.averageFugacity(beta, 0.0).first, 0.0);
+  EXPECT_EQ(lambda.averageFugacityDUdlambda(beta).first, 0.0);
+  EXPECT_NEAR(lambda.averageIdealGasChemicalPotential(beta).first, std::log(1.0e-3) / beta, 1.0e-9);
+
+  // both ends sampled and molecules: an estimate
+  for (std::size_t block = 0; block < 5; ++block)
+  {
+    lambda.setCurrentBin(10);
+    lambda.sampleHistogram(block, 1.0e-3, 0.0, true, 1.0, false);
+  }
+  ASSERT_TRUE(lambda.sampledAtBothEnds());
+  EXPECT_NE(lambda.averageTotalChemicalPotential(beta, 0.0).first, 0.0);
+  EXPECT_GT(lambda.averageFugacity(beta, 0.0).first, 0.0);
 }

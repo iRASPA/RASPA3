@@ -5,6 +5,7 @@ module thermostat;
 import std;
 
 import archive;
+import finite_value;
 import units;
 import randomnumbers;
 
@@ -36,6 +37,12 @@ Thermostat::Thermostat(double temperature, double timeStep,
   if (thermostatChainLength == 0)
   {
     throw std::runtime_error("Thermostat: the chain length must be at least 1\n");
+  }
+  // the chain masses scale with the time-scale squared: zero gives massless thermostats and a division by zero on
+  // the first step, a negative one the same masses with a meaningless sign
+  if (!isFiniteValue(timeScaleParameterThermostat) || !(timeScaleParameterThermostat > 0.0))
+  {
+    throw std::runtime_error("Thermostat: the time-scale parameter must be a finite positive number\n");
   }
   switch (numberOfYoshidaSuzukiSteps)
   {

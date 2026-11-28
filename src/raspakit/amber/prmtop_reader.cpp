@@ -662,7 +662,25 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
   {
     periodic = true;
     boxLengths = {prmtop.boxDimensions[1], prmtop.boxDimensions[2], prmtop.boxDimensions[3]};
-    boxAngles = {prmtop.boxDimensions[0], prmtop.boxDimensions[0], prmtop.boxDimensions[0]};
+    // BOX_DIMENSIONS holds a single angle (OLDBETA). IFBOX = 1 is the standard box, rectangular or monoclinic
+    // with beta between a and c; IFBOX = 2 is the truncated octahedron, a triclinic cell with all three angles
+    // equal to beta (109.47). A general triclinic cell (IFBOX = 3) cannot be rebuilt from one angle: refuse it.
+    const std::int64_t ifbox = prmtop.pointers[27];
+    if (ifbox == 1)
+    {
+      boxAngles = {90.0, prmtop.boxDimensions[0], 90.0};
+    }
+    else if (ifbox == 2)
+    {
+      boxAngles = {prmtop.boxDimensions[0], prmtop.boxDimensions[0], prmtop.boxDimensions[0]};
+    }
+    else
+    {
+      throw std::runtime_error(std::format(
+          "[prmtop reader] '{}': IFBOX = {} (a general triclinic box) has only one angle in BOX_DIMENSIONS; give "
+          "the coordinates as an inpcrd/rst7 file with a box line",
+          prmtopFile.string(), ifbox));
+    }
   }
 
   // bonded lists as (atoms..., type)

@@ -195,59 +195,28 @@ MolecularEnergyGrid MolecularEnergyGridOpenCL::compute(const PairInteractions &i
     throw std::runtime_error(std::format("MolecularEnergyGridOpenCL: OpenCL clCreateKernel failed at {}\n", __LINE__));
   }
 
-  cl_int positionError, epsilonError, sigmaError, offsetError, freeError, minimumError;
-  cl_int chargeError, siteChargeError, potentialError, shiftError;
-  cl_mem positionBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                   sizeof(cl_float4) * positions.size(), nullptr, &positionError));
-  cl_mem epsilonBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                  sizeof(cl_float) * epsilonTimesFour.size(), nullptr, &epsilonError));
-  cl_mem sigmaBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                sizeof(cl_float) * sigmaSquared.size(), nullptr, &sigmaError));
-  cl_mem offsetBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                 sizeof(cl_float4) * siteOffsets.size(), nullptr, &offsetError));
-  cl_mem freeBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
-                                               sizeof(cl_float) * numberOfVoxels, nullptr, &freeError));
-  cl_mem minimumBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
-                                                  sizeof(cl_float) * numberOfVoxels, nullptr, &minimumError));
-  cl_mem chargeBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                 sizeof(cl_float) * chargeProduct.size(), nullptr, &chargeError));
-  cl_mem shiftBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                sizeof(cl_float) * shiftValue.size(), nullptr, &shiftError));
-  cl_mem siteChargeBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                     sizeof(cl_float) * siteCharge.size(), nullptr, &siteChargeError));
-  cl_mem potentialBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                    sizeof(cl_float) * (grid.chargesIncluded ? numberOfVoxels : 1),
-                                                    nullptr, &potentialError));
-  if (positionError != CL_SUCCESS || epsilonError != CL_SUCCESS || sigmaError != CL_SUCCESS ||
-      offsetError != CL_SUCCESS || freeError != CL_SUCCESS || minimumError != CL_SUCCESS ||
-      chargeError != CL_SUCCESS || shiftError != CL_SUCCESS || siteChargeError != CL_SUCCESS || potentialError != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("MolecularEnergyGridOpenCL: OpenCL clCreateBuffer failed at {}\n", __LINE__));
-  }
+  cl_mem positionBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float4) * positions.size()));
+  cl_mem epsilonBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * epsilonTimesFour.size()));
+  cl_mem sigmaBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * sigmaSquared.size()));
+  cl_mem offsetBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float4) * siteOffsets.size()));
+  cl_mem freeBuffer = made.keep(OpenCL::createBuffer(CL_MEM_WRITE_ONLY, sizeof(cl_float) * numberOfVoxels));
+  cl_mem minimumBuffer = made.keep(OpenCL::createBuffer(CL_MEM_WRITE_ONLY, sizeof(cl_float) * numberOfVoxels));
+  cl_mem chargeBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * chargeProduct.size()));
+  cl_mem shiftBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * shiftValue.size()));
+  cl_mem siteChargeBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * siteCharge.size()));
+  cl_mem potentialBuffer = made.keep(
+      OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * (grid.chargesIncluded ? numberOfVoxels : 1)));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), positionBuffer, CL_TRUE, 0,
-                             sizeof(cl_float4) * positions.size(), positions.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), epsilonBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * epsilonTimesFour.size(), epsilonTimesFour.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), sigmaBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * sigmaSquared.size(), sigmaSquared.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), offsetBuffer, CL_TRUE, 0,
-                              sizeof(cl_float4) * siteOffsets.size(), siteOffsets.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), chargeBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * chargeProduct.size(), chargeProduct.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), shiftBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * shiftValue.size(), shiftValue.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), siteChargeBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * siteCharge.size(), siteCharge.data(), 0, nullptr, nullptr);
+  OpenCL::writeBuffer(positionBuffer, sizeof(cl_float4) * positions.size(), positions.data());
+  OpenCL::writeBuffer(epsilonBuffer, sizeof(cl_float) * epsilonTimesFour.size(), epsilonTimesFour.data());
+  OpenCL::writeBuffer(sigmaBuffer, sizeof(cl_float) * sigmaSquared.size(), sigmaSquared.data());
+  OpenCL::writeBuffer(offsetBuffer, sizeof(cl_float4) * siteOffsets.size(), siteOffsets.data());
+  OpenCL::writeBuffer(chargeBuffer, sizeof(cl_float) * chargeProduct.size(), chargeProduct.data());
+  OpenCL::writeBuffer(shiftBuffer, sizeof(cl_float) * shiftValue.size(), shiftValue.data());
+  OpenCL::writeBuffer(siteChargeBuffer, sizeof(cl_float) * siteCharge.size(), siteCharge.data());
   if (grid.chargesIncluded)
   {
-    err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), potentialBuffer, CL_TRUE, 0,
-                                sizeof(cl_float) * numberOfVoxels, potential->smoothPotential.data(), 0, nullptr,
-                                nullptr);
-  }
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("MolecularEnergyGridOpenCL: OpenCL clEnqueueWriteBuffer failed at {}\n", __LINE__));
+    OpenCL::writeBuffer(potentialBuffer, sizeof(cl_float) * numberOfVoxels, potential->smoothPotential.data());
   }
 
   cl_float4 cellRow0 = {{cl_float(cell[0][0]), cl_float(cell[1][0]), cl_float(cell[2][0]), 0.0f}};
@@ -313,14 +282,8 @@ MolecularEnergyGrid MolecularEnergyGridOpenCL::compute(const PairInteractions &i
         std::format("MolecularEnergyGridOpenCL: OpenCL clEnqueueNDRangeKernel failed at {}\n", __LINE__));
   }
 
-  err = clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), freeBuffer, CL_TRUE, 0, sizeof(cl_float) * numberOfVoxels,
-                            grid.freeEnergy.data(), 0, nullptr, nullptr);
-  err |= clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), minimumBuffer, CL_TRUE, 0,
-                             sizeof(cl_float) * numberOfVoxels, grid.minimumEnergy.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("MolecularEnergyGridOpenCL: OpenCL clEnqueueReadBuffer failed at {}\n", __LINE__));
-  }
+  OpenCL::readBuffer(freeBuffer, sizeof(cl_float) * numberOfVoxels, grid.freeEnergy.data());
+  OpenCL::readBuffer(minimumBuffer, sizeof(cl_float) * numberOfVoxels, grid.minimumEnergy.data());
 
   clFinish(OpenCL::clCommandQueue.value());
 
@@ -475,14 +438,7 @@ std::vector<std::int32_t> MolecularEnergyGridOpenCL::strongestAtoms(const PairIn
 
   auto buffer = [&](cl_mem_flags flags, std::size_t bytes)
   {
-    cl_int bufferError;
-    cl_mem memory = made.keep(
-        clCreateBuffer(OpenCL::clContext.value(), flags, std::max(bytes, std::size_t{1}), nullptr, &bufferError));
-    if (bufferError != CL_SUCCESS)
-    {
-      throw std::runtime_error(
-          std::format("MolecularEnergyGridOpenCL: OpenCL clCreateBuffer failed at {}\n", __LINE__));
-    }
+    cl_mem memory = made.keep(OpenCL::createBuffer(flags, std::max(bytes, std::size_t{1})));
     return memory;
   };
 
@@ -497,31 +453,16 @@ std::vector<std::int32_t> MolecularEnergyGridOpenCL::strongestAtoms(const PairIn
   cl_mem energyBuffer = buffer(CL_MEM_READ_WRITE, sizeof(cl_float) * planeVoxels * planesPerSlab * numberOfDirections);
   cl_mem labelBuffer = buffer(CL_MEM_WRITE_ONLY, sizeof(cl_int) * numberOfVoxels);
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), positionBuffer, CL_TRUE, 0,
-                             sizeof(cl_float4) * positions.size(), positions.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), epsilonBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * epsilonTimesFour.size(), epsilonTimesFour.data(), 0, nullptr,
-                              nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), sigmaBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * sigmaSquared.size(), sigmaSquared.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), offsetBuffer, CL_TRUE, 0,
-                              sizeof(cl_float4) * siteOffsets.size(), siteOffsets.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), chargeBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * chargeProduct.size(), chargeProduct.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), shiftBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * shiftValue.size(), shiftValue.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), siteChargeBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * siteCharge.size(), siteCharge.data(), 0, nullptr, nullptr);
+  OpenCL::writeBuffer(positionBuffer, sizeof(cl_float4) * positions.size(), positions.data());
+  OpenCL::writeBuffer(epsilonBuffer, sizeof(cl_float) * epsilonTimesFour.size(), epsilonTimesFour.data());
+  OpenCL::writeBuffer(sigmaBuffer, sizeof(cl_float) * sigmaSquared.size(), sigmaSquared.data());
+  OpenCL::writeBuffer(offsetBuffer, sizeof(cl_float4) * siteOffsets.size(), siteOffsets.data());
+  OpenCL::writeBuffer(chargeBuffer, sizeof(cl_float) * chargeProduct.size(), chargeProduct.data());
+  OpenCL::writeBuffer(shiftBuffer, sizeof(cl_float) * shiftValue.size(), shiftValue.data());
+  OpenCL::writeBuffer(siteChargeBuffer, sizeof(cl_float) * siteCharge.size(), siteCharge.data());
   if (useCharges)
   {
-    err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), potentialBuffer, CL_TRUE, 0,
-                                sizeof(cl_float) * numberOfVoxels, potential->smoothPotential.data(), 0, nullptr,
-                                nullptr);
-  }
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(
-        std::format("MolecularEnergyGridOpenCL: OpenCL clEnqueueWriteBuffer failed at {}\n", __LINE__));
+    OpenCL::writeBuffer(potentialBuffer, sizeof(cl_float) * numberOfVoxels, potential->smoothPotential.data());
   }
 
   cl_float4 cellRow0 = {{cl_float(cell[0][0]), cl_float(cell[1][0]), cl_float(cell[2][0]), 0.0f}};
@@ -629,13 +570,7 @@ std::vector<std::int32_t> MolecularEnergyGridOpenCL::strongestAtoms(const PairIn
     clFinish(OpenCL::clCommandQueue.value());
   }
 
-  err = clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), labelBuffer, CL_TRUE, 0, sizeof(cl_int) * numberOfVoxels,
-                            labels.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(
-        std::format("MolecularEnergyGridOpenCL: OpenCL clEnqueueReadBuffer failed at {}\n", __LINE__));
-  }
+  OpenCL::readBuffer(labelBuffer, sizeof(cl_int) * numberOfVoxels, labels.data());
 
   clFinish(OpenCL::clCommandQueue.value());
 
