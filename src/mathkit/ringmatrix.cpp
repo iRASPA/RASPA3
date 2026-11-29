@@ -258,16 +258,13 @@ std::tuple<RingMatrix, RingMatrix, std::vector<std::size_t>> RingMatrix::Hermite
   // Extract the necessary matrices
   RingMatrix TT = RingMatrix(_rows, _rows, 0);
 
-  // The rows of the padded matrix are the top border (0), the r - 1 pivot rows of A (1 .. r-1), the bottom border
-  // pivot (r), and the remaining rows of A (r+1 .. rows+1): TT holds the rows of A, without the border pivot.
-  if (r > 1)
-  {
-    TT.assignSubmatrix(0, 0, T.submatrix(1, 1, r - 1, _rows));
-  }
-  if (_rows + 1 > r)
-  {
-    TT.assignSubmatrix(r - 1, 0, T.submatrix(r + 1, 1, _rows + 1 - r, _rows));
-  }
+  // The inner block of the padded transformation, rows and columns 1 .. rows: the same rows as the block of the
+  // padded matrix that is returned as H below, so that T A = H holds row by row, and a unimodular matrix (the
+  // border rows and columns of the padded transformation are those of the identity up to the pivot of the bottom
+  // border). Leaving out the row of the bottom-border pivot and taking the last row of the padded transformation
+  // in its place also gave T A = H, both rows belonging to zero rows of H, but a T that is no change of basis: its
+  // determinant was not +1 or -1 for most matrices with more rows than their rank, and for some of full rank.
+  TT.assignSubmatrix(0, 0, T.submatrix(1, 1, _rows, _rows));
   RingMatrix AA = Apad.submatrix(1, 1, _rows, _columns);
 
   // Extract rank profile  FIX

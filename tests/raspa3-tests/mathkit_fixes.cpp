@@ -375,6 +375,60 @@ TEST(MATHKIT_FIXES, hermite_and_smith_normal_forms_transform_the_matrix)
   }
 }
 
+// The transformation of the Hermite normal form is unimodular: an integer matrix of determinant +1 or -1, a change
+// of basis of the lattice. T A = H alone does not say so (a row of T that belongs to a zero row of H can be replaced
+// by any vector of the left null space, or scaled, and T A = H still holds): the extraction that left out the row
+// of the border pivot and took the last row of the padded transformation instead gave such a T for most inputs.
+TEST(MATHKIT_FIXES, hermite_normal_form_transformation_is_unimodular)
+{
+  // fraction-free (Bareiss) determinant in 128 bits
+  const auto determinant = [](const RingMatrix& matrix)
+  {
+    const std::size_t n = matrix.rows();
+    std::vector<__int128> m(n * n);
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j) m[i * n + j] = matrix(i, j);
+    __int128 previous = 1;
+    int sign = 1;
+    for (std::size_t k = 0; k + 1 < n; ++k)
+    {
+      if (m[k * n + k] == 0)
+      {
+        std::size_t swap = k + 1;
+        while (swap < n && m[swap * n + k] == 0) ++swap;
+        if (swap == n) return static_cast<long long>(0);
+        for (std::size_t j = 0; j < n; ++j) std::swap(m[k * n + j], m[swap * n + j]);
+        sign = -sign;
+      }
+      for (std::size_t i = k + 1; i < n; ++i)
+        for (std::size_t j = k + 1; j < n; ++j)
+          m[i * n + j] = (m[i * n + j] * m[k * n + k] - m[i * n + k] * m[k * n + j]) / previous;
+      previous = m[k * n + k];
+    }
+    return static_cast<long long>(sign * m[n * n - 1]);
+  };
+
+  std::srand(23);
+  std::vector<RingMatrix> inputs{RingMatrix(3, 2, {{2, 4}, {1, 2}, {3, 6}}), RingMatrix(3, 3, {{1, 2, 3}, {2, 4, 6}, {0, 0, 0}}),
+                                 RingMatrix(2, 2, {{0, 0}, {0, 0}})};
+  for (std::size_t trial = 0; trial < 300; ++trial)
+  {
+    inputs.push_back(RingMatrix::createRandomRingMatrix(3, 3, 4));
+    inputs.push_back(RingMatrix::createRandomRingMatrix(9, 3, 3));
+    inputs.push_back(RingMatrix::createRandomRingMatrix(3, 5, 3));
+  }
+  std::size_t notUnimodular = 0;
+  for (const RingMatrix& input : inputs)
+  {
+    RingMatrix A = input;
+    const auto [T, H, rankProfile] = A.HermiteNormalForm();
+    ASSERT_EQ(T * input, H);
+    const long long det = determinant(T);
+    if (det != 1 && det != -1) ++notUnimodular;
+  }
+  EXPECT_EQ(notUnimodular, 0uz) << "of " << inputs.size() << " matrices";
+}
+
 TEST(MATHKIT_FIXES, random_ring_matrix_spans_both_signs)
 {
   std::srand(7);
