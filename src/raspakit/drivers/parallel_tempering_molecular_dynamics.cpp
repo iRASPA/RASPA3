@@ -112,7 +112,8 @@ static void refreshKineticAndExtendedEnergies(System& system)
   }
   if (system.thermobarostat.has_value())
   {
-    system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
+    system.runningEnergies.thermobarostatEnergy =
+        system.thermobarostat->energy(system.simulationBox.volume, system.simulationBox.cell);
   }
 }
 

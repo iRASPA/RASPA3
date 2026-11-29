@@ -1556,6 +1556,40 @@ TEST(INPUT_READER, conventional_gibbs_cfcmc_needs_exactly_two_boxes)
   }
 }
 
+// The Gibbs volume move of a system scales its neighbour as well. Given on the first box only, the refusal of an
+// automatic Coulomb cut-off under a finite-cutoff charge method (the self energy of the transferred charged
+// molecules then follows the box) looked at the second box's own probability and let the pair through.
+TEST(INPUT_READER, gibbs_volume_of_the_partner_box_is_refused_with_an_automatic_coulomb_cut_off)
+{
+  TemporaryDirectory workspace;
+  std::string forceField(input_reader_fixtures::kBoxForceFieldJson);
+  const std::string uncharged = "\"charge\" :  0.0";
+  ASSERT_NE(forceField.find(uncharged), std::string::npos);
+  forceField.replace(forceField.find(uncharged), uncharged.size(), "\"charge\" :  0.5");
+  const std::string mixingRule = "\"MixingRule\"";
+  ASSERT_NE(forceField.find(mixingRule), std::string::npos);
+  forceField.insert(forceField.find(mixingRule), "\"CutOffCoulomb\" : \"auto\",\n  ");
+  workspace.write("force_field.json", forceField);
+  workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  ScopedCurrentPath currentPath(workspace.path());
+
+  auto gibbsInput = [](std::string_view secondChargeMethod)
+  {
+    nlohmann::json input = readNVTExample();
+    input["SimulationType"] = "MonteCarlo";
+    input["Systems"][0].erase("Ensemble");
+    input["Systems"][0].erase("ComputeMSD");
+    input["Systems"][1] = input["Systems"][0];
+    input["Systems"][0]["GibbsVolumeMoveProbability"] = 0.1;
+    input["Systems"][1]["ChargeMethod"] = std::string(secondChargeMethod);
+    input["Components"][0]["GibbsSwapCBMCProbability"] = 0.5;
+    input["Components"][0]["CreateNumberOfMolecules"] = nlohmann::json::array({10, 10});
+    return input;
+  };
+  EXPECT_NE(refusalOf(gibbsInput("Wolf"), "gibbs_volume_partner_wolf", workspace.path()).find("automatic Coulomb"),
+            std::string::npos);
+}
+
 // The swap of replica-exchange molecular dynamics is the canonical one: a replica without a thermostat keeps the
 // energy it started with between the swaps and is at no temperature of the ladder.
 TEST(INPUT_READER, replica_exchange_molecular_dynamics_needs_a_thermostat)

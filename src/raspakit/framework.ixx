@@ -17,6 +17,8 @@ import simulationbox;
 import property_widom;
 import connectivity_table;
 import intra_molecular_potentials;
+import van_der_waals_potential;
+import coulomb_potential;
 import molecule;
 export import fragment;
 import json;
@@ -75,6 +77,13 @@ export struct FrameworkIntraMolecularImageShifts
   /// (Framework::nonBondedPairImages); the shifts above are those of the positions the list was made for.
   bool vanDerWaalsReplicated{false};
   bool coulombsReplicated{false};
+  /// The minimum-image pair lists (and shifts) the replicated lists replaced, restored when the cell is again at
+  /// least twice the cutoff (a variable-cell minimization that grows past it kept the pruned list of a compressed
+  /// step otherwise).
+  std::vector<VanDerWaalsPotential> unreplicatedVanDerWaals{};
+  std::vector<std::array<int3, 2>> unreplicatedVanDerWaalsImages{};
+  std::vector<CoulombPotential> unreplicatedCoulombs{};
+  std::vector<std::array<int3, 2>> unreplicatedCoulombImages{};
 };
 
 /**
@@ -254,6 +263,14 @@ export struct Framework
   std::vector<std::array<int3, 2>> nonBondedPairImages(bool coulombs, const SimulationBox& box,
                                                        std::span<const Atom> atoms) const;
 
+  /// Whether every bonded 1-2, 1-3 and 1-4 path of the connectivity (the sum of the minimum-image bond vectors along
+  /// it) is shorter than half the smallest perpendicular width of \p box. The exclusions and the 1-4 scaling are
+  /// keyed on the pair of atoms and applied at its minimum image; that is the image the path reaches only when the
+  /// path is that short. In a cell of a few atoms a longer path can end at another image of its partner, at another
+  /// image of its own start (a ring through the boundary), or two paths can end at two images of one atom, and the
+  /// true covalent partner was then counted as a full non-bonded pair while a non-bonded image was excluded.
+  bool bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) const;
+
   /**
    * Reads type-based intramolecular definitions and expands them over the framework supercell.
    */
@@ -286,6 +303,15 @@ export struct Framework
   std::size_t numberOfMobileAtoms() const;
 
   bool hasMobileAtoms() const { return numberOfMobileAtoms() > 0; }
+
+  /// Whether the non-bonded pairs are a periodic-image list (regenerateVanDerWaalsImageList) for a cell narrower than
+  /// twice a cutoff. That list holds the images inside the cutoff at the geometry it was made for, and is exact for
+  /// the minimization, which rebuilds it after every step; the dynamics (MD, hybrid MC) does not, and a pair that
+  /// came inside the cutoff later was missing from the energy and the forces.
+  bool hasReplicatedNonBondedPairs() const
+  {
+    return intraMolecularImageShifts.vanDerWaalsReplicated || intraMolecularImageShifts.coulombsReplicated;
+  }
 
   std::size_t numberOfRigidGroups() const { return rigidGroupCount; }
 

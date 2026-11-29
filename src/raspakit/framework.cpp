@@ -999,6 +999,22 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
   const double cutOffCoulomb = forceField.cutOffCoulomb;
   const bool replicateVanDerWaals = smallestWidth < 2.0 * cutOffFrameworkVDW;
   const bool replicateCoulomb = forceField.useCharge && cutOffCoulomb > 0.0 && smallestWidth < 2.0 * cutOffCoulomb;
+  // A list replicated for an earlier, narrower cell goes back to the minimum-image list it replaced once the cell
+  // no longer needs it (a variable-cell minimization that grew past twice the cutoff kept the pruned list of the
+  // compressed step for the rest of the run, the elastic constants, normal modes and phonons).
+  FrameworkIntraMolecularImageShifts& shifts = intraMolecularImageShifts;
+  if (!replicateVanDerWaals && shifts.vanDerWaalsReplicated)
+  {
+    intraMolecularPotentials.vanDerWaals = shifts.unreplicatedVanDerWaals;
+    shifts.vanDerWaals = shifts.unreplicatedVanDerWaalsImages;
+    shifts.vanDerWaalsReplicated = false;
+  }
+  if (!replicateCoulomb && shifts.coulombsReplicated)
+  {
+    intraMolecularPotentials.coulombs = shifts.unreplicatedCoulombs;
+    shifts.coulombs = shifts.unreplicatedCoulombImages;
+    shifts.coulombsReplicated = false;
+  }
   // A single minimum image already covers the cutoff; keep the construction-time list untouched.
   if (!replicateVanDerWaals && !replicateCoulomb) return;
 
@@ -1135,15 +1151,26 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
 
   if (replicateVanDerWaals)
   {
+    // the first replication keeps the minimum-image list it replaces (later ones replace a replicated list)
+    if (!shifts.vanDerWaalsReplicated)
+    {
+      shifts.unreplicatedVanDerWaals = std::move(intraMolecularPotentials.vanDerWaals);
+      shifts.unreplicatedVanDerWaalsImages = std::move(shifts.vanDerWaals);
+    }
     intraMolecularPotentials.vanDerWaals = std::move(vanDerWaals);
-    intraMolecularImageShifts.vanDerWaals = std::move(vanDerWaalsImages);
-    intraMolecularImageShifts.vanDerWaalsReplicated = true;
+    shifts.vanDerWaals = std::move(vanDerWaalsImages);
+    shifts.vanDerWaalsReplicated = true;
   }
   if (replicateCoulomb)
   {
+    if (!shifts.coulombsReplicated)
+    {
+      shifts.unreplicatedCoulombs = std::move(intraMolecularPotentials.coulombs);
+      shifts.unreplicatedCoulombImages = std::move(shifts.coulombs);
+    }
     intraMolecularPotentials.coulombs = std::move(coulombs);
-    intraMolecularImageShifts.coulombs = std::move(coulombImages);
-    intraMolecularImageShifts.coulombsReplicated = true;
+    shifts.coulombs = std::move(coulombImages);
+    shifts.coulombsReplicated = true;
   }
 }
 
@@ -1164,6 +1191,49 @@ std::vector<std::array<int3, 2>> Framework::nonBondedPairImages(bool coulombs, c
     images[index] = {int3{}, periodicImageShift(box, currentAtoms[ids[0]].position, currentAtoms[ids[1]].position)};
   }
   return images;
+}
+
+bool Framework::bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) const
+{
+  if (connectivityTable.table.empty()) return true;
+  const double3 widths = box.perpendicularWidths();
+  const double halfSmallestWidth = 0.5 * std::min({widths.x, widths.y, widths.z});
+  const double halfSmallestWidthSquared = halfSmallestWidth * halfSmallestWidth;
+  const auto bondVector = [&](std::size_t from, std::size_t to)
+  { return box.applyPeriodicBoundaryConditions(atoms[to].position - atoms[from].position); };
+  const auto isShort = [&](const double3& path) { return double3::dot(path, path) < halfSmallestWidthSquared; };
+
+  std::vector<std::vector<std::size_t>> neighbors(atoms.size());
+  for (std::size_t atom = 0; atom < atoms.size(); ++atom)
+  {
+    neighbors[atom] = connectivityTable.findAllNeighbors(atom);
+  }
+  for (std::size_t b = 0; b < atoms.size(); ++b)
+  {
+    for (const std::size_t a : neighbors[b])
+    {
+      // 1-2
+      if (!isShort(bondVector(b, a))) return false;
+      // 1-3: a-b-c
+      for (const std::size_t c : neighbors[b])
+      {
+        if (c <= a) continue;
+        if (!isShort(bondVector(a, b) + bondVector(b, c))) return false;
+      }
+      // 1-4: a-b-c-d, also with d == a (a ring that closes through the boundary ends at an image of its own start,
+      // a path of the length of a lattice vector; a ring inside the cell closes with a path of zero length)
+      for (const std::size_t c : neighbors[b])
+      {
+        if (c == a) continue;
+        for (const std::size_t d : neighbors[c])
+        {
+          if (d == b) continue;
+          if (!isShort(bondVector(a, b) + bondVector(b, c) + bondVector(c, d))) return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 void Framework::makeSuperCell()
@@ -1534,6 +1604,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Framew
   archive << c.intraMolecularImageShifts.coulombs;
   archive << c.intraMolecularImageShifts.vanDerWaalsReplicated;
   archive << c.intraMolecularImageShifts.coulombsReplicated;
+  archive << c.intraMolecularImageShifts.unreplicatedVanDerWaals;
+  archive << c.intraMolecularImageShifts.unreplicatedVanDerWaalsImages;
+  archive << c.intraMolecularImageShifts.unreplicatedCoulombs;
+  archive << c.intraMolecularImageShifts.unreplicatedCoulombImages;
 
   archive << c.groups;
   archive << c.atomGroupIds;
@@ -1607,6 +1681,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Framework& c
   archive >> c.intraMolecularImageShifts.coulombs;
   archive >> c.intraMolecularImageShifts.vanDerWaalsReplicated;
   archive >> c.intraMolecularImageShifts.coulombsReplicated;
+  archive >> c.intraMolecularImageShifts.unreplicatedVanDerWaals;
+  archive >> c.intraMolecularImageShifts.unreplicatedVanDerWaalsImages;
+  archive >> c.intraMolecularImageShifts.unreplicatedCoulombs;
+  archive >> c.intraMolecularImageShifts.unreplicatedCoulombImages;
 
   archive >> c.groups;
   archive >> c.atomGroupIds;

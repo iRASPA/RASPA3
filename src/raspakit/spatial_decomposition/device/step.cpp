@@ -176,7 +176,31 @@ std::string deviceUnavailableReason(PairDevice device)
 
 DeviceStep::~DeviceStep()
 {
-  if (context) unmapHost();
+  // an exception may abort a step with device-to-host reads in flight: complete them while the host vectors (of
+  // this step, the mesh, the bonded terms and the polymer overlay) are still alive
+  drain();
+  if (context)
+  {
+    try
+    {
+      unmapHost();
+    }
+    catch (...)
+    {
+    }
+  }
+}
+
+void DeviceStep::drain() noexcept
+{
+  if (!context) return;
+  try
+  {
+    context->finish();
+  }
+  catch (...)
+  {
+  }
 }
 
 bool DeviceStep::available(PairDevice device) { return deviceAvailable(device); }
@@ -192,6 +216,8 @@ bool DeviceStep::supportsBonded(const System& system, std::string& reason)
 
 void DeviceStep::initialize(PairDevice device)
 {
+  // the mesh, bonded and polymer host buffers are replaced below: no read may still target them
+  drain();
   if (context) unmapHost();
   // the buffers and kernels belong to the old context: release them first
   mesh = DeviceMesh{};
@@ -782,7 +808,12 @@ void DeviceStep::enqueuePairs()
 
 void DeviceStep::enqueueMesh() { mesh.enqueue(positionBuffer.get(), forceBuffer.get(), true); }
 
-void DeviceStep::enqueueBonded() { bonded.enqueue(relativeBuffer.get(), slotAtomBuffer.get(), forceBuffer.get()); }
+void DeviceStep::enqueueBonded()
+{
+  // the box of the pair kernel (updateParameters ran for this step): the minimum image of the scaled pairs
+  bonded.setBox(parameters.cell, parameters.inverseCell, parameters.orthorhombic);
+  bonded.enqueue(relativeBuffer.get(), slotAtomBuffer.get(), forceBuffer.get());
+}
 
 void DeviceStep::enqueuePolymer()
 {

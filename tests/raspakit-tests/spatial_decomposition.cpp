@@ -1073,6 +1073,40 @@ TEST(spatial_decomposition, engine_cluster_kernel_double_matches_scalar_rigid_wa
                                {.vdw = 1e-10, .charge = 1e-9, .total = 1e-9, .gradient = 1e-9, .pressure = 1e-9});
 }
 
+// Two sites of no van der Waals strength (the water hydrogens: epsilon 0) on one point, in different molecules:
+// the pair contributes nothing, as in potentialVDW, instead of 0 * (inf - inf) at rr = 0 in the fast kernels.
+TEST(spatial_decomposition, engine_fast_kernels_skip_coincident_sites_of_no_strength)
+{
+  ForceField forceField = makeWaterForceField();
+  forceField.useCharge = false;
+  Component water = makeWater(forceField);
+  System system =
+      System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e5, 1.0, {}, {water}, {}, {343}, 5);
+  RandomNumber random(29);
+  randomizeConfiguration(system, random);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  atoms[4].position = atoms[1].position;  // a hydrogen of molecule 1 on a hydrogen of molecule 0
+
+  SpatialDecompositionSettings scalar = settingsFor(1);
+  SpatialDecompositionSettings cluster = settingsFor(1);
+  cluster.clusterKernelForDouble = true;
+  SpatialDecompositionSettings mixed = settingsFor(1);
+  mixed.pairPrecision = PairPrecision::Mixed;
+  for (const SpatialDecompositionSettings& settings : {scalar, cluster, mixed})
+  {
+    SpatialDecompositionForceEngine engine(settings);
+    engine.initialize(system);
+    ASSERT_TRUE(engine.usesFastKernel());
+    const RunningEnergy energy = engine.computeGradients(system, true);
+    const std::string vdw = std::to_string(energy.moleculeMoleculeVDW);
+    EXPECT_EQ(vdw.find("nan"), std::string::npos) << vdw;
+    EXPECT_EQ(vdw.find("inf"), std::string::npos) << vdw;
+    const std::string gradient = std::to_string(rmsNorm(gradientsOf(system)));
+    EXPECT_EQ(gradient.find("nan"), std::string::npos) << gradient;
+    EXPECT_EQ(gradient.find("inf"), std::string::npos) << gradient;
+  }
+}
+
 TEST(spatial_decomposition, engine_mixed_precision_agrees_with_double_rigid_water)
 {
   // Single-precision pair geometry (positions within ~25 Angstrom of the sub-domain origin, so about 2e-6
@@ -1269,6 +1303,79 @@ TEST_P(SpatialDecompositionDevice, engine_device_keeps_a_non_lennard_jones_1_4_p
     engine.initialize(system);
     const RunningEnergy energy = engine.computeGradients(system, false);
     EXPECT_NEAR(energy.intraVDW, reference, 1e-4 * std::abs(reference)) << "Morse " << morse14;
+  }
+}
+
+// A scaled (1-4) pair of a molecule that reaches past half the box (a long chain, a macrocycle): the host evaluates
+// it at the minimum image and adds the image-shift part of its virial, (dr - (r_A - r_B)) (x) g_A. The device
+// bonded kernel took the stored separation (here beyond the cutoff, so no energy at all) and no strain.
+TEST_P(SpatialDecompositionDevice, engine_device_scaled_pair_takes_the_minimum_image_and_its_virial)
+{
+  const PairDevice pairDevice = GetParam();
+  if (!DeviceStep::available(pairDevice)) GTEST_SKIP() << "no " << pairDeviceName(pairDevice) << " device";
+
+  ForceField forceField({{"M", false, 16.0, 0.0, 0.0, 8, false}}, {{100.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, true, false, false);
+  std::vector<Atom> sites;
+  for (std::size_t i = 0; i < 4; ++i)
+  {
+    sites.push_back(Atom(double3(5.0 * static_cast<double>(i), 0.0, 0.0), 0.0, 1.0, 0, 0, 0, false, false));
+  }
+  // a bonded chain without bonded terms: its end atoms are the only non-excluded pair, scaled by one half
+  ConnectivityTable connectivity(4);
+  for (std::size_t i = 0; i + 1 < 4; ++i)
+  {
+    connectivity[i, i + 1] = true;
+    connectivity[i + 1, i] = true;
+  }
+  Component chain(forceField, "chain", 64.0, 1.0e6, 0.011, sites, connectivity, Potentials::IntraMolecularPotentials{},
+                  0, 0);
+  chain.rigid = false;
+  chain.buildFragmentGraph({});
+  chain.intra14VanDerWaalsScaling = 0.5;
+  chain.buildIntraMolecularNonBondedPairs(forceField);
+  ASSERT_EQ(chain.intraMolecularPotentials.exclusions.scaledPairs.size(), 1uz);
+
+  // box 20 A (cutoff 8 + skin 1 fits in half of it); the stored 1-4 separation is 15.1 A, beyond the cutoff, its
+  // minimum image about 5.3 A (off-axis, so that the image-shift virial has off-diagonal elements)
+  for (const bool triclinic : {false, true})
+  {
+    const SimulationBox box = triclinic ? SimulationBox(20.0, 20.0, 20.0, 90.0 * std::numbers::pi / 180.0,
+                                                        100.0 * std::numbers::pi / 180.0,
+                                                        95.0 * std::numbers::pi / 180.0)
+                                        : SimulationBox(20.0, 20.0, 20.0);
+    System system(forceField, box, false, 300.0, 1.0e4, 1.0, std::nullopt, {chain}, {}, {1}, 5);
+    std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+    atoms[0].position = double3(1.0, 10.0, 10.0);
+    atoms[1].position = double3(6.0, 10.5, 10.0);
+    atoms[2].position = double3(11.0, 11.0, 10.5);
+    atoms[3].position = double3(16.0, 11.5, 11.0);
+
+    SpatialDecompositionSettings hostSettings = settingsFor(1);
+    hostSettings.pairDevice = pairDevice;
+    hostSettings.deviceMesh = false;
+    hostSettings.deviceBonded = false;
+    SpatialDecompositionForceEngine host(hostSettings);
+    host.initialize(system);
+    EXPECT_FALSE(host.usesDeviceBonded());
+    const RunningEnergy hostEnergy = host.computeGradients(system, true);
+    const std::vector<double3> hostGradient = gradientsOf(system);
+    ASSERT_NE(hostEnergy.intraVDW, 0.0) << "triclinic " << triclinic;
+
+    SpatialDecompositionSettings settings = hostSettings;
+    settings.deviceBonded = true;
+    SpatialDecompositionForceEngine device(settings);
+    device.initialize(system);
+    ASSERT_TRUE(device.usesDeviceBonded());
+    const RunningEnergy energy = device.computeGradients(system, true);
+    const std::vector<double3> gradient = gradientsOf(system);
+
+    EXPECT_NEAR(energy.intraVDW, hostEnergy.intraVDW, 1e-5 * std::abs(hostEnergy.intraVDW)) << "triclinic " << triclinic;
+    EXPECT_LT(rmsDifference(gradient, hostGradient), 1e-5 * rmsNorm(hostGradient)) << "triclinic " << triclinic;
+    EXPECT_GT(maxAbs(host.molecularPressureTensor()), 0.0);
+    EXPECT_LT(maxAbsDifference(device.molecularPressureTensor(), host.molecularPressureTensor()),
+              1e-5 * maxAbs(host.molecularPressureTensor()))
+        << "triclinic " << triclinic;
   }
 }
 

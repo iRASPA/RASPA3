@@ -317,6 +317,11 @@ double Thermobarostat::energy(double volume) const
   return result;
 }
 
+double Thermobarostat::energy(double volume, const double3x3& cell) const
+{
+  return energy(volume) + cellMeasurePotential(cell, cellType, monoclinicAngle, temperature);
+}
+
 void Thermobarostat::reverseMomenta()
 {
   logVolumeVelocity = -logVolumeVelocity;
@@ -361,11 +366,62 @@ double3x3 projectCellTensor(const double3x3& tensor, CellMinimizationType type, 
   std::unreachable();
 }
 
+// With hdot = V_g h restricted to an upper-triangular h (and V_g), d ln h_ii / dt = v_ii and the phase-space
+// compressibility of the cell is sum_i n_i v_ii, n_i the number of moving entries in row i of h: (3, 2, 1) for
+// RegularUpperTriangle, where the full cell (Regular) has 3 Tr V_g. The cell then carries the measure
+// prod_i h_ii^-n_i instead of the V^-3 of the full cell, and the QR Jacobian dh_full = dQ h11^2 h22 dh_upper says
+// what the upper-triangular cell has to sample to match the full one: the dynamics lacks the weight
+// prod_i h_ii^c_i, c = (2, 0, -2), i.e. the potential -k_B T sum_i c_i ln h_ii with the cell force
+// -(dPhi/dh) h^T = diag(c_i k_B T) (its lower-triangle part is projected out). The upper-triangular monoclinic cell
+// moves (2, 1, 1) (Alpha: (1, 2, 1)) entries per row where its symmetric counterpart, after the QR of the sheared
+// plane, has (1, 2, 1) (Alpha and Beta: (1, 1, 2)): c = +1 on the first and -1 on the second axis of the shear plane.
+// The coefficients assume the canonical cell of the chosen monoclinic angle (the two other angles at 90 degrees).
+double3 cellMeasureCoefficients(CellMinimizationType type, MonoclinicAngleType angle)
+{
+  switch (type)
+  {
+    case CellMinimizationType::RegularUpperTriangle:
+      return double3(2.0, 0.0, -2.0);
+    case CellMinimizationType::MonoclinicUpperTriangle:
+      switch (angle)
+      {
+        case MonoclinicAngleType::Alpha:
+          return double3(0.0, 1.0, -1.0);
+        case MonoclinicAngleType::Beta:
+          return double3(1.0, 0.0, -1.0);
+        case MonoclinicAngleType::Gamma:
+          return double3(1.0, -1.0, 0.0);
+      }
+      std::unreachable();
+    default:
+      return double3(0.0, 0.0, 0.0);
+  }
+}
+
+double3x3 cellMeasureStress(CellMinimizationType type, MonoclinicAngleType angle, double temperature)
+{
+  const double3 coefficients = cellMeasureCoefficients(type, angle);
+  const double thermalEnergy = Units::KB * temperature;
+  return double3x3(coefficients.x * thermalEnergy, coefficients.y * thermalEnergy, coefficients.z * thermalEnergy);
+}
+
+double cellMeasurePotential(const double3x3& cell, CellMinimizationType type, MonoclinicAngleType angle,
+                            double temperature)
+{
+  const double3 coefficients = cellMeasureCoefficients(type, angle);
+  if (coefficients.x == 0.0 && coefficients.y == 0.0 && coefficients.z == 0.0) return 0.0;
+  return -Units::KB * temperature *
+         (coefficients.x * std::log(std::abs(cell.ax)) + coefficients.y * std::log(std::abs(cell.by)) +
+          coefficients.z * std::log(std::abs(cell.cz)));
+}
+
 double3x3 cellForce(const double3x3& configurationalVirial, const double3x3& kineticStress, double volume,
-                    double externalPressure, double mass, CellMinimizationType type, MonoclinicAngleType angle)
+                    double externalPressure, double mass, double temperature, CellMinimizationType type,
+                    MonoclinicAngleType angle)
 {
   double3x3 force = configurationalVirial + kineticStress -
-                    double3x3(externalPressure * volume, externalPressure * volume, externalPressure * volume);
+                    double3x3(externalPressure * volume, externalPressure * volume, externalPressure * volume) +
+                    cellMeasureStress(type, angle, temperature);
   return (1.0 / mass) * projectCellTensor(force, type, angle);
 }
 

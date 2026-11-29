@@ -30,6 +30,13 @@ import molecular_dynamics;
 import thermostat;
 import property_elastic_constants_fluctuation;
 import write_lammps_data;
+import int3;
+import framework;
+import reaction;
+import randomnumbers;
+import running_energy;
+import mc_moves_gibbs_swap_cfcmc;
+import mc_moves_gibbs_conventional_cfcmc;
 
 // A light rigid body whose moments lie between the zero thresholds of the two counts: the inverse inertia zeroes an
 // axis below max(1e-2, S) * 1e-5, and the degrees of freedom were counted against S * 1e-5, or against 1e-5 when the
@@ -326,4 +333,129 @@ TEST(SIMULATION_SETUP_FIXES, drivers_without_systems_and_writers_without_an_inte
   EXPECT_THROW((MonteCarlo(schedule, std::vector<System>{}, 47uz, 5, false)), std::invalid_argument);
   EXPECT_THROW((MolecularDynamics(schedule, std::vector<System>{}, 47uz, 5, false)), std::invalid_argument);
   EXPECT_THROW(WriteLammpsData(0, 0), std::invalid_argument);
+}
+
+namespace
+{
+System makeGibbsTestSystem(std::vector<Move::Types> movesPerComponent, std::size_t numberOfLambdaBins = 21uz)
+{
+  const ForceField forceField({{"CH4", false, 16.04246, 0.0, 0.0, 6, false}}, {VDWParameters(158.5, 3.72)},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  std::vector<Component> components;
+  std::vector<std::size_t> initialNumberOfMolecules;
+  for (std::size_t componentId = 0uz; componentId < movesPerComponent.size(); ++componentId)
+  {
+    MCMoveProbabilities probabilities;
+    probabilities.setProbability(Move::Types::Translation, 1.0);
+    if (movesPerComponent[componentId] != Move::Types::Translation)
+    {
+      probabilities.setProbability(movesPerComponent[componentId], 1.0);
+    }
+    components.push_back(Component(forceField, std::format("methane{}", componentId), 190.564, 4599200, 0.01142,
+                                   {Atom({0, 0, 0}, 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5,
+                                   numberOfLambdaBins, probabilities, std::nullopt, false));
+    initialNumberOfMolecules.push_back(3uz);
+  }
+  return System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, components, {},
+                initialNumberOfMolecules, 5);
+}
+}  // namespace
+
+// The serial Gibbs CFCMC swap of a component indexes the fractional molecule of that component in both boxes. Enabled
+// on component 0 in the first box and on component 1 in the second, the second box held no fractional molecule of
+// component 0 (and the first none of component 1): the move read past the molecules of the box. The driver refuses
+// the setup, and the move itself leaves such a pair alone.
+TEST(SIMULATION_SETUP_FIXES, gibbs_swap_cfcmc_needs_the_fractional_molecule_in_both_boxes)
+{
+  std::vector<System> systems{makeGibbsTestSystem({Move::Types::GibbsSwapCFCMC, Move::Types::Translation}),
+                              makeGibbsTestSystem({Move::Types::Translation, Move::Types::GibbsSwapCFCMC})};
+  ASSERT_EQ(systems[0].numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[0], 1uz);
+  ASSERT_EQ(systems[1].numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[0], 0uz);
+
+  {
+    MonteCarlo mc(SimulationSchedule{1, 0, 0, 0, 1000, 10000, 5000, 5000}, systems, 7uz, 5, false);
+    EXPECT_THROW(mc.setup(), std::runtime_error);
+  }
+
+  systems[1].setContainsTheFractionalMolecules(false);
+  const std::size_t moleculesA = systems[0].numberOfMoleculesPerComponent[0];
+  const std::size_t moleculesB = systems[1].numberOfMoleculesPerComponent[0];
+  RandomNumber random(11);
+  std::size_t fractionalMoleculeSystem = 0uz;
+  for (std::size_t attempt = 0uz; attempt < 50uz; ++attempt)
+  {
+    EXPECT_FALSE(MC_Moves::GibbsSwapMove_CFCMC(random, systems[0], systems[1], 0uz, fractionalMoleculeSystem)
+                     .has_value());
+  }
+  EXPECT_EQ(systems[0].numberOfMoleculesPerComponent[0], moleculesA);
+  EXPECT_EQ(systems[1].numberOfMoleculesPerComponent[0], moleculesB);
+
+  // consistent boxes are accepted by the driver
+  std::vector<System> consistent{makeGibbsTestSystem({Move::Types::GibbsSwapCFCMC, Move::Types::Translation}),
+                                 makeGibbsTestSystem({Move::Types::GibbsSwapCFCMC, Move::Types::Translation})};
+  MonteCarlo mc(SimulationSchedule{1, 0, 0, 0, 1000, 10000, 5000, 5000}, consistent, 7uz, 5, false);
+  EXPECT_NO_THROW(mc.setup());
+}
+
+// Among three boxes the serial swap starts its active fractional molecule in the first: enabled on the component in
+// the second and third box only, no box held it and the move never did anything.
+TEST(SIMULATION_SETUP_FIXES, gibbs_swap_cfcmc_among_three_boxes_needs_the_fractional_molecule_in_every_box)
+{
+  std::vector<System> systems{makeGibbsTestSystem({Move::Types::Translation}),
+                              makeGibbsTestSystem({Move::Types::GibbsSwapCFCMC}),
+                              makeGibbsTestSystem({Move::Types::GibbsSwapCFCMC})};
+  MonteCarlo mc(SimulationSchedule{1, 0, 0, 0, 1000, 10000, 5000, 5000}, systems, 7uz, 5, false);
+  EXPECT_THROW(mc.setup(), std::runtime_error);
+}
+
+// The conventional Gibbs CFCMC move keeps a fractional molecule in each box. On a single lambda bin both bins are zero
+// and the sum rule of the pair holds whether or not the second box has the molecule: without it the move indexed it
+// past the molecules of the box.
+TEST(SIMULATION_SETUP_FIXES, gibbs_conventional_cfcmc_needs_the_fractional_molecule_in_both_boxes)
+{
+  std::vector<System> systems{makeGibbsTestSystem({Move::Types::GibbsConventionalCFCMC}, 1uz),
+                              makeGibbsTestSystem({Move::Types::Translation}, 1uz)};
+  ASSERT_EQ(systems[0].numberOfGibbsFractionalMoleculesPerComponent_CFCMC[0], 1uz);
+  ASSERT_EQ(systems[1].numberOfGibbsFractionalMoleculesPerComponent_CFCMC[0], 0uz);
+
+  {
+    MonteCarlo mc(SimulationSchedule{1, 0, 0, 0, 1000, 10000, 5000, 5000}, systems, 7uz, 5, false);
+    EXPECT_THROW(mc.setup(), std::runtime_error);
+  }
+
+  const std::size_t moleculesA = systems[0].numberOfMoleculesPerComponent[0];
+  const std::size_t moleculesB = systems[1].numberOfMoleculesPerComponent[0];
+  RandomNumber random(13);
+  for (std::size_t attempt = 0uz; attempt < 20uz; ++attempt)
+  {
+    EXPECT_FALSE(MC_Moves::GibbsConventionalCFCMCMove(random, systems[0], systems[1], 0uz).has_value());
+    EXPECT_FALSE(MC_Moves::GibbsConventionalCFCMCMove(random, systems[1], systems[0], 0uz).has_value());
+  }
+  EXPECT_EQ(systems[0].numberOfMoleculesPerComponent[0], moleculesA);
+  EXPECT_EQ(systems[1].numberOfMoleculesPerComponent[0], moleculesB);
+}
+
+// A cation that takes part in a reaction changes its count with the reaction moves: it is part of the adsorbed
+// phase, not of the framework ('swappable' leaves reaction participants out, and the cation counted in the mass).
+TEST(SIMULATION_SETUP_FIXES, reacting_cations_are_not_framework_mass)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const Framework itq29 = Framework::makeITQ29(forceField, int3(1, 1, 1));
+  Component reactant = Component::makeMethane(forceField, 0);
+  reactant.type = Component::Type::Cation;
+  Component product = Component::makeMethane(forceField, 1);
+  product.name = "product";
+  product.type = Component::Type::Cation;
+
+  System system(forceField, std::nullopt, false, 300.0, 1e4, 1.0, {itq29}, {reactant, product}, {}, {2, 0}, 5);
+  ASSERT_TRUE(system.framework.has_value());
+  const double bareMass = system.framework->mass;
+  ASSERT_TRUE(system.frameworkMass().has_value());
+  // fixed cations belong to the framework
+  EXPECT_NEAR(system.frameworkMass().value(), bareMass + 2.0 * system.components[0].totalMass, 1e-8 * bareMass);
+
+  system.reactions.list.push_back(Reaction(0, {1, 0}, {0, 1}));
+  system.mc_moves_probabilities.setProbability(Move::Types::ReactionCBMC, 1.0);
+  ASSERT_TRUE(system.frameworkMass().has_value());
+  EXPECT_NEAR(system.frameworkMass().value(), bareMass, 1e-8 * bareMass);
 }

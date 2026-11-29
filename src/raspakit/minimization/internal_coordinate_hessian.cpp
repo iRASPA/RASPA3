@@ -84,8 +84,8 @@ Minimization::InternalCoordinate Minimization::distanceInternalCoordinate(const 
   return coordinate;
 }
 
-Minimization::InternalCoordinate Minimization::angleInternalCoordinate(const double3 &posA, const double3 &posB,
-                                                                       const double3 &posC)
+Minimization::InternalCoordinate Minimization::cosineAngleInternalCoordinate(const double3 &posA, const double3 &posB,
+                                                                             const double3 &posC)
 {
   InternalCoordinate coordinate{};
   coordinate.numAtoms = 3;
@@ -99,8 +99,7 @@ Minimization::InternalCoordinate Minimization::angleInternalCoordinate(const dou
   const double3 Rbc = RbcVector / rbc;
 
   const double cosTheta = std::clamp(double3::dot(Rab, Rbc), -1.0, 1.0);
-  const double sinTheta = std::max(1.0e-8, std::sqrt(1.0 - cosTheta * cosTheta));
-  coordinate.value = std::acos(cosTheta);
+  coordinate.value = cosTheta;
 
   // First derivatives of cos(theta).
   const double3 dtA = (Rbc - cosTheta * Rab) / rab;
@@ -135,25 +134,58 @@ Minimization::InternalCoordinate Minimization::angleInternalCoordinate(const dou
   const CoordinateBlock CB = sumBlocks(CC, CA, -1.0, -1.0);
   const CoordinateBlock BB = sumBlocks(sumBlocks(AA, CC), sumBlocks(AC, CA));
 
-  const std::array<double3, 3> cosGradients = {dtA, dtB, dtC};
-  const std::array<std::array<CoordinateBlock, 3>, 3> cosHessian = {
-      {{AA, AB, AC}, {transposed(AB), BB, transposed(CB)}, {CA, CB, CC}}};
+  coordinate.gradient[0] = dtA;
+  coordinate.gradient[1] = dtB;
+  coordinate.gradient[2] = dtC;
+  coordinate.hessian[0][0] = AA;
+  coordinate.hessian[0][1] = AB;
+  coordinate.hessian[0][2] = AC;
+  coordinate.hessian[1][0] = transposed(AB);
+  coordinate.hessian[1][1] = BB;
+  coordinate.hessian[1][2] = transposed(CB);
+  coordinate.hessian[2][0] = CA;
+  coordinate.hessian[2][1] = CB;
+  coordinate.hessian[2][2] = CC;
+
+  return coordinate;
+}
+
+Minimization::InternalCoordinate Minimization::angleInternalCoordinate(const double3 &posA, const double3 &posB,
+                                                                       const double3 &posC)
+{
+  const InternalCoordinate cosine = cosineAngleInternalCoordinate(posA, posB, posC);
+  const double cosTheta = cosine.value;
+
+  InternalCoordinate coordinate{};
+  coordinate.numAtoms = 3;
+
+  // The sine from the cross product and the angle from the two together, as the bend potential takes them: the arc
+  // cosine resolves an angle near 0 or 180 degrees only to about 1.5e-8 rad, and the square root of 1 - cos^2 no
+  // better.
+  const double3 RabVector = posA - posB;
+  const double3 RbcVector = posC - posB;
+  const double3 Rab = RabVector / std::sqrt(double3::dot(RabVector, RabVector));
+  const double3 Rbc = RbcVector / std::sqrt(double3::dot(RbcVector, RbcVector));
+  const double3 normal = double3::cross(Rab, Rbc);
+  const double sinTrue = std::sqrt(double3::dot(normal, normal));
+  const double sinTheta = std::max(1.0e-8, sinTrue);
+  coordinate.value = std::atan2(sinTrue, cosTheta);
 
   // Chain rule from cos(theta) to theta: dtheta/dc = -1/sin, d²theta/dc² = -cos/sin³.
   const double firstFactor = -1.0 / sinTheta;
   const double secondFactor = -cosTheta / (sinTheta * sinTheta * sinTheta);
   for (std::size_t i = 0; i < 3; ++i)
   {
-    coordinate.gradient[i] = firstFactor * cosGradients[i];
+    coordinate.gradient[i] = firstFactor * cosine.gradient[i];
     for (std::size_t j = 0; j < 3; ++j)
     {
       for (std::size_t a = 0; a < 3; ++a)
       {
         for (std::size_t b = 0; b < 3; ++b)
         {
-          coordinate.hessian[i][j][a][b] = firstFactor * cosHessian[i][j][a][b] +
-                                           secondFactor * component(cosGradients[i], a) *
-                                               component(cosGradients[j], b);
+          coordinate.hessian[i][j][a][b] = firstFactor * cosine.hessian[i][j][a][b] +
+                                           secondFactor * component(cosine.gradient[i], a) *
+                                               component(cosine.gradient[j], b);
         }
       }
     }

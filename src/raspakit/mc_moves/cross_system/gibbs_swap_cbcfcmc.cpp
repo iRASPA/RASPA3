@@ -135,6 +135,13 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
   {
     return std::nullopt;
   }
+  // both boxes must hold the slot of the shared fractional molecule (the input reader and the driver refuse a pair
+  // of which one box does not enable the move for this component; a system built in code is held here)
+  if (systemA.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[selectedComponent] == 0uz ||
+      systemB.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[selectedComponent] == 0uz)
+  {
+    return std::nullopt;
+  }
 
   if (switchValue < 0.25)
   {

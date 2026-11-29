@@ -84,7 +84,12 @@ SpatialDecompositionForceEngine::SpatialDecompositionForceEngine(const SpatialDe
   settings.numberOfThreads = std::max<std::size_t>(1, settings.numberOfThreads);
 }
 
-SpatialDecompositionForceEngine::~SpatialDecompositionForceEngine() = default;
+SpatialDecompositionForceEngine::~SpatialDecompositionForceEngine()
+{
+  // resident (declared after devicePairs) dies first, and the context of devicePairs may still be reading into
+  // its host buffers (packHost, kineticHost) when an exception aborted a step: complete that work first
+  devicePairs.drain();
+}
 SpatialDecompositionForceEngine::SpatialDecompositionForceEngine(SpatialDecompositionForceEngine&&) noexcept = default;
 SpatialDecompositionForceEngine& SpatialDecompositionForceEngine::operator=(
     SpatialDecompositionForceEngine&&) noexcept = default;
@@ -1688,22 +1693,28 @@ void SpatialDecompositionForceEngine::pairLoop(std::size_t thread, const System&
         if constexpr (Fast)
         {
           const LennardJonesPair& p = ljRow[type[j]];
-          const double s2 = rr * p.inverseSigma2;
-          const double s6 = s2 * s2 * s2;
-          const double rri3 = 1.0 / s6;
-          const double rri6 = rri3 * rri3;
-          double u = p.epsilon4 * (rri6 - rri3);
-          double f = 12.0 * p.epsilon4 * rri3 * (0.5 - rri3) / rr;
-          if (switching.mode != 0 && rr > switching.distanceSquared) [[unlikely]]
+          // a pair of no van der Waals strength (Type None, zero epsilon: zero shift) contributes nothing, as in
+          // potentialVDW; skipping it keeps coincident sites (polar hydrogens, virtual sites, rr = 0) away from
+          // 0 * (inf - inf)
+          if (p.epsilon4 != 0.0)
           {
-            applyLennardJonesSwitch(switching, p.epsilon4, rr * rr * rr / s6, rr, u, f);
-            energyVDW += u;
+            const double s2 = rr * p.inverseSigma2;
+            const double s6 = s2 * s2 * s2;
+            const double rri3 = 1.0 / s6;
+            const double rri6 = rri3 * rri3;
+            double u = p.epsilon4 * (rri6 - rri3);
+            double f = 12.0 * p.epsilon4 * rri3 * (0.5 - rri3) / rr;
+            if (switching.mode != 0 && rr > switching.distanceSquared) [[unlikely]]
+            {
+              applyLennardJonesSwitch(switching, p.epsilon4, rr * rr * rr / s6, rr, u, f);
+              energyVDW += u;
+            }
+            else
+            {
+              energyVDW += u - p.shift;
+            }
+            factor += f;
           }
-          else
-          {
-            energyVDW += u - p.shift;
-          }
-          factor += f;
         }
         else
         {

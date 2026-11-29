@@ -7,8 +7,9 @@ module spatial_decomposition_device_kernels;
 // IntraMolecularExclusions), the bonds, bends, torsions and improper torsions (the potentialEnergyGradientStrain
 // functions of the intramolecular potentials, transcribed case by case), the scaled (1-4) intramolecular pairs
 // (Potentials::intraMolecularVDW / intraMolecularCoulomb: the regular truncated or shifted Lennard-Jones and the
-// Ewald-completed Coulomb pair potential times the pair scaling; the unscaled non-excluded pairs are in the pair
-// lists), and the atomic-to-molecular virial correction of the non-bonded gradients.
+// Ewald-completed Coulomb pair potential times the pair scaling, at the minimum image with the image-shift part of
+// the virial, as the host; the unscaled non-excluded pairs are in the pair lists), and the atomic-to-molecular
+// virial correction of the non-bonded gradients.
 //
 // Three kernels. bondedTerms: one work-item per term instance (a term of a component in one of its molecules; the
 // instances of a molecule are consecutive and ordered by kind, so that the work-items of a SIMD group mostly run
@@ -27,7 +28,8 @@ const char* const deviceKernelBondedSource = R"CLC(
 #define BONDED_GROUP 64
 #define ATOM_PARTIALS 20
 #define TERM_GROUP 64
-#define TERM_PARTIALS 8
+#define TERM_PARTIALS 16
+#define TERM_STRAIN 6  // first of the nine term partials of the image-shift strain of the scaled pairs
 #define NO_ATOM 0xFFFFFFFFu
 #define TWO_PI 6.283185307179586f
 #define TWO_OVER_SQRT_PI 1.1283791670955126f
@@ -62,8 +64,38 @@ typedef struct
   float switchInverseCutOff3;
   float switchA12;
   float switchA6;
-  uint padding[2];
+  float cell[9];         // ax ay az bx by bz cx cy cz (columns of the cell matrix): the minimum image of the scaled
+  float inverseCell[9];  // pairs, as the host (box.applyPeriodicBoundaryConditions)
+  uint orthorhombic;
+  uint padding[3];
 } BondedParameters;
+
+// The minimum image of a separation within a molecule; the separation itself (bit for bit) when it needs no shift,
+// so that a molecule smaller than half the box sees exactly the stored geometry. (Named apart from the polymer
+// overlay's polymerMinimumImage: that source is compiled appended to this one.)
+DEVICE_FUNCTION float3 bondedMinimumImage(float3 dr, CONSTANT const BondedParameters* p)
+{
+  if (p->orthorhombic != 0u)
+  {
+    dr.x -= p->cell[0] * rint(dr.x * p->inverseCell[0]);
+    dr.y -= p->cell[4] * rint(dr.y * p->inverseCell[4]);
+    dr.z -= p->cell[8] * rint(dr.z * p->inverseCell[8]);
+    return dr;
+  }
+  float sx = p->inverseCell[0] * dr.x + p->inverseCell[3] * dr.y + p->inverseCell[6] * dr.z;
+  float sy = p->inverseCell[1] * dr.x + p->inverseCell[4] * dr.y + p->inverseCell[7] * dr.z;
+  float sz = p->inverseCell[2] * dr.x + p->inverseCell[5] * dr.y + p->inverseCell[8] * dr.z;
+  const float nx = rint(sx);
+  const float ny = rint(sy);
+  const float nz = rint(sz);
+  if (nx == 0.0f && ny == 0.0f && nz == 0.0f) return dr;
+  sx -= nx;
+  sy -= ny;
+  sz -= nz;
+  return FLOAT3(p->cell[0] * sx + p->cell[3] * sy + p->cell[6] * sz,
+                p->cell[1] * sx + p->cell[4] * sy + p->cell[7] * sz,
+                p->cell[2] * sx + p->cell[5] * sy + p->cell[8] * sz);
+}
 
 typedef struct
 {
@@ -493,13 +525,22 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
     const float prefactor = p->coulombFactor * posA.w * posB.w;
     if (p->fourier != 0)
     {
-      const float potential = erf(x) / r;
-      U = prefactor * (P[0] / r - potential);
-      DF = -prefactor * (P[0] / (rr * r) + (gaussian - potential) / rr);
+      // erf(alpha r)/r -> 2 alpha/sqrt(pi) and its force factor -> finite at r = 0 (a pair on one point); the bare
+      // f/r of a pair of zero scaling is no term (not 0/0)
+      const float potential = rr > 0.0f ? erf(x) / r : p->alpha * TWO_OVER_SQRT_PI;
+      const float bare = P[0] != 0.0f ? P[0] / r : 0.0f;
+      const float bareFactor = P[0] != 0.0f ? P[0] / (rr * r) : 0.0f;
+      // the exclusion force factor: the series for x <= 0.5, where the closed form cancels and is 0/0 at r = 0
+      const float exclusionFactor = x * x <= 0.25f
+                                        ? p->alpha * p->alpha * p->alpha * erfExclusionForceFactor(x)
+                                        : (gaussian - potential) / rr;
+      U = prefactor * (bare - potential);
+      DF = -prefactor * (bareFactor + exclusionFactor);
     }
-    else
+    else if (P[0] != 0.0f)
     {
-      // no Fourier sum counted the pair: the scaled real-space term f C qA qB erfc(alpha r)/r, as the host
+      // no Fourier sum counted the pair: the scaled real-space term f C qA qB erfc(alpha r)/r, as the host (a pair
+      // of zero scaling has none)
       const float erfcValue = erfc(x);
       U = prefactor * P[0] * erfcValue / r;
       DF = -prefactor * P[0] * (gaussian / r + erfcValue / rr) / r;
@@ -513,7 +554,8 @@ DEVICE_FUNCTION float pairTerm(uint kind, PRIVATE const float* P, float4 posA, f
 // One work-item per term instance: evaluates the term once and writes the gradient on each of its atoms to the
 // gradient slots of the instance (gradientBase of the molecule + the term's offset within the component's block,
 // one float4 per participating atom). Partials per work-group: bond, bend, torsion, improper torsion,
-// intramolecular Lennard-Jones and Coulomb energies (indexed by kind).
+// intramolecular Lennard-Jones and Coulomb energies (indexed by kind), then (from TERM_STRAIN) the image-shift
+// strain of the scaled pairs (ax ay az bx by bz cx cy cz).
 KERNEL_GROUP_SIZE(TERM_GROUP)
 void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom (system order): x, y, z relative to
                                                                       // the first atom of the molecule, charge
@@ -565,11 +607,32 @@ void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom 
     }
     else
     {
-      U = pairTerm(term.kind, term.parameters, pA, pB, p, &gA, &gB);
+      // The scaled pair at the minimum image of its separation, as the host (addScaledPairGradient): a pair of a
+      // molecule reaching past half the box (a long chain, a macrocycle, the fragments of a broken bond) interacts
+      // through another image of B. That image-shift part of the virial, (dr - (r_A - r_B)) (x) g_A, is not
+      // cancelled by the centre-of-mass correction and goes to the strain partials.
+      const float3 stored = posA - posB;
+      const float3 dr = bondedMinimumImage(stored, p);
+      const float3 arm = dr - stored;
+      const bool shifted = arm.x != 0.0f || arm.y != 0.0f || arm.z != 0.0f;
+      const float4 pBImage = shifted ? FLOAT4(posA - dr, pB.w) : pB;
+      U = pairTerm(term.kind, term.parameters, pA, pBImage, p, &gA, &gB);
+      if (shifted)
+      {
+        acc[TERM_STRAIN + 0] = arm.x * gA.x;
+        acc[TERM_STRAIN + 1] = arm.x * gA.y;
+        acc[TERM_STRAIN + 2] = arm.x * gA.z;
+        acc[TERM_STRAIN + 3] = arm.y * gA.x;
+        acc[TERM_STRAIN + 4] = arm.y * gA.y;
+        acc[TERM_STRAIN + 5] = arm.y * gA.z;
+        acc[TERM_STRAIN + 6] = arm.z * gA.x;
+        acc[TERM_STRAIN + 7] = arm.z * gA.y;
+        acc[TERM_STRAIN + 8] = arm.z * gA.z;
+      }
     }
     out[0] = FLOAT4(gA, 0.0f);
     out[1] = FLOAT4(gB, 0.0f);
-    acc[min(term.kind, (uint)(TERM_PARTIALS - 1))] = U;
+    acc[min(term.kind, (uint)(TERM_STRAIN - 1))] = U;
   }
 
   for (uint q = 0; q < TERM_PARTIALS; ++q) scratch[q * TERM_GROUP + lid] = acc[q];

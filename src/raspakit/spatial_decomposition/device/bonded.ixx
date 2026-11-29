@@ -18,6 +18,8 @@ export struct DeviceBondedResults
   /// the host adds the constant that completes it.
   double self{0.0}, exclusion{0.0}, bond{0.0}, bend{0.0}, torsion{0.0}, improperTorsion{0.0};
   double intraVDW{0.0}, intraCoulomb{0.0};
+  /// The strain derivative of the exclusion pairs plus the image-shift part of the scaled pairs evaluated at the
+  /// minimum image, (dr - (r_A - r_B)) (x) g_A (both are added to the strain as they are).
   double3x3 exclusionStrain{};
   double3x3 correction{};
 };
@@ -62,6 +64,9 @@ export class DeviceBonded
   void setSwitching(const LennardJonesSwitching& switching);
   /// Follows a change of the Ewald alpha.
   void setAlpha(double alpha);
+  /// The box (the float cell and inverse cell, columns ax ay az bx by bz cx cy cz, as the pair kernel's) of the
+  /// minimum image of the scaled pairs; uploaded with the next enqueue when it changed.
+  void setBox(const float (&cell)[9], const float (&inverseCell)[9], std::uint32_t orthorhombic);
 
   /// The number of slots of a list build (the atom kernel runs over the slots).
   void setLayout(std::size_t slots);
@@ -105,9 +110,12 @@ export class DeviceBonded
     float switchInverseCutOff3{0.0f};
     float switchA12{1.0f};
     float switchA6{1.0f};
-    std::uint32_t padding[2]{};
+    float cell[9]{};         ///< the box of the minimum image of the scaled pairs (ax ay az bx by bz cx cy cz)
+    float inverseCell[9]{};
+    std::uint32_t orthorhombic{0};
+    std::uint32_t padding[3]{};
   };
-  static_assert(sizeof(Parameters) == 80);
+  static_assert(sizeof(Parameters) == 160);
 
   DeviceContext* context{nullptr};
   DeviceKernel termKernel{}, centerKernel{}, atomKernel{};

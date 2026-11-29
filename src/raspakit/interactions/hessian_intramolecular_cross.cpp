@@ -121,6 +121,76 @@ void scatterSemiFlexibleCrossTerm(GeneralizedHessian& hessian, const Minimizatio
   }
   hessian.addStrainStrain(0, 0, strainStrain);
 }
+
+// dU/dq_k and d2U/dq_k dq_l of a cross term in its internal coordinates.
+using CoordinateDerivatives = std::pair<std::array<double, 3>, std::array<std::array<double, 3>, 3>>;
+
+// A cross term whose angle theta (coordinate 'slot') is near straight (or near zero), with the term stationary in theta
+// there, is assembled in cos(theta) instead of theta, as the bend Hessian ('bend_potential_gradient_hessian_strain')
+// does: theta has no derivatives on the line, and with the sine held at 1e-8 the gradient of theta there was nought
+// and so was dU/dtheta, so the Hessian lost the transverse (bending) curvature of a linear equilibrium, which there is
+// dU/dcos times the second derivative of the cosine. dU/dcos is taken at the geometry (its limit U_theta,theta on the
+// line), the second derivatives in the cosine at the edge of the window, where they are smooth; the other coordinates
+// keep their values. Terms not stationary in theta on the line (no Hessian exists there) and every angle outside the
+// window are left as they were.
+template <typename Evaluate>
+void straightAngleInCosine(std::vector<InternalCoordinate>& coordinates, const std::array<double, 3>& values,
+                           std::size_t slot, const double3& posA, const double3& posB, const double3& posC,
+                           std::array<double, 3>& dUdq, std::array<std::array<double, 3>, 3>& d2,
+                           const Evaluate& evaluate)
+{
+  constexpr double linearWindow = 1.0e-3;
+
+  const double3 abVector = posA - posB;
+  const double3 cbVector = posC - posB;
+  const double3 ab = abVector / std::sqrt(double3::dot(abVector, abVector));
+  const double3 cb = cbVector / std::sqrt(double3::dot(cbVector, cbVector));
+  const double3 normal = double3::cross(ab, cb);
+  const double sine = std::sqrt(double3::dot(normal, normal));
+  if (!(sine < linearWindow)) return;
+
+  const double cosine = double3::dot(ab, cb);
+  const double towards = cosine < 0.0 ? 1.0 : -1.0;  // dU/dtheta = -+ U'' delta about 180 or 0 degrees
+  const double delta = std::asin(sine);
+  const double there = cosine < 0.0 ? std::numbers::pi - linearWindow : linearWindow;
+  const double sineThere = std::sin(there);
+  const double cosineThere = std::cos(there);
+
+  const double first = dUdq[slot];
+  const double second = d2[slot][slot];
+  if (first == 0.0 && second == 0.0) return;  // no angular term here (or none defined, as on a singular wall)
+  const bool stationary =
+      std::fabs(first + towards * second * delta) <= 1.0e-3 * std::fabs(second) * delta + 1.0e-14 * std::fabs(second);
+  if (!stationary) return;
+
+  std::array<double, 3> valuesThere = values;
+  valuesThere[slot] = there;
+  const auto [firstThere, secondThere] = evaluate(valuesThere);
+
+  // the couplings to the other coordinates must vanish on the line too, as the distance from it
+  const double fraction = delta / linearWindow;
+  for (std::size_t l = 0; l < coordinates.size(); ++l)
+  {
+    if (l == slot) continue;
+    const double edge = secondThere[slot][l];
+    if (!(std::fabs(d2[slot][l] - fraction * edge) <=
+          1.0e-2 * std::fabs(edge) * fraction + 1.0e-14 * (std::fabs(edge) / linearWindow + std::fabs(second))))
+    {
+      return;
+    }
+  }
+
+  dUdq[slot] = sine > 1.0e-12 ? -first / sine : towards * second;
+  d2[slot][slot] = secondThere[slot][slot] / (sineThere * sineThere) -
+                   firstThere[slot] * cosineThere / (sineThere * sineThere * sineThere);
+  for (std::size_t l = 0; l < coordinates.size(); ++l)
+  {
+    if (l == slot) continue;
+    d2[slot][l] = -secondThere[slot][l] / sineThere;
+    d2[l][slot] = d2[slot][l];
+  }
+  coordinates[slot] = Minimization::cosineAngleInternalCoordinate(posA, posB, posC);
+}
 }  // namespace
 
 RunningEnergy Interactions::computeIntraMolecularBondBondHessian(
@@ -240,66 +310,82 @@ RunningEnergy Interactions::computeIntraMolecularBondBendHessian(
       const InternalCoordinate theta =
           Minimization::angleInternalCoordinate(atom_span[A].position, atom_span[B].position, atom_span[C].position);
 
-      const Dual<3> qab = Dual<3>::variable(rab.value, 0);
-      const Dual<3> qbc = Dual<3>::variable(rbc.value, 1);
-      const Dual<3> qth = Dual<3>::variable(theta.value, 2);
       const auto& p = term.parameters;
-      Dual<3> U{};
-      switch (term.type)
+      // the derivatives of U in (r_ab, r_bc, theta) at the coordinate values given
+      const auto evaluate = [&](const std::array<double, 3>& values) -> CoordinateDerivatives
       {
-        case BondBendType::CVFF:
-        case BondBendType::CFF:
-          U = (qth - p[0]) * (p[1] * (qab - p[2]) + p[3] * (qbc - p[4]));
-          break;
-        case BondBendType::MM3:
-          U = p[0] * ((qab - p[1]) + (qbc - p[2])) * Units::RadiansToDegrees * (qth - p[3]);
-          break;
-        case BondBendType::TruncatedHarmonic:
+        const Dual<3> qab = Dual<3>::variable(values[0], 0);
+        const Dual<3> qbc = Dual<3>::variable(values[1], 1);
+        const Dual<3> qth = Dual<3>::variable(values[2], 2);
+        Dual<3> U{};
+        switch (term.type)
         {
-          const Dual<3> dth = qth - p[1];
-          const Dual<3> exponent = (powDual(qab, 8.0) + powDual(qbc, 8.0)) * (-1.0 / std::pow(p[2], 8));
-          U = 0.5 * p[0] * dth * dth * expDual(exponent);
-          break;
+          case BondBendType::CVFF:
+          case BondBendType::CFF:
+            U = (qth - p[0]) * (p[1] * (qab - p[2]) + p[3] * (qbc - p[4]));
+            break;
+          case BondBendType::MM3:
+            U = p[0] * ((qab - p[1]) + (qbc - p[2])) * Units::RadiansToDegrees * (qth - p[3]);
+            break;
+          case BondBendType::TruncatedHarmonic:
+          {
+            const Dual<3> dth = qth - p[1];
+            const Dual<3> exponent = (powDual(qab, 8.0) + powDual(qbc, 8.0)) * (-1.0 / std::pow(p[2], 8));
+            U = 0.5 * p[0] * dth * dth * expDual(exponent);
+            break;
+          }
+          case BondBendType::ScreenedHarmonic:
+          {
+            const Dual<3> dth = qth - p[1];
+            const Dual<3> exponent = (qab * (-1.0 / p[2])) + (qbc * (-1.0 / p[3]));
+            U = 0.5 * p[0] * dth * dth * expDual(exponent);
+            break;
+          }
+          case BondBendType::ScreenedVessal:
+          {
+            const double pi = std::numbers::pi;
+            const Dual<3> thetaMinusPi = qth - pi;
+            const Dual<3> exponent = (qab * (-1.0 / p[2])) + (qbc * (-1.0 / p[3]));
+            if ((p[1] - pi) == 0.0)
+            {
+              // p_1 = 180 degrees: (t^2)^2 / t^2 = t^2, smooth through the straight angle (0/0 = NaN there before)
+              U = (p[0] / 8.0) * (thetaMinusPi * thetaMinusPi) * expDual(exponent);
+              break;
+            }
+            // at the straight angle itself the wall of the form is infinite and has no derivatives (they were
+            // infinity times zero, NaN); none, as the gradient routine takes it
+            if (thetaMinusPi.v == 0.0) break;
+            const Dual<3> bracket = ((p[1] - pi) * (p[1] - pi)) - (thetaMinusPi * thetaMinusPi);
+            U = (Dual<3>::constant(p[0] / 8.0) * reciprocal(thetaMinusPi * thetaMinusPi)) * (bracket * bracket) *
+                expDual(exponent);
+            break;
+          }
+          case BondBendType::TruncatedVessal:
+          {
+            const double pi = std::numbers::pi;
+            const Dual<3> dth = qth - p[1];
+            const Dual<3> dth2 = qth + (p[1] - 2.0 * pi);
+            const Dual<3> theTerm = powDual(qth, p[2]) * (dth * dth) * (dth2 * dth2);
+            const double constTerm = 0.5 * p[2] * std::pow(pi, p[2] - 1.0) * std::pow(pi - p[1], 3.0);
+            const Dual<3> theBracket = theTerm - (dth * dth) * constTerm;
+            const Dual<3> exponent = (powDual(qab, 8.0) + powDual(qbc, 8.0)) * (-1.0 / std::pow(p[3], 8));
+            U = p[0] * theBracket * expDual(exponent);
+            break;
+          }
         }
-        case BondBendType::ScreenedHarmonic:
-        {
-          const Dual<3> dth = qth - p[1];
-          const Dual<3> exponent = (qab * (-1.0 / p[2])) + (qbc * (-1.0 / p[3]));
-          U = 0.5 * p[0] * dth * dth * expDual(exponent);
-          break;
-        }
-        case BondBendType::ScreenedVessal:
-        {
-          const double pi = std::numbers::pi;
-          const Dual<3> thetaMinusPi = qth - pi;
-          const Dual<3> bracket = ((p[1] - pi) * (p[1] - pi)) - (thetaMinusPi * thetaMinusPi);
-          const Dual<3> exponent = (qab * (-1.0 / p[2])) + (qbc * (-1.0 / p[3]));
-          U = (Dual<3>::constant(p[0] / 8.0) * reciprocal(thetaMinusPi * thetaMinusPi)) * (bracket * bracket) *
-              expDual(exponent);
-          break;
-        }
-        case BondBendType::TruncatedVessal:
-        {
-          const double pi = std::numbers::pi;
-          const Dual<3> dth = qth - p[1];
-          const Dual<3> dth2 = qth + (p[1] - 2.0 * pi);
-          const Dual<3> theTerm = powDual(qth, p[2]) * (dth * dth) * (dth2 * dth2);
-          const double constTerm = 0.5 * p[2] * std::pow(pi, p[2] - 1.0) * std::pow(pi - p[1], 3.0);
-          const Dual<3> theBracket = theTerm - (dth * dth) * constTerm;
-          const Dual<3> exponent = (powDual(qab, 8.0) + powDual(qbc, 8.0)) * (-1.0 / std::pow(p[3], 8));
-          U = p[0] * theBracket * expDual(exponent);
-          break;
-        }
-      }
+        CoordinateDerivatives derivatives{};
+        extractDerivatives(U, derivatives.first, derivatives.second);
+        return derivatives;
+      };
 
-      std::array<double, 3> dUdq{};
-      std::array<std::array<double, 3>, 3> d2{};
-      extractDerivatives(U, dUdq, d2);
+      auto [dUdq, d2] = evaluate({rab.value, rbc.value, theta.value});
+      std::vector<InternalCoordinate> coordinates{rab, rbc, theta};
+      straightAngleInCosine(coordinates, {rab.value, rbc.value, theta.value}, 2, atom_span[A].position,
+                            atom_span[B].position, atom_span[C].position, dUdq, d2, evaluate);
 
       if (semiFlexible)
       {
-        const auto full =
-            assembleCrossCartesianHessian({rab, rbc, theta}, {{{0, 1}}, {{2, 1}}, {{0, 1, 2}}}, dUdq, d2);
+        const auto full = assembleCrossCartesianHessian(coordinates, {{{0, 1}}, {{2, 1}}, {{0, 1, 2}}}, dUdq, d2);
         const std::array<std::size_t, 3> ids{A, B, C};
         const std::array<double3, 3> positions{atom_span[A].position, atom_span[B].position, atom_span[C].position};
         const std::array<double3, 3> grads{gradient[0], gradient[1], gradient[2]};
@@ -307,8 +393,7 @@ RunningEnergy Interactions::computeIntraMolecularBondBendHessian(
         continue;
       }
 
-      scatterCrossHessian(hessian, layout, moleculeIndex, {A, B, C}, {rab, rbc, theta},
-                          {{{0, 1}}, {{2, 1}}, {{0, 1, 2}}},
+      scatterCrossHessian(hessian, layout, moleculeIndex, {A, B, C}, coordinates, {{{0, 1}}, {{2, 1}}, {{0, 1, 2}}},
                           {atom_span[A].position, atom_span[B].position, atom_span[C].position, double3{}}, dUdq, d2);
     }
   }

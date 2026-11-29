@@ -115,6 +115,12 @@ void ApolloniusPoreSizeDistribution::run(const PairInteractions& interactions, c
                                               floorRadius, 12, true);
     curve = hybridFromBlockedCurve(std::move(blocked), probeRadius, floorRadius,
                                    cellVolume - unionOfBallsVolume(bare, subdivisions));
+    // no channel of the probe anywhere: no pore of this framework is accessible to it
+    if (std::ranges::none_of(classifier.accessibility.channels.pores,
+                             [](const auto& pore) { return pore.isChannel; }))
+    {
+      curve = hybridWithNothingReachable(std::move(curve));
+    }
   }
 
   if (peaksOnly)

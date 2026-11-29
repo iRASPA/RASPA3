@@ -191,6 +191,32 @@ void MonteCarlo::setup()
       }
     }
   }
+  // The Gibbs CFCMC moves index the fractional molecule of a component in both boxes of a pair, and every system is
+  // paired with its neighbours: a box without the slot (the move not enabled on that component there) was indexed
+  // out of bounds, and without the slot in the first box, where the serial swap starts its active fractional
+  // molecule, no box held it.
+  for (const auto& [slots, name] :
+       {std::pair{&System::numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC, "serial Gibbs CFCMC swap"},
+        std::pair{&System::numberOfGibbsFractionalMoleculesPerComponent_CFCMC, "conventional Gibbs CFCMC move"}})
+  {
+    for (std::size_t i = 0uz; i < systems.size(); ++i)
+    {
+      const std::vector<std::size_t>& slotsOfSystem = systems[i].*slots;
+      for (std::size_t componentId = 0uz; componentId < slotsOfSystem.size(); ++componentId)
+      {
+        if (slotsOfSystem[componentId] == 0uz) continue;
+        for (std::size_t j = 0uz; j < systems.size(); ++j)
+        {
+          const std::vector<std::size_t>& slotsOfOther = systems[j].*slots;
+          if (componentId < slotsOfOther.size() && slotsOfOther[componentId] > 0uz) continue;
+          throw std::runtime_error(std::format(
+              "[Monte Carlo]: component {} is transferred by the {} in system {} but not in system {}; the move "
+              "needs its fractional molecule in every box it pairs\n",
+              componentId, name, i, j));
+        }
+      }
+    }
+  }
 
   // this case only happens at first run, not when using a binary-restart file
   for (std::size_t system_id{0}; System& system : systems)

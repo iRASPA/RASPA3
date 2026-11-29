@@ -33,12 +33,28 @@ std::optional<double> System::frameworkMass() const
   if (!framework.has_value()) return std::nullopt;
 
   double mass = framework->mass;
+  // a reaction move changes the counts of its participants as well ('swappable' leaves them out)
+  const bool reactionMoves = std::ranges::any_of(
+      std::array{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
+                 Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC, Move::Types::ReactionCBCFCMC},
+      [&](Move::Types move) { return mc_moves_probabilities.getProbability(move) > 0.0; });
+  const auto reacts = [&](std::size_t componentId)
+  {
+    return reactionMoves && std::ranges::any_of(reactions.list,
+                                                [&](const Reaction& reaction)
+                                                {
+                                                  return (componentId < reaction.reactantStoichiometry.size() &&
+                                                          reaction.reactantStoichiometry[componentId] > 0uz) ||
+                                                         (componentId < reaction.productStoichiometry.size() &&
+                                                          reaction.productStoichiometry[componentId] > 0uz);
+                                                });
+  };
   for (std::size_t i = 0; i < components.size(); ++i)
   {
     // the cations that belong to the framework: those of a fixed number. A cation that is inserted and deleted
     // (the partner of a pair swap, say) is part of the adsorbed phase; counted in, the mass, and every loading
     // per kg of framework with it, depended on the number of molecules the run happened to end on.
-    if (components[i].type == Component::Type::Cation && !components[i].swappable)
+    if (components[i].type == Component::Type::Cation && !components[i].swappable && !reacts(i))
     {
       mass += components[i].totalMass * static_cast<double>(numberOfIntegerMoleculesPerComponent[i]);
     }

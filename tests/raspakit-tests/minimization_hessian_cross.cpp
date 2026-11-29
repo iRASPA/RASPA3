@@ -678,3 +678,52 @@ TEST(minimization_hessian_cross, inversion_bend_hessian_at_a_planar_centre)
       },
       1e-4, 5e-3, nearPlanar);
 }
+
+// Bond-bend cross terms at (and next to) a straight angle A-B-C. A screened Vessal term with p_1 = 180 degrees,
+// p_0 (theta - pi)^2 / 8 exp(..) in the limit, was 0/0 = NaN there in the energy, the gradient and the Hessian. And a
+// term with its minimum on the line lost its transverse curvature in the Hessian: the angle came from the arc cosine,
+// the sine was held at 1e-8, and the gradient of theta and dU/dtheta were nought, so the bending block was nought
+// instead of U_theta,theta times the second derivative of the cosine. Near the line the term is now assembled in
+// cos(theta), as the plain bend is; the energy is smooth there, and the finite differences of it check the Hessian.
+TEST(minimization_hessian_cross, bond_bend_at_a_straight_angle)
+{
+  const auto bondBendEnergy = [](std::span<const Atom> atoms, const Potentials::IntraMolecularPotentials& p)
+  {
+    double energy = 0.0;
+    for (const BondBendPotential& t : p.bondBends)
+      energy += t.calculateEnergy(atoms[t.identifiers[0]].position, atoms[t.identifiers[1]].position,
+                                  atoms[t.identifiers[2]].position);
+    return energy;
+  };
+  const std::array<double3, 4> straight{double3(-1.5, 0.0, 0.0), double3(0.0, 0.0, 0.0), double3(1.54, 0.0, 0.0),
+                                        double3(2.1, 1.2, 1.0)};
+  const std::array<double3, 4> nearlyStraight{double3(-1.5, 0.0, 0.0), double3(0.0, 0.0, 0.0),
+                                              double3(1.54, 2.0e-6, -1.0e-6), double3(2.1, 1.2, 1.0)};
+
+  // the screened Vessal limit p_1 = 180 degrees: finite and zero on the line
+  const BondBendPotential vessal({0, 1, 2}, BondBendType::ScreenedVessal, {60000.0, 180.0, 1.2, 1.2});
+  const double energy = vessal.calculateEnergy(straight[0], straight[1], straight[2]);
+  EXPECT_EQ(std::to_string(energy), std::to_string(0.0));
+  const auto [energyGradient, gradient, strain] =
+      vessal.potentialEnergyGradientStrain(straight[0], straight[1], straight[2]);
+  EXPECT_EQ(std::to_string(energyGradient), std::to_string(0.0));
+  for (const double3& g : gradient)
+    EXPECT_EQ(std::to_string(std::abs(g.x) + std::abs(g.y) + std::abs(g.z)), std::to_string(0.0));
+
+  for (const BondBendPotential& term :
+       {vessal, BondBendPotential({0, 1, 2}, BondBendType::ScreenedHarmonic, {60000.0, 180.0, 1.2, 1.2})})
+  {
+    Potentials::IntraMolecularPotentials potentials{};
+    potentials.bondBends = {term};
+    expectFiniteHessian(potentials, &Interactions::computeIntraMolecularBondBendHessian, straight);
+    runCrossTest(potentials, &Interactions::computeIntraMolecularBondBendHessian, bondBendEnergy, 1e-4, 5e-3,
+                 straight);
+    runCrossTest(potentials, &Interactions::computeIntraMolecularBondBendHessian, bondBendEnergy, 1e-4, 5e-3,
+                 nearlyStraight);
+  }
+
+  // p_1 != 180 degrees: an infinite wall on the line, with no derivatives there (no NaN)
+  Potentials::IntraMolecularPotentials potentials{};
+  potentials.bondBends = {BondBendPotential({0, 1, 2}, BondBendType::ScreenedVessal, {60000.0, 109.5, 1.2, 1.2})};
+  expectFiniteHessian(potentials, &Interactions::computeIntraMolecularBondBendHessian, straight);
+}

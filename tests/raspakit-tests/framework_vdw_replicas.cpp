@@ -17,6 +17,8 @@ import potential_pair_vdw;
 import potential_pair_derivatives;
 import potential_pair_coulomb;
 import interactions_internal;
+import component;
+import system;
 
 namespace
 {
@@ -360,4 +362,80 @@ TEST(framework_vdw_replicas, minimum_image_pairs_follow_the_atoms)
   const double referenceEnergy = bruteForceLatticeVanDerWaals(moved, forceField, box, cutOff, 2);
   EXPECT_NE(referenceEnergy, 0.0);
   EXPECT_NEAR(energy, referenceEnergy, 1.0e-6 * (1.0 + std::abs(referenceEnergy)));
+}
+
+// A list replicated for a cell narrower than twice the cutoff goes back to the minimum-image list it replaced once the
+// cell is wide enough again (a variable-cell minimization that grows past twice the cutoff), also when only one of the
+// two cutoffs still needs the images. The pruned list of the narrow cell was kept for the rest of the run.
+TEST(framework_vdw_replicas, a_cell_that_grows_past_twice_the_cutoff_gets_the_minimum_image_list_back)
+{
+  const double cutOff = 10.0;
+  ForceField forceField({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{100.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, cutOff, cutOff, cutOff, false, false, false);
+  const SimulationBox narrow(8.0, 8.0, 8.0);
+  const SimulationBox wide(25.0, 25.0, 25.0);
+
+  Framework framework = makeSmallFramework(forceField, narrow);
+  seedMinimumImageVanDerWaals(framework, forceField, narrow);
+  const std::size_t entriesBefore = framework.intraMolecularPotentials.vanDerWaals.size();
+
+  framework.regenerateVanDerWaalsImageList(forceField, narrow, cutOff);
+  ASSERT_TRUE(framework.intraMolecularImageShifts.vanDerWaalsReplicated);
+  ASSERT_GT(framework.intraMolecularPotentials.vanDerWaals.size(), entriesBefore);
+  // a second narrow step keeps the list it replaced
+  framework.regenerateVanDerWaalsImageList(forceField, narrow, cutOff);
+
+  framework.regenerateVanDerWaalsImageList(forceField, wide, cutOff);
+  EXPECT_FALSE(framework.intraMolecularImageShifts.vanDerWaalsReplicated);
+  EXPECT_EQ(framework.intraMolecularPotentials.vanDerWaals.size(), entriesBefore);
+  EXPECT_EQ(framework.intraMolecularImageShifts.vanDerWaals.size(), entriesBefore);
+
+  // the atoms spread over the wide cell: pairs further apart than in the narrow cell, at their minimum images
+  std::vector<Atom> spread = framework.atoms;
+  for (Atom& atom : spread) atom.position = wide.cell * (narrow.inverseCell * atom.position);
+  const double energy = Interactions::computeFrameworkIntraMolecularEnergy(forceField, framework, wide, spread).intraVDW;
+  const double referenceEnergy = bruteForceLatticeVanDerWaals(spread, forceField, wide, cutOff, 2);
+  EXPECT_NEAR(energy, referenceEnergy, 1.0e-6 * (1.0 + std::abs(referenceEnergy)));
+
+  // only the van der Waals cutoff fits the cell: its list goes back, the Coulomb list stays replicated
+  ForceField charged({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{100.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot,
+                     cutOff, cutOff, cutOff, false, false, true);
+  charged.chargeMethod = ForceField::ChargeMethod::Coulomb;
+  Framework both = makeSmallFramework(charged, narrow);
+  seedMinimumImageVanDerWaals(both, charged, narrow);
+  both.regenerateVanDerWaalsImageList(charged, narrow, cutOff);
+  ASSERT_TRUE(both.intraMolecularImageShifts.vanDerWaalsReplicated);
+  ASSERT_TRUE(both.intraMolecularImageShifts.coulombsReplicated);
+  both.regenerateVanDerWaalsImageList(charged, narrow, 3.5);
+  EXPECT_FALSE(both.intraMolecularImageShifts.vanDerWaalsReplicated);
+  EXPECT_TRUE(both.intraMolecularImageShifts.coulombsReplicated);
+  EXPECT_EQ(both.intraMolecularPotentials.vanDerWaals.size(), entriesBefore);
+}
+
+// The periodic-image list of a narrow cell holds the images inside the cutoff at the positions it was made for and is
+// not rebuilt as the atoms move in molecular dynamics or hybrid MC: a pair that came inside the cutoff later had no
+// energy and no force. The dynamics refuses such a cell (the minimization rebuilds the list after every step).
+TEST(framework_vdw_replicas, dynamics_refuses_a_mobile_framework_with_a_replicated_list)
+{
+  const double cutOff = 10.0;
+  ForceField forceField({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{100.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, cutOff, cutOff, cutOff, false, false, false);
+  for (const double width : {8.0, 25.0})
+  {
+    SCOPED_TRACE(width);
+    const SimulationBox box(width, width, width);
+    Framework framework = makeSmallFramework(forceField, box);
+    framework.generateIntraMolecularPotentials(forceField);
+    System system(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {}, {}, {}, 5);
+    ASSERT_TRUE(system.framework.has_value());
+    EXPECT_EQ(system.framework->hasReplicatedNonBondedPairs(), width < 2.0 * cutOff);
+    if (width < 2.0 * cutOff)
+    {
+      EXPECT_THROW(system.requireSupportedDynamicsConstraints(), std::runtime_error);
+    }
+    else
+    {
+      EXPECT_NO_THROW(system.requireSupportedDynamicsConstraints());
+    }
+  }
 }

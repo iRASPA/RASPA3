@@ -316,6 +316,14 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   {
     return std::nullopt;
   }
+  // each box must hold its fractional molecule of the pair (the input reader and the driver refuse a pair of which
+  // one box does not enable the move for this component; a system built in code is held here: with a single lambda
+  // bin the sum rule below holds as well, and the missing molecule was indexed)
+  if (systemA.numberOfGibbsFractionalMoleculesPerComponent_CFCMC[selectedComponent] == 0uz ||
+      systemB.numberOfGibbsFractionalMoleculesPerComponent_CFCMC[selectedComponent] == 0uz)
+  {
+    return std::nullopt;
+  }
   DualTMMCTrial tmmcTrial(systemA, systemB, selectedComponent);
 
   PropertyLambdaProbabilityHistogram& lambdaA = componentA.lambdaGibbs;

@@ -5820,6 +5820,24 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
+  // The Gibbs volume move of a system scales its own box and that of the neighbour it is paired with (see
+  // randomPairAdjacentIntegers): a box is scaled by it when either of the two enables it.
+  const auto scaledByGibbsVolume = [&](std::size_t i)
+  {
+    for (std::size_t j : {i - 1uz, i, i + 1uz})
+    {
+      if (j < systems.size() && systems[j].mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0)
+      {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto scaledByVolumeMove = [&](std::size_t i, Move::Types move)
+  {
+    return move == Move::Types::GibbsVolume ? scaledByGibbsVolume(i)
+                                            : systems[i].mc_moves_probabilities.getProbability(move) > 0.0;
+  };
   // A tabulated external field is laid out on the box the simulation starts with: the volume moves scale the box
   // without rebuilding the grid, so the atoms would read a field of the old cell (and a restart, which rebuilds the
   // grid on the new box, would change the energy surface).
@@ -5835,7 +5853,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           std::pair{Move::Types::AnisotropicVolumeChange, "AnisotropicVolumeMoveProbability"},
           std::pair{Move::Types::GibbsVolume, "GibbsVolumeMoveProbability"}})
     {
-      if (systems[i].mc_moves_probabilities.getProbability(move) > 0.0)
+      if (scaledByVolumeMove(i, move))
       {
         throw std::runtime_error(std::format(
             "[Input reader]: system {} has an external field on a grid, which the volume move ('{}') would not "
@@ -5856,20 +5874,41 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   {
     const ForceField& forceField = systems[i].forceField;
     if (!forceField.usesRealSpaceChargeCorrections() || !forceField.cutOffCoulombAutomatic) continue;
-    const bool exchangesChargedMolecules = std::ranges::any_of(
-        systems[i].components,
-        [](const Component& component)
-        {
-          return component.swappable &&
-                 std::ranges::any_of(component.atoms, [](const Atom& atom) { return atom.charge != 0.0; });
-        });
+    // the reaction moves insert and remove their participants as well (divided by the ideal-gas weights, which
+    // carry the same self energy), though 'swappable' leaves them out
+    const bool reactionMoves = std::ranges::any_of(
+        std::array{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
+                   Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC, Move::Types::ReactionCBCFCMC},
+        [&](Move::Types move) { return systems[i].mc_moves_probabilities.getProbability(move) > 0.0; });
+    const auto reacts = [&](std::size_t componentId)
+    {
+      return reactionMoves &&
+             std::ranges::any_of(systems[i].reactions.list,
+                                 [&](const Reaction& reaction)
+                                 {
+                                   return (componentId < reaction.reactantStoichiometry.size() &&
+                                           reaction.reactantStoichiometry[componentId] > 0uz) ||
+                                          (componentId < reaction.productStoichiometry.size() &&
+                                           reaction.productStoichiometry[componentId] > 0uz);
+                                 });
+    };
+    bool exchangesChargedMolecules = false;
+    for (std::size_t componentId = 0uz; componentId < systems[i].components.size(); ++componentId)
+    {
+      const Component& component = systems[i].components[componentId];
+      if ((component.swappable || reacts(componentId)) &&
+          std::ranges::any_of(component.atoms, [](const Atom& atom) { return atom.charge != 0.0; }))
+      {
+        exchangesChargedMolecules = true;
+      }
+    }
     if (!exchangesChargedMolecules) continue;
     for (const auto& [move, name] :
          {std::pair{Move::Types::VolumeChange, "VolumeMoveProbability"},
           std::pair{Move::Types::AnisotropicVolumeChange, "AnisotropicVolumeMoveProbability"},
           std::pair{Move::Types::GibbsVolume, "GibbsVolumeMoveProbability"}})
     {
-      if (systems[i].mc_moves_probabilities.getProbability(move) > 0.0)
+      if (scaledByVolumeMove(i, move))
       {
         throw std::runtime_error(std::format(
             "[Input reader]: system {} combines a volume move ('{}') with moves that insert or remove charged "
@@ -5971,6 +6010,37 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
               "two fractional molecules of the move share one lambda, which pairs two boxes only. Use "
               "'GibbsSwapCBMCProbability' or 'GibbsSwapCFCMCProbability' among three or more boxes.\n",
               keyword, i, component.name, systems.size()));
+        }
+      }
+    }
+  }
+
+  // The Gibbs CFCMC moves of a component index the fractional molecule of the move in both boxes of a pair, and the
+  // drivers pair every system with its neighbours in the list. A box that did not allocate the slot (the move not
+  // enabled on that component there) was indexed out of bounds; the serial swap starts its one active fractional
+  // molecule in the first box, so without the slot there no box held it and the move did nothing. A component
+  // transferred by a Gibbs CFCMC move must therefore have its slot in every system.
+  for (const auto& [slots, keyword] :
+       {std::pair{&System::numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC,
+                  "GibbsSwapCFCMCProbability' or 'GibbsSwapCBCFCMCProbability"},
+        std::pair{&System::numberOfGibbsFractionalMoleculesPerComponent_CFCMC,
+                  "GibbsConventionalCFCMCProbability' or 'GibbsConventionalCBCFCMCProbability"}})
+  {
+    for (std::size_t i = 0uz; i < systems.size(); ++i)
+    {
+      const std::vector<std::size_t>& slotsOfSystem = systems[i].*slots;
+      for (std::size_t componentId = 0uz; componentId < slotsOfSystem.size(); ++componentId)
+      {
+        if (slotsOfSystem[componentId] == 0uz) continue;
+        for (std::size_t j = 0uz; j < systems.size(); ++j)
+        {
+          const std::vector<std::size_t>& slotsOfOther = systems[j].*slots;
+          if (componentId < slotsOfOther.size() && slotsOfOther[componentId] > 0uz) continue;
+          throw std::runtime_error(std::format(
+              "[Input reader]: component {} ('{}') is transferred by a Gibbs CFCMC move in system {} but not in "
+              "system {}; the move needs the fractional molecule in every box it pairs: give '{}' a value in all "
+              "systems\n",
+              componentId, systems[i].components[componentId].name, i, j, keyword));
         }
       }
     }

@@ -466,7 +466,7 @@ RunningEnergy engineThermobarostatVelocityVerlet(System& system, ForceEngine& en
     correctedKinetic.cz += mtkCorrection;
     const double3x3 acceleration =
         cellForce(pressureBefore, correctedKinetic, system.simulationBox.volume, barostat.pressure, barostat.cellMass,
-                  barostat.cellType, barostat.monoclinicAngle);
+                  barostat.temperature, barostat.cellType, barostat.monoclinicAngle);
     barostat.cellVelocity += 0.5 * system.timeStep * acceleration;
     barostat.cellVelocity = projectCellTensor(barostat.cellVelocity, barostat.cellType, barostat.monoclinicAngle);
     cellRate = barostat.cellVelocity;
@@ -557,7 +557,8 @@ RunningEnergy engineThermobarostatVelocityVerlet(System& system, ForceEngine& en
     correctedKinetic.cz += mtkCorrection;
     barostat.cellVelocity += 0.5 * system.timeStep *
                              cellForce(pressureAfter, correctedKinetic, system.simulationBox.volume, barostat.pressure,
-                                       barostat.cellMass, barostat.cellType, barostat.monoclinicAngle);
+                                       barostat.cellMass, barostat.temperature, barostat.cellType,
+                                       barostat.monoclinicAngle);
     barostat.cellVelocity = projectCellTensor(barostat.cellVelocity, barostat.cellType, barostat.monoclinicAngle);
   }
 
@@ -586,7 +587,7 @@ RunningEnergy engineThermobarostatVelocityVerlet(System& system, ForceEngine& en
   const double finalScale = barostat.chainStep(finalBarostatKinetic);
   barostat.logVolumeVelocity *= finalScale;
   barostat.cellVelocity = barostat.cellVelocity * finalScale;
-  energies.thermobarostatEnergy = barostat.energy(system.simulationBox.volume);
+  energies.thermobarostatEnergy = barostat.energy(system.simulationBox.volume, system.simulationBox.cell);
   return energies;
 }
 }  // namespace
@@ -1259,7 +1260,8 @@ void MolecularDynamicsSpatialDecomposition::equilibrate()
       system.runningEnergies.NoseHooverEnergy = system.thermostat->getEnergy();
     }
     if (system.thermobarostat.has_value())
-      system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
+      system.runningEnergies.thermobarostatEnergy =
+          system.thermobarostat->energy(system.simulationBox.volume, system.simulationBox.cell);
     system.resetConservedEnergyBookkeeping();
 
     if (outputToFiles)
@@ -1369,7 +1371,8 @@ void MolecularDynamicsSpatialDecomposition::production()
       system.runningEnergies.NoseHooverEnergy = system.thermostat->getEnergy();
     }
     if (system.thermobarostat.has_value())
-      system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
+      system.runningEnergies.thermobarostatEnergy =
+          system.thermobarostat->energy(system.simulationBox.volume, system.simulationBox.cell);
     system.resetConservedEnergyBookkeeping();
 
     if (outputToFiles)

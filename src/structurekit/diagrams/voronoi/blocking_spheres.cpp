@@ -46,6 +46,13 @@ std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeA
 {
   const VoronoiNetwork& network = bare.network;
 
+  // With no channel of the probe anywhere there is nothing for a room to be reached from, and nothing is left
+  // open to measure: the drivers report no accessible void for such a structure (`hybridWithNothingReachable`).
+  if (std::ranges::none_of(probeAccessibility.channels.pores, [](const auto& pore) { return pore.isChannel; }))
+  {
+    return {};
+  }
+
   // The rooms of the bare void: the nodes the clearance does not rise from along any passage that meets there
   // (the passage it rises along is as wide at its narrowest as the node it leaves).
   std::vector<char> risesFrom(network.nodes.size(), 0);
@@ -106,6 +113,10 @@ std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility& probeA
                      return;
                    }
                  }
+                 // No position of the probe within the furthest shell: the room is not reached at all, and was
+                 // left open, its whole void counted as accessible. Filled by its own free ball instead, which
+                 // holds no atom and reaches no position of the probe (none is nearer than the furthest shell).
+                 blockingRadius[index] = std::min(node.maximalRadius, furthest - shellSpacing - probeRadius);
                });
 
   std::vector<BlockingSphere> spheres;

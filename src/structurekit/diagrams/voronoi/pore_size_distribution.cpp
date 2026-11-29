@@ -357,6 +357,35 @@ PoreSizeDistributionCurve hybridFromBlockedCurve(PoreSizeDistributionCurve block
   return curve;
 }
 
+PoreSizeDistributionCurve hybridWithNothingReachable(PoreSizeDistributionCurve curve)
+{
+  curve.voidVolume = 0.0;
+  curve.probeAccessibleVolume = 0.0;
+  curve.integral = 0.0;
+  curve.singularWeight = 0.0;
+  curve.spikes.clear();
+  curve.probeAccessibleIntegral = 0.0;
+  curve.probeAccessibleSingularWeight = 0.0;
+  curve.probeAccessibleSpikes.clear();
+  curve.truncatedWeight = 0.0;
+  curve.largestDiameter = 0.0;
+  curve.probeAccessibleTruncatedWeight = 0.0;
+  curve.probeAccessibleLargestDiameter = 0.0;
+  for (PoreSizeDistributionPoint& point : curve.points)
+  {
+    point.poreVolume = 0.0;
+    point.cumulative = 0.0;
+    point.distribution = 0.0;
+    point.accessible = 0.0;
+    point.inaccessible = 0.0;
+    point.undecided = 0.0;
+    point.probeAccessiblePoreVolume = 0.0;
+    point.probeAccessibleCumulative = 0.0;
+    point.probeAccessibleDistribution = 0.0;
+  }
+  return curve;
+}
+
 
 void VoronoiPoreSizeDistribution::run(const PairInteractions& interactions, const Crystal& framework,
                                       std::string probePseudoAtom, std::optional<double> maximumDiameter,
@@ -418,6 +447,11 @@ void VoronoiPoreSizeDistribution::run(const PairInteractions& interactions, cons
                                               floorRadius, 12, true);
     curve = hybridFromBlockedCurve(std::move(blocked), probeRadius, floorRadius,
                                    cellVolume - unionOfBallsVolume(bare, subdivisions));
+    // no channel of the probe anywhere: no pore of this framework is accessible to it
+    if (std::ranges::none_of(he.channels.pores, [](const auto& pore) { return pore.isChannel; }))
+    {
+      curve = hybridWithNothingReachable(std::move(curve));
+    }
   }
 
   if (peaksOnly)

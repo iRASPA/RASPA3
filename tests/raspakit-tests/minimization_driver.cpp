@@ -346,6 +346,66 @@ TEST(minimization_driver, primitive_reduction_that_would_lose_bonded_terms_is_no
   }
 }
 
+// A chain A-B-C-A-B-C... along the cell (bonds of 1.5 A) reduces to a primitive cell of three atoms 4.5 A long. Every
+// bond survives the reduction, but the 1-3 path A-B-C (3.0 A) is longer than half that cell: it ends at the image of
+// C that is not the nearest (the nearest is the bonded C on the other side of A). The exclusions are applied at the
+// nearest image of a pair, so the 1-3 partner was a full non-bonded pair in the reduced cell. The reduction is not
+// taken and the bands are those of the simulation cell.
+TEST(minimization_driver, primitive_reduction_with_bonded_paths_longer_than_half_the_cell_is_not_taken)
+{
+  ForceField forceField({{"A", false, 12.0, 0.0, 0.0, 6, false},
+                         {"B", false, 12.0, 0.0, 0.0, 6, false},
+                         {"C", false, 12.0, 0.0, 0.0, 6, false}},
+                        {{0.0, 3.0}, {0.0, 3.0}, {0.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0,
+                        10.0, false, false, false);
+  const SimulationBox box(18.0, 8.0, 8.0);
+  std::vector<Atom> atoms;
+  for (std::size_t i = 0; i != 12; ++i)
+  {
+    atoms.emplace_back(double3(static_cast<double>(i) / 12.0, 0.5, 0.5), 0.0, 1.0, 0,
+                       static_cast<std::uint16_t>(i % 3), 0, 0, true);
+  }
+  Framework framework(forceField, "abc-chain", box, 1, atoms, atoms, int3(1, 1, 1));
+  framework.rigid = false;
+  framework.frameworkDefinitionName = "abc-chain";
+  framework.bondDefinitions = {FrameworkPotentialDefinition<2>{{0, 1}, "HARMONIC", {1000.0, 1.5}},
+                               FrameworkPotentialDefinition<2>{{1, 2}, "HARMONIC", {1000.0, 1.5}},
+                               FrameworkPotentialDefinition<2>{{0, 2}, "HARMONIC", {1000.0, 1.5}}};
+  framework.excludeIntra12Interactions = true;
+  framework.excludeIntra13Interactions = true;
+  framework.generateIntraMolecularPotentials(forceField);
+  ASSERT_EQ(framework.intraMolecularPotentials.bonds.size(), 12u);
+  System system(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {}, {}, {}, 5);
+
+  // the three-atom cell itself: every bond fits, the 1-3 paths do not
+  {
+    std::vector<Atom> primitiveAtoms(atoms.begin(), atoms.begin() + 3);
+    for (Atom& atom : primitiveAtoms) atom.position.x *= 4.0;
+    const SimulationBox primitiveBox(4.5, 8.0, 8.0);
+    Framework primitive(forceField, "abc-primitive", primitiveBox, 1, primitiveAtoms, primitiveAtoms, int3(1, 1, 1));
+    primitive.rigid = false;
+    primitive.bondDefinitions = framework.bondDefinitions;
+    primitive.generateIntraMolecularPotentials(forceField);
+    ASSERT_EQ(primitive.intraMolecularPotentials.bonds.size(), 3u);
+    EXPECT_FALSE(primitive.bondedPathsAreShorterThanHalfTheCell(primitiveBox));
+    EXPECT_TRUE(framework.bondedPathsAreShorterThanHalfTheCell(SimulationBox(18.0, 18.0, 18.0)));
+  }
+
+  MinimizationOptions options{};
+  options.maximumNumberOfSteps = 20;
+  options.printEvery = 100;
+  options.computePhononDispersion = true;
+  options.phononDispersionPointsPerSegment = 2;
+  Minimization minimization(options, {system}, false);
+  ASSERT_NO_THROW(minimization.run());
+
+  ASSERT_TRUE(minimization.results[0].phononDispersion.has_value());
+  for (const PhononModes& modes : minimization.results[0].phononDispersion->modes)
+  {
+    EXPECT_EQ(modes.eigenvalues.size(), 36u);
+  }
+}
+
 // In a cell narrower than twice the cutoff a pair of framework atoms meets through more than one image, and the
 // list of those images follows the atoms: here the second atom is moved along the narrow axis until a second image
 // of the pair is inside the cutoff. At a fixed cell the list stayed that of the starting geometry for the whole

@@ -117,7 +117,7 @@ std::vector<PhononPathNode> symmetryDefaultPhononPath(const System& system)
   if (atoms.empty()) return nodes;
 
   std::optional<SKBandPath> bandPath =
-      SKBrillouinZonePath(box.cell, atoms, /*allowPartialOccupancies=*/true, /*symmetryPrecision=*/1e-4);
+      SKBrillouinZonePath(box.cell, atoms, /*allowPartialOccupancies=*/false, /*symmetryPrecision=*/1e-4);
   if (!bandPath) return nodes;
 
   auto toNode = [&](const std::string& label) -> std::optional<PhononPathNode>
@@ -210,8 +210,11 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
     atoms.emplace_back(box.inverseCell * atom.position, entry->second, 1.0);
   }
 
+  // Species-aware: with partial occupancies allowed the translations are searched over all positions regardless of
+  // species, and an ordered structure whose sites form a finer lattice (A-B-C along a chain, an Si/Al ordering) was
+  // reduced to a cell with atoms of different species stacked on one site.
   std::optional<SKSpaceGroup::FoundPrimitiveCellInfo> primitive =
-      SKSpaceGroup::SKFindPrimitive(box.cell, atoms, /*allowPartialOccupancies=*/true, symmetryPrecision);
+      SKSpaceGroup::SKFindPrimitive(box.cell, atoms, /*allowPartialOccupancies=*/false, symmetryPrecision);
   if (!primitive || primitive->atoms.empty()) return false;
 
   const double3x3 primitiveCell = primitive->cell.unitCell();
@@ -267,7 +270,42 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
       {
         return false;
       }
+
+      // The same for the topology itself, which also decides the exclusions and the 1-4 pairs where no bonded term
+      // is defined: the number of 1-2, 1-3 and 1-4 paths (counted from the neighbours of each atom). A bond to an
+      // image of the atom itself, or two bonds to two images of one atom, are one bond or none in the reduced cell.
+      const auto pathCounts = [](const Framework& f) -> std::array<std::size_t, 3>
+      {
+        std::array<std::size_t, 3> counts{};
+        if (f.connectivityTable.table.empty()) return counts;
+        std::vector<std::size_t> degree(f.atoms.size());
+        for (std::size_t atom = 0; atom < f.atoms.size(); ++atom)
+        {
+          degree[atom] = f.connectivityTable.findAllNeighbors(atom).size();
+          counts[0] += degree[atom];
+          if (degree[atom] > 1uz) counts[1] += degree[atom] * (degree[atom] - 1uz) / 2uz;
+        }
+        for (const std::array<std::size_t, 2>& bond : f.connectivityTable.findAllBonds())
+        {
+          counts[2] += (degree[bond[0]] - 1uz) * (degree[bond[1]] - 1uz);
+        }
+        counts[0] /= 2uz;
+        return counts;
+      };
+      const std::array<std::size_t, 3> reducedPaths = pathCounts(primitiveFramework);
+      const std::array<std::size_t, 3> originalPaths = pathCounts(framework);
+      for (std::size_t order = 0; order < 3uz; ++order)
+      {
+        if (reducedPaths[order] * numberOfCells != originalPaths[order]) return false;
+      }
     }
+
+    // The exclusions and the 1-4 scaling are applied at the minimum image of a pair of atoms. In a primitive cell of
+    // a few atoms a 1-3 or 1-4 path can be longer than half the cell (the 1-3 paths of alpha-quartz, 2.6 and 3.1 A,
+    // in a cell of half-width 2.1 A): it then ends at another image than the nearest one, two paths end at two images
+    // of one atom, or a path ends at an image of its own start, and the covalent partner was counted as a full
+    // non-bonded pair while a non-bonded image was excluded. The simulation cell is kept.
+    if (!primitiveFramework.bondedPathsAreShorterThanHalfTheCell(primitiveBox)) return false;
 
     // Retarget the minimized system in place to the primitive cell. Keep the (finalized) van der Waals cutoff
     // so the force constants are computed at the same range; periodic-image replicas satisfy the minimum-image

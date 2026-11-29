@@ -250,6 +250,8 @@ void PolymerOverlayTopology::build(const System& system, const PolymerLinkTable&
         term.type2 = term.type;
         term.atoms[0] = static_cast<std::uint32_t>(molecule.atomIndex + pair.atomA);
         term.atoms[1] = static_cast<std::uint32_t>(molecule.atomIndex + pair.atomB);
+        // not inter-molecular: no strain at the separation and no virial correction, but the kernel adds the
+        // image-shift part of a pair evaluated at the minimum image, as the bonded kernel's scaled pair it corrects
         term.flags = intramolecularPair | sameMolecule;
         pairParameters(forceField, PairState::Scaled, scaling, currentA, currentB, term.parameters);
         pairParameters(forceField, PairState::Scaled, scaling, originalA, originalB, term.parameters2);

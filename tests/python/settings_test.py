@@ -512,6 +512,21 @@ class Restart(unittest.TestCase):
 
                 with self.assertRaises(Exception):
                     self.driver(number_of_cycles=40).restart_from_binary_file("no_such_file.bin")
+
+                # a file of another number of systems would free the systems a reference still points at: it is
+                # refused, and the driver and the reference are left as they were
+                two = raspalib.MonteCarlo(
+                    number_of_cycles=45,
+                    systems=[co2_system(), co2_system()],
+                    random_seed=12,
+                )
+                held = two.systems[1]
+                held_component = held.components[0]
+                with self.assertRaises(ValueError):
+                    two.restart_from_binary_file("restart_data.bin")
+                self.assertEqual(len(two.systems), 2)
+                self.assertEqual(translation_counts(held_component), 0)
+                self.assertEqual(len(held.components), 1)
             finally:
                 os.chdir(previous_directory)
 

@@ -93,6 +93,20 @@ template <std::size_t Order>
   const double inverseR5 = inverseR3 / rr;
 
   PairDerivatives<Order> result{};
+  // Under 'omitInterInteractions' the Fourier sum holds no molecule charge pair (only the cross term with the
+  // framework), and the self energies and the exclusions are left out: there is no Fourier part to remove and no
+  // shifted pair sum to complete, and the pair is the bare scaled f C q_A q_B / r inside the cutoff, independent of
+  // alpha and lambda (as the Ewald and shifted forms give it when the corrections are in place).
+  if (forceField.omitInterInteractions &&
+      (forceField.usesEwaldFourier() || forceField.usesRealSpaceChargeCorrections()))
+  {
+    if (pairScaling == 0.0) return {};
+    result.energy = prefactor * pairScaling * inverseR;
+    result.dUdlambda = 0.0;
+    if constexpr (Order >= 1) result.firstDerivativeFactor = -prefactor * pairScaling * inverseR3;
+    if constexpr (Order >= 2) result.secondDerivativeFactor = 3.0 * prefactor * pairScaling * inverseR5;
+    return result;
+  }
   if (forceField.usesEwaldFourier())
   {
     const EwaldExclusionFactors exclusion = ewaldExclusionFactors(forceField.EwaldAlpha, scalingTotal, r);
@@ -157,6 +171,9 @@ template <std::size_t Order>
   result.dUdlambda = 0.0;
   const double prefactor = Units::CoulombicConversionFactor * chargeA * chargeB;
   if (prefactor == 0.0) return result;
+  // under 'omitInterInteractions' the Ewald and real-space routines add no framework exclusion correction, and the
+  // pair above is already the bare scaled one
+  if (forceField.omitInterInteractions) return result;
   const double rr = r * r;
   if (forceField.usesEwaldFourier())
   {

@@ -290,6 +290,119 @@ TEST(thermobarostat, projects_all_monoclinic_shear_modes)
   }
 }
 
+// An upper-triangular cell driven by hdot = V_g h has the compressibility 3 v11 + 2 v22 + v33 (not the 3 Tr V_g of
+// the full cell): the QR-Jacobian measure force diag(2, 0, -2) k_B T (monoclinic: +-k_B T on the shear plane) and
+// its potential -k_B T sum_i c_i ln h_ii restore the full-cell distribution. Only the upper-triangular modes carry
+// the term, its trace vanishes, and the force is minus the derivative of the potential along hdot = V_g h, so the
+// conserved energy stays conserved.
+TEST(thermobarostat, upper_triangular_cells_carry_the_qr_measure_force_and_potential)
+{
+  const double temperature = 300.0;
+  const double thermalEnergy = Units::KB * temperature;
+
+  const double3x3 regular =
+      cellMeasureStress(CellMinimizationType::RegularUpperTriangle, MonoclinicAngleType::Beta, temperature);
+  EXPECT_NEAR(regular.ax, 2.0 * thermalEnergy, 1.0e-12);
+  EXPECT_NEAR(regular.by, 0.0, 1.0e-12);
+  EXPECT_NEAR(regular.cz, -2.0 * thermalEnergy, 1.0e-12);
+  EXPECT_DOUBLE_EQ(regular.bx, 0.0);
+  EXPECT_DOUBLE_EQ(regular.cx, 0.0);
+  EXPECT_DOUBLE_EQ(regular.cy, 0.0);
+
+  struct MonoclinicCase
+  {
+    MonoclinicAngleType angle;
+    double3 coefficients;
+  };
+  for (const MonoclinicCase& test : {MonoclinicCase{MonoclinicAngleType::Alpha, double3(0.0, 1.0, -1.0)},
+                                     MonoclinicCase{MonoclinicAngleType::Beta, double3(1.0, 0.0, -1.0)},
+                                     MonoclinicCase{MonoclinicAngleType::Gamma, double3(1.0, -1.0, 0.0)}})
+  {
+    const double3x3 stress =
+        cellMeasureStress(CellMinimizationType::MonoclinicUpperTriangle, test.angle, temperature);
+    EXPECT_NEAR(stress.ax, test.coefficients.x * thermalEnergy, 1.0e-12);
+    EXPECT_NEAR(stress.by, test.coefficients.y * thermalEnergy, 1.0e-12);
+    EXPECT_NEAR(stress.cz, test.coefficients.z * thermalEnergy, 1.0e-12);
+    EXPECT_NEAR(stress.trace(), 0.0, 1.0e-12);
+  }
+
+  // the full-cell, symmetric, isotropic and anisotropic modes are left as they are
+  for (CellMinimizationType type : {CellMinimizationType::Regular, CellMinimizationType::Monoclinic,
+                                    CellMinimizationType::Isotropic, CellMinimizationType::Anisotropic})
+  {
+    for (MonoclinicAngleType angle :
+         {MonoclinicAngleType::Alpha, MonoclinicAngleType::Beta, MonoclinicAngleType::Gamma})
+    {
+      const double3x3 stress = cellMeasureStress(type, angle, temperature);
+      for (std::size_t column = 0; column != 3; ++column)
+        for (std::size_t row = 0; row != 3; ++row) EXPECT_DOUBLE_EQ(stress.mm[column][row], 0.0);
+      EXPECT_DOUBLE_EQ(cellMeasurePotential(double3x3(20.0, 25.0, 30.0), type, angle, temperature), 0.0);
+    }
+  }
+
+  // cellForce adds the measure force (and only it) to the restricted modes
+  const double3x3 virial(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
+  const double3x3 kinetic(0.5, 0.7, 0.9);
+  const double3x3 withMeasure =
+      cellForce(virial, kinetic, 1000.0, 0.01, 2.0, temperature, CellMinimizationType::RegularUpperTriangle);
+  const double3x3 withoutMeasure =
+      cellForce(virial, kinetic, 1000.0, 0.01, 2.0, 0.0, CellMinimizationType::RegularUpperTriangle);
+  EXPECT_NEAR(withMeasure.ax - withoutMeasure.ax, thermalEnergy, 1.0e-12);
+  EXPECT_NEAR(withMeasure.by - withoutMeasure.by, 0.0, 1.0e-12);
+  EXPECT_NEAR(withMeasure.cz - withoutMeasure.cz, -thermalEnergy, 1.0e-12);
+  EXPECT_DOUBLE_EQ(withMeasure.bx, withoutMeasure.bx);
+  EXPECT_DOUBLE_EQ(withMeasure.ay, 0.0);
+  const double3x3 regularForce =
+      cellForce(virial, kinetic, 1000.0, 0.01, 2.0, temperature, CellMinimizationType::Regular);
+  const double3x3 regularReference =
+      cellForce(virial, kinetic, 1000.0, 0.01, 2.0, 0.0, CellMinimizationType::Regular);
+  for (std::size_t column = 0; column != 3; ++column)
+    for (std::size_t row = 0; row != 3; ++row)
+      EXPECT_DOUBLE_EQ(regularForce.mm[column][row], regularReference.mm[column][row]);
+
+  // d Phi / dt along hdot = V_g h equals - sum_ij V_ij G_ij: the work of the measure force balances the potential
+  const double3x3 cell(22.0, 0.0, 0.0, 3.5, 19.0, 0.0, -2.0, 4.0, 26.0);
+  struct ConservationCase
+  {
+    CellMinimizationType type;
+    MonoclinicAngleType angle;
+    double3x3 cellMatrix;
+  };
+  const double3x3 cellAlpha(22.0, 0.0, 0.0, 0.0, 19.0, 0.0, 0.0, 4.0, 26.0);
+  const double3x3 cellBeta(22.0, 0.0, 0.0, 0.0, 19.0, 0.0, -2.0, 0.0, 26.0);
+  const double3x3 cellGamma(22.0, 0.0, 0.0, 3.5, 19.0, 0.0, 0.0, 0.0, 26.0);
+  const double3x3 rate(0.03, 0.0, 0.0, 0.011, -0.02, 0.0, -0.007, 0.013, 0.025);
+  for (const ConservationCase& test :
+       {ConservationCase{CellMinimizationType::RegularUpperTriangle, MonoclinicAngleType::Beta, cell},
+        ConservationCase{CellMinimizationType::MonoclinicUpperTriangle, MonoclinicAngleType::Alpha, cellAlpha},
+        ConservationCase{CellMinimizationType::MonoclinicUpperTriangle, MonoclinicAngleType::Beta, cellBeta},
+        ConservationCase{CellMinimizationType::MonoclinicUpperTriangle, MonoclinicAngleType::Gamma, cellGamma}})
+  {
+    const double3x3 velocity = projectCellTensor(rate, test.type, test.angle);
+    const double3x3 stress = projectCellTensor(cellMeasureStress(test.type, test.angle, temperature), test.type,
+                                               test.angle);
+    const double step = 1.0e-4;
+    const double3x3 forward = matrixExponential(step * velocity) * test.cellMatrix;
+    const double3x3 backward = matrixExponential(-step * velocity) * test.cellMatrix;
+    const double potentialRate = (cellMeasurePotential(forward, test.type, test.angle, temperature) -
+                                  cellMeasurePotential(backward, test.type, test.angle, temperature)) /
+                                 (2.0 * step);
+    double power{};
+    for (std::size_t column = 0; column != 3; ++column)
+      for (std::size_t row = 0; row != 3; ++row) power += velocity.mm[column][row] * stress.mm[column][row];
+    EXPECT_NEAR(potentialRate, -power, 1.0e-9 * thermalEnergy);
+    EXPECT_GT(std::abs(power), 1.0e-3 * thermalEnergy);
+  }
+
+  // the conserved energy of the restricted modes includes the potential
+  Thermobarostat state(MolecularDynamicsEnsemble::NPTPR, CellMinimizationType::RegularUpperTriangle,
+                       MonoclinicAngleType::Beta, temperature, 2.5, 0.001, 12, 3, 1, 0.5);
+  RandomNumber random(77);
+  state.initialize(random);
+  EXPECT_NEAR(state.energy(cell.determinant(), cell) - state.energy(cell.determinant()),
+              -2.0 * thermalEnergy * std::log(22.0 / 26.0), 1.0e-10);
+}
+
 TEST(thermobarostat, initialization_recomputes_mass_after_dof_constraint)
 {
   Thermobarostat state(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic,

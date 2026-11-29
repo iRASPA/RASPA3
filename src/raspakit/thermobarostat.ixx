@@ -85,7 +85,11 @@ export struct Thermobarostat
   {
     return static_cast<double>(centerOfMassConstraint) * Units::KB * temperature;
   }
+  // the extended energy without the cell-measure potential (exact for the isotropic and the symmetric cell modes)
   double energy(double volume) const;
+  // the extended energy including the cell-measure potential of the upper-triangular cell modes (see
+  // 'cellMeasurePotential'): the conserved quantity of NPTPR / MuPTPR
+  double energy(double volume, const double3x3& cell) const;
   void reverseMomenta();
 
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Thermobarostat& value);
@@ -95,9 +99,15 @@ export struct Thermobarostat
 export std::size_t thermobarostatCellDegreesOfFreedom(CellMinimizationType type);
 export double3x3 projectCellTensor(const double3x3& tensor, CellMinimizationType type,
                                   MonoclinicAngleType angle = MonoclinicAngleType::Beta);
+// The measure (QR-Jacobian) term of the upper-triangular cell modes: coefficients c_i of the cell force
+// diag(c_i k_B T) and of the potential -k_B T sum_i c_i ln h_ii (zero for all other cell types)
+export double3 cellMeasureCoefficients(CellMinimizationType type, MonoclinicAngleType angle);
+export double3x3 cellMeasureStress(CellMinimizationType type, MonoclinicAngleType angle, double temperature);
+export double cellMeasurePotential(const double3x3& cell, CellMinimizationType type, MonoclinicAngleType angle,
+                                   double temperature);
 export double3x3 cellForce(const double3x3& configurationalVirial, const double3x3& kineticStress,
-                          double volume, double externalPressure, double mass, CellMinimizationType type,
-                          MonoclinicAngleType angle = MonoclinicAngleType::Beta);
+                          double volume, double externalPressure, double mass, double temperature,
+                          CellMinimizationType type, MonoclinicAngleType angle = MonoclinicAngleType::Beta);
 export double sinhc(double value);
 export double3x3 matrixExponential(const double3x3& matrix);
 export double3x3 matrixPhi1(const double3x3& matrix);

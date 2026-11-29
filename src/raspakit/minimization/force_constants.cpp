@@ -646,7 +646,9 @@ ForceConstants computeRealSpaceForceConstants(const System& system)
   if (flexibleFramework)
   {
     addFrameworkIntramolecular(system, forceConstants);
-    addFrameworkEwaldExclusion(system, forceConstants);
+    // none under 'omitInterInteractions', as in the energy (Interactions::computeEwaldFourierEnergy) and the Hessian
+    // of the Ewald routines
+    if (!omitInter) addFrameworkEwaldExclusion(system, forceConstants);
   }
 
   // Molecule intramolecular terms (image-free, home cell).

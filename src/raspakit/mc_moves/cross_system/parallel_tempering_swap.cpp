@@ -510,7 +510,8 @@ void rebuildMolecularDynamicsState(System& system, double velocityScaling)
     system.thermobarostat->refreshDegreesOfFreedom(
         barostatTranslationalDegreesOfFreedom(system, system.thermobarostat->coupling),
         system.translationalCenterOfMassConstraint, system.simulationBox.volume);
-    system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
+    system.runningEnergies.thermobarostatEnergy =
+        system.thermobarostat->energy(system.simulationBox.volume, system.simulationBox.cell);
   }
 
   // the conserved (extended-system) energy is discontinuous across a swap: restart the drift

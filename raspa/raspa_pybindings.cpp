@@ -1332,9 +1332,42 @@ void bindDriver(nanobind::module_& m, const char* name)
 
         // The reader refills the vectors of systems, components and reactions, which frees the objects a Python
         // reference ('driver.systems[0]', 'system.components[0]') still points at: the restored state is moved
-        // into the old objects instead, where their counts agree, so that those references stay valid and see it.
+        // into the old objects instead, so that those references stay valid and see it. That needs the counts of
+        // the file to be those of the driver (and of the systems it was given, which 'copyOut' assigns to): a file
+        // of other counts is refused before the driver is touched, by reading it first into a driver of its own.
+        {
+          auto probe = std::make_unique<Driver>();
+          readBinaryRestartFile(*probe, file_name);
+          if (probe->systems.size() != d.systems.size())
+          {
+            throw std::invalid_argument(std::format("restart_from_binary_file: the file holds {} systems, the driver {}",
+                                                    probe->systems.size(), d.systems.size()));
+          }
+          for (std::size_t i = 0; i < d.systems.size(); ++i)
+          {
+            if (probe->systems[i].components.size() != d.systems[i].components.size() ||
+                probe->systems[i].reactions.list.size() != d.systems[i].reactions.list.size())
+            {
+              throw std::invalid_argument(
+                  std::format("restart_from_binary_file: system {} of the file has {} components and {} reactions, "
+                              "that of the driver {} and {}",
+                              i, probe->systems[i].components.size(), probe->systems[i].reactions.list.size(),
+                              d.systems[i].components.size(), d.systems[i].reactions.list.size()));
+            }
+          }
+        }
+
         std::vector<System> held = std::move(d.systems);
-        readBinaryRestartFile(static_cast<Driver&>(d), file_name);
+        try
+        {
+          readBinaryRestartFile(static_cast<Driver&>(d), file_name);
+        }
+        catch (...)
+        {
+          // the objects the references point at stay with the driver
+          d.systems = std::move(held);
+          throw;
+        }
         if (held.size() == d.systems.size())
         {
           for (std::size_t i = 0; i < held.size(); ++i)

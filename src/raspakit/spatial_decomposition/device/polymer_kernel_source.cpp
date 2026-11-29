@@ -352,14 +352,14 @@ void polymerTerms(GLOBAL const float4* RESTRICT position,     // per slot: wrapp
       }
       else if (kind == 6u)
       {
-        // Each treatment at the separation its sum takes: the pair kernel (full) the minimum image, the bonded
-        // kernel (scaled pairs, exclusions) the molecule as stored. (Two fragments of a molecule split by a broken
-        // bond, or the ends of a molecule closed into a ring, that are more than half a box apart in the stored
-        // geometry meet at the minimum image.)
+        // Each treatment at the separation its sum takes, as the host (polymer_link.cpp): the pair kernel (full)
+        // and the bonded kernel's scaled pairs the minimum image, the exclusions of a molecule its stored geometry.
+        // (Two fragments of a molecule split by a broken bond, or the ends of a molecule closed into a ring, that
+        // are more than half a box apart in the stored geometry meet at the minimum image.)
         const float3 stored = pos[0] - pos[1];
         const float3 imaged = polymerMinimumImage(pos4[0].xyz - pos4[1].xyz, p);
-        const float3 drWanted = (term.type == 0u) ? imaged : stored;
-        const float3 drCounted = (term.type2 == 0u) ? imaged : stored;
+        const float3 drWanted = (term.type == 2u) ? stored : imaged;
+        const float3 drCounted = (term.type2 == 2u) ? stored : imaged;
         // An intramolecular correction (a scaled pair with a retyped atom, flag 2) differs between its two
         // treatments in the Lennard-Jones parameters only: the Coulomb parts would cancel exactly in the energy and
         // up to rounding in the gradient factor. Evaluated with zero charge, so that neither is computed.
@@ -389,6 +389,23 @@ void polymerTerms(GLOBAL const float4* RESTRICT position,     // per slot: wrapp
           acc[14] += drWanted.z * gWanted.x + drCounted.z * gCounted.x;
           acc[15] += drWanted.z * gWanted.y + drCounted.z * gCounted.y;
           acc[16] += drWanted.z * gWanted.z + drCounted.z * gCounted.z;
+        }
+        else
+        {
+          // a pair within a molecule (a retyped scaled pair, a pair of one molecule changed by a new bond): the
+          // centre-of-mass correction cancels its virial at the stored separation, leaving the image-shift part
+          // (dr - (r_A - r_B)) (x) g_A of each treatment (zero for an exclusion), as the host's scaled pairs
+          const float3 shiftWanted = drWanted - stored;
+          const float3 shiftCounted = drCounted - stored;
+          acc[8] += shiftWanted.x * gWanted.x + shiftCounted.x * gCounted.x;
+          acc[9] += shiftWanted.x * gWanted.y + shiftCounted.x * gCounted.y;
+          acc[10] += shiftWanted.x * gWanted.z + shiftCounted.x * gCounted.z;
+          acc[11] += shiftWanted.y * gWanted.x + shiftCounted.y * gCounted.x;
+          acc[12] += shiftWanted.y * gWanted.y + shiftCounted.y * gCounted.y;
+          acc[13] += shiftWanted.y * gWanted.z + shiftCounted.y * gCounted.z;
+          acc[14] += shiftWanted.z * gWanted.x + shiftCounted.z * gCounted.x;
+          acc[15] += shiftWanted.z * gWanted.y + shiftCounted.z * gCounted.y;
+          acc[16] += shiftWanted.z * gWanted.z + shiftCounted.z * gCounted.z;
         }
       }
       else

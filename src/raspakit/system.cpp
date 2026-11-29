@@ -1164,6 +1164,15 @@ void System::requireSupportedDynamicsConstraints() const
           "which the integrator does not hold; use stiff potentials for these terms, or make the atoms a rigid "
           "group\n");
     }
+    // In a cell narrower than twice the cutoff the framework pairs are listed at the periodic images inside the
+    // cutoff at the starting positions, and the list is not rebuilt as the atoms move: a pair that comes inside the
+    // cutoff later has no energy and no force (the energy jumps, the NVE energy drifts).
+    if (framework->hasReplicatedNonBondedPairs())
+    {
+      throw std::runtime_error(
+          "[Molecular dynamics]: the cell of the flexible framework is narrower than twice the van der Waals or "
+          "Coulomb cutoff; the dynamics needs a cell of at least twice the cutoffs, use more unit cells\n");
+    }
   }
 
   bool constrained = false;

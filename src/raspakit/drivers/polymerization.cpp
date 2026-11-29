@@ -519,6 +519,15 @@ void Polymerization::activate(std::size_t systemId)
                   rule.name, *atom, component.name, before.name, before.mass, after.name, after.mass,
                   component.rigid ? "molecule" : "fragment"));
             }
+            // a flexible atom without mass takes no kick and keeps no momentum (an inverse mass of zero), the
+            // site the molecular dynamics refuses at the start (System::masslessFlexibleSiteReason)
+            if (!inRigidBody && !(after.mass > 0.0))
+            {
+              throw std::runtime_error(std::format(
+                  "[Polymerization]: reaction '{}' retypes atom {} of component '{}' to '{}', a pseudo atom without "
+                  "mass; a flexible atom needs a positive mass\n",
+                  rule.name, *atom, component.name, after.name));
+            }
           }
         }
       }

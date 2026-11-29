@@ -191,3 +191,50 @@ TEST(hybrid_pore_size_floor, apollonius_peaks_are_shares_of_the_volume_at_the_fl
 {
   expectPeaksNormalisedAtTheFloor<ApolloniusPoreSizeDistribution>();
 }
+
+
+// A framework the probe has no channel in at all: atoms of 4 Å on the 6 Å cube shut the faces to helium and leave
+// it the cage at the body centre, sealed. The pocket is filled, but the void narrower than helium still runs through
+// the faces at a vanishing probe, and the blocked sweep counted it, and the peaks of it, as accessible pores: no
+// position of the probe is anywhere near them, so no room sphere was drawn either. Nothing is accessible.
+TEST(hybrid_pore_size_floor, a_framework_without_a_channel_has_no_accessible_pores)
+{
+  constexpr double sealedRadius = 4.0;
+  PairInteractions interactions;
+  interactions.numberOfTypes = 2;
+  interactions.names = {"O", "He"};
+  interactions.charges = {0.0, 0.0};
+  const double cross = sealedRadius + probeRadius;
+  interactions.parameters = {PairParameters{2.0 * sealedRadius, 100.0, 0.0}, PairParameters{cross, 100.0, 0.0},
+                             PairParameters{cross, 100.0, 0.0}, PairParameters{2.0 * probeRadius, 100.0, 0.0}};
+
+  const auto expectNothingAccessible = [](const PoreSizeDistributionCurve& curve, const char* route)
+  {
+    EXPECT_TRUE(hybridCurve(curve)) << route;
+    EXPECT_GT(curve.frameworkVoidVolume, 0.0) << route;
+    EXPECT_EQ(curve.probeAccessibleVolume, 0.0) << route;
+    EXPECT_TRUE(curve.probeAccessibleSpikes.empty()) << route;
+    EXPECT_EQ(curve.probeAccessibleLargestDiameter, 0.0) << route;
+    for (const PoreSizeDistributionPoint& point : curve.points)
+    {
+      EXPECT_EQ(point.probeAccessiblePoreVolume, 0.0) << route << " d " << point.diameter;
+      EXPECT_EQ(point.probeAccessibleDistribution, 0.0) << route << " d " << point.diameter;
+    }
+  };
+
+  ReportCleanup cleanup;
+  for (bool peaksOnly : {true, false})
+  {
+    {
+      VoronoiPoreSizeDistribution driver;
+      driver.run(interactions, overlappingLattice(), "He", maximumDiameter, bins, 1, 0.0, peaksOnly);
+      expectNothingAccessible(driver.curve, peaksOnly ? "voronoi peaks" : "voronoi");
+    }
+    {
+      ApolloniusPoreSizeDistribution driver;
+      driver.run(interactions, overlappingLattice(), "He", maximumDiameter, bins, 1, 0.0, peaksOnly);
+      expectNothingAccessible(driver.curve, peaksOnly ? "apollonius peaks" : "apollonius");
+      EXPECT_TRUE(driver.pocketsFilled);
+    }
+  }
+}
