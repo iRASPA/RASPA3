@@ -46,11 +46,10 @@ uint3 resolveGridSize(const System& system, const NLDFTParameters& parameters)
 
 LinearProbe makeProbe(const PairInteractions& interactions, const ForceField& forceField, const Component& component)
 {
-  if (std::optional<LinearProbe> named = LinearProbe::named(interactions, component.name); named.has_value())
-  {
-    return named.value();
-  }
-
+  // The component's own sites come first: its molecule file is what the user gave, geometry and charges both (a
+  // charge there overrides the pseudo-atom's). The built-in shapes are a fallback for a component without sites;
+  // they used to be tried first, so a component named N2, CO2, O2, H2 or NO lost its own definition whenever the
+  // force field carried the built-in pseudo-atom names, and took the pseudo-atoms' charges.
   if (component.definedAtoms.size() == 1)
   {
     const Atom& atom = component.definedAtoms.front().first;
@@ -62,6 +61,8 @@ LinearProbe makeProbe(const PairInteractions& interactions, const ForceField& fo
     const std::string& siteName = forceField.pseudoAtoms[atom.type].name;
     if (std::optional<LinearProbe> single = LinearProbe::singleSite(interactions, siteName); single.has_value())
     {
+      // the charge the component file gives the site, not the pseudo-atom's default
+      single->sites.front().charge = atom.charge;
       return single.value();
     }
   }
@@ -143,6 +144,11 @@ LinearProbe makeProbe(const PairInteractions& interactions, const ForceField& fo
       }
     }
     return probe;
+  }
+
+  if (std::optional<LinearProbe> named = LinearProbe::named(interactions, component.name); named.has_value())
+  {
+    return named.value();
   }
 
   if (std::optional<LinearProbe> single = LinearProbe::singleSite(interactions, component.name); single.has_value())

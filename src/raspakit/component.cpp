@@ -4468,6 +4468,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Compon
   archive << c.endToEndACFSettings;
 
   archive << c.idealGasRosenbluthWeightLadder;
+  archive << c.idealGasEnergyLadder;
   archive << c.logInsertionNormalization;
 
   archive << c.idealGasRosenbluthWeightEstimate.has_value();
@@ -4610,6 +4611,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
   archive >> c.endToEndACFSettings;
 
   archive >> c.idealGasRosenbluthWeightLadder;
+  archive >> c.idealGasEnergyLadder;
   archive >> c.logInsertionNormalization;
 
   c.idealGasRosenbluthWeightEstimate.reset();

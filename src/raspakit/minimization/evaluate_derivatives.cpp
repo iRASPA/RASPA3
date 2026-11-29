@@ -400,8 +400,15 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
   const CellMinimizationLayout cellLayout =
       wantStrain ? makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType)
                  : CellMinimizationLayout{};
-  const std::span<const double3x3> strainBases = wantStrain ? std::span<const double3x3>(cellLayout.bases)
-                                                           : std::span<const double3x3>{};
+  const std::size_t numberOfCellStrainBases = wantStrain ? cellLayout.bases.size() : 0;
+  // The single isotropic strain block (every position and the box scaled with exp(epsilon), the generator the
+  // identity) that the other interactions fill when a position-strain or strain-strain Hessian is requested: its
+  // basis comes after those of the cell degrees of freedom.
+  const bool wantIsotropicStrain = results.hessian.numStrain() == 1 &&
+                                   (capabilities.hessianPositionStrain || capabilities.hessianStrainStrain);
+  std::vector<double3x3> strainBases;
+  if (wantStrain) strainBases.assign(cellLayout.bases.begin(), cellLayout.bases.end());
+  if (wantIsotropicStrain) strainBases.push_back(double3x3::identity());
 
   const Interactions::PolarizationDerivatives derivatives =
       Interactions::computePolarizationDerivatives(system, movable, strainBases);
@@ -422,7 +429,7 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
   // strainGradient(), also when no Hessian is requested.
   if (wantStrain && capabilities.gradient && !results.gradient.empty())
   {
-    for (std::size_t a = 0; a < derivatives.numberOfStrainBases; ++a)
+    for (std::size_t a = 0; a < numberOfCellStrainBases; ++a)
     {
       results.gradient[*layout.cellDof(a)] += derivatives.cellGradient[a];
     }
@@ -488,17 +495,16 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
   // (d^2 y_j/dq ds_a = B_a e for a translational DOF, zero for a rigid-orientation DOF), so the kinematic
   // term is B_a . grad_j added onto the translational base only; rigid-molecule atoms share a center-of-mass
   // base, so their contributions sum to B_a . grad_com.
+  const std::size_t numberOfStrainBases = derivatives.numberOfStrainBases;
   if (wantStrain)
   {
-    const std::size_t numberOfStrainBases = derivatives.numberOfStrainBases;
-
     for (std::size_t global = 0; global < numberOfAtoms; ++global)
     {
       if (!movable[global]) continue;
       const PolarizationSiteDof& site = sites[global];
       const std::vector<std::pair<std::size_t, double3>> entries = polarizationSiteEntries(site);
       const double3 gradient = derivatives.gradient[global];
-      for (std::size_t a = 0; a < numberOfStrainBases; ++a)
+      for (std::size_t a = 0; a < numberOfCellStrainBases; ++a)
       {
         const double3 positionStrain = derivatives.positionStrain[global * numberOfStrainBases + a];
         const std::size_t cellA = *layout.cellDof(a);
@@ -519,14 +525,36 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
       }
     }
 
-    for (std::size_t a = 0; a < numberOfStrainBases; ++a)
+    for (std::size_t a = 0; a < numberOfCellStrainBases; ++a)
     {
-      for (std::size_t b = 0; b < numberOfStrainBases; ++b)
+      for (std::size_t b = 0; b < numberOfCellStrainBases; ++b)
       {
         results.hessian.add(*layout.cellDof(a), *layout.cellDof(b),
                             derivatives.strainStrain[a * numberOfStrainBases + b]);
       }
     }
+  }
+
+  // The isotropic strain block, as the cell blocks above with the identity generator: the projected force change
+  // plus the kinematic term grad on the translational base (the positions scale with the strain).
+  if (wantIsotropicStrain)
+  {
+    const std::size_t isotropic = numberOfCellStrainBases;
+    for (std::size_t global = 0; global < numberOfAtoms; ++global)
+    {
+      if (!movable[global]) continue;
+      const PolarizationSiteDof& site = sites[global];
+      const double3 positionStrain = derivatives.positionStrain[global * numberOfStrainBases + isotropic];
+      for (const auto& [dof, weight] : polarizationSiteEntries(site))
+      {
+        results.hessian.addPositionStrain(dof, 0, double3::dot(weight, positionStrain));
+      }
+      const double3 gradient = derivatives.gradient[global];
+      results.hessian.addPositionStrain(site.base + 0, 0, gradient.x);
+      results.hessian.addPositionStrain(site.base + 1, 0, gradient.y);
+      results.hessian.addPositionStrain(site.base + 2, 0, gradient.z);
+    }
+    results.hessian.addStrainStrain(0, 0, derivatives.strainStrain[isotropic * numberOfStrainBases + isotropic]);
   }
 }
 }  // namespace
@@ -710,6 +738,13 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
                               tailEnergy * traceA * cellLayout.bases[b].trace());
         }
       }
+      // the isotropic strain block: the tail C/V goes as exp(-3 epsilon) (the volume as exp(3 epsilon))
+      if (results.hessian.numStrain() == 1) results.hessian.addStrainStrain(0, 0, 9.0 * tailEnergy);
+
+      // The reciprocal sums of the lab-fixed (rigid) framework charges are read from the stored structure factor,
+      // indexed by the wave vectors admitted in the current box: one left empty (never built) dropped them, and one
+      // built for another box or other Ewald parameters admits other wave vectors and pairs the indices wrongly.
+      if (!system.spanOfRigidFrameworkAtoms().empty()) system.precomputeTotalRigidEnergy();
 
       const double3x3 strainBeforeEwald = results.hessian.strainGradient();
       RunningEnergy ewaldEnergy = Interactions::computeEwaldFourierHessian(
@@ -743,6 +778,7 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
                                 pressureVolume * traceA * cellLayout.bases[b].trace());
           }
         }
+        if (results.hessian.numStrain() == 1) results.hessian.addStrainStrain(0, 0, 9.0 * pressureVolume);
       }
     }
 

@@ -153,6 +153,57 @@ template <std::size_t Order>
 }
 
 /**
+ * \brief The electrostatic potential at site A due to site B of an excluded pair: the exclusion term alone.
+ *
+ * The potential is the derivative of the energy with respect to the scaled charge s_A q_A of site A, the way the
+ * Fourier part takes it (Interactions::computeEwaldFourierElectrostaticPotential): the exclusion energy
+ * -s_A s_B C q_A q_B erf(alpha s)/s (Ewald, at the offset separation s of the product s_A s_B) gives
+ * -s_B C q_B erf(alpha s)/s, the completion s_A s_B C q_A q_B (V(r) - 1/r) of a shifted pair sum gives
+ * s_B C q_B (V(r) - 1/r). The scaling of A itself enters only through the offset. Zero under
+ * 'omitInterInteractions' (no exclusion is taken) and for the plain cut-off method.
+ */
+inline double excludedPairCoulombPotential(const ForceField &forceField, double scalingA, double scalingB, double r,
+                                           double chargeB)
+{
+  if (forceField.omitInterInteractions) return 0.0;
+  const double prefactor = Units::CoulombicConversionFactor * scalingB * chargeB;
+  if (prefactor == 0.0) return 0.0;
+  if (forceField.usesEwaldFourier())
+  {
+    return -prefactor * ewaldExclusionFactors(forceField.EwaldAlpha, scalingA * scalingB, r).potential;
+  }
+  if (forceField.usesRealSpaceChargeCorrections() && r > 0.0 && r < forceField.cutOffCoulomb)
+  {
+    return prefactor * (coulombRealSpaceFactors(forceField, r).potential - 1.0 / r);
+  }
+  return 0.0;
+}
+
+/**
+ * \brief The electrostatic potential at site A due to site B of a non-excluded intramolecular pair.
+ *
+ * The counterpart of intraMolecularCoulomb at a unit charge of A: the bare pair s C q_B / r (not scaled with lambda,
+ * as the energy) and the exclusion term of the pair as excludedPairCoulombPotential gives it, with the scaling of B
+ * and not the product of the scalings of the pair (taken as the energy at a unit charge, the exclusion part of the
+ * potential at a fractional site was multiplied by the scaling of that site as well).
+ */
+inline double intraMolecularCoulombPotential(const ForceField &forceField, double pairScaling, double scalingA,
+                                             double scalingB, double r, double chargeB)
+{
+  if (r >= forceField.cutOffCoulomb) return 0.0;
+  const bool corrected = !forceField.omitInterInteractions &&
+                         (forceField.usesEwaldFourier() || forceField.usesRealSpaceChargeCorrections());
+  if (!corrected)
+  {
+    // the bare scaled pair: independent of the scalings of the sites
+    return intraMolecularCoulomb<0>(forceField, pairScaling, scalingA, scalingB, r, 1.0, chargeB).energy;
+  }
+  if (chargeB == 0.0) return 0.0;
+  const double bare = pairScaling == 0.0 ? 0.0 : Units::CoulombicConversionFactor * pairScaling * chargeB / r;
+  return bare + excludedPairCoulombPotential(forceField, scalingA, scalingB, r, chargeB);
+}
+
+/**
  * \brief The scaled (1-4) Coulomb pair of a flexible framework, the framework's counterpart of intraMolecularCoulomb.
  *
  * The pair is among the excluded charge pairs of the framework (Interactions::frameworkExcludedChargePairs), whose

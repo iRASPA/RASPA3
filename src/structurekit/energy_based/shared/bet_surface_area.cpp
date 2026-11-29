@@ -313,6 +313,19 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
 {
   if (result.isotherm.empty()) return;
 
+  // The ceiling and the lowest pressure below are read off the isotherm in order of pressure, so one handed in
+  // otherwise (a desorption branch, or points merged from several runs) is put in that order first: read as it
+  // came, the ceiling was the first point to reach the maximum of n(1-x) in whatever order that was, and the
+  // floor of every window the pressure of whichever point came first.
+  const auto byPressure = [](const IsothermPoint &a, const IsothermPoint &b)
+  { return a.relativePressure < b.relativePressure; };
+  if (std::ranges::all_of(result.isotherm,
+                          [](const IsothermPoint &point) { return isFiniteValue(point.relativePressure); }) &&
+      !std::ranges::is_sorted(result.isotherm, byPressure))
+  {
+    std::ranges::stable_sort(result.isotherm, byPressure);
+  }
+
   // A curve through the points needs them in order, at pressures a logarithm can be taken of. An isotherm that is not
   // is read off its points.
   bool onCurve = reading == WindowReading::Curve && result.isotherm.size() >= 3 &&

@@ -70,6 +70,15 @@ std::vector<std::array<std::uint32_t, 2>> crossLinkExcludedPairs(
     const std::vector<Component> &components, const std::vector<std::size_t> &numberOfMoleculesPerComponent,
     const CrossLinkTable &table);
 
+/// Adds to 'potential' (per molecule atom) the electrostatic potential of the pairs 'crossLinkExcludedPairs' gives:
+/// the pair potential the inter-molecular potential sum counted for them taken off, their exclusion term added (as
+/// the energy, 'computeCrossLinkEnergy', does). The potential at a site carries the scaling of its partner.
+void computeCrossLinkElectrostaticPotential(const ForceField &forceField, const SimulationBox &simulationBox,
+                                            const std::vector<Component> &components,
+                                            const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                            std::span<const Atom> moleculeAtoms, const CrossLinkTable &table,
+                                            std::span<double> potential);
+
 /// Total cross-link energy of the current configuration.
 RunningEnergy computeCrossLinkEnergy(const ForceField &forceField, const SimulationBox &simulationBox,
                                      const std::vector<Component> &components,

@@ -640,17 +640,27 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
     logR -= systemA.beta * changeAOfB.value() + systemB.beta * changeBOfA.value();
   }
 
+  // The pressure of a replica is a factor of the fugacity of every component, and its term is
+  // (sum_i (N_B,i - N_A,i)) (ln p_A - ln p_B): nothing where the total count is the same, as between two
+  // configurations of a fixed-N semi-grand ensemble, which runs without an external pressure (zero) and whose identity
+  // changes take the ratio of the fugacities without it. There the pressure is left out (it was in, and ln 0
+  // refused every exchange of configurations of different composition); a change of the total count needs it.
+  const bool withPressure = systemA.pressure > 0.0 && systemB.pressure > 0.0;
+  std::ptrdiff_t totalMoleculeDifference = 0;
   for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
   {
     const std::ptrdiff_t moleculeDifference =
         static_cast<std::ptrdiff_t>(systemB.numberOfIntegerMoleculesPerComponent[componentId]) -
         static_cast<std::ptrdiff_t>(systemA.numberOfIntegerMoleculesPerComponent[componentId]);
     if (moleculeDifference == 0) continue;
+    totalMoleculeDifference += moleculeDifference;
 
     const Component& componentA = systemA.components[componentId];
     const Component& componentB = systemB.components[componentId];
-    const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) * systemA.pressure;
-    const double fugacityB = componentB.molFraction * componentB.fugacityCoefficient.value_or(1.0) * systemB.pressure;
+    const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) *
+                             (withPressure ? systemA.pressure : 1.0);
+    const double fugacityB = componentB.molFraction * componentB.fugacityCoefficient.value_or(1.0) *
+                             (withPressure ? systemB.pressure : 1.0);
     // the activity the insertions sample: beta f over the ideal-gas Rosenbluth weight <W_IG>(beta) of the
     // component, with which the insertions and deletions normalise, and for a flexible molecule on a temperature
     // ladder over the normalization of its growth as well ('Component::logInsertionNormalization' holds both).
@@ -686,6 +696,8 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
     logR += static_cast<double>(moleculeDifference) * (std::log(betaFugacityA) - logNormalization(systemA) -
                                                        std::log(betaFugacityB) + logNormalization(systemB));
   }
+  // (a change of the total count at a pressure of zero: the activity of the replica is zero)
+  if (!withPressure && totalMoleculeDifference != 0) return std::nullopt;
 
   // Volume travels with the configuration only when there is no framework. The PV term
   // belongs to an isobaric ensemble; a fixed-framework μVT box keeps its cell.

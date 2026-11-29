@@ -691,6 +691,22 @@ void MolecularDynamicsSpatialDecomposition::checkpointIfDue(std::size_t cycle)
 
 void MolecularDynamicsSpatialDecomposition::setup()
 {
+  // as MolecularDynamics::setup: the Monte Carlo steps of the (pre-)initialization pair two systems and address the
+  // component of both by one index
+  if (std::ranges::any_of(
+          systems, [&](const System& system) { return system.components.size() != systems.front().components.size(); }))
+  {
+    throw std::runtime_error(
+        "MolecularDynamicsSpatialDecomposition: the systems must have the same components: a Monte Carlo step pairs "
+        "two systems and addresses the component of both by one index\n");
+  }
+  if (numberOfPreInitializationCycles + numberOfInitializationCycles > 0uz && !systems.empty() &&
+      systems.front().components.empty())
+  {
+    throw std::runtime_error(
+        "MolecularDynamicsSpatialDecomposition: the Monte Carlo (pre-)initialization needs at least one component\n");
+  }
+
   for (std::size_t system_id{0}; System& system : systems)
   {
     // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
@@ -708,6 +724,11 @@ void MolecularDynamicsSpatialDecomposition::setup()
       throw std::runtime_error(
           "MolecularDynamicsSpatialDecomposition: stress-fluctuation elastic constants are not available with the "
           "spatial-decomposition force engine; use 'SimulationType': 'MolecularDynamics'\n");
+    }
+    if (const std::optional<std::string> reason = system.molecularDynamicsEnsembleMismatchReason())
+    {
+      throw std::runtime_error(
+          std::format("MolecularDynamicsSpatialDecomposition: system {} can not run {}\n", system_id, reason.value()));
     }
     if (const std::optional<std::string> reason = system.thermobarostatUnsupportedReason())
     {

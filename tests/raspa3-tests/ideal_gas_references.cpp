@@ -637,3 +637,268 @@ TEST(IDEAL_GAS_REFERENCES, charged_single_site_molecule_has_the_normalization_of
   }
   EXPECT_NEAR(others[0][0], -correction / (Units::KB * 350.0), 1e-12 * std::abs(correction / (Units::KB * 350.0)));
 }
+
+namespace
+{
+// A system of several components, each read from its own json; no moves but translation.
+System makeMixture(const ForceField& forceField, double temperature,
+                   std::vector<std::pair<std::string, std::string_view>> definitions,
+                   std::vector<std::size_t> numberOfMolecules)
+{
+  std::vector<Component> components;
+  for (std::size_t id = 0; id < definitions.size(); ++id)
+  {
+    const TemporaryFile file{std::format("ideal-gas-{}.json", definitions[id].first), definitions[id].second};
+    components.emplace_back(Component::Type::Adsorbate, id, forceField, definitions[id].first,
+                            file.stemPath().string(), 5, 21, MCMoveProbabilities(), std::nullopt, false);
+    components.back().mc_moves_probabilities.setProbability(Move::Types::Translation, 1.0);
+  }
+  return System(forceField, SimulationBox(30.0, 30.0, 30.0), false, temperature, 1e5, 1.0, {}, components, {},
+                numberOfMolecules, 5);
+}
+
+constexpr std::string_view kRigidDimerJson =
+    R"({
+  "CriticalTemperature" : 305.32,
+  "CriticalPressure" : 4872000.0,
+  "AcentricFactor" : 0.099,
+  "pseudoAtoms" :
+    [
+      ["CH3", [0.0, 0.0, 0.0]],
+      ["CH3", [1.54, 0.0, 0.0]]
+    ]
+}
+)";
+
+constexpr std::string_view kMethylJson =
+    R"({
+  "CriticalTemperature" : 190.56,
+  "CriticalPressure" : 4599000.0,
+  "AcentricFactor" : 0.011,
+  "pseudoAtoms" : [["CH3", [0.0, 0.0, 0.0]]]
+}
+)";
+}  // namespace
+
+// Two replicas of a fixed-N semi-grand ensemble (identity changes, no insertions) run without an external pressure,
+// which the identity change leaves out of its ratio of fugacities. The exchange of two configurations of the same
+// total count but another composition has the ratio of the activities of the components without the pressure,
+// which is a factor of every one of them; ln 0 refused every such exchange.
+TEST(IDEAL_GAS_REFERENCES, semi_grand_replicas_exchange_compositions_without_an_external_pressure)
+{
+  const ForceField forceField = makeForceField();
+  auto make = [&](double temperature, std::size_t numberOfDimers, std::size_t numberOfMethyls, double fraction)
+  {
+    System system = makeMixture(forceField, temperature, {{"rigid-dimer", kRigidDimerJson}, {"methyl", kMethylJson}},
+                                {numberOfDimers, numberOfMethyls});
+    system.components[0].molFraction = fraction;
+    system.components[1].molFraction = 1.0 - fraction;
+    system.pressure = 0.0;
+    return system;
+  };
+  System a = make(300.0, 2, 3, 0.4);
+  System b = make(400.0, 3, 2, 0.7);
+  ASSERT_EQ(a.numberOfIntegerMoleculesPerComponent[0], 2uz);
+  ASSERT_EQ(b.numberOfIntegerMoleculesPerComponent[0], 3uz);
+
+  auto logActivity = [](const System& system, std::size_t componentId)
+  {
+    const Component& component = system.components[componentId];
+    return std::log(system.beta * component.molFraction * component.fugacityCoefficient.value_or(1.0));
+  };
+  const double expected =
+      (b.beta - a.beta) * (b.runningEnergies.potentialEnergy() - a.runningEnergies.potentialEnergy()) +
+      (logActivity(a, 0) - logActivity(b, 0)) - (logActivity(a, 1) - logActivity(b, 1));
+  const std::optional<double> withoutPressure = MC_Moves::ParallelTemperingLogAcceptance(a, b);
+  ASSERT_TRUE(withoutPressure.has_value());
+  EXPECT_NEAR(withoutPressure.value(), expected, 1e-9);
+
+  // at a pressure the same: it cancels between the components
+  a.pressure = 1e5;
+  b.pressure = 2e5;
+  const std::optional<double> withPressure = MC_Moves::ParallelTemperingLogAcceptance(a, b);
+  ASSERT_TRUE(withPressure.has_value());
+  EXPECT_NEAR(withPressure.value(), expected, 1e-9);
+
+  // a change of the total count is an exchange with the reservoir, which has no activity at a pressure of zero
+  a.pressure = 0.0;
+  const System c = make(400.0, 3, 3, 0.7);
+  EXPECT_FALSE(MC_Moves::ParallelTemperingLogAcceptance(a, c).has_value());
+}
+
+// A move that takes other components along counts for the components it takes, not for every component of the
+// system: a co-adsorbate that is inserted by its own conventional swap does not divide by its weight because two
+// others change into each other with configurational bias (it was taken to, which put a weight that was given into
+// its activity in the exchange and in the reweighting).
+TEST(IDEAL_GAS_REFERENCES, a_shared_growing_move_counts_for_the_components_it_takes)
+{
+  const ForceField forceField = makeForceField();
+  System system =
+      makeMixture(forceField, 300.0,
+                  {{"butane-a", molecule_fixtures::kButaneJson},
+                   {"butane-b", molecule_fixtures::kButaneJson},
+                   {"butane-c", molecule_fixtures::kButaneJson}},
+                  {0, 0, 0});
+  for (Component& component : system.components) component.mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+  system.components[1].mc_moves_probabilities.setProbability(Move::Types::IdentityChangeCBMC, 1.0);
+  system.components[1].identityChanges = {2};
+
+  EXPECT_FALSE(Preparation::insertionsDivideByIdealGasRosenbluthWeight(system, 0));
+  EXPECT_TRUE(Preparation::insertionsDivideByIdealGasRosenbluthWeight(system, 1));
+  EXPECT_TRUE(Preparation::insertionsDivideByIdealGasRosenbluthWeight(system, 2));
+  EXPECT_FALSE(Preparation::needsIdealGasRosenbluthWeight(system, 0));
+  EXPECT_TRUE(Preparation::needsIdealGasRosenbluthWeight(system, 2));
+
+  // the partner of a pair swap is taken along
+  system.components[2].mc_moves_probabilities.setProbability(Move::Types::PairSwap, 1.0);
+  system.components[2].pairComponentId = 0;
+  EXPECT_TRUE(Preparation::insertionsDivideByIdealGasRosenbluthWeight(system, 0));
+  system.components[2].mc_moves_probabilities.setProbability(Move::Types::PairSwap, 0.0);
+  EXPECT_FALSE(Preparation::insertionsDivideByIdealGasRosenbluthWeight(system, 0));
+
+  // and a satellite of a group swap
+  system.components[1].mc_moves_probabilities.setProbability(Move::Types::GroupSwapCBMC, 1.0);
+  system.components[1].groupComponentIds = {0, 0};
+  EXPECT_TRUE(Preparation::insertionsDivideByIdealGasRosenbluthWeight(system, 0));
+}
+
+// A rigid charged molecule under a finite-cutoff charge method that was given a weight: the conventional swap places
+// it whole and takes the energy of the isolated molecule off its acceptance, whatever the weight, and the swap that
+// grows it divides by the weight. Its normalization on a temperature ladder is the one of the insertions it has (it
+// was left out when a weight was given, and the reweighting took the replicas to sample beta f).
+TEST(IDEAL_GAS_REFERENCES, charged_rigid_molecule_with_a_given_weight_has_the_normalization_of_its_insertions)
+{
+  ForceField forceField({{"Na", false, 22.99, 0.8, 0.0, 11, false}}, {{50.0, 2.5}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, true);
+  forceField.chargeMethod = ForceField::ChargeMethod::Wolf;
+  forceField.EwaldAlpha = 0.2;
+  constexpr std::string_view ionJson = R"({
+  "CriticalTemperature" : 300.0,
+  "CriticalPressure" : 4000000.0,
+  "AcentricFactor" : 0.0,
+  "pseudoAtoms" : [["Na", [0.0, 0.0, 0.0]]]
+}
+)";
+  const std::vector<double> temperatures{300.0, 400.0};
+  auto makeLadder = [&](bool grown)
+  {
+    std::vector<System> systems;
+    for (const double temperature : temperatures)
+    {
+      systems.push_back(makeSystem(forceField, "ion", ionJson, temperature));
+      systems.back().components[0].idealGasRosenbluthWeight = 0.5;
+      if (!grown)
+      {
+        systems.back().components[0].mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 0.0);
+        systems.back().components[0].mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
+      }
+    }
+    return systems;
+  };
+  {
+    std::vector<System> systems = makeLadder(false);
+    const double correction = systems[0].isolatedChargeCorrectionEnergy(systems[0].components[0].atoms);
+    ASSERT_NE(correction, 0.0);
+    const std::vector<double> other{350.0};
+    const std::vector<std::vector<double>> others =
+        Preparation::prepareIdealGasReferences(systems, temperatures, other);
+    for (const System& system : systems)
+    {
+      ASSERT_TRUE(system.components[0].logInsertionNormalization.has_value());
+      EXPECT_NEAR(system.components[0].logInsertionNormalization.value(), -system.beta * correction,
+                  1e-12 * std::abs(system.beta * correction));
+    }
+    EXPECT_NEAR(others[0][0], -correction / (Units::KB * 350.0), 1e-12 * std::abs(correction / (Units::KB * 350.0)));
+  }
+  {
+    std::vector<System> systems = makeLadder(true);
+    Preparation::prepareIdealGasReferences(systems, temperatures);
+    for (const System& system : systems)
+    {
+      ASSERT_TRUE(system.components[0].logInsertionNormalization.has_value());
+      EXPECT_NEAR(system.components[0].logInsertionNormalization.value(), std::log(0.5), 1e-12);
+    }
+  }
+}
+
+// A flexible molecule that is probed (Widom) and not exchanged divides by the weight of the temperature and the
+// Hamiltonian of its replica: one number given for a ladder of temperatures, or for replicas whose solute
+// Hamiltonian is scaled differently, is the weight of one of them, and is refused (it was used at every one).
+TEST(IDEAL_GAS_REFERENCES, one_weight_for_a_probed_flexible_molecule_on_several_states_is_refused)
+{
+  const ForceField forceField = makeForceField();
+  auto makeReplicas = [&](std::vector<double> temperatures)
+  {
+    std::vector<System> systems;
+    for (const double temperature : temperatures)
+    {
+      systems.push_back(makeSystem(forceField, "butane", molecule_fixtures::kButaneJson, temperature));
+      Component& component = systems.back().components[0];
+      component.swappable = false;
+      component.mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 0.0);
+      component.mc_moves_probabilities.setProbability(Move::Types::Widom, 1.0);
+      component.idealGasRosenbluthWeight = 0.11;
+    }
+    return systems;
+  };
+  {
+    const std::vector<double> temperatures{300.0, 400.0};
+    std::vector<System> systems = makeReplicas(temperatures);
+    ASSERT_TRUE(Preparation::needsIdealGasRosenbluthWeight(systems[0], 0));
+    EXPECT_THROW(Preparation::prepareIdealGasReferences(systems, temperatures), std::runtime_error);
+    // a list, one per temperature, is the weight of each
+    for (System& system : systems) system.components[0].idealGasRosenbluthWeightLadder = {0.11, 0.22};
+    EXPECT_NO_THROW(Preparation::prepareIdealGasReferences(systems, temperatures));
+    EXPECT_EQ(systems[1].components[0].idealGasRosenbluthWeight.value(), 0.22);
+  }
+  {
+    // solute tempering: one temperature, the Hamiltonian of the molecule scaled per replica
+    const std::vector<double> temperatures{300.0, 300.0};
+    std::vector<System> systems = makeReplicas(temperatures);
+    for (System& system : systems) system.soluteTemperingComponent = 0uz;
+    systems[1].soluteTemperingLambda = 0.8;
+    EXPECT_THROW(Preparation::prepareReplicas(systems, {.ladderTemperatures = temperatures, .acrossTemperatures = false}),
+                 std::runtime_error);
+  }
+}
+
+// The ideal-gas energy (the mean intramolecular energy of the molecule in the ideal gas) of a flexible molecule
+// depends on the temperature: on a ladder each replica takes the entry of the list for its own temperature, and
+// one number for replicas at several temperatures is refused (it was used at every one). A rigid molecule has one.
+TEST(IDEAL_GAS_REFERENCES, ideal_gas_energies_of_a_ladder_are_given_per_temperature)
+{
+  const ForceField forceField = makeForceField();
+  const std::vector<double> temperatures{300.0, 400.0};
+  auto makeLadder = [&](std::string_view json)
+  {
+    std::vector<System> systems;
+    for (const double temperature : temperatures)
+    {
+      systems.push_back(makeSystem(forceField, "ideal-gas-energy", json, temperature));
+    }
+    return systems;
+  };
+  {
+    std::vector<System> systems = makeLadder(molecule_fixtures::kButaneJson);
+    for (System& system : systems) system.components[0].idealGasEnergyLadder = {1.0, 2.0};
+    Preparation::prepareIdealGasEnergies(systems, temperatures);
+    EXPECT_EQ(systems[0].components[0].idealGasEnergy.value(), 1.0);
+    EXPECT_EQ(systems[1].components[0].idealGasEnergy.value(), 2.0);
+    for (System& system : systems) system.components[0].idealGasEnergyLadder = {1.0, 2.0, 3.0};
+    EXPECT_THROW(Preparation::prepareIdealGasEnergies(systems, temperatures), std::runtime_error);
+  }
+  {
+    std::vector<System> systems = makeLadder(molecule_fixtures::kButaneJson);
+    for (System& system : systems) system.components[0].idealGasEnergy = 1.0;
+    EXPECT_THROW(Preparation::prepareIdealGasEnergies(systems, temperatures), std::runtime_error);
+    EXPECT_THROW(Preparation::prepareIdealGasReferences(systems, temperatures), std::runtime_error);
+    // systems that were declared one by one have an energy each
+    EXPECT_NO_THROW(Preparation::prepareIdealGasEnergies(systems, {}));
+  }
+  {
+    std::vector<System> systems = makeLadder(kRigidDimerJson);
+    ASSERT_TRUE(systems[0].components[0].rigid);
+    for (System& system : systems) system.components[0].idealGasEnergy = 1.0;
+    EXPECT_NO_THROW(Preparation::prepareIdealGasEnergies(systems, temperatures));
+  }
+}

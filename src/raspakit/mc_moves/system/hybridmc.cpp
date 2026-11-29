@@ -143,7 +143,7 @@ bool trajectoryEndsInRefusedConfiguration(const System& system, std::span<const 
  * structure factors for the configuration it evaluates).
  */
 std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System& system, ForceEngine& engine,
-                                                    double dt)
+                                                    double dt, bool removeDrift)
 {
   const Move::Types move = Move::Types::HybridMC;
 
@@ -184,8 +184,10 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
   Integrators::initializeVelocities(random, system.moleculeData, atomData, dynamicsData, system.components,
                                     system.temperature, std::nullopt, {}, {}, &system.forceField, groupDataSpan);
   // Total momentum is conserved along this trajectory (no rigid framework, no external field). Removing the
-  // centre-of-mass velocity puts the draw on the P = 0 hyperplane, which the reverse move then shares.
-  if (!system.hasExternalField)
+  // centre-of-mass velocity puts the draw on the P = 0 hyperplane, which the reverse move then shares; it is done
+  // only when the system counts that constraint in its degrees of freedom (not for a single atom or a single rigid
+  // molecule, which would otherwise never translate and report a translational temperature of zero).
+  if (removeDrift)
   {
     Integrators::removeCenterOfMassVelocityDrift(system.moleculeData, atomData, dynamicsData, system.components,
                                                  std::nullopt, {}, {}, &system.forceField, groupDataSpan);
@@ -284,28 +286,21 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
   }
 
   // The total momentum is conserved along the trajectory of a bulk fluid or of a flexible framework without Fixed
-  // atoms (the lab frame is free), and the centre-of-mass velocity is then removed from the drawn velocities. A
-  // rigid framework, the Fixed atoms of a mixed one, or an external field pin the lab frame: the momentum is not
-  // conserved and is left intact.
-  const bool momentumIsConserved =
-      (system.numberOfFrameworkAtoms == 0 || (flexibleFramework && system.framework->numberOfFixedAtoms() == 0)) &&
-      !system.hasExternalField;
+  // atoms (the lab frame is free). The centre-of-mass velocity is removed from the drawn velocities by the same rule
+  // the MD drivers use, 'System::conservesCenterOfMassMomentum', so that the removal matches the constraint
+  // subtracted from the translational degrees of freedom: a single atom or a single rigid molecule keeps its
+  // centre-of-mass velocity (it is free to translate, and its three degrees of freedom are counted). Not removing the
+  // drift is always a valid proposal; a rigid framework, the Fixed atoms of a mixed one, or an external field pin the
+  // lab frame and the momentum is left intact.
+  const bool momentumIsConserved = system.conservesCenterOfMassMomentum();
 
-  // Reject when there is nothing to propagate: no molecules without mobile framework atoms, or one single-atom
-  // molecule whose only velocity is the centre-of-mass drift that is removed. A single polyatomic molecule has
-  // rotational or internal degrees of freedom, and a single atom moves when the lab frame is pinned.
-  if (!hasMovableFramework)
-  {
-    if (system.moleculeData.empty()) return std::nullopt;
-    if (system.moleculeData.size() == 1 && momentumIsConserved && system.moleculeData.front().numberOfAtoms == 1)
-    {
-      return std::nullopt;
-    }
-  }
+  // Reject when there is nothing to propagate: no molecules without mobile framework atoms.
+  if (!hasMovableFramework && system.moleculeData.empty()) return std::nullopt;
 
   if (HybridMCEngine* engineHolder = hybridMCEngine(system))
   {
-    return hybridMCMoveWithEngine(random, system, engineHolder->engine, system.mc_moves_statistics.getMaxChange(move));
+    return hybridMCMoveWithEngine(random, system, engineHolder->engine, system.mc_moves_statistics.getMaxChange(move),
+                                  momentumIsConserved);
   }
 
   // all copied data: moleculeData, moleculeAtomPositions, moleculeDynamics,

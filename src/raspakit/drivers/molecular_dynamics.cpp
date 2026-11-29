@@ -882,6 +882,10 @@ void MolecularDynamics::setup()
   {
     // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
     system.requireSupportedDynamicsConstraints();
+    // the MSD, VACF and end-to-end ACF follow the molecules by their index within a component (as the input reader;
+    // the Monte Carlo moves of the initialization come before the sampling)
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(false))
+      throw std::runtime_error(std::format("[Molecular dynamics]: system {}: {}\n", system_id, reason.value()));
     if (system.propertyElasticConstantsFluctuation)
     {
       if (system.molecularDynamicsEnsemble != MolecularDynamicsEnsemble::NVT)
@@ -907,6 +911,8 @@ void MolecularDynamics::setup()
       throw std::runtime_error(
           "MolecularDynamics does not support polarization: the integrator evaluates no "
           "polarization forces");
+    if (const std::optional<std::string> reason = system.molecularDynamicsEnsembleMismatchReason())
+      throw std::runtime_error(std::format("MolecularDynamics can not run {}\n", reason.value()));
     if (const std::optional<std::string> reason = system.thermobarostatUnsupportedReason())
       throw std::runtime_error(std::format("MolecularDynamics does not support {}\n", reason.value()));
     if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())

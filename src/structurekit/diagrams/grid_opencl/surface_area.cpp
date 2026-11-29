@@ -151,9 +151,11 @@ void GridSurfaceArea::run(const PairInteractions &interactions, const Crystal &f
     // in a narrow neck they can lie past the sheet midway between the walls, where the nearest atom is the one
     // across the channel.
     double3 centre((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0, (a.z + b.z + c.z) / 3.0);
-    std::size_t baseI = static_cast<std::size_t>(centre.x * static_cast<double>(nx));
-    std::size_t baseJ = static_cast<std::size_t>(centre.y * static_cast<double>(ny));
-    std::size_t baseK = static_cast<std::size_t>(centre.z * static_cast<double>(nz));
+    // (a piece lying in the far face of the cell, at a fraction of exactly one, was cut from the last cube along
+    // that axis, nx - 1, and not from the first, which the index nx wrapped to)
+    std::size_t baseI = std::min(static_cast<std::size_t>(centre.x * static_cast<double>(nx)), nx - 1);
+    std::size_t baseJ = std::min(static_cast<std::size_t>(centre.y * static_cast<double>(ny)), ny - 1);
+    std::size_t baseK = std::min(static_cast<std::size_t>(centre.z * static_cast<double>(nz)), nz - 1);
 
     std::int32_t pore = -1;
     std::int32_t atom = -1;

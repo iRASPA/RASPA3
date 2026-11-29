@@ -124,6 +124,20 @@ int3 SimulationBox::smallestNumberOfUnitCellsForMinimumImagesConvention(double c
 
 void SimulationBox::setBoxLengths(double3 lengths)
 {
+  // a rotated cell (see rotated()) keeps its orientation: its columns are scaled to the new lengths, as in
+  // scaleLengths (rebuilt from the lengths and the angles, it snapped into the canonical orientation)
+  const double3 current = this->lengths();
+  if (rotated() && current.x > 0.0 && current.y > 0.0 && current.z > 0.0)
+  {
+    cell = double3x3((lengths.x / current.x) * cell[0], (lengths.y / current.y) * cell[1],
+                     (lengths.z / current.z) * cell[2]);
+    inverseCell = cell.inverse();
+    volume = cell.determinant();
+    lengthA = lengths.x;
+    lengthB = lengths.y;
+    lengthC = lengths.z;
+    return;
+  }
   lengthA = lengths.x;
   lengthB = lengths.y;
   lengthC = lengths.z;

@@ -296,7 +296,13 @@ std::optional<double> SampledStructure::clearanceAtLeast(const double3 &position
 SegmentBottleneck SampledStructure::segmentBottleneck(const double3 &position, const double3 &displacement) const
 {
   SegmentBottleneck bottleneck{.radius = std::numeric_limits<double>::max(), .position = position};
-  if (this->positions.empty()) return bottleneck;
+  // (no atoms: a quarter of the largest number, as from the clearance, for the callers double it into a
+  // diameter, and twice the largest is an infinity the fast-math build makes no promise about)
+  if (this->positions.empty())
+  {
+    bottleneck.radius = 0.25 * std::numeric_limits<double>::max();
+    return bottleneck;
+  }
 
   const double maximumRadius = ensureNeighborGrid(*this);
   const SampledNeighborGrid &grid = this->neighborGrid;

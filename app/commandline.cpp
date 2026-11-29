@@ -44,6 +44,7 @@ import energy_void_fraction;
 import integration_surface_area;
 import integration_opencl_surface_area;
 import getopt;
+import finite_value;
 import interpolation_energy_grid;
 import lammps_reader;
 import amber_prmtop_reader;
@@ -170,6 +171,45 @@ void CommandLine::run(int argc, char *argv[])
     return parsed;
   };
 
+  // A number given on the command line: the whole argument, and finite (std::stod took '1.5abc' for 1.5 and 'inf' or
+  // 'nan' as they are, which went on into grid spacings, Boltzmann factors and cut-offs)
+  const auto finiteNumber = [](std::string const &arg, std::string_view option) -> double
+  {
+    double parsed = 0.0;
+    std::size_t end = 0;
+    try
+    {
+      parsed = std::stod(arg, &end);
+    }
+    catch (const std::logic_error &)
+    {
+      end = 0;
+    }
+    if (end == 0 || arg.find_first_not_of(" \t", end) != std::string::npos || !isFiniteValue(parsed))
+    {
+      throw std::runtime_error(std::format("Invalid {}: expected a finite number, got '{}'", option, arg));
+    }
+    return parsed;
+  };
+  const auto positiveNumber = [&finiteNumber](std::string const &arg, std::string_view option) -> double
+  {
+    const double parsed = finiteNumber(arg, option);
+    if (!(parsed > 0.0))
+    {
+      throw std::runtime_error(std::format("Invalid {}: expected a positive value, got '{}'", option, arg));
+    }
+    return parsed;
+  };
+  const auto nonNegativeNumber = [&finiteNumber](std::string const &arg, std::string_view option) -> double
+  {
+    const double parsed = finiteNumber(arg, option);
+    if (parsed < 0.0)
+    {
+      throw std::runtime_error(std::format("Invalid {}: expected a non-negative value, got '{}'", option, arg));
+    }
+    return parsed;
+  };
+
   // definition of command-line switches
   using argparser = argparser::argparser;
   argparser opt(argc, argv);
@@ -270,7 +310,7 @@ void CommandLine::run(int argc, char *argv[])
       .reg({"--brute-force-spacing"}, argparser::required_argument,
            "Spacing of the grid the brute-force check floods the void on [Å], default 0.15. What Df and Dif "
            "can resolve is set by this",
-           [&brute_force_spacing](std::string const &arg) { brute_force_spacing = std::stod(arg); })
+           [&](std::string const &arg) { brute_force_spacing = positiveNumber(arg, "--brute-force-spacing"); })
       .reg({"--brute-force-samples"}, argparser::required_argument,
            "Directions thrown at each atom by the brute-force check, default 20000. The surface areas converge "
            "as one over the root of this",
@@ -286,13 +326,9 @@ void CommandLine::run(int argc, char *argv[])
            "Set the temperature the energy properties are reported against [K], default 298 (77.355, the "
            "nitrogen experiment's, when --surface-area, --well-surface or --bet is "
            "asked for and this flag is omitted)",
-           [&temperature, &temperature_set](std::string const &arg)
+           [&](std::string const &arg)
            {
-             temperature = std::stod(arg);
-             if (!(temperature > 0.0))
-             {
-               throw std::runtime_error(std::format("Invalid --temperature: expected a positive value, got '{}'", arg));
-             }
+             temperature = positiveNumber(arg, "--temperature");
              temperature_set = true;
            })
       .reg({"--molecule"}, argparser::required_argument,
@@ -382,11 +418,11 @@ void CommandLine::run(int argc, char *argv[])
       .reg({"--minimum-range"},
            argparser::required_argument,
            "Minimum range", 
-           [&minimum_range](std::string const &arg) { minimum_range = std::stod(arg); })
+           [&](std::string const &arg) { minimum_range = finiteNumber(arg, "--minimum-range"); })
       .reg({"--maximum-range"},
            argparser::required_argument,
            "Maximum range", 
-           [&maximum_range](std::string const &arg) { maximum_range = std::stod(arg); })
+           [&](std::string const &arg) { maximum_range = positiveNumber(arg, "--maximum-range"); })
       .reg({"--probe", "--probe-atom-name"},
            argparser::required_argument,
            "Spherical surface / occupancy probe label (e.g. Ar → probe-Ar in the force field, or the "
@@ -397,11 +433,11 @@ void CommandLine::run(int argc, char *argv[])
            argparser::required_argument,
            "σ of an ephemeral spherical uncharged LJ probe [Å] (e.g. 3.31). Does not modify the force "
            "field; overrides --probe defaults when both are given. Helium still labels reachable vs sealed",
-           [&probe_size](std::string const &arg) { probe_size = std::stod(arg); })
+           [&](std::string const &arg) { probe_size = positiveNumber(arg, "--probe-size-parameter"); })
       .reg({"--probe-strength-parameter"},
            argparser::required_argument,
            "ε/k of an ephemeral spherical uncharged LJ probe [K] (e.g. 36.0). Does not modify the force field",
-           [&probe_strength](std::string const &arg) { probe_strength = std::stod(arg); })
+           [&](std::string const &arg) { probe_strength = nonNegativeNumber(arg, "--probe-strength-parameter"); })
       .reg({"--use-well-depth-as-size"},
            argparser::no_argument,
            "Uses the well-depth location (1.1225 times sigma) as the size of the atom", 
@@ -409,12 +445,12 @@ void CommandLine::run(int argc, char *argv[])
       .reg({"--iso-value"},
            argparser::required_argument,
            "Sets the isovalue for the iso-surface energy surfaces", 
-           [&iso_value](std::string const &arg) { iso_value = std::stod(arg); })
+           [&](std::string const &arg) { iso_value = finiteNumber(arg, "--iso-value"); })
       .reg({"--blocking-threshold"},
            argparser::required_argument,
            "How many kT a region must cost a molecule to leave before the energy route blocks it (default 30, "
            "which holds it about ten seconds at a lattice frequency of 1e12 per second)",
-           [&blocking_threshold](std::string const &arg) { blocking_threshold = std::stod(arg); })
+           [&](std::string const &arg) { blocking_threshold = positiveNumber(arg, "--blocking-threshold"); })
       .reg({"--number-of-slices"}, argparser::required_argument,
            "Set number of slices: of the energy integration, or of each smooth piece of the exact surface area",
            [&](std::string const &arg) { number_of_slices = positiveCount(arg, "--number-of-slices"); })
@@ -426,10 +462,20 @@ void CommandLine::run(int argc, char *argv[])
            [&state, &pseudoAtomsGrid](std::string const &arg)
            {
              state.set(State::EnergyGrid);
+             // non-negative integers and nothing else: read as unsigned through a stream, '-1' wrapped to 2^64 - 1, and
+             // the first word that was not a number ended the list silently
              std::istringstream iss(arg);
-             std::size_t idx;
-             while (iss >> idx)
+             std::string word;
+             while (iss >> word)
              {
+               std::size_t idx{};
+               const auto [end, error] = std::from_chars(word.data(), word.data() + word.size(), idx);
+               if (error != std::errc{} || end != word.data() + word.size())
+               {
+                 throw std::runtime_error(std::format(
+                     "Invalid Energy Grid Computation: '{}' is not a pseudo-atom index; list them with '0 1 2 ...'",
+                     word));
+               }
                pseudoAtomsGrid.push_back(idx);
              }
              if (pseudoAtomsGrid.empty())
@@ -464,7 +510,7 @@ void CommandLine::run(int argc, char *argv[])
            [&prmtop_coordinates](std::string const &arg) { prmtop_coordinates = arg; })
       .reg({"--cutoff"}, argparser::required_argument,
            "Van der Waals / real-space Coulomb cut-off in Angstrom written by --from-prmtop (default 10)",
-           [&prmtop_cutoff](std::string const &arg) { prmtop_cutoff = std::stod(arg); })
+           [&](std::string const &arg) { prmtop_cutoff = positiveNumber(arg, "--cutoff"); })
       .reg({"--truncation"}, argparser::required_argument,
            "Van der Waals truncation written by --from-prmtop: truncated (default), shifted, switched (the OpenMM "
            "switching function), or force-switched (CHARMM vfswitch)",
@@ -472,7 +518,7 @@ void CommandLine::run(int argc, char *argv[])
       .reg({"--switching-distance"}, argparser::required_argument,
            "Where the switching of --truncation switched / force-switched starts, in Angstrom (default: 2 below "
            "the cut-off)",
-           [&prmtop_switching_distance](std::string const &arg) { prmtop_switching_distance = std::stod(arg); })
+           [&](std::string const &arg) { prmtop_switching_distance = positiveNumber(arg, "--switching-distance"); })
       .reg({"--output-dir"}, argparser::required_argument,
            "Directory for the files written by --from-lammps or --from-prmtop (default 'raspa-from-lammps' / "
            "'raspa-from-prmtop')",
@@ -1838,8 +1884,19 @@ void CommandLine::run(int argc, char *argv[])
           std::format("{}_{}_{}.h5", framework.name,
                       (order == ForceFieldSettings::InterpolationScheme::Tricubic) ? "Tricubic" : "Triquintic",
                       (gridType == ForceFieldSettings::InterpolationGridType::LennardJones) ? "LennardJones" : "Ewald"));
-      // the automatic cut-offs and the Ewald alpha follow from the box, as in a simulation of this framework
-      const auto systemBox = framework.simulationBox.scaled(framework.numberOfUnitCells);
+      // the automatic cut-offs and the Ewald alpha follow from the box, as in a simulation of this framework: the
+      // number of unit cells is the one the input reader takes, enough for the minimum-image convention of the cut-offs
+      // that are given (the framework of the analyses is a single unit cell, whose half width shrank an automatic
+      // cut-off next to a given one)
+      const double givenCutOff =
+          std::max({forceField->cutOffFrameworkVDWAutomatic ? 0.0 : forceField->cutOffFrameworkVDW,
+                    forceField->cutOffMoleculeVDWAutomatic ? 0.0 : forceField->cutOffMoleculeVDW,
+                    forceField->useCharge && !forceField->cutOffCoulombAutomatic ? forceField->cutOffCoulomb : 0.0});
+      int3 systemCells = framework.simulationBox.smallestNumberOfUnitCellsForMinimumImagesConvention(givenCutOff);
+      systemCells.x = std::max(systemCells.x, std::int32_t{1});
+      systemCells.y = std::max(systemCells.y, std::int32_t{1});
+      systemCells.z = std::max(systemCells.z, std::int32_t{1});
+      const auto systemBox = framework.simulationBox.scaled(systemCells);
       forceField->initializeAutomaticCutOff(systemBox);
       forceField->initializeEwaldParameters(systemBox);
       for (std::size_t pseudoAtomIdx : pseudoAtomsGrid)

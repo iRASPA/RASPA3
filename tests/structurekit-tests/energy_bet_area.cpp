@@ -577,8 +577,8 @@ TEST(energy_bet_area, a_window_read_off_the_curve_does_not_turn_on_where_the_pre
 }
 
 // On an isotherm that is a BET line the curve reading finds the line: the monolayer and C it was drawn with, to what
-// a straight line in ln x between neighbouring points leaves of them. And an isotherm that is not in order of
-// pressure has no curve through it, and is read off its points.
+// a straight line in ln x between neighbouring points leaves of them. And an isotherm handed in out of order of
+// pressure (a desorption branch) is put in order first, and reads, either way, what the same points in order read.
 TEST(energy_bet_area, the_curve_reading_recovers_a_classical_isotherm)
 {
   const double nMono = 20.0;
@@ -597,12 +597,20 @@ TEST(energy_bet_area, the_curve_reading_recovers_a_classical_isotherm)
   EXPECT_LE(fit.windowHigh, 0.30);
 
   std::vector<IsothermPoint> backwards(isotherm.rbegin(), isotherm.rend());
+  const BETSurfaceArea forwardPoints =
+      BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
   const BETSurfaceArea offPoints =
       BETSurfaceArea::fromIsotherm(backwards, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
   const BETSurfaceArea asked = BETSurfaceArea::fromIsotherm(backwards, 100.0, 1000.0, nitrogenCrossSection,
                                                             nitrogenLiquidVolume, WindowReading::Curve);
-  EXPECT_DOUBLE_EQ(asked.monolayerCapacity, offPoints.monolayerCapacity);
-  EXPECT_DOUBLE_EQ(asked.windowHigh, offPoints.windowHigh);
+  EXPECT_GT(forwardPoints.monolayerCapacity, 0.0);
+  EXPECT_DOUBLE_EQ(offPoints.monolayerCapacity, forwardPoints.monolayerCapacity);
+  EXPECT_DOUBLE_EQ(offPoints.windowLow, forwardPoints.windowLow);
+  EXPECT_DOUBLE_EQ(offPoints.windowHigh, forwardPoints.windowHigh);
+  EXPECT_DOUBLE_EQ(asked.monolayerCapacity, fit.monolayerCapacity);
+  EXPECT_DOUBLE_EQ(asked.windowHigh, fit.windowHigh);
+  ASSERT_EQ(offPoints.isotherm.size(), isotherm.size());
+  EXPECT_DOUBLE_EQ(offPoints.isotherm.front().relativePressure, isotherm.front().relativePressure);
 }
 
 

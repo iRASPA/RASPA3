@@ -202,10 +202,10 @@ bool accumulateFrameworkPair(const ForceField &forceField, const SimulationBox &
 }
 
 /// Whether a trial atom reads its framework energy from an interpolation grid: one exists for its type, the atom
-/// is fully coupled (the grids hold the unscaled energies), and the charge method is Ewald, whose real-space part
-/// the Coulomb grid tabulates. The same rule as the full evaluation and the moves
-/// (Interactions::computeFrameworkMoleculeEnergy), which read no grid under another charge method although the
-/// grids are built all the same.
+/// is fully coupled (the grids hold the unscaled energies), and, with charges on, the charge method is Ewald, whose
+/// real-space part the Coulomb grid tabulates. The same rule as the full evaluation and the moves
+/// (Interactions::computeFrameworkMoleculeEnergy); under another charge method with charges on no grid is built
+/// (System::createFrameworkInterpolationGrids).
 inline bool readsGrid(const ForceField& forceField,
                       const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
                       const std::optional<Framework>& framework, const Atom& atom)
@@ -216,9 +216,10 @@ inline bool readsGrid(const ForceField& forceField,
   // threw inside this noexcept evaluation (as in Interactions::computeFrameworkMoleculeEnergy, a pseudo-atom grid
   // never stands in the last entry)
   const std::size_t type = static_cast<std::size_t>(atom.type);
+  // (the charge method matters only with charges on: without them the Van der Waals grid is the whole interaction)
   return type + 1 < interpolationGrids.size() && interpolationGrids[type].has_value() && atom.isFullyCoupled() &&
-         forceField.chargeMethod == ForceField::ChargeMethod::Ewald &&
-         (!forceField.useCharge || interpolationGrids.back().has_value());
+         (!forceField.useCharge ||
+          (forceField.chargeMethod == ForceField::ChargeMethod::Ewald && interpolationGrids.back().has_value()));
 }
 
 /// The energy of one trial atom from its interpolation grid (VDW, and the Coulomb grid when charges

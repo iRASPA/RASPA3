@@ -890,7 +890,11 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
     if (!pairs12.contains(pair) && !pairs13.contains(pair)) pairs14.insert(pair);
   }
 
-  for (std::size_t i = 0; i + 1 < atoms.size(); ++i)
+  // The nonbonded pairs of a rigid framework are never evaluated (its intramolecular energy, gradient, Hessian and
+  // force constants, and the replication of the list, all return at once for a rigid framework): building them took
+  // O(N^2) time and memory on the supercell, and they were checkpointed with it. A framework made flexible afterwards
+  // (the input's 'FrameworkType') regenerates its potentials.
+  for (std::size_t i = 0; !rigid && i + 1 < atoms.size(); ++i)
   {
     for (std::size_t j = i + 1; j < atoms.size(); ++j)
     {

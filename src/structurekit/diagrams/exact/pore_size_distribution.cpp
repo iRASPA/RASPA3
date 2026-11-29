@@ -601,7 +601,11 @@ bool wantsNarrowing(const Sample& left, const Sample& right, double floorDiamete
     const double gap = unaccounted(left, right, of);
     return (bothSigns ? std::abs(gap) : gap) > spikeFloor;
   };
-  return beyond(&Sample::whole) || (left.diameter >= floorDiameter && beyond(&Sample::reachable));
+  // The primary curve is flat below the floor, so an interval wholly below it holds nothing of it; one that
+  // reaches past the floor does, wherever it starts. The sweep makes the floor a point of its grid and has no
+  // interval across it, but a bracket of the peaks reading starts where the room's family does, and one that
+  // started under the floor was narrowed for the whole void alone.
+  return beyond(&Sample::whole) || (right.diameter > floorDiameter && beyond(&Sample::reachable));
 }
 
 // The ends of the bracket about every room the network knows of, put among the samples of the grid.

@@ -20,6 +20,7 @@ import torsion_potential;
 import potential_pair_derivatives;
 import potential_intra_pair;
 import potential_coulomb_real_space;
+import potential_electrostatics;
 import interactions_pair_kernel;
 
 namespace
@@ -454,4 +455,59 @@ std::pair<RunningEnergy, double3x3> Interactions::computePolymerLinkEnergyStrain
       evaluate<1>(forceField, simulationBox, moleculeAtoms, table, addGradient, noGradient, &strain, nullptr,
                   pairSumsCountUnlisted);
   return {energy, strain};
+}
+
+void Interactions::computePolymerLinkElectrostaticPotential(const ForceField &forceField,
+                                                            const SimulationBox &simulationBox,
+                                                            const std::vector<Component> &components,
+                                                            const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                                            std::span<const Atom> moleculeAtoms,
+                                                            PolymerLinkTable &table, std::span<double> potential)
+{
+  if (table.empty() || !forceField.useCharge) return;
+  ensureDerived(forceField, components, numberOfMoleculesPerComponent, moleculeAtoms, table);
+  const PolymerLinkTable::Layout &layout = table.layout;
+  const double cutOffChargeSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
+
+  // the potential at 'self' due to 'partner' of a pair in one of its three treatments, as the pair sums of the host
+  // take it: the inter-molecular sum (Full), the intramolecular pairs (Scaled) and the exclusions (Excluded)
+  auto pairPotential = [&](const Atom &self, const Atom &partner, double r, PairState state,
+                           const PairScalingInfo &scaling) -> double
+  {
+    switch (state)
+    {
+      case PairState::Full:
+        if (forceField.omitInterInteractions || !(r * r < cutOffChargeSquared)) return 0.0;
+        return partner.scalingCoulomb * partner.charge *
+               Potentials::potentialElectrostatics(forceField, 1.0, r, 1.0,
+                                                   self.scalingCoulomb * partner.scalingCoulomb);
+      case PairState::Scaled:
+        return Potentials::intraMolecularCoulombPotential(forceField, scaling.scalingCoulomb, self.scalingCoulomb,
+                                                          partner.scalingCoulomb, r, partner.charge);
+      case PairState::Excluded:
+        return Potentials::excludedPairCoulombPotential(forceField, self.scalingCoulomb, partner.scalingCoulomb, r,
+                                                        partner.charge);
+    }
+    return 0.0;
+  };
+
+  // (the host sums count every pair of two molecules: the overlay is lambda (wanted - counted), as for the energy
+  // with 'pairSumsCountUnlisted')
+  for (const PolymerLinkTable::PairCorrection &pair : table.pairCorrections)
+  {
+    const double lambda = table.rampFactor(pair.step);
+    if (lambda == 0.0) continue;
+    const Atom &a = moleculeAtoms[pair.atoms[0]];
+    const Atom &b = moleculeAtoms[pair.atoms[1]];
+    // the separations of the energy: the minimum image, and the stored geometry for an exclusion within a molecule
+    const double3 imaged = simulationBox.applyPeriodicBoundaryConditions(a.position - b.position);
+    const double3 excluded =
+        layout.ref(pair.atoms[0]).sameMolecule(layout.ref(pair.atoms[1])) ? a.position - b.position : imaged;
+    const double rWanted = (pair.wanted == PairState::Excluded ? excluded : imaged).length();
+    const double rCounted = (pair.counted == PairState::Excluded ? excluded : imaged).length();
+    potential[pair.atoms[0]] += lambda * (pairPotential(a, b, rWanted, pair.wanted, pair.wantedScaling) -
+                                          pairPotential(a, b, rCounted, pair.counted, pair.countedScaling));
+    potential[pair.atoms[1]] += lambda * (pairPotential(b, a, rWanted, pair.wanted, pair.wantedScaling) -
+                                          pairPotential(b, a, rCounted, pair.counted, pair.countedScaling));
+  }
 }

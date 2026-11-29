@@ -313,3 +313,55 @@ TEST(cif_reader, a_file_without_a_cell_is_invalid_input)
     EXPECT_EQ(parsed.error(), CIFReader::ParseError::invalidInput);
   }
 }
+
+// CIF 1.1 text fields (';' at the start of a line up to the next such ';') and quoted strings (closed by a quote
+// followed by whitespace) are single values, at the top level as in a loop: the words of a comment ('_cell_length_a
+// 99.0', 'loop_') were read as keywords, and a text field or a quote inside a quoted string ('it's') in a loop row
+// shifted every later column.
+TEST(cif_reader, text_fields_and_quoted_strings_are_single_values)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  constexpr std::string_view cif = R"(
+data_test
+_cell_length_a 10.0
+_cell_length_b 11.0
+_cell_length_c 12.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+_publ_section_comment
+;
+ A comment that names _cell_length_a 99.0 and then starts a
+loop_
+_atom_site_fract_x
+ inside the text.
+;
+_journal_name_full '_cell_length_b 77.0 loop_ it's # not a comment'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_note
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Si
+;
+a note of several words 0.9 0.9
+_cell_length_c 55.0
+;
+0.1 0.2 0.3
+O1 O 'it's here' 0.4 0.5 0.6
+)";
+  const auto parsed = CIFReader::readCIFString(std::string(cif), forceField, CIFReader::UseChargesFrom::CIF_File);
+  ASSERT_TRUE(parsed.has_value());
+  auto [simulationBox, spaceGroupHallNumber, definedAtoms, unitCellAtoms] = parsed.value();
+  EXPECT_NEAR(simulationBox.lengthA, 10.0, 1e-12);
+  EXPECT_NEAR(simulationBox.lengthB, 11.0, 1e-12);
+  EXPECT_NEAR(simulationBox.lengthC, 12.0, 1e-12);
+  ASSERT_EQ(definedAtoms.size(), 2uz);
+  EXPECT_NEAR(definedAtoms[0].position.x, 0.1, 1e-12);
+  EXPECT_NEAR(definedAtoms[0].position.y, 0.2, 1e-12);
+  EXPECT_NEAR(definedAtoms[0].position.z, 0.3, 1e-12);
+  EXPECT_NEAR(definedAtoms[1].position.x, 0.4, 1e-12);
+  EXPECT_NEAR(definedAtoms[1].position.z, 0.6, 1e-12);
+}

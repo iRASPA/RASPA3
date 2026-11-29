@@ -1125,6 +1125,18 @@ void ForceField::preComputeTailCorrection()
 
       if (tailCorrections[i * numberOfPseudoAtoms + j])
       {
+        // the Mie tail integral of p r^-n beyond the cutoff converges only for n > 3: the closed form divided by
+        // n - 3 (inf at n = 3, a finite number of the wrong sign below)
+        const VDWParameters& mie = data[i * numberOfPseudoAtoms + j];
+        if (mie.type == VDWParameters::Type::Mie &&
+            ((mie.parameters.x != 0.0 && !(mie.parameters.y > 3.0)) ||
+             (mie.parameters.z != 0.0 && !(mie.parameters.w > 3.0))))
+        {
+          throw std::runtime_error(std::format(
+              "[ForceField]: the Mie pair {} - {} has an exponent of 3 or less (n = {}, m = {}), for which the "
+              "tail correction diverges; switch off the tail correction for this pair\n",
+              pseudoAtoms[i].name, pseudoAtoms[j].name, mie.parameters.y, mie.parameters.w));
+        }
         double cut_off_vdw = cutOffVDW(i, j);
         data[i * numberOfPseudoAtoms + j].tailCorrectionEnergy =
             Potentials::potentialCorrectionVDW(data[i * numberOfPseudoAtoms + j], cut_off_vdw);

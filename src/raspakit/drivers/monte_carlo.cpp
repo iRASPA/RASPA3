@@ -177,6 +177,11 @@ void MonteCarlo::setup()
       throw std::runtime_error(
           std::format("[Monte Carlo]: system {} has a framework, which the volume move would not scale\n", i));
     }
+    // the MSD, VACF and end-to-end ACF follow the molecules by their index within a component (as the input reader)
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
+    {
+      throw std::runtime_error(std::format("[Monte Carlo]: system {}: {}\n", i, reason.value()));
+    }
     if (volumeExchange)
     {
       for (std::size_t j : {i - 1uz, i + 1uz})

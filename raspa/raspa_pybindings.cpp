@@ -1248,6 +1248,12 @@ void bindDriver(nanobind::module_& m, const char* name)
       completeProperties(system, copies.size() - 1,
                          number_of_pre_initialization_cycles + number_of_initialization_cycles +
                              number_of_equilibration_cycles + number_of_production_cycles);
+      // as the input reader: the lags of an MSD not yet sampled are in picoseconds for molecular dynamics and in
+      // cycles (a time step of zero) for Monte Carlo
+      if (system.propertyMSD.has_value() && system.propertyMSD->countMSD == 0uz)
+      {
+        system.propertyMSD->timeStep = std::same_as<Driver, MolecularDynamics> ? system.timeStep : 0.0;
+      }
       const bool asked =std::ranges::any_of(system.components, [](const Component& component)
                                              {
                                                return component.moleculePropertiesSettings.has_value() ||
@@ -1454,7 +1460,8 @@ EXPAND_MODULE(MODULE_NAME)
         .value("SUPER_CRITICAL_FLUID", EquationOfState::FluidState::SuperCriticalFluid)
         .value("VAPOR", EquationOfState::FluidState::Vapor)
         .value("LIQUID", EquationOfState::FluidState::Liquid)
-        .value("VAPOR_LIQUID", EquationOfState::FluidState::VaporLiquid);
+        .value("VAPOR_LIQUID", EquationOfState::FluidState::VaporLiquid)
+        .value("GAS", EquationOfState::FluidState::Gas);
 
     nanobind::class_<EquationOfState::FluidResult>(eos, "FluidResult")
         .def(nanobind::init<double, std::optional<double>, EquationOfState::FluidState>(),

@@ -15,6 +15,7 @@ import bond_bend_potential;
 import bond_torsion_potential;
 import bend_bend_potential;
 import bend_torsion_potential;
+import randomnumbers;
 
 // Parity tests for the internal (intramolecular) potentials against the functional forms in
 // RASPA2 'internal_energy.c'. The reference values below are computed with independent
@@ -908,4 +909,35 @@ TEST(internal_potentials, inversion_bend_at_ninety_degrees_is_finite)
     }
   }
   EXPECT_EQ(trials, 1600uz);
+}
+
+// An attractive bend far deeper than seven hundred kT: the Boltzmann factor at its minimum is beyond a double. The
+// rejection sampler had an infinite envelope (every finite proposal rejected, inf/inf accepted) and the cone
+// normalization was the logarithm of infinity. Cosine p_0 (1 + cos theta) with p_0 < 0 has its minimum at theta = 0;
+// with a = -beta p_0 the cone integral is 2 pi (exp(2a) - 1) / a and the angle is Rayleigh with sigma = 1/sqrt(a).
+TEST(internal_potentials, deep_attractive_bend_samples_and_normalizes_without_overflow)
+{
+  const double temperature = 300.0;
+  const double beta = 1.0 / (temperature * Units::KelvinToEnergy);
+  const BendPotential bend({0, 1, 2}, BendType::Cosine, {-300000.0, 1.0, 0.0});
+  const double a = 300000.0 / temperature;  // 1000: exp(2a) overflows a double
+
+  const double logNormalization = bend.logBoltzmannConeNormalization(beta);
+  const double expected = std::log(2.0 * std::numbers::pi) + 2.0 * a - std::log(a);
+  EXPECT_EQ(std::to_string(logNormalization).find("n"), std::string::npos);  // neither nan nor inf
+  EXPECT_NEAR(logNormalization, expected, 1e-3);
+
+  RandomNumber random(29);
+  double sum = 0.0;
+  constexpr std::size_t numberOfSamples = 2000;
+  for (std::size_t i = 0; i != numberOfSamples; ++i)
+  {
+    const double theta = bend.generateBendAngle(random, beta);
+    ASSERT_EQ(std::to_string(theta).find("n"), std::string::npos) << i;
+    ASSERT_GE(theta, 0.0) << i;
+    ASSERT_LE(theta, std::numbers::pi) << i;
+    sum += theta;
+  }
+  const double sigma = 1.0 / std::sqrt(a);
+  EXPECT_NEAR(sum / static_cast<double>(numberOfSamples), sigma * std::sqrt(0.5 * std::numbers::pi), 0.1 * sigma);
 }

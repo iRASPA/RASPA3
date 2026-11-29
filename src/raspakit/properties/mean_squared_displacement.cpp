@@ -179,7 +179,7 @@ std::vector<std::vector<MeanSquaredDisplacementData>> PropertyMeanSquaredDisplac
     for (std::size_t currentBlock = 0; currentBlock < numberOfBlocksMSD; ++currentBlock)
     {
       std::size_t currentBlocklength = std::min(blockLengthMSD[currentBlock], numberOfBlockElementsMSD);
-      double dt = static_cast<double>(sampleEvery) * timeStep *
+      double dt = static_cast<double>(sampleEvery) * (usesCycles() ? 1.0 : timeStep) *
                   static_cast<double>(integerPower(numberOfBlockElementsMSD, currentBlock));
       for (std::size_t k = 1; k < currentBlocklength; ++k)
       {
@@ -217,7 +217,7 @@ void PropertyMeanSquaredDisplacement::writeOutput(std::size_t systemId, const st
     std::ofstream stream_msd_self_output(std::format("msd/msd_self_{}.s{}.txt", components[i].name, systemId));
 
     stream_msd_self_output << std::format("# msd, number of counts: {}\n", countMSD);
-    stream_msd_self_output << "# column 1: time [ps]\n";
+    stream_msd_self_output << (usesCycles() ? "# column 1: time [cycles]\n" : "# column 1: time [ps]\n");
     stream_msd_self_output << "# column 2: msd xyz [A^2]\n";
     stream_msd_self_output << "# column 3: msd x [A^2]\n";
     stream_msd_self_output << "# column 4: msd y [A^2]\n";
@@ -227,7 +227,7 @@ void PropertyMeanSquaredDisplacement::writeOutput(std::size_t systemId, const st
     for (std::size_t currentBlock = 0; currentBlock < numberOfBlocksMSD; ++currentBlock)
     {
       std::size_t currentBlocklength = std::min(blockLengthMSD[currentBlock], numberOfBlockElementsMSD);
-      double dt = static_cast<double>(sampleEvery) * timeStep *
+      double dt = static_cast<double>(sampleEvery) * (usesCycles() ? 1.0 : timeStep) *
                   static_cast<double>(integerPower(numberOfBlockElementsMSD, currentBlock));
       for (std::size_t k = 1; k < currentBlocklength; ++k)
       {
@@ -259,7 +259,7 @@ void PropertyMeanSquaredDisplacement::writeOutput(std::size_t systemId, const st
       stream_msd_collective_output << std::format(
           "# normalization: 1/N with N the total number of molecules ({}), symmetric in the components\n",
           totalNumberOfMolecules);
-      stream_msd_collective_output << "# column 1: time [ps]\n";
+      stream_msd_collective_output << (usesCycles() ? "# column 1: time [cycles]\n" : "# column 1: time [ps]\n");
       stream_msd_collective_output << "# column 2: msd xyz [A^2]\n";
       stream_msd_collective_output << "# column 3: msd x [A^2]\n";
       stream_msd_collective_output << "# column 4: msd y [A^2]\n";
@@ -269,7 +269,7 @@ void PropertyMeanSquaredDisplacement::writeOutput(std::size_t systemId, const st
       for (std::size_t currentBlock = 0; currentBlock < numberOfBlocksMSD; ++currentBlock)
       {
         std::size_t currentBlocklength = std::min(blockLengthMSD[currentBlock], numberOfBlockElementsMSD);
-        double dt = static_cast<double>(sampleEvery) * timeStep *
+        double dt = static_cast<double>(sampleEvery) * (usesCycles() ? 1.0 : timeStep) *
                     static_cast<double>(integerPower(numberOfBlockElementsMSD, currentBlock));
         for (std::size_t k = 1; k < currentBlocklength; ++k)
         {

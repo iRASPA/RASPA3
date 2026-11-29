@@ -382,7 +382,8 @@ TEST(framework_intramolecular_reader, applies_independent_14_scaling_factors)
                           fractionalAtom({0.230, 0.5, 0.5}, carbon), fractionalAtom({0.295, 0.5, 0.5}, hydrogen)};
   Framework framework(forceField, "scaled-chain", SimulationBox(20.0, 20.0, 20.0), 1, atoms, atoms, {1, 1, 1});
   TemporaryFile definition("raspa3-framework-14-scaling.json",
-                           R"({"Intra14VanDerWaalsScalingValue": 0.5,
+                           R"({"Type": "Flexible",
+          "Intra14VanDerWaalsScalingValue": 0.5,
           "Intra14ChargeChargeScalingValue": 0.75,
           "Bonds": [[["C3", "H1"], "HARMONIC", [100.0, 1.3]]]})");
 
@@ -465,7 +466,7 @@ TEST(framework_intramolecular_reader, controls_12_and_13_exclusions_independentl
 
   Framework include12(forceField, "include-12", SimulationBox(20.0, 20.0, 20.0), 1, atoms, atoms, {1, 1, 1});
   TemporaryFile include12Definition("raspa3-framework-include-12.json",
-                                    R"({"ExcludeIntra12Interactions": false,
+                                    R"({"Type": "Flexible", "ExcludeIntra12Interactions": false,
           "Bonds": [[["C3", "H1"], "HARMONIC", [100.0, 1.3]]]})");
   include12.readFrameworkDefinition(forceField, include12Definition.path().string());
   EXPECT_EQ(include12.intraMolecularPotentials.vanDerWaals.size(), 3);
@@ -473,7 +474,7 @@ TEST(framework_intramolecular_reader, controls_12_and_13_exclusions_independentl
 
   Framework excludeBonds(forceField, "exclude-bonds", SimulationBox(20.0, 20.0, 20.0), 1, atoms, atoms, {1, 1, 1});
   TemporaryFile excludeBondsDefinition("raspa3-framework-exclude-bonds.json",
-                                       R"({"ExcludeIntra12Interactions": false,
+                                       R"({"Type": "Flexible", "ExcludeIntra12Interactions": false,
           "ExcludeIntraBondInteractions": true,
           "Bonds": [[["C3", "H1"], "HARMONIC", [100.0, 1.3]]]})");
   excludeBonds.readFrameworkDefinition(forceField, excludeBondsDefinition.path().string());
@@ -482,7 +483,7 @@ TEST(framework_intramolecular_reader, controls_12_and_13_exclusions_independentl
 
   Framework include13(forceField, "include-13", SimulationBox(20.0, 20.0, 20.0), 1, atoms, atoms, {1, 1, 1});
   TemporaryFile include13Definition("raspa3-framework-include-13.json",
-                                    R"({"ExcludeIntra13Interactions": false,
+                                    R"({"Type": "Flexible", "ExcludeIntra13Interactions": false,
           "Bonds": [[["C3", "H1"], "HARMONIC", [100.0, 1.3]]]})");
   include13.readFrameworkDefinition(forceField, include13Definition.path().string());
   EXPECT_EQ(include13.intraMolecularPotentials.vanDerWaals.size(), 2);
@@ -491,7 +492,7 @@ TEST(framework_intramolecular_reader, controls_12_and_13_exclusions_independentl
   Framework excludeBends(forceField, "exclude-bends", SimulationBox(20.0, 20.0, 20.0), 1, atoms, atoms, {1, 1, 1});
   TemporaryFile excludeBendsDefinition(
       "raspa3-framework-exclude-bends.json",
-      R"({"ExcludeIntra13Interactions": false,
+      R"({"Type": "Flexible", "ExcludeIntra13Interactions": false,
           "ExcludeIntraBendInteractions": true,
           "Bonds": [[["C3", "H1"], "HARMONIC", [100.0, 1.3]]],
           "Bends": [[["C3", "H1", "C3"], "HARMONIC", [100.0, 120.0]],
@@ -685,4 +686,33 @@ TEST(framework_intramolecular_reader, bend_parameter_counts_follow_the_bend_type
   // a count that belongs to no form of the type is still refused
   EXPECT_THROW(read(R"("CFF_QUARTIC", [100.0, 150.0])"), std::runtime_error);
   EXPECT_THROW(read(R"("HARMONIC", [100.0, 150.0, 1.0])"), std::runtime_error);
+}
+
+// A rigid framework builds no intra-framework nonbonded pairs: they are never evaluated (every framework
+// intramolecular routine returns at once for a rigid framework), and on a supercell they were O(N^2) in time,
+// memory and checkpoint size. The same definition read as flexible lists them.
+TEST(framework_intramolecular_reader, rigid_framework_builds_no_nonbonded_pairs)
+{
+  ForceField forceField = makeTestForceField();
+  const std::vector<Atom> atoms{fractionalAtom({0.1, 0.5, 0.5}, *forceField.findPseudoAtom("C1")),
+                                fractionalAtom({0.4, 0.5, 0.5}, *forceField.findPseudoAtom("C1")),
+                                fractionalAtom({0.7, 0.5, 0.5}, *forceField.findPseudoAtom("C1"))};
+  for (const bool rigid : {true, false})
+  {
+    Framework framework(forceField, "three-atoms", SimulationBox(10.0, 10.0, 10.0), 1, atoms, atoms, {1, 1, 1});
+    TemporaryFile definition("raspa3-framework-nonbonded-pairs.json",
+                             rigid ? R"({"Type": "Rigid"})" : R"({"Type": "Flexible"})");
+    framework.readFrameworkDefinition(forceField, definition.path().string());
+    ASSERT_EQ(framework.rigid, rigid);
+    EXPECT_EQ(framework.intraMolecularPotentials.vanDerWaals.size(), rigid ? 0uz : 3uz);
+    EXPECT_EQ(framework.intraMolecularImageShifts.vanDerWaals.size(), rigid ? 0uz : 3uz);
+
+    // made flexible afterwards (the input's 'FrameworkType'), the potentials are generated again with the pairs
+    if (rigid)
+    {
+      framework.rigid = false;
+      framework.generateIntraMolecularPotentials(forceField);
+      EXPECT_EQ(framework.intraMolecularPotentials.vanDerWaals.size(), 3uz);
+    }
+  }
 }

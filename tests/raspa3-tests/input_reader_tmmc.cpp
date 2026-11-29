@@ -718,6 +718,29 @@ TEST(INPUT_READER, ideal_gas_rosenbluth_weights_of_a_ladder_are_kept_per_tempera
   EXPECT_FALSE(component.idealGasRosenbluthWeight.has_value());
 }
 
+// So does the ideal-gas energy of a flexible molecule: for a driver that replicates the one declared system over
+// 'ExternalTemperatures' a list is one value per temperature of that ladder (a list was refused there, as one value
+// per declared system, of which there is one).
+TEST(INPUT_READER, ideal_gas_energies_of_a_ladder_are_kept_per_temperature)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["Systems"][0]["ExternalTemperatures"] = nlohmann::json::array({111.58, 120.0});
+  input["Systems"][0]["ExternalPressures"] = nlohmann::json::array({1e4, 1e5});
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  input["Components"][0]["IdealGasEnergy"] = nlohmann::json::array({100.0, 200.0});
+  TemporaryInput temporary(std::move(input), "energy_ladder", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  const Component& component = reader.systems.front().components[0];
+  ASSERT_EQ(component.idealGasEnergyLadder.size(), 2uz);
+  EXPECT_DOUBLE_EQ(component.idealGasEnergyLadder[0], 100.0 * Units::KelvinToEnergy);
+  EXPECT_DOUBLE_EQ(component.idealGasEnergyLadder[1], 200.0 * Units::KelvinToEnergy);
+  EXPECT_FALSE(component.idealGasEnergy.has_value());
+}
+
 // The tolerance to which a weight that is not given is computed is a key of the component; it is a positive number.
 TEST(INPUT_READER, ideal_gas_rosenbluth_weight_tolerance_is_read)
 {
@@ -1084,6 +1107,8 @@ nlohmann::json crossLinkInput()
 {
   nlohmann::json input = readNVTExample();
   input["SimulationType"] = "MonteCarlo";
+  // (the example samples the MSD, which a Monte Carlo reinsertion makes jump)
+  input["Systems"][0].erase("ComputeMSD");
   input["Systems"][0]["CrossLinkBonds"] = {{{"Sites", {"X", "X"}}, {"Bond", {"HARMONIC", {1000.0, 1.5}}}}};
   input["Components"][0]["Name"] = "monomer";
   input["Components"][0]["CreateNumberOfMolecules"] = 4;
@@ -1474,6 +1499,8 @@ TEST(INPUT_READER, gibbs_moves_need_a_second_box_at_the_same_temperature)
     nlohmann::json input = readNVTExample();
     input["SimulationType"] = "MonteCarlo";
     input["Systems"][0].erase("Ensemble");
+    // (the example samples the MSD, which a Monte Carlo reinsertion makes jump)
+    input["Systems"][0].erase("ComputeMSD");
     input["Systems"][0]["GibbsVolumeMoveProbability"] = 0.1;
     if (numberOfSystems == 2)
     {

@@ -15,6 +15,8 @@ import forcefield;
 import simulationbox;
 import mc_moves_move_types;
 import mc_moves_probabilities;
+import reaction;
+import reactions;
 import units;
 
 namespace
@@ -317,18 +319,62 @@ bool hasMove(const MCMoveProbabilities& probabilities, std::initializer_list<Mov
   return std::ranges::any_of(moves, [&](Move::Types move) { return probabilities.getProbability(move) > 0.0; });
 }
 
-// The moves that take other components along, whichever component (or the system) they were asked for. The pair
-// and the group swap grow their molecules without the name saying so, and divide by the weight as well.
-bool hasSharedGrowingMove(const System& system)
+// The moves that take other components along and grow the molecules of 'componentId', whichever component (or the
+// system) they were asked for. The pair and the group swap grow their molecules without the name saying so, and
+// divide by the weight as well. A move involves the component it was asked for and its partners: the components
+// it changes into (identity change), its partner (pair swap), its satellites (group swap), and the components of
+// the reactions it drives. A co-adsorbate that is none of these is inserted by its own moves only (all components
+// were taken to divide by the weight once any of them had such a move).
+bool hasSharedGrowingMove(const System& system, std::size_t componentId)
 {
-  const std::initializer_list<Move::Types> shared = {
-      Move::Types::IdentityChangeCBMC, Move::Types::PairSwap,         Move::Types::PairSwapCBMC,
-      Move::Types::PairSwapCBCFCMC,    Move::Types::GroupSwap,        Move::Types::GroupSwapCBMC,
-      Move::Types::GroupSwapCBCFCMC,   Move::Types::ReactionCBMC,     Move::Types::ReactionConventionalCBCFCMC,
-      Move::Types::ReactionCBCFCMC};
-  return hasMove(system.mc_moves_probabilities, shared) ||
-         std::ranges::any_of(system.components,
-                             [&](const Component& other) { return hasMove(other.mc_moves_probabilities, shared); });
+  auto enabled = [&](const Component& owner, std::initializer_list<Move::Types> moves)
+  { return hasMove(owner.mc_moves_probabilities, moves) || hasMove(system.mc_moves_probabilities, moves); };
+  auto lists = [componentId](const std::vector<std::size_t>& ids)
+  { return std::ranges::find(ids, componentId) != ids.end(); };
+
+  for (std::size_t ownerId = 0; ownerId < system.components.size(); ++ownerId)
+  {
+    const Component& owner = system.components[ownerId];
+    // (the component that has the move enabled itself is taken to take part)
+    if (enabled(owner, {Move::Types::IdentityChangeCBMC}) &&
+        (ownerId == componentId || lists(owner.identityChanges)))
+    {
+      return true;
+    }
+    if (enabled(owner, {Move::Types::PairSwap, Move::Types::PairSwapCBMC, Move::Types::PairSwapCBCFCMC}) &&
+        (ownerId == componentId || owner.pairComponentId == componentId))
+    {
+      return true;
+    }
+    if (enabled(owner, {Move::Types::GroupSwap, Move::Types::GroupSwapCBMC, Move::Types::GroupSwapCBCFCMC}) &&
+        (ownerId == componentId || lists(owner.groupComponentIds)))
+    {
+      return true;
+    }
+  }
+
+  // a reaction is driven by the move it declares, which a component (or the system) has to enable
+  for (const Reaction& reaction : system.reactions.list)
+  {
+    if (reaction.reactionMove != Move::Types::ReactionCBMC &&
+        reaction.reactionMove != Move::Types::ReactionConventionalCBCFCMC &&
+        reaction.reactionMove != Move::Types::ReactionCBCFCMC)
+    {
+      continue;
+    }
+    const bool takesPart = (componentId < reaction.reactantStoichiometry.size() &&
+                            reaction.reactantStoichiometry[componentId] > 0uz) ||
+                           (componentId < reaction.productStoichiometry.size() &&
+                            reaction.productStoichiometry[componentId] > 0uz);
+    if (!takesPart) continue;
+    if (hasMove(system.mc_moves_probabilities, {reaction.reactionMove}) ||
+        std::ranges::any_of(system.components, [&](const Component& owner)
+                            { return hasMove(owner.mc_moves_probabilities, {reaction.reactionMove}); }))
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -386,7 +432,7 @@ bool Preparation::insertionsDivideByIdealGasRosenbluthWeight(const System& syste
     return true;
   }
 
-  return hasSharedGrowingMove(system);
+  return hasSharedGrowingMove(system, componentId);
 }
 
 bool Preparation::needsIdealGasRosenbluthWeight(const System& system, std::size_t componentId)
@@ -401,7 +447,7 @@ bool Preparation::needsIdealGasRosenbluthWeight(const System& system, std::size_
     return true;
   }
 
-  return hasSharedGrowingMove(system);
+  return hasSharedGrowingMove(system, componentId);
 }
 
 Preparation::IdealGasReference Preparation::idealGasRosenbluthWeight(const System& system, std::size_t componentId,
@@ -467,6 +513,50 @@ void Preparation::prepareIdealGasRosenbluthWeights(std::span<System> systems, co
   }
 }
 
+void Preparation::prepareIdealGasEnergies(std::span<System> systems, std::span<const double> ladderTemperatures)
+{
+  if (systems.empty()) return;
+
+  // the energy of each replica, from the list that was given for the ladder
+  for (System& system : systems)
+  {
+    for (Component& component : system.components)
+    {
+      if (component.idealGasEnergyLadder.empty()) continue;
+      if (component.idealGasEnergyLadder.size() != ladderTemperatures.size())
+      {
+        throw std::runtime_error(std::format(
+            "[Ideal-gas reference]: component '{}' has {} values of 'IdealGasEnergy' for a ladder of {} "
+            "temperatures; give one per temperature (or a single number for a rigid molecule)\n",
+            component.name, component.idealGasEnergyLadder.size(), ladderTemperatures.size()));
+      }
+      const auto it = std::ranges::find(ladderTemperatures, system.temperature);
+      if (it == ladderTemperatures.end()) continue;
+      component.idealGasEnergy =
+          component.idealGasEnergyLadder[static_cast<std::size_t>(std::distance(ladderTemperatures.begin(), it))];
+    }
+  }
+
+  // One number, copied to every replica, is the energy of one temperature: the mean intramolecular energy of a
+  // flexible molecule in the ideal gas grows with the temperature (that of a rigid one is a constant).
+  if (ladderTemperatures.empty()) return;
+  const double firstTemperature = systems.front().temperature;
+  if (std::ranges::all_of(systems, [&](const System& system) { return system.temperature == firstTemperature; }))
+  {
+    return;
+  }
+  for (const Component& reference : systems.front().components)
+  {
+    if (reference.rigid || reference.atoms.size() <= 1uz) continue;
+    if (!reference.idealGasEnergy.has_value() || !reference.idealGasEnergyLadder.empty()) continue;
+    throw std::runtime_error(std::format(
+        "[Ideal-gas reference]: the 'IdealGasEnergy' of the flexible component '{}' is one number for a ladder of "
+        "temperatures; the mean intramolecular energy of the ideal-gas molecule depends on the temperature: give a "
+        "list with one value per temperature of the ladder\n",
+        reference.name));
+  }
+}
+
 std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::span<System> systems,
                                                                        std::span<const double> ladderTemperatures,
                                                                        std::span<const double> otherTemperatures,
@@ -477,6 +567,7 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
   if (systems.empty()) return others;
 
   dropStaleWeights(systems);
+  prepareIdealGasEnergies(systems, ladderTemperatures);
 
   // the weight of each replica, from the list that was given for the ladder
   for (System& system : systems)
@@ -523,16 +614,40 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
       // intramolecular energy, q(beta) = exp(-beta U), and its computed weight (setRigidChargeCorrectionWeights) is
       // exactly that. Its normalization L(beta) = -beta U enters the reweighting between the temperatures like the
       // one of a flexible molecule; left at zero, the reweighted states were biased by N (beta_k - beta) U.
-      if (!reference.swappable || reference.atoms.empty() || reference.idealGasRosenbluthWeight.has_value() ||
-          !(reference.rigid || reference.atoms.size() <= 1uz))
+      //
+      // A flexible molecule that is not exchanged but probed (Widom) divides by the weight of the temperature of
+      // its replica as well: one number given for the ladder is the weight of one temperature (it bypassed the
+      // check of the swappable molecules below and was used at every temperature).
+      if (!ladderTemperatures.empty() && !reference.rigid && reference.atoms.size() > 1uz &&
+          reference.idealGasRosenbluthWeightLadder.empty() && reference.idealGasRosenbluthWeight.has_value() &&
+          !reference.idealGasRosenbluthWeightEstimate.has_value() &&
+          needsIdealGasRosenbluthWeight(systems.front(), componentId) &&
+          std::ranges::any_of(systems, [&](const System& system) { return system.temperature != temperatures.front(); }))
+      {
+        throw std::runtime_error(std::format(
+            "[Ideal-gas reference]: the 'IdealGasRosenbluthWeight' of the flexible component '{}' is one number for "
+            "a ladder of temperatures; it depends on the temperature: give a list with one value per temperature, or "
+            "leave it out to have it computed\n",
+            reference.name));
+      }
+      if (!reference.swappable || reference.atoms.empty() || !(reference.rigid || reference.atoms.size() <= 1uz))
       {
         continue;
       }
+      // A weight that was given is what the insertions that grow the molecule divide beta f by, at the replica it
+      // was given for; the insertions that place the molecule whole take the energy of the isolated molecule off
+      // their acceptance whatever the weight. (A weight that was given was skipped here, and the replicas were
+      // reweighted as if they sampled beta f.)
       const double correction = systems.front().isolatedChargeCorrectionEnergy(referenceAtoms(reference, componentId));
       if (correction == 0.0) continue;
       for (std::size_t i = 0; i < numberOfSystems; ++i)
       {
-        systems[i].components[componentId].logInsertionNormalization = -systems[i].beta * correction;
+        Component& component = systems[i].components[componentId];
+        const bool dividesByGivenWeight = component.idealGasRosenbluthWeight.has_value() &&
+                                          !component.idealGasRosenbluthWeightEstimate.has_value() &&
+                                          insertionsDivideByIdealGasRosenbluthWeight(systems[i], componentId);
+        component.logInsertionNormalization =
+            dividesByGivenWeight ? component.logIdealGasRosenbluthWeight() : -systems[i].beta * correction;
       }
       for (std::size_t i = 0; i < otherTemperatures.size(); ++i)
       {

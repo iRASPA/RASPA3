@@ -86,6 +86,11 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   {
     system.propertyMoleculeBackbone->writeOutput(replicaId, system.components, cycle);
   }
+  // sampled every cycle (System::sampleProperties) as in MonteCarlo, which writes it in writeSampledPropertiesMC
+  if (system.propertyMSD.has_value())
+  {
+    system.propertyMSD->writeOutput(replicaId, system.components, cycle);
+  }
 }
 
 // The template system must be one the reweighting analysis can describe. The sample of a replica is (N, U) with
@@ -1785,11 +1790,33 @@ void ReweightedHistogram::performReweightingAnalysis()
   const Component& heatComponent = systems.front().components[systems.front().tmmcComponent()];
   // (and the energy a finite-cutoff charge method gives the molecule in isolation, which the sampled energy U holds
   // for every molecule: of the ideal gas too, and no part of the heat. Exact for a molecule of one conformation.)
-  const double idealGasEnergyOfAdsorbate =
-      heatComponent.idealGasEnergy.value_or(0.0) -
-      systems.front().logIsolatedChargeWeightOfRigidComponent(systems.front().tmmcComponent()) / systems.front().beta;
+  const double isolatedChargeEnergyOfAdsorbate =
+      -systems.front().logIsolatedChargeWeightOfRigidComponent(systems.front().tmmcComponent()) / systems.front().beta;
+  // <U_IG> of a flexible molecule depends on the temperature: at a reweighting temperature it is the one of the
+  // replica at that temperature ('IdealGasEnergy' per temperature of the ladder), and none at a temperature that
+  // no replica has (one number was used at every temperature). That of a rigid molecule is a constant.
+  const bool flexibleHeatComponent = !heatComponent.rigid && heatComponent.atoms.size() > 1uz;
+  std::map<double, double> idealGasEnergyOfBeta;
+  for (const System& system : systems)
+  {
+    const Component& component = system.components[system.tmmcComponent()];
+    if (component.idealGasEnergy.has_value()) idealGasEnergyOfBeta[system.beta] = component.idealGasEnergy.value();
+  }
+  auto idealGasEnergyAt = [&](double beta) -> std::optional<double>
+  {
+    if (!flexibleHeatComponent) return heatComponent.idealGasEnergy.value_or(0.0);
+    for (const auto& [replicaBeta, energy] : idealGasEnergyOfBeta)
+    {
+      // (within a rounding: a beta computed again as 1 / (k_B T) need not have the bits of the one stored)
+      if (std::abs(replicaBeta - beta) <= 1.0e-12 * std::abs(beta)) return energy;
+    }
+    return std::nullopt;
+  };
+  auto lacksIdealGasEnergyAt = [&](double temperature)
+  { return !idealGasEnergyAt(1.0 / (Units::KB * temperature)).has_value(); };
   const bool isostericHeatLacksIdealGasEnergy =
-      !heatComponent.rigid && heatComponent.atoms.size() > 1uz && !heatComponent.idealGasEnergy.has_value();
+      (flexibleHeatComponent && !heatComponent.idealGasEnergy.has_value()) ||
+      std::ranges::any_of(reweightingTemperatures, lacksIdealGasEnergyAt);
   auto reweightIsostericHeat = [&](const std::vector<double>& logDensityOfStates, double beta,
                                    double logBetaFugacity) -> std::optional<double>
   {
@@ -1834,7 +1861,8 @@ void ReweightedHistogram::performReweightingAnalysis()
     if (!(varianceOfMolecules > 1e-8)) return std::nullopt;
 
     // q_st = -(Delta H) with the same ideal-gas reference as PropertyEnthalpy: kT + <U_IG> - cov(N, U) / var(N)
-    return 1.0 / beta + idealGasEnergyOfAdsorbate - covariance / varianceOfMolecules;
+    return 1.0 / beta + idealGasEnergyAt(beta).value_or(0.0) + isolatedChargeEnergyOfAdsorbate -
+           covariance / varianceOfMolecules;
   };
 
   auto reweight = [&](const std::vector<double>& logDensityOfStates, double beta,
@@ -2113,9 +2141,10 @@ void ReweightedHistogram::performReweightingAnalysis()
   if (isostericHeatLacksIdealGasEnergy)
   {
     std::print(stream,
-               "    WARNING: '{}' is flexible and has no ideal-gas energy: the reweighted isosteric heats are\n"
-               "             kT - cov(N, U) / var(N), to which the mean intramolecular energy of the ideal-gas\n"
-               "             molecule, <U_IG>, still has to be added\n\n",
+               "    WARNING: '{}' is flexible and has no ideal-gas energy at some or all reweighting temperatures\n"
+               "             (it has one only at the temperature of a replica that was given it): the reweighted\n"
+               "             isosteric heats there are kT - cov(N, U) / var(N), to which the mean intramolecular\n"
+               "             energy of the ideal-gas molecule, <U_IG>, still has to be added\n\n",
                heatComponent.name);
   }
 
@@ -2143,7 +2172,7 @@ void ReweightedHistogram::performReweightingAnalysis()
                "# column 12: isosteric heat [{}], kT - cov(N, U) / var(N) over the reweighted\n"
                "#            distribution; 'nan' where the loading is pinned and N does not fluctuate\n{}\n",
                reducedUnits ? "reduced energy units" : "kJ/mol",
-               isostericHeatLacksIdealGasEnergy
+               lacksIdealGasEnergyAt(targetTemperature)
                    ? "#            WARNING: the molecule is flexible and has no ideal-gas energy: the mean\n"
                      "#            intramolecular energy of the ideal-gas molecule, <U_IG>, still has to be added\n"
                    : "");

@@ -531,6 +531,31 @@ class Restart(unittest.TestCase):
                 os.chdir(previous_directory)
 
 
+class FluidStates(unittest.TestCase):
+    def test_the_gas_state_is_bound(self):
+        self.assertEqual(int(raspalib.EquationOfState.FluidState.GAS), 5)
+
+
+class TimeCorrelationMoves(unittest.TestCase):
+    """The MSD follows the molecules by their index; a system made in code is checked by the driver."""
+
+    def test_monte_carlo_refuses_the_msd_with_a_reinsertion(self):
+        # (the reinsertion places a molecule at a random position: the trajectory of the MSD jumps)
+        system = co2_system()
+        system.set_property_msd(raspalib.PropertyMeanSquaredDisplacement(sample_every=1))
+        mc = raspalib.MonteCarlo(number_of_cycles=2, systems=[system], random_seed=12)
+        with self.assertRaises(RuntimeError):
+            mc.setup()
+
+    def test_molecular_dynamics_refuses_the_msd_with_a_swap(self):
+        probabilities = raspalib.MCMoveProbabilities(translation_probability=0.5, swap_probability=0.5)
+        system = co2_system(move_probabilities=probabilities)
+        system.set_property_msd(raspalib.PropertyMeanSquaredDisplacement(sample_every=1))
+        md = raspalib.MolecularDynamics(number_of_cycles=2, systems=[system], random_seed=12)
+        with self.assertRaises(RuntimeError):
+            md.setup()
+
+
 class Threads(unittest.TestCase):
     def test_the_number_of_threads(self):
         self.assertGreaterEqual(raspalib.number_of_threads(), 1)

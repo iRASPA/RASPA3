@@ -4,6 +4,7 @@ module system_preparation;
 
 import std;
 
+import component;
 import system;
 import ideal_gas_reference;
 
@@ -38,6 +39,41 @@ std::vector<std::vector<double>> Preparation::prepareReplicas(std::span<System> 
   }
 
   // each replica has a Hamiltonian of its own: its weight is that of its own molecules
+  prepareIdealGasEnergies(systems, settings.ladderTemperatures);
+  // One weight that was given for the one declared system is that of one temperature and one Hamiltonian: a
+  // flexible molecule that is grown or probed against its ideal gas on replicas at several temperatures, or whose
+  // own Hamiltonian is scaled differently by solute tempering, has another weight on each (it was used on all).
+  if (!settings.ladderTemperatures.empty() && !systems.empty())
+  {
+    const System& first = systems.front();
+    for (std::size_t componentId = 0; componentId < first.components.size(); ++componentId)
+    {
+      const Component& reference = first.components[componentId];
+      if (!reference.idealGasRosenbluthWeight.has_value() || reference.idealGasRosenbluthWeightEstimate.has_value())
+      {
+        continue;
+      }
+      if (!needsIdealGasRosenbluthWeight(first, componentId)) continue;
+      const bool severalStates = std::ranges::any_of(
+          systems,
+          [&](const System& system)
+          {
+            return system.temperature != first.temperature ||
+                   (system.soluteTemperingComponent == componentId &&
+                    system.soluteTemperingLambda != first.soluteTemperingLambda) ||
+                   (first.soluteTemperingComponent == componentId &&
+                    system.soluteTemperingLambda != first.soluteTemperingLambda);
+          });
+      if (severalStates)
+      {
+        throw std::runtime_error(std::format(
+            "[Ideal-gas reference]: the 'IdealGasRosenbluthWeight' of the flexible component '{}' is one number for "
+            "replicas at several temperatures or solute-tempering scalings; it depends on both: leave it out to have "
+            "it computed for each replica\n",
+            reference.name));
+      }
+    }
+  }
   prepareIdealGasRosenbluthWeights(systems, settings.idealGas);
   const std::size_t numberOfComponents = systems.empty() ? 0uz : systems.front().components.size();
   return std::vector<std::vector<double>>(numberOfComponents,

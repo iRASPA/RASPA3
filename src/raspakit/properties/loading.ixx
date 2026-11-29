@@ -215,6 +215,12 @@ export struct PropertyLoading : BlockAverage<LoadingData>
 
   std::pair<double, double> averageLoadingNumberOfMolecules(std::size_t comp) const;
 
+  /// The excess loading of a component (molecules) with its error over the blocks: the excess of each block at its
+  /// own volume (excessMolecules). Where the volume fluctuates the error of the absolute loading is not that of the
+  /// excess (zero at a fixed number of molecules, whatever the spread of the volume).
+  std::pair<double, double> averageExcessLoadingNumberOfMolecules(std::size_t comp,
+                                                                  double amountOfExcessMolecules) const;
+
   /// The mole fraction of a component in the fluid, <N_i> / <N>, with the error of that ratio over the blocks.
   std::pair<double, double> averageMoleFraction(std::size_t comp) const;
 

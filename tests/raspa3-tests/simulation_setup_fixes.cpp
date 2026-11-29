@@ -37,6 +37,9 @@ import randomnumbers;
 import running_energy;
 import mc_moves_gibbs_swap_cfcmc;
 import mc_moves_gibbs_conventional_cfcmc;
+import monte_carlo_transition_matrix;
+import molecular_dynamics_spatial_decomposition;
+import property_msd;
 
 // A light rigid body whose moments lie between the zero thresholds of the two counts: the inverse inertia zeroes an
 // axis below max(1e-2, S) * 1e-5, and the degrees of freedom were counted against S * 1e-5, or against 1e-5 when the
@@ -458,4 +461,86 @@ TEST(SIMULATION_SETUP_FIXES, reacting_cations_are_not_framework_mass)
   system.mc_moves_probabilities.setProbability(Move::Types::ReactionCBMC, 1.0);
   ASSERT_TRUE(system.frameworkMass().has_value());
   EXPECT_NEAR(system.frameworkMass().value(), bareMass, 1e-8 * bareMass);
+}
+
+// The transition-matrix driver takes the checks of MonteCarlo for systems put together in code: no systems, a number
+// of blocks that differs from that of the systems, a Gibbs move with one box, and a Gibbs CFCMC component without its
+// fractional molecule in the other box.
+TEST(SIMULATION_SETUP_FIXES, the_transition_matrix_driver_refuses_what_monte_carlo_refuses)
+{
+  const SimulationSchedule schedule{1, 0, 0, 0, 1000, 10000, 5000, 5000};
+  RandomNumber random(7);
+  {
+    std::vector<System> none{};
+    EXPECT_THROW((MonteCarloTransitionMatrix(schedule, none, random, 5)), std::invalid_argument);
+  }
+  {
+    std::vector<System> systems{makeGibbsTestSystem({Move::Types::Translation})};
+    EXPECT_THROW((MonteCarloTransitionMatrix(schedule, systems, random, 4)), std::invalid_argument);
+  }
+  {
+    std::vector<System> systems{makeGibbsTestSystem({Move::Types::GibbsSwapCFCMC})};
+    MonteCarloTransitionMatrix tmmc(schedule, systems, random, 5);
+    EXPECT_THROW(tmmc.setup(), std::runtime_error);
+  }
+  {
+    std::vector<System> systems{makeGibbsTestSystem({Move::Types::GibbsSwapCFCMC, Move::Types::Translation}),
+                                makeGibbsTestSystem({Move::Types::Translation, Move::Types::GibbsSwapCFCMC})};
+    MonteCarloTransitionMatrix tmmc(schedule, systems, random, 5);
+    EXPECT_THROW(tmmc.setup(), std::runtime_error);
+  }
+}
+
+// The Monte Carlo steps of the (pre-)initialization of the spatial-decomposition driver pair two systems and address
+// the component of both by one index, as in MolecularDynamics: systems with different components are refused.
+TEST(SIMULATION_SETUP_FIXES, the_spatial_decomposition_driver_needs_the_same_components_in_every_system)
+{
+  MolecularDynamicsSpatialDecomposition driver;
+  driver.systems = {makeGibbsTestSystem({Move::Types::Translation}),
+                    makeGibbsTestSystem({Move::Types::Translation, Move::Types::Translation})};
+  EXPECT_THROW(driver.setup(), std::runtime_error);
+}
+
+// The MSD follows the molecules by their index: a system put together in code is held by the driver to the moves the
+// input reader allows. In Monte Carlo the moves are the trajectory of the MSD, and a reinsertion makes it jump.
+TEST(SIMULATION_SETUP_FIXES, monte_carlo_refuses_the_msd_with_moves_that_relocate_or_renumber_molecules)
+{
+  const SimulationSchedule schedule{1, 0, 0, 0, 1000, 10000, 5000, 5000};
+  for (const Move::Types move : {Move::Types::ReinsertionCBMC, Move::Types::RandomTranslation, Move::Types::Swap})
+  {
+    std::vector<System> systems{makeGibbsTestSystem({move})};
+    systems[0].setPropertyMSD(PropertyMeanSquaredDisplacement(1uz, std::nullopt));
+    EXPECT_TRUE(systems[0].timeCorrelationUnsupportedReason(true).has_value());
+    MonteCarlo mc(schedule, systems, 7uz, 5, false);
+    EXPECT_THROW(mc.setup(), std::runtime_error);
+  }
+  // the molecular-dynamics drivers make their Monte Carlo moves before the sampling: a reinsertion is allowed there
+  System reinserted = makeGibbsTestSystem({Move::Types::ReinsertionCBMC});
+  reinserted.setPropertyMSD(PropertyMeanSquaredDisplacement(1uz, std::nullopt));
+  EXPECT_FALSE(reinserted.timeCorrelationUnsupportedReason(false).has_value());
+
+  std::vector<System> translated{makeGibbsTestSystem({Move::Types::Translation})};
+  translated[0].setPropertyMSD(PropertyMeanSquaredDisplacement(1uz, std::nullopt));
+  MonteCarlo mc(schedule, translated, 7uz, 5, false);
+  EXPECT_NO_THROW(mc.setup());
+}
+
+// The Monte Carlo samples are cycles apart: with a time step of zero (the Monte Carlo drivers) the lags of the MSD are
+// in cycles, otherwise in picoseconds.
+TEST(SIMULATION_SETUP_FIXES, the_msd_reports_its_lags_in_cycles_without_a_time_step)
+{
+  for (const double timeStep : {0.0, 0.5})
+  {
+    PropertyMeanSquaredDisplacement msd({1uz}, 1uz, timeStep, 25uz, 2uz, std::nullopt);
+    EXPECT_EQ(msd.usesCycles(), timeStep == 0.0);
+    std::vector<Molecule> molecules(1);
+    for (std::size_t cycle = 0uz; cycle <= 4uz; cycle += 2uz)
+    {
+      molecules[0].centerOfMassPosition = double3(static_cast<double>(cycle), 0.0, 0.0);
+      msd.addSample(cycle, molecules);
+    }
+    const auto result = msd.result();
+    ASSERT_FALSE(result[0].empty());
+    EXPECT_DOUBLE_EQ(result[0][0].time, timeStep == 0.0 ? 2.0 : 1.0);
+  }
 }

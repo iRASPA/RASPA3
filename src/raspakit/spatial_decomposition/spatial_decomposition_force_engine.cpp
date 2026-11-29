@@ -1198,7 +1198,9 @@ void SpatialDecompositionForceEngine::step(std::size_t thread, System& system)
   {
     lap(timing.rebuild);
     workers.phase([&] { pppm.computeInfluenceSlab(thread, threads); });
-    if (thread == 0)
+    // (not after a failure: the slabs were then skipped, or the flag is a stale one of an earlier step that phase 0
+    // never reached, and there is nothing begun to finish; the team rethrows the failure once the step is done)
+    if (thread == 0 && !workers.failed())
     {
       pppm.finishInfluenceFunction();
       ++timing.influenceUpdates;
@@ -1479,6 +1481,40 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
       }
     }
   }
+  // The device bonded kernel and the polymer overlay apply this one switching to the scaled 1-4 pairs too, whose
+  // parameters come from the 1-4 table: its Lennard-Jones entries of the present types take part in the decision.
+  // (The reader converts both tables to one truncation method, so they agree; but when no regular pair of the present
+  // types is Lennard-Jones, for instance all 'None' with explicit 1-4 parameters, the mode defaulted to unswitched
+  // and the switched 1-4 pairs went unswitched on the device.) A disagreement is refused on the device below; the
+  // host evaluates every 1-4 pair with its own parameters.
+  bool pair14SwitchingDisagrees = false;
+  if (forceField.hasPair14Parameters())
+  {
+    for (std::size_t a = 0; a < numberOfPseudoAtomTypes; ++a)
+    {
+      for (std::size_t b = 0; b < numberOfPseudoAtomTypes; ++b)
+      {
+        if (!present[a] || !present[b]) continue;
+        const VDWParameters& parameters = forceField.pair14(a, b);
+        const std::uint32_t mode = parameters.type == VDWParameters::Type::LennardJones               ? 0u
+                                   : parameters.type == VDWParameters::Type::LennardJonesSwitched      ? 1u
+                                   : parameters.type == VDWParameters::Type::LennardJonesForceSwitched ? 2u
+                                                                                                       : 3u;
+        if (mode == 3u) continue;  // no interaction, or a form the bonded topology leaves to the host
+        if (switchMode.has_value() && *switchMode != mode) pair14SwitchingDisagrees = true;
+        if (!switchMode.has_value()) switchMode = mode;
+        if (mode != 0u)
+        {
+          if (parameters.parameters2.x != forceField.cutOffMoleculeVDW) pair14SwitchingDisagrees = true;
+          if (switchDistance.has_value() && *switchDistance != parameters.parameters2.y)
+          {
+            pair14SwitchingDisagrees = true;
+          }
+          if (!switchDistance.has_value()) switchDistance = parameters.parameters2.y;
+        }
+      }
+    }
+  }
   lennardJonesSwitching = LennardJonesSwitching::make(switchMode.value_or(0u), switchDistance.value_or(0.0),
                                                       forceField.cutOffMoleculeVDW);
 
@@ -1545,6 +1581,13 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
         "[Spatial decomposition]: the device pair kernel covers plain Lennard-Jones (truncated, shifted, or "
         "switched) between fully coupled atoms with Ewald or no electrostatics; use 'PairDevice' : 'CPU' for this "
         "system\n");
+  }
+  if (deviceKernel && pair14SwitchingDisagrees)
+  {
+    throw std::runtime_error(
+        "[Spatial decomposition]: the 1-4 van der Waals pairs are switched differently from the regular pairs (mode, "
+        "switching distance or cutoff), and the device kernels apply one switching to both; use 'PairDevice' : 'CPU' "
+        "for this system\n");
   }
 }
 

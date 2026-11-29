@@ -32,6 +32,7 @@ class EquationOfState():
         VAPOR: int = 2
         LIQUID: int = 3
         VAPOR_LIQUID: int = 4
+        GAS: int = 5
 
     class FluidInput():
         """

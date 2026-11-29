@@ -3325,14 +3325,34 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
       }
 
-      // (per system: the ideal-gas energy depends on the temperature)
+      // (per system: the ideal-gas energy depends on the temperature; for a driver that replicates the one declared
+      // system over a ladder of temperatures one value per temperature of the ladder, handed to the replicas by
+      // 'Preparation::prepareIdealGasEnergies', which refuses one number for a flexible molecule there)
       if (item.contains("IdealGasEnergy") && item["IdealGasEnergy"].is_array())
       {
-        const std::vector<double> ideal_gas_energies =
-            parseList<double>(jsonNumberOfSystems, "IdealGasEnergy", item["IdealGasEnergy"]);
-        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+        const bool replicatedOverALadder = simulationType == SimulationType::ParallelTempering ||
+                                           simulationType == SimulationType::ParallelTemperingMolecularDynamics ||
+                                           simulationType == SimulationType::HyperParallelTempering ||
+                                           simulationType == SimulationType::ReweightedHistogram ||
+                                           simulationType == SimulationType::ParallelTMMC;
+        if (replicatedOverALadder)
         {
-          jsonComponents[i][componentId].idealGasEnergy = ideal_gas_energies[i] * Units::KelvinToEnergy;
+          std::vector<double> ladder =
+              parseList<double>(item["IdealGasEnergy"].size(), "IdealGasEnergy", item["IdealGasEnergy"]);
+          for (double& energy : ladder) energy *= Units::KelvinToEnergy;
+          for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+          {
+            jsonComponents[i][componentId].idealGasEnergyLadder = ladder;
+          }
+        }
+        else
+        {
+          const std::vector<double> ideal_gas_energies =
+              parseList<double>(jsonNumberOfSystems, "IdealGasEnergy", item["IdealGasEnergy"]);
+          for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+          {
+            jsonComponents[i][componentId].idealGasEnergy = ideal_gas_energies[i] * Units::KelvinToEnergy;
+          }
         }
       }
 
@@ -4201,7 +4221,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             const std::string frameworkType = value["FrameworkType"].get<std::string>();
             if (caseInSensStringCompare(frameworkType, "Flexible"))
             {
+              // a definition read as rigid built no nonbonded pairs (Framework::generateIntraMolecularPotentials):
+              // made flexible, its potentials are generated again, now with them
+              const bool regenerate = framework.rigid && value.contains("FrameworkDefinition");
               framework.rigid = false;
+              if (regenerate) framework.generateIntraMolecularPotentials(forceFields[systemId].value());
             }
             else if (caseInSensStringCompare(frameworkType, "Rigid"))
             {
@@ -5298,9 +5322,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             numberOfBlockElementsMSD = value["NumberOfBlockElementsMSD"].get<std::size_t>();
           }
 
+          // the lags are in picoseconds for the molecular-dynamics drivers and in cycles (a time step of zero) for
+          // the Monte Carlo drivers, as for the end-to-end autocorrelation function below
+          const bool msdInPicoseconds = simulationType == SimulationType::MolecularDynamics ||
+                                        simulationType == SimulationType::ParallelTemperingMolecularDynamics ||
+                                        simulationType == SimulationType::MolecularDynamicsSpatialDecomposition ||
+                                        simulationType == SimulationType::Polymerization;
           systems[systemId].propertyMSD = PropertyMeanSquaredDisplacement(
               systems[systemId].numberOfMoleculesPerComponent, systems[systemId].moleculeData.size(),
-              systems[systemId].timeStep, numberOfBlockElementsMSD, sampleMSDEvery, writeMSDEvery);
+              msdInPicoseconds ? systems[systemId].timeStep : 0.0, numberOfBlockElementsMSD, sampleMSDEvery,
+              writeMSDEvery);
         }
       }
 
@@ -5712,44 +5743,18 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   // the fractional molecule with an integer one. The samplers notice only a change of the total number of
   // molecules: at the same total (A <-> B, an insertion and a deletion between two samples, a fractional
   // molecule made whole) they went on with the indices and the per-component counts of the start.
+  // (System::timeCorrelationUnsupportedReason, also checked by the drivers for systems built programmatically.) In
+  // the Monte Carlo drivers the moves are the trajectory of the MSD: a random translation or a reinsertion makes it
+  // jump. The molecular-dynamics drivers perform their Monte Carlo moves before the sampling only.
+  const bool movesDuringSampling = simulationType != SimulationType::MolecularDynamics &&
+                                   simulationType != SimulationType::ParallelTemperingMolecularDynamics &&
+                                   simulationType != SimulationType::MolecularDynamicsSpatialDecomposition &&
+                                   simulationType != SimulationType::Polymerization;
   for (std::size_t i = 0uz; i < systems.size(); ++i)
   {
-    const bool timeCorrelation = systems[i].propertyMSD.has_value() || systems[i].propertyVACF.has_value() ||
-                                 systems[i].propertyEndToEndACF.has_value();
-    if (!timeCorrelation) continue;
-    static constexpr std::array componentMoves{
-        Move::Types::IdentityChangeCBMC, Move::Types::IdentitySwitchCBMC, Move::Types::GibbsIdentityChangeCBMC,
-        Move::Types::Swap, Move::Types::SwapCBMC, Move::Types::SwapMultiTrialCBMC, Move::Types::SwapCFCMC,
-        Move::Types::SwapCBCFCMC, Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC,
-        Move::Types::GibbsSwapCFCMC, Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,
-        Move::Types::GibbsConventionalCBCFCMC, Move::Types::PairSwap, Move::Types::PairSwapCBMC,
-        Move::Types::PairSwapCFCMC, Move::Types::PairSwapCBCFCMC, Move::Types::GroupSwap, Move::Types::GroupSwapCBMC,
-        Move::Types::GroupSwapCFCMC, Move::Types::GroupSwapCBCFCMC,
-        // the double bridging exchanges the chain ends of two molecules at the same count: the segments of a
-        // molecule jump to another one between two samples
-        Move::Types::DoubleBridging};
-    for (const Component& component : systems[i].components)
+    if (const std::optional<std::string> reason = systems[i].timeCorrelationUnsupportedReason(movesDuringSampling))
     {
-      if (std::ranges::any_of(componentMoves, [&](Move::Types move)
-                              { return component.mc_moves_probabilities.getProbability(move) > 0.0; }))
-      {
-        throw std::runtime_error(std::format(
-            "[Input reader]: system {}: MSD, VACF and end-to-end ACF are not supported with insertion, deletion, "
-            "swap, identity-change or double-bridging moves (component '{}'): they track molecules by their index "
-            "within a component\n",
-            i, component.name));
-      }
-    }
-    static constexpr std::array reactionMoves{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
-                                              Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC,
-                                              Move::Types::ReactionCBCFCMC};
-    if (std::ranges::any_of(reactionMoves, [&](Move::Types move)
-                            { return systems[i].mc_moves_probabilities.getProbability(move) > 0.0; }))
-    {
-      throw std::runtime_error(std::format(
-          "[Input reader]: system {}: MSD, VACF and end-to-end ACF are not supported with reaction moves: they "
-          "track molecules by their index within a component\n",
-          i));
+      throw std::runtime_error(std::format("[Input reader]: system {}: {}\n", i, reason.value()));
     }
   }
 

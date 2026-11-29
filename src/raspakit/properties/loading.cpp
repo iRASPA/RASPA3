@@ -33,7 +33,8 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
     for (std::size_t i = 0; i < components.size(); ++i)
     {
       const double toMgPerG = 1000.0 * components[i].totalMass / frameworkMass.value();
-      const double excessOfAverage = excessMolecules(components[i].amountOfExcessMolecules, loadingAverage.first);
+      const std::pair<double, double> excessLoading =
+          averageExcessLoadingNumberOfMolecules(i, components[i].amountOfExcessMolecules);
 
       std::print(stream, "Component {} ({})\n", i, components[i].name);
 
@@ -80,23 +81,18 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
       {
         case Units::System::RASPA:
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [molecules/cell]\n",
-                     loadingAverage.first.numberOfMolecules[i] - excessOfAverage,
-                     loadingAverage.second.numberOfMolecules[i]);
+                     excessLoading.first, excessLoading.second);
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [molecules/uc]\n",
-                     to_molecules_per_unit_cell *
-                         (loadingAverage.first.numberOfMolecules[i] - excessOfAverage),
-                     to_molecules_per_unit_cell * loadingAverage.second.numberOfMolecules[i]);
+                     to_molecules_per_unit_cell * excessLoading.first,
+                     to_molecules_per_unit_cell * excessLoading.second);
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [mol/kg-framework]\n",
-                     toMolePerKg * (loadingAverage.first.numberOfMolecules[i] - excessOfAverage),
-                     toMolePerKg * loadingAverage.second.numberOfMolecules[i]);
+                     toMolePerKg * excessLoading.first, toMolePerKg * excessLoading.second);
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [mg/g-framework]\n",
-                     toMgPerG * (loadingAverage.first.numberOfMolecules[i] - excessOfAverage),
-                     toMgPerG * loadingAverage.second.numberOfMolecules[i]);
+                     toMgPerG * excessLoading.first, toMgPerG * excessLoading.second);
           break;
         case Units::System::ReducedUnits:
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [molecules/cell]\n",
-                     loadingAverage.first.numberOfMolecules[i] - excessOfAverage,
-                     loadingAverage.second.numberOfMolecules[i]);
+                     excessLoading.first, excessLoading.second);
           break;
       }
 
@@ -197,9 +193,10 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
 
     if (frameworkMass.has_value())
     {
-      const double excess = excessMolecules(components[i].amountOfExcessMolecules, loadingAverage.first);
-      component["excess"]["mean"]["[molecules/cell]"] = mean - excess;
-      component["excess"]["confidence"]["[molecules/cell]"] = error;
+      const std::pair<double, double> excessLoading =
+          averageExcessLoadingNumberOfMolecules(i, components[i].amountOfExcessMolecules);
+      component["excess"]["mean"]["[molecules/cell]"] = excessLoading.first;
+      component["excess"]["confidence"]["[molecules/cell]"] = excessLoading.second;
       if (!reduced)
       {
         const int3 cells = numberOfUnitCells.value_or(int3{1, 1, 1});
@@ -213,8 +210,8 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
         {
           component["mean"][unit] = factor * mean;
           component["confidence"][unit] = factor * error;
-          component["excess"]["mean"][unit] = factor * (mean - excess);
-          component["excess"]["confidence"][unit] = factor * error;
+          component["excess"]["mean"][unit] = factor * excessLoading.first;
+          component["excess"]["confidence"][unit] = factor * excessLoading.second;
         }
       }
     }
@@ -237,6 +234,13 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
     status[components[i].name] = component;
   }
   return status;
+}
+
+std::pair<double, double> PropertyLoading::averageExcessLoadingNumberOfMolecules(std::size_t comp,
+                                                                                double amountOfExcessMolecules) const
+{
+  return statistics([this, comp, amountOfExcessMolecules](const LoadingData &data)
+                    { return data.numberOfMolecules[comp] - excessMolecules(amountOfExcessMolecules, data); });
 }
 
 std::pair<double, double> PropertyLoading::averageLoadingNumberOfMolecules(std::size_t comp) const

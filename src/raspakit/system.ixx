@@ -1196,6 +1196,60 @@ export struct System
     return std::nullopt;
   }
 
+  /// Why the time-correlation properties of this system (MSD, VACF, end-to-end ACF) can not be sampled with its
+  /// Monte Carlo moves (nullopt when they can). They follow each molecule of a continuous trajectory by its index
+  /// within its component: an identity change or a reaction moves a molecule from one component to another, an
+  /// insertion or deletion renumbers the molecules, a CFCMC swap exchanges the fractional molecule with an integer
+  /// one, and a double bridging exchanges the chain ends of two molecules. With 'movesDuringSampling' (the Monte
+  /// Carlo drivers, whose moves are the trajectory) the MSD also refuses the moves that place a molecule at a random
+  /// position (a random translation, a reinsertion): its unwrapped trajectory jumps.
+  std::optional<std::string> timeCorrelationUnsupportedReason(bool movesDuringSampling) const
+  {
+    const bool timeCorrelation =
+        propertyMSD.has_value() || propertyVACF.has_value() || propertyEndToEndACF.has_value();
+    if (!timeCorrelation) return std::nullopt;
+    static constexpr std::array componentMoves{
+        Move::Types::IdentityChangeCBMC, Move::Types::IdentitySwitchCBMC, Move::Types::GibbsIdentityChangeCBMC,
+        Move::Types::Swap, Move::Types::SwapCBMC, Move::Types::SwapMultiTrialCBMC, Move::Types::SwapCFCMC,
+        Move::Types::SwapCBCFCMC, Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC,
+        Move::Types::GibbsSwapCFCMC, Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,
+        Move::Types::GibbsConventionalCBCFCMC, Move::Types::PairSwap, Move::Types::PairSwapCBMC,
+        Move::Types::PairSwapCFCMC, Move::Types::PairSwapCBCFCMC, Move::Types::GroupSwap, Move::Types::GroupSwapCBMC,
+        Move::Types::GroupSwapCFCMC, Move::Types::GroupSwapCBCFCMC, Move::Types::DoubleBridging};
+    static constexpr std::array teleportingMoves{Move::Types::RandomTranslation, Move::Types::ReinsertionCBMC,
+                                                 Move::Types::ReinsertionMultiTrialCBMC};
+    for (const Component& component : components)
+    {
+      if (std::ranges::any_of(componentMoves, [&](Move::Types move)
+                              { return component.mc_moves_probabilities.getProbability(move) > 0.0; }))
+      {
+        return std::format(
+            "MSD, VACF and end-to-end ACF are not supported with insertion, deletion, swap, identity-change or "
+            "double-bridging moves (component '{}'): they track molecules by their index within a component",
+            component.name);
+      }
+      if (movesDuringSampling && propertyMSD.has_value() &&
+          std::ranges::any_of(teleportingMoves, [&](Move::Types move)
+                              { return component.mc_moves_probabilities.getProbability(move) > 0.0; }))
+      {
+        return std::format(
+            "the Monte Carlo MSD is not supported with random-translation or reinsertion moves (component '{}'): "
+            "they place a molecule at a random position, a jump of the trajectory it samples",
+            component.name);
+      }
+    }
+    static constexpr std::array reactionMoves{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
+                                              Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC,
+                                              Move::Types::ReactionCBCFCMC};
+    if (std::ranges::any_of(reactionMoves,
+                            [&](Move::Types move) { return mc_moves_probabilities.getProbability(move) > 0.0; }))
+    {
+      return "MSD, VACF and end-to-end ACF are not supported with reaction moves: they track molecules by their "
+             "index within a component";
+    }
+    return std::nullopt;
+  }
+
   /// Why a thermobarostat cannot deform the cell of this system (nullopt when it can): a lab-frozen framework keeps
   /// its atoms in place while its periodic images move with the cell, and the framework interpolation grids tabulate
   /// the framework of the initial cell. An automatic cut-off follows the cell, and so makes the energy a function of
@@ -1218,6 +1272,32 @@ export struct System
     if (!forceField.settings.gridPseudoAtomIndices.empty())
       return "a barostat with framework interpolation grids (tabulated for the initial cell); switch off "
              "'UseInterpolationGrids'";
+    return std::nullopt;
+  }
+
+  /// Why the thermostat and the barostat of this system do not make the ensemble it names (nullopt when they do).
+  /// The input reader builds them from the 'Ensemble', but the ensemble, the thermostat and the barostat can be set
+  /// apart from Python: an 'NVT' run without a thermostat integrates at constant energy, and one with a barostat
+  /// deforms the cell, while the canonical (or isobaric) averages and fluctuation formulas are applied.
+  std::optional<std::string> molecularDynamicsEnsembleMismatchReason() const
+  {
+    const std::string name = molecularDynamicsEnsembleName(molecularDynamicsEnsemble);
+    if (molecularDynamicsUsesThermostat(molecularDynamicsEnsemble) && !thermostat.has_value())
+      return std::format("the ensemble {} without a thermostat (it would run at constant energy); set one with "
+                         "'set_thermostat'",
+                         name);
+    const bool isotropic = molecularDynamicsUsesIsotropicBarostat(molecularDynamicsEnsemble);
+    const bool flexible = molecularDynamicsUsesFlexibleBarostat(molecularDynamicsEnsemble);
+    if ((isotropic || flexible) && !thermobarostat.has_value())
+      return std::format("the ensemble {} without a barostat (the volume would stay fixed); set one with "
+                         "'set_thermobarostat'",
+                         name);
+    if (!isotropic && !flexible && thermobarostat.has_value())
+      return std::format("the fixed-cell ensemble {} with a barostat (it would deform the cell)", name);
+    if (thermobarostat.has_value() && (isotropic != molecularDynamicsUsesIsotropicBarostat(thermobarostat->ensemble) ||
+                                       flexible != molecularDynamicsUsesFlexibleBarostat(thermobarostat->ensemble)))
+      return std::format("the ensemble {} with the barostat of the ensemble {}", name,
+                         molecularDynamicsEnsembleName(thermobarostat->ensemble));
     return std::nullopt;
   }
 

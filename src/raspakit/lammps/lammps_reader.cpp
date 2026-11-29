@@ -1110,6 +1110,17 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
                                                                    [](const std::string &s) { return s.contains("coul"); });
   if (anyCharge && !coulomb)
     result.warnings.push_back("[LAMMPS reader] atoms carry charges but the pair style has no Coulomb part");
+  // Only a long-range Coulomb style (coul/long, coul/msm and their fused variants) solved by a kspace_style is an
+  // Ewald sum; a plain cut-off style (coul/cut, lj/cut/coul/cut, coul/debye, ...) is RASPA's direct 'Coulomb'.
+  const auto isLongRangeCoulomb = [](const std::string &s)
+  { return s.contains("coul/long") || s.contains("coul/msm"); };
+  bool longRangeCoulomb = script.pair.hybrid() ? std::any_of(script.pair.hybridStyles.begin(),
+                                                             script.pair.hybridStyles.end(), isLongRangeCoulomb)
+                                               : isLongRangeCoulomb(pairStyleName);
+  bool kspaceSolver = script.kspace.has_value() && *script.kspace != "none";
+  if (coulomb && anyCharge && longRangeCoulomb && !kspaceSolver)
+    result.warnings.push_back(
+        "[LAMMPS reader] long-range Coulomb pair style without a kspace_style: taken as an Ewald sum");
 
   forceField["PseudoAtoms"] = nlohmann::json::array();
   for (const PseudoAtomDefinition &definition : pseudoAtoms)
@@ -1502,26 +1513,63 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
     {
       // RASPA takes one torsion per quadruple: the terms of a multi-term LAMMPS dihedral (several dihedral types on
       // one quadruple, as CHARMM/AMBER files write them) are summed into one cosine series c_0 + sum_n c_n cos(n phi)
-      // (TRAPPE_EXTENDED, n <= 4) when every term is one (TRAPPE_EXTENDED, or CVFF with a phase of 0 or 180 degrees)
-      auto cosineSeries = [](const RaspaTerm &term) -> std::optional<std::array<double, 5>>
+      // (TRAPPE_EXTENDED for n <= 4, POLYNOMIAL for n = 5) for the terms that are one (TRAPPE_EXTENDED, POLYNOMIAL,
+      // or CVFF with n = 0, or n <= 5 and a phase of 0 or 180 degrees). The other terms (a general phase, n >= 6)
+      // are kept as improper torsions on the same four atoms, which RASPA evaluates as additional torsions.
+      auto cosineSeries = [](const RaspaTerm &term) -> std::optional<std::array<double, 6>>
       {
-        std::array<double, 5> c{};
+        std::array<double, 6> c{};
         if (term.type == "TRAPPE_EXTENDED")
         {
           for (std::size_t n = 0; n < 5 && n < term.parameters.size(); ++n) c[n] = term.parameters[n];
+          return c;
+        }
+        if (term.type == "POLYNOMIAL" && term.parameters.size() <= 6)
+        {
+          // sum_k p_k cos^k(phi), with cos^k(phi) expanded in cos(n phi)
+          static constexpr std::array<std::array<double, 6>, 6> powerToCosine{{{1.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+                                                                              {0.0, 1.0, 0.0, 0.0, 0.0, 0.0},
+                                                                              {0.5, 0.0, 0.5, 0.0, 0.0, 0.0},
+                                                                              {0.0, 0.75, 0.0, 0.25, 0.0, 0.0},
+                                                                              {0.375, 0.0, 0.5, 0.0, 0.125, 0.0},
+                                                                              {0.0, 0.625, 0.0, 0.3125, 0.0, 0.0625}}};
+          for (std::size_t k = 0; k < term.parameters.size(); ++k)
+            for (std::size_t n = 0; n < 6; ++n) c[n] += term.parameters[k] * powerToCosine[k][n];
           return c;
         }
         if (term.type == "CVFF" && term.parameters.size() >= 3)
         {
           const long n = std::lround(term.parameters[1]);
           const double phase = std::remainder(term.parameters[2], 360.0);
-          if (n < 1 || n > 4 || std::abs(term.parameters[1] - static_cast<double>(n)) > 1e-9) return std::nullopt;
+          if (n < 0 || n > 5 || std::abs(term.parameters[1] - static_cast<double>(n)) > 1e-9) return std::nullopt;
+          if (n == 0)
+          {
+            // K [1 + cos(-d)] is a constant for any phase
+            c[0] = term.parameters[0] * (1.0 + std::cos(phase * std::numbers::pi / 180.0));
+            return c;
+          }
           if (std::abs(phase) > 1e-9 && std::abs(std::abs(phase) - 180.0) > 1e-9) return std::nullopt;
           c[0] = term.parameters[0];
           c[static_cast<std::size_t>(n)] = std::abs(phase) < 1e-9 ? term.parameters[0] : -term.parameters[0];
           return c;
         }
         return std::nullopt;
+      };
+      // c_0 + sum_n c_n cos(n phi) as a RASPA torsion: TRAPPE_EXTENDED up to n = 4, else the polynomial
+      // sum_k p_k cos^k(phi) through the Chebyshev polynomials cos(n phi) = T_n(cos phi)
+      auto seriesTerm = [](const std::array<double, 6> &c) -> RaspaTerm
+      {
+        if (c[5] == 0.0) return RaspaTerm{"TRAPPE_EXTENDED", std::vector<double>(c.begin(), c.begin() + 5)};
+        static constexpr std::array<std::array<double, 6>, 6> chebyshev{{{1.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+                                                                         {0.0, 1.0, 0.0, 0.0, 0.0, 0.0},
+                                                                         {-1.0, 0.0, 2.0, 0.0, 0.0, 0.0},
+                                                                         {0.0, -3.0, 0.0, 4.0, 0.0, 0.0},
+                                                                         {1.0, 0.0, -8.0, 0.0, 8.0, 0.0},
+                                                                         {0.0, 5.0, 0.0, -20.0, 0.0, 16.0}}};
+        std::vector<double> p(6, 0.0);
+        for (std::size_t n = 0; n < 6; ++n)
+          for (std::size_t k = 0; k < 6; ++k) p[k] += c[n] * chebyshev[n][k];
+        return RaspaTerm{"POLYNOMIAL", p};
       };
       std::map<std::array<std::size_t, 4>, std::vector<RaspaTerm>> termsOfQuadruple;
       std::vector<std::array<std::size_t, 4>> quadruples;
@@ -1540,27 +1588,50 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
         RaspaTerm term = terms.front();
         if (terms.size() > 1)
         {
-          std::array<double, 5> sum{};
-          bool summable = true;
+          const bool anyFixed = std::ranges::any_of(terms, [](const RaspaTerm &part) { return part.type == "FIXED"; });
+          std::array<double, 6> sum{};
+          std::size_t numberOfSummed = 0;
+          std::vector<RaspaTerm> others{};
           for (const RaspaTerm &part : terms)
           {
-            std::optional<std::array<double, 5>> c = cosineSeries(part);
+            std::optional<std::array<double, 6>> c = anyFixed ? std::nullopt : cosineSeries(part);
             if (!c)
             {
-              summable = false;
-              break;
+              others.push_back(part);
+              continue;
             }
-            for (std::size_t n = 0; n < 5; ++n) sum[n] += (*c)[n];
+            for (std::size_t n = 0; n < 6; ++n) sum[n] += (*c)[n];
+            ++numberOfSummed;
           }
-          if (summable)
+          if (anyFixed)
           {
-            term = RaspaTerm{"TRAPPE_EXTENDED", std::vector<double>(sum.begin(), sum.end())};
+            term = *std::ranges::find_if(terms, [](const RaspaTerm &part) { return part.type == "FIXED"; });
+            result.warnings.push_back(std::format(
+                "[LAMMPS reader] dihedral {}-{}-{}-{}: fixed dihedral with {} terms; only the constraint is kept",
+                quadruple[0], quadruple[1], quadruple[2], quadruple[3], terms.size()));
           }
           else
           {
-            result.warnings.push_back(std::format(
-                "[LAMMPS reader] dihedral {}-{}-{}-{}: {} terms that do not sum to one cosine series; the first is kept",
-                quadruple[0], quadruple[1], quadruple[2], quadruple[3], terms.size()));
+            if (numberOfSummed > 0)
+            {
+              term = seriesTerm(sum);
+            }
+            else
+            {
+              term = others.front();
+              others.erase(others.begin());
+            }
+            if (!others.empty())
+            {
+              if (!definition.contains("ImproperTorsions")) definition["ImproperTorsions"] = nlohmann::json::array();
+              for (const RaspaTerm &other : others)
+                definition["ImproperTorsions"].push_back(
+                    {{quadruple[0], quadruple[1], quadruple[2], quadruple[3]}, other.type, other.parameters});
+              result.warnings.push_back(std::format(
+                  "[LAMMPS reader] dihedral {}-{}-{}-{}: {} term(s) that are not one cosine series kept as improper "
+                  "torsions on the same atoms",
+                  quadruple[0], quadruple[1], quadruple[2], quadruple[3], others.size()));
+            }
           }
         }
         // IUPAC: the angle between the planes (a, b, c) and (b, c, d), positive clockwise looking along b -> c
@@ -1705,13 +1776,16 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   system["ChargeMethod"] = !(coulomb && anyCharge) ? "None"
                            : wolf                  ? "Wolf"
                            : dampedShiftedForce    ? "DampedShiftedForce"
-                                                   : "Ewald";
+                           : longRangeCoulomb || kspaceSolver ? "Ewald"
+                                                              : "Coulomb";
   if (dampingAlpha && coulomb && anyCharge)
   {
     // the damping parameter of Wolf and DSF is the Ewald alpha of the force field
     result.forceField["EwaldParameters"] = nlohmann::json::array({*dampingAlpha, 1, 1, 1});
   }
-  if (script.kspaceAccuracy && coulomb && anyCharge) result.forceField["EwaldPrecision"] = *script.kspaceAccuracy;
+  if (script.kspaceAccuracy && coulomb && anyCharge && !wolf && !dampedShiftedForce &&
+      (longRangeCoulomb || kspaceSolver))
+    result.forceField["EwaldPrecision"] = *script.kspaceAccuracy;
   // The run of the script: molecular dynamics in the ensemble of its integrating fix. LAMMPS 'real' units have
   // femtoseconds and atmospheres, 'metal' units picoseconds and bar; RASPA takes picoseconds and Pascal.
   const InputScript::Dynamics &dynamics = script.dynamics;

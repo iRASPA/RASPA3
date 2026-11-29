@@ -15,6 +15,7 @@ module energy_opencl_void_fraction;
 import std;
 
 import opencl;
+import finite_value;
 import uint3;
 import float4;
 import double4;
@@ -389,11 +390,30 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
 
   cl_int clNumberOfPoints = cl_int(temp);
   cl_float clBeta = cl_float(1.0 / (Units::KB * temperature));
+
+  // Each weight is held below e^700, as on the CPU, and not below e^80: a float holds no more than e^88.7, so
+  // a field whose deepest point is beyond e^80 has its weights summed relative to that point, e^(-βU - shift),
+  // and the shift put back in double precision at the end. Where no point is that deep the shift is nought
+  // and the weights are what they always were.
+  constexpr double exponentCeiling = 700.0;
+  if (blockingSpheres.empty()) OpenCL::readBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
+  double largestExponent = 0.0;
+  for (std::size_t i = 0; i < temp; ++i)
+  {
+    const double exponent = -static_cast<double>(clBeta) * static_cast<double>(output[i]);
+    if (isFiniteValue(exponent)) largestExponent = std::max(largestExponent, exponent);
+  }
+  const double logShift = largestExponent > 80.0 ? std::min(largestExponent, exponentCeiling) : 0.0;
+  cl_float clExponentCeiling = cl_float(exponentCeiling);
+  cl_float clLogShift = cl_float(logShift);
+
   err = clSetKernelArg(energyVoidFractionKernel, 0, sizeof(cl_mem), &outputMemory);
   err |= clSetKernelArg(energyVoidFractionKernel, 1, sizeof(cl_mem), &reductionBuffer);
   err |= clSetKernelArg(energyVoidFractionKernel, 2, energyVoidFractionWorkGroupSize * sizeof(cl_float), nullptr);
   err |= clSetKernelArg(energyVoidFractionKernel, 3, sizeof(cl_float), &clBeta);
   err |= clSetKernelArg(energyVoidFractionKernel, 4, sizeof(cl_int), &clNumberOfPoints);
+  err |= clSetKernelArg(energyVoidFractionKernel, 5, sizeof(cl_float), &clExponentCeiling);
+  err |= clSetKernelArg(energyVoidFractionKernel, 6, sizeof(cl_float), &clLogShift);
   if (err != CL_SUCCESS)
   {
     throw std::runtime_error("SKComputeVoidFraction: error in clSetKernelArg");
@@ -414,7 +434,8 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   // Final summation with CPU
   double fraction = 0.0;
   for (size_t i = 0; i < nWorkGroups; i++) fraction += double(sumReduction[i]);
-  this->voidFraction = fraction / static_cast<double>(temp);
+  // (the shift put back on the average, at most e^700, and not on the sum, which could pass what a double holds)
+  this->voidFraction = (fraction / static_cast<double>(temp)) * std::exp(logShift);
 
   time_end = std::chrono::steady_clock::now();
 
@@ -446,9 +467,7 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   std::print(myfile, "# Grid: {} x {} x {} points, sampled without the far face\n", gridSize.x, gridSize.y,
              gridSize.z);
   std::print(myfile, "# GPU Timing: {} [s]\n", timing.count());
-  myfile << fraction / (static_cast<double>(gridSize.x) * static_cast<double>(gridSize.y) *
-                        static_cast<double>(gridSize.z))
-         << std::endl;
+  myfile << this->voidFraction << std::endl;
   myfile.close();
 
 }
@@ -527,7 +546,9 @@ __kernel void ComputeVoidFraction (__global const float *input,
                            __global float *partialSums,
                            __local float *localSums,
                            const float beta,
-                           const int numberOfPoints)
+                           const int numberOfPoints,
+                           const float exponentCeiling,
+                           const float logShift)
 {
    size_t local_id = get_local_id(0);
    size_t global_id = get_global_id(0);
@@ -536,10 +557,13 @@ __kernel void ComputeVoidFraction (__global const float *input,
 
    // Copy from global memory to local memory. The range is padded out to whole groups; a point past the
    // end of the grid is padding and weighs nothing.
-   // The weight is held below e^80 (5.5e34): in single precision exp overflows past 88.7, and one voxel in an
-   // unshielded Coulomb well (a charged framework atom without dispersion) turned the whole void fraction into
-   // infinity; a group's sum of such weights stays within the float range.
-   localSums[local_id] = global_id < (size_t)numberOfPoints ? exp(fmin(-beta * input[global_id], 80.0f)) : 0.0f;
+   // The weight is held below e^exponentCeiling (e^700, as on the CPU) and taken relative to e^logShift, the
+   // deepest point of the field when that is beyond e^80: in single precision exp overflows past 88.7, and one
+   // voxel in an unshielded Coulomb well (a charged framework atom without dispersion) turned the whole void
+   // fraction into infinity. Relative to the deepest point no weight is above one, and a group's sum of them
+   // stays within the float range; the host puts the shift back.
+   localSums[local_id] = global_id < (size_t)numberOfPoints
+                             ? exp(fmin(-beta * input[global_id], exponentCeiling) - logShift) : 0.0f;
 
    // Fold the upper part of what is left onto the lower, until one sum is left. A group may be of any size,
    // so the part kept is the larger half, and the one in the middle of an odd count stays where it is to be

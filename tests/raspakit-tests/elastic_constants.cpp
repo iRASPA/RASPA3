@@ -25,6 +25,8 @@ import property_elastic_constants_fluctuation;
 import simulationbox;
 import system;
 import units;
+import vdwparameters;
+import potential_correction_vdw;
 
 namespace
 {
@@ -431,4 +433,82 @@ TEST(elastic_constants, bonds_between_molecules_are_refused)
   EXPECT_THROW(throwIfElasticConstantsUnsupported(system), std::runtime_error);
   EXPECT_THROW(static_cast<void>(computeElasticConstants(system)), std::runtime_error);
   EXPECT_THROW(static_cast<void>(computeAffineBornTensor(system)), std::runtime_error);
+}
+
+// The van der Waals tail of the Green-Lagrange Born term is the Squire-Holt-Hoover one, (2 pi / 15 V^2) N^2
+// Integrate[r^4 U'' - r^3 U', {r, rc, Infinity}] (delta delta + delta delta + delta delta), which belongs with the
+// virial tail of the stress, -(2 pi / 3 V^2) N^2 Integrate[r^3 U']. Both are the derivatives of the tail energy of the
+// pairs beyond the cut-off strained affinely, W(eta) = (2 pi N^2 / V0) s^-3 Integrate[r^2 U, {r, s rc, Infinity}] for
+// the isotropic strain eta = e I (s = sqrt(1 + 2 e)); the tail C/V gave the Lennard-Jones r^-12 term 11.2 times too
+// small and a stress other than the virial tail.
+TEST(elastic_constants, green_lagrange_born_tail_matches_the_virial_tail)
+{
+  constexpr double cutOff = 12.0;
+  ForceField forceField = ForceField::makeZeoliteForceField(cutOff, false, true, false);
+  Component methane = Component::makeMethane(forceField, 0);
+  constexpr std::size_t numberOfMolecules = 4;
+  System system = System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {methane}, {},
+                         {numberOfMolecules}, 5);
+  for (std::size_t i = 0; i < numberOfMolecules; ++i)
+  {
+    const double3 position(4.0 + 6.0 * static_cast<double>(i), 7.0 + 5.0 * static_cast<double>(i % 2),
+                           9.0 + 4.0 * static_cast<double>(i));
+    system.moleculeData[i].centerOfMassPosition = position;
+    system.spanOfMoleculeAtoms()[i].position = position;
+  }
+  const std::size_t type = static_cast<std::size_t>(system.spanOfMoleculeAtoms()[0].type);
+  const VDWParameters parameters = system.forceField(type, type);
+  ASSERT_EQ(parameters.type, VDWParameters::Type::LennardJones);
+  ASSERT_NE(parameters.tailCorrectionPressure, 0.0);
+
+  System withoutTail = system;
+  for (VDWParameters& pair : withoutTail.forceField.data)
+  {
+    pair.tailCorrectionEnergy = 0.0;
+    pair.tailCorrectionPressure = 0.0;
+  }
+  const std::array<double, 36> born = computeGreenLagrangeBornTensor(system);
+  const std::array<double, 36> bornWithoutTail = computeGreenLagrangeBornTensor(withoutTail);
+  std::array<double, 36> tail{};
+  for (std::size_t k = 0; k < 36; ++k) tail[k] = born[k] - bornWithoutTail[k];
+
+  // the closed form of Integrate[r^4 U'' - r^3 U'] for U = 4 epsilon ((sigma/r)^12 - (sigma/r)^6)
+  const double epsilon = parameters.parameters.x;
+  const double sigma = parameters.parameters.y;
+  const double sigma6 = std::pow(sigma, 6.0);
+  const double integral =
+      4.0 * epsilon * ((56.0 / 3.0) * sigma6 * sigma6 / std::pow(cutOff, 9.0) - 16.0 * sigma6 / std::pow(cutOff, 3.0));
+  const double volume = system.simulationBox.volume;
+  const double pairs = static_cast<double>(numberOfMolecules * numberOfMolecules);
+  const double lambda = 2.0 * std::numbers::pi * pairs * integral / (15.0 * volume * volume);
+  ASSERT_GT(std::abs(lambda), 0.0);
+  for (std::size_t row = 0; row < 6; ++row)
+  {
+    for (std::size_t column = 0; column < 6; ++column)
+    {
+      double expected = 0.0;
+      if (row < 3 && column < 3) expected = row == column ? 3.0 * lambda : lambda;
+      if (row >= 3 && row == column) expected = lambda;
+      EXPECT_NEAR(tail[row * 6 + column], expected, 1.0e-8 * std::abs(lambda)) << row << " " << column;
+    }
+  }
+
+  // the affinely strained tail energy: its first derivative is the virial tail of the stress, its second the trace
+  // Sum_ij C_iijj = 15 lambda of the Born tail
+  const auto tailEnergy = [&](double e)
+  {
+    const double s = std::sqrt(1.0 + 2.0 * e);
+    return 2.0 * std::numbers::pi * pairs / volume * Potentials::potentialCorrectionVDW(parameters, s * cutOff) /
+           (s * s * s);
+  };
+  constexpr double delta = 1.0e-4;
+  const double first = (tailEnergy(delta) - tailEnergy(-delta)) / (2.0 * delta * volume);
+  const double second = (tailEnergy(delta) - 2.0 * tailEnergy(0.0) + tailEnergy(-delta)) / (delta * delta * volume);
+  const double virialTailPressure =
+      -2.0 * std::numbers::pi * pairs * parameters.tailCorrectionPressure / (3.0 * volume * volume);
+  EXPECT_NEAR(first, -3.0 * virialTailPressure, 1.0e-5 * std::abs(virialTailPressure));
+  double trace = 0.0;
+  for (std::size_t row = 0; row < 3; ++row)
+    for (std::size_t column = 0; column < 3; ++column) trace += tail[row * 6 + column];
+  EXPECT_NEAR(second, trace, 1.0e-4 * std::abs(trace));
 }

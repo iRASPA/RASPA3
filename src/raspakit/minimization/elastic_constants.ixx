@@ -56,7 +56,8 @@ export std::array<double, 36> computeAffineBornTensor(const System& system);
 
 /**
  * The same in the Green-Lagrange strain eta = (F^T F - I) / 2: the Born term of the stress-fluctuation formula, whose
- * kinetic and fluctuation terms are Green-Lagrange as well.
+ * kinetic and fluctuation terms are Green-Lagrange as well. Its van der Waals tail is the Squire-Holt-Hoover term that
+ * belongs with the virial tail of the sampled stress, not the second derivative of the tail energy C/V.
  */
 export std::array<double, 36> computeGreenLagrangeBornTensor(const System& system);
 

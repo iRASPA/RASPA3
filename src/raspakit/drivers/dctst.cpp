@@ -433,7 +433,22 @@ void validateDcTSTSystem(const System& system, std::size_t taggedComponent, std:
     throw std::runtime_error(std::format(
         "dcTST: '{}' does not support bonds between molecules (cross-links or polymer bonds)\n", driverName));
   }
+  // as DynamicallyCorrectedTSTFreeEnergy: the transmission coefficient is projected on the speed of the free
+  // reaction bead, which a FIXED bond (held by RATTLE) ties to its constrained partners
+  if (!system.components[taggedComponent].distanceConstraints.empty())
+  {
+    throw std::runtime_error(
+        std::format("dcTST: '{}': the tagged component '{}' has FIXED bonds (distance "
+                    "constraints), which are not supported; use stiff bond potentials\n",
+                    driverName, system.components[taggedComponent].name));
+  }
   if (!integratesTrajectories) return;
+  // as the molecular-dynamics drivers: a massless site outside a rigid group can not be integrated (the bath and
+  // the velocity initialization divide by its mass)
+  if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())
+  {
+    throw std::runtime_error(std::format("dcTST: '{}' can not integrate {}\n", driverName, reason.value()));
+  }
   if (system.forceField.computePolarization)
   {
     throw std::runtime_error(std::format("dcTST: '{}' does not support polarization (the trajectories are "

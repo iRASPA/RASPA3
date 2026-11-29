@@ -992,6 +992,20 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
         const std::size_t fragmentBase = topology.numberOfFragments;
         topology.numberOfFragments += fragmentsPerMolecule;
         const std::size_t moleculeIndex = moleculeDataOffset + localMolecule;
+        // The lever arm of a rigid fragment is taken about its centre of mass in the current atom positions, not
+        // the one stored in its state: Monte Carlo moves update the atoms only, so after a hybrid MC or smart MC
+        // move the stored state lags behind them and r - R_stored was no lever arm at all (in molecular dynamics
+        // the two agree).
+        std::vector<double3> fragmentCenters{};
+        if (component.isSemiFlexible() && groupCursor + rigidFragments.size() <= groupData.size())
+        {
+          const std::span<const Atom> moleculeAtoms = atomData.subspan(cursor, end - cursor);
+          fragmentCenters.reserve(rigidFragments.size());
+          for (const Fragment *fragment : rigidFragments)
+          {
+            fragmentCenters.push_back(fragment->deriveState(moleculeAtoms).centerOfMassPosition);
+          }
+        }
         for (std::size_t a = cursor; a < end; ++a)
         {
           const std::size_t local = a - cursor;
@@ -1003,12 +1017,12 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
                                     molecule.centerOfMassPosition, component.inverseInertiaVector,
                                     atomData[a].position);
           }
-          else if (component.isSemiFlexible() && fragmentIndexOfAtom[local] < rigidFragments.size() &&
-                   groupCursor + fragmentIndexOfAtom[local] < groupData.size())
+          else if (component.isSemiFlexible() && fragmentIndexOfAtom[local] < fragmentCenters.size())
           {
             const GroupState& state = groupData[groupCursor + fragmentIndexOfAtom[local]];
             velocity = bodyVelocity(state.velocity, state.orientation, state.orientationMomentum,
-                                    state.centerOfMassPosition, rigidFragments[fragmentIndexOfAtom[local]]->inverseInertiaVector,
+                                    fragmentCenters[fragmentIndexOfAtom[local]],
+                                    rigidFragments[fragmentIndexOfAtom[local]]->inverseInertiaVector,
                                     atomData[a].position);
           }
           else if (a < atomDynamics.size())

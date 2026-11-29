@@ -52,9 +52,10 @@ bool isFlexibleOpenComponent(const Component& component);
 
 /// Whether the insertions and deletions of component 'componentId' of 'system' divide beta f by its ideal-gas
 /// Rosenbluth weight: those that grow the molecule do, with the weight that was given also for a rigid molecule,
-/// those that place a drawn conformation do not. (A move that takes other components along counts for every
-/// component: which ones it takes is not looked at.) Where they do not, a weight that was given is in no sampled
-/// distribution, and is not in the activity that two replicas are compared with.
+/// those that place a drawn conformation do not. (A move that takes other components along counts for the
+/// components it takes: the one it is enabled for, the components it changes into, its pair partner, its group
+/// satellites, and the components of the reactions it drives.) Where they do not, a weight that was given is in no
+/// sampled distribution, and is not in the activity that two replicas are compared with.
 bool insertionsDivideByIdealGasRosenbluthWeight(const System& system, std::size_t componentId);
 
 /// Whether a move of 'system' divides by the ideal-gas Rosenbluth weight of component 'componentId': a molecule
@@ -92,6 +93,13 @@ std::vector<IdealGasReference> idealGasReferences(const System& system, std::siz
 /// is computed again. Each system is taken on its own: the systems need not be replicas of each other.
 void prepareIdealGasRosenbluthWeights(std::span<System> systems, const IdealGasSettings& settings = {});
 
+/// Gives the replicas of a ladder their ideal-gas energy ('Component::idealGasEnergy', the mean intramolecular
+/// energy of the molecule in the ideal gas, which depends on the temperature for a flexible molecule): the entry of
+/// 'Component::idealGasEnergyLadder' for the temperature of the replica in 'ladderTemperatures'. One number for a
+/// flexible molecule on replicas at several temperatures is the energy of one of them and is refused. Nothing is
+/// checked for systems declared one by one (an empty ladder), each with its own energy.
+void prepareIdealGasEnergies(std::span<System> systems, std::span<const double> ladderTemperatures);
+
 /// Gives the swappable flexible components of the replicas of a ladder what belongs to the temperature of each:
 /// the ideal-gas Rosenbluth weight (the entry of 'Component::idealGasRosenbluthWeightLadder' for the temperature of
 /// the replica in 'ladderTemperatures', or the computed one when no weight was given) and, when the replicas are
@@ -103,7 +111,8 @@ void prepareIdealGasRosenbluthWeights(std::span<System> systems, const IdealGasS
 /// that replicated one system (empty for systems that were declared one by one, each with its own weight).
 /// Returns, per component, the ln of the configuration integral at 'otherTemperatures' on the scale of the
 /// normalizations of the replicas (zeros for a component that needs none): the reference of a state point that is
-/// reweighted to but not sampled.
+/// reweighted to but not sampled. The ideal-gas energies of the replicas are given first
+/// ('prepareIdealGasEnergies').
 std::vector<std::vector<double>> prepareIdealGasReferences(std::span<System> systems,
                                                            std::span<const double> ladderTemperatures = {},
                                                            std::span<const double> otherTemperatures = {},

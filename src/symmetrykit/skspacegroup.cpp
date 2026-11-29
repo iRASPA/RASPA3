@@ -1451,16 +1451,45 @@ std::optional<double3> SKSpaceGroup::getOriginShift(std::size_t HallNumber, Cent
   // v (9x1) =  P (9x9) x b (9,1)
   Matrix v = P * b;
 
-  // The system P * b = v, v = [v1,...,vn] has solutions(mod Z) if and only if vi==0 whenever di=0
-  if ((D(0, 0) == 0 && std::fabs(v(0, 0) - std::rint(v(0, 0))) > symmetryPrecision) ||
-      (D(1, 1) == 0 && std::fabs(v(1, 0) - std::rint(v(1, 0))) > symmetryPrecision) ||
-      (D(2, 2) == 0 && std::fabs(v(2, 0) - std::rint(v(2, 0))) > symmetryPrecision))
+  // The system P * b = v, v = [v1,...,vn] has solutions(mod Z) if and only if vi==0 whenever di=0.
+  // The entries of v are dimensionless and the precision is a distance in the units of 'metric': it is taken to the
+  // largest residual of each v_k that translations within the precision leave, through the inverse lattice (a
+  // displacement d of length <= precision has the fractional components |r_l| <= precision |row_l(metric^-1)|), the
+  // change to the primitive basis and the rows of P. (The raw entries were compared with the precision in Angstrom;
+  // the comparison of every operation below, with the metric, is the one that decides.)
+  const double3x3 inverseMetric = metric.inverse();
+  const std::array<double, 3> fractionalBound{
+      symmetryPrecision * std::sqrt(inverseMetric.ax * inverseMetric.ax + inverseMetric.bx * inverseMetric.bx +
+                                    inverseMetric.cx * inverseMetric.cx),
+      symmetryPrecision * std::sqrt(inverseMetric.ay * inverseMetric.ay + inverseMetric.by * inverseMetric.by +
+                                    inverseMetric.cy * inverseMetric.cy),
+      symmetryPrecision * std::sqrt(inverseMetric.az * inverseMetric.az + inverseMetric.bz * inverseMetric.bz +
+                                    inverseMetric.cz * inverseMetric.cz)};
+  const std::array<double3, 3> primitiveColumns{changeToPrimitive * double3(1.0, 0.0, 0.0),
+                                                changeToPrimitive * double3(0.0, 1.0, 0.0),
+                                                changeToPrimitive * double3(0.0, 0.0, 1.0)};
+  std::array<double, 3> primitiveBound{};
+  for (std::size_t l = 0; l < 3; ++l)
+  {
+    primitiveBound[0] += std::fabs(primitiveColumns[l].x) * fractionalBound[l];
+    primitiveBound[1] += std::fabs(primitiveColumns[l].y) * fractionalBound[l];
+    primitiveBound[2] += std::fabs(primitiveColumns[l].z) * fractionalBound[l];
+  }
+  const auto residualTolerance = [&](std::size_t k)
+  {
+    double tolerance = 0.0;
+    for (std::size_t j = 0; j < 9; ++j) tolerance += std::fabs(static_cast<double>(P(k, j))) * primitiveBound[j % 3];
+    return tolerance;
+  };
+  if ((D(0, 0) == 0 && std::fabs(v(0, 0) - std::rint(v(0, 0))) > residualTolerance(0)) ||
+      (D(1, 1) == 0 && std::fabs(v(1, 0) - std::rint(v(1, 0))) > residualTolerance(1)) ||
+      (D(2, 2) == 0 && std::fabs(v(2, 0) - std::rint(v(2, 0))) > residualTolerance(2)))
   {
     return std::nullopt;
   }
   for (std::size_t i = 3; i < 9; i++)
   {
-    if (std::fabs(v(i, 0) - std::rint(v(i, 0))) > symmetryPrecision)
+    if (std::fabs(v(i, 0) - std::rint(v(i, 0))) > residualTolerance(i))
     {
       return std::nullopt;
     }

@@ -17,6 +17,7 @@ import lammps_reader;
 import lammps_styles;
 import lammps_topology;
 import molecule;
+import simd_quatd;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 import simulationbox;
@@ -1019,6 +1020,66 @@ TEST(lammps_export, rigid_molecule_gets_fragment_ids_and_rigid_small)
   EXPECT_NE(input.find("read_data raspa.data fix fragments NULL Fragments"), std::string::npos);
 }
 
+// Monte Carlo moves change the atoms only: the stored states of the rigid fragments of semi-flexible molecules lag
+// behind them (after a hybrid MC or smart MC move). The velocity of a fragment atom is taken about the centre of
+// mass of the fragment as the atoms have it, so a translation of the atoms alone leaves the exported velocities
+// unchanged; about the stored centre of mass they picked up omega x (R_current - R_stored).
+TEST(lammps_export, rigid_fragment_velocities_follow_the_current_atoms)
+{
+  ForceField forceField({{"O", false, 16.0, 0.0, 0.0, 8, false}}, {{80.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false, false, false);
+  ConnectivityTable connectivityTable(4);
+  for (const auto [a, b] : {std::pair{0uz, 1uz}, std::pair{1uz, 2uz}, std::pair{2uz, 3uz}})
+  {
+    connectivityTable[a, b] = true;
+    connectivityTable[b, a] = true;
+  }
+  Potentials::IntraMolecularPotentials potentials;
+  potentials.bonds.emplace_back(std::array<std::size_t, 2>{2, 3}, BondType::Harmonic, std::vector<double>{1500.0, 0.85});
+  const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("O"));
+  Component component(forceField, "semi-flexible", 64.0, 1.0e6, 0.02,
+                      {Atom({-0.6, 0.25, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                       Atom({0.0, -0.35, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                       Atom({0.6, 0.25, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                       Atom({1.2, -0.25, 0.35}, 0.0, 1.0, 0, type, 0, false, false)},
+                      connectivityTable, potentials, 0, 0);
+  component.buildFragmentGraph({{0, 1, 2}});
+  System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {component},
+                {{double3(5.0, 5.0, 5.0), double3(5.6, 4.4, 5.0), double3(6.2, 5.0, 5.0), double3(6.8, 4.5, 5.35)}},
+                {0}, 5);
+  ASSERT_TRUE(system.components[0].isSemiFlexible());
+  system.initializeGroupData();
+  ASSERT_EQ(system.groupData.size(), 1uz);
+  system.groupData[0].velocity = double3(0.1, -0.2, 0.3);
+  system.groupData[0].orientationMomentum = simd_quatd(0.3, -0.2, 0.5, 0.1);
+
+  const auto exportVelocities = [&]()
+  {
+    const LAMMPS::Topology topology = LAMMPS::buildTopology(
+        system.components, system.atomData, system.atomTags, system.atomDynamics, system.moleculeData,
+        system.simulationBox, system.forceField, system.numberOfIntegerMoleculesPerComponent, system.framework, {},
+        nullptr, system.groupData);
+    std::vector<double3> velocities{};
+    for (const LAMMPS::AtomEntry& atom : topology.atoms) velocities.push_back(atom.velocity);
+    return velocities;
+  };
+  const std::vector<double3> before = exportVelocities();
+  ASSERT_EQ(before.size(), 4uz);
+  // the fragment atoms rotate about their centre of mass: their velocities differ
+  ASSERT_GT((before[0] - before[2]).length(), 1.0e-8);
+
+  // an MC translation: the atoms move, the stored state does not
+  for (Atom& atom : system.spanOfMoleculeAtoms()) atom.position += double3(1.5, -0.75, 0.5);
+  const std::vector<double3> after = exportVelocities();
+  ASSERT_EQ(after.size(), 4uz);
+  for (std::size_t i = 0; i != 3; ++i)
+  {
+    EXPECT_NEAR(after[i].x, before[i].x, 1.0e-10) << "atom " << i;
+    EXPECT_NEAR(after[i].y, before[i].y, 1.0e-10) << "atom " << i;
+    EXPECT_NEAR(after[i].z, before[i].z, 1.0e-10) << "atom " << i;
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Polymer overlay
 // ---------------------------------------------------------------------------------------------------
@@ -1664,6 +1725,134 @@ read_data chain.data
   EXPECT_NEAR(c[1] / c[0], 1.0 / 1.5, 1e-12);
   EXPECT_NEAR(c[3] / c[0], -0.5 / 1.5, 1e-12);
   EXPECT_NEAR(c[2], 0.0, 1e-12);
+}
+
+// A multi-term charmm dihedral with an n = 0 (constant) and an n = 5 term is summed into one cosine series (a
+// POLYNOMIAL, beyond the n <= 4 of TRAPPE_EXTENDED); terms that are no cosine series (n = 6, a general phase) are
+// kept as improper torsions on the same atoms instead of being dropped. A plain cut-off Coulomb pair style
+// (lj/cut/coul/cut, no kspace_style) is RASPA's 'Coulomb', not an Ewald sum.
+TEST(lammps_export, reader_keeps_every_dihedral_term_and_reads_cut_off_coulomb)
+{
+  constexpr std::string_view data = R"(LAMMPS data
+
+4 atoms
+3 bonds
+4 dihedrals
+1 atom types
+1 bond types
+4 dihedral types
+
+0.0 20.0 xlo xhi
+0.0 20.0 ylo yhi
+0.0 20.0 zlo zhi
+
+Masses
+
+1 12.0
+
+Atoms # full
+
+1 1 1 0.1 5.0 5.0 5.0 0 0 0
+2 1 1 -0.1 6.5 5.0 5.0 0 0 0
+3 1 1 0.1 7.0 6.4 5.0 0 0 0
+4 1 1 -0.1 8.5 6.4 5.5 0 0 0
+
+Bonds
+
+1 1 1 2
+2 1 2 3
+3 1 3 4
+
+Dihedrals
+
+1 1 1 2 3 4
+2 2 1 2 3 4
+3 3 1 2 3 4
+4 4 1 2 3 4
+)";
+  constexpr std::string_view script = R"(units real
+atom_style full
+pair_style lj/cut/coul/cut 10.0 12.0
+pair_coeff 1 1 0.1 3.0
+pair_modify mix arithmetic
+bond_style harmonic
+bond_coeff 1 300.0 1.5
+dihedral_style charmm
+dihedral_coeff 1 1.0 0 0 0.0
+dihedral_coeff 2 1.0 5 0 0.0
+dihedral_coeff 3 0.5 6 0 0.0
+dihedral_coeff 4 0.2 2 60 0.0
+read_data chain.data
+)";
+  TemporaryDirectory directory;
+  const std::filesystem::path dataPath = directory.path / "chain.data";
+  const std::filesystem::path inputPath = directory.path / "chain.in";
+  std::ofstream(dataPath) << data;
+  std::ofstream(inputPath) << script;
+
+  const LAMMPS::ReadResult read = LAMMPS::readDataFile(dataPath, inputPath);
+  EXPECT_EQ(read.simulation["Systems"][0]["ChargeMethod"], "Coulomb");
+  EXPECT_FALSE(read.forceField.contains("EwaldPrecision"));
+
+  ASSERT_EQ(read.components.size(), 1u);
+  const nlohmann::json& definition = read.components[0].definition;
+  ASSERT_EQ(definition["Torsions"].size(), 1u);
+  EXPECT_EQ(definition["Torsions"][0][1], "POLYNOMIAL");
+  // 2K (n = 0) + K [1 + cos(5 phi)] = 3K + K T_5(cos phi) = K (3 + 5x - 20x^3 + 16x^5)
+  const std::vector<double> p = definition["Torsions"][0][2].get<std::vector<double>>();
+  ASSERT_EQ(p.size(), 6u);
+  EXPECT_NEAR(p[0] / p[5], 3.0 / 16.0, 1e-12);
+  EXPECT_NEAR(p[1] / p[5], 5.0 / 16.0, 1e-12);
+  EXPECT_NEAR(p[2], 0.0, 1e-9);
+  EXPECT_NEAR(p[3] / p[5], -20.0 / 16.0, 1e-12);
+  EXPECT_NEAR(p[4], 0.0, 1e-9);
+
+  ASSERT_TRUE(definition.contains("ImproperTorsions"));
+  ASSERT_EQ(definition["ImproperTorsions"].size(), 2u);
+  EXPECT_EQ(definition["ImproperTorsions"][0][1], "CVFF");
+  EXPECT_NEAR(definition["ImproperTorsions"][0][2][1].get<double>(), 6.0, 1e-12);
+  EXPECT_EQ(definition["ImproperTorsions"][1][1], "CVFF");
+  EXPECT_NEAR(definition["ImproperTorsions"][1][2][2].get<double>(), 60.0, 1e-12);
+}
+
+// With kspace_style ewald the long-range Coulomb style is an Ewald sum with the kspace accuracy as its precision.
+TEST(lammps_export, reader_takes_kspace_long_range_coulomb_as_ewald)
+{
+  constexpr std::string_view data = R"(LAMMPS data
+
+2 atoms
+1 atom types
+
+0.0 20.0 xlo xhi
+0.0 20.0 ylo yhi
+0.0 20.0 zlo zhi
+
+Masses
+
+1 12.0
+
+Atoms # full
+
+1 1 1 0.1 5.0 5.0 5.0
+2 2 1 -0.1 9.0 5.0 5.0
+)";
+  constexpr std::string_view script = R"(units real
+atom_style full
+pair_style lj/cut/coul/long 12.0
+pair_coeff 1 1 0.1 3.0
+kspace_style ewald 1e-6
+read_data pair.data
+)";
+  TemporaryDirectory directory;
+  const std::filesystem::path dataPath = directory.path / "pair.data";
+  const std::filesystem::path inputPath = directory.path / "pair.in";
+  std::ofstream(dataPath) << data;
+  std::ofstream(inputPath) << script;
+
+  const LAMMPS::ReadResult read = LAMMPS::readDataFile(dataPath, inputPath);
+  EXPECT_EQ(read.simulation["Systems"][0]["ChargeMethod"], "Ewald");
+  ASSERT_TRUE(read.forceField.contains("EwaldPrecision"));
+  EXPECT_NEAR(read.forceField["EwaldPrecision"].get<double>(), 1e-6, 1e-18);
 }
 
 // 'fix shake' names the bonds and angles LAMMPS holds as constraints: they are read as FIXED terms at the

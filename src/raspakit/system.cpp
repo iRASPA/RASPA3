@@ -795,7 +795,8 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   const bool isobaric = thermobarostat.has_value() ||
                         mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
                         mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0;
-  double enthalpy = runningEnergies.potentialEnergy() + (isobaric ? pressure * simulationBox.volume : 0.0);
+  // the potential energy of adsorption: the energy of the molecules in the box less that of the isolated molecules
+  double adsorptionPotentialEnergy = runningEnergies.potentialEnergy();
   // A finite-cutoff charge method gives every molecule an energy of its own in the box (its self term and excluded
   // pairs), which the ideal-gas molecule of the reservoir has as well: it is no energy of adsorption, and left in it
   // shifted the enthalpy of adsorption by that energy, an ideal gas included. Taken off for the molecules of one
@@ -805,17 +806,18 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
     {
       if (numberOfIntegerMoleculesPerComponent[componentId] == 0) continue;
-      enthalpy += static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId]) *
-                  logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
+      adsorptionPotentialEnergy += static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId]) *
+                                   logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
     }
   }
+  const double enthalpy = adsorptionPotentialEnergy + (isobaric ? pressure * simulationBox.volume : 0.0);
   EnthalpyOfAdsorptionTerms enthalpyTerms =
       EnthalpyOfAdsorptionTerms(swappableComponents, numberOfIntegerMoleculesPerComponent, enthalpy, temperature);
   averageEnthalpiesOfAdsorption.addSample(currentBlock, enthalpyTerms, w);
 
   PartialMolarPropertiesTerms partialMolarTerms =
       PartialMolarPropertiesTerms(swappableComponents, numberOfIntegerMoleculesPerComponent,
-                                  runningEnergies.potentialEnergy(), simulationBox.volume);
+                                  adsorptionPotentialEnergy, simulationBox.volume);
   averagePartialMolarProperties.variableVolume = isobaric;
   averagePartialMolarProperties.addSample(currentBlock, partialMolarTerms, w);
 
@@ -1580,13 +1582,28 @@ void System::computeTotalElectrostaticPotential() noexcept
           {
             const double3 dr = simulationBox.applyPeriodicBoundaryConditions(atoms[A].position - atoms[B].position);
             const double r = dr.length();
-            potential[A] += Potentials::intraMolecularCoulomb<0>(forceField, scaling, atoms[A].scalingCoulomb,
-                                                                 atoms[B].scalingCoulomb, r, 1.0, atoms[B].charge)
-                                .energy;
-            potential[B] += Potentials::intraMolecularCoulomb<0>(forceField, scaling, atoms[A].scalingCoulomb,
-                                                                 atoms[B].scalingCoulomb, r, atoms[A].charge, 1.0)
-                                .energy;
+            // the potential at A is that of the other sites: the exclusion part carries the scaling of B, as the
+            // Fourier part does, and not that of A as well
+            potential[A] += Potentials::intraMolecularCoulombPotential(
+                forceField, scaling, atoms[A].scalingCoulomb, atoms[B].scalingCoulomb, r, atoms[B].charge);
+            potential[B] += Potentials::intraMolecularCoulombPotential(
+                forceField, scaling, atoms[B].scalingCoulomb, atoms[A].scalingCoulomb, r, atoms[A].charge);
           });
+    }
+
+    // The pairs of two molecules that cross-links and polymer bonds make bonded pairs: the inter-molecular sum
+    // above counted them as any other pair, and the energy takes that out again and adds their exclusion.
+    if (!crossLinks.empty())
+    {
+      Interactions::computeCrossLinkElectrostaticPotential(forceField, simulationBox, components,
+                                                           numberOfMoleculesPerComponent, moleculeAtomPositions,
+                                                           crossLinks, moleculeElectrostaticPotential);
+    }
+    if (!polymerLinks.empty())
+    {
+      Interactions::computePolymerLinkElectrostaticPotential(forceField, simulationBox, components,
+                                                             numberOfMoleculesPerComponent, moleculeAtomPositions,
+                                                             polymerLinks, moleculeElectrostaticPotential);
     }
   }
 }
@@ -2107,7 +2124,8 @@ void System::setTimeStep(double dt)
   timeStep = dt;
   if (thermostat.has_value()) thermostat->timeStep = dt;
   if (thermobarostat.has_value()) thermobarostat->timeStep = dt;
-  if (propertyMSD.has_value()) propertyMSD->timeStep = dt;
+  // (a time step of zero makes the MSD report its lags in cycles, the Monte Carlo drivers)
+  if (propertyMSD.has_value() && propertyMSD->timeStep > 0.0) propertyMSD->timeStep = dt;
   if (propertyVACF.has_value()) propertyVACF->timeStep = dt;
   // (a time step of zero makes the end-to-end autocorrelation function report its lags in cycles)
   if (propertyEndToEndACF.has_value() && propertyEndToEndACF->timeStep > 0.0) propertyEndToEndACF->timeStep = dt;
@@ -2123,9 +2141,10 @@ void System::setThermostat(const std::optional<Thermostat>& thermo)
                             thermo->timeScaleParameterThermostat);
     thermostat->type = thermo->type;
     thermostat->langevinFriction = thermo->langevinFriction;
-    // a Langevin thermostat does not conserve the momentum of the system: the count of its constraint follows
-    updateCenterOfMassConstraint();
   }
+  // a Langevin thermostat does not conserve the momentum of the system: the count of its constraint follows, also
+  // when one is detached (None)
+  updateCenterOfMassConstraint();
 }
 
 void System::setThermobarostat(const std::optional<Thermobarostat>& barostat)
@@ -2133,6 +2152,15 @@ void System::setThermobarostat(const std::optional<Thermobarostat>& barostat)
   if (!barostat.has_value())
   {
     thermobarostat.reset();
+    // the ensemble loses its barostat with it (as 'set_thermostat' gives back NVE): the cell stays fixed
+    if (molecularDynamicsUsesIsotropicBarostat(molecularDynamicsEnsemble) ||
+        molecularDynamicsUsesFlexibleBarostat(molecularDynamicsEnsemble))
+    {
+      molecularDynamicsEnsemble = molecularDynamicsHasParticleExchange(molecularDynamicsEnsemble)
+                                      ? MolecularDynamicsEnsemble::MuVT
+                                      : (thermostat.has_value() ? MolecularDynamicsEnsemble::NVT
+                                                                : MolecularDynamicsEnsemble::NVE);
+    }
     return;
   }
   molecularDynamicsEnsemble = barostat->ensemble;

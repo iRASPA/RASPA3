@@ -81,6 +81,11 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   {
     system.propertyMoleculeBackbone->writeOutput(replicaId, system.components, cycle);
   }
+  // sampled every cycle (System::sampleProperties) as in MonteCarlo, which writes it in writeSampledPropertiesMC
+  if (system.propertyMSD.has_value())
+  {
+    system.propertyMSD->writeOutput(replicaId, system.components, cycle);
+  }
 }
 
 // The state-point quantities of 'system' at temperature T (its pressure is kept): fugacities from the components'

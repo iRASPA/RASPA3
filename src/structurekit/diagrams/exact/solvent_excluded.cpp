@@ -509,6 +509,28 @@ bool gatherHullNormals(SasVertex& vertex)
   constexpr double coplanarTolerance = 1.0e-9;
 
   const std::size_t touching = vertex.tangents.size();
+
+  // Three directions are oriented together, by the sign of their triple product taken around the cycle
+  // (0,1), (1,2), (2,0), which is what flipping each plane by the side of the third comes to wherever that side
+  // is clear of the tolerance. Within it, flipping by side left the anti-cyclic pair (0,2) facing the other
+  // hemisphere from the two others on a vertex all but coplanar with its contacts, and a patch of about half
+  // the probe's sphere came out as none. An exactly coplanar triple is taken in the positive sense.
+  if (touching == 3)
+  {
+    const std::array<double3, 3> t = {vertex.tangents[0], vertex.tangents[1], vertex.tangents[2]};
+    const double orientation = double3::dot(t[0], double3::cross(t[1], t[2])) < 0.0 ? -1.0 : 1.0;
+    // in the order the pairs were always visited: (0,1), (0,2) taken as (2,0), (1,2)
+    const std::array<std::pair<std::size_t, std::size_t>, 3> cycle = {{{0, 1}, {2, 0}, {1, 2}}};
+    for (const auto& [a, b] : cycle)
+    {
+      double3 normal = double3::cross(t[a], t[b]);
+      double length = normal.length();
+      if (length < coplanarTolerance) continue;
+      vertex.hullNormals.push_back(normal * (orientation / length));
+    }
+    return vertex.hullNormals.size() >= 3;
+  }
+
   for (std::size_t a = 0; a + 1 < touching; ++a)
   {
     for (std::size_t b = a + 1; b < touching; ++b)
@@ -520,15 +542,19 @@ bool gatherHullNormals(SasVertex& vertex)
 
       bool anyPositive = false;
       bool anyNegative = false;
+      double sides = 0.0;
       for (std::size_t c = 0; c < touching; ++c)
       {
         if (c == a || c == b) continue;
         double side = double3::dot(normal, vertex.tangents[c]);
+        sides += side;
         if (side > coplanarTolerance) anyPositive = true;
         if (side < -coplanarTolerance) anyNegative = true;
       }
       if (anyPositive && anyNegative) continue;  // not an edge of the hull
-      vertex.hullNormals.push_back(anyNegative ? -normal : normal);
+      // with every other direction within the tolerance of the plane, the side they lean to as a whole
+      const bool flip = anyNegative || (!anyPositive && sides < 0.0);
+      vertex.hullNormals.push_back(flip ? -normal : normal);
     }
   }
   return vertex.hullNormals.size() >= 3;

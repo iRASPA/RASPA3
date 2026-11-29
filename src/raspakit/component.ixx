@@ -258,6 +258,10 @@ export struct Component
   /// between two temperatures need. Set by 'Preparation::prepareIdealGasReferences'.
   std::optional<double> logInsertionNormalization{};
   std::optional<double> idealGasEnergy{};            ///< Optional ideal gas energy [J].
+  /// The ideal-gas energies of a temperature ladder [J], one per temperature of the ladder (in its order): the mean
+  /// intramolecular energy of a flexible molecule in the ideal gas depends on the temperature. A driver that
+  /// replicates one system over a ladder gives each replica its own ('Preparation::prepareIdealGasEnergies').
+  std::vector<double> idealGasEnergyLadder{};
 
   /// Probe cross-section for BET surface area [Å²]. Required with 'ComputeBET'.
   std::optional<double> crossSection{};

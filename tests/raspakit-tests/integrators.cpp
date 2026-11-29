@@ -1206,8 +1206,8 @@ TEST(hybrid_mc, mixed_framework_rigid_group_does_not_throw)
 }
 
 // A single molecule has degrees of freedom to propagate: in a rigid framework the lab frame is pinned, so even a
-// single atom translates; in a free lab frame a polyatomic molecule still rotates (and flexes). Only a single
-// atom in a free lab frame has nothing left once its centre-of-mass velocity is removed.
+// single atom translates; in a free lab frame a single atom or a single rigid molecule keeps its centre-of-mass
+// velocity (the system counts its three translational degrees of freedom), so it translates as well.
 TEST(hybrid_mc, single_molecules_are_propagated)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
@@ -1244,12 +1244,57 @@ TEST(hybrid_mc, single_molecules_are_propagated)
     EXPECT_GT(displacement, 1.0e-6);
   }
 
-  // a single atom in a free lab frame: nothing to propagate
-  System lone(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {1}, 5);
-  lone.runningEnergies = lone.computeTotalEnergies();
-  lone.numberOfHybridMCSteps = 5;
-  RandomNumber random(3);
-  EXPECT_FALSE(MC_Moves::hybridMCMove(random, lone).has_value());
+  // a single atom and a single rigid molecule in a free lab frame: no centre-of-mass constraint is counted, so the
+  // centre-of-mass velocity is kept and the molecule translates (it was zeroed, freezing it at 0 K)
+  for (const Component& component : {methane, co2})
+  {
+    System lone(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {component}, {}, {1}, 5);
+    EXPECT_EQ(lone.translationalCenterOfMassConstraint, 0uz);
+    lone.runningEnergies = lone.computeTotalEnergies();
+    lone.numberOfHybridMCSteps = 5;
+    lone.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 1.0e-3);
+    const double3 before = lone.moleculeData.front().centerOfMassPosition;
+    RandomNumber random(3);
+    std::size_t accepted = 0;
+    for (std::size_t i = 0; i != 20; ++i)
+    {
+      const std::optional<RunningEnergy> energy = MC_Moves::hybridMCMove(random, lone);
+      if (!energy.has_value()) continue;
+      ++accepted;
+      EXPECT_GT(energy->translationalKineticEnergy, 0.0);
+    }
+    EXPECT_GT(accepted, 0uz);
+    EXPECT_GT((lone.moleculeData.front().centerOfMassPosition - before).length(), 1.0e-6);
+  }
+}
+
+// The centre-of-mass constraint follows the molecule count through insertions and deletions (as the open-ensemble
+// Monte Carlo moves change it), and the detaching of a Langevin thermostat.
+TEST(hybrid_mc, center_of_mass_constraint_follows_insertions_deletions_and_thermostat)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
+  Component co2 = Component::makeCO2(forceField, 0, false);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {co2}, {}, {2}, 5);
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 3uz);
+
+  // delete one: a single rigid molecule keeps its three translational degrees of freedom
+  const Molecule kept = system.moleculeData.back();
+  const std::span<const Atom> last = system.spanOfMolecule(0, 1);
+  const std::vector<Atom> lastAtoms(last.begin(), last.end());
+  system.deleteMolecule(0, 1, system.spanOfMolecule(0, 1));
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 0uz);
+
+  // and insert it again: two molecules, the constraint is back
+  system.insertMolecule(0, kept, lastAtoms);
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 3uz);
+
+  // a Langevin thermostat removes the constraint, and detaching it restores it
+  Thermostat langevin(3, 1, 0.15);
+  langevin.type = Thermostat::Type::Langevin;
+  system.setThermostat(langevin);
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 0uz);
+  system.setThermostat(std::nullopt);
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 3uz);
 }
 
 TEST(hybrid_mc, rejects_when_molecule_is_inside_blocked_pocket)

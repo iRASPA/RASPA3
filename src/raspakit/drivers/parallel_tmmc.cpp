@@ -121,6 +121,11 @@ static void writeWalkerAnalysisOutputs(System& system, std::size_t walkerId, std
   {
     system.propertyMoleculeBackbone->writeOutput(walkerId, system.components, cycle);
   }
+  // sampled every cycle (System::sampleProperties) as in MonteCarlo, which writes it in writeSampledPropertiesMC
+  if (system.propertyMSD.has_value())
+  {
+    system.propertyMSD->writeOutput(walkerId, system.components, cycle);
+  }
 }
 
 namespace

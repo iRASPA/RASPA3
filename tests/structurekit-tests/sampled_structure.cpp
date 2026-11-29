@@ -272,3 +272,20 @@ TEST(sampled_structure, a_cell_without_volume_is_refused)
   EXPECT_EQ(std::to_string(structure.density()), std::to_string(0.0));
   EXPECT_EQ(std::to_string(structure.gravimetricFactor()), std::to_string(0.0));
 }
+
+// A structure with no atoms has no surface at any distance. The segment bottleneck says so with the same quarter of
+// the largest number as the clearance, so that a caller doubling either into a diameter stays finite: the largest
+// number itself doubled to an infinity, which the fast-math build makes no promise about.
+TEST(sampled_structure, an_empty_structure_has_a_bottleneck_that_doubles_into_a_diameter)
+{
+  SampledStructure structure;
+  structure.name = "empty";
+  structure.unitCell = UnitCell(10.0, 10.0, 10.0);
+
+  const double clearance = structure.clearance(double3(1.0, 2.0, 3.0));
+  const SegmentBottleneck bottleneck = structure.segmentBottleneck(double3(1.0, 2.0, 3.0), double3(2.0, 0.0, 0.0));
+  EXPECT_EQ(bottleneck.radius, clearance);
+  EXPECT_EQ(structure.segmentClearance(double3(1.0, 2.0, 3.0), double3(2.0, 0.0, 0.0)), clearance);
+  EXPECT_LT(2.0 * bottleneck.radius, std::numeric_limits<double>::max());
+  EXPECT_GT(bottleneck.radius, 1.0e300);
+}

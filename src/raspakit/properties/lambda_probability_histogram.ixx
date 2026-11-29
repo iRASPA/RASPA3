@@ -332,6 +332,35 @@ export struct PropertyLambdaProbabilityHistogram
     return std::make_pair(average, confidenceIntervalError);
   }
 
+  /// The confidence-interval error of each bin over the blocks that sampled that bin ('sampled(block, bin)'), from
+  /// the per-block values 'blockValues(block)'. A block that did not visit a bin has no estimate of it; the zero
+  /// that stands in for it in the block's values entered the spread of the bin as if it were one.
+  template <typename BlockValues, typename Sampled>
+  std::vector<double> binErrorEstimate(const std::vector<double> &average, BlockValues &&blockValues,
+                                       Sampled &&sampled) const
+  {
+    std::vector<std::vector<double>> values(numberOfBlocks);
+    for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
+    {
+      if (blockSampled(blockIndex)) values[blockIndex] = blockValues(blockIndex);
+    }
+    std::vector<double> confidenceIntervalError(average.size(), 0.0);
+    for (std::size_t binIndex = 0; binIndex != average.size(); ++binIndex)
+    {
+      std::vector<double> binValues;
+      binValues.reserve(numberOfBlocks);
+      for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
+      {
+        if (binIndex < values[blockIndex].size() && sampled(blockIndex, binIndex))
+        {
+          binValues.push_back(values[blockIndex][binIndex]);
+        }
+      }
+      confidenceIntervalError[binIndex] = blockErrorEstimate<double>(binValues, average[binIndex]);
+    }
+    return confidenceIntervalError;
+  }
+
   //====================================================================================================================
   // Landau free-energy profile: -ln(P(lambda))/beta per bin. The histogram is sampled under the bias eta_i
   // (P_biased(i) ~ P(i) exp(eta_i), see weight()), so the unbiased profile is -ln(count_i)/beta + eta_i/beta;
@@ -365,12 +394,10 @@ export struct PropertyLambdaProbabilityHistogram
   {
     std::vector<double> average = averagedLandauFreeEnergyHistogram(beta);
 
-    std::vector<std::vector<double>> blockAverages;
-    blockAverages.reserve(numberOfBlocks);
-    for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
-      if (blockSampled(blockIndex)) blockAverages.push_back(averagedLandauFreeEnergyHistogram(blockIndex, beta));
-
-    std::vector<double> confidenceIntervalError = blockErrorEstimate(blockAverages, average);
+    // (a bin a block did not visit has no estimate in that block: its stand-in zero is left out of the error)
+    std::vector<double> confidenceIntervalError = binErrorEstimate(
+        average, [&](std::size_t blockIndex) { return averagedLandauFreeEnergyHistogram(blockIndex, beta); },
+        [&](std::size_t blockIndex, std::size_t binIndex) { return bookKeepingLambda[blockIndex][binIndex] > 0.0; });
 
     return std::make_pair(average, confidenceIntervalError);
   }
@@ -500,12 +527,12 @@ export struct PropertyLambdaProbabilityHistogram
   {
     std::vector<double> average = averagedDUdlambda();
 
-    std::vector<std::vector<double>> blockAverages;
-    blockAverages.reserve(numberOfBlocks);
-    for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
-      if (blockSampled(blockIndex)) blockAverages.push_back(averagedDUdlambda(blockIndex));
-
-    std::vector<double> confidenceIntervalError = blockErrorEstimate(blockAverages, average);
+    // (a bin without a dU/dlambda sample in a block has no estimate there: its stand-in zero is left out of the
+    // error)
+    std::vector<double> confidenceIntervalError = binErrorEstimate(
+        average, [&](std::size_t blockIndex) { return averagedDUdlambda(blockIndex); },
+        [&](std::size_t blockIndex, std::size_t binIndex)
+        { return bookKeepingDUdlambda[blockIndex][binIndex].second > 0.0; });
 
     return std::make_pair(average, confidenceIntervalError);
   }
@@ -568,15 +595,23 @@ export struct PropertyLambdaProbabilityHistogram
     return blockSampledAtEveryLambda(blockIndex) && density.averaged(blockIndex) > 0.0;
   }
 
+  /// The integral over lambda (zero, no estimate, unless every bin has a dU/dlambda sample: an unvisited bin
+  /// entered the integral as zero).
   double averagedExcessChemicalPotentialDUdlambda(std::size_t blockIndex) const
   {
+    if (!blockSampledAtEveryLambda(blockIndex)) return 0.0;
     return simpsonIntegral(averagedDUdlambda(blockIndex));
   }
 
-  double averagedExcessChemicalPotentialDUdlambda() const { return simpsonIntegral(averagedDUdlambda()); }
+  double averagedExcessChemicalPotentialDUdlambda() const
+  {
+    if (!sampledAtEveryLambda()) return 0.0;
+    return simpsonIntegral(averagedDUdlambda());
+  }
 
   std::pair<double, double> averageExcessChemicalPotentialDUdlambda() const
   {
+    if (!sampledAtEveryLambda()) return {0.0, 0.0};
     double average = averagedExcessChemicalPotentialDUdlambda();
 
     std::vector<double> blockAverages;

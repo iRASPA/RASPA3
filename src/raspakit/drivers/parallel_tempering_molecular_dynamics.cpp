@@ -229,6 +229,8 @@ void ParallelTemperingMolecularDynamics::setup()
       throw std::runtime_error(
           "ParallelTemperingMolecularDynamics does not support polarization: the integrator "
           "evaluates no polarization forces");
+    if (const std::optional<std::string> reason = system.molecularDynamicsEnsembleMismatchReason())
+      throw std::runtime_error(std::format("ParallelTemperingMolecularDynamics can not run {}\n", reason.value()));
     if (const std::optional<std::string> reason = system.thermobarostatUnsupportedReason())
       throw std::runtime_error(std::format("ParallelTemperingMolecularDynamics does not support {}\n", reason.value()));
     if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())

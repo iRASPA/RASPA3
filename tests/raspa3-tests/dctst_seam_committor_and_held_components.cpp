@@ -402,3 +402,53 @@ TEST(DCTST_FREE_ENERGY_CHECKS, constrained_or_linked_tagged_molecules_are_refuse
   linked.crossLinks.rebuildIndex();
   EXPECT_THROW(DynamicallyCorrectedTSTFreeEnergy(linked, makeFreeEnergySettings(), parameters), std::runtime_error);
 }
+
+// A massless site outside a rigid group can not be integrated: the bath and the velocity initialization of the
+// trajectories divide by its mass (as in the molecular-dynamics drivers). The thermal speed of the free-energy
+// driver is that of the reaction bead, which then has no inverse effective mass. And the transmission driver refuses
+// FIXED bonds of the tagged molecule as the free-energy driver does.
+TEST(DCTST_FREE_ENERGY_CHECKS, massless_flexible_sites_and_constrained_tagged_molecules_are_refused)
+{
+  {
+    DcTSTFreeEnergyParameters parameters;
+    parameters.numberOfBlocks = 5uz;
+    parameters.randomSeed = 17;
+    TemporaryDirectory workspace;
+    ScopedCurrentPath currentPath(workspace.path());
+    System massless = makeCO2System(8);
+    Component& co2 = massless.components[0];
+    co2.rigid = false;
+    co2.fragmentGraph.atomFragmentIds.clear();
+    co2.pseudoAtomMasses.assign(co2.pseudoAtomMasses.size(), 0.0);
+    for (auto& [atom, mass] : co2.definedAtoms) mass = 0.0;
+    EXPECT_THROW(DynamicallyCorrectedTSTFreeEnergy(massless, makeFreeEnergySettings(), parameters),
+                 std::runtime_error);
+  }
+
+  {
+    TemporaryDirectory workspace;
+    workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+    workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+    workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+    ScopedCurrentPath currentPath(workspace.path());
+    writeInput(transmissionInput());
+    InputReader reader("simulation.json");
+    Component& methane = reader.systems.front().components[0];
+    methane.rigid = false;
+    methane.fragmentGraph.atomFragmentIds.clear();
+    methane.pseudoAtomMasses.assign(methane.pseudoAtomMasses.size(), 0.0);
+    for (auto& [atom, mass] : methane.definedAtoms) mass = 0.0;
+    EXPECT_THROW(DynamicallyCorrectedTST{reader}, std::runtime_error);
+  }
+  {
+    TemporaryDirectory workspace;
+    workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+    workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+    workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+    ScopedCurrentPath currentPath(workspace.path());
+    writeInput(transmissionInput());
+    InputReader reader("simulation.json");
+    reader.systems.front().components[0].distanceConstraints.push_back(Component::DistanceConstraint{0, 0, 1.0});
+    EXPECT_THROW(DynamicallyCorrectedTST{reader}, std::runtime_error);
+  }
+}

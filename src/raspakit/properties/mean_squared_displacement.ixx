@@ -108,6 +108,10 @@ export struct PropertyMeanSquaredDisplacement
 
   std::vector<std::vector<MeanSquaredDisplacementData>> result();
 
+  /// A non-positive time step reports the lags in cycles (the Monte Carlo drivers, whose samples are cycles apart),
+  /// as the end-to-end autocorrelation function does; otherwise in picoseconds.
+  bool usesCycles() const { return !(timeStep > 0.0); }
+
   void writeOutput(std::size_t systemId, const std::vector<Component> &components,
                    std::size_t currentCycle);
 

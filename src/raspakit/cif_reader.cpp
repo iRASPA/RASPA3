@@ -22,6 +22,73 @@ CIFReader::CIFReader(const std::string& content)
 {
 }
 
+namespace
+{
+/// The start of the word the scanner just read.
+std::string::const_iterator wordBegin(const Scanner& scanner, const std::string& word)
+{
+  return scanner.scanLocation() - static_cast<std::ptrdiff_t>(word.size());
+}
+
+/// A CIF 1.1 text field: a ';' as the first character of a line opens it, and the next ';' that is the first
+/// character of a line closes it; everything in between, whitespace, quotes, '#', '_tags' and 'loop_' included, is
+/// one value. When the word just scanned opens one, the scanner moves past the closing ';' and the text (trimmed of
+/// the surrounding whitespace) is returned. (The words of a text field were read as values and keywords of their own.)
+std::optional<std::string> consumeTextField(Scanner& scanner, const std::string& word)
+{
+  if (!word.starts_with(';')) return std::nullopt;
+  const std::string& text = scanner.string();
+  const std::string::const_iterator begin = wordBegin(scanner, word);
+  if (begin != text.cbegin() && *(begin - 1) != '\n' && *(begin - 1) != '\r') return std::nullopt;
+  const std::size_t open = static_cast<std::size_t>(begin - text.cbegin());
+  std::size_t close = open + 1;
+  while (true)
+  {
+    close = text.find(';', close);
+    if (close == std::string::npos)
+    {
+      // unterminated: the text field runs to the end of the file
+      close = text.size();
+      break;
+    }
+    if (text[close - 1] == '\n' || text[close - 1] == '\r') break;
+    ++close;
+  }
+  std::string content = text.substr(open + 1, close - open - 1);
+  scanner.setScanLocation(close < text.size() ? text.cbegin() + static_cast<std::ptrdiff_t>(close + 1) : text.cend());
+  const std::size_t first = content.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) return std::string{};
+  const std::size_t last = content.find_last_not_of(" \t\r\n");
+  return content.substr(first, last - first + 1);
+}
+
+/// A CIF 1.1 quoted string: it opens with a ' or " that starts a word and closes at the same quote followed by
+/// whitespace or the end of the file (so 'a dog's life' is one value); it does not run past the end of its line.
+/// When the word just scanned opens one, the scanner moves past the closing quote and the text inside the quotes is
+/// returned, its whitespace kept as written.
+std::optional<std::string> consumeQuotedString(Scanner& scanner, const std::string& word)
+{
+  if (word.empty() || (word.front() != '\'' && word.front() != '"')) return std::nullopt;
+  const char quote = word.front();
+  const std::string& text = scanner.string();
+  const std::size_t open = static_cast<std::size_t>(wordBegin(scanner, word) - text.cbegin());
+  std::size_t position = open + 1;
+  while (position < text.size() && text[position] != '\n' && text[position] != '\r')
+  {
+    if (text[position] == quote &&
+        (position + 1 == text.size() || std::isspace(static_cast<unsigned char>(text[position + 1]))))
+    {
+      scanner.setScanLocation(text.cbegin() + static_cast<std::ptrdiff_t>(position + 1));
+      return text.substr(open + 1, position - open - 1);
+    }
+    ++position;
+  }
+  // unterminated on its line: the rest of the line, without the opening quote
+  scanner.setScanLocation(text.cbegin() + static_cast<std::ptrdiff_t>(position));
+  return text.substr(open + 1, position - open - 1);
+}
+}  // namespace
+
 auto CIFReader::readCIFString(const std::string& content, const ForceField& forceField, CIFReader::UseChargesFrom useChargesFrom) ->
                               std::expected<std::tuple<SimulationBox, std::size_t, std::vector<Atom>, std::vector<Atom>>, CIFReader::ParseError>
 {
@@ -34,6 +101,13 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
     // scan to first keyword
     if (cif_reader.scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString))
     {
+      // the value of a tag that is not read (_publ_section_comment, _journal_name_full) can be a text field or a
+      // quoted string: skipped whole, its words ('loop_', '_cell_length_a' in a comment) are no keywords
+      if (consumeTextField(cif_reader.scanner, tempString) || consumeQuotedString(cif_reader.scanner, tempString))
+      {
+        continue;
+      }
+
       // the tags and keywords of a CIF are case-insensitive (CIF 1.1): compared in lower case below (a file that
       // wrote _CELL_LENGTH_A or _Atom_Site_Fract_X was read without its cell or atoms)
       std::string keyword = tempString;
@@ -620,6 +694,12 @@ std::optional<std::string> CIFReader::parseValue()
     return std::nullopt;
   }
 
+  // a text field (';' at the start of a line) is one value, whatever its words
+  if (std::optional<std::string> textField = consumeTextField(scanner, tempString))
+  {
+    return textField;
+  }
+
   // std::string keyword = tempString.toLower();
   std::string keyword = tempString;
 
@@ -635,19 +715,12 @@ std::optional<std::string> CIFReader::parseValue()
     return std::nullopt;
   }
 
-  // A quoted value ('P 1', '-x, y+1/2, -z') holds whitespace: it runs on to the word that ends with its quote. The
-  // words were each taken for a value of their own, which shifted every later column of the row.
-  if (!tempString.empty() && (tempString.front() == '\'' || tempString.front() == '"'))
+  // A quoted value ('P 1', '-x, y+1/2, -z') holds whitespace: it runs on to its closing quote, a quote followed by
+  // whitespace (CIF 1.1). The words were each taken for a value of their own, which shifted every later column of
+  // the row.
+  if (std::optional<std::string> quoted = consumeQuotedString(scanner, tempString))
   {
-    const char quote = tempString.front();
-    std::string word;
-    while ((tempString.size() < 2 || tempString.back() != quote) &&
-           scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), word))
-    {
-      tempString += ' ';
-      tempString += word;
-    }
-    if (tempString.size() >= 2 && tempString.back() == quote) tempString = tempString.substr(1, tempString.size() - 2);
+    return quoted;
   }
   return tempString;
 }

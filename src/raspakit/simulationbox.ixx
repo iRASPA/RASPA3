@@ -314,8 +314,13 @@ export struct SimulationBox
 
   /// Whether 'cell' is rotated out of the orientation that 'formCellMatrix' builds from the lengths and the angles (a
   /// along x, b in the xy-plane): a cell taken as a matrix, after a symmetric-strain cell minimization or under a
-  /// flexible barostat.
-  bool rotated() const { return cell.ay != 0.0 || cell.az != 0.0 || cell.bz != 0.0; }
+  /// flexible barostat. The canonical cell also has a positive diagonal: a rotation by 180 degrees about x, y or z
+  /// (diag(1, -1, -1), diag(-1, 1, -1), diag(-1, -1, 1)) keeps the upper elements zero and turns two diagonal elements
+  /// negative, and was taken for no rotation.
+  bool rotated() const
+  {
+    return cell.ay != 0.0 || cell.az != 0.0 || cell.bz != 0.0 || cell.ax < 0.0 || cell.by < 0.0 || cell.cz < 0.0;
+  }
 
   /// Multiplies the lengths of a, b and c by 'factors': a rotated cell by scaling its columns, which keeps its
   /// orientation (rebuilt from the lengths and the angles it snapped into the canonical one, without the positions

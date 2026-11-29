@@ -107,6 +107,19 @@ MonteCarloTransitionMatrix::MonteCarloTransitionMatrix(const SimulationSchedule&
       outputJsons(systems.size()),
       estimation(numberOfBlocks, schedule.numberOfProductionCycles)
 {
+  // as MonteCarlo: every stage reads the components of the first system, and the block of a sample comes from
+  // 'estimation', so the systems must hold as many blocks of averages
+  if (this->systems.empty()) throw std::invalid_argument("MonteCarloTransitionMatrix: no systems given\n");
+  for (const System& system : this->systems)
+  {
+    if (system.averageEnergies.numberOfBlocks != numberOfBlocks)
+    {
+      throw std::invalid_argument(
+          std::format("MonteCarloTransitionMatrix: number_of_blocks {} differs from the {} blocks of a system\n",
+                      numberOfBlocks, system.averageEnergies.numberOfBlocks));
+    }
+  }
+
   // What the input reader sets up for a TMMC system, for systems put together in code as well. A CFCMC swap on
   // several lambda bins walks the (N, lambda) chain: left on the plain N chain the move refuses itself
   // (System::cfcmcSwapFitsTMMC). And each box writes its own statistics file: under the one default name the
@@ -178,6 +191,80 @@ continueProductionStage:
 
 void MonteCarloTransitionMatrix::setup()
 {
+  // The input reader refuses these; a set of systems put together in code reaches the driver without the checks (as
+  // MonteCarlo::setup). The Gibbs moves pair a system with a neighbour in the list (see randomPairAdjacentIntegers):
+  // with one system the pair is that system twice. The volume moves scale the molecules and leave every framework
+  // atom in place.
+  for (std::size_t i = 0uz; i < systems.size(); ++i)
+  {
+    const System& system = systems[i];
+    const bool volumeExchange = system.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
+    const bool transfer = std::ranges::any_of(
+        system.components,
+        [](const Component& component)
+        {
+          return std::ranges::any_of(
+              std::array{Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC, Move::Types::GibbsSwapCFCMC,
+                         Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,
+                         Move::Types::GibbsConventionalCBCFCMC, Move::Types::GibbsIdentityChangeCBMC},
+              [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+        });
+    if ((volumeExchange || transfer) && systems.size() < 2uz)
+    {
+      throw std::runtime_error(
+          std::format("[MonteCarloTransitionMatrix]: system {} enables a Gibbs move, which needs a second system\n", i));
+    }
+    if (system.framework.has_value() &&
+        (system.mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+         system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0))
+    {
+      throw std::runtime_error(std::format(
+          "[MonteCarloTransitionMatrix]: system {} has a framework, which the volume move would not scale\n", i));
+    }
+    // the MSD, VACF and end-to-end ACF follow the molecules by their index within a component (as the input reader)
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
+    {
+      throw std::runtime_error(std::format("[MonteCarloTransitionMatrix]: system {}: {}\n", i, reason.value()));
+    }
+    if (volumeExchange)
+    {
+      for (std::size_t j : {i - 1uz, i + 1uz})
+      {
+        if (j >= systems.size()) continue;
+        if (system.framework.has_value() || systems[j].framework.has_value())
+        {
+          throw std::runtime_error(std::format("[MonteCarloTransitionMatrix]: the Gibbs volume move of system {} "
+                                               "would scale a framework (systems {} and {})\n",
+                                               i, i, j));
+        }
+      }
+    }
+  }
+  // The Gibbs CFCMC moves index the fractional molecule of a component in both boxes of a pair, and every system is
+  // paired with its neighbours: a box without the slot was indexed out of bounds (as MonteCarlo::setup).
+  for (const auto& [slots, name] :
+       {std::pair{&System::numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC, "serial Gibbs CFCMC swap"},
+        std::pair{&System::numberOfGibbsFractionalMoleculesPerComponent_CFCMC, "conventional Gibbs CFCMC move"}})
+  {
+    for (std::size_t i = 0uz; i < systems.size(); ++i)
+    {
+      const std::vector<std::size_t>& slotsOfSystem = systems[i].*slots;
+      for (std::size_t componentId = 0uz; componentId < slotsOfSystem.size(); ++componentId)
+      {
+        if (slotsOfSystem[componentId] == 0uz) continue;
+        for (std::size_t j = 0uz; j < systems.size(); ++j)
+        {
+          const std::vector<std::size_t>& slotsOfOther = systems[j].*slots;
+          if (componentId < slotsOfOther.size() && slotsOfOther[componentId] > 0uz) continue;
+          throw std::runtime_error(std::format(
+              "[MonteCarloTransitionMatrix]: component {} is transferred by the {} in system {} but not in system "
+              "{}; the move needs its fractional molecule in every box it pairs\n",
+              componentId, name, i, j));
+        }
+      }
+    }
+  }
+
   // this case only happens at first run, not when using a binary-restart file (same as MonteCarlo::setup)
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -205,6 +292,14 @@ void MonteCarloTransitionMatrix::setup()
 
     if (system.usesGibbsConventionalCFCMC())
     {
+      // one shared lambda pairs two boxes only (see the input reader and MonteCarlo::setup)
+      if (systems.size() != 2uz)
+      {
+        throw std::runtime_error(std::format(
+            "[MonteCarloTransitionMatrix]: the conventional Gibbs CFCMC moves need exactly two systems, {} were "
+            "given\n",
+            systems.size()));
+      }
       // the second box holds the complementary lambda (lambda_A + lambda_B = 1)
       system.initializeGibbsConventionalFractionalMolecules(system_id != 0uz);
       system.precomputeTotalRigidEnergy();
@@ -287,6 +382,9 @@ void MonteCarloTransitionMatrix::createOutputFiles()
   const std::ios::openmode mode =
       (simulationStage != SimulationStage::Uninitialized) ? std::ios::app : std::ios::out;
 
+  // a second call (a restart after setup) replaces the streams: appended ones were never indexed (as MonteCarlo)
+  streams.clear();
+  outputJsonFileNames.clear();
   std::filesystem::create_directories("output");
   for (std::size_t system_id{0}; System& system : systems)
   {

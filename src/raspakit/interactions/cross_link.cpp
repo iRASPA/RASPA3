@@ -19,6 +19,8 @@ import bend_potential;
 import connectivity_table;
 import interactions_pair_kernel;
 import potential_coulomb_real_space;
+import potential_electrostatics;
+import potential_intra_pair;
 
 namespace
 {
@@ -406,6 +408,39 @@ std::vector<std::array<std::uint32_t, 2>> Interactions::crossLinkExcludedPairs(
     }
   }
   return pairs;
+}
+
+void Interactions::computeCrossLinkElectrostaticPotential(const ForceField &forceField,
+                                                          const SimulationBox &simulationBox,
+                                                          const std::vector<Component> &components,
+                                                          const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                                          std::span<const Atom> moleculeAtoms,
+                                                          const CrossLinkTable &table, std::span<double> potential)
+{
+  if (!forceField.useCharge || table.links.empty()) return;
+  const double cutOffChargeSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
+  for (const std::array<std::uint32_t, 2> &pair :
+       crossLinkExcludedPairs(components, numberOfMoleculesPerComponent, table))
+  {
+    const Atom &x = moleculeAtoms[pair[0]];
+    const Atom &y = moleculeAtoms[pair[1]];
+    const double3 dr = simulationBox.applyPeriodicBoundaryConditions(x.position - y.position);
+    const double rr = double3::dot(dr, dr);
+    const double r = std::sqrt(rr);
+    // the pair the inter-molecular potential sum counted (computeInterMolecularElectrostaticPotential)
+    if (!forceField.omitInterInteractions && rr < cutOffChargeSquared)
+    {
+      const double value =
+          Potentials::potentialElectrostatics(forceField, 1.0, r, 1.0, x.scalingCoulomb * y.scalingCoulomb);
+      potential[pair[0]] -= y.scalingCoulomb * y.charge * value;
+      potential[pair[1]] -= x.scalingCoulomb * x.charge * value;
+    }
+    // what a bonded pair receives instead
+    potential[pair[0]] += Potentials::excludedPairCoulombPotential(forceField, x.scalingCoulomb, y.scalingCoulomb, r,
+                                                                   y.charge);
+    potential[pair[1]] += Potentials::excludedPairCoulombPotential(forceField, y.scalingCoulomb, x.scalingCoulomb, r,
+                                                                   x.charge);
+  }
 }
 
 RunningEnergy Interactions::computeCrossLinkEnergy(const ForceField &forceField, const SimulationBox &simulationBox,

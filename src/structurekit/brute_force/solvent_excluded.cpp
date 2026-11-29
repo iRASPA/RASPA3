@@ -747,28 +747,53 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
                    // patch down to nothing wherever the probe rests on more than three atoms.
                    std::vector<double3> edges;
                    std::vector<std::pair<std::size_t, std::size_t>> edgePairs;
-                   for (std::size_t a = 0; a + 1 < corner.contact.size(); ++a)
+                   if (corner.contact.size() == 3)
                    {
-                     for (std::size_t b = a + 1; b < corner.contact.size(); ++b)
+                     // Three contacts are oriented together, by the sign of their triple product around the cycle
+                     // (0,1), (1,2), (2,0): flipping each plane by the side of the third, as below, left the
+                     // anti-cyclic pair (0,2) facing the other hemisphere wherever that side was within the
+                     // tolerance, and a corner all but coplanar with its contacts lost about half the sphere.
+                     const std::vector<double3> &t = corner.contact;
+                     const double orientation = double3::dot(t[0], double3::cross(t[1], t[2])) < 0.0 ? -1.0 : 1.0;
+                     const std::array<std::pair<std::size_t, std::size_t>, 3> cycle = {{{0, 1}, {2, 0}, {1, 2}}};
+                     for (const auto &[a, b] : cycle)
                      {
-                       double3 normal = double3::cross(corner.contact[a], corner.contact[b]);
+                       double3 normal = double3::cross(t[a], t[b]);
                        double length = normal.length();
                        if (length < 1.0e-9) continue;
-                       normal = (1.0 / length) * normal;
-
-                       bool anyAbove = false;
-                       bool anyBelow = false;
-                       for (std::size_t c = 0; c < corner.contact.size(); ++c)
-                       {
-                         if (c == a || c == b) continue;
-                         double side = double3::dot(normal, corner.contact[c]);
-                         if (side > 1.0e-9) anyAbove = true;
-                         if (side < -1.0e-9) anyBelow = true;
-                       }
-                       if (anyAbove && anyBelow) continue;  // the pair spans the hull rather than bounding it
-
-                       edges.push_back(anyBelow ? -1.0 * normal : normal);
+                       edges.push_back((orientation / length) * normal);
                        edgePairs.emplace_back(a, b);
+                     }
+                   }
+                   else
+                   {
+                     for (std::size_t a = 0; a + 1 < corner.contact.size(); ++a)
+                     {
+                       for (std::size_t b = a + 1; b < corner.contact.size(); ++b)
+                       {
+                         double3 normal = double3::cross(corner.contact[a], corner.contact[b]);
+                         double length = normal.length();
+                         if (length < 1.0e-9) continue;
+                         normal = (1.0 / length) * normal;
+
+                         bool anyAbove = false;
+                         bool anyBelow = false;
+                         double sides = 0.0;
+                         for (std::size_t c = 0; c < corner.contact.size(); ++c)
+                         {
+                           if (c == a || c == b) continue;
+                           double side = double3::dot(normal, corner.contact[c]);
+                           sides += side;
+                           if (side > 1.0e-9) anyAbove = true;
+                           if (side < -1.0e-9) anyBelow = true;
+                         }
+                         if (anyAbove && anyBelow) continue;  // the pair spans the hull rather than bounding it
+
+                         // all within the tolerance of the plane: the side they lean to as a whole
+                         const bool flip = anyBelow || (!anyAbove && sides < 0.0);
+                         edges.push_back(flip ? -1.0 * normal : normal);
+                         edgePairs.emplace_back(a, b);
+                       }
                      }
                    }
                    if (edges.size() < 3) return;

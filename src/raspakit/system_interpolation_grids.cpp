@@ -214,6 +214,19 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
       return;
     }
 
+    // The Coulomb grid tabulates the real-space Ewald term, and with charges on an atom reads its Van der Waals and
+    // its Coulomb grid together (Interactions::computeFrameworkMoleculeEnergy, CBMC): under another charge method no
+    // grid is read at all, and the grids, the Ewald one among them, were built (and tested) for nothing.
+    if (forceField.useCharge && forceField.chargeMethod != ForceField::ChargeMethod::Ewald &&
+        !forceField.settings.gridPseudoAtomIndices.empty())
+    {
+      std::print(stream,
+                 "Framework interpolation grids are not used with the charge method '{}': the grids hold the real-space\n"
+                 "Ewald term, and the framework-molecule interaction is evaluated pairwise.\n\n",
+                 ForceField::chargeMethodName(forceField.chargeMethod));
+      return;
+    }
+
     uint3 numberOfCoulombGridPoints{};
     if (forceField.settings.numberOfCoulombGridPoints.has_value())
     {

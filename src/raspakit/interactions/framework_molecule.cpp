@@ -41,16 +41,17 @@ namespace
 // interpolation waits for memory. Loops over many atoms fetch the grid cells this many atoms ahead.
 constexpr std::size_t gridPrefetchDistance = 8;
 
-// An atom is read from the grids when it is fully coupled, the real-space charges are Ewald, and the grids it needs
+// An atom is read from the grids when it is fully coupled, the charges are off or Ewald, and the grids it needs
 // exist: the Van der Waals grid of its type and, with charges on, the Coulomb grid (the last entry). A grid vector
 // shorter than the pseudo-atom table (a caller without grids) or a missing Coulomb grid falls back to the pairs.
 inline bool readsGrid(const ForceField& forceField,
                       const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids, const Atom& atom)
 {
+  // (the charge method matters only with charges on: without them the Van der Waals grid is the whole interaction)
   const std::size_t type = static_cast<std::size_t>(atom.type);
-  return atom.isFullyCoupled() && forceField.chargeMethod == ForceField::ChargeMethod::Ewald &&
-         type + 1 < interpolationGrids.size() && interpolationGrids[type].has_value() &&
-         (!forceField.useCharge || interpolationGrids.back().has_value());
+  return atom.isFullyCoupled() && type + 1 < interpolationGrids.size() && interpolationGrids[type].has_value() &&
+         (!forceField.useCharge ||
+          (forceField.chargeMethod == ForceField::ChargeMethod::Ewald && interpolationGrids.back().has_value()));
 }
 
 inline void prefetchGridCell(const ForceField& forceField,

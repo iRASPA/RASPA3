@@ -111,6 +111,8 @@ void System::insertFractionalMoleculeAtIndex(std::size_t selectedComponent, std:
 
   updateMoleculeAtomInformation(selectedComponent);
   groupDataMoleculeInserted(selectedComponent, moleculeIndex);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::insertFractionalMolecule(std::size_t selectedComponent, [[maybe_unused]] const Molecule& molecule,
@@ -194,6 +196,8 @@ void System::insertMolecule(std::size_t selectedComponent, [[maybe_unused]] cons
 
   updateMoleculeAtomInformation(selectedComponent);
   groupDataMoleculeInserted(selectedComponent, numberOfMoleculesPerComponent[selectedComponent] - 1);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::insertMoleculePolarization(std::size_t selectedComponent, [[maybe_unused]] const Molecule& molecule,
@@ -241,6 +245,8 @@ void System::insertMoleculePolarization(std::size_t selectedComponent, [[maybe_u
 
   updateMoleculeAtomInformation(selectedComponent);
   groupDataMoleculeInserted(selectedComponent, numberOfMoleculesPerComponent[selectedComponent] - 1);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::insertSerialReactionFractionalMolecule(std::size_t selectedComponent, std::size_t moleculeIndex,
@@ -304,6 +310,8 @@ void System::deleteFractionalMolecule(std::size_t selectedComponent, std::size_t
   netChargePerComponent[selectedComponent] -= removedCharge;
 
   updateMoleculeAtomInformation(selectedComponent);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::deleteMolecule(std::size_t selectedComponent, std::size_t selectedMolecule, const std::span<Atom> molecule)
@@ -354,6 +362,8 @@ void System::deleteMolecule(std::size_t selectedComponent, std::size_t selectedM
   rotationalDegreesOfFreedom -= components[selectedComponent].rotationalDegreesOfFreedom;
 
   updateMoleculeAtomInformation(selectedComponent);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::swapMolecules(std::size_t selectedComponent, std::size_t moleculeA, std::size_t moleculeB)

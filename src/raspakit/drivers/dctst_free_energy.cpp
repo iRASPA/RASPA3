@@ -321,6 +321,20 @@ void validateDcTSTSystem(const System& system, std::size_t taggedComponent, std:
                     "constraints), which are not supported; use stiff bond potentials\n",
                     driverName, system.components[taggedComponent].name));
   }
+  // the thermal speed of the reaction bead is taken from its inverse effective mass (beadInverseEffectiveMass): a
+  // massless bead outside a rigid group has none (the free-energy stages move it by Monte Carlo only, so the other
+  // massless sites are allowed here)
+  {
+    const Component& tagged = system.components[taggedComponent];
+    if (!tagged.rigid && tagged.startingBead < tagged.atoms.size() &&
+        !tagged.rigidFragmentContaining(tagged.startingBead).has_value() &&
+        !(tagged.atomMass(tagged.startingBead, tagged.atoms[tagged.startingBead]) > 0.0))
+    {
+      throw std::runtime_error(std::format("dcTST: '{}': the reaction bead {} of the tagged component '{}' has no "
+                                           "mass and is not part of a rigid group\n",
+                                           driverName, tagged.startingBead, tagged.name));
+    }
+  }
   if (!integratesTrajectories) return;
   if (system.forceField.computePolarization)
   {
