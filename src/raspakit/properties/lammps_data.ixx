@@ -14,6 +14,7 @@ import component;
 import lammps_io;
 import framework;
 import molecule;
+import polymer_links;
 
 /**
  * \brief A property writer class for writing LAMMPS data files.
@@ -41,7 +42,8 @@ export struct WriteLammpsData
               std::span<const AtomDynamics> atomDynamics, std::span<const Molecule> moleculeData,
               std::span<const GroupState> groupData, std::span<const GroupState> frameworkGroupData,
               const SimulationBox simulationBox, const ForceField forceField,
-              std::vector<std::size_t> numberOfIntegerMoleculesPerComponent, std::optional<Framework> framework);
+              std::vector<std::size_t> numberOfIntegerMoleculesPerComponent, std::optional<Framework> framework,
+              const PolymerLinkTable *polymerLinks = nullptr);
 
   std::size_t sampleEvery{10};  ///< Writing frequency.
   std::size_t systemId{0};      ///< The system the writer was made for.

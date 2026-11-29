@@ -855,11 +855,16 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     }
 
     // the pair and group fractional molecules are box-local: they do not follow the serial Gibbs flag of the box
+    // The lambda path of a pair or a group inserts all of its species, and its free energy is the sum of their
+    // excess chemical potentials: it has no ideal-gas partner in the density of the driving species alone (the
+    // partners' k_B T ln rho were missing), and so no total chemical potential or fugacity of one species. Sampled
+    // without a density, the histogram reports the excess term of the group only.
+    constexpr double noSingleSpeciesDensity = 0.0;
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
     {
       const double pairLambda = component.lambdaPairSwap.lambdaValue();
       component.lambdaPairSwap.sampleHistogram(
-          currentBlock, componentDensity, currentDUdlambda(pairLambda, component.lambdaPairSwap.dUdlambdaGroupId),
+          currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwap.dUdlambdaGroupId),
           true, w);
     }
 
@@ -867,7 +872,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     {
       const double pairLambda = component.lambdaPairSwapCB.lambdaValue();
       component.lambdaPairSwapCB.sampleHistogram(
-          currentBlock, componentDensity, currentDUdlambda(pairLambda, component.lambdaPairSwapCB.dUdlambdaGroupId),
+          currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwapCB.dUdlambdaGroupId),
           true, w);
     }
 
@@ -875,7 +880,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     {
       const double groupLambda = component.lambdaGroupSwap.lambdaValue();
       component.lambdaGroupSwap.sampleHistogram(
-          currentBlock, componentDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwap.dUdlambdaGroupId),
+          currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwap.dUdlambdaGroupId),
           true, w);
     }
 
@@ -883,7 +888,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
     {
       const double groupLambda = component.lambdaGroupSwapCB.lambdaValue();
       component.lambdaGroupSwapCB.sampleHistogram(
-          currentBlock, componentDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwapCB.dUdlambdaGroupId),
+          currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwapCB.dUdlambdaGroupId),
           true, w);
     }
 
@@ -898,7 +903,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   {
     writeLammpsData->update(systemId, currentCycle, components, atomData, atomTags, atomDynamics, moleculeData,
                             spanOfGroupData(), spanOfFrameworkGroupData(), simulationBox, forceField,
-                            numberOfIntegerMoleculesPerComponent, framework);
+                            numberOfIntegerMoleculesPerComponent, framework, &polymerLinks);
   }
 
   if (propertyConventionalRadialDistributionFunction.has_value())
@@ -947,7 +952,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
 
   if (propertyMSD.has_value())
   {
-    propertyMSD->addSample(currentCycle, moleculeData);
+    propertyMSD->addSample(currentCycle, moleculeData, simulationBox.cell);
   }
 
   if (propertyVACF.has_value())
@@ -2106,7 +2111,11 @@ void System::setNumberOfBlocks(std::size_t blocks)
   if (averageEnergies.numberOfBlocks == blocks) return;
 
   averageEnergies = PropertyEnergy(blocks, 1, framework.has_value() ? 1 : 0, components.size());
+  // (the reference volume of the excess loadings is of the system, not of the blocks: made anew without it, the
+  // excess adsorption no longer followed the volume of a variable cell)
+  const auto excessReferenceVolume = averageLoadings.excessReferenceVolume;
   averageLoadings = PropertyLoading(blocks, components.size());
+  averageLoadings.excessReferenceVolume = excessReferenceVolume;
   averageEnthalpiesOfAdsorption = PropertyEnthalpy(blocks, components.size());
   averagePartialMolarProperties = PropertyPartialMolarProperties(blocks, components.size());
   // (as the constructor leaves them: over the components that can be exchanged)

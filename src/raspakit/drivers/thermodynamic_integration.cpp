@@ -533,6 +533,13 @@ void ThermodynamicIntegration::output()
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
     }
+    // (sampled every cycle like the other averages, and written by the Monte Carlo driver: they were left out here)
+    std::print(
+        stream, "{}",
+        system.averageEnthalpiesOfAdsorption.writeAveragesStatistics(system.swappableComponents, system.components));
+    std::print(
+        stream, "{}",
+        system.averagePartialMolarProperties.writeAveragesStatistics(system.swappableComponents, system.components));
 
     std::print(stream, "{}",
                system.averageLoadings.writeAveragesStatistics(

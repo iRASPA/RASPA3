@@ -59,11 +59,11 @@ void clipCellStep(BakerStep& step, const MinimizationDofLayout& layout, const Ce
   }
   const double norm = std::sqrt(normSquared);
   if (norm <= maximumNorm || norm == 0.0) return;
+  // The whole step is shortened, not the cell part alone: the position part of a rational-function step answers
+  // the cell part (it takes back the affine deformation of the stiff bonds), and applied in full against a
+  // fraction of the strain it stretched or compressed those bonds by the inverse of that fraction.
   const double scale = maximumNorm / norm;
-  for (std::size_t a = 0; a < cellLayout.size(); ++a)
-  {
-    step.displacement[*layout.cellDof(a)] *= scale;
-  }
+  for (double& value : step.displacement) value *= scale;
   step.stepNorm =
       std::sqrt(std::inner_product(step.displacement.begin(), step.displacement.end(), step.displacement.begin(), 0.0));
 }
@@ -74,8 +74,12 @@ bool useNegativeModeEscape(BakerStep& step, std::span<const double> gradient, co
   {
     return false;
   }
+  // The step as the rational function gave it: the adaptive maximum holds the step to the rms gradient, which is
+  // below this threshold for every well-behaved step near a saddle of a large system, so the held norm said the
+  // step had collapsed, a valid step was thrown away and the fixed jump along the mode went back and forth across
+  // the saddle.
   const double collapseThreshold = std::min(1.0e-2, 0.1 * options.maximumStepLength);
-  if (step.stepNorm >= collapseThreshold)
+  if (step.unclampedStepNorm >= collapseThreshold)
   {
     return false;
   }
@@ -99,7 +103,7 @@ bool useNegativeModeEscape(BakerStep& step, std::span<const double> gradient, co
 // high-symmetry points can be expressed in the simulation-cell reciprocal basis without any extra supercell
 // bookkeeping. Returns an empty list when no framework is present or the symmetry could not be detected, in
 // which case the caller falls back to a simple reciprocal-axis star.
-std::vector<PhononPathNode> symmetryDefaultPhononPath(const System& system)
+std::vector<PhononPathNode> symmetryDefaultPhononPath(const System& system, double symmetryPrecision)
 {
   std::vector<PhononPathNode> nodes;
   if (!system.framework.has_value()) return nodes;
@@ -109,15 +113,22 @@ std::vector<PhononPathNode> symmetryDefaultPhononPath(const System& system)
   std::vector<std::tuple<double3, std::size_t, double>> atoms;
   std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
   atoms.reserve(frameworkAtoms.size());
+  // The species is the pair (type, charge) and the precision the configured one, as the reduction to the primitive
+  // cell just before takes them: keyed on the type alone (and at a fixed 1e-4), a structure whose partial charges
+  // break the symmetry of one pseudo-atom type was given the path of a supergroup, the high-symmetry points of
+  // another Brillouin zone than that of the cell the phonons are computed in.
+  std::map<std::pair<std::size_t, std::int64_t>, std::size_t> speciesForTypeAndCharge;
   for (const Atom& atom : frameworkAtoms)
   {
     double3 fractional = box.inverseCell * atom.position;
-    atoms.emplace_back(fractional, static_cast<std::size_t>(atom.type), 1.0);
+    const auto [entry, inserted] = speciesForTypeAndCharge.try_emplace(
+        {static_cast<std::size_t>(atom.type), std::llround(atom.charge * 1.0e6)}, speciesForTypeAndCharge.size());
+    atoms.emplace_back(fractional, entry->second, 1.0);
   }
   if (atoms.empty()) return nodes;
 
   std::optional<SKBandPath> bandPath =
-      SKBrillouinZonePath(box.cell, atoms, /*allowPartialOccupancies=*/false, /*symmetryPrecision=*/1e-4);
+      SKBrillouinZonePath(box.cell, atoms, /*allowPartialOccupancies=*/false, symmetryPrecision);
   if (!bandPath) return nodes;
 
   auto toNode = [&](const std::string& label) -> std::optional<PhononPathNode>
@@ -939,7 +950,7 @@ void Minimization::runPhase()
           if (nodes.empty())
           {
             // Prefer a symmetry-aware HPKOT path derived from the framework's space group.
-            nodes = symmetryDefaultPhononPath(phononSystem);
+            nodes = symmetryDefaultPhononPath(phononSystem, options.phononPrimitiveCellSymmetryPrecision);
           }
           if (nodes.empty())
           {

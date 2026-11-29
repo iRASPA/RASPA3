@@ -308,14 +308,17 @@ export struct PropertyLambdaProbabilityHistogram
   }
   bool blockSampledAtBothEnds(std::size_t blockIndex) const
   {
-    return bookKeepingLambda[blockIndex].front() > 0.0 && bookKeepingLambda[blockIndex].back() > 0.0;
+    // (a path of a single point, lambda = 0 only, has one end: its one bin stood for both, and a chain that never
+    // reaches lambda = 1 reported an excess chemical potential of zero, that of an ideal gas)
+    return bookKeepingLambda[blockIndex].size() >= 2uz && bookKeepingLambda[blockIndex].front() > 0.0 &&
+           bookKeepingLambda[blockIndex].back() > 0.0;
   }
 
   /// Whether the run as a whole has samples at both ends of the lambda path.
   bool sampledAtBothEnds() const
   {
     const std::vector<double> bins = summedLambdaBins();
-    return !bins.empty() && bins.front() > 0.0 && bins.back() > 0.0;
+    return bins.size() >= 2uz && bins.front() > 0.0 && bins.back() > 0.0;
   }
 
   std::pair<std::vector<double>, std::vector<double>> averageProbabilityHistogram() const
@@ -578,7 +581,8 @@ export struct PropertyLambdaProbabilityHistogram
   /// fugacity, when the density was sampled).
   bool blockSampledAtEveryLambda(std::size_t blockIndex) const
   {
-    return std::ranges::all_of(bookKeepingDUdlambda[blockIndex],
+    return bookKeepingDUdlambda[blockIndex].size() >= 2uz &&
+           std::ranges::all_of(bookKeepingDUdlambda[blockIndex],
                                [](const std::pair<double, double> &sample) { return sample.second > 0.0; });
   }
 
@@ -586,8 +590,9 @@ export struct PropertyLambdaProbabilityHistogram
   /// sampled entered the integral as zero, and without molecules only the excess term was left.
   bool sampledAtEveryLambda() const
   {
-    return std::ranges::all_of(summedDUdlambdaBins(),
-                               [](const std::pair<double, double> &sample) { return sample.second > 0.0; });
+    const auto bins = summedDUdlambdaBins();
+    return bins.size() >= 2uz &&
+           std::ranges::all_of(bins, [](const std::pair<double, double> &sample) { return sample.second > 0.0; });
   }
   bool integratedChemicalPotentialEstimated() const { return sampledAtEveryLambda() && density.averaged() > 0.0; }
   bool blockIntegratedChemicalPotentialEstimated(std::size_t blockIndex) const

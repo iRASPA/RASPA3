@@ -62,7 +62,14 @@ void DeviceMesh::initialize(DeviceContext& deviceContext, std::size_t orderValue
   interpolateKernel = kernel("interpolateForces");
 
   if (context->localMemorySize() > 0) localMemory = context->localMemorySize();
-  const std::size_t groupLimit = context->maxGroupSize(fftKernel);
+  // the smallest of the limits of the three kernels that are launched with this group size (the real transforms
+  // can have a lower limit than the line transform, whose limit alone was asked for)
+  std::size_t groupLimit = 0;
+  for (const DeviceKernel transformKernel : {fftKernel, realForwardKernel, realBackwardKernel})
+  {
+    const std::size_t limit = context->maxGroupSize(transformKernel);
+    if (limit > 0) groupLimit = groupLimit == 0 ? limit : std::min(groupLimit, limit);
+  }
   if (groupLimit > 0) maxGroupSize = std::min<std::size_t>(256, groupLimit);
   parameterBuffer.allocate(*context, sizeof(Parameters), DeviceMemory::Device);
 }

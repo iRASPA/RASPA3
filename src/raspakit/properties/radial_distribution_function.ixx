@@ -34,6 +34,10 @@ export struct PropertyRadialDistributionFunction
         pairCount(numberOfPseudoAtoms * numberOfPseudoAtoms),
         pairCountPerBlock(numberOfBlocks, std::vector<double>(numberOfPseudoAtoms * numberOfPseudoAtoms))
   {
+    // (no bins or no range: as PropertyConventionalRadialDistributionFunction)
+    if (numberOfBins == 0uz || !(range > 0.0) || !(range < std::numeric_limits<double>::max()))
+      throw std::runtime_error("PropertyRadialDistributionFunction: the number of bins and the range must be positive "
+                               "(and the range finite)\n");
     // an interval of zero is a division by zero at the first sample
     if (sampleEvery == 0uz)
       throw std::runtime_error("PropertyRadialDistributionFunction: the sampling interval must be at least 1\n");

@@ -185,9 +185,11 @@ std::string OpenCL::printBestOpenCLDevice()
     if (err == CL_SUCCESS) stream << "CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS:" << workitem_dims << "\n";
 
     // CL_DEVICE_MAX_WORK_ITEM_SIZES
-    size_t workitem_size[3] = {0, 0, 0};
-    err =
-        clGetDeviceInfo(clDeviceId.value(), CL_DEVICE_MAX_WORK_ITEM_SIZES, sizeof(workitem_size), &workitem_size, NULL);
+    // (one size per dimension the device has: a buffer of three is too small for a device with more, and the query
+    // then fails)
+    std::vector<size_t> workitem_size(std::max<std::size_t>(3, err == CL_SUCCESS ? workitem_dims : 3), 0);
+    err = clGetDeviceInfo(clDeviceId.value(), CL_DEVICE_MAX_WORK_ITEM_SIZES, workitem_size.size() * sizeof(size_t),
+                          workitem_size.data(), NULL);
     if (err == CL_SUCCESS)
       stream << "CL_DEVICE_MAX_WORK_ITEM_SIZES: " << workitem_size[0] << "," << workitem_size[1] << ","
              << workitem_size[2] << "\n";

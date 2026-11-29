@@ -446,6 +446,15 @@ std::vector<Term> improperTorsionTerms(const TorsionPotential &torsion)
   {
     const double a = (*fourier)[n];
     if (std::abs(a) < 1e-14) continue;
+    // 'improper_style cvff' takes the multiplicities 0, 1, 2, 3, 4 and 6 only: another one stops LAMMPS with an
+    // error at the coefficient line, so its harmonic is left out and said to be
+    if (n == 5 || n > 6)
+    {
+      terms.push_back(zero(std::format("improper harmonic n = {} ({} kcal/mol) has no 'improper_style cvff' "
+                                       "multiplicity and is left out",
+                                       n, formatValue(a * toKCal))));
+      continue;
+    }
     Term term{};
     term.style = "cvff";
     term.coefficients = std::format("{} {} {}", formatValue(std::abs(a) * toKCal), (a < 0.0) ? -1 : 1, n);

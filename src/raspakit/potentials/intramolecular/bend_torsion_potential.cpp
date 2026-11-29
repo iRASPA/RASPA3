@@ -211,7 +211,9 @@ double BendTorsionPotential::calculateEnergy(const double3 &posA, const double3 
       // p_2     [degrees]
       // IUPAC sign (as AMBER, CHARMM and LAMMPS): minus this dot product
       sign = -double3::dot(Dbc, double3::cross(double3::cross(Dab, Dbc), double3::cross(Dbc, Dcd)));
-      phi = std::copysign(std::acos(cos_phi), sign);
+      // (by comparison, not by the sign bit: at the exact trans angle the triple product is a negative zero, which
+      // gave -pi here and +pi in the gradient routine, another energy for a term with a phase)
+      phi = sign < 0.0 ? -std::acos(cos_phi) : std::acos(cos_phi);
       return parameters[0] * (1.0 + std::cos(parameters[1] * phi - parameters[2])) * smoothing(theta1) *
              smoothing(theta2);
     case BendTorsionType::SmoothedThreeCosine:

@@ -1463,7 +1463,11 @@ void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex, do
   }
 
   const bool hasFractionals = hasReactionFractionalMolecules();
-  const double totalDensity = static_cast<double>(numberOfIntegerMolecules()) / simulationBox.volume;
+  // The lambda path of a reaction gives the excess part of its reaction free energy, sum_i nu_i mu_ex,i: the ideal
+  // part is sum_i nu_i k_B T ln rho_i over its participants, not k_B T ln of the density of the whole box (inert
+  // spectators included), so the histogram is sampled without a density and reports no total chemical potential or
+  // fugacity.
+  const double totalDensity = 0.0;
 
   for (Reaction& reaction : reactions.list)
   {

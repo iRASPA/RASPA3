@@ -152,6 +152,7 @@ export struct CIFReader
    * \return The scanned double value.
    */
   double scanDouble();
+  void scanCellValue(double& value);
 
   /**
    * \brief Scans and retrieves a double value from a given string.

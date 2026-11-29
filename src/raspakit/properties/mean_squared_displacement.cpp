@@ -6,6 +6,7 @@ import std;
 
 import archive;
 import double3;
+import double3x3;
 import double4;
 import atom;
 import simulationbox;
@@ -25,7 +26,8 @@ static std::size_t integerPower(std::size_t base, std::size_t exponent)
   return result;
 }
 
-void PropertyMeanSquaredDisplacement::addSample(std::size_t currentCycle, std::vector<Molecule> &moleculeData)
+void PropertyMeanSquaredDisplacement::addSample(std::size_t currentCycle, std::vector<Molecule> &moleculeData,
+                                                const double3x3 &cell)
 {
   if (currentCycle % sampleEvery != 0uz) return;
 
@@ -37,6 +39,28 @@ void PropertyMeanSquaredDisplacement::addSample(std::size_t currentCycle, std::v
         "a fixed number of molecules (do not combine 'ComputeMSD' with insertion/deletion moves)\n",
         numberOfParticles, moleculeData.size()));
   }
+
+  // the positions without the affine motion of the cell since the previous sample (see the interface)
+  if (trackedPositions.size() != moleculeData.size())
+  {
+    trackedPositions.resize(moleculeData.size());
+    for (std::size_t i = 0; i != moleculeData.size(); ++i) trackedPositions[i] = moleculeData[i].centerOfMassPosition;
+  }
+  else
+  {
+    const bool sameCell = cell.ax == previousCell.ax && cell.ay == previousCell.ay && cell.az == previousCell.az &&
+                          cell.bx == previousCell.bx && cell.by == previousCell.by && cell.bz == previousCell.bz &&
+                          cell.cx == previousCell.cx && cell.cy == previousCell.cy && cell.cz == previousCell.cz;
+    const double3x3 deformation = sameCell ? double3x3::identity() : cell * previousCell.inverse();
+    for (std::size_t i = 0; i != moleculeData.size(); ++i)
+    {
+      const double3 affine = sameCell ? previousPositions[i] : deformation * previousPositions[i];
+      trackedPositions[i] += moleculeData[i].centerOfMassPosition - affine;
+    }
+  }
+  previousPositions.resize(moleculeData.size());
+  for (std::size_t i = 0; i != moleculeData.size(); ++i) previousPositions[i] = moleculeData[i].centerOfMassPosition;
+  previousCell = cell;
 
   // determine current number of blocks
   numberOfBlocksMSD = 1;
@@ -92,7 +116,7 @@ void PropertyMeanSquaredDisplacement::addSample(std::size_t currentCycle, std::v
         // self diffusion
         for (std::size_t m = 0; m != numberOfMoleculesPerComponent[i]; ++m)
         {
-          double3 value = moleculeData[molecule_index].centerOfMassPosition;
+          double3 value = trackedPositions[molecule_index];
 
           std::shift_right(begin(blockDataMSDSelf[currentBlock][molecule_index]),
                            end(blockDataMSDSelf[currentBlock][molecule_index]), 1);
@@ -130,7 +154,7 @@ void PropertyMeanSquaredDisplacement::addSample(std::size_t currentCycle, std::v
         // self diffusion
         for (std::size_t m = 0; m != numberOfMoleculesPerComponent[i]; ++m)
         {
-          double3 value = moleculeData[molecule_index].centerOfMassPosition;
+          double3 value = trackedPositions[molecule_index];
           value_onsager[i] += value;
           ++molecule_index;
         }
@@ -314,6 +338,10 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
   archive << msd.blockDataMSDOnsager;
   archive << msd.msdOnsager;
 
+  archive << msd.trackedPositions;
+  archive << msd.previousPositions;
+  archive << msd.previousCell;
+
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 #endif
@@ -352,6 +380,15 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyMean
   archive >> msd.msdOnsagerCount;
   archive >> msd.blockDataMSDOnsager;
   archive >> msd.msdOnsager;
+
+  // (a restart of before the tracked positions starts them at the next sample: their origin is shifted by the
+  // affine motion up to then, which the displacements from the stored blocks carry once)
+  if (versionNumber >= 2)
+  {
+    archive >> msd.trackedPositions;
+    archive >> msd.previousPositions;
+    archive >> msd.previousCell;
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

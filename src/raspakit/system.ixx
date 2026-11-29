@@ -1300,7 +1300,27 @@ export struct System
       return "MSD, VACF and end-to-end ACF are not supported with reaction moves: they track molecules by their "
              "index within a component";
     }
+    if (const std::optional<std::string> reason = timeCorrelationReplicaExchangeReason(
+            mc_moves_probabilities.getProbability(Move::Types::ParallelTempering) > 0.0))
+    {
+      return reason;
+    }
     return std::nullopt;
+  }
+
+  /// Why the time-correlation properties can not be sampled when the configurations of the systems are exchanged
+  /// (nullopt when they can): the properties stay with the system, a state point, while the trajectory they follow
+  /// leaves for another one. An exchange is a jump of every position (and, in molecular dynamics, a rescaling of
+  /// every velocity) in the middle of the open correlation windows, and what is written as the MSD or VACF of one
+  /// temperature is a mixture over the trajectories of the whole ladder.
+  std::optional<std::string> timeCorrelationReplicaExchangeReason(bool exchanges) const
+  {
+    if (!exchanges || !(propertyMSD.has_value() || propertyVACF.has_value() || propertyEndToEndACF.has_value()))
+    {
+      return std::nullopt;
+    }
+    return "MSD, VACF and end-to-end ACF are not supported with replica exchange: the exchange of two configurations "
+           "is a jump of the trajectory these properties follow";
   }
 
   /// Why a thermobarostat cannot deform the cell of this system (nullopt when it can): a lab-frozen framework keeps

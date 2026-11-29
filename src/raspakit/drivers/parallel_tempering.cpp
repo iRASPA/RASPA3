@@ -284,6 +284,8 @@ void ParallelTempering::setup()
 {
   for (System& system : systems)
   {
+    if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))
+      throw std::runtime_error(std::format("ParallelTempering: {}\n", reason.value()));
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
   }
@@ -1027,6 +1029,13 @@ void ParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>& rec
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
     }
+    // (sampled every cycle like the other averages, and written by the Monte Carlo driver: they were left out here)
+    std::print(
+        replicaStream, "{}",
+        system.averageEnthalpiesOfAdsorption.writeAveragesStatistics(system.swappableComponents, system.components));
+    std::print(
+        replicaStream, "{}",
+        system.averagePartialMolarProperties.writeAveragesStatistics(system.swappableComponents, system.components));
     std::print(replicaStream, "{}",
                system.averageLoadings.writeAveragesStatistics(
                    system.components, system.frameworkMass(),

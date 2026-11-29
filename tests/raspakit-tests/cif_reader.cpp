@@ -6,6 +6,7 @@ import atom;
 import cif_reader;
 import forcefield;
 import framework;
+import simulationbox;
 
 namespace
 {
@@ -81,6 +82,48 @@ Si1 Xx 0.0 0.0 0.0
   auto [simulationBox, spaceGroupHallNumber, definedAtoms, unitCellAtoms] = parsed.value();
   ASSERT_EQ(definedAtoms.size(), 1);
   EXPECT_EQ(static_cast<std::size_t>(definedAtoms[0].type), forceField.findPseudoAtom("Si").value());
+}
+
+// A cell angle the file does not give ('?' or '.', the placeholders of a CIF) stays at 90 degrees and one in quotes
+// is the number it holds: both were read as zero degrees, a cell without volume. Angles that span no cell are
+// refused.
+TEST(cif_reader, placeholder_and_quoted_cell_angles)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const auto cifWithAngles = [](std::string_view alpha, std::string_view beta, std::string_view gamma)
+  {
+    return std::format(R"(
+data_test
+_cell_length_a 10.0
+_cell_length_b 11.0
+_cell_length_c 12.0
+_cell_angle_alpha {}
+_cell_angle_beta {}
+_cell_angle_gamma {}
+_symmetry_space_group_name_H-M 'P 1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Si 0.0 0.0 0.0
+)",
+                       alpha, beta, gamma);
+  };
+
+  const auto parsed =
+      CIFReader::readCIFString(cifWithAngles("?", ".", "'120.0'"), forceField, CIFReader::UseChargesFrom::CIF_File);
+  ASSERT_TRUE(parsed.has_value());
+  const SimulationBox& box = std::get<0>(parsed.value());
+  EXPECT_NEAR(box.angleAlpha, std::numbers::pi / 2.0, 1e-12);
+  EXPECT_NEAR(box.angleBeta, std::numbers::pi / 2.0, 1e-12);
+  EXPECT_NEAR(box.angleGamma, 2.0 * std::numbers::pi / 3.0, 1e-12);
+  EXPECT_NEAR(box.volume, 10.0 * 11.0 * 12.0 * std::sin(2.0 * std::numbers::pi / 3.0), 1e-9);
+
+  EXPECT_FALSE(CIFReader::readCIFString(cifWithAngles("90.0", "90.0", "0.0"), forceField,
+                                        CIFReader::UseChargesFrom::CIF_File)
+                   .has_value());
 }
 
 TEST(cif_reader, unknown_type_symbol_is_invalid_force_field)

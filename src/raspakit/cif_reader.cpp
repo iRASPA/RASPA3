@@ -158,6 +158,20 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
   // The box decides whether it is rectangular, by its own test on the angles: decided here within 1e-3 degrees, a
   // cell of 90.0005 degrees had a tilted cell matrix and the minimum image of a rectangular box, which reads the
   // diagonal alone.
+  // angles that span no cell (one of zero or 180 degrees, or three that do not close): no volume, no inverse
+  {
+    const auto open = [](double degrees) { return degrees > 0.0 && degrees < 180.0; };
+    const double cosAlpha = std::cos(cif_reader.alpha * std::numbers::pi / 180.0);
+    const double cosBeta = std::cos(cif_reader.beta * std::numbers::pi / 180.0);
+    const double cosGamma = std::cos(cif_reader.gamma * std::numbers::pi / 180.0);
+    const double closure = 1.0 - cosAlpha * cosAlpha - cosBeta * cosBeta - cosGamma * cosGamma +
+                           2.0 * cosAlpha * cosBeta * cosGamma;
+    if (!open(cif_reader.alpha) || !open(cif_reader.beta) || !open(cif_reader.gamma) || !(closure > 1.0e-12))
+    {
+      return std::unexpected(CIFReader::ParseError::invalidInput);
+    }
+  }
+
   SimulationBox simulation_box(cif_reader.a, cif_reader.b, cif_reader.c,
                                cif_reader.alpha * std::numbers::pi / 180.0,
                                cif_reader.beta * std::numbers::pi / 180.0,
@@ -242,28 +256,28 @@ void CIFReader::parseCell(std::string& string)
 {
   if (string == std::string("_cell_length_a") || string == std::string("_cell.length_a"))
   {
-    a = scanDouble();
+    scanCellValue(a);
   }
   if (string == std::string("_cell_length_b") || string == std::string("_cell.length_b"))
   {
-    b = scanDouble();
+    scanCellValue(b);
   }
   if (string == std::string("_cell_length_c") || string == std::string("_cell.length_c"))
   {
-    c = scanDouble();
+    scanCellValue(c);
   }
 
   if (string == std::string("_cell_angle_alpha") || string == std::string("_cell.angle_alpha"))
   {
-    alpha = scanDouble();
+    scanCellValue(alpha);
   }
   if (string == std::string("_cell_angle_beta") || string == std::string("_cell.angle_beta"))
   {
-    beta = scanDouble();
+    scanCellValue(beta);
   }
   if (string == std::string("_cell_angle_gamma") || string == std::string("_cell.angle_gamma"))
   {
-    gamma = scanDouble();
+    scanCellValue(gamma);
   }
 }
 
@@ -740,6 +754,24 @@ std::size_t CIFReader::scanInt()
     }
   }
   return 0;
+}
+
+// A cell length or angle: the value is kept as it was (an angle at its default of 90 degrees) when the file gives
+// none, the placeholders '?' and '.' of a CIF, and a value in quotes ('90.0') is read as the number it holds. Both
+// were read as zero, and a cell with an angle of zero has no volume: every fractional position became a NaN.
+void CIFReader::scanCellValue(double& value)
+{
+  std::string tempString;
+  if (!scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString)) return;
+  if (tempString.size() >= 2 && (tempString.front() == '\'' || tempString.front() == '"') &&
+      tempString.back() == tempString.front())
+  {
+    tempString = tempString.substr(1, tempString.size() - 2);
+  }
+  if (tempString == "?" || tempString == ".") return;
+  std::istringstream ss(tempString);
+  double parsed;
+  if (ss >> parsed) value = parsed;
 }
 
 double CIFReader::scanDouble()

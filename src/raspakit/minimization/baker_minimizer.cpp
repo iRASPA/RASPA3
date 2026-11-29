@@ -196,6 +196,7 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
     result.stepNorm += value * value;
   }
   result.stepNorm = std::sqrt(result.stepNorm);
+  result.unclampedStepNorm = result.stepNorm;
   const double adaptiveMaximum =
       std::min(options.maximumStepLength, std::pow(result.rmsGradient, options.convergenceFactor));
   if (result.stepNorm > adaptiveMaximum && result.stepNorm > 0.0)

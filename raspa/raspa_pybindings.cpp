@@ -830,6 +830,11 @@ struct FrameworkDefinition
 // A framework from the content of a CIF file, as the input reader makes it: the cell, the space group and the atoms
 // are read with the charges from the requested source; without a number of unit cells the smallest supercell is
 // taken in which the cutoffs fit (the minimum-image convention); then the definition is applied.
+bool cellIsDiagonal(const double3x3& cell)
+{
+  return cell.ay == 0.0 && cell.az == 0.0 && cell.bx == 0.0 && cell.bz == 0.0 && cell.cx == 0.0 && cell.cy == 0.0;
+}
+
 Framework frameworkFromCIF(const ForceField& forceField, const std::string& content, const std::string& name,
                            std::optional<int3> numberOfUnitCells, CIFReader::UseChargesFrom useChargesFrom,
                            const std::optional<FrameworkDefinition>& definition,
@@ -1546,8 +1551,28 @@ EXPAND_MODULE(MODULE_NAME)
           },
           nanobind::arg("a"), nanobind::arg("b"), nanobind::arg("c"), nanobind::arg("alpha"), nanobind::arg("beta"),
           nanobind::arg("gamma"), nanobind::arg("type"))
-      .def(nanobind::init<double3x3, SimulationBox::Type>())
-      .def_rw("type", &SimulationBox::type)
+      // A rectangular box reads the diagonal of its cell alone (the minimum image, the wrap): a tilted cell that is
+      // called rectangular has the images of another box.
+      .def(
+          "__init__",
+          [](SimulationBox* box, const double3x3& cell, SimulationBox::Type type)
+          {
+            if (type == SimulationBox::Type::Rectangular && !cellIsDiagonal(cell))
+            {
+              throw std::invalid_argument("SimulationBox: a cell with off-diagonal elements is not RECTANGULAR");
+            }
+            new (box) SimulationBox(cell, type);
+          })
+      .def_prop_rw(
+          "type", [](const SimulationBox& box) { return box.type; },
+          [](SimulationBox& box, SimulationBox::Type type)
+          {
+            if (type == SimulationBox::Type::Rectangular && !cellIsDiagonal(box.cell))
+            {
+              throw std::invalid_argument("SimulationBox: a cell with off-diagonal elements is not RECTANGULAR");
+            }
+            box.type = type;
+          })
       .def_ro("length_a", &SimulationBox::lengthA)
       .def_ro("length_b", &SimulationBox::lengthB)
       .def_ro("length_c", &SimulationBox::lengthC)
@@ -2615,6 +2640,12 @@ EXPAND_MODULE(MODULE_NAME)
              {
                // a molecule without atoms has no centre of mass (the geometric centre divided zero by zero)
                if (defined_atoms.empty()) throw std::invalid_argument("Component: defined_atoms must not be empty");
+               if (fugacity_coefficient.has_value() &&
+                   (!isFiniteValue(*fugacity_coefficient) || !(*fugacity_coefficient > 0.0)))
+               {
+                 throw std::invalid_argument(
+                     "Component: fugacity_coefficient must be positive (None for the equation of state)");
+               }
                for (const Atom& atom : defined_atoms)
                {
                  if (static_cast<std::size_t>(atom.type) >= force_field.pseudoAtoms.size())

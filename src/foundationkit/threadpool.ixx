@@ -199,7 +199,7 @@ class ThreadPool
         threads_.emplace_back(
             [&, id = current_id, init](const std::stop_token &stop_tok)
             {
-              is_worker_ = true;
+              worker_of_ = this;
               init(id);
               do
               {
@@ -387,7 +387,7 @@ class ThreadPool
   void wait_for_tasks()
   {
     // the task that calls it is in flight itself: a worker would wait for its own end
-    if (is_worker_) throw std::logic_error("ThreadPool: wait_for_tasks() called from a task of the pool");
+    if (worker_of_ == this) throw std::logic_error("ThreadPool: wait_for_tasks() called from a task of the pool");
     // Block while any task is still in flight. Waiting on the counter itself (rather than a
     // semaphore released by the workers) cannot leave a stale permit behind: a wake-up is only
     // meaningful if the counter actually changed, and the loop re-checks it.
@@ -420,7 +420,9 @@ class ThreadPool
   /// Set on the threads of the pool: a task they enqueue runs at once on the same thread. Queued, a task that waits
   /// for the tasks it enqueued (a nested parallel loop, a future it gets) blocked a worker that its own tasks may need,
   /// and with a single worker it waited for itself forever.
-  static inline thread_local bool is_worker_{false};
+  /// (The pool the thread works for, not a flag for all pools: a task of one pool that used a second pool was taken
+  /// for a worker of that one as well, and its wait for the tasks it had given it was refused as a wait for itself.)
+  static inline thread_local const ThreadPool *worker_of_{nullptr};
 
   std::size_t number_of_threads{0};
   ThreadingType threadingType{ThreadingType::Serial};
@@ -441,7 +443,7 @@ class ThreadPool
     // dropped task made the future throw broken_promise); the workers of a pool switched to serial afterwards
     // (they cannot be stopped while running) receive no more work
     std::optional<std::size_t> i_opt{};
-    if (threadingType == ThreadingType::ThreadPool && !is_worker_)
+    if (threadingType == ThreadingType::ThreadPool && worker_of_ != this)
       i_opt = priority_queue_.copy_front_and_rotate_to_back();
     if (!i_opt.has_value())
     {

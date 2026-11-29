@@ -31,7 +31,7 @@ void WriteLammpsData::update(std::size_t systemId, std::size_t currentCycle, std
                              std::span<const GroupState> groupData, std::span<const GroupState> frameworkGroupData,
                              const SimulationBox simulationBox, const ForceField forceField,
                              std::vector<std::size_t> numberOfIntegerMoleculesPerComponent,
-                             std::optional<Framework> framework)
+                             std::optional<Framework> framework, const PolymerLinkTable *polymerLinks)
 {
   if (sampleEvery == 0 || currentCycle % sampleEvery != 0) return;
   std::filesystem::create_directory("lammps");
@@ -42,7 +42,10 @@ void WriteLammpsData::update(std::size_t systemId, std::size_t currentCycle, std
   options.pairListFile = std::format("s{}.pairs", systemId);
   LAMMPS::ExportFiles files =
       LAMMPS::exportSystem(components, atomData, atomTags, atomDynamics, moleculeData, simulationBox, forceField,
-                           numberOfIntegerMoleculesPerComponent, framework, options, nullptr, groupData,
+                           numberOfIntegerMoleculesPerComponent, framework, options,
+                           // (the bonds a polymerization has made: without them the reacted system was written as
+                           // its monomers)
+                           polymerLinks != nullptr && !polymerLinks->empty() ? polymerLinks : nullptr, groupData,
                            frameworkGroupData);
 
   std::ofstream(std::format("lammps/{}", options.dataFile), std::ios_base::out) << files.data;

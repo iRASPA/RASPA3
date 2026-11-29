@@ -6,6 +6,7 @@ import std;
 
 import archive;
 import double3;
+import double3x3;
 import double4;
 import atom;
 import molecule;
@@ -82,7 +83,7 @@ export struct PropertyMeanSquaredDisplacement
       throw std::runtime_error("PropertyMeanSquaredDisplacement: 'NumberOfBlockElementsMSD' must be at least 2\n");
   }
 
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};
 
   std::vector<std::size_t> numberOfMoleculesPerComponent;
   std::size_t numberOfComponents{0uz};
@@ -104,7 +105,17 @@ export struct PropertyMeanSquaredDisplacement
   std::vector<std::vector<std::vector<double3>>> blockDataMSDOnsager;
   std::vector<std::vector<std::vector<std::vector<double4>>>> msdOnsager;
 
-  void addSample(std::size_t currentCycle, std::vector<Molecule> &molecules);
+  // The positions the displacements are taken from: those of the molecules less the affine motion of the cell.
+  // A barostat (or a volume move) scales every centre of mass with the cell, about the origin: followed directly,
+  // an unwrapped position r picked up (h(t) h(t0)^-1 - 1) r, a displacement that is no diffusion and grows with the
+  // distance the molecule has wandered from the origin (and, summed over a component, an extensive artefact in the
+  // collective displacement). Between two samples the tracked position moves by r(t) - F r(t'), F = h(t) h(t')^-1
+  // the deformation of the cell; with a constant cell that is the plain displacement.
+  std::vector<double3> trackedPositions;
+  std::vector<double3> previousPositions;
+  double3x3 previousCell{};
+
+  void addSample(std::size_t currentCycle, std::vector<Molecule> &molecules, const double3x3 &cell);
 
   std::vector<std::vector<MeanSquaredDisplacementData>> result();
 

@@ -526,7 +526,19 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
       }
       std::size_t i = static_cast<std::size_t>(std::stoul(words[1]));
       std::size_t j = static_cast<std::size_t>(std::stoul(words[2]));
-      script.pairCoefficients[{std::min(i, j), std::max(i, j)}] = parseCoefficientLine(words, 3);
+      // 'pair_style hybrid/overlay' gives a pair one line per sub-style: the Van der Waals line and a Coulomb line
+      // ('pair_coeff 1 1 coul/long') that carries no coefficients. One entry per pair kept the last of them, and a
+      // Coulomb line after the Lennard-Jones one left the pair without its Lennard-Jones parameters (epsilon zero).
+      // The Coulomb sub-style is taken from the pair style itself: its line never replaces another.
+      CoefficientLine line = parseCoefficientLine(words, 3);
+      const std::pair<std::size_t, std::size_t> key{std::min(i, j), std::max(i, j)};
+      const auto existing = script.pairCoefficients.find(key);
+      if (existing != script.pairCoefficients.end() && line.style.starts_with("coul") &&
+          !existing->second.style.starts_with("coul"))
+      {
+        continue;
+      }
+      script.pairCoefficients[key] = std::move(line);
     }
     else if ((command == "bond_coeff" || command == "angle_coeff" || command == "dihedral_coeff" ||
               command == "improper_coeff") &&

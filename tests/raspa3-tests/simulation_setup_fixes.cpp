@@ -6,6 +6,7 @@
 import std;
 
 import double3;
+import double3x3;
 import atom;
 import pseudo_atom;
 import vdwparameters;
@@ -527,6 +528,32 @@ TEST(SIMULATION_SETUP_FIXES, monte_carlo_refuses_the_msd_with_moves_that_relocat
 
 // The Monte Carlo samples are cycles apart: with a time step of zero (the Monte Carlo drivers) the lags of the MSD are
 // in cycles, otherwise in picoseconds.
+// A barostat or a volume move scales the centres of mass with the cell, about the origin: that affine motion is no
+// displacement of a molecule. One that only follows the breathing cell has no mean-squared displacement, however far
+// from the origin it is (it had (L(t) / L(0) - 1)^2 r^2), and one that also moves has that of its own motion.
+TEST(SIMULATION_SETUP_FIXES, the_msd_leaves_out_the_affine_motion_of_the_cell)
+{
+  for (const double drift : {0.0, 0.25})
+  {
+    PropertyMeanSquaredDisplacement msd({1uz}, 1uz, 0.5, 25uz, 1uz, std::nullopt);
+    std::vector<Molecule> molecules(1);
+    double3 position(150.0, -80.0, 40.0);
+    double length = 20.0;
+    for (std::size_t cycle = 0uz; cycle <= 6uz; ++cycle)
+    {
+      molecules[0].centerOfMassPosition = position;
+      msd.addSample(cycle, molecules, double3x3(length, length, length));
+      // the cell breathes by a few percent and takes the molecule along; the molecule steps along x besides
+      const double newLength = 20.0 * (1.0 + 0.03 * std::sin(1.7 * static_cast<double>(cycle + 1)));
+      position = (newLength / length) * position + double3(drift, 0.0, 0.0);
+      length = newLength;
+    }
+    const auto result = msd.result();
+    ASSERT_FALSE(result[0].empty());
+    EXPECT_NEAR(result[0][0].xyz, drift * drift, 1.0e-9);
+  }
+}
+
 TEST(SIMULATION_SETUP_FIXES, the_msd_reports_its_lags_in_cycles_without_a_time_step)
 {
   for (const double timeStep : {0.0, 0.5})
@@ -537,7 +564,7 @@ TEST(SIMULATION_SETUP_FIXES, the_msd_reports_its_lags_in_cycles_without_a_time_s
     for (std::size_t cycle = 0uz; cycle <= 4uz; cycle += 2uz)
     {
       molecules[0].centerOfMassPosition = double3(static_cast<double>(cycle), 0.0, 0.0);
-      msd.addSample(cycle, molecules);
+      msd.addSample(cycle, molecules, double3x3(20.0, 20.0, 20.0));
     }
     const auto result = msd.result();
     ASSERT_FALSE(result[0].empty());

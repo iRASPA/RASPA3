@@ -284,10 +284,40 @@ std::vector<std::complex<double>> ewaldReciprocalCartesianMatrix(const System& s
           }
         }
 
-        // --- Pair term (uses q = k + G).
+      }
+    }
+  }
+
+
+  // The pair term, over q = k + G. Its set of wave vectors is that of the Fourier sum taken in q, not in G: the
+  // bounds of the sum centred on Gamma (|n_i| <= n_max,i, n^2 <= the integer cut-off, |G| below the cut-off) are
+  // applied to the indices n + k of q. Applied to G, they left out the shells of q the sum admits on the far side
+  // of k and kept those beyond it on the near side, so that D(k + b) was not D(k) and the two directions +q and -q
+  // differed at a zone boundary (most on a mesh or a path that is not folded into the first zone). At k = 0 the
+  // set is that of the self term, as the acoustic sum rule needs.
+  const double integerCutOff = static_cast<double>(reciprocalIntegerCutOffSquared);
+  const auto firstIndex = [](int maximum, double shift) { return static_cast<int>(std::ceil(-maximum - shift)); };
+  const auto lastIndex = [](int maximum, double shift) { return static_cast<int>(std::floor(maximum - shift)); };
+  for (int kx = firstIndex(kxMax, kFractional.x); !omitInter && kx <= lastIndex(kxMax, kFractional.x); ++kx)
+  {
+    for (int ky = firstIndex(kyMax, kFractional.y); ky <= lastIndex(kyMax, kFractional.y); ++ky)
+    {
+      for (int kz = firstIndex(kzMax, kFractional.z); kz <= lastIndex(kzMax, kFractional.z); ++kz)
+      {
+        const double nx = static_cast<double>(kx) + kFractional.x;
+        const double ny = static_cast<double>(ky) + kFractional.y;
+        const double nz = static_cast<double>(kz) + kFractional.z;
+        // (a relative margin: an index sum that is the integer cut-off itself at Gamma stays in)
+        if (nx * nx + ny * ny + nz * nz > integerCutOff * (1.0 + 1.0e-12))
+        {
+          continue;
+        }
+
+        const double3 gVector = twoPi * (static_cast<double>(kx) * aStar + static_cast<double>(ky) * bStar +
+                                         static_cast<double>(kz) * cStar);
         const double3 qVector = kCartesian + gVector;
         const double qSquared = double3::dot(qVector, qVector);
-        if (omitInter || qSquared < 1.0e-12 || qSquared >= reciprocalCutOffSquared)
+        if (qSquared < 1.0e-12 || qSquared >= reciprocalCutOffSquared)
         {
           continue;
         }

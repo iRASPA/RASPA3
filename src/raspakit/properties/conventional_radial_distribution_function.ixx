@@ -24,6 +24,11 @@ export struct PropertyConventionalRadialDistributionFunction
         sampleEvery(sampleEvery),
         writeEvery(writeEvery)
   {
+    // no bins or no range: the bin of a distance is its quotient by a width of zero (or of infinity), converted to
+    // an unsigned index
+    if (numberOfBins == 0uz || !(range > 0.0) || !(range < std::numeric_limits<double>::max()))
+      throw std::runtime_error("PropertyConventionalRadialDistributionFunction: the number of bins and the range must "
+                               "be positive (and the range finite)\n");
     // an interval of zero is a division by zero at the first sample
     if (sampleEvery == 0uz)
       throw std::runtime_error("PropertyConventionalRadialDistributionFunction: the sampling interval must be at least 1\n");
@@ -45,6 +50,11 @@ export struct PropertyConventionalRadialDistributionFunction
         pairWeight(numberOfPseudoAtoms * numberOfPseudoAtoms),
         pairWeightPerBlock(numberOfBlocks, std::vector<double>(numberOfPseudoAtoms * numberOfPseudoAtoms))
   {
+    // no bins or no range: the bin of a distance is its quotient by a width of zero (or of infinity), converted to
+    // an unsigned index
+    if (numberOfBins == 0uz || !(range > 0.0) || !(range < std::numeric_limits<double>::max()))
+      throw std::runtime_error("PropertyConventionalRadialDistributionFunction: the number of bins and the range must "
+                               "be positive (and the range finite)\n");
     // an interval of zero is a division by zero at the first sample
     if (sampleEvery == 0uz)
       throw std::runtime_error("PropertyConventionalRadialDistributionFunction: the sampling interval must be at least 1\n");

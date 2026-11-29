@@ -34,6 +34,7 @@ import property_simulationbox;
 import property_energy;
 import mc_moves;
 import system_preparation;
+import ideal_gas_reference;
 import mc_moves_hybridmc;
 import mc_moves_probabilities;
 import mc_moves_cputime;
@@ -272,7 +273,25 @@ void MonteCarlo::setup()
 
   // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
   // that are inserted, deleted or probed with configurational bias and were given none
-  Preparation::prepareSystems(systems);
+  // Systems that exchange their configurations by the parallel-tempering move are replicas of one system: across
+  // temperatures the swap of a flexible molecule that is inserted and deleted needs the ratio of its configuration
+  // integrals, which the replica drivers prepare and this one did not. Without it the swap refuses every such pair,
+  // and the move was a silent no-op (nothing constructed, nothing accepted).
+  const bool temperingSwaps =
+      systems.size() > 1uz &&
+      std::ranges::any_of(systems,
+                          [](const System& system)
+                          { return system.mc_moves_probabilities.getProbability(Move::Types::ParallelTempering) > 0.0; }) &&
+      std::ranges::all_of(systems, [&](const System& system)
+                          { return system.components.size() == systems.front().components.size(); });
+  if (temperingSwaps)
+  {
+    Preparation::prepareIdealGasReferences(systems);
+  }
+  else
+  {
+    Preparation::prepareSystems(systems);
+  }
 
   if (outputToFiles)
   {

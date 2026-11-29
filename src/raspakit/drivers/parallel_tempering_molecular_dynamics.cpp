@@ -218,6 +218,8 @@ void ParallelTemperingMolecularDynamics::setup()
 {
   for (System& system : systems)
   {
+    if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))
+      throw std::runtime_error(std::format("ParallelTemperingMolecularDynamics: {}\n", reason.value()));
     // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
     system.requireSupportedDynamicsConstraints();
     // the integrator evaluates the pair, Ewald and intramolecular forces only

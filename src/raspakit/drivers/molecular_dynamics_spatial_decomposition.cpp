@@ -747,6 +747,13 @@ void MolecularDynamicsSpatialDecomposition::setup()
       throw std::runtime_error(std::format("MolecularDynamicsSpatialDecomposition: system {} can not integrate {}\n",
                                            system_id, reason.value()));
     }
+    // as MolecularDynamics::setup: the MSD, VACF and end-to-end ACF follow the molecules by their index within a
+    // component (for systems built programmatically, which the input reader does not check)
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(false))
+    {
+      throw std::runtime_error(
+          std::format("MolecularDynamicsSpatialDecomposition: system {}: {}\n", system_id, reason.value()));
+    }
 
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
@@ -1451,6 +1458,8 @@ void MolecularDynamicsSpatialDecomposition::production()
     // at no cost. Only a mixture needs the exact
     // O(N^2) code for the per-pair split; that is sampled every 'PrintEvery' cycles. The pressure tensor comes
     // from the engine's virial every cycle in both cases (see molecularDynamicsStep).
+    // (Every 'PrintEvery' cycles at the least, and often enough for ten samples in each block: with blocks shorter
+    // than 'PrintEvery' most blocks had no sample at all, and the averages and their errors were written as zeros.)
     for (System& system : systems)
     {
       if (engineProvidesEnergyStatus(system))
@@ -1458,7 +1467,9 @@ void MolecularDynamicsSpatialDecomposition::production()
         system.currentEnergyStatus = energyStatusFromRunningEnergies(system);
         system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
       }
-      else if (currentCycle % printEvery == 0uz)
+      else if (currentCycle %
+                   std::max(1uz, std::min(printEvery, static_cast<std::size_t>(estimation.binSize / 10.0))) ==
+               0uz)
       {
         std::chrono::steady_clock::time_point time1 = std::chrono::steady_clock::now();
         system.currentEnergyStatus = system.computeMolecularPressure().first;
