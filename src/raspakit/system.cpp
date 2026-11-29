@@ -1633,7 +1633,7 @@ void System::computeTotalElectricField() noexcept
                                                  netChargeFramework, framework, frameworkAtomPositions);
 }
 
-std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
+std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetrize)
 {
   // Scratch buffer so molecular-pressure sampling does not mutate live MD site gradients.
   // Strain-derivative routines write intermolecular/framework forces here for the atomic-to-molecular
@@ -1813,7 +1813,9 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
           const Potentials::PairDerivatives<1> factors = Potentials::intraMolecularVDW<1>(
               forceField, scaling, double3::dot(dr, dr), static_cast<std::size_t>(atoms[A].type),
               static_cast<std::size_t>(atoms[B].type), pair14);
-          Interactions::accumulateStrainDerivative(pressureInfo.second, factors.firstDerivativeFactor * dr, shift);
+          // (the arm, the lattice vector of the image, in the rows and the gradient in the columns, as the
+          // centre-of-mass correction below: the two orders differ in the unsymmetrized tensor only)
+          Interactions::accumulateStrainDerivative(pressureInfo.second, shift, factors.firstDerivativeFactor * dr);
         });
     if (!forceField.useCharge) continue;
     component.intraMolecularPotentials.forEachCoulombPair(
@@ -1826,7 +1828,9 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
           const Potentials::PairDerivatives<1> factors = Potentials::intraMolecularCoulomb<1>(
               forceField, scaling, atoms[A].scalingCoulomb, atoms[B].scalingCoulomb, dr.length(), atoms[A].charge,
               atoms[B].charge);
-          Interactions::accumulateStrainDerivative(pressureInfo.second, factors.firstDerivativeFactor * dr, shift);
+          // (the arm, the lattice vector of the image, in the rows and the gradient in the columns, as the
+          // centre-of-mass correction below: the two orders differ in the unsymmetrized tensor only)
+          Interactions::accumulateStrainDerivative(pressureInfo.second, shift, factors.firstDerivativeFactor * dr);
         });
   }
 
@@ -1888,7 +1892,8 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
         *this, polarizationField, polarizationFieldStrain, polarizationComOffset, polarizationPolarizability);
 
     pressureInfo.first.polarizationEnergy = EnergyDuDlambda(polarizationEnergy, 0.0);
-    pressureInfo.second += polarizationStrain;
+    // (the routine stores dU/dF[j][m] with the moved coordinate j in the columns; the tensor here has it in the rows)
+    pressureInfo.second += polarizationStrain.transpose();
   }
 
   pressureInfo.first.sumTotal();
@@ -2007,6 +2012,12 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
   }
 
   pressureInfo.second = -(pressureInfo.second - correctionTerm);
+
+  // The cell rate V_g of an upper-triangular cell mode (hdot = V_g h, Rdot = V_g R at fixed orientations) has
+  // no (y, x) partner of its (x, y) entry, and its force is the entry of this tensor itself: the average with the
+  // transposed one differs from it by half the torque on the molecules, the work of which the conserved energy
+  // then lacks.
+  if (!symmetrize) return pressureInfo;
 
   double temp = 0.5 * (pressureInfo.second.ay + pressureInfo.second.bx);
   pressureInfo.second.ay = pressureInfo.second.bx = temp;

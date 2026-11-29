@@ -313,7 +313,7 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
     // half-box (Ewald is exact for any box at a half-box real-space cutoff).
     const double3 primitiveWidths = primitiveBox.perpendicularWidths();
     const double halfSmallestWidth =
-        0.5 * std::min({primitiveWidths.x, primitiveWidths.y, primitiveWidths.z}) - std::numeric_limits<double>::epsilon();
+        std::nextafter(0.5 * std::min({primitiveWidths.x, primitiveWidths.y, primitiveWidths.z}), 0.0);
     // A shorter Coulomb cutoff leaves the Hamiltonian as it is only for Ewald with automatic parameters, which are
     // re-derived for the primitive box below: an explicit alpha would lose accuracy at the shorter cutoff, and the
     // Wolf, DSF and shifted methods are a different potential at another cutoff. Those keep the simulation cell.
@@ -845,10 +845,20 @@ void Minimization::runPhase()
       }
       if (minimumImageHeldAtStart && !minimumImageHolds())
       {
+        // an automatic cutoff is half the width of the starting cell, and held from there: the first step that
+        // narrows the cell undercuts it, which the advice of a shorter cutoff did not tell
+        const bool automatic =
+            system.forceField.cutOffMoleculeVDWAutomatic ||
+            (system.framework.has_value() && system.forceField.cutOffFrameworkVDWAutomatic) ||
+            (system.forceField.useCharge && system.forceField.cutOffCoulombAutomatic);
         throw std::runtime_error(std::format(
             "Minimization system {}: the cell has become narrower than twice the cutoff at step {}; the pairs of "
-            "the molecules are summed over one image only. Use more unit cells or a shorter cutoff.\n",
-            systemIndex, iteration));
+            "the molecules are summed over one image only. {}\n",
+            systemIndex, iteration,
+            automatic ? "An automatic cutoff is half the width of the starting cell, which leaves a variable cell "
+                        "no room to contract: give the cutoffs explicitly (shorter than half the width the cell "
+                        "can reach), or use more unit cells."
+                      : "Use more unit cells or a shorter cutoff."));
       }
 
       if (iteration % std::max<std::size_t>(1, options.printEvery) == 0 || step.converged)

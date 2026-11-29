@@ -136,6 +136,11 @@ export class SpatialDecompositionForceEngine
   /// derivative of the potential energy, molecular center-of-mass convention, tail correction included).
   const double3x3& molecularPressureTensor() const { return pressureTensor; }
 
+  /// The same tensor before its off-diagonal pairs are averaged, the arm in the rows and the gradient in the
+  /// columns: the force on the cell rate of an upper-triangular cell mode, which has no transposed partner (the
+  /// antisymmetric part is the torque on the molecules; see System::computeMolecularPressure).
+  const double3x3& unsymmetrizedMolecularPressureTensor() const { return unsymmetrizedPressureTensor; }
+
   /// Whether the MD state is resident on the device (DeviceResident): the driver then integrates with
   /// residentVelocityVerlet and refreshes the host state with downloadResidentState when it needs it.
   bool usesResident() const { return residentEnabled; }
@@ -267,6 +272,7 @@ export class SpatialDecompositionForceEngine
   std::vector<double3x3> threadCorrection{};  ///< atomic-to-molecular virial correction per thread
   bool virialRequested{false};
   double3x3 pressureTensor{};
+  double3x3 unsymmetrizedPressureTensor{};
 
   // The bonded / exclusion work in units handed out through the team's work counter, so that it is done by
   // whichever threads are free (it overlaps with the FFTs of thread 0 when the mesh is in use). Small molecules

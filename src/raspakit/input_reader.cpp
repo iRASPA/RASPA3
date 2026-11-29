@@ -5964,13 +5964,27 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           std::abs(systems[i].forceField.cutOffCoulomb - systems[j].forceField.cutOffCoulomb) >
               1.0e-10 * std::max(1.0, systems[i].forceField.cutOffCoulomb))
       {
+        // (the identity change grows its partner species as well: a rigid or uncharged component that changes
+        // into a flexible charged one transfers that one, which the check of the moves of each component missed)
+        std::vector<bool> identityChangePartner(systems[i].components.size(), false);
         for (const Component& component : systems[i].components)
         {
-          const bool cbmcTransfer = std::ranges::any_of(
-              std::array{Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC,
-                         Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCBCFCMC,
-                         Move::Types::GibbsIdentityChangeCBMC},
-              [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+          if (!(component.mc_moves_probabilities.getProbability(Move::Types::GibbsIdentityChangeCBMC) > 0.0)) continue;
+          for (std::size_t partner : component.gibbsIdentityChanges)
+          {
+            if (partner < identityChangePartner.size()) identityChangePartner[partner] = true;
+          }
+        }
+        for (std::size_t componentId = 0; componentId != systems[i].components.size(); ++componentId)
+        {
+          const Component& component = systems[i].components[componentId];
+          const bool cbmcTransfer =
+              identityChangePartner[componentId] ||
+              std::ranges::any_of(
+                  std::array{Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC,
+                             Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCBCFCMC,
+                             Move::Types::GibbsIdentityChangeCBMC},
+                  [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
           const bool flexible = !component.rigid && component.atoms.size() > 1uz;
           const bool charged =
               std::ranges::any_of(component.atoms, [](const Atom& atom) { return atom.charge != 0.0; });

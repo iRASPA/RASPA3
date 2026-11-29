@@ -1634,17 +1634,23 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
 
   double smallest_perpendicular_width = std::min({perpendicularWidths.x, perpendicularWidths.y, perpendicularWidths.z});
 
+  // Just under half the smallest width, so that a pair at exactly half a width (two sites half a lattice vector
+  // apart) is outside it for both of its images. The next double below: subtracting the machine epsilon, the
+  // spacing of the doubles at one, changed nothing for a width above four Angstrom, where the spacing is larger,
+  // and such a pair was in or out by the rounding of its separation.
+  const double automaticCutOff = std::nextafter(0.5 * smallest_perpendicular_width, 0.0);
+
   const double oldCutOffFrameworkVDW = cutOffFrameworkVDW;
   const double oldCutOffMoleculeVDW = cutOffMoleculeVDW;
 
   if (cutOffFrameworkVDWAutomatic)
   {
-    cutOffFrameworkVDW = 0.5 * smallest_perpendicular_width - std::numeric_limits<double>::epsilon();
+    cutOffFrameworkVDW = automaticCutOff;
   }
 
   if (cutOffMoleculeVDWAutomatic)
   {
-    cutOffMoleculeVDW = 0.5 * smallest_perpendicular_width - std::numeric_limits<double>::epsilon();
+    cutOffMoleculeVDW = automaticCutOff;
   }
 
   // the shifts, tail corrections and switching constants were evaluated at the previous cut-offs
@@ -1655,7 +1661,7 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
 
   if (cutOffCoulombAutomatic)
   {
-    cutOffCoulomb = 0.5 * smallest_perpendicular_width - std::numeric_limits<double>::epsilon();
+    cutOffCoulomb = automaticCutOff;
   }
 
   // explicitly given 'EwaldParameters' are kept, also with an automatic Coulomb cutoff

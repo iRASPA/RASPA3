@@ -421,6 +421,21 @@ TEST(minimization_hessian_cross, bond_torsion_mm3)
       });
 }
 
+// An outer bond of no length has no direction: the gradients stay finite (0 * (0 / 0) was a NaN on all four atoms
+// and in the strain derivative).
+TEST(minimization_hessian_cross, bond_torsion_with_a_coincident_outer_atom_is_finite)
+{
+  const BondTorsionPotential potential({0, 1, 2, 3}, BondTorsionType::MM3, {2.0, 1.0, 0.5, 1.54});
+  const double3 b(0.0, 0.0, 0.0), c(1.5, 0.0, 0.0), d(2.0, 1.2, 0.4);
+  const auto [energy, gradients, strain] = potential.potentialEnergyGradientStrain(b, b, c, d);
+  EXPECT_TRUE(energy == energy);
+  for (const double3& gradient : gradients)
+  {
+    EXPECT_TRUE(gradient.x == gradient.x && gradient.y == gradient.y && gradient.z == gradient.z);
+  }
+  EXPECT_TRUE(strain.ax == strain.ax && strain.by == strain.by && strain.cz == strain.cz && strain.bx == strain.bx);
+}
+
 TEST(minimization_hessian_cross, bend_torsion_cvff)
 {
   Potentials::IntraMolecularPotentials potentials{};

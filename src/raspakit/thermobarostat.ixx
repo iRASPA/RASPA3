@@ -81,9 +81,20 @@ export struct Thermobarostat
   // Tuckerman et al., J. Phys. A 39, 5629 (2006): with the centre-of-mass momentum constrained to zero the MTK drive
   // samples V^(N-1) exp(-beta (U + P V)); the force d k_B T on the trace of the strain (and the potential
   // -k_B T ln V in the conserved energy) restores V^N
+  //
+  // Without a single coupled degree of freedom (N_f = 0: an empty box in MuPT, or one molecule whose centre of
+  // mass is held) there is no kinetic energy either, and the MTK term (3 / N_f) 2K, which averages to 3 k_B T for
+  // every N_f > 0 and pairs with the compressibility of the positions to give the volume element dV of x = ln V,
+  // is identically zero: the cell sampled V^-1 exp(-beta P V) dV for an empty box (not normalizable: it collapsed)
+  // and V^(N-1) for the single molecule. The mean of the term is applied as a force then, with its potential
+  // -k_B T ln V in the conserved energy.
+  std::size_t volumeMeasureDegreesOfFreedom() const
+  {
+    return centerOfMassConstraint + (translationalDegreesOfFreedom == 0 ? 3 : 0);
+  }
   double centerOfMassConstraintForce() const
   {
-    return static_cast<double>(centerOfMassConstraint) * Units::KB * temperature;
+    return static_cast<double>(volumeMeasureDegreesOfFreedom()) * Units::KB * temperature;
   }
   // the extended energy without the cell-measure potential (exact for the isotropic and the symmetric cell modes)
   double energy(double volume) const;

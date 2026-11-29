@@ -403,6 +403,72 @@ TEST(thermobarostat, upper_triangular_cells_carry_the_qr_measure_force_and_poten
               -2.0 * thermalEnergy * std::log(22.0 / 26.0), 1.0e-10);
 }
 
+// A rigid molecule without any mass has its velocity drawn with, and kicked by, a division by its mass: molecular
+// dynamics refuses it like a massless atom outside a rigid group (it was let through, and the infinite velocity went
+// into every energy and pressure of the system). A massless component that is defined but not present is no obstacle.
+TEST(molecular_dynamics, massless_rigid_molecules_are_refused)
+{
+  ForceField forceField({{"M", false, 0.0, 0.0, 0.0, 1, false}, {"O", false, 16.0, 0.0, 0.0, 8, false}},
+                        {{10.0, 2.5}, {80.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false,
+                        false, false);
+  const auto dimer = [&](const std::string& name, std::uint16_t type)
+  {
+    return Component(forceField, name, 64.0, 1.0e6, 0.02,
+                     {Atom({-0.5, 0.0, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                      Atom({0.5, 0.0, 0.0}, 0.0, 1.0, 0, type, 0, false, false)},
+                     ConnectivityTable(2), Potentials::IntraMolecularPotentials{}, 5, 21);
+  };
+  const Component massless = dimer("probe", 0);
+  const Component massive = dimer("oxygen", 1);
+  ASSERT_TRUE(massless.rigid);
+
+  const System present(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {massless, massive},
+                       {}, {1, 2}, 5);
+  ASSERT_TRUE(present.masslessFlexibleSiteReason().has_value());
+  EXPECT_NE(present.masslessFlexibleSiteReason()->find("probe"), std::string::npos);
+
+  const System absent(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {massless, massive},
+                      {}, {0, 2}, 5);
+  EXPECT_FALSE(absent.masslessFlexibleSiteReason().has_value());
+}
+
+// Without a coupled degree of freedom there is no kinetic energy, and the MTK term (3 / N_f) 2K that gives the
+// volume element of x = ln V (it averages to 3 k_B T for every N_f > 0) is identically zero: an empty box in MuPT
+// sampled V^-1 exp(-beta P V) dV and collapsed, one molecule with its centre of mass held V^0 instead of V^1. The
+// mean of the term is then applied as a force on the strain, with its potential -k_B T ln V in the conserved energy.
+TEST(thermobarostat, volume_measure_force_without_coupled_degrees_of_freedom)
+{
+  const double temperature = 320.0;
+  const double thermalEnergy = Units::KB * temperature;
+  const auto make = [&](std::size_t degreesOfFreedom, std::size_t constraint)
+  {
+    Thermobarostat state(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic, MonoclinicAngleType::Beta,
+                         temperature, 0.0, 0.002, degreesOfFreedom, 3, 1, 0.4);
+    state.centerOfMassConstraint = constraint;
+    return state;
+  };
+
+  // the usual cases are as they were: nothing without a constraint, d k_B T with one
+  EXPECT_DOUBLE_EQ(make(12, 0).centerOfMassConstraintForce(), 0.0);
+  EXPECT_DOUBLE_EQ(make(9, 3).centerOfMassConstraintForce(), 3.0 * thermalEnergy);
+  // an empty box: V^0 exp(-beta P V) dV in x = ln V needs the force 3 k_B T on the strain
+  EXPECT_DOUBLE_EQ(make(0, 0).centerOfMassConstraintForce(), 3.0 * thermalEnergy);
+  // one molecule, its centre of mass held: V^1
+  EXPECT_DOUBLE_EQ(make(0, 3).centerOfMassConstraintForce(), 6.0 * thermalEnergy);
+
+  // the conserved energy holds the potential of the force: G_epsilon = -dPhi/dEpsilon with V = V_0 exp(3 epsilon)
+  for (const auto& [degreesOfFreedom, constraint] :
+       {std::pair{0uz, 0uz}, std::pair{0uz, 3uz}, std::pair{9uz, 3uz}, std::pair{12uz, 0uz}})
+  {
+    const Thermobarostat state = make(degreesOfFreedom, constraint);
+    const double volume = 1234.0;
+    const double step = 1.0e-5;
+    const double derivative =
+        (state.energy(volume * std::exp(3.0 * step)) - state.energy(volume * std::exp(-3.0 * step))) / (2.0 * step);
+    EXPECT_NEAR(-derivative, state.centerOfMassConstraintForce(), 1.0e-6 * thermalEnergy);
+  }
+}
+
 TEST(thermobarostat, initialization_recomputes_mass_after_dof_constraint)
 {
   Thermobarostat state(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic,

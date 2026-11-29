@@ -264,9 +264,12 @@ static double sampleBendAngleRejection(const Potentials::PotentialTag &tag, Rand
     theta = std::numbers::pi * random.uniform();
     const double sinTheta = std::sin(theta);
     const double uniform = random.uniform();
-    if (!(uniform > 0.0)) break;
     if (!(sinTheta > 0.0)) continue;  // zero density at the pole
-    if (std::log(uniform) <= std::log(sinTheta) - beta * energy(theta) - logEnvelope) break;
+    // an angle of zero density (an infinite energy) is never accepted, also not by a uniform draw of exactly zero,
+    // whose logarithm would compare equal to the logarithm of that density
+    const double logDensity = std::log(sinTheta) - beta * energy(theta);
+    if (!(logDensity > -std::numeric_limits<double>::max())) continue;
+    if (!(uniform > 0.0) || std::log(uniform) <= logDensity - logEnvelope) break;
   }
   return theta;
 }

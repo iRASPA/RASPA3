@@ -812,6 +812,7 @@ RunningEnergy SpatialDecompositionForceEngine::finishStep(const System& system, 
     strain.cz -= tailCorrection;
 
     double3x3 tensor = -(strain - correction);
+    unsymmetrizedPressureTensor = tensor;
     double temp = 0.5 * (tensor.ay + tensor.bx);
     tensor.ay = tensor.bx = temp;
     temp = 0.5 * (tensor.az + tensor.cx);

@@ -107,7 +107,7 @@ export double3x3 computeMolecularKineticVirial(const System& system, BarostatCou
  * rigid groups is not corrected. Uses the current atom positions and the stored total atom gradients.
  */
 export double3x3 computeBarostatVirial(const System& system, const double3x3& molecularVirial,
-                                       BarostatCoupling coupling);
+                                       BarostatCoupling coupling, bool symmetrize = true);
 
 /**
  * Number of translational degrees of freedom the barostat couples to (the 'N_f' of the MTK equations), the

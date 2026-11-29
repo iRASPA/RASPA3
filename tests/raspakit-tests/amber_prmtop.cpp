@@ -647,6 +647,47 @@ TEST(amber_prmtop, periodic_coordinates_select_ewald)
   EXPECT_TRUE(std::filesystem::exists(output.path / "conversion_warnings.txt"));
 }
 
+// Coordinates wrapped atom by atom leave a molecule that straddles a boundary in two pieces, a bond as long as the
+// box: its atoms are joined along the bonds, as the LAMMPS reader does. And the velocities of a restart file, which
+// were read and dropped, go to the restart in Angstrom per picosecond (AMBER: per 1/20.455 ps).
+TEST(amber_prmtop, wrapped_molecules_are_joined_and_velocities_carried_over)
+{
+  std::string wrapped(inpcrdText);
+  const std::string carbonyl = "   1.5300000   0.0000000   0.0000000";
+  const std::size_t at = wrapped.find(carbonyl);
+  ASSERT_NE(at, std::string::npos);
+  wrapped.replace(at, carbonyl.size(), " -28.4700000   0.0000000   0.0000000");  // one box length down in x
+  if (wrapped.back() != '\n') wrapped += '\n';
+  for (std::size_t i = 0; i < 23; ++i)
+  {
+    wrapped += std::format("{:12.7f}{:12.7f}{:12.7f}", 0.01 * static_cast<double>(i + 1), -0.02, 0.03);
+    if (i % 2 == 1 || i == 22) wrapped += '\n';
+  }
+  wrapped += "  30.0000000  30.0000000  30.0000000  90.0000000  90.0000000  90.0000000\n";
+  TestFiles files(wrapped.c_str());
+  AMBER::ReadResult result = AMBER::readPrmtop(files.prmtop, files.inpcrd);
+
+  // the atom is back next to the methyl carbon it is bonded to, and its own neighbours stay with it
+  EXPECT_NEAR(result.positions[4][0], 1.53, 1e-6);
+  EXPECT_NEAR(result.positions[5][0], 2.1686472, 1e-6);
+  EXPECT_NEAR(result.positions[0][0], 0.0, 1e-9);
+
+  ASSERT_TRUE(result.restart.contains("Velocities"));
+  std::size_t numberOfVelocities = 0;
+  for (const auto& [name, list] : result.restart["Velocities"].items()) numberOfVelocities += list.size();
+  EXPECT_EQ(numberOfVelocities, 23uz);
+  bool found = false;
+  for (const auto& [name, list] : result.restart["Velocities"].items())
+  {
+    for (const auto& velocity : list)
+    {
+      EXPECT_NEAR(velocity[1].get<double>(), -0.02 * 20.455, 1e-9);
+      found = found || std::abs(velocity[0].get<double>() - 0.01 * 20.455) < 1e-9;
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
 // A short last line of a string section padded out with blanks to the full 80 columns: every blank slot after the
 // last name is padding (only the last slot was taken for padding, the other 16 for blank atom names, and the atom
 // count no longer matched).

@@ -27,8 +27,11 @@ std::string VanDerWaalsPotential::print() const
 
 double VanDerWaalsPotential::calculateEnergy(const double3 &posA, const double3 &posB) const
 {
+  // (a pair of no strength, and the floor of the separation: as CoulombPotential::calculateEnergy; 0 * inf and
+  // inf - inf were a NaN)
+  if (scaling == 0.0) return 0.0;
   const double3 dr = posA - posB;
-  const double rr = double3::dot(dr, dr);
+  const double rr = std::max(double3::dot(dr, dr), 1.0e-20);
   return scaling * parameters.potentialEnergyAtFullCoupling(rr);
 }
 

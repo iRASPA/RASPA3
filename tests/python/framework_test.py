@@ -376,6 +376,34 @@ class FlexibleFrameworks(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             self.framework(definition=rigid_with_groups)
+        # an atom of a pseudo-atom the force field does not have, no unit cells, a box without a volume (the
+        # constructor read past the pseudo-atoms and divided by the volume)
+        def atoms_of(atom_type: int) -> list[raspalib.Atom]:
+            return [raspalib.Atom(position=(0.4, 0.5, 0.5), charge=0.0, type=atom_type)]
+
+        def plain(**changes) -> raspalib.Framework:
+            arguments = dict(
+                force_field=chain_force_field(),
+                component_name="chain",
+                simulation_box=raspalib.SimulationBox(a=20.0, b=20.0, c=20.0),
+                space_group_hall_number=1,
+                defined_atoms=atoms_of(0),
+                number_of_unit_cells=(1, 1, 1),
+            )
+            arguments.update(changes)
+            return raspalib.Framework(**arguments)
+
+        self.assertEqual(len(plain().atoms), 1)
+        with self.assertRaisesRegex(ValueError, "pseudo-atoms"):
+            plain(defined_atoms=atoms_of(3))
+        with self.assertRaisesRegex(ValueError, "number_of_unit_cells"):
+            plain(number_of_unit_cells=(1, 0, 1))
+        with self.assertRaisesRegex(ValueError, "volume"):
+            plain(simulation_box=raspalib.SimulationBox(a=20.0, b=0.0, c=20.0))
+        # the dU/dlambda group of an atom indexes arrays of four groups
+        self.assertIsNotNone(raspalib.Atom(position=(0.0, 0.0, 0.0), group_id=4))
+        with self.assertRaisesRegex(ValueError, "group_id"):
+            raspalib.Atom(position=(0.0, 0.0, 0.0), group_id=5)
         beyond = raspalib.FrameworkDefinition(groups=[(raspalib.FrameworkGroupType.FIXED, [7])])
         with self.assertRaises(ValueError):
             self.framework(definition=beyond)

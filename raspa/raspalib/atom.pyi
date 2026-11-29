@@ -15,7 +15,7 @@ class Atom():
         molecule_id: int = 0,
         type: int = 0,
         component_id: int = 0,
-        group_id: bool = False,
+        group_id: int = 0,
         is_fractional: bool = False
     ) -> None:
         ...
@@ -31,7 +31,9 @@ class Atom():
             type: Integer atom-type identifier used by force-field logic.
                 Defaults to ``0``.
             component_id: Identifier of the parent component. Defaults to ``0``.
-            group_id: Identifier/flag for group membership. Defaults to ``0``.
+            group_id: The 1-based dU/dlambda group of the atom, at most 4;
+                ``0`` (the default) for an atom that is in none. A larger
+                value raises ``ValueError``.
             is_fractional: Whether ``position`` is provided in fractional
                 coordinates instead of Cartesian coordinates. Defaults to ``0``
                 (``False``).

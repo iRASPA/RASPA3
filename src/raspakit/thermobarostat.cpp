@@ -310,7 +310,8 @@ double Thermobarostat::barostatKineticEnergy() const
 double Thermobarostat::energy(double volume) const
 {
   double result = pressure * volume + barostatKineticEnergy() -
-                  static_cast<double>(centerOfMassConstraint) / 3.0 * Units::KB * temperature * std::log(volume);
+                  static_cast<double>(volumeMeasureDegreesOfFreedom()) / 3.0 * Units::KB * temperature *
+                      std::log(volume);
   for (std::size_t i = 0; i != chainLength; ++i)
     result += 0.5 * chainMass[i] * chainVelocity[i] * chainVelocity[i] +
               chainDegreesOfFreedom[i] * chainPosition[i];

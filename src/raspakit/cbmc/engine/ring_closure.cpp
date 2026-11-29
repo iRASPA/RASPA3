@@ -65,7 +65,54 @@ class RingSampler
     monitoredCenters_.reserve(ring_.monitoredChiralCenters.size());
     for (const ChiralCenter &center : ring_.monitoredChiralCenters)
     {
-      monitoredCenters_.push_back({&center.ids, CBMC::chiralSignedVolume(center.ids, component.atoms)});
+      monitoredCenters_.push_back({center.ids, CBMC::chiralSignedVolume(center.ids, component.atoms)});
+    }
+
+    // A rigid unit of four or more atoms off one plane has a handedness as well, declared or not: a mirror image
+    // keeps every distance and angle of it (so neither the energy nor the constrained geometry tells), but it is
+    // not the unit, and no rotation of the rigid body takes the one into the other (the fit of its orientation for
+    // molecular dynamics has none to find; a chiral unit became its enantiomer). One quadruple of each unit placed
+    // in this step is monitored like a declared centre, which keeps the mirror images of the seed and the moves of
+    // the walk to those that leave the unit as it is.
+    std::vector<bool> placed(component.atoms.size(), false);
+    for (std::size_t atom : step.nextBeads) placed[atom] = true;
+    placed[step.currentBead] = true;
+    if (step.previousBead.has_value()) placed[step.previousBead.value()] = true;
+    for (const auto &fragment : component.fragmentGraph.fragments)
+    {
+      if (!fragment.isRigidBody()) continue;
+      std::vector<std::size_t> atoms;
+      for (std::size_t atom : fragment.atoms)
+      {
+        if (atom < placed.size() && placed[atom]) atoms.push_back(atom);
+      }
+      if (atoms.size() < 4) continue;
+      // the quadruple of the largest volume from the first atom and its two farthest-apart partners: any with a
+      // volume well off zero will do
+      double scale = 0.0;
+      for (std::size_t atom : atoms)
+      {
+        scale = std::max(scale, (component.atoms[atom].position - component.atoms[atoms[0]].position).length());
+      }
+      std::array<std::size_t, 4> best{};
+      double bestVolume = 0.0;
+      for (std::size_t i = 1; i < atoms.size(); ++i)
+      {
+        for (std::size_t j = i + 1; j < atoms.size(); ++j)
+        {
+          for (std::size_t k = j + 1; k < atoms.size(); ++k)
+          {
+            const std::array<std::size_t, 4> ids{atoms[0], atoms[i], atoms[j], atoms[k]};
+            const double volume = CBMC::chiralSignedVolume(ids, component.atoms);
+            if (std::abs(volume) > std::abs(bestVolume))
+            {
+              bestVolume = volume;
+              best = ids;
+            }
+          }
+        }
+      }
+      if (std::abs(bestVolume) > 1.0e-6 * scale * scale * scale) monitoredCenters_.push_back({best, bestVolume});
     }
   }
 
@@ -314,7 +361,7 @@ class RingSampler
   {
     for (const auto &[ids, referenceVolume] : monitoredCenters_)
     {
-      if (CBMC::chiralSignedVolume(*ids, chain_) * referenceVolume < 0.0) return false;
+      if (CBMC::chiralSignedVolume(ids, chain_) * referenceVolume < 0.0) return false;
     }
     return true;
   }
@@ -527,7 +574,7 @@ class RingSampler
   std::optional<double3> frameAxis_{};
   /// The normal of the plane of an anchored ring's unit that is not on one line.
   std::optional<double3> framePlaneNormal_{};
-  std::vector<std::pair<const std::array<std::size_t, 4> *, double>> monitoredCenters_{};
+  std::vector<std::pair<std::array<std::size_t, 4>, double>> monitoredCenters_{};
   double currentEnergy_{0.0};
 
   MoveStatistics<double> &displacementStats_;

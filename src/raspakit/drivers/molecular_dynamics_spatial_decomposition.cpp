@@ -409,7 +409,12 @@ RunningEnergy engineThermobarostatVelocityVerlet(System& system, ForceEngine& en
   // of the thermostatted velocities (it commutes with the barostat chain, which sees the cell only).
   if (thermostat && system.thermostat->isLangevin()) SpatialDecompositionIntegrator::langevinHalfStep(system);
 
-  const double3x3 pressureBefore = computeBarostatVirial(system, engine.molecularPressureTensor(), coupling);
+  // an upper-triangular cell rate is driven by the unsymmetrized virial (see System::computeMolecularPressure)
+  const bool symmetricVirial = barostat.cellType != CellMinimizationType::RegularUpperTriangle &&
+                               barostat.cellType != CellMinimizationType::MonoclinicUpperTriangle;
+  const double3x3 pressureBefore = computeBarostatVirial(
+      system, symmetricVirial ? engine.molecularPressureTensor() : engine.unsymmetrizedMolecularPressureTensor(),
+      coupling, symmetricVirial);
   // one pass: the centre-of-mass velocities of the molecules and their kinetic virial (molecular coupling), the
   // kinetic energies for the thermostat
   forEachRange(engine, w,
@@ -532,7 +537,9 @@ RunningEnergy engineThermobarostatVelocityVerlet(System& system, ForceEngine& en
     energies.translationalKineticEnergy = translational;
     energies.rotationalKineticEnergy = rotational;
   }
-  const double3x3 pressureAfter = computeBarostatVirial(system, engine.molecularPressureTensor(), coupling);
+  const double3x3 pressureAfter = computeBarostatVirial(
+      system, symmetricVirial ? engine.molecularPressureTensor() : engine.unsymmetrizedMolecularPressureTensor(),
+      coupling, symmetricVirial);
   const double3x3 kineticAfter = molecular ? w.totalVirial() : computeMolecularKineticVirial(system, coupling);
   if (molecularDynamicsUsesIsotropicBarostat(barostat.ensemble))
   {

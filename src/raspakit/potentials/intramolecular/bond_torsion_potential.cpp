@@ -172,8 +172,10 @@ std::tuple<double, std::array<double3, 4>, double3x3> BondTorsionPotential::pote
   double3 dtB = dtA * (d - 1.0) + e * dtD;
   double3 dtC = -dtD * (e + 1.0) - d * dtA;
 
-  double3 Dab_unit = Dab / rab;
-  double3 Ddc_unit = Ddc / rcd;
+  // (an outer bond of no length has no direction: zero, as the collinear arms above; 0 / 0 was a NaN that the
+  // zero stretch factors of the outer bonds did not remove)
+  double3 Dab_unit = rab > 0.0 ? Dab / rab : double3(0.0, 0.0, 0.0);
+  double3 Ddc_unit = rcd > 0.0 ? Ddc / rcd : double3(0.0, 0.0, 0.0);
 
   double3 du_da = DCos * dtA - gamsa * Dab_unit;
   double3 du_db = DCos * dtB + gamsb * Dcb_unit + gamsa * Dab_unit;

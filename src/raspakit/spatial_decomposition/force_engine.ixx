@@ -76,6 +76,15 @@ export class ForceEngine
                       implementation);
   }
 
+  /// The same tensor before its off-diagonal pairs are averaged (see
+  /// SpatialDecompositionForceEngine::unsymmetrizedMolecularPressureTensor).
+  const double3x3& unsymmetrizedMolecularPressureTensor() const
+  {
+    return std::visit(
+        [](const auto& engine) -> const double3x3& { return engine.unsymmetrizedMolecularPressureTensor(); },
+        implementation);
+  }
+
   /// Whether the engine integrates on the device with the MD state resident there (see
   /// SpatialDecompositionForceEngine::usesResident).
   bool usesResident() const

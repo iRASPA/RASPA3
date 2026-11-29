@@ -344,7 +344,8 @@ double3x3 computeMolecularKineticVirial(const System& system, BarostatCoupling c
   return stress;
 }
 
-double3x3 computeBarostatVirial(const System& system, const double3x3& molecularVirial, BarostatCoupling coupling)
+double3x3 computeBarostatVirial(const System& system, const double3x3& molecularVirial, BarostatCoupling coupling,
+                                bool symmetrize)
 {
   // sum_k (R_k - R_com) outer G_k over the coupled points k of every non-rigid molecule, G the total
   // gradient (minus the force) on the point; the virial is the molecular one minus this sum. Rows are the
@@ -433,6 +434,8 @@ double3x3 computeBarostatVirial(const System& system, const double3x3& molecular
   // (its antisymmetric part, the torques on the molecules, is what the conversion term also carries), so
   // the result is symmetrized as well.
   double3x3 virial = molecularVirial - armGradient;
+  // (an upper-triangular cell mode takes the tensor as it is: see System::computeMolecularPressure)
+  if (!symmetrize) return virial;
   double temp = 0.5 * (virial.ay + virial.bx);
   virial.ay = virial.bx = temp;
   temp = 0.5 * (virial.az + virial.cx);

@@ -264,6 +264,16 @@ void addPeriodicTermCellCorrection(GeneralizedHessian& hessian, const Minimizati
     }
   }
 }
+
+// Whether a minimum-image separation differs from the stored one by a lattice vector. The difference is either a
+// lattice vector or the round-off of the triclinic wrap (cell * (inverseCell * dr) returns dr only to a few ULP when
+// no image is taken), so it is decided in lattice coordinates rather than by comparing to zero: an exact comparison
+// reported every pair in a cell whose lengths are not powers of two as an image pair.
+bool isPeriodicImageShift(const SimulationBox& simulationBox, const double3& difference)
+{
+  const double3 s = simulationBox.inverseCell * difference;
+  return std::abs(s.x) > 0.5 || std::abs(s.y) > 0.5 || std::abs(s.z) > 0.5;
+}
 }  // namespace
 
 RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
@@ -789,7 +799,7 @@ RunningEnergy Interactions::computeIntraMolecularVanDerWaalsHessian(
       // The pair is at the minimum image, which for a molecule reaching past half the box is another image of B
       // than the stored one: the affine cell derivatives, built from the stored positions, miss that shift.
       const double3 storedSeparation = atom_molecule_span[A].position - atom_molecule_span[B].position;
-      const bool shifted = !cellLayout.empty() && double3::dot(dr - storedSeparation, dr - storedSeparation) > 0.0;
+      const bool shifted = !cellLayout.empty() && isPeriodicImageShift(simulationBox, dr - storedSeparation);
       if (semiFlexible)
       {
         if (shifted)
@@ -893,7 +903,7 @@ RunningEnergy Interactions::computeIntraMolecularCoulombHessian(
       // The pair is at the minimum image, which for a molecule reaching past half the box is another image of B
       // than the stored one: the affine cell derivatives, built from the stored positions, miss that shift.
       const double3 storedSeparation = atom_molecule_span[A].position - atom_molecule_span[B].position;
-      const bool shifted = !cellLayout.empty() && double3::dot(dr - storedSeparation, dr - storedSeparation) > 0.0;
+      const bool shifted = !cellLayout.empty() && isPeriodicImageShift(simulationBox, dr - storedSeparation);
       if (semiFlexible)
       {
         if (shifted)

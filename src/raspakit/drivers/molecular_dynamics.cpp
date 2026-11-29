@@ -494,8 +494,11 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
     throw std::runtime_error(
         "[Molecular dynamics]: molecules with FIXED (constrained) bonds need 'BarostatCoupling' : \"Molecular\"\n");
   }
-  const double3x3 pressureBefore =
-      computeBarostatVirial(system, system.computeMolecularPressure().second, barostat.coupling);
+  // an upper-triangular cell rate is driven by the unsymmetrized virial (see System::computeMolecularPressure)
+  const bool symmetricVirial = barostat.cellType != CellMinimizationType::RegularUpperTriangle &&
+                               barostat.cellType != CellMinimizationType::MonoclinicUpperTriangle;
+  const double3x3 pressureBefore = computeBarostatVirial(
+      system, system.computeMolecularPressure(symmetricVirial).second, barostat.coupling, symmetricVirial);
 
   const double barostatKinetic = barostat.barostatKineticEnergy();
   const double chainScale = barostat.chainStep(barostatKinetic);
@@ -600,8 +603,8 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
   energies.rotationalKineticEnergy =
       Integrators::computeRotationalKineticEnergy(system.moleculeData, system.components, system.spanOfGroupData(),
                                                   system.framework, system.spanOfFrameworkGroupData());
-  const double3x3 pressureAfter =
-      computeBarostatVirial(system, system.computeMolecularPressure().second, barostat.coupling);
+  const double3x3 pressureAfter = computeBarostatVirial(
+      system, system.computeMolecularPressure(symmetricVirial).second, barostat.coupling, symmetricVirial);
   const double3x3 kineticAfter = computeMolecularKineticVirial(system, barostat.coupling);
   if (molecularDynamicsUsesIsotropicBarostat(barostat.ensemble))
   {

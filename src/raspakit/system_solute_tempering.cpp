@@ -8,6 +8,7 @@ import atom;
 import component;
 import double3;
 import forcefield;
+import vdwparameters;
 import framework;
 import property_loading;
 import interactions_ewald;
@@ -137,6 +138,27 @@ void System::copyInterpolationGridsFrom(const System& reference)
       interpolationGrids[type]->scaleEnergy(factor, forceField.energyOverlapCriteria);
     }
   }
+}
+
+bool System::canShareInterpolationGridsWith(const System& reference) const
+{
+  if (forceField.temperature == reference.forceField.temperature) return true;
+  return std::ranges::none_of(forceField.data, [](const VDWParameters& parameter)
+                              { return parameter.type == VDWParameters::Type::FeynmannHibbs; });
+}
+
+void System::shareOrCreateInterpolationGrids(const System& reference, std::ostream& stream)
+{
+  if (canShareInterpolationGridsWith(reference))
+  {
+    copyInterpolationGridsFrom(reference);
+    return;
+  }
+  // The grids of the reference hold its Feynman-Hibbs coefficients, at its temperature: copied, every replica of
+  // a temperature ladder moved in the framework potential of the first one. The force field of this system
+  // already carries its own solute-tempering scaling, so its grids need no rescaling.
+  externalFieldInterpolationGrid = reference.externalFieldInterpolationGrid;
+  createFrameworkInterpolationGrids(stream);
 }
 
 void System::rebuildConfigurationDerivedState()

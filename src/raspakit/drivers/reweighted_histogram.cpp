@@ -659,8 +659,17 @@ void ReweightedHistogram::setup()
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
   {
-    systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
-    systems[replicaId].interpolationGrids = systems.front().interpolationGrids;
+    // (a replica whose temperature-dependent potential differs from that of the first builds its own)
+    if (systems[replicaId].canShareInterpolationGridsWith(systems.front()))
+    {
+      systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
+      systems[replicaId].interpolationGrids = systems.front().interpolationGrids;
+    }
+    else
+    {
+      systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
+      systems[replicaId].createFrameworkInterpolationGrids(stream);
+    }
   }
 
   if (!resumedFromBinaryRestart && autoExternalPressures && numberOfPressures >= 3uz &&

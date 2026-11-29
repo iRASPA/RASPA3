@@ -1486,15 +1486,24 @@ EXPAND_MODULE(MODULE_NAME)
 
   nanobind::class_<Atom>(m, "Atom")
       .def(nanobind::init<>())
-      .def(nanobind::init<double3, double, double, std::uint32_t, std::uint16_t, std::uint8_t, std::uint8_t, std::uint8_t>(),
-           nanobind::arg("position"), 
-           nanobind::arg("charge") = 0.0,
-           nanobind::arg("scaling") = 1.0,
-           nanobind::arg("molecule_id") = 0, 
-           nanobind::arg("type") = 0, 
-           nanobind::arg("component_id") = 0,
-           nanobind::arg("group_id") = false, 
-           nanobind::arg("is_fractional") = false)
+      .def(
+          "__init__",
+          [](Atom* atom, double3 position, double charge, double scaling, std::uint32_t molecule_id,
+             std::uint16_t type, std::uint8_t component_id, std::uint8_t group_id, bool is_fractional)
+          {
+            // the group id is a 1-based index into the per-group dU/dlambda arrays (0: not tracked); the bit-field
+            // holds up to 15, and a larger one than there are groups indexed those arrays out of bounds
+            if (group_id > maximumNumberOfDUDlambdaGroups)
+            {
+              throw std::invalid_argument(std::format("Atom: group_id must be at most {} (0: no dU/dlambda group)",
+                                                      maximumNumberOfDUDlambdaGroups));
+            }
+            new (atom) Atom(position, charge, scaling, molecule_id, type, component_id, group_id,
+                            static_cast<std::uint8_t>(is_fractional));
+          },
+          nanobind::arg("position"), nanobind::arg("charge") = 0.0, nanobind::arg("scaling") = 1.0,
+          nanobind::arg("molecule_id") = 0, nanobind::arg("type") = 0, nanobind::arg("component_id") = 0,
+          nanobind::arg("group_id") = 0, nanobind::arg("is_fractional") = false)
       .def_prop_rw("position",
           [](const Atom &a) -> double3 { return a.position; },
           [](Atom &a, const double3 &value) { a.position = value; })
@@ -1951,6 +1960,26 @@ EXPAND_MODULE(MODULE_NAME)
             if (definition.has_value() && definition_file.has_value())
             {
               throw std::invalid_argument("Framework: give either a definition or a definition_file, not both");
+            }
+            // as for a component and a framework from a CIF file: the constructor reads the pseudo-atom of every
+            // atom, replicates the cell and divides by its volume without a check of its own
+            for (const Atom& atom : defined_atoms)
+            {
+              if (static_cast<std::size_t>(atom.type) >= force_field.pseudoAtoms.size())
+              {
+                throw std::invalid_argument(std::format("Framework: an atom has type {}, but the force field has "
+                                                        "{} pseudo-atoms",
+                                                        static_cast<std::size_t>(atom.type),
+                                                        force_field.pseudoAtoms.size()));
+              }
+            }
+            if (number_of_unit_cells.x < 1 || number_of_unit_cells.y < 1 || number_of_unit_cells.z < 1)
+            {
+              throw std::invalid_argument("Framework: number_of_unit_cells must be at least 1 in every direction");
+            }
+            if (!isFiniteValue(simulation_box.volume) || !(simulation_box.volume > 0.0))
+            {
+              throw std::invalid_argument("Framework: the simulation_box must have a positive, finite volume");
             }
             new (framework) Framework(force_field, component_name, simulation_box, space_group_hall_number,
                                       defined_atoms, number_of_unit_cells);

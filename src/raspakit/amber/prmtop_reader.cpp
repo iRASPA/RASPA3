@@ -873,6 +873,71 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
         "every atom pair",
         length, cutOff));
   }
+  else if (!positions.empty())
+  {
+    // A molecule that straddles a periodic boundary is broken in two when the coordinates were wrapped atom by
+    // atom (a restart imaged by another program, or converted from one): its centre of mass and internal geometry
+    // come out wrong, a bond across the box as long as the box. As the LAMMPS reader, its atoms are joined along
+    // the bonds, each put at the nearest image of the atom it is bonded to (a bond is far shorter than half the
+    // box), which leaves a molecule written whole as it is.
+    const double toRadians = std::numbers::pi / 180.0;
+    const double cosAlpha = std::cos(boxAngles[0] * toRadians);
+    const double cosBeta = std::cos(boxAngles[1] * toRadians);
+    const double cosGamma = std::cos(boxAngles[2] * toRadians);
+    const double sinGamma = std::sin(boxAngles[2] * toRadians);
+    // the cell vectors a = (lx, 0, 0), b = (xy, ly, 0), c = (xz, yz, lz)
+    const double lx = boxLengths[0];
+    const double xy = boxLengths[1] * cosGamma;
+    const double ly = boxLengths[1] * sinGamma;
+    const double xz = boxLengths[2] * cosBeta;
+    const double yz = ly != 0.0 ? boxLengths[2] * (cosAlpha - cosBeta * cosGamma) / sinGamma : 0.0;
+    const double lzSquared = boxLengths[2] * boxLengths[2] - xz * xz - yz * yz;
+    const double lz = lzSquared > 0.0 ? std::sqrt(lzSquared) : 0.0;
+    if (lx > 0.0 && ly > 0.0 && lz > 0.0)
+    {
+      auto nearestImage = [&](std::array<double, 3> d)
+      {
+        const double sz = std::round(d[2] / lz);
+        d[0] -= sz * xz;
+        d[1] -= sz * yz;
+        d[2] -= sz * lz;
+        const double sy = std::round(d[1] / ly);
+        d[0] -= sy * xy;
+        d[1] -= sy * ly;
+        d[0] -= std::round(d[0] / lx) * lx;
+        return d;
+      };
+      std::vector<std::vector<std::size_t>> neighbours(positions.size());
+      for (const std::array<std::size_t, 2>& bond : allBonds)
+      {
+        if (bond[0] >= positions.size() || bond[1] >= positions.size()) continue;
+        neighbours[bond[0]].push_back(bond[1]);
+        neighbours[bond[1]].push_back(bond[0]);
+      }
+      std::vector<bool> visited(positions.size(), false);
+      std::vector<std::size_t> queue;
+      for (std::size_t start = 0; start < positions.size(); ++start)
+      {
+        if (visited[start]) continue;
+        visited[start] = true;
+        queue.assign(1, start);
+        for (std::size_t head = 0; head < queue.size(); ++head)
+        {
+          const std::size_t atom = queue[head];
+          for (std::size_t next : neighbours[atom])
+          {
+            if (visited[next]) continue;
+            visited[next] = true;
+            const std::array<double, 3> d = nearestImage({positions[next][0] - positions[atom][0],
+                                                          positions[next][1] - positions[atom][1],
+                                                          positions[next][2] - positions[atom][2]});
+            for (std::size_t k = 0; k < 3; ++k) positions[next][k] = positions[atom][k] + d[k];
+            queue.push_back(next);
+          }
+        }
+      }
+    }
+  }
   result.boxLengths = boxLengths;
   result.boxAngles = boxAngles;
   result.positions = positions;
@@ -1271,6 +1336,25 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
           list.push_back({p[0], p[1], p[2]});
         }
       restart[component.name] = list;
+    }
+    // The velocities of a restart file, in the same order, next to the positions: molecular dynamics starts from
+    // them (they were read and dropped). AMBER has them in Angstrom per 1/20.455 ps.
+    if (coordinates && coordinates->velocities.size() == positions.size())
+    {
+      constexpr double perPicosecond = 20.455;
+      nlohmann::json velocities = nlohmann::json::object();
+      for (const ReadComponent& component : result.components)
+      {
+        nlohmann::json list = nlohmann::json::array();
+        for (std::size_t first : component.firstAtoms)
+          for (std::size_t k = 0; k < component.atomsPerMolecule; ++k)
+          {
+            const std::array<double, 3>& v = coordinates->velocities[first + k];
+            list.push_back({v[0] * perPicosecond, v[1] * perPicosecond, v[2] * perPicosecond});
+          }
+        velocities[component.name] = list;
+      }
+      restart["Velocities"] = velocities;
     }
     result.restart = restart;
   }

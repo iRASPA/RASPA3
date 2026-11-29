@@ -332,6 +332,66 @@ TEST(MC_strain_tensor, Test_fixed_10_CO2_molecular_pressure_FD_com_scaling)
   EXPECT_NEAR(analyticExcessPressure, fdExcessPressure, tolerance) << "Molecular excess pressure disagrees with -dU/dV";
 }
 
+// The cell rate of an upper-triangular cell mode has no transposed partner: its force is the entry of the molecular
+// virial itself, the derivative of the energy under the shear that moves the centres of mass (and the cell) along
+// one coordinate in proportion to another, at fixed orientations. The (x, y) and (y, x) entries differ by the torque
+// on the molecules, so their average, which the symmetric cell modes and the reported pressure take, is the
+// derivative of neither shear.
+TEST(MC_strain_tensor, Test_rigid_CO2_unsymmetrized_molecular_virial_FD_shear)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  useSecondOrderTaylorShiftedLennardJones(forceField);
+  forceField.useCharge = false;
+  forceField.omitEwaldFourier = true;
+  Component c = Component::makeCO2(forceField, 0, true);
+  System system = System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {c}, {}, {6}, 5);
+
+  // close pairs of molecules at skew orientations: large torques
+  std::span<Atom> atomData = system.spanOfMoleculeAtoms();
+  const std::array<double3, 6> centers{double3(10.0, 10.0, 10.0), double3(13.2, 10.9, 10.4), double3(11.1, 13.6, 12.2),
+                                       double3(14.0, 14.2, 9.1),  double3(9.2, 12.4, 14.0),  double3(12.6, 9.0, 13.5)};
+  const std::array<double3, 6> axes{double3(1.0, 0.2, -0.3), double3(-0.4, 1.0, 0.5), double3(0.3, -0.6, 1.0),
+                                    double3(1.0, 1.0, 0.1),  double3(0.2, 0.9, -0.8), double3(-0.7, 0.1, 0.6)};
+  for (std::size_t m = 0; m < 6; ++m)
+  {
+    const double3 axis = axes[m].normalized();
+    atomData[3 * m + 0].position = centers[m] - 1.149 * axis;
+    atomData[3 * m + 1].position = centers[m];
+    atomData[3 * m + 2].position = centers[m] + 1.149 * axis;
+  }
+
+  const double3x3 symmetrized = system.computeMolecularPressure().second;
+  const double3x3 tensor = system.computeMolecularPressure(false).second;
+
+  const auto energyOfShear = [&](std::size_t column, std::size_t row, double epsilon)
+  {
+    double3x3 deformation = double3x3::identity();
+    deformation.mm[column][row] += epsilon;
+    const SimulationBox box(deformation * system.simulationBox.cell);
+    const auto scaled = system.scaledCenterOfMassPositions(system.simulationBox, box);
+    return Interactions::computeInterMolecularEnergy(system.forceField, box, scaled.second).potentialEnergy();
+  };
+
+  double largestAsymmetry = 0.0;
+  double scale = 0.0;
+  for (std::size_t column = 0; column != 3; ++column)
+  {
+    for (std::size_t row = 0; row != 3; ++row)
+    {
+      const double step = 1.0e-6;
+      const double derivative = (energyOfShear(column, row, step) - energyOfShear(column, row, -step)) / (2.0 * step);
+      scale = std::max(scale, std::abs(derivative));
+      EXPECT_NEAR(tensor.mm[column][row], -derivative, 1.0e-6 * std::max(1.0, std::abs(derivative)))
+          << "column " << column << " row " << row;
+      EXPECT_NEAR(symmetrized.mm[column][row], 0.5 * (tensor.mm[column][row] + tensor.mm[row][column]),
+                  1.0e-10 * std::max(1.0, std::abs(derivative)));
+      largestAsymmetry = std::max(largestAsymmetry, std::abs(tensor.mm[column][row] - tensor.mm[row][column]));
+    }
+  }
+  // the torques are there: the test tells the two orders of the indices apart
+  EXPECT_GT(largestAsymmetry, 1.0e-3 * scale);
+}
+
 TEST(MC_strain_tensor, Test_fixed_10_CO2_in_Box_inter_no_fourier)
 {
   double tolerance = 1e-4;

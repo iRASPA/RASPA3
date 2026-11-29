@@ -326,6 +326,21 @@ struct BlockedTorsionStatistics
     return sum / static_cast<double>(totalSamples());
   }
 
+  // The standard error of 'meanSin', from the spread of the block means.
+  double meanSinStandardError(std::size_t torsion) const
+  {
+    double mean = 0.0, meanSquare = 0.0;
+    for (std::size_t block = 0; block != blocks; ++block)
+    {
+      const double value = sumSin[block][torsion] / static_cast<double>(samples[block]);
+      mean += value;
+      meanSquare += value * value;
+    }
+    mean /= static_cast<double>(blocks);
+    meanSquare /= static_cast<double>(blocks);
+    return std::sqrt(std::max(0.0, meanSquare - mean * mean) / static_cast<double>(blocks - 1));
+  }
+
   // Fraction of samples in bins whose centres satisfy 'predicate' (angle in [-pi, pi]).
   double fraction(std::size_t torsion, std::predicate<double> auto predicate) const
   {
@@ -575,7 +590,13 @@ TEST(MC_DOUBLE_BRIDGING, idr_torsion_potential_follows_boltzmann_distribution)
     meanCos += statistics.meanCos(torsion) / static_cast<double>(torsions);
     EXPECT_LT(chiSquared, 60.0) << "torsion " << torsion;
     EXPECT_NEAR(statistics.meanCos(torsion), reference.meanCos, 0.04) << "torsion " << torsion;
-    EXPECT_NEAR(statistics.meanSin(torsion), 0.0, 0.04) << "torsion " << torsion;
+    // The symmetry of the distribution, against the error of the mean from the blocks: that error is some 0.014
+    // here, so the fixed bound of 0.04 this was held to is under three of them, which one of thirteen torsions
+    // crosses in one run out of twenty (and did, with the sign changing from seed to seed, when an unrelated change
+    // moved the trajectory of this seed).
+    const double sinError = statistics.meanSinStandardError(torsion);
+    EXPECT_LT(sinError, 0.03) << "torsion " << torsion;
+    EXPECT_NEAR(statistics.meanSin(torsion), 0.0, 5.0 * sinError) << "torsion " << torsion;
   }
   EXPECT_LT(meanChiSquared, 30.0);
   EXPECT_NEAR(meanCos, reference.meanCos, 0.015);

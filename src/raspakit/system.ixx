@@ -1092,6 +1092,12 @@ export struct System
    * scaling, so it is shared as is. The running energies are not recomputed.
    */
   void copyInterpolationGridsFrom(const System& reference);
+  // Whether the grids of 'reference' tabulate the framework interaction of this system as well. They do not when
+  // a Van der Waals potential depends on the temperature (Feynman-Hibbs) and the two are at different
+  // temperatures: such a replica builds its own grids (createFrameworkInterpolationGrids).
+  bool canShareInterpolationGridsWith(const System& reference) const;
+  // The grids of a replica: copied from the reference when they can be shared, and its own otherwise.
+  void shareOrCreateInterpolationGrids(const System& reference, std::ostream& stream);
 
   /**
    * \brief Recomputes everything derived from the configuration after the atoms/molecules were
@@ -1176,11 +1182,37 @@ export struct System
   /// with an inverse mass of zero the distance constraints leave it where it is: it stays fixed in space while the
   /// atoms bound to it are held at their distance from that point, its force is dropped, and its three degrees of
   /// freedom still count for the temperature.
+  ///
+  /// The same holds for a body without any mass: a rigid molecule or a rigid group of massless sites only (its
+  /// velocity is drawn with, and kicked by, a division by its mass, and the infinite velocity spreads to every
+  /// pressure and energy of the system), and a mobile framework site without mass (never kicked, while counted with
+  /// three degrees of freedom).
   std::optional<std::string> masslessFlexibleSiteReason() const
   {
-    for (const Component& component : components)
+    for (std::size_t componentId = 0; componentId != components.size(); ++componentId)
     {
-      if (component.rigid) continue;
+      const Component& component = components[componentId];
+      if (component.rigid)
+      {
+        // (a massless probe that is defined but never present, as for Widom insertions, is not integrated)
+        const bool present = (componentId < numberOfMoleculesPerComponent.size() &&
+                              numberOfMoleculesPerComponent[componentId] > 0) ||
+                             component.swappable;
+        if (present && !(component.totalMass > 0.0))
+        {
+          return std::format("the rigid molecules of component '{}', which have no mass", component.name);
+        }
+        continue;
+      }
+      for (const auto& fragment : component.fragmentGraph.fragments)
+      {
+        if (fragment.isRigidBody() && !(fragment.mass > 0.0))
+        {
+          return std::format("a rigid group of component '{}', the atoms of which have no mass (put them in a "
+                             "rigid group with the atoms that carry them)",
+                             component.name);
+        }
+      }
       for (std::size_t i = 0; i < component.atoms.size(); ++i)
       {
         if (component.rigidFragmentContaining(i).has_value()) continue;
@@ -1190,6 +1222,27 @@ export struct System
               "atom {} of component '{}', which has no mass and is not part of a rigid group (put it in a rigid "
               "group with the atoms that carry it, 'RigidBodies', or make the molecule rigid)",
               i, component.name);
+        }
+      }
+    }
+    if (framework.has_value() && framework->hasMobileAtoms())
+    {
+      for (const FrameworkGroup& group : framework->groups)
+      {
+        if (group.isRigidBody() && !(group.mass > 0.0))
+        {
+          return std::format("a rigid group of framework '{}', the atoms of which have no mass", framework->name);
+        }
+      }
+      const std::span<const Atom> frameworkAtoms = spanOfFrameworkAtoms();
+      for (std::size_t i = 0; i < frameworkAtoms.size(); ++i)
+      {
+        if (!framework->isFlexibleAtom(i)) continue;
+        if (!(forceField.pseudoAtoms[static_cast<std::size_t>(frameworkAtoms[i].type)].mass > 0.0))
+        {
+          return std::format("atom {} of framework '{}', which is mobile and has no mass (fix it, or put it in a "
+                             "rigid group with the atoms that carry it)",
+                             i, framework->name);
         }
       }
     }
@@ -1821,7 +1874,11 @@ export struct System
    * forces (no intramolecular) into a scratch gradient buffer, then applies the atomic-to-molecular
    * virial correction. Does not mutate live AtomDynamics gradients used by MD.
    */
-  [[nodiscard]] std::pair<EnergyStatus, double3x3> computeMolecularPressure();
+  // 'symmetrize' averages the off-diagonal pairs of the tensor (the reported pressure and the symmetric cell
+  // modes). Without it the tensor is the derivative of the energy to the cell rate itself, element (row i, column
+  // j) for the rate that moves coordinate i along the arm j: its antisymmetric part holds the torques on the
+  // molecules, which the upper-triangular cell modes of the barostat have to see.
+  [[nodiscard]] std::pair<EnergyStatus, double3x3> computeMolecularPressure(bool symmetrize = true);
 
   /// True when the force-based RDF is enabled and should sample on this cycle.
   [[nodiscard]] bool forceBasedRDFSampleDue(std::size_t currentCycle) const;

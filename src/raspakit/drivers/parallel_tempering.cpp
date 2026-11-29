@@ -414,7 +414,8 @@ void ParallelTempering::setup()
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
   {
-    systems[replicaId].copyInterpolationGridsFrom(systems.front());
+    // (a replica whose temperature-dependent potential differs from that of the first builds its own)
+    systems[replicaId].shareOrCreateInterpolationGrids(systems.front(), stream);
   }
 }
 

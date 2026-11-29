@@ -58,7 +58,6 @@ bool sameHamiltonian(const ForceField& forceFieldA, const ForceField& forceField
   // ForceField::temperature is likewise the state point used to derive the pair coefficients;
   // temperature-dependent Hamiltonians still compare unequal through those derived coefficients.
   ForceField normalizedB = forceFieldB;
-  normalizedB.temperature = forceFieldA.temperature;
   if (forceFieldA.automaticEwald && forceFieldB.automaticEwald)
   {
     normalizedB.EwaldAlpha = forceFieldA.EwaldAlpha;
@@ -85,7 +84,12 @@ bool sameHamiltonian(const ForceField& forceFieldA, const ForceField& forceField
     vdwCutOffNormalized = vdwCutOffNormalized || normalizedB.cutOffFrameworkVDW != forceFieldA.cutOffFrameworkVDW;
     normalizedB.cutOffFrameworkVDW = forceFieldA.cutOffFrameworkVDW;
   }
+  // The parameters at the cut-off of A are derived at the temperature of B, and the temperature is taken out of the
+  // comparison only afterwards: derived at the temperature of A, the Feynman-Hibbs coefficients of B became those
+  // of A whenever the automatic cut-offs differed, and the swap of two different Hamiltonians was accepted with the
+  // rule for one.
   if (vdwCutOffNormalized) normalizedB.preComputeCutOffDependentParameters();
+  normalizedB.temperature = forceFieldA.temperature;
   return forceFieldA == normalizedB;
 }
 
