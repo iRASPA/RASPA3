@@ -731,3 +731,26 @@ TEST(MATHKIT_FIXES, polynomial_interpolation_through_one_point_has_no_error)
   EXPECT_EQ(y, 5.0);
   EXPECT_EQ(dy, 0.0);
 }
+
+// For z < 0 the series alternates; with large positive a and b its terms reach 1e14 before they fall, and the sum of
+// 1.7e-10 came out as 0.025. Pfaff's transformation gives a series of positive terms.
+TEST(MATHKIT_FIXES, hypergeometric_series_of_a_negative_argument_does_not_cancel)
+{
+  const double value = hypergeometric2F1(60.0, 60.0, 65.0, -0.5);
+  EXPECT_NEAR(value, 1.71637e-10, 1.0e-14);
+  // continuous across z = -1/2, where the transformation was already taken
+  EXPECT_NEAR(hypergeometric2F1(60.0, 60.0, 65.0, -0.500001), value, 1.0e-3 * value);
+  // and unchanged where the series was accurate
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 2.0, -0.5), std::log(1.5) / 0.5, 1.0e-13);
+}
+
+// The remainder is an int, but b times the quotient need not be.
+TEST(MATHKIT_FIXES, division_modulo_forms_its_product_in_64_bits)
+{
+  const std::pair<int, int> result = Ring::divisionModulo(-1500000000, 1200000000);
+  EXPECT_EQ(result.first, -2);
+  EXPECT_EQ(result.second, 900000000);
+  EXPECT_EQ(Ring::modulo(std::numeric_limits<int>::min(), 3), 1);
+  EXPECT_EQ(Ring::divisionModulo(7, -2), std::make_pair(-4, -1));
+  EXPECT_EQ(Ring::divisionModulo(-7, 2), std::make_pair(-4, 1));
+}

@@ -13,24 +13,28 @@ export import property_block_average;
 /**
  * \brief Gibbs-ensemble Widom-insertion statistics.
  *
- * Mirrors PropertyWidom, but the raw chemical potential terms include the fluctuating volume per
- * molecule of the Gibbs ensemble. The chemical potential and fugacity are non-linear functions of
- * the averaged terms, propagated through BlockAverage::statistics().
+ * Mirrors PropertyWidom: the raw terms are the insertion weight and the density N / V of the fluctuating
+ * box, and the chemical potential and fugacity are non-linear functions of the averaged terms, propagated
+ * through BlockAverage::statistics().
  */
 export struct PropertyGibbsWidom
 {
   PropertyGibbsWidom() = default;
 
   PropertyGibbsWidom(std::size_t numberOfBlocks)
-      : numberOfBlocks(numberOfBlocks), rosenbluthWeight(numberOfBlocks), chemicalPotentialTerms(numberOfBlocks)
+      : numberOfBlocks(numberOfBlocks), rosenbluthWeight(numberOfBlocks), chemicalPotentialTerms(numberOfBlocks),
+        volumeRosenbluthWeight(numberOfBlocks)
   {
   }
 
-  std::uint64_t versionNumber{1};
+  // 2: the terms hold <W> and <N / V> (they held <V W / N>, <W> and <V / N> over the non-empty samples)
+  // 3: <V W> added
+  std::uint64_t versionNumber{3};
 
   std::size_t numberOfBlocks;
   BlockAverage<double> rosenbluthWeight;
   BlockAverage<WidomData> chemicalPotentialTerms;
+  BlockAverage<double> volumeRosenbluthWeight;  ///< V W, for the Henry coefficient of a fluctuating box
 
   std::string writeAveragesRosenbluthWeightStatistics(double temperature, double volume,
                                                       std::optional<double> frameworkMass,
@@ -40,30 +44,17 @@ export struct PropertyGibbsWidom
 
   inline void addWidomSample(std::size_t blockIndex, double RosenbluthValue, std::size_t N, double V, double weight)
   {
-    // Deliberately V / N, NOT the textbook V / (N + 1) of Sindzingre et al. (1987) / Smit & Frenkel (1989):
-    //   1. V / (N + 1) only cancels the volume-fluctuation bias in a pure single-component closed NpT fluid where
-    //      <V> = (N + 1) / (beta P). Whenever V is fixed or set by a host framework or solvent (NVT, flexible-host
-    //      NpT, or a dilute solute in NpT), -ln(<V / (N + 1) W>) / beta is the forward step F(N + 1) - F(N) at
-    //      density (N + 1) / V rather than the box density N / V: at N = 1 it reports twice the fugacity (+ln 2 in
-    //      beta mu) and halves the Henry coefficient K_H = rho / f, whereas V / N gives F(1) - F(0) and the exact
-    //      Henry limit.
-    //   2. In an open or Gibbs box that visits N = 0, summing Q(N + 1, V) = (V / (N + 1)) Q(N, V) <W> from N = 0
-    //      omits the M = 0 state and gives <V / (N + 1) W> = (1 - P(N = 0)) / (beta f), which plateaus at a finite
-    //      fugacity 1 / (beta <V W>_0) instead of vanishing as f -> 0 (for boxes that empty frequently, see
-    //      PropertyWidom, whose <N / V> / <W> = beta f has no N = 0 boundary term).
-    // An empty box (N = 0) has no volume per molecule: it gives no chemical-potential sample (counted as one
-    // molecule, it gave V W, a finite fugacity for a box without molecules).
-    // The cycle counts for the block all the same (a sample of no weight): a dilute vapour box that is empty half
-    // of the time or more had too few samples for its block to take part in the statistics.
+    // <W> and <N / V> apart, the fugacity their ratio <N / V> / (beta <W>), as PropertyWidom takes it. In a box
+    // that exchanges molecules (a Gibbs box, an open box) P(N + 1, V) / P(N, V) = beta f V W_N(V) / (N + 1) at every
+    // volume, so <W> = <N / V> / (beta f) without a term for the empty box; in closed NpT an ideal gas has
+    // N <1 / V> = beta P, and at fixed N and V it is the Henry limit N / (beta V <W>).
+    // It was <V / N W> over the samples with N >= 1, the empty box given no weight: the conditional mean
+    // E[V W / N | N >= 1], which for an ideal gas at <N> = lambda is V (1 - e^-lambda)^-1 sum_N e^-lambda
+    // lambda^N / (N! N) and goes to V, a fugacity 1 / (beta V), where the fugacity goes to zero (73% high at
+    // <N> = 2), and N P / (N + 1) for the ideal gas in closed NpT.
     rosenbluthWeight.addSample(blockIndex, RosenbluthValue, weight);
-    if (N == 0uz)
-    {
-      chemicalPotentialTerms.addSample(blockIndex, WidomData{}, 0.0);
-      return;
-    }
-    const double volumePerMolecule = V / static_cast<double>(N);
-    chemicalPotentialTerms.addSample(
-        blockIndex, WidomData(volumePerMolecule * RosenbluthValue, RosenbluthValue, volumePerMolecule), weight);
+    volumeRosenbluthWeight.addSample(blockIndex, V * RosenbluthValue, weight);
+    chemicalPotentialTerms.addSample(blockIndex, WidomData(0.0, RosenbluthValue, static_cast<double>(N) / V), weight);
   }
 
   //====================================================================================================================
@@ -73,14 +64,29 @@ export struct PropertyGibbsWidom
 
   std::pair<double, double> result() const { return rosenbluthWeight.average(); }
 
+  /// <V W> of a block: what the Henry coefficient of a box of fluctuating volume goes by. Without samples of it (a
+  /// restart of an earlier version) the given volume times <W>.
+  double henryVolumeWeight(std::size_t blockIndex, double volume) const
+  {
+    return hasVolumeWeights() ? volumeRosenbluthWeight.averaged(blockIndex)
+                              : volume * rosenbluthWeight.averaged(blockIndex);
+  }
+  std::pair<double, double> henryVolumeWeightResult(double volume) const
+  {
+    if (hasVolumeWeights()) return volumeRosenbluthWeight.average();
+    const std::pair<double, double> weight = rosenbluthWeight.average();
+    return {volume * weight.first, volume * weight.second};
+  }
+  bool hasVolumeWeights() const
+  {
+    return std::ranges::any_of(volumeRosenbluthWeight.numberOfSamples, [](std::size_t n) { return n > 0uz; });
+  }
+
   //====================================================================================================================
 
   static WidomData chemicalPotentialTransform(const WidomData &terms, double beta)
   {
-    // a term without samples (zero) has no estimate: left at zero rather than the infinity of log(0)
-    return WidomData(terms.total > 0.0 ? -(1.0 / beta) * std::log(terms.total) : 0.0,
-                     terms.excess > 0.0 ? -(1.0 / beta) * std::log(terms.excess) : 0.0,
-                     terms.idealGas > 0.0 ? -(1.0 / beta) * std::log(terms.idealGas) : 0.0);
+    return PropertyWidom::chemicalPotentialTransform(terms, beta);
   }
 
   WidomData averagedChemicalPotential(double beta) const
@@ -96,27 +102,33 @@ export struct PropertyGibbsWidom
   /// Each term from the blocks where it is defined (their zero stand-in was mixed into the error).
   std::pair<WidomData, WidomData> chemicalPotentialResult(double beta) const
   {
-    const auto term = [&](double WidomData::*member)
-    {
-      return chemicalPotentialTerms.statistics(
-          [beta, member](const WidomData &terms) -> std::optional<double>
-          {
-            if (!(terms.*member > 0.0)) return std::nullopt;
-            return chemicalPotentialTransform(terms, beta).*member;
-          });
-    };
-    const auto total = term(&WidomData::total);
-    const auto excess = term(&WidomData::excess);
-    const auto idealGas = term(&WidomData::idealGas);
+    const auto excess = chemicalPotentialTerms.statistics(
+        [beta](const WidomData &terms) -> std::optional<double>
+        {
+          if (!(terms.excess > 0.0)) return std::nullopt;
+          return chemicalPotentialTransform(terms, beta).excess;
+        });
+    const auto idealGas = chemicalPotentialTerms.statistics(
+        [beta](const WidomData &terms) -> std::optional<double>
+        {
+          if (!(terms.idealGas > 0.0)) return std::nullopt;
+          return chemicalPotentialTransform(terms, beta).idealGas;
+        });
+    const auto total = chemicalPotentialTerms.statistics(
+        [beta](const WidomData &terms) -> std::optional<double>
+        {
+          if (!(terms.excess > 0.0 && terms.idealGas > 0.0)) return std::nullopt;
+          return chemicalPotentialTransform(terms, beta).total;
+        });
     return {WidomData(total.first, excess.first, idealGas.first),
             WidomData(total.second, excess.second, idealGas.second)};
   }
 
   //====================================================================================================================
 
-  static double fugacityTransform(const WidomData& terms, double beta)
+  static double fugacityTransform(const WidomData &terms, double beta)
   {
-    return terms.total > 0.0 ? 1.0 / (beta * terms.total) : 0.0;
+    return PropertyWidom::fugacityTransform(terms, beta);
   }
 
   double averagedFugacity(double beta) const { return fugacityTransform(chemicalPotentialTerms.averaged(), beta); }
@@ -131,7 +143,7 @@ export struct PropertyGibbsWidom
     return chemicalPotentialTerms.statistics(
         [beta](const WidomData &terms) -> std::optional<double>
         {
-          if (!(terms.total > 0.0)) return std::nullopt;
+          if (!(terms.idealGas > 0.0 && terms.excess > 0.0)) return std::nullopt;
           return fugacityTransform(terms, beta);
         });
   }

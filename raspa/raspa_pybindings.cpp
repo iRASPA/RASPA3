@@ -3113,7 +3113,9 @@ EXPAND_MODULE(MODULE_NAME)
             },
             nanobind::arg("number_of_bins"), nanobind::arg("range"), nanobind::arg("sample_every") = 10,
             nanobind::arg("write_every") = 5000)
-       .def("result", &PropertyRadialDistributionFunction::result);
+       .def("result", &PropertyRadialDistributionFunction::result, nanobind::arg("atom_type_a"),
+            nanobind::arg("atom_type_b"),
+            "g(r) of a pair of pseudo-atom types and its error, one value per bin of width range / number_of_bins.");
 
 
   nanobind::class_<MeanSquaredDisplacementData>(m, "MeanSquaredDisplacementData")
@@ -3962,10 +3964,22 @@ EXPAND_MODULE(MODULE_NAME)
           "external_pressure_diagonal", [](const System& s) { return s.input_pressureTensorDiagonal; },
           [](System& s, double3 pressure)
           {
+            if (!std::isfinite(pressure.x) || !std::isfinite(pressure.y) || !std::isfinite(pressure.z))
+            {
+              throw std::invalid_argument("System.external_pressure_diagonal: the pressures must be finite");
+            }
             s.input_pressureTensorDiagonal = pressure;
             s.pressureTensorDiagonal = pressure / Units::PressureConversionFactor;
+            // three equal entries are the hydrostatic pressure of the system, which the volume moves take from
+            // its scalar pressure: left where it was, the moves weighed their boxes with the old one
+            if (pressure.x == pressure.y && pressure.y == pressure.z)
+            {
+              s.input_pressure = pressure.x;
+              s.pressure = pressure.x / Units::PressureConversionFactor;
+            }
           },
-          "The external pressure along x, y and z [Pa], for the anisotropic volume move.")
+          "The external pressure along x, y and z [Pa], for the volume moves. Three equal values are the hydrostatic "
+          "pressure of the system and replace it.")
       .def_rw("molecular_dynamics_ensemble", &System::molecularDynamicsEnsemble,
               "The ensemble of molecular dynamics. 'set_thermobarostat' sets it to that of the barostat.")
       .def_ro("thermobarostat", &System::thermobarostat)

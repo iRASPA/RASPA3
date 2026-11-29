@@ -871,7 +871,7 @@ void DynamicallyCorrectedTSTFreeEnergy::runPilot()
               }
             }
             RunningEnergy recomputed = system.computeTotalEnergies();
-            std::print(replicaStream, "\n{}\n{}\n", recomputed.printMCDiff(system.runningEnergies),
+            std::print(replicaStream, "\n{}\n{}\n", system.runningEnergies.printMCDiff(recomputed),
                        system.writeMCMoveStatistics());
             std::flush(replicaStream);
           }));
@@ -1180,7 +1180,7 @@ void DynamicallyCorrectedTSTFreeEnergy::runWindows()
                 accumulator.endCoordinate = coordinate(system, state, atoms[component.startingBead].position);
               }
               RunningEnergy recomputed = system.computeTotalEnergies();
-              std::print(replicaStream, "\n{}\n", recomputed.printMCDiff(system.runningEnergies));
+              std::print(replicaStream, "\n{}\n", system.runningEnergies.printMCDiff(recomputed));
               std::flush(replicaStream);
             }
           }));

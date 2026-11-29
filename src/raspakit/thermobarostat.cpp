@@ -455,16 +455,25 @@ double3x3 matrixExponential(const double3x3& matrix)
 
 double3x3 matrixPhi1(const double3x3& matrix)
 {
-  double3x3 result = double3x3::identity();
-  double3x3 power = double3x3::identity();
-  double factorial = 1.0;
+  // Scaled and squared as the exponential above: phi_1(2 B) = (1/2) (I + e^B) phi_1(B). The plain series of a
+  // matrix of large norm adds terms far larger than its sum (phi_1(-25 I) = 0.04 I came out as -2.2e6 I).
+  const double norm = matrixNorm(matrix);
+  const int scaling = norm > 0.5 ? std::max(0, static_cast<int>(std::ceil(std::log2(norm / 0.5)))) : 0;
+  const double3x3 scaled = matrix * std::ldexp(1.0, -scaling);
+  double3x3 result = double3x3::identity();       // phi_1(B) = sum_k B^k / (k + 1)!
+  double3x3 exponential = double3x3::identity();  // e^B = sum_k B^k / k!
+  double3x3 term = double3x3::identity();         // B^k / k!
   for (std::size_t order = 1; order != 40; ++order)
   {
-    power = power * matrix;
-    factorial *= static_cast<double>(order + 1);
-    const double3x3 term = power * (1.0 / factorial);
-    result += term;
-    if (matrixNorm(term) < 1.0e-16) break;
+    term = term * scaled * (1.0 / static_cast<double>(order));
+    exponential += term;
+    result += term * (1.0 / static_cast<double>(order + 1));
+    if (matrixNorm(term) < 1.0e-17) break;
+  }
+  for (int i = 0; i != scaling; ++i)
+  {
+    result = 0.5 * ((double3x3::identity() + exponential) * result);
+    exponential = exponential * exponential;
   }
   return result;
 }

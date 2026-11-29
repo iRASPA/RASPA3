@@ -160,6 +160,41 @@ export struct SimulationBox
     }
   }
 
+  /// The square of half the smallest perpendicular width of the cell: up to that length the image
+  /// 'applyPeriodicBoundaryConditions' gives is the shortest one.
+  double minimumImageRangeSquared() const
+  {
+    const double3 widths = perpendicularWidths();
+    const double half = 0.5 * std::min({widths.x, widths.y, widths.z});
+    return half * half;
+  }
+
+  /// The squared length of the shortest periodic image of 'dr'. Rounding the fractional coordinates
+  /// (applyPeriodicBoundaryConditions) finds it only within half the smallest perpendicular width
+  /// ('rangeSquared', from minimumImageRangeSquared): beyond that a skewed cell can hold a shorter image in a
+  /// neighbouring cell (a hexagonal cell of 5 A has a range of 2.2 A, less than a contact radius), which the
+  /// images around the rounded one give.
+  double shortestImageDistanceSquared(const double3& dr, double rangeSquared) const
+  {
+    const double3 wrapped = applyPeriodicBoundaryConditions(dr);
+    double shortest = double3::dot(wrapped, wrapped);
+    if (type == SimulationBox::Type::Rectangular || shortest <= rangeSquared) return shortest;
+    for (int i = -1; i <= 1; ++i)
+    {
+      for (int j = -1; j <= 1; ++j)
+      {
+        for (int k = -1; k <= 1; ++k)
+        {
+          if (i == 0 && j == 0 && k == 0) continue;
+          const double3 image =
+              wrapped + cell * double3(static_cast<double>(i), static_cast<double>(j), static_cast<double>(k));
+          shortest = std::min(shortest, double3::dot(image, image));
+        }
+      }
+    }
+    return shortest;
+  }
+
   ALWAYS_INLINE inline double3 mapToBox(const double3& dr) const
   {
     double3 s = inverseCell * dr;

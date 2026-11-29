@@ -588,7 +588,10 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell(double3x3 un
         std::make_tuple(1, 2, 0, 3), std::make_tuple(1, 3, 0, 2), std::make_tuple(2, 3, 0, 1)};
     for (const auto& [i, j, k, l] : basisIndices)
     {
-      if (double3::dot(extendedBasis[i], extendedBasis[j]) > symmetryPrecision)
+      // (the precision is a length: for vectors shorter than the unit length the product of two is compared with
+      // the precision scaled by their lengths, so that a small cell is reduced like a large one)
+      if (double3::dot(extendedBasis[i], extendedBasis[j]) >
+          symmetryPrecision * std::min(1.0, extendedBasis[i].length() * extendedBasis[j].length()))
       {
         extendedBasis[k] += extendedBasis[i];
         extendedBasis[l] += extendedBasis[i];
@@ -619,7 +622,9 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell(double3x3 un
     double3x3 trialUnitCell = double3x3(b[0], b[1], b[i]);
     double volume = trialUnitCell.determinant();
 
-    if (std::fabs(volume) > symmetryPrecision)
+    // (a volume against a length: scaled for vectors shorter than the unit length, where a valid cubic cell of
+    // edge 0.2 has a volume of 0.008 and was refused as flat, and with it every space-group search on it)
+    if (std::fabs(volume) > symmetryPrecision * std::min(1.0, b[0].length() * b[1].length() * b[i].length()))
     {
       return (volume > 0) ? trialUnitCell : -trialUnitCell;
     }
@@ -646,7 +651,10 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell2D(double3x3 
         std::make_tuple(0, 1, 2), std::make_tuple(0, 2, 1), std::make_tuple(1, 2, 0)};
     for (auto& [i, j, k] : basisIndices)
     {
-      if (double3::dot(extendedBasis[i], extendedBasis[j]) > symmetryPrecision)
+      // (the precision is a length: for vectors shorter than the unit length the product of two is compared with
+      // the precision scaled by their lengths, so that a small cell is reduced like a large one)
+      if (double3::dot(extendedBasis[i], extendedBasis[j]) >
+          symmetryPrecision * std::min(1.0, extendedBasis[i].length() * extendedBasis[j].length()))
       {
         extendedBasis[k] += 2.0 * extendedBasis[i];
         extendedBasis[i] = -extendedBasis[i];
@@ -666,7 +674,8 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell2D(double3x3 
   {
     double3x3 tmpmat = double3x3(b[0], unitCell[1], b[i]);
 
-    if (std::fabs(tmpmat.determinant()) > symmetryPrecision)
+    if (std::fabs(tmpmat.determinant()) >
+        symmetryPrecision * std::min(1.0, b[0].length() * unitCell[1].length() * b[i].length()))
     {
       extendedBasis[0] = b[0];
       extendedBasis[1] = b[i];
@@ -681,7 +690,8 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell2D(double3x3 
 
   double volume = basis.determinant();
 
-  if (std::fabs(volume) < symmetryPrecision)
+  if (std::fabs(volume) <
+      symmetryPrecision * std::min(1.0, basis[0].length() * basis[1].length() * basis[2].length()))
   {
     return std::nullopt;
   }

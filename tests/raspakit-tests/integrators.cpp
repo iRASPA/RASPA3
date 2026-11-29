@@ -1202,8 +1202,9 @@ TEST(hybrid_mc, flexible_molecule_in_rigid_framework_does_not_throw)
 TEST(hybrid_mc, rigid_molecule_in_flexible_framework_does_not_throw)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(8.0, false, false, false);
-  std::vector<Atom> atoms{Atom({5.0, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true),
-                          Atom({6.0, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true)};
+  // (oxygen atoms: a mobile framework atom needs a mass, the trajectory refuses one without)
+  std::vector<Atom> atoms{Atom({5.0, 5.0, 5.0}, 0.0, 1.0, 0, 3, 0, 0, true),
+                          Atom({6.0, 5.0, 5.0}, 0.0, 1.0, 0, 3, 0, 0, true)};
   Framework framework(forceField, "two-atom-framework", SimulationBox(20.0, 20.0, 20.0), 1, atoms, atoms,
                       int3(1, 1, 1));
   framework.rigid = false;
@@ -1222,8 +1223,9 @@ TEST(hybrid_mc, flexible_molecule_in_flexible_framework_does_not_throw)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(8.0, false, false, false);
   // Keep the flexible framework tiny so the Hybrid MC trial stays a cheap unit test.
-  std::vector<Atom> atoms{Atom({5.0, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true),
-                          Atom({6.0, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true)};
+  // (oxygen atoms: a mobile framework atom needs a mass, the trajectory refuses one without)
+  std::vector<Atom> atoms{Atom({5.0, 5.0, 5.0}, 0.0, 1.0, 0, 3, 0, 0, true),
+                          Atom({6.0, 5.0, 5.0}, 0.0, 1.0, 0, 3, 0, 0, true)};
   Framework framework(forceField, "two-atom-framework", SimulationBox(20.0, 20.0, 20.0), 1, atoms, atoms,
                       int3(1, 1, 1));
   framework.rigid = false;

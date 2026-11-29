@@ -91,26 +91,45 @@ class MolecularDynamics():
     def tear_down(self) -> None:
         """Release simulation resources after completion."""
         ...
-    def equilibrate(self, call_back_function: collections.abc.Callable[[], None] | None = None) -> None:
+    def pre_initialize(self, call_back_function: collections.abc.Callable[[], None] | None = None,
+        call_back_every: int = 100) -> None:
+        """Run the pre-initialization stage.
+
+        Args:
+            call_back_function: Optional callback invoked during execution.
+            call_back_every: Number of cycles between two calls of the callback.
+        """
+        ...
+    def equilibrate(self, call_back_function: collections.abc.Callable[[], None] | None = None,
+        call_back_every: int = 100) -> None:
         """Run the equilibration stage.
 
         Args:
             call_back_function: Optional callback invoked during execution.
+            call_back_every: Number of cycles between two calls of the callback.
         """
         ...
-    def initialize(self, call_back_function: collections.abc.Callable[[], None] | None = None) -> None:
+    def initialize(self, call_back_function: collections.abc.Callable[[], None] | None = None,
+        call_back_every: int = 100) -> None:
         """Run the initialization stage.
 
         Args:
             call_back_function: Optional callback invoked during execution.
+            call_back_every: Number of cycles between two calls of the callback.
         """
         ...
-    def production(self, call_back_function: collections.abc.Callable[[], None] | None = None) -> None:
+    def production(self, call_back_function: collections.abc.Callable[[], None] | None = None,
+        call_back_every: int = 100) -> None:
         """Run the production stage.
 
         Args:
             call_back_function: Optional callback invoked during execution.
+            call_back_every: Number of cycles between two calls of the callback.
         """
+        ...
+
+    def run(self) -> None:
+        """Execute the full configured molecular dynamics workflow."""
         ...
 
     @property

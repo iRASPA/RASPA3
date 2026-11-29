@@ -385,9 +385,37 @@ std::optional<double> soluteHamiltonianChange(const System& holder, const System
 
   // pair interactions of the solute molecules with all other molecules; the solute-solute pairs are
   // counted twice in the molecule-by-molecule sum and corrected with the solute-only pair sum
-  auto soluteInterEnergy = [&](const ForceField& forceField, std::span<const Atom> all,
-                               std::span<const Atom> solute) -> std::optional<double>
+  auto soluteInterEnergy = [&](const ForceField& forceField, std::span<const Atom> all, std::span<const Atom> solute,
+                               bool testOverlap) -> std::optional<double>
   {
+    // Under the target Hamiltonian the configuration is a trial: softened in the holder, a pair can stand above
+    // the overlap criterion of the target, a state the target gives no weight (its moves reject at that wall and a
+    // regrowth cannot retrace it). The pairs the cross-links exclude are passed by, and only those.
+    if (testOverlap)
+    {
+      if (holder.crossLinks.empty())
+      {
+        if (!Interactions::computeInterMolecularEnergyDifference(forceField, holder.simulationBox, all, solute, {},
+                                                                 true)
+                 .has_value())
+        {
+          return std::nullopt;
+        }
+      }
+      else
+      {
+        const std::size_t size = holder.components[componentId].atoms.size();
+        for (std::size_t m = 0; m < numberOfSoluteMolecules && (m + 1) * size <= solute.size(); ++m)
+        {
+          if (Interactions::crossLinkedMoleculeOverlaps(forceField, holder.simulationBox, holder.components,
+                                                        holder.numberOfMoleculesPerComponent, all, holder.crossLinks,
+                                                        componentId, m, solute.subspan(m * size, size)))
+          {
+            return std::nullopt;
+          }
+        }
+      }
+    }
     // Without the test for an overlap: the configuration is one the replica holds, not a trial, and the pair a
     // cross-link joins stands at its bond length, far above the criterion, until the cross-link terms below take
     // it out again. Tested, every exchange of a cross-linked solute was refused as an overlap.
@@ -397,8 +425,8 @@ std::optional<double> soluteHamiltonianChange(const System& holder, const System
     RunningEnergy soluteSolute = Interactions::computeInterMolecularEnergy(forceField, holder.simulationBox, solute);
     return withAll->potentialEnergy() - soluteSolute.potentialEnergy();
   };
-  const std::optional<double> interTarget = soluteInterEnergy(targetForceField, atomsTarget, soluteTarget);
-  const std::optional<double> interHolder = soluteInterEnergy(holder.forceField, atoms, soluteHolder);
+  const std::optional<double> interTarget = soluteInterEnergy(targetForceField, atomsTarget, soluteTarget, true);
+  const std::optional<double> interHolder = soluteInterEnergy(holder.forceField, atoms, soluteHolder, false);
   if (!interTarget.has_value() || !interHolder.has_value()) return std::nullopt;
   double change = interTarget.value() - interHolder.value();
 

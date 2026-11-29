@@ -1931,6 +1931,17 @@ PolymerLinkTable::NetworkStatistics PolymerLinkTable::networkStatistics(const Si
   {
     if (groupsPerMolecule[c] > 0) moleculesWithSites += moleculesPerComponent[c];
   }
+  // The clusters count fragments: a molecule a broken bond has split (an initiator, I2 -> 2 I) is two nodes. The
+  // fractions are taken of the same units, the molecules with every further fragment of a split one counted
+  // (taken of the unsplit molecules, ten split initiators and ninety monomers in one network were a gel fraction
+  // of 110 / 100).
+  for (const auto &[molecule, split] : fragments)
+  {
+    if (molecule.first < groupsPerMolecule.size() && groupsPerMolecule[molecule.first] > 0 && split.count > 1)
+    {
+      moleculesWithSites += split.count - 1;
+    }
+  }
   if (moleculesWithSites > 0)
   {
     statistics.gelFraction = static_cast<double>(statistics.largestCluster) / static_cast<double>(moleculesWithSites);

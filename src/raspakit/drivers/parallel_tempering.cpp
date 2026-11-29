@@ -98,29 +98,10 @@ void refreshStatePoint(System& system, double T)
       system.components, [](const Component& component) { return component.chemicalPotential.has_value(); });
   if (hasChemicalPotentials)
   {
-    // the mole fractions relative to the largest chemical potential, as the input reader does: on a cold replica
-    // every exp(mu / kT) can underflow to zero, which left 0 / 0 mole fractions
-    std::optional<double> largestGiven{};
-    for (const Component& component : system.components)
-    {
-      const std::optional<double>& given = component.chemicalPotential;
-      if (given.has_value() && (!largestGiven.has_value() || given.value() > largestGiven.value())) largestGiven = given;
-    }
-    const double largestChemicalPotential = largestGiven.value();
-    double relativeFugacitySum = 0.0;
-    for (Component& component : system.components)
-    {
-      if (!component.chemicalPotential.has_value()) continue;
-      component.molFraction = std::exp((component.chemicalPotential.value() - largestChemicalPotential) / (Units::KB * T));
-      component.fugacityCoefficient = 1.0;
-      relativeFugacitySum += component.molFraction;
-    }
-    for (Component& component : system.components)
-    {
-      if (component.chemicalPotential.has_value()) component.molFraction /= relativeFugacitySum;
-    }
-    const double totalFugacity =
-        Units::KB * T * std::exp(largestChemicalPotential / (Units::KB * T)) * relativeFugacitySum;
+    // as the input reader does (System::imposeChemicalPotentials): relative to the largest chemical potential, and
+    // a pair-swap salt counted once with its partner ion at the fraction of the driver (the partner kept the
+    // fraction of the first replica's temperature)
+    const double totalFugacity = System::imposeChemicalPotentials(system.components, T);
     if (!(totalFugacity > 0.0) || !isFiniteValue(totalFugacity))
     {
       throw std::runtime_error(std::format(

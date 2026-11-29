@@ -274,6 +274,15 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
 
   system.mc_moves_statistics.addTrial(move);
 
+  // the trajectory is molecular dynamics, with the same limits (tested at every move: a reaction or an identity
+  // change can bring in molecules of a component that had none): a site without mass outside a rigid group is
+  // never kicked while the drift removal and the constraints move around it, and a body without mass draws its
+  // velocity with a division by zero
+  if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())
+  {
+    throw std::runtime_error(std::format("[Hybrid MC]: the trajectory can not integrate {}\n", reason.value()));
+  }
+
   const bool flexibleFramework = system.framework && !system.framework->rigid;
   const bool hasMovableFramework = flexibleFramework && system.framework->hasMobileAtoms();
   // the periodic-image pair list of a framework in a cell narrower than twice the cutoff is that of the starting

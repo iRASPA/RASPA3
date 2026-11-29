@@ -83,6 +83,10 @@ std::optional<RunningEnergy> MC_Moves::crossLinkFormationScissionMove(RandomNumb
   // The reverse (formation) move can only propose the pair when it is within the capture radius.
   if (!CrossLinkCommon::withinCaptureRadius(system, oldLink.a, oldLink.b, oldLink.bondTypeId)) return std::nullopt;
 
+  // Without the link its pairs meet the hard wall again: an unlinked state above the overlap criterion has no
+  // weight (no formation starts from it, no coordinate move enters it).
+  if (CrossLinkCommon::linkChangeOverlaps(system, std::span<const CrossLink>(&oldLink, 1), {})) return std::nullopt;
+
   const RunningEnergy energyDifference = MC_Moves::timed(
       system, move, Move::Timing::MoleculeMolecule, [&] { return CrossLinkCommon::linkChangeEnergy(system, std::span<const CrossLink>(&oldLink, 1), {}); });
 

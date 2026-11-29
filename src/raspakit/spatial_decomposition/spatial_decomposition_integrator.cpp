@@ -187,7 +187,7 @@ RunningEnergy engineVelocityVerlet(System& system, ForceEngine& engine)
   {
     // the whole step on the device (the host state is refreshed by the driver when it needs it)
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    RunningEnergy energies = engine.residentVelocityVerlet(system);
+    RunningEnergy energies = engine.residentVelocityVerlet(system, false);
     integratorsCPUTime.velocityVerlet += std::chrono::steady_clock::now() - start;
     return energies;
   }

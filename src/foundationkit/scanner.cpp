@@ -61,10 +61,11 @@ bool Scanner::scanCharacters(const CharacterSet& set, std::string& into)
 
 bool Scanner::scanLine(std::string& into)
 {
-  // the set is the same for every line: made once
-  static const CharacterSet newline = CharacterSet::newlineCharacter();
+  // A line ends at a newline, at a carriage return followed by one (Windows), or at a carriage return alone (a
+  // file with those line ends was one line, the carriage returns inside it).
+  const std::string::const_iterator from = std::min(_scanLocation, _string.cend());
   std::string::const_iterator newlineLocation =
-      find_first_of(newline.string(), _string, _scanLocation);
+      std::find_if(from, _string.cend(), [](char c) { return c == '\n' || c == '\r'; });
 
   // nothing left
   if (_scanLocation >= _string.cend())
@@ -82,11 +83,10 @@ bool Scanner::scanLine(std::string& into)
   else
   {
     into = std::string(_scanLocation, newlineLocation);
-    _scanLocation = newlineLocation + 1;
+    const bool windows = *newlineLocation == '\r' && (newlineLocation + 1) != _string.cend() &&
+                         *(newlineLocation + 1) == '\n';
+    _scanLocation = newlineLocation + (windows ? 2 : 1);
   }
-  // a file with Windows line ends: the carriage return before the newline is not part of the line (it stayed on the
-  // last value of every line)
-  if (!into.empty() && into.back() == '\r') into.pop_back();
   return true;
 }
 

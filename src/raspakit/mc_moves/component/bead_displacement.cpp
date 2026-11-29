@@ -103,6 +103,9 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
                   movedOld, !system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule));
             });
   if (!interMolecule.has_value()) return std::nullopt;
+  // A linked molecule is tested apart: the pairs its links exclude stand at bond distance, every other pair at
+  // the same hard wall as for an unlinked molecule.
+  if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
   // Compute Ewald energy contribution
   RunningEnergy ewaldFourierEnergy =

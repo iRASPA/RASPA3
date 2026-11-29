@@ -385,7 +385,13 @@ double BendPotential::logBoltzmannConeNormalization(double beta) const
   {
     case BendType::Fixed:
     case BendType::Rigid:
-      return std::log(2.0 * std::numbers::pi * std::sin(parameters[0]));
+    {
+      // a fixed angle of 0 or 180 degrees is a single direction, not a cone: no measure and no factor (the
+      // logarithm of sin was minus infinity at 0, and -34.8, the rounding of sin(pi), for a linear bend)
+      const double sine = std::sin(parameters[0]);
+      if (!(sine > 1.0e-12)) return 0.0;
+      return std::log(2.0 * std::numbers::pi * sine);
+    }
     default:
       break;
   }

@@ -985,7 +985,15 @@ PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 me
   double maximumFrequency = *std::ranges::max_element(frequencies);
 
   // Pad the range by a few broadenings so the Gaussian tails at the extreme modes are captured.
-  const double padding = 3.0 * std::max(broadening, 0.0);
+  // Without a broadening the width is that of a bin, which follows from the padded range itself:
+  // bins * width = span + 6 width. (Padded by nothing then, half of the Gaussian of the lowest and of the highest
+  // mode fell outside the range, and the density integrated to less than its 3 N modes.)
+  double padding = 3.0 * std::max(broadening, 0.0);
+  if (!(broadening > 0.0))
+  {
+    const double span = maximumFrequency - minimumFrequency;
+    padding = 3.0 * (span > 0.0 ? span : 1.0) / static_cast<double>(bins > 6 ? bins - 6 : bins);
+  }
   minimumFrequency -= padding;
   maximumFrequency += padding;
   if (!(maximumFrequency > minimumFrequency)) maximumFrequency = minimumFrequency + 1.0;

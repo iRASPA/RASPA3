@@ -165,3 +165,11 @@ RunningEnergy MC_Moves::CrossLinkCommon::linkChangeEnergy(const System &system, 
       system.forceField, system.simulationBox, system.components, system.numberOfMoleculesPerComponent,
       system.spanOfMoleculeAtoms(), system.crossLinks, removed, added);
 }
+
+bool MC_Moves::CrossLinkCommon::linkChangeOverlaps(const System &system, std::span<const CrossLink> removed,
+                                                   std::span<const CrossLink> added)
+{
+  return Interactions::crossLinkTopologyChangeOverlaps(
+      system.forceField, system.simulationBox, system.components, system.numberOfMoleculesPerComponent,
+      system.spanOfMoleculeAtoms(), system.crossLinks, removed, added);
+}

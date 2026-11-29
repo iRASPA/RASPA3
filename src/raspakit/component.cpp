@@ -4637,6 +4637,12 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
   // kept the plans, guides and move topologies of the molecule it held before
   c.growthPlanCache.clear();
   c.growthPlanBeta.reset();
+  // (and the conformations grown or equilibrated for it: those of another species of as many atoms were reused,
+  // with its types and charges)
+  c.grownIdealGasAtoms.clear();
+  c.conformationReservoir.clear();
+  c.recoilReferenceConformations.clear();
+  c.recoilGrowthStatistics = {};
   c.baseCouplingConstantsMemo.clear();
   c.closureGuideMemo.clear();
   c.lookaheadGuideMemo.clear();

@@ -1098,6 +1098,14 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
     {
       if (!styleCutOffCoulomb) styleCutOffCoulomb = numbers[0];
     }
+    else if (style.starts_with("lj/charmm") && numbers.size() >= 2)
+    {
+      // lj/charmm/coul/...: inner and outer radius of the switching, then the Coulomb cutoff ('coul/long': one
+      // number; 'coul/charmm': its inner and outer radius). The cutoff is the outer radius; the inner one, where the
+      // switching starts, was taken for it, and a third number was dropped.
+      if (!styleCutOffVDW) styleCutOffVDW = numbers[1];
+      if (!styleCutOffCoulomb) styleCutOffCoulomb = numbers.size() > 2 ? numbers.back() : numbers[1];
+    }
     else if (style.contains("coul"))
     {
       if (!styleCutOffVDW) styleCutOffVDW = numbers[0];
@@ -1374,6 +1382,49 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   // components
   double lj14 = script.specialLJ ? (*script.specialLJ)[2] : 0.0;
   double coul14 = script.specialCoulomb ? (*script.specialCoulomb)[2] : 0.0;
+  // 'dihedral_style charmm' computes the 1-4 pairs itself, each dihedral with the weight of its fourth coefficient,
+  // and the deck sets the 1-4 special_bonds factors to zero for it ('special_bonds charmm'): read as they stand,
+  // every 1-4 interaction was gone. One weight for all dihedrals that have one (those of weight zero share their
+  // 1-4 pair with another dihedral) is the 1-4 scaling of RASPA.
+  if (lj14 == 0.0 && coul14 == 0.0)
+  {
+    std::optional<double> weight{};
+    bool uniform = true;
+    for (const auto &[type, line] : data.dihedralCoefficients)
+    {
+      const std::string style = styleFor(script.dihedral, line);
+      if (!style.starts_with("charmm") || line.values.size() < 4 || line.values[3] == 0.0) continue;
+      if (weight.has_value() && weight.value() != line.values[3]) uniform = false;
+      if (!weight.has_value()) weight = line.values[3];
+    }
+    if (weight.has_value() && uniform)
+    {
+      lj14 = weight.value();
+      const bool charmmCoulomb =
+          script.pair.name.starts_with("lj/charmm") ||
+          std::ranges::any_of(script.pair.hybridStyles, [](const std::string &s) { return s.starts_with("lj/charmm"); });
+      if (charmmCoulomb) coul14 = weight.value();
+    }
+    else if (weight.has_value())
+    {
+      result.warnings.push_back(
+          "[LAMMPS reader] the charmm dihedrals carry different 1-4 weights, which one 1-4 scaling cannot "
+          "represent; the 1-4 interactions are left out");
+    }
+    if (weight.has_value() && uniform)
+    {
+      for (const auto &[type, line] : data.pairCoefficients)
+      {
+        if (line.values.size() >= 4 && (line.values[2] != line.values[0] || line.values[3] != line.values[1]))
+        {
+          result.warnings.push_back(
+              "[LAMMPS reader] special 1-4 Lennard-Jones parameters (eps14, sigma14) are not represented; the 1-4 "
+              "pairs use the regular parameters");
+          break;
+        }
+      }
+    }
+  }
   if ((script.specialLJ && ((*script.specialLJ)[0] != 0.0 || (*script.specialLJ)[1] != 0.0)) ||
       (script.specialCoulomb && ((*script.specialCoulomb)[0] != 0.0 || (*script.specialCoulomb)[1] != 0.0)))
     result.warnings.push_back(

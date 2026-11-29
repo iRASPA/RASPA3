@@ -1,3 +1,4 @@
+import collections.abc
 from raspalib.enthalpy_of_adsorption_data import *
 
 class PropertyEnthalpy():
@@ -22,7 +23,17 @@ class PropertyEnthalpy():
             number_of_components: Number of components in the system.
         """
 
-    def result(self) -> tuple[EnthalpyOfAdsorptionData, EnthalpyOfAdsorptionData]:
-        """Return the computed pair of enthalpy-of-adsorption aggregates."""
+    def result(self, ideal_gas_energies: collections.abc.Sequence[float] = ()) -> list[tuple[float, float]]:
+        """Return the enthalpy of adsorption [K] of each swappable component and its error.
+
+        Args:
+            ideal_gas_energies: The average intramolecular energy [K] of an isolated
+                molecule of each swappable component, which is subtracted (needed
+                for flexible molecules).
+
+        Returns:
+            One ``(value, error)`` pair per swappable component; empty where the
+            enthalpy is undefined.
+        """
         ...
 

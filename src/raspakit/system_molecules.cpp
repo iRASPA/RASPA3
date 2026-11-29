@@ -584,6 +584,10 @@ void System::swapEnsembleAverages(System& other) noexcept
     swap(component.averageRosenbluthWeights, otherComponent.averageRosenbluthWeights);
     swap(component.averageGibbsRosenbluthWeights, otherComponent.averageGibbsRosenbluthWeights);
     swap(component.mc_moves_statistics, otherComponent.mc_moves_statistics);
+    // the statistics of the growth steps (their tuned step sizes included) and of the recoil growth are of the
+    // state too: left behind, the step sizes tuned at one lambda grew the molecules of another
+    swap(component.cbmcMoveStatistics, otherComponent.cbmcMoveStatistics);
+    swap(component.recoilGrowthStatistics, otherComponent.recoilGrowthStatistics);
   }
 }
 

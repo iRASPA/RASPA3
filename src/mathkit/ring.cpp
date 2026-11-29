@@ -11,9 +11,12 @@ Ring::Ring() {}
 int Ring::floorDivision(int a, int b)
 {
   if (b == 0) return 0;
-  int quotient = a / b;
-  if ((a % b != 0) && ((a < 0) != (b < 0))) quotient -= 1;
-  return quotient;
+  // (in 64 bits: the smallest int divided by -1 is not an int, and its division is undefined)
+  const long long wideA = a;
+  const long long wideB = b;
+  long long quotient = wideA / wideB;
+  if ((wideA % wideB != 0) && ((a < 0) != (b < 0))) quotient -= 1;
+  return static_cast<int>(quotient);
 }
 
 int Ring::modulo(int a, int b) { return divisionModulo(a, b).second; }
@@ -93,6 +96,11 @@ std::pair<int, int> Ring::divisionModulo(int a, int b)
   {
     return std::make_pair(0, 0);
   }
-  int temp = floorDivision(a, b);
-  return std::make_pair(temp, a - b * temp);
+  // The remainder lies in [0, |b|) and is an int, but b times the quotient need not be (a = -1500000000 and
+  // b = 1200000000: -2400000000): the product is formed in 64 bits.
+  const long long wideA = a;
+  const long long wideB = b;
+  long long quotient = wideA / wideB;
+  if ((wideA % wideB != 0) && ((a < 0) != (b < 0))) quotient -= 1;
+  return std::make_pair(static_cast<int>(quotient), static_cast<int>(wideA - wideB * quotient));
 }

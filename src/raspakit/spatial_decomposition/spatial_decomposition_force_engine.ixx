@@ -151,7 +151,7 @@ export class SpatialDecompositionForceEngine
   /// (computeGradients) uploads the host state. Returns the energies of the step (potential terms, kinetic
   /// energies, thermostat and barostat energies); the molecular pressure tensor is available as after
   /// computeGradients(system, true), and the simulation box of the system follows the barostat.
-  RunningEnergy residentVelocityVerlet(System& system);
+  RunningEnergy residentVelocityVerlet(System& system, bool withBarostat = true);
   /// Copies the device state (positions, velocities, molecule records, gradients) into the system; no-op when
   /// the host copy is current.
   void downloadResidentState(System& system);

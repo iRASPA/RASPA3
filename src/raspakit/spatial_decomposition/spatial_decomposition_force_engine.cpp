@@ -850,13 +850,21 @@ void SpatialDecompositionForceEngine::residentRebuild(System& system)
   timing.rebuild += std::chrono::steady_clock::now() - start;
 }
 
-RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& system)
+RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& system, bool withBarostat)
 {
   if (!initializedFlag) initialize(system);
   if (!residentEnabled)
   {
     throw std::runtime_error("[Spatial decomposition]: the resident integrator is not enabled for this system\n");
   }
+  // The fixed-cell step ('engineVelocityVerlet', the trajectory of the hybrid move) leaves the barostat of the
+  // system alone, as its host path does: taken whenever the system had one, the same call integrated NVT on the
+  // host and NpT on the device.
+  const bool coupled = withBarostat && system.thermobarostat.has_value();
+  // The first half-kick of the cell takes the virial of the configuration the step starts from. Entered from the
+  // host state that is the one of the last evaluation with the virial; after an evaluation without it, a change of
+  // composition or no evaluation at all it was zero or that of another configuration: evaluated here.
+  if (coupled && !residentValid) computeGradients(system, true);
   const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
   virialRequested = true;
   DeviceContext& context = devicePairs.deviceContext();
@@ -929,7 +937,7 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& sy
   DeviceResident::Scaling scaling = residentPendingScale;
   residentPendingScale = {};
   DeviceResident::Coupling coupling{};
-  Thermobarostat* barostat = system.thermobarostat.has_value() ? &*system.thermobarostat : nullptr;
+  Thermobarostat* barostat = coupled ? &*system.thermobarostat : nullptr;
   if (barostat != nullptr)
   {
     const double chainScale = barostat->chainStep(barostat->barostatKineticEnergy());

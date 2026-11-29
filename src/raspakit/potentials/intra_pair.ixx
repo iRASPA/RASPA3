@@ -172,9 +172,9 @@ inline double excludedPairCoulombPotential(const ForceField &forceField, double 
   {
     return -prefactor * ewaldExclusionFactors(forceField.EwaldAlpha, scalingA * scalingB, r).potential;
   }
-  if (forceField.usesRealSpaceChargeCorrections() && r > 0.0 && r < forceField.cutOffCoulomb)
+  if (forceField.usesRealSpaceChargeCorrections() && r < forceField.cutOffCoulomb)
   {
-    return prefactor * (coulombRealSpaceFactors(forceField, r).potential - 1.0 / r);
+    return prefactor * (coulombRealSpaceCompletionFactors(forceField, r).potential);
   }
   return 0.0;
 }
@@ -235,11 +235,11 @@ template <std::size_t Order>
   }
   else if (forceField.usesRealSpaceChargeCorrections() && rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
   {
-    const CoulombRealSpaceFactors factors = coulombRealSpaceFactors(forceField, r);
-    result.energy -= prefactor * (factors.potential - 1.0 / r);
-    if constexpr (Order >= 1) result.firstDerivativeFactor -= prefactor * (factors.firstDerivativeFactor + 1.0 / (rr * r));
+    const CoulombRealSpaceFactors factors = coulombRealSpaceCompletionFactors(forceField, r);
+    result.energy -= prefactor * factors.potential;
+    if constexpr (Order >= 1) result.firstDerivativeFactor -= prefactor * factors.firstDerivativeFactor;
     if constexpr (Order >= 2)
-      result.secondDerivativeFactor -= prefactor * (factors.secondDerivativeFactor - 3.0 / (rr * rr * r));
+      result.secondDerivativeFactor -= prefactor * factors.secondDerivativeFactor;
   }
   return result;
 }

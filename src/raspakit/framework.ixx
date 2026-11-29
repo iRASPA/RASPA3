@@ -271,6 +271,12 @@ export struct Framework
   /// true covalent partner was then counted as a full non-bonded pair while a non-bonded image was excluded.
   bool bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) const;
 
+  /// Whether every 1-3 and 1-4 path of the connectivity ends at the nearest periodic image of its last atom (and no
+  /// ring closes through the boundary): the exact condition for the exclusions and the 1-4 scaling, which are applied
+  /// at the minimum image of a pair. Weaker than 'bondedPathsAreShorterThanHalfTheCell', which bounds every path by
+  /// the narrowest width of the cell whatever its direction.
+  bool bondedPartnersAreNearestImages(const SimulationBox& box) const;
+
   /**
    * Reads type-based intramolecular definitions and expands them over the framework supercell.
    */

@@ -48,6 +48,14 @@ std::optional<RunningEnergy> MC_Moves::crossLinkSwapMove(RandomNumber& random, S
 
   CrossLink newLink{pivot, chosen.site, chosen.bondTypeId};
 
+  // The pairs the old link excluded and the new one does not meet the hard wall again.
+  if (CrossLinkCommon::linkChangeOverlaps(system, std::span<const CrossLink>(&oldLink, 1),
+                                          std::span<const CrossLink>(&newLink, 1)))
+  {
+    table.addLink(oldLink);
+    return std::nullopt;
+  }
+
   const RunningEnergy energyDifference =
       MC_Moves::timed(system, move, Move::Timing::MoleculeMolecule,
                       [&]

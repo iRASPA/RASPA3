@@ -98,7 +98,8 @@ export template <std::size_t Order>
         }
       }
 
-      double s = r + EwaldChargeOffsetDelta * (1.0 - scaling);
+      // (held off zero for a fully coupled pair on one point, as the neighbourhood kernels hold it: 1 / 0 there)
+      double s = std::max(r + EwaldChargeOffsetDelta * (1.0 - scaling), 1.0e-10);
       double inverseS = 1.0 / s;
       double inverseSS = inverseS * inverseS;
       double erfcTerm = std::erfc(alpha * s);
@@ -166,7 +167,10 @@ export template <std::size_t Order>
     case ForceField::ChargeMethod::ModifiedShiftedForce:
     case ForceField::ChargeMethod::ZeroDipole:
     {
-      CoulombRealSpaceFactors factors = coulombRealSpaceFactors(forcefield, r);
+      // held off zero as the van der Waals pair is (rr >= 1e-20) and as the neighbourhood kernels hold it: two
+      // sites on one point gave an infinite potential, and times a zero charge scaling (a fractional molecule on
+      // the molecule it was copied from) not a number
+      CoulombRealSpaceFactors factors = coulombRealSpaceFactors(forcefield, std::max(r, 1.0e-10));
       const double prefactor = Units::CoulombicConversionFactor * chargeA * chargeB;
       if constexpr (Order >= 1)
       {

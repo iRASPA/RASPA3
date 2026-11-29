@@ -3950,38 +3950,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
               "that converts pressures to fugacities per state point\n",
               systemId));
         }
-        // the mole fractions relative to the largest chemical potential, so that a strongly negative one does not
-        // underflow every exp(mu/kT) to zero and leave 0/0 mole fractions
-        // (started from the first one that is given, not from minus infinity: the kits are compiled with
-        // -ffast-math, under which a comparison with an infinity is whatever the optimiser makes of it)
-        std::optional<double> largestGiven{};
-        for (std::size_t i = 0; i != jsonNumberOfComponents; ++i)
-        {
-          const std::optional<double>& given = jsonChemicalPotentials[systemId][i];
-          if (given.has_value() && (!largestGiven.has_value() || given.value() > largestGiven.value()))
-          {
-            largestGiven = given;
-          }
-        }
-        const double largestChemicalPotential = largestGiven.value();
-        double relativeFugacitySum = 0.0;
-        for (std::size_t i = 0; i != jsonNumberOfComponents; ++i)
-        {
-          if (!jsonChemicalPotentials[systemId][i].has_value()) continue;
-          const double relativeFugacity =
-              std::exp((jsonChemicalPotentials[systemId][i].value() - largestChemicalPotential) / (Units::KB * T));
-          jsonComponents[systemId][i].molFraction = relativeFugacity;
-          jsonComponents[systemId][i].fugacityCoefficient = 1.0;
-          jsonComponents[systemId][i].chemicalPotential = jsonChemicalPotentials[systemId][i];
-          relativeFugacitySum += relativeFugacity;
-        }
+        // (relative to the largest chemical potential, a pair-swap salt counted once: System::imposeChemicalPotentials)
         for (std::size_t i = 0; i != jsonNumberOfComponents; ++i)
         {
           if (jsonChemicalPotentials[systemId][i].has_value())
-            jsonComponents[systemId][i].molFraction /= relativeFugacitySum;
+          {
+            jsonComponents[systemId][i].chemicalPotential = jsonChemicalPotentials[systemId][i];
+          }
         }
-        const double totalFugacity =
-            Units::KB * T * std::exp(largestChemicalPotential / (Units::KB * T)) * relativeFugacitySum;
+        const double totalFugacity = System::imposeChemicalPotentials(jsonComponents[systemId], T);
         if (!(totalFugacity > 0.0) || !isFiniteValue(totalFugacity))
         {
           throw std::runtime_error(std::format(
@@ -4305,13 +4282,19 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       // the system renormalizes the mole fractions over its swappable components (and copies a pair driver's to
       // its partner), so the imposed fugacities survive only when every such component has a chemical potential
+      // (both ions of a pair-swap salt are at the mean of their chemical potentials: the moves take the product)
+      const std::vector<std::optional<double>> imposedLogFugacity =
+          hasChemicalPotentials
+              ? System::imposedLogFugacities(systems[systemId].components, systems[systemId].beta)
+              : std::vector<std::optional<double>>{};
       for (std::size_t i = 0; hasChemicalPotentials && i != jsonNumberOfComponents; ++i)
       {
         if (!jsonChemicalPotentials[systemId][i].has_value()) continue;
         const Component& component = systems[systemId].components[i];
         const double betaFugacity = systems[systemId].beta * component.fugacityCoefficient.value_or(1.0) *
                                     component.molFraction * systems[systemId].pressure;
-        const double betaMu = systems[systemId].beta * jsonChemicalPotentials[systemId][i].value();
+        const double betaMu = imposedLogFugacity[i].value_or(systems[systemId].beta *
+                                                             jsonChemicalPotentials[systemId][i].value());
         if (!(std::abs(std::log(betaFugacity) - betaMu) <= 1e-8 * std::max(1.0, std::abs(betaMu))))
         {
           throw std::runtime_error(std::format(
@@ -4372,6 +4355,25 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
         systems[systemId].input_pressureTensorDiagonal = inputPressureDiagonal;
         systems[systemId].pressureTensorDiagonal = inputPressureDiagonal / Units::PressureConversionFactor;
+        // Three equal entries are a hydrostatic pressure, for which the volume moves (and the exchange of boxes)
+        // take the scalar pressure of the system: it has to be that entry. Given by 'ExternalPressureX/Y/Z' alone it
+        // was left at its default, and the work jumped from the tensor to that scalar where the entries met.
+        if ((value.contains("ExternalPressureX") || value.contains("ExternalPressureY") ||
+             value.contains("ExternalPressureZ")) &&
+            inputPressureDiagonal.x == inputPressureDiagonal.y && inputPressureDiagonal.y == inputPressureDiagonal.z &&
+            inputPressureDiagonal.x != systems[systemId].input_pressure)
+        {
+          if ((value.contains("ExternalPressure") && value["ExternalPressure"].is_number()) || hasChemicalPotentials)
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: system {}: 'ExternalPressureX/Y/Z' are one hydrostatic pressure ({}) that differs "
+                "from the pressure of the system ({}, 'ExternalPressure' or the reservoir of the chemical "
+                "potentials); give one of the two\n",
+                systemId, inputPressureDiagonal.x, systems[systemId].input_pressure));
+          }
+          systems[systemId].input_pressure = inputPressureDiagonal.x;
+          systems[systemId].pressure = inputPressureDiagonal.x / Units::PressureConversionFactor;
+        }
         if (systems[systemId].cellMinimizationType != CellMinimizationType::Fixed &&
             (value.contains("ExternalPressureX") || value.contains("ExternalPressureY") ||
              value.contains("ExternalPressureZ")))

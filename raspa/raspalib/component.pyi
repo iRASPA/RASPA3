@@ -135,7 +135,7 @@ class Component():
         ...
 
     @property
-    def average_gibbs_rosenbluth_weights(self) -> PropertyWidom:
+    def average_gibbs_rosenbluth_weights(self) -> PropertyGibbsWidom:
         """Return Gibbs-Widom insertion Rosenbluth-weight statistics."""
         ...
 

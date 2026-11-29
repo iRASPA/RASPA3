@@ -295,12 +295,12 @@ ExclusionPairTerm chargeExclusionPairTerm(const ForceField& forceField, const At
   {
     if (rr >= forceField.cutOffCoulomb * forceField.cutOffCoulomb) return term;
     const double r = std::sqrt(rr);
-    const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
-    term.energy = scalingA * scalingB * prefactor * (factors.potential - 1.0 / r);
-    term.dUdlambda = prefactor * (factors.potential - 1.0 / r);
-    term.firstDerivativeFactor = scalingA * scalingB * prefactor * (factors.firstDerivativeFactor + 1.0 / (rr * r));
+    const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
+    term.energy = scalingA * scalingB * prefactor * factors.potential;
+    term.dUdlambda = prefactor * factors.potential;
+    term.firstDerivativeFactor = scalingA * scalingB * prefactor * factors.firstDerivativeFactor;
     term.secondDerivativeFactor =
-        scalingA * scalingB * prefactor * (factors.secondDerivativeFactor - 3.0 / (rr * rr * r));
+        scalingA * scalingB * prefactor * factors.secondDerivativeFactor;
     term.active = true;
   }
   return term;
@@ -1150,14 +1150,14 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
           if (rr >= cutOffSquared) continue;
           const double r = std::sqrt(rr);
 
-          const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
+          const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
           const double chargeProduct = Units::CoulombicConversionFactor * frameworkAtoms[i].scalingCoulomb *
                                        frameworkAtoms[j].scalingCoulomb * frameworkAtoms[i].charge *
                                        frameworkAtoms[j].charge;
 
-          energySum.ewald_exclusion += chargeProduct * (factors.potential - 1.0 / r);
+          energySum.ewald_exclusion += chargeProduct * factors.potential;
 
-          const double gradientFactor = chargeProduct * (factors.firstDerivativeFactor + 1.0 / (rr * r));
+          const double gradientFactor = chargeProduct * factors.firstDerivativeFactor;
           const double3 gradient = gradientFactor * dr;
           // a lab-fixed atom carries no gradient, as in the pair, bonded and Fourier routines
           if (!framework->isFixedAtom(i)) frameworkDynamics[i].gradient += gradient;
@@ -2505,8 +2505,8 @@ void Interactions::computeEwaldFourierElectrostaticPotential(
     addExclusionPotential(
         [](const ForceField& field, double rr, double r, double)
         {
-          if (rr >= field.cutOffCoulomb * field.cutOffCoulomb || r <= 0.0) return 0.0;
-          return Potentials::coulombRealSpaceFactors(field, r).potential - 1.0 / r;
+          if (rr >= field.cutOffCoulomb * field.cutOffCoulomb) return 0.0;
+          return Potentials::coulombRealSpaceCompletionFactors(field, r).potential;
         });
     return;
   }

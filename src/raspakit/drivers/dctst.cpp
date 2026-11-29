@@ -1569,7 +1569,7 @@ void DynamicallyCorrectedTST::runStage(SimulationStage stage, std::size_t number
 
             // consistency check of the running energies at the end of the stage
             RunningEnergy recomputed = system.computeTotalEnergies();
-            std::print(replicaStream, "\n{}", recomputed.printMCDiff(system.runningEnergies));
+            std::print(replicaStream, "\n{}", system.runningEnergies.printMCDiff(recomputed));
             if (stage == SimulationStage::Transmission)
             {
               std::print(replicaStream, "\n{}\n", system.writeMCMoveStatistics());

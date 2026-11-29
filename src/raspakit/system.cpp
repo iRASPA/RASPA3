@@ -589,7 +589,7 @@ void System::optimizeMCMoves()
   }
 }
 
-void System::rescaleMolarFractions()
+std::vector<std::optional<std::size_t>> System::pairSwapDriverOf(std::span<const Component> components)
 {
   // The partner ion of a pair swap is one species with its driver (the salt): the pair moves use the product
   // f_A f_B, and both carry the salt's fraction. The partner therefore takes the driver's fraction and does
@@ -620,6 +620,81 @@ void System::rescaleMolarFractions()
       pairDriverOf[partner] = componentId;
     }
   }
+  return pairDriverOf;
+}
+
+std::vector<std::optional<double>> System::imposedLogFugacities(std::span<const Component> components, double beta)
+{
+  // ln(beta f) of each component that has a chemical potential, f = kT exp(mu / kT). A pair-swap salt is one
+  // species: its moves take the product f_A f_B, so both ions carry sqrt(f_A f_B), the mean of the chemical
+  // potentials given for them.
+  const std::vector<std::optional<std::size_t>> pairDriverOf = pairSwapDriverOf(components);
+  std::vector<std::optional<double>> logFugacity(components.size());
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    if (components[i].chemicalPotential.has_value()) logFugacity[i] = beta * components[i].chemicalPotential.value();
+  }
+  for (std::size_t partner = 0; partner < components.size(); ++partner)
+  {
+    if (!pairDriverOf[partner].has_value()) continue;
+    const std::size_t driver = pairDriverOf[partner].value();
+    std::optional<double> salt{};
+    if (logFugacity[driver].has_value() && logFugacity[partner].has_value())
+    {
+      salt = 0.5 * (logFugacity[driver].value() + logFugacity[partner].value());
+    }
+    else if (logFugacity[driver].has_value())
+    {
+      salt = logFugacity[driver];
+    }
+    else if (logFugacity[partner].has_value())
+    {
+      salt = logFugacity[partner];
+    }
+    logFugacity[driver] = salt;
+    logFugacity[partner] = salt;
+  }
+  return logFugacity;
+}
+
+double System::imposeChemicalPotentials(std::vector<Component>& components, double temperature)
+{
+  const double beta = 1.0 / (Units::KB * temperature);
+  const std::vector<std::optional<std::size_t>> pairDriverOf = pairSwapDriverOf(components);
+  const std::vector<std::optional<double>> logFugacity = imposedLogFugacities(components, beta);
+
+  // relative to the largest one, so that a strongly negative chemical potential does not underflow every
+  // exp(mu / kT) to zero and leave 0 / 0 mole fractions (started from the first one that is given, not from minus
+  // infinity: the kits are compiled with -ffast-math)
+  std::optional<double> largest{};
+  for (const std::optional<double>& value : logFugacity)
+  {
+    if (value.has_value() && (!largest.has_value() || value.value() > largest.value())) largest = value;
+  }
+  if (!largest.has_value()) return 0.0;
+
+  // the reservoir is the ideal-gas mixture of these fugacities, P = sum_i f_i and y_i = f_i / P, over the
+  // components the system normalizes its mole fractions over: a salt counts once (its partner ion takes the
+  // fraction of the driver). Counted twice, the system's normalization doubled the fugacity of each ion.
+  double relativeFugacitySum = 0.0;
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    if (!logFugacity[i].has_value()) continue;
+    components[i].molFraction = std::exp(logFugacity[i].value() - largest.value());
+    components[i].fugacityCoefficient = 1.0;
+    if (!pairDriverOf[i].has_value()) relativeFugacitySum += components[i].molFraction;
+  }
+  if (!(relativeFugacitySum > 0.0)) return 0.0;
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    if (logFugacity[i].has_value()) components[i].molFraction /= relativeFugacitySum;
+  }
+  return Units::KB * temperature * std::exp(largest.value()) * relativeFugacitySum;
+}
+
+void System::rescaleMolarFractions()
+{
+  const std::vector<std::optional<std::size_t>> pairDriverOf = pairSwapDriverOf(components);
   auto normalizes = [&](std::size_t componentId)
   { return components[componentId].swappable && !pairDriverOf[componentId].has_value(); };
 
@@ -1478,6 +1553,15 @@ RunningEnergy System::crossLinkEnergyDifference(std::size_t selectedComponent, s
                                                         oldAtoms);
 }
 
+bool System::crossLinkedMoleculeOverlaps(std::size_t selectedComponent, std::size_t selectedMolecule,
+                                         std::span<const Atom> trialAtoms) const
+{
+  if (crossLinks.empty() || !crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule)) return false;
+  return Interactions::crossLinkedMoleculeOverlaps(forceField, simulationBox, components,
+                                                   numberOfMoleculesPerComponent, spanOfMoleculeAtoms(), crossLinks,
+                                                   selectedComponent, selectedMolecule, trialAtoms);
+}
+
 std::vector<std::size_t> System::crossLinkedSiteAtoms(std::size_t selectedComponent, std::size_t selectedMolecule) const
 {
   std::vector<std::size_t> atoms{};
@@ -2298,6 +2382,18 @@ void System::setPropertyRDF(const std::optional<PropertyRadialDistributionFuncti
   propertyRadialDistributionFunction.reset();
   if (rdf.has_value())
   {
+    // as the input reader: an atom held by a fixed bond length or angle outside a rigid group has a constraint
+    // force of its own, which the gradients the estimator uses do not hold (its g(r) then has another limit
+    // than one)
+    for (const Component& component : components)
+    {
+      if (component.rigid || component.distanceConstraints.empty()) continue;
+      throw std::runtime_error(std::format(
+          "[System]: the force-based RDF is not available with the distance constraints of component '{}': the "
+          "constraint forces are not part of the forces it uses; use the conventional RDF, or make the constrained "
+          "atoms a rigid group\n",
+          component.name));
+    }
     propertyRadialDistributionFunction =
         PropertyRadialDistributionFunction(averageEnergies.numberOfBlocks, forceField.pseudoAtoms.size(),
                                            rdf->numberOfBins, rdf->range, rdf->sampleEvery, rdf->writeEvery);

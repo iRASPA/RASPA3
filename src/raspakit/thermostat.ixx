@@ -30,8 +30,30 @@ export struct Thermostat
   Thermostat(std::size_t thermostatChainLength, std::size_t numberOfYoshidaSuzukiSteps, double timeScaleParameterThermostat):
       thermostatChainLength(thermostatChainLength),
       numberOfYoshidaSuzukiSteps(numberOfYoshidaSuzukiSteps),
-      timeScaleParameterThermostat(timeScaleParameterThermostat)
+      timeScaleParameterThermostat(timeScaleParameterThermostat),
+      thermostatDegreesOfFreedomTranslation(thermostatChainLength),
+      thermostatForceTranslation(thermostatChainLength),
+      thermostatVelocityTranslation(thermostatChainLength),
+      thermostatPositionTranslation(thermostatChainLength),
+      thermostatMassTranslation(thermostatChainLength),
+      thermostatDegreesOfFreedomRotation(thermostatChainLength),
+      thermostatForceRotation(thermostatChainLength),
+      thermostatVelocityRotation(thermostatChainLength),
+      thermostatPositionRotation(thermostatChainLength),
+      thermostatMassRotation(thermostatChainLength),
+      w(numberOfYoshidaSuzukiSteps)
   {
+    // The settings of a thermostat the system builds for its own state (System::setThermostat). Its chain is
+    // sized all the same: used as it is, the chain length said M while every array was empty.
+    if (thermostatChainLength == 0)
+    {
+      throw std::runtime_error("Thermostat: the chain length must be at least 1\n");
+    }
+    if (numberOfYoshidaSuzukiSteps != 1 && numberOfYoshidaSuzukiSteps != 3 && numberOfYoshidaSuzukiSteps != 5 &&
+        numberOfYoshidaSuzukiSteps != 7 && numberOfYoshidaSuzukiSteps != 9)
+    {
+      throw std::runtime_error("Error: Yoshida-Suzuki-steps should be: 1,3,5,7 or 9\n");
+    }
   }
       
 

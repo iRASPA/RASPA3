@@ -559,6 +559,12 @@ export struct System
   RunningEnergy crossLinkEnergyDifference(std::size_t selectedComponent, std::size_t selectedMolecule,
                                           std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms) const;
 
+  /// Whether the trial conformation 'trialAtoms' (the whole molecule, local atom order) of a cross-linked molecule
+  /// stands above the overlap criterion with an atom of another molecule, the pairs its links exclude passed by.
+  /// False for an unlinked molecule, whose moves test the wall in their pair sums.
+  bool crossLinkedMoleculeOverlaps(std::size_t selectedComponent, std::size_t selectedMolecule,
+                                   std::span<const Atom> trialAtoms) const;
+
   /// Cross-link energy of the current configuration (all links), in the given box.
   RunningEnergy computeCrossLinkEnergy(const SimulationBox& box, std::span<const Atom> moleculeAtoms) const;
 
@@ -1605,6 +1611,13 @@ export struct System
   void reactionLambdaWriteBiasingFiles(std::size_t systemId);
   void reactionLambdaSampleProductionHistograms(std::size_t blockIndex, double weight) noexcept;
   void rescaleMolarFractions();
+  /// For each component the driver of the pair swap it is the partner ion of, if any.
+  static std::vector<std::optional<std::size_t>> pairSwapDriverOf(std::span<const Component> components);
+  /// ln(beta f) of each component with a 'ChemicalPotential'; both ions of a pair-swap salt carry the mean of theirs.
+  static std::vector<std::optional<double>> imposedLogFugacities(std::span<const Component> components, double beta);
+  /// Sets the mole fractions (and unit fugacity coefficients) of the components with a 'ChemicalPotential' at the
+  /// given temperature and returns the reservoir fugacity P = sum_i f_i in internal units (zero without one).
+  static double imposeChemicalPotentials(std::vector<Component>& components, double temperature);
   void computeComponentFluidProperties();
   void computeNumberOfPseudoAtoms();
   /// Rebuilds the scaling-dependent aggregates from the current molecule atoms: effectiveNumberOfPseudoAtomsVDW and

@@ -92,9 +92,11 @@ export class ForceEngine
     return std::visit([](const auto& engine) { return engine.usesResident(); }, implementation);
   }
   /// One velocity-Verlet step on the device (usesResident() must hold).
-  RunningEnergy residentVelocityVerlet(System& system)
+  /// 'withBarostat' false integrates at fixed cell also when the system has a thermobarostat.
+  RunningEnergy residentVelocityVerlet(System& system, bool withBarostat = true)
   {
-    return std::visit([&](auto& engine) { return engine.residentVelocityVerlet(system); }, implementation);
+    return std::visit([&](auto& engine) { return engine.residentVelocityVerlet(system, withBarostat); },
+                      implementation);
   }
   /// Refreshes the host state of the system from the device (no-op when the host copy is current).
   void downloadResidentState(System& system)

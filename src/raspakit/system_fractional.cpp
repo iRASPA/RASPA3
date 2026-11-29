@@ -718,7 +718,10 @@ void System::initializeFixedLambdaFractionalMolecules()
     }
   }
   // the pinned scalings and group ids of the slots: the copies of their atoms in the cell list held the switched-off
-  // ones they were created with
+  // ones they were created with, and the effective pseudo-atom counts of the tail corrections (and the net charge
+  // refreshed with them) were those of the switched-off slots, as the other initializers of the fractional
+  // molecules recount them
+  computeTailCorrectionCounts();
   moleculeCellList.invalidate();
 }
 

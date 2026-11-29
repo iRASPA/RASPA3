@@ -115,6 +115,26 @@ RunningEnergy computeCrossLinkEnergyDifference(const ForceField &forceField, con
                                                std::size_t componentId, std::size_t moleculeIndex,
                                                std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms);
 
+/// Whether an atom of 'trialAtoms' (the whole molecule 'moleculeIndex' of 'componentId', local atom order) stands
+/// above the overlap criterion with an atom of another molecule. The pairs the links exclude
+/// ('crossLinkExcludedPairs') are passed by, and only those: a linked molecule meets every other atom at the same
+/// hard wall as an unlinked one, which is the wall the total energy and a regrowth test.
+bool crossLinkedMoleculeOverlaps(const ForceField &forceField, const SimulationBox &simulationBox,
+                                 const std::vector<Component> &components,
+                                 const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                 std::span<const Atom> moleculeAtoms, const CrossLinkTable &table,
+                                 std::size_t componentId, std::size_t moleculeIndex,
+                                 std::span<const Atom> trialAtoms);
+
+/// Whether replacing the links 'removed' by the links 'added' leaves a pair above the overlap criterion that no
+/// link excludes any more: the state a coordinate move could leave but never enter. The other links of the table
+/// are taken as they are, whether or not 'removed' are still in it.
+bool crossLinkTopologyChangeOverlaps(const ForceField &forceField, const SimulationBox &simulationBox,
+                                     const std::vector<Component> &components,
+                                     const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                     std::span<const Atom> moleculeAtoms, const CrossLinkTable &table,
+                                     std::span<const CrossLink> removed, std::span<const CrossLink> added);
+
 /// The tethers of molecule 'moleculeIndex' of 'componentId': one per link of the molecule, with the
 /// partner side frozen at its current positions (see CrossLinkTether). Empty for an unlinked molecule.
 std::vector<CrossLinkTether> makeCrossLinkTethers(const std::vector<Component> &components,

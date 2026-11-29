@@ -31,8 +31,12 @@ import cbmc_results;
 bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const Component &component,
                                 std::span<const Atom> molecule_atoms)
 {
-  if (framework.has_value())
+  if (framework.has_value() && !component.blockingPockets.empty())
   {
+    // the shortest image of the unit cell, also beyond half its perpendicular width: the pockets are found with
+    // the Wigner-Seitz reduction of a skewed cell (BlockingPockets::compute), and tested with the rounded
+    // fractional coordinates alone a sphere wider than that let insertions into the part it covers across the cell
+    const double rangeSquared = framework->simulationBox.minimumImageRangeSquared();
     for (std::size_t i = 0; i != component.blockingPockets.size(); ++i)
     {
       double radius_squared = component.blockingPockets[i].w * component.blockingPockets[i].w;
@@ -44,10 +48,10 @@ bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const
         double3 dr = atom.position - pos;
 
         // compute the periodic boundary conditions with the single unit cell of the framework
-        dr = framework->simulationBox.applyPeriodicBoundaryConditions(dr);
+        const double rr = framework->simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
         double vdwScaling = atom.scalingVDW;
-        if (dr.length_squared() < vdwScaling * radius_squared)
+        if (rr < vdwScaling * radius_squared)
         {
           return true;
         }

@@ -101,15 +101,15 @@ PairValue pairValue(const ForceField &forceField, const Atom &a, const Atom &b, 
         value.exclusion -= scalingTotal * prefactor * exclusionFactors.potential;
         if constexpr (Order >= 1) value.factor -= scalingTotal * prefactor * exclusionFactors.firstDerivativeFactor;
       }
-      else if (forceField.usesRealSpaceChargeCorrections() && r > 0.0 &&
+      else if (forceField.usesRealSpaceChargeCorrections() &&
                rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
       {
         // completion of the shifted pair sum of the finite-cutoff charge methods: q_i q_j (V(r) - 1/r)
-        const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
-        value.exclusion += scalingTotal * prefactor * (factors.potential - 1.0 / r);
+        const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
+        value.exclusion += scalingTotal * prefactor * factors.potential;
         if constexpr (Order >= 1)
         {
-          value.factor += scalingTotal * prefactor * (factors.firstDerivativeFactor + 1.0 / (rr * r));
+          value.factor += scalingTotal * prefactor * factors.firstDerivativeFactor;
         }
       }
       break;

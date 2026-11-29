@@ -158,15 +158,18 @@ export struct PropertyWidom
   PropertyWidom() = default;
 
   PropertyWidom(std::size_t numberOfBlocks)
-      : numberOfBlocks(numberOfBlocks), rosenbluthWeight(numberOfBlocks), chemicalPotentialTerms(numberOfBlocks)
+      : numberOfBlocks(numberOfBlocks), rosenbluthWeight(numberOfBlocks), chemicalPotentialTerms(numberOfBlocks),
+        volumeRosenbluthWeight(numberOfBlocks)
   {
   }
 
-  std::uint64_t versionNumber{1};
+  // 2: <V W> added
+  std::uint64_t versionNumber{2};
 
   std::size_t numberOfBlocks;
   BlockAverage<double> rosenbluthWeight;
   BlockAverage<WidomData> chemicalPotentialTerms;
+  BlockAverage<double> volumeRosenbluthWeight;  ///< V W, for the Henry coefficient of a fluctuating box
 
   std::string writeAveragesRosenbluthWeightStatistics(double temperature, double volume,
                                                       std::optional<double> frameworkMass,
@@ -188,6 +191,7 @@ export struct PropertyWidom
     // pointwise at every V without the (1 - P(N = 0)) low-loading bias of <V / (N + 1) W>, and at fixed N = 1 it
     // preserves the exact Henry limit K_H = <N / V> / f = beta <W> (see also PropertyGibbsWidom::addWidomSample).
     rosenbluthWeight.addSample(blockIndex, RosenbluthValue, weight);
+    volumeRosenbluthWeight.addSample(blockIndex, V * RosenbluthValue, weight);
     chemicalPotentialTerms.addSample(blockIndex, WidomData(0.0, RosenbluthValue, static_cast<double>(N) / V), weight);
   }
 
@@ -197,6 +201,24 @@ export struct PropertyWidom
   double averagedRosenbluthWeight(std::size_t blockIndex) const { return rosenbluthWeight.averaged(blockIndex); }
 
   std::pair<double, double> result() const { return rosenbluthWeight.average(); }
+
+  /// <V W> of a block: what the Henry coefficient of a box of fluctuating volume goes by. Without samples of it (a
+  /// restart of an earlier version) the given volume times <W>.
+  double henryVolumeWeight(std::size_t blockIndex, double volume) const
+  {
+    return hasVolumeWeights() ? volumeRosenbluthWeight.averaged(blockIndex)
+                              : volume * rosenbluthWeight.averaged(blockIndex);
+  }
+  std::pair<double, double> henryVolumeWeightResult(double volume) const
+  {
+    if (hasVolumeWeights()) return volumeRosenbluthWeight.average();
+    const std::pair<double, double> weight = rosenbluthWeight.average();
+    return {volume * weight.first, volume * weight.second};
+  }
+  bool hasVolumeWeights() const
+  {
+    return std::ranges::any_of(volumeRosenbluthWeight.numberOfSamples, [](std::size_t n) { return n > 0uz; });
+  }
 
   //====================================================================================================================
 

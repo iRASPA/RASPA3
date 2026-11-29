@@ -77,8 +77,10 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double sigma6 = sigma3 * sigma3;
       double rc3 = rc * rc * rc;
       return (2.0 * epsilon * sigma6 * 2.25) / rc3 -
-             (1.84e5 * epsilon * (sigma3 + 12.0 * sigma2 * rc + 72.0 * sigma * rc * rc + 288.0 * rc3)) /
-                 (288.0 * std::exp((12.0 * rc) / sigma));
+             // (times the decaying exponential, as the energy tail and the other exponential forms take it: divided
+             // by exp(12 rc / sigma) it was a division by an overflow beyond rc / sigma = 59)
+             (1.84e5 * epsilon * (sigma3 + 12.0 * sigma2 * rc + 72.0 * sigma * rc * rc + 288.0 * rc3)) *
+                 std::exp(-(12.0 * rc) / sigma) / 288.0;
     }
     case VDWParameters::Type::BornHugginsMeyer:
     {

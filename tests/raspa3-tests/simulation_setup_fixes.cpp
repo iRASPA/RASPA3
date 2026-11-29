@@ -41,6 +41,12 @@ import mc_moves_gibbs_conventional_cfcmc;
 import monte_carlo_transition_matrix;
 import molecular_dynamics_spatial_decomposition;
 import property_msd;
+import property_widom;
+import property_gibbs_widom;
+import potential_coulomb_real_space;
+import scanner;
+import characterset;
+import units;
 
 // A light rigid body whose moments lie between the zero thresholds of the two counts: the inverse inertia zeroes an
 // axis below max(1e-2, S) * 1e-5, and the degrees of freedom were counted against S * 1e-5, or against 1e-5 when the
@@ -570,4 +576,123 @@ TEST(SIMULATION_SETUP_FIXES, the_msd_reports_its_lags_in_cycles_without_a_time_s
     ASSERT_FALSE(result[0].empty());
     EXPECT_DOUBLE_EQ(result[0][0].time, timeStep == 0.0 ? 2.0 : 1.0);
   }
+}
+
+// phi_1(A) = A^-1 (e^A - 1) by its plain series adds terms far larger than its sum for a matrix of large norm.
+TEST(SIMULATION_SETUP_FIXES, matrix_phi1_is_scaled_and_squared)
+{
+  const double3x3 phi = matrixPhi1(-25.0 * double3x3::identity());
+  const double expected = (1.0 - std::exp(-25.0)) / 25.0;
+  EXPECT_NEAR(phi.ax, expected, 1.0e-14);
+  EXPECT_NEAR(phi.by, expected, 1.0e-14);
+  EXPECT_NEAR(phi.cz, expected, 1.0e-14);
+  EXPECT_NEAR(phi.bx, 0.0, 1.0e-14);
+
+  // unchanged for the small arguments of a time step
+  const double3x3 small = matrixPhi1(1.0e-3 * double3x3::identity());
+  EXPECT_NEAR(small.ax, std::expm1(1.0e-3) / 1.0e-3, 1.0e-15);
+}
+
+// Rounding the fractional coordinates gives the shortest image only within half the perpendicular width of the
+// cell: 2.2 A for a hexagonal cell of 5 A, less than a contact radius.
+TEST(SIMULATION_SETUP_FIXES, shortest_image_of_a_skewed_cell_beyond_half_its_width)
+{
+  const SimulationBox box(5.0, 5.0, 10.0, 0.5 * std::numbers::pi, 0.5 * std::numbers::pi,
+                          120.0 * std::numbers::pi / 180.0);
+  const double3 dr(1.35, 2.05, 0.0);
+  const double3 rounded = box.applyPeriodicBoundaryConditions(dr);
+  EXPECT_NEAR(rounded.length(), 4.186, 1.0e-3);
+
+  const double range = box.minimumImageRangeSquared();
+  EXPECT_NEAR(std::sqrt(range), 0.25 * std::sqrt(3.0) * 5.0, 1.0e-12);
+  EXPECT_NEAR(std::sqrt(box.shortestImageDistanceSquared(dr, range)), std::sqrt(1.35 * 1.35 + 2.05 * 2.05), 1.0e-12);
+
+  // within the range the rounded image is the shortest one
+  const double3 near(0.3, -0.4, 1.0);
+  EXPECT_DOUBLE_EQ(box.shortestImageDistanceSquared(near, range), double3::dot(near, near));
+}
+
+// <N / V> / (beta <W>) is the fugacity of an ideal gas whether or not the box runs empty; <V W / N> over the
+// non-empty samples went to 1 / (beta V) for a box that is nearly always empty.
+TEST(SIMULATION_SETUP_FIXES, gibbs_widom_fugacity_of_a_box_that_runs_empty)
+{
+  const double beta = 1.0 / (Units::KB * 300.0);
+  const double volume = 1000.0;
+  PropertyGibbsWidom widom(1);
+  for (std::size_t sample = 0; sample < 3; ++sample) widom.addWidomSample(0, 1.0, 0, volume, 1.0);
+  widom.addWidomSample(0, 1.0, 1, volume, 1.0);
+  EXPECT_NEAR(widom.averagedFugacity(beta), 0.25 / (beta * volume), 1.0e-12 / (beta * volume));
+
+  // an empty box has no fugacity
+  PropertyGibbsWidom empty(1);
+  empty.addWidomSample(0, 1.0, 0, volume, 1.0);
+  EXPECT_EQ(empty.averagedFugacity(beta), 0.0);
+}
+
+// The Henry coefficient of a box of fluctuating volume goes by <V W>, not by the last volume times <W>.
+TEST(SIMULATION_SETUP_FIXES, henry_coefficient_takes_the_volume_inside_the_average)
+{
+  PropertyWidom widom(1);
+  widom.addWidomSample(0, 0.0, 0, 800.0, 1.0);   // closed pore: no room
+  widom.addWidomSample(0, 1.0, 0, 1600.0, 1.0);  // open pore
+  EXPECT_NEAR(widom.henryVolumeWeight(0, 800.0), 800.0, 1.0e-10);
+  EXPECT_NEAR(widom.henryVolumeWeightResult(800.0).first, 800.0, 1.0e-10);
+  EXPECT_NEAR(widom.averagedRosenbluthWeight(), 0.5, 1.0e-12);
+}
+
+// The completion V(r) - 1/r of a shifted pair sum is finite on one point, where the two poles were subtracted
+// from each other, and is the same function as before away from it.
+TEST(SIMULATION_SETUP_FIXES, real_space_completion_of_an_excluded_pair_has_no_pole)
+{
+  ForceField forceField({{"C", true, 12.0, 0.0, 0.0, 6, true}}, {{80.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, false, false, true);
+  forceField.EwaldAlpha = 0.25;
+  for (const ForceField::ChargeMethod method :
+       {ForceField::ChargeMethod::Wolf, ForceField::ChargeMethod::DampedShiftedForce,
+        ForceField::ChargeMethod::ModifiedShiftedForce, ForceField::ChargeMethod::ZeroDipole})
+  {
+    forceField.chargeMethod = method;
+    ASSERT_TRUE(forceField.usesRealSpaceChargeCorrections());
+
+    const Potentials::CoulombRealSpaceFactors atZero = Potentials::coulombRealSpaceCompletionFactors(forceField, 0.0);
+    const Potentials::CoulombRealSpaceFactors nearZero =
+        Potentials::coulombRealSpaceCompletionFactors(forceField, 1.0e-7);
+    EXPECT_TRUE(std::isfinite(atZero.potential));
+    EXPECT_TRUE(std::isfinite(atZero.firstDerivativeFactor));
+    EXPECT_TRUE(std::isfinite(atZero.secondDerivativeFactor));
+    EXPECT_LT(atZero.potential, 0.0);
+    EXPECT_NEAR(atZero.potential, nearZero.potential, 1.0e-6);
+
+    for (const double r : {0.5, 2.0, 7.0})
+    {
+      const Potentials::CoulombRealSpaceFactors whole = Potentials::coulombRealSpaceFactors(forceField, r);
+      const Potentials::CoulombRealSpaceFactors completion =
+          Potentials::coulombRealSpaceCompletionFactors(forceField, r);
+      EXPECT_NEAR(completion.potential, whole.potential - 1.0 / r, 1.0e-12);
+      EXPECT_NEAR(completion.firstDerivativeFactor, whole.firstDerivativeFactor + 1.0 / (r * r * r), 1.0e-11);
+      EXPECT_NEAR(completion.secondDerivativeFactor, whole.secondDerivativeFactor - 3.0 / (r * r * r * r * r),
+                  1.0e-10);
+    }
+  }
+}
+
+// The settings of a thermostat are a thermostat too: its chain is sized, and a chain of no length is refused.
+TEST(SIMULATION_SETUP_FIXES, thermostat_settings_hold_a_sized_chain)
+{
+  const Thermostat thermostat(3, 5, 0.15);
+  EXPECT_EQ(thermostat.thermostatMassTranslation.size(), 3uz);
+  EXPECT_EQ(thermostat.thermostatVelocityRotation.size(), 3uz);
+  EXPECT_EQ(thermostat.w.size(), 5uz);
+  EXPECT_THROW(Thermostat(0, 5, 0.15), std::runtime_error);
+  EXPECT_THROW(Thermostat(3, 4, 0.15), std::runtime_error);
+}
+
+// A carriage return alone ends a line, as a newline and the pair of them do.
+TEST(SIMULATION_SETUP_FIXES, scanner_reads_lines_ended_by_a_carriage_return)
+{
+  Scanner scanner("first\rsecond\r\nthird\nfourth", CharacterSet());
+  std::vector<std::string> lines{};
+  std::string line{};
+  while (scanner.scanLine(line)) lines.push_back(line);
+  EXPECT_EQ(lines, (std::vector<std::string>{"first", "second", "third", "fourth"}));
 }

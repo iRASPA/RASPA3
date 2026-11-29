@@ -37,7 +37,7 @@ export namespace Potentials
       // pair is taken at s = r + delta (1 - scalingTotal) (see 'potentialCoulomb'), and so is its potential; at r
       // the potential was that of another energy, and 0/0 for a decoupled site on top of another one.
       double alpha = forcefield.EwaldAlpha;
-      const double s = r + EwaldChargeOffsetDelta * (1.0 - scalingTotal);
+      const double s = std::max(r + EwaldChargeOffsetDelta * (1.0 - scalingTotal), 1.0e-10);
       double temp = Units::CoulombicConversionFactor * scalingB * chargeB * std::erfc(alpha * s) / s;
       return temp;
     }
@@ -47,7 +47,9 @@ export namespace Potentials
     case ForceField::ChargeMethod::ModifiedShiftedForce:
     case ForceField::ChargeMethod::ZeroDipole:
     {
-      const CoulombRealSpaceFactors factors = coulombRealSpaceFactors(forcefield, r);
+      // held off zero as the pair energy is (potentialCoulomb): infinite on one point, and times the zero scaling of
+      // a decoupled site not a number in the potential of every site that sums it
+      const CoulombRealSpaceFactors factors = coulombRealSpaceFactors(forcefield, std::max(r, 1.0e-10));
       return Units::CoulombicConversionFactor * scalingB * chargeB * factors.potential;
     }
   }

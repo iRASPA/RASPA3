@@ -1970,3 +1970,50 @@ TEST(MC_CROSS_LINKS, a_fixed_link_bend_is_refused)
     }
   }
 }
+
+// A linked molecule meets every atom at the hard wall except the pairs its links exclude: the moves of a linked
+// molecule tested no pair at all, and a link was broken (or moved) onto a pair that stands above the overlap
+// criterion without it, a state no coordinate move enters.
+TEST(MC_CROSS_LINKS, linked_molecules_keep_the_hard_wall_for_the_pairs_their_links_do_not_exclude)
+{
+  const ForceField forceField = makeForceField(100.0, 0.0, 0.0, false);
+
+  Component dimer = makeComponent(forceField, 0, "xl-dimer-ba-wall", dimerBAJson(kBondK, kBondLength));
+  System system = makeSystem(
+      forceField, {dimer},
+      {{double3(10.0, 10.0, 10.0), double3(11.5, 10.2, 10.1), double3(12.9, 12.6, 11.5), double3(12.4, 11.4, 10.5),
+        double3(4.0, 4.0, 4.0), double3(5.5, 4.0, 4.0)}});
+  system.crossLinks.bondTypes.push_back(harmonicBondType("X", "X", kBondK, kBondLength, 3.0));
+  const CrossLink link{site(0, 0, 1), site(0, 1, 1), 0};
+  system.crossLinks.addLink(link);
+
+  // the linked pair stands at 1.55 A, above the criterion, and is passed by
+  std::span<Atom> molecule = system.spanOfMolecule(0, 1);
+  std::vector<Atom> trial(molecule.begin(), molecule.end());
+  EXPECT_FALSE(system.crossLinkedMoleculeOverlaps(0, 1, trial));
+
+  // on top of the third molecule, with which it shares no link, it overlaps
+  const double3 shift = system.spanOfMolecule(0, 2)[0].position + double3(0.5, 0.0, 0.0) - trial[0].position;
+  for (Atom& atom : trial) atom.position += shift;
+  EXPECT_TRUE(system.crossLinkedMoleculeOverlaps(0, 1, trial));
+
+  // an unlinked molecule is tested by the pair sums of its moves
+  std::span<Atom> free = system.spanOfMolecule(0, 2);
+  EXPECT_FALSE(system.crossLinkedMoleculeOverlaps(0, 2, std::vector<Atom>(free.begin(), free.end())));
+
+  // breaking the link leaves its pair above the criterion with nothing to exclude it
+  const auto overlaps = [&](std::span<const CrossLink> removed, std::span<const CrossLink> added)
+  {
+    return Interactions::crossLinkTopologyChangeOverlaps(system.forceField, system.simulationBox, system.components,
+                                                         system.numberOfMoleculesPerComponent,
+                                                         system.spanOfMoleculeAtoms(), system.crossLinks, removed,
+                                                         added);
+  };
+  EXPECT_TRUE(overlaps(std::span<const CrossLink>(&link, 1), {}));
+  // nothing is freed when the link is put back by the same change
+  EXPECT_FALSE(overlaps(std::span<const CrossLink>(&link, 1), std::span<const CrossLink>(&link, 1)));
+
+  // with the two sites apart the pair is an ordinary one, and the link can go
+  for (Atom& atom : system.spanOfMolecule(0, 1)) atom.position += double3(2.5, 0.0, 0.0);
+  EXPECT_FALSE(overlaps(std::span<const CrossLink>(&link, 1), {}));
+}

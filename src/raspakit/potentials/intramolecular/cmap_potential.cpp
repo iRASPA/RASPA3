@@ -299,8 +299,9 @@ std::pair<double, std::array<double3, 4>> CMAPPotential::dihedralAngleAndGradien
   const double nSquared = std::max(double3::dot(n, n), 1.0e-20);
   const double3 gradientA = (-b2Length / mSquared) * m;
   const double3 gradientD = (b2Length / nSquared) * n;
-  const double p = double3::dot(b1, b2) / b2Squared;
-  const double q = double3::dot(b3, b2) / b2Squared;
+  // (held off zero as the two normals are: B on C gave 0 / 0 here, times the zero gradients of A and D a NaN)
+  const double p = double3::dot(b1, b2) / std::max(b2Squared, 1.0e-20);
+  const double q = double3::dot(b3, b2) / std::max(b2Squared, 1.0e-20);
   const double3 gradientB = -gradientA - p * gradientA + q * gradientD;
   const double3 gradientC = -gradientD + p * gradientA - q * gradientD;
   return {phi, {gradientA, gradientB, gradientC, gradientD}};

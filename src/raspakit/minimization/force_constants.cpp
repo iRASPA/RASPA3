@@ -430,9 +430,9 @@ void addMoleculeEwaldExclusion(const System& system, ForceConstants& forceConsta
         else
         {
           if (rr >= cutOffSquared) continue;
-          const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
-          f1 = chargeProduct * (factors.firstDerivativeFactor + 1.0 / (rr * r));
-          f2 = chargeProduct * (factors.secondDerivativeFactor - 3.0 / (rr * rr * r));
+          const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
+          f1 = chargeProduct * factors.firstDerivativeFactor;
+          f2 = chargeProduct * factors.secondDerivativeFactor;
         }
 
         const std::array<double, 9> block = pairBlock(f1, f2, dr);
@@ -494,9 +494,9 @@ void addFrameworkEwaldExclusion(const System& system, ForceConstants& forceConst
     else
     {
       if (rr >= cutOffSquared) continue;
-      const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
-      f1 = chargeProduct * (factors.firstDerivativeFactor + 1.0 / (rr * r));
-      f2 = chargeProduct * (factors.secondDerivativeFactor - 3.0 / (rr * rr * r));
+      const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
+      f1 = chargeProduct * factors.firstDerivativeFactor;
+      f2 = chargeProduct * factors.secondDerivativeFactor;
     }
 
     const std::array<double, 9> block = pairBlock(f1, f2, dr);

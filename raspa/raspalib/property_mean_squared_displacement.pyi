@@ -22,8 +22,11 @@ class PropertyMeanSquaredDisplacement:
             number_of_block_elements_msd: Number of elements per block of the order-N algorithm.
         """
 
-    def result(self) -> tuple[collections.abc.Sequence[float],
-                              collections.abc.Sequence[float]]:
-        """Return sampled time points and mean-squared-displacement values."""
+    def result(self) -> list[list["MeanSquaredDisplacementData"]]:
+        """Return, per component, the points of the mean-squared displacement.
+
+        Each point (``MeanSquaredDisplacementData``) carries its time, the
+        displacements (``xyz``, ``x``, ``y``, ``z``) and its number of samples.
+        """
         ...
 

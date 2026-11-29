@@ -23,8 +23,11 @@ class PropertyVelocityAutoCorrelationFunction:
             write_every: Optional output-write interval in cycles.
         """
 
-    def result(self) -> tuple[collections.abc.Sequence[float],
-                              collections.abc.Sequence[float]]:
-        """Return time points and velocity-autocorrelation values."""
+    def result(self) -> list[list["VelocityAutoCorrelationFunctionData"]]:
+        """Return, per component, the points of the velocity autocorrelation function.
+
+        Each point (``VelocityAutoCorrelationFunctionData``) carries its time,
+        the correlations (``xyz``, ``x``, ``y``, ``z``) and its number of samples.
+        """
         ...
 

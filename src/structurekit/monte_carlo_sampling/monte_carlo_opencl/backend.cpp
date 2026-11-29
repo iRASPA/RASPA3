@@ -265,7 +265,17 @@ __kernel void WalkUphill(__global const float4 *atoms,
     float clearance = clearanceAt(trial, numberOfAtoms, atoms, cella, cellb, cellc,
                                   inverse_cella, inverse_cellb, inverse_cellc, inverseWidths);
 
-    if (clearance > bestRadius)
+    // as on the processor: a step longer than the room at a point in the void (the floor of the step) is taken
+    // only along a way that is free, or it went through a wall thinner than the floor
+    bool blocked = false;
+    if (clearance > bestRadius && bestRadius > 0.0f && step > bestRadius)
+    {
+      float where = 0.0f;
+      blocked = segmentBottleneck(best, trial - best, numberOfAtoms, atoms, &where, cella, cellb, cellc,
+                                  inverse_cella, inverse_cellb, inverse_cellc, inverseWidths) <= 0.0f;
+    }
+
+    if (clearance > bestRadius && !blocked)
     {
       best = trial;
       bestRadius = clearance;

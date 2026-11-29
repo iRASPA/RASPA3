@@ -419,6 +419,19 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Thermostat &
 
   archive >> t.w;
 
+  // the sweeps index every array up to the chain length (M - 1 of an empty chain is the largest size_t), take the
+  // weights of all Yoshida-Suzuki steps, and with no RESPA step do not thermostat at all
+  const std::size_t M = t.thermostatChainLength;
+  if (M == 0 || t.numberOfRespaSteps == 0 || t.w.size() != t.numberOfYoshidaSuzukiSteps ||
+      t.thermostatDegreesOfFreedomTranslation.size() != M || t.thermostatDegreesOfFreedomRotation.size() != M ||
+      t.thermostatForceTranslation.size() != M || t.thermostatVelocityTranslation.size() != M ||
+      t.thermostatPositionTranslation.size() != M || t.thermostatMassTranslation.size() != M ||
+      t.thermostatForceRotation.size() != M || t.thermostatVelocityRotation.size() != M ||
+      t.thermostatPositionRotation.size() != M || t.thermostatMassRotation.size() != M)
+  {
+    throw std::runtime_error("Thermostat: the restart holds an inconsistent thermostat chain\n");
+  }
+
   std::uint8_t type{};
   archive >> type;
   if (type > static_cast<std::uint8_t>(Thermostat::Type::Langevin))

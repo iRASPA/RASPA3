@@ -273,6 +273,19 @@ double hypergeometric2F1(double a, double b, double c, double z)
   }
   if (std::fabs(z) <= 0.5)
   {
+    // For z < 0 the series alternates, and with large positive a and b its terms grow far beyond its sum before
+    // they fall (2F1(60, 60; 65; -1/2) = 1.7e-10 from terms of 1e14: the sum came out as 0.025). Pfaff's
+    // transformation, as below for z < -1/2, turns it into a series of positive terms in z / (z - 1) <= 1/3 where
+    // its parameters a, c - b and c are positive (the smaller of a and b kept as a).
+    if (z < 0.0)
+    {
+      const double smaller = std::min(a, b);
+      const double larger = std::max(a, b);
+      if (smaller > 0.0 && c > larger)
+      {
+        return std::pow(1.0 - z, -smaller) * series_2F1(smaller, c - larger, c, z / (z - 1.0));
+      }
+    }
     return series_2F1(a, b, c, z);
   }
 

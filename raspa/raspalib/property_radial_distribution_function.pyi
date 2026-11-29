@@ -44,5 +44,9 @@ class PropertyRadialDistributionFunction:
         """
 
     def result(self, atom_type_a: int, atom_type_b: int) -> tuple[list[float], list[float]]:
-        """Return the distances and the RDF of a pair of pseudo-atom types."""
+        """Return the RDF of a pair of pseudo-atom types and its error.
+
+        Both lists have one value per bin of width ``range / number_of_bins``;
+        the distances are not part of the result.
+        """
         ...

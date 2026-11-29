@@ -1116,6 +1116,12 @@ void MolecularDynamicsSpatialDecomposition::recomputeGradients(std::size_t syste
   updateReportedPressure(systemId, false);
 }
 
+bool MolecularDynamicsSpatialDecomposition::energyStatusSampleDue() const
+{
+  return currentCycle % std::max(1uz, std::min(printEvery, static_cast<std::size_t>(estimation.binSize / 10.0))) ==
+         0uz;
+}
+
 void MolecularDynamicsSpatialDecomposition::refreshHostState(std::size_t systemId, bool production, bool always)
 {
   System& system = systems[systemId];
@@ -1130,6 +1136,10 @@ void MolecularDynamicsSpatialDecomposition::refreshHostState(std::size_t systemI
              system.propertyMoleculeBackbone.has_value() || system.propertyMSD.has_value() ||
              system.propertyVACF.has_value() || system.propertyEndToEndACF.has_value() ||
              system.propertyDensityGrid.has_value() || system.forceBasedRDFSampleDue(currentCycle);
+    // the exact energy decomposition of a mixture is taken from the host positions (production()): on the cycles
+    // it is sampled they have to be those of the device, in the box of this step (it re-evaluated the positions
+    // of the last download, under a barostat with the minimum image of a newer box)
+    needed = needed || (!engineProvidesEnergyStatus(system) && energyStatusSampleDue());
   }
   if (needed) engine.downloadResidentState(system);
 }
@@ -1467,9 +1477,7 @@ void MolecularDynamicsSpatialDecomposition::production()
         system.currentEnergyStatus = energyStatusFromRunningEnergies(system);
         system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
       }
-      else if (currentCycle %
-                   std::max(1uz, std::min(printEvery, static_cast<std::size_t>(estimation.binSize / 10.0))) ==
-               0uz)
+      else if (energyStatusSampleDue())
       {
         std::chrono::steady_clock::time_point time1 = std::chrono::steady_clock::now();
         system.currentEnergyStatus = system.computeMolecularPressure().first;

@@ -56,6 +56,13 @@ std::optional<RunningEnergy> MC_Moves::crossLinkExchangeMove(RandomNumber& rando
   const CrossLink newFirst{a, c, chosen.bondTypeId};
   const CrossLink newSecond{b, d, bondTypeBD.value()};
 
+  // The pairs the old links excluded and the new ones do not meet the hard wall again.
+  {
+    const std::array<CrossLink, 2> removed{first, second};
+    const std::array<CrossLink, 2> added{newFirst, newSecond};
+    if (CrossLinkCommon::linkChangeOverlaps(system, removed, added)) return std::nullopt;
+  }
+
   const RunningEnergy energyDifference =
       MC_Moves::timed(system, move, Move::Timing::MoleculeMolecule,
                       [&]

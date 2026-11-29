@@ -231,4 +231,78 @@ inline double coulombSelfEnergyPrefactor(const ForceField& forceField)
 
   return factorsFrom(potential, firstDerivative, secondDerivative, thirdDerivative);
 }
+
+/**
+ * \brief The completion V(r) - 1/r of a shifted pair sum (Wolf, damped shifted force, modified shifted force,
+ *        zero dipole), in the factor convention of coulombRealSpaceFactors, without the pole.
+ *
+ * An excluded pair takes q_i q_j (V(r) - 1/r). V(r) = erfc(alpha r)/r + C(r), so the pole cancels:
+ * V(r) - 1/r = -erf(alpha r)/r + C(r), finite at r = 0 (-2 alpha / sqrt(pi) + C(0)). Taken as the difference of
+ * the two poles it was inf - inf for two sites on one point (a core and its shell), lost every digit of the second
+ * derivative at small r (3/r^5 against itself), and where r = 0 was passed by, the term jumped to zero there.
+ * The erf part is the Ewald exclusion kernel, which takes its series at small r. The shift C(r) of the two
+ * shifted-force forms is linear (or exponential) in r, a cusp at r = 0: no direction and no derivative factors
+ * there, as for the offset form of the kernel.
+ */
+[[clang::always_inline]] inline CoulombRealSpaceFactors coulombRealSpaceCompletionFactors(const ForceField& forceField,
+                                                                                          double r)
+{
+  if (!forceField.usesRealSpaceChargeCorrections()) return {0.0, 0.0, 0.0, 0.0};
+
+  const double alpha = forceField.EwaldAlpha;
+  const EwaldExclusionFactors kernel = ewaldExclusionFactors(alpha, 1.0, r);
+  double potential = -kernel.potential;
+  double firstDerivativeFactor = -kernel.firstDerivativeFactor;
+  double secondDerivativeFactor = -kernel.secondDerivativeFactor;
+
+  const double cutoff = forceField.cutOffCoulomb;
+  const double inverseCutoff = 1.0 / cutoff;
+  const double alphaCutoff = alpha * cutoff;
+  const double cutoffExponential = std::exp(-alphaCutoff * alphaCutoff);
+  const double cutoffErfc = std::erfc(alphaCutoff);
+  const double cutoffBase = cutoffErfc * inverseCutoff;
+  const double cutoffPrime = -cutoffErfc * inverseCutoff * inverseCutoff -
+                             2.0 * alpha * std::numbers::inv_sqrtpi_v<double> * cutoffExponential * inverseCutoff;
+
+  // C(r) with f1 = C'/r and f2 = (C'' - C'/r)/r^2
+  switch (forceField.chargeMethod)
+  {
+    case ForceField::ChargeMethod::Wolf:
+      potential -= cutoffBase;
+      break;
+    case ForceField::ChargeMethod::DampedShiftedForce:
+      potential -= cutoffBase + cutoffPrime * (r - cutoff);
+      if (r > 0.0)
+      {
+        firstDerivativeFactor -= cutoffPrime / r;
+        secondDerivativeFactor += cutoffPrime / (r * r * r);
+      }
+      break;
+    case ForceField::ChargeMethod::ModifiedShiftedForce:
+    {
+      const double beta = forceField.modifiedShiftedForceBeta;
+      const double switching = std::exp(beta * (r - cutoff));
+      potential -= cutoffBase + cutoffPrime * (switching - 1.0) / beta;
+      if (r > 0.0)
+      {
+        firstDerivativeFactor -= cutoffPrime * switching / r;
+        secondDerivativeFactor -= cutoffPrime * switching * (beta - 1.0 / r) / (r * r);
+      }
+      break;
+    }
+    case ForceField::ChargeMethod::ZeroDipole:
+    {
+      const double correction =
+          cutoffErfc + 2.0 * alphaCutoff * cutoffExponential * std::numbers::inv_sqrtpi_v<double>;
+      const double inverseCutoffCubed = inverseCutoff * inverseCutoff * inverseCutoff;
+      potential += 0.5 * correction * inverseCutoff * (r * r * inverseCutoff * inverseCutoff - 1.0) - cutoffBase;
+      firstDerivativeFactor += correction * inverseCutoffCubed;
+      break;
+    }
+    case ForceField::ChargeMethod::Coulomb:
+    case ForceField::ChargeMethod::Ewald:
+      break;
+  }
+  return {potential, firstDerivativeFactor, secondDerivativeFactor, 0.0};
+}
 }  // namespace Potentials

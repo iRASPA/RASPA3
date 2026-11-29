@@ -1022,6 +1022,18 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
   // A single minimum image already covers the cutoff; keep the construction-time list untouched.
   if (!replicateVanDerWaals && !replicateCoulomb) return;
 
+  // The image of a pair that is excluded (1-2, 1-3) or scaled (1-4) is taken to be its minimum image. In a cell
+  // whose half width is shorter than a bonded path that is another image: the bonded partner then got the full
+  // pair interaction, and an image that is not bonded was left out (alpha-quartz in one unit cell: half a width of
+  // 2.1 A against a 1-3 Si-Si distance of 3.1 A).
+  if (!bondedPartnersAreNearestImages(box))
+  {
+    throw std::runtime_error(std::format(
+        "[Framework]: the cell of flexible framework '{}' is so narrow that the 1-3 or 1-4 partner of an atom along "
+        "its bonds is not the nearest periodic image of that atom; use more unit cells ('NumberOfUnitCells')\n",
+        name));
+  }
+
   const double cutOffSquared = cutOffFrameworkVDW * cutOffFrameworkVDW;
   const double cutOffCoulombSquared = cutOffCoulomb * cutOffCoulomb;
 
@@ -1104,11 +1116,14 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
       // The covalently bonded neighbour is the minimum image; only that image is excluded or 1-4 scaled.
       const int3 bondedImage = periodicImageShift(box, positionOf(i), positionOf(j));
 
-      for (int a = -shells.x; a <= shells.x; ++a)
+      // The shells around the minimum image, not around the home cell: the positions are not all in [0, 1) (a rigid
+      // group is kept whole across the boundary, a minimization moves the atoms where it likes), and the images
+      // within the cutoff of a pair whose minimum image is two cells away were not among those around zero.
+      for (int a = bondedImage.x - shells.x; a <= bondedImage.x + shells.x; ++a)
       {
-        for (int b = -shells.y; b <= shells.y; ++b)
+        for (int b = bondedImage.y - shells.y; b <= bondedImage.y + shells.y; ++b)
         {
-          for (int c = -shells.z; c <= shells.z; ++c)
+          for (int c = bondedImage.z - shells.z; c <= bondedImage.z + shells.z; ++c)
           {
             const int3 shift(a, b, c);
             const bool isBondedImage = (shift == bondedImage);
@@ -1240,6 +1255,49 @@ bool Framework::bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) c
   return true;
 }
 
+bool Framework::bondedPartnersAreNearestImages(const SimulationBox& box) const
+{
+  if (connectivityTable.table.empty()) return true;
+  const auto bondVector = [&](std::size_t from, std::size_t to)
+  { return box.applyPeriodicBoundaryConditions(atoms[to].position - atoms[from].position); };
+  // the end of a path along the bonds against the nearest image of its last atom
+  const auto isNearest = [&](std::size_t from, std::size_t to, const double3& path)
+  {
+    const double3 difference = path - bondVector(from, to);
+    return double3::dot(difference, difference) < 1.0e-8;
+  };
+
+  std::vector<std::vector<std::size_t>> neighbors(atoms.size());
+  for (std::size_t atom = 0; atom < atoms.size(); ++atom)
+  {
+    neighbors[atom] = connectivityTable.findAllNeighbors(atom);
+  }
+  for (std::size_t b = 0; b < atoms.size(); ++b)
+  {
+    for (const std::size_t a : neighbors[b])
+    {
+      // 1-3: a-b-c
+      for (const std::size_t c : neighbors[b])
+      {
+        if (c <= a) continue;
+        if (!isNearest(a, c, bondVector(a, b) + bondVector(b, c))) return false;
+      }
+      // 1-4: a-b-c-d (a ring that closes through the boundary ends at an image of its own start)
+      for (const std::size_t c : neighbors[b])
+      {
+        if (c == a) continue;
+        for (const std::size_t d : neighbors[c])
+        {
+          if (d == b) continue;
+          const double3 path = bondVector(a, b) + bondVector(b, c) + bondVector(c, d);
+          if (d == a ? double3::dot(path, path) > 1.0e-8 : !isNearest(a, d, path)) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 void Framework::makeSuperCell()
 {
   for (std::int32_t i = 0; i < numberOfUnitCells.x; ++i)
@@ -1293,13 +1351,14 @@ std::optional<double> Framework::computeLargestNonOverlappingFreeRadius(const Fo
   // if inside blockingpocket, then return
   //    return std::nullopt;
 
+  // the shortest image, also beyond half the perpendicular width of a skewed unit cell
+  const double rangeSquared = simulationBox.minimumImageRangeSquared();
   for (const Atom& atom : unitCellAtoms)
   {
     std::size_t atomType = static_cast<std::size_t>(atom.type);
     double size_parameter = forceField[atomType].sizeParameter();
     double3 dr = probe_position - atom.position;
-    dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-    double rr = double3::dot(dr, dr);
+    double rr = simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
     double mixing_radius = 0.5 * well_depth_factor * size_parameter;
     if (rr < mixing_radius * mixing_radius)
@@ -1316,14 +1375,15 @@ std::optional<double> Framework::computeLargestNonOverlappingFreeRadius(const Fo
 
 bool Framework::computeVanDerWaalsRadiusOverlap(const ForceField& forceField, double3 probe_position) const
 {
+  // the shortest image, also beyond half the perpendicular width of a skewed unit cell
+  const double rangeSquared = simulationBox.minimumImageRangeSquared();
   for (const Atom& atom : unitCellAtoms)
   {
     std::size_t atomType = static_cast<std::size_t>(atom.type);
     std::size_t atomicNumber = forceField.pseudoAtoms[atomType].atomicNumber;
     double radius = PredefinedElements::predefinedElements[atomicNumber]._VDWRadius;
     double3 dr = probe_position - atom.position;
-    dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-    double rr = double3::dot(dr, dr);
+    double rr = simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
     if (rr < radius * radius)
     {
@@ -1336,6 +1396,7 @@ bool Framework::computeVanDerWaalsRadiusOverlap(const ForceField& forceField, do
 bool Framework::computeOverlap(const ForceField& forceField, double3 probe_position, double well_depth_factor,
                                std::size_t probe_type, std::make_signed_t<std::size_t> skip) const
 {
+  const double rangeSquared = simulationBox.minimumImageRangeSquared();
   for (std::make_signed_t<std::size_t> atom_index = 0; const Atom& atom : unitCellAtoms)
   {
     if (atom_index != skip)
@@ -1343,8 +1404,7 @@ bool Framework::computeOverlap(const ForceField& forceField, double3 probe_posit
       std::size_t atomType = static_cast<std::size_t>(atom.type);
       double size_parameter = forceField(probe_type, atomType).sizeParameter();
       double3 dr = probe_position - atom.position;
-      dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-      double rr = double3::dot(dr, dr);
+      double rr = simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
       double radius = well_depth_factor * size_parameter;
       if (rr < radius * radius)

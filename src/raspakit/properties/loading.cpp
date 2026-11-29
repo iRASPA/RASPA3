@@ -16,6 +16,14 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
                                                      std::optional<int3> numberOfUnitCells) const
 {
   std::ostringstream stream;
+  // the averages hold one entry per component the property was made for (more components than that read past
+  // the end of them)
+  if (components.size() > zeroSample.numberOfMolecules.size())
+  {
+    throw std::invalid_argument(std::format(
+        "PropertyLoading: {} components were given, the loadings were sampled for {}\n", components.size(),
+        zeroSample.numberOfMolecules.size()));
+  }
 
   if (frameworkMass.has_value())
   {
@@ -165,6 +173,10 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
 
 std::pair<double, double> PropertyLoading::averageMoleFraction(std::size_t comp) const
 {
+  if (comp >= zeroSample.numberOfMolecules.size())
+  {
+    throw std::out_of_range("PropertyLoading: no such component\n");
+  }
   return statistics(
       [comp](const LoadingData &data)
       { return data.totalNumberOfMolecules > 0.0 ? data.numberOfMolecules[comp] / data.totalNumberOfMolecules : 0.0; });
@@ -175,6 +187,14 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
                                                        std::optional<double> frameworkMass,
                                                        std::optional<int3> numberOfUnitCells) const
 {
+  // the averages hold one entry per component the property was made for (more components than that read past
+  // the end of them)
+  if (components.size() > zeroSample.numberOfMolecules.size())
+  {
+    throw std::invalid_argument(std::format(
+        "PropertyLoading: {} components were given, the loadings were sampled for {}\n", components.size(),
+        zeroSample.numberOfMolecules.size()));
+  }
   nlohmann::json status;
   const std::pair<LoadingData, LoadingData> loadingAverage = average();
   const bool reduced = Units::unitSystem == Units::System::ReducedUnits;
@@ -245,6 +265,10 @@ std::pair<double, double> PropertyLoading::averageExcessLoadingNumberOfMolecules
 
 std::pair<double, double> PropertyLoading::averageLoadingNumberOfMolecules(std::size_t comp) const
 {
+  if (comp >= zeroSample.numberOfMolecules.size())
+  {
+    throw std::out_of_range("PropertyLoading: no such component\n");
+  }
   std::pair<LoadingData, LoadingData> loadingAverage = average();
   if (comp >= loadingAverage.first.numberOfMolecules.size())
     throw std::out_of_range(std::format("PropertyLoading: component {} out of range ({})", comp,
