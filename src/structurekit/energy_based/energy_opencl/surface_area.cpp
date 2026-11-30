@@ -450,7 +450,11 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
         float rri3 = temp * temp * temp;
         // Each term is held down before it is added, so that none overflows to something a later addition
         // would turn into a value that is not a number.
-        value += min(epsilon[iatom] * (rri3 * (rri3 - 1.0f)) - shift[iatom], ceiling);
+        // A pair at the ceiling is an overlap, and the voxel is then at the ceiling whatever the atoms around it
+        // add: the term is entered twice over, so that no attraction brings the sum back under the ceiling it
+        // is held to at the end (once was within the rounding of a float of it, and came out below).
+        float pairEnergy = epsilon[iatom] * (rri3 * (rri3 - 1.0f)) - shift[iatom];
+        value += (pairEnergy >= ceiling) ? 2.0f * ceiling : pairEnergy;
       }
     }
   }

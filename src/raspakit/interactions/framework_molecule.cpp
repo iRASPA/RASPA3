@@ -869,7 +869,12 @@ RunningEnergy Interactions::computeFrameworkMoleculeGradient(
 
             const Potentials::PairDerivatives<2> unitFactors =
                 Potentials::potentialCoulomb<2>(forceField, 1.0, 1.0, r, 1.0, 1.0);
-            accumulatePolarizationFieldStrain(*polarizationGather, indexA, scaledChargeB, dr, dr - sigmaA,
+            // (a source in a rigid framework group moves with the centre of mass of its group: its arm was left
+            // out, so the field strain took the group as scaled atom by atom)
+            const double3 sigmaB = polarizationGather->frameworkCenterOfMassOffset.empty()
+                                       ? double3(0.0, 0.0, 0.0)
+                                       : polarizationGather->frameworkCenterOfMassOffset[indexB];
+            accumulatePolarizationFieldStrain(*polarizationGather, indexA, scaledChargeB, dr, dr - sigmaA + sigmaB,
                                               unitFactors.firstDerivativeFactor, unitFactors.secondDerivativeFactor);
           }
         }

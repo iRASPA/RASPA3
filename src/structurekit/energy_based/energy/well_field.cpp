@@ -946,6 +946,12 @@ WellField WellFieldCPU::compute(const PairInteractions &interactions, const Crys
   // no atoms, no field: flat, as the device builder has it
   if (framework.atoms.empty())
   {
+    // (flat for every orientation too: a field asked for orientation by orientation that came back without them
+    // was taken for one that did not fit in memory, built a second time, and modelled as a sphere)
+    if (field.numberOfOrientations > 1 && numberOfVoxels * field.numberOfOrientations <= 1'000'000'000)
+    {
+      field.orientationEnergy.assign(numberOfVoxels * field.numberOfOrientations, 0.0f);
+    }
     field.seconds = 0.0;
     return field;
   }

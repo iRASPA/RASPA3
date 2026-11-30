@@ -302,7 +302,11 @@ __kernel void ProbeEnergyField(__global const float4 *position,
 
             // Each term is held down before it is added rather than the sum afterwards, so that no term ever
             // overflows to something a later addition would turn into a value that is not a number.
-            contribution += min(epsilon4 * ratio3 * (ratio3 - 1.0f) - shift, ceiling);
+            // A pair at the ceiling is an overlap, and the voxel is then at the ceiling whatever the atoms around it
+            // add: the term is entered twice over, so that no attraction brings the sum back under the ceiling it
+            // is held to at the end (once was within the rounding of a float of it, and came out below).
+            float pairEnergy = epsilon4 * ratio3 * (ratio3 - 1.0f) - shift;
+            contribution += (pairEnergy >= ceiling) ? 2.0f * ceiling : pairEnergy;
           }
         }
       }

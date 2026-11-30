@@ -233,6 +233,8 @@ export class SpatialDecompositionForceEngine
   // the mesh that computeGradients needs after the step
   bool deviceMesh{false};
   bool deviceBonded{false};
+  /// The 1-4 Lennard-Jones pairs of the present types switch differently from the regular pairs (prepareKernel).
+  bool pair14SwitchingDisagrees{false};
   std::string deviceBondedFallback{};  ///< why the bonded work stayed on the host (status line)
   double deviceSingleIonSum{0.0};
   double3x3 deviceReciprocalStrain{};

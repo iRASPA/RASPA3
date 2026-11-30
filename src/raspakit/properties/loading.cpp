@@ -363,7 +363,9 @@ std::string LoadingData::printStatus(std::size_t componentId, const std::string 
 std::string LoadingData::printStatus(std::size_t componentId, const std::string &componentName, double componentTotalMass,
                                   double componentAmountOfExcessMolecules, const LoadingData &average, const LoadingData &error,
                                   std::optional<double> frameworkMass, std::optional<int3> numberOfUnitCells,
-                                  std::optional<std::pair<double, double>> moleFraction) const
+                                  std::optional<std::pair<double, double>> moleFraction,
+                                  std::optional<double> instantaneousExcessMolecules,
+                                  std::optional<std::pair<double, double>> excessLoading) const
 {
   std::ostringstream stream;
 
@@ -382,9 +384,17 @@ std::string LoadingData::printStatus(std::size_t componentId, const std::string 
     double loading_avg = average.numberOfMolecules[componentId];
     double loading_error = error.numberOfMolecules[componentId];
 
-    double excess_loading = numberOfMolecules[componentId] - componentAmountOfExcessMolecules;
-    double excess_loading_avg = average.numberOfMolecules[componentId] - componentAmountOfExcessMolecules;
-    double excess_loading_error = error.numberOfMolecules[componentId];
+    // The excess loading of this state is taken at its own volume, and the average and its error from the excess
+    // loadings of the blocks, where the caller has them: in a cell that changes volume the fluid displaced by the
+    // pore changes with it, so the error of the absolute loading is not that of the excess (a closed system, whose
+    // absolute loading has no error at all, was printed with an exact excess loading).
+    double excess_loading =
+        numberOfMolecules[componentId] - instantaneousExcessMolecules.value_or(componentAmountOfExcessMolecules);
+    double excess_loading_avg = excessLoading.has_value()
+                                    ? excessLoading->first
+                                    : average.numberOfMolecules[componentId] - componentAmountOfExcessMolecules;
+    double excess_loading_error =
+        excessLoading.has_value() ? excessLoading->second : error.numberOfMolecules[componentId];
 
     switch (Units::unitSystem)
     {

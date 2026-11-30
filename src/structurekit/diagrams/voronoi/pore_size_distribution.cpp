@@ -448,7 +448,9 @@ void VoronoiPoreSizeDistribution::run(const PairInteractions& interactions, cons
     curve = hybridFromBlockedCurve(std::move(blocked), probeRadius, floorRadius,
                                    cellVolume - unionOfBallsVolume(bare, subdivisions));
     // no channel of the probe anywhere: no pore of this framework is accessible to it
-    if (std::ranges::none_of(he.channels.pores, [](const auto& pore) { return pore.isChannel; }))
+    // (a cell without atoms has no pores in its network and is open everywhere: nothing is taken from it)
+    if (!framework.atoms.empty() &&
+        std::ranges::none_of(he.channels.pores, [](const auto& pore) { return pore.isChannel; }))
     {
       curve = hybridWithNothingReachable(std::move(curve));
     }

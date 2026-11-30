@@ -113,11 +113,11 @@ double BendBendPotential::calculateEnergy(const double3 &posA, const double3 &po
   double r_bd = std::sqrt(double3::dot(dr_bd, dr_bd));
   dr_bd /= r_bd;
 
-  double cos_theta1 = std::clamp(double3::dot(dr_ab, dr_bc), -1.0, 1.0);
-  double theta1 = std::acos(cos_theta1);
-
-  double cos_theta2 = std::clamp(double3::dot(dr_ab, dr_bd), -1.0, 1.0);
-  double theta2 = std::acos(cos_theta2);
+  // the angles from atan2 of the sine and the cosine, as the Hessian takes them: acos loses the angle within
+  // 1.5e-8 rad of a straight bend (it returned pi itself), so the energy and the gradient there were those of
+  // another angle than the Hessian's
+  double theta1 = std::atan2(double3::cross(dr_ab, dr_bc).length(), double3::dot(dr_ab, dr_bc));
+  double theta2 = std::atan2(double3::cross(dr_ab, dr_bd).length(), double3::dot(dr_ab, dr_bd));
 
   switch (type)
   {
@@ -161,12 +161,17 @@ std::tuple<double, std::array<double3, 4>, double3x3> BendBendPotential::potenti
   double3 Dbd = Dbd_vec / rbd;
 
   double cos_theta1 = std::clamp(double3::dot(Dab, Dbc), -1.0, 1.0);
-  double theta1 = std::acos(cos_theta1);
-  double sin_theta1 = std::max(1.0e-8, std::sqrt(1.0 - cos_theta1 * cos_theta1));
+  // the angles from atan2 of the sine and the cosine, as the Hessian takes them: acos loses the angle within
+  // 1.5e-8 rad of a straight bend (it returned pi itself), so the energy and the gradient there were those of
+  // another angle than the Hessian's
+  const double cross_theta1 = double3::cross(Dab, Dbc).length();
+  double theta1 = std::atan2(cross_theta1, double3::dot(Dab, Dbc));
+  double sin_theta1 = std::max(1.0e-8, cross_theta1);
 
   double cos_theta2 = std::clamp(double3::dot(Dab, Dbd), -1.0, 1.0);
-  double theta2 = std::acos(cos_theta2);
-  double sin_theta2 = std::max(1.0e-8, std::sqrt(1.0 - cos_theta2 * cos_theta2));
+  const double cross_theta2 = double3::cross(Dab, Dbd).length();
+  double theta2 = std::atan2(cross_theta2, double3::dot(Dab, Dbd));
+  double sin_theta2 = std::max(1.0e-8, cross_theta2);
 
   double U{};
   double d_theta1{}, d_theta2{};

@@ -139,6 +139,9 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
         // One structure is read: the first data block that has atoms. Read on to the end of the file, the atoms
         // and symmetry operations of every later block were added to it, in the cell of the last one.
         if (!cif_reader.fractionalAtoms.empty()) break;
+        // (a block without atoms, 'data_global' with the publication details say, is not part of the structure:
+        // a cell or space group it gave was kept for the block that followed)
+        cif_reader.resetBlock();
         cif_reader.parseName(keyword);
       }
       else if (keyword.starts_with(std::string("loop_")))
@@ -181,6 +184,18 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
                                cif_reader.gamma * std::numbers::pi / 180.0);
 
   cif_reader.resolveSpaceGroupHallNumber(simulation_box);
+
+  // The charges of a file that gives them per atom type (_atom_type_partial_charge) and not per site: taken for
+  // the sites of that type. Without them 'UseChargesFrom' : 'CIF_File' left every charge at zero.
+  for (std::size_t i = 0; i < cif_reader.fractionalAtoms.size(); ++i)
+  {
+    if (cif_reader.fractionalAtomHasSiteCharge[i]) continue;
+    if (const auto typeCharge = cif_reader.atomTypeCharges.find(cif_reader.fractionalAtomTypeSymbols[i]);
+        typeCharge != cif_reader.atomTypeCharges.end())
+    {
+      cif_reader.fractionalAtoms[i].charge = typeCharge->second;
+    }
+  }
 
   if (useChargesFrom == UseChargesFrom::PseudoAtoms)
   {
@@ -464,6 +479,22 @@ void CIFReader::resolveSpaceGroupHallNumber(const SimulationBox& simulation_box)
 
 void CIFReader::parseName([[maybe_unused]] std::string& string) {}
 
+void CIFReader::resetBlock()
+{
+  spaceGroupHallNumber.reset();
+  spaceGroupHallNumberFromHallSymbol = false;
+  spaceGroupInternationalNumber.reset();
+  hmSymbol.clear();
+  symmetryOperationStrings.clear();
+  a = 0.0;
+  b = 0.0;
+  c = 0.0;
+  alpha = 90.0;
+  beta = 90.0;
+  gamma = 90.0;
+  atomTypeCharges.clear();
+}
+
 void CIFReader::skipComment()
 {
   std::string tempString;
@@ -556,6 +587,19 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
         {
           dictionary[tag] = *value1;
         }
+      }
+    }
+
+    // a row of the atom types: the charge of a type, for the sites that give none of their own
+    if (value1 && (dictionary.contains("_atom_type_symbol") || dictionary.contains("_atom_type.symbol")))
+    {
+      const std::string symbol = dictionary.contains("_atom_type_symbol") ? dictionary["_atom_type_symbol"]
+                                                                          : dictionary["_atom_type.symbol"];
+      for (const char* tag : {"_atom_type_partial_charge", "_atom_type.partial_charge"})
+      {
+        const auto charge = dictionary.find(tag);
+        if (charge == dictionary.end() || charge->second == "?" || charge->second == ".") continue;
+        atomTypeCharges[symbol] = scanDouble(charge->second);
       }
     }
 
@@ -662,6 +706,9 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
         }
 
         std::map<std::string, std::string>::iterator atom_charge = dictionary.find(std::string("_atom_site_charge"));
+        fractionalAtomTypeSymbols.push_back(chemicalElement);
+        fractionalAtomHasSiteCharge.push_back(atom_charge != dictionary.end() && atom_charge->second != "?" &&
+                                              atom_charge->second != ".");
         if (atom_charge != dictionary.end())
         {
           double q = scanDouble(atom_charge->second);
@@ -779,11 +826,9 @@ void CIFReader::scanCellValue(double& value)
 {
   std::string tempString;
   if (!scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString)) return;
-  if (tempString.size() >= 2 && (tempString.front() == '\'' || tempString.front() == '"') &&
-      tempString.back() == tempString.front())
-  {
-    tempString = tempString.substr(1, tempString.size() - 2);
-  }
+  // (a quoted value runs to its closing quote: ' 10.0 ' was cut at the blank after the opening quote, and the
+  // number inside was then read as the next keyword)
+  if (std::optional<std::string> quoted = consumeQuotedString(scanner, tempString)) tempString = *quoted;
   if (tempString == "?" || tempString == ".") return;
   std::istringstream ss(tempString);
   double parsed;

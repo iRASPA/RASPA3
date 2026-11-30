@@ -534,6 +534,16 @@ ForceField::ForceField(std::string filePath)
                         "EwaldParameters", parsed_data["EwaldParameters"].dump()));
       }
 
+      // (a negative number of wave vectors wrapped to a huge loop count, and an alpha of zero made the
+      // reciprocal-space prefactor infinite)
+      if (!isFiniteValue(alpha) || !(alpha > 0.0) || value.x < 0 || value.y < 0 || value.z < 0)
+      {
+        throw std::runtime_error(
+            std::format("[ForceField reader]: key '{}', value {}: alpha should be positive and finite and the "
+                        "numbers of wave vectors non-negative\n",
+                        "EwaldParameters", parsed_data["EwaldParameters"].dump()));
+      }
+
       EwaldAlpha = alpha;
       numberOfWaveVectors = value;
       automaticEwald = false;
@@ -639,6 +649,22 @@ ForceField::ForceField(std::string filePath)
       cutOffCoulombAutomatic = false;
       cutOffCoulomb = parsed_data["CutOffCoulomb"].get<double>();
     }
+  }
+
+  // a cut-off that was given is a positive length: zero, a negative number or a value outside the range of a double
+  // went into the shifts and tail corrections as 1/0 and NaN
+  {
+    const auto requireCutOff = [](const char* key, bool automatic, double value)
+    {
+      if (!automatic && (!isFiniteValue(value) || !(value > 0.0)))
+      {
+        throw std::runtime_error(
+            std::format("[ForceField reader]: '{}' should be positive and finite (or \"auto\"), not {}\n", key, value));
+      }
+    };
+    requireCutOff("CutOffFrameworkVDW", cutOffFrameworkVDWAutomatic, cutOffFrameworkVDW);
+    requireCutOff("CutOffMoleculeVDW", cutOffMoleculeVDWAutomatic, cutOffMoleculeVDW);
+    requireCutOff("CutOffCoulomb", cutOffCoulombAutomatic, cutOffCoulomb);
   }
 
   if (parsed_data.contains("ShiftedPotentialPairs"))

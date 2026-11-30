@@ -160,8 +160,10 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       //
       // Stiff terms: Gaussian proposals against the r^2 Jacobian with the envelope (p_1 + 6 sigma)^2; soft or
       // zero-strength terms use the grid-envelope sampler on a bounded interval instead.
-      sigma = std::sqrt(1.0 / (beta * parameters[0]));
-      if (!(sigma < 0.5 * std::max(parameters[1], 1.0)))
+      // (a term of no strength has no width: taken through the soft branch on its strength, not on a
+      // comparison with the infinity of 1/0, which the finite-math build may fold away)
+      sigma = (parameters[0] > 0.0) ? std::sqrt(1.0 / (beta * parameters[0])) : 0.0;
+      if (!(parameters[0] > 0.0) || !(sigma < 0.5 * std::max(parameters[1], 1.0)))
       {
         return sampleBondLengthRejection(tag, random, 0.0, parameters[1] + 3.0, beta, [&](double r)
                                          { return 0.5 * parameters[0] * (r - parameters[1]) * (r - parameters[1]); });

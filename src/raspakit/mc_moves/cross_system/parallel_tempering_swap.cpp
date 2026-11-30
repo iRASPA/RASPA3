@@ -594,6 +594,20 @@ std::optional<std::string> unsupportedReason(const System& system, bool soluteTe
         "exchanges the adsorbates only, and a replica would keep its own framework configuration "
         "with the energies of its partner");
   }
+  // (refused here rather than at every exchange: a ladder of such replicas ran to the end without one accepted
+  // swap and without a word about it)
+  if (!system.reactions.list.empty())
+  {
+    return std::string(
+        "reactions are not supported: the acceptance of the replica-exchange swap has no term for the "
+        "stoichiometric and standard-state factors of a reaction ensemble");
+  }
+  if (hasUnsupportedFractionalSlots(system))
+  {
+    return std::string(
+        "the fractional molecules of the pair-swap, group-swap, Gibbs and reaction CFCMC moves are not supported: "
+        "the replica-exchange swap handles the fractional molecules of 'SwapCFCMC' and 'SwapCBCFCMC' only");
+  }
   for (const VDWParameters& parameter : system.forceField.data)
   {
     if (parameter.type == VDWParameters::Type::FeynmannHibbs)

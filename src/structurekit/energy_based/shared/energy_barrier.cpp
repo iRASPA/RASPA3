@@ -43,6 +43,7 @@ void writeFieldCheck(const PairInteractions &interactions, const Crystal &framew
         double3 s = energyGrid.fractionalPosition(i, j, k);
 
         double reference = 0.0;
+        bool overlap = false;
         for (std::size_t atom = 0; atom < fractionalPositions.size(); ++atom)
         {
           std::size_t atomType = framework.atoms[atom].type;
@@ -74,12 +75,15 @@ void writeFieldCheck(const PairInteractions &interactions, const Crystal &framew
                 rr = std::max(rr, 1.0e-6);
 
                 double ratio3 = (sigma * sigma / rr) * (sigma * sigma / rr) * (sigma * sigma / rr);
-                reference += std::min(4.0 * epsilon * ratio3 * (ratio3 - 1.0) - shift, energyGrid.ceiling);
+                const double pairEnergy = 4.0 * epsilon * ratio3 * (ratio3 - 1.0) - shift;
+                // (a pair at the ceiling is an overlap, and the voxel is at the ceiling: the rule of the field)
+                if (pairEnergy >= energyGrid.ceiling) overlap = true;
+                reference += std::min(pairEnergy, energyGrid.ceiling);
               }
             }
           }
         }
-        reference = std::min(reference, energyGrid.ceiling);
+        reference = overlap ? energyGrid.ceiling : std::min(reference, energyGrid.ceiling);
 
         double kernel = static_cast<double>(energyGrid.energy[energyGrid.voxelIndex(i, j, k)]);
         double scale = std::max({std::fabs(kernel), std::fabs(reference), 1.0});

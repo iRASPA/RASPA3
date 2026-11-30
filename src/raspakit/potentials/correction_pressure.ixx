@@ -5,6 +5,7 @@ export module potential_correction_pressure;
 import std;
 
 import vdwparameters;
+import potential_correction_vdw;
 import double4;
 
 export namespace Potentials
@@ -53,7 +54,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double C6 = parameters.parameters.z;
       double br = b * rc;
       return (2.0 * C6) / (rc * rc * rc) -
-             A * (6.0 + br * (6.0 + br * (3.0 + br))) * std::exp(-br) / (b * b * b);
+             exponentialTailTerm(A, b, (6.0 + br * (6.0 + br * (3.0 + br))) * std::exp(-br));
     }
     case VDWParameters::Type::Morse:
     {
@@ -64,9 +65,9 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       // exp(a (r0 - 2 rc)) exp(a rc) and exp(a (r0 - 2 rc)) exp(a r0) combined: the factors apart were 0 * inf
       // once a rc passed 709.78
       double decay = std::exp(a * (r0 - rc));
-      return (D * (8.0 * decay * (6.0 + ar * (6.0 + ar * (3.0 + ar))) -
-                   decay * decay * (3.0 + 2.0 * ar * (3.0 + ar * (3.0 + 2.0 * ar))))) /
-             (4.0 * a * a * a);
+      return exponentialTailTerm(D, a,
+                                 0.25 * (8.0 * decay * (6.0 + ar * (6.0 + ar * (3.0 + ar))) -
+                                         decay * decay * (3.0 + 2.0 * ar * (3.0 + ar * (3.0 + 2.0 * ar)))));
     }
     case VDWParameters::Type::MM3:
     {
@@ -93,7 +94,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double rc3 = rc * rc * rc;
       double rc5 = rc3 * rc * rc;
       return (8.0 * C8) / (5.0 * rc5) + (2.0 * C6) / rc3 -
-             (A * std::exp(b * (sigma - rc)) * (6.0 + br * (6.0 + br * (3.0 + br)))) / (b * b * b);
+             exponentialTailTerm(A, b, std::exp(b * (sigma - rc)) * (6.0 + br * (6.0 + br * (3.0 + br))));
     }
     case VDWParameters::Type::Potential12_6:
     {
@@ -132,12 +133,10 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double b = parameters.parameters.w;
       double ar = a * rc;
       double br = b * rc;
-      double a3 = a * a * a;
-      double b3 = b * b * b;
       // exp(-(a + b) rc) multiplied into each term: kept apart, exp(-(a + b) rc) exp(b rc) was 0 * inf once a rc or
       // b rc passed 709.78
-      return -(A * std::exp(-ar) * (6.0 + ar * (6.0 + ar * (3.0 + ar)))) / a3 -
-             (B * std::exp(-br) * (6.0 + br * (6.0 + br * (3.0 + br)))) / b3;
+      return -exponentialTailTerm(A, a, std::exp(-ar) * (6.0 + ar * (6.0 + ar * (3.0 + ar)))) -
+             exponentialTailTerm(B, b, std::exp(-br) * (6.0 + br * (6.0 + br * (3.0 + br))));
     }
     case VDWParameters::Type::Generic:
     {
@@ -151,7 +150,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double rc3 = rc * rc * rc;
       double rc5 = rc3 * rc * rc;
       double rc7 = rc5 * rc * rc;
-      return -(A * (6.0 + br * (6.0 + br * (3.0 + br))) * std::exp(-br)) / (b * b * b) + (4.0 * C4) / rc +
+      return -exponentialTailTerm(A, b, (6.0 + br * (6.0 + br * (3.0 + br))) * std::exp(-br)) + (4.0 * C4) / rc +
              (2.0 * C6) / rc3 + (8.0 * C8) / (5.0 * rc5) + (10.0 * C10) / (7.0 * rc7);
     }
     case VDWParameters::Type::PellenqNicholson:
@@ -166,7 +165,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double rc5 = rc3 * rc * rc;
       double rc7 = rc5 * rc * rc;
       double expTerm = std::exp(-br);
-      double term1 = -A * (6.0 + br * (6.0 + br * (3.0 + br))) * expTerm / (b * b * b);
+      double term1 = -exponentialTailTerm(A, b, (6.0 + br * (6.0 + br * (3.0 + br))) * expTerm);
       // exp(-b rc) multiplied into the brackets of the damped dispersion terms: kept apart, exp(-b rc) exp(b rc)
       // was 0 * inf once b rc passed 709.78
       double term2 = (C6 * (expTerm * (1440.0 + br * (1440.0 + br * (720.0 + br * (234.0 + br * (54.0 + br * (9.0 +
@@ -205,7 +204,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double rc3 = rc * rc * rc;
       double rc9 = rc3 * rc3 * rc3;
       return (4.0 * C12) / (3.0 * rc9) + (2.0 * C6) / rc3 + (4.0 * C4) / rc -
-             std::exp(-br) * (A * (6.0 + br * (6.0 + br * (3.0 + br)))) / (b * b * b);
+             exponentialTailTerm(A, b, std::exp(-br) * (6.0 + br * (6.0 + br * (3.0 + br))));
     }
     case VDWParameters::Type::Mie:
     {

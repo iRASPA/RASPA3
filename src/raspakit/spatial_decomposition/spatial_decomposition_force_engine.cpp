@@ -492,7 +492,11 @@ void SpatialDecompositionForceEngine::initialize(System& system)
   }
   if (deviceKernel && settings.deviceBonded)
   {
-    if (DeviceStep::supportsBonded(system, deviceBondedFallback))
+    if (pair14SwitchingDisagrees)
+    {
+      deviceBondedFallback = "1-4 van der Waals pairs that are switched differently from the regular pairs";
+    }
+    else if (DeviceStep::supportsBonded(system, deviceBondedFallback))
     {
       devicePairs.enableBonded(system, forceField.EwaldAlpha, Units::CoulombicConversionFactor, forceField.useCharge,
                                useMesh);
@@ -1497,7 +1501,7 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
   // types is Lennard-Jones, for instance all 'None' with explicit 1-4 parameters, the mode defaulted to unswitched
   // and the switched 1-4 pairs went unswitched on the device.) A disagreement is refused on the device below; the
   // host evaluates every 1-4 pair with its own parameters.
-  bool pair14SwitchingDisagrees = false;
+  pair14SwitchingDisagrees = false;
   if (forceField.hasPair14Parameters())
   {
     for (std::size_t a = 0; a < numberOfPseudoAtomTypes; ++a)
@@ -1594,7 +1598,11 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
         "switched) between fully coupled atoms with Ewald or no electrostatics; use 'PairDevice' : 'CPU' for this "
         "system\n");
   }
-  if (deviceKernel && pair14SwitchingDisagrees)
+  // (only where the device evaluates the 1-4 pairs: with the bonded work on the host every 1-4 pair has its own
+  // parameters, and the device pair kernel was refused for a disagreement it never saw. 'initialize' decides on
+  // the device bonded work after this and keeps it on the host in that case; here it is a change of the cut-offs
+  // of a running engine.)
+  if (deviceKernel && deviceBonded && pair14SwitchingDisagrees)
   {
     throw std::runtime_error(
         "[Spatial decomposition]: the 1-4 van der Waals pairs are switched differently from the regular pairs (mode, "
@@ -2401,8 +2409,22 @@ void SpatialDecompositionForceEngine::scatterPhase(std::size_t thread, System& s
         massPosition += unitMassPosition[u];
         mass += unitMass[u];
       }
-      // (a massless molecule has no center of mass; the origin keeps the correction finite)
-      const double3 com = mass > 0.0 ? massPosition / mass : double3(0.0, 0.0, 0.0);
+      // (a massless molecule has no center of mass: its geometric center, as the molecules that are not split and
+      // System::computeMolecularPressure; the origin made its molecular virial depend on where the molecule was)
+      double3 com = double3(0.0, 0.0, 0.0);
+      if (mass > 0.0)
+      {
+        com = massPosition / mass;
+      }
+      else
+      {
+        const Molecule& molecule = system.moleculeData[split.molecule];
+        for (const Atom& atom : system.spanOfMoleculeAtoms().subspan(molecule.atomIndex, molecule.numberOfAtoms))
+        {
+          com += atom.position;
+        }
+        if (molecule.numberOfAtoms > 0) com = com / static_cast<double>(molecule.numberOfAtoms);
+      }
       splitCenter[s] = com;
       if (thread == 0)
       {
@@ -2467,6 +2489,12 @@ void SpatialDecompositionForceEngine::scatterPhase(std::size_t thread, System& s
 SpatialDecompositionForceEngine::Validation SpatialDecompositionForceEngine::validate(System& system)
 {
   Validation result{};
+
+  // The configuration compared is the current one: while the trajectory lives on the device the host holds the
+  // positions of the last download, and both evaluations below would be of that older state. Downloaded first,
+  // the host is the authoritative copy 'computeGradients' takes it for, and the resident integrator uploads it
+  // again at its next step.
+  downloadResidentState(system);
 
   // reference: the exact O(N^2) + direct Ewald code
   const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();

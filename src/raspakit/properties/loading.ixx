@@ -61,7 +61,9 @@ export struct LoadingData
   std::string printStatus(std::size_t componentId, const std::string &componentName, double componentTotalMass,
                           double componentAmountOfExcessMolecules, const LoadingData& average, const LoadingData& error,
                           std::optional<double> frameworkMass, std::optional<int3> numberOfUnitCells,
-                          std::optional<std::pair<double, double>> moleFraction = std::nullopt) const;
+                          std::optional<std::pair<double, double>> moleFraction = std::nullopt,
+                          std::optional<double> instantaneousExcessMolecules = std::nullopt,
+                          std::optional<std::pair<double, double>> excessLoading = std::nullopt) const;
 
   inline LoadingData& operator+=(const LoadingData& b)
   {

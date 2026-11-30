@@ -519,6 +519,16 @@ Move::Types moveTypeOfProbabilityKeyword(const std::string& keyword)
           .c_str());
 }
 
+// a temperature a result is converted with: 1 / (k_B T) of zero or a negative number is no inverse temperature
+double checkedTemperature(double temperature)
+{
+  if (!isFiniteValue(temperature) || !(temperature > 0.0))
+  {
+    throw std::invalid_argument("temperature must be positive and finite");
+  }
+  return temperature;
+}
+
 void setMoveProbability(MCMoveProbabilities& probabilities, Move::Types move, double probability)
 {
   if (!(probability >= 0.0))
@@ -1302,6 +1312,16 @@ void bindDriver(nanobind::module_& m, const char* name)
       if (const std::optional<std::string> reason = copies.back().missingFractionalMoleculeReason())
       {
         throw std::invalid_argument(*reason);
+      }
+      // (and what the constructor derived from the move tables is not derived again)
+      if (const std::optional<std::string> reason = copies.back().staleMoveSetupReason())
+      {
+        throw std::invalid_argument(*reason);
+      }
+      // the partition function of a species named after the system was built, at the temperature of the system
+      for (Component& component : copies.back().components)
+      {
+        component.updateLnPartitionFunction(copies.back().temperature);
       }
       if (!copies.back().hasNumberOfBlocks(number_of_blocks)) copies.back().setNumberOfBlocks(number_of_blocks);
 
@@ -2533,12 +2553,12 @@ EXPAND_MODULE(MODULE_NAME)
         // convert result to units of Kelvin
         .def(
             "chemical_potential_result", [](PropertyWidom& p, double T)
-            { return Units::EnergyToKelvin * p.chemicalPotentialResult(1.0 / (Units::KB * T)); },
+            { return Units::EnergyToKelvin * p.chemicalPotentialResult(1.0 / (Units::KB * checkedTemperature(T))); },
             nanobind::arg("temperature"))
         // convert result to units of Pascal
         .def(
             "fugacity_result", [](PropertyWidom& p, double T)
-            { return Units::PressureConversionFactor * p.fugacityResult(1.0 / (Units::KB * T)); },
+            { return Units::PressureConversionFactor * p.fugacityResult(1.0 / (Units::KB * checkedTemperature(T))); },
             nanobind::arg("temperature"));
 
     nanobind::class_<PropertyGibbsWidom>(m, "PropertyGibbsWidom")
@@ -2546,12 +2566,12 @@ EXPAND_MODULE(MODULE_NAME)
         // convert result to units of Kelvin
         .def(
             "chemical_potential_result", [](PropertyGibbsWidom& p, double T)
-            { return Units::EnergyToKelvin * p.chemicalPotentialResult(1.0 / (Units::KB * T)); },
+            { return Units::EnergyToKelvin * p.chemicalPotentialResult(1.0 / (Units::KB * checkedTemperature(T))); },
             nanobind::arg("temperature"))
         // convert result to units of Pascal
         .def(
             "fugacity_result", [](PropertyGibbsWidom& p, double T)
-            { return Units::PressureConversionFactor * p.fugacityResult(1.0 / (Units::KB * T)); },
+            { return Units::PressureConversionFactor * p.fugacityResult(1.0 / (Units::KB * checkedTemperature(T))); },
             nanobind::arg("temperature"));
 
     // (bound before the component, which has it as a default)
@@ -3939,6 +3959,9 @@ EXPAND_MODULE(MODULE_NAME)
              }
              for (Component& component : components) component.setNumberOfBlocks(number_of_blocks);
 
+             // (checked before the temperature is used below)
+             if (!isFiniteValue(external_temperature) || !(external_temperature > 0.0))
+               throw std::invalid_argument("System: external_temperature must be positive and finite");
              // the partition function of a species is that of the temperature of the system
              for (Component& component : components) component.updateLnPartitionFunction(external_temperature);
 

@@ -569,6 +569,10 @@ void System::swapEnsembleAverages(System& other) noexcept
   swap(propertyMoleculeProperties, other.propertyMoleculeProperties);
   swap(propertyMoleculeShape, other.propertyMoleculeShape);
   swap(propertyMoleculeBackbone, other.propertyMoleculeBackbone);
+  // the movie and the LAMMPS data files are written per state too (they are named by it): their frame counters
+  // follow the state
+  swap(samplePDBMovie, other.samplePDBMovie);
+  swap(writeLammpsData, other.writeLammpsData);
 
   // The averages and the move statistics kept per component are those of the state as well: the Widom averages
   // of every component (of the whole replica, not of the component whose lambda was exchanged alone), and the

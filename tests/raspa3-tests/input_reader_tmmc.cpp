@@ -328,7 +328,15 @@ TEST(INPUT_READER_TMMC, rejects_macrostate_keys_of_the_wrong_type)
         << value.dump() << ": " << refusal;
   }
 
-  for (const nlohmann::json& value : {nlohmann::json(-2), nlohmann::json(2.0), nlohmann::json("2")})
+  // (a count written as a floating-point number, 2.0 or 2e0, is the integer it is: JSON has one number type, and
+  // "NumberOfProductionCycles": 1e5 was skipped without a word)
+  {
+    nlohmann::json input = readParallelTMMCExample();
+    input["NumberOfWindows"] = 2.0;
+    EXPECT_EQ(refusalOf(std::move(input), "ptmmc_windows_float", workspace.path()), "");
+  }
+
+  for (const nlohmann::json& value : {nlohmann::json(-2), nlohmann::json(2.5), nlohmann::json("2")})
   {
     nlohmann::json input = readParallelTMMCExample();
     input["NumberOfWindows"] = value;

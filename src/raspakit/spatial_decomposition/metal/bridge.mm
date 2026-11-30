@@ -133,7 +133,9 @@ extern "C"
   {
     @autoreleasepool
     {
-      id<MTLBuffer> buffer = [device->device newBufferWithLength:(bytes == 0 ? 16 : bytes)
+      // at least one element of the widest type a kernel binds (float4): the callers clamp an empty buffer to one
+      // byte, which never reached the floor for zero bytes here and failed the typed-pointer validation
+      id<MTLBuffer> buffer = [device->device newBufferWithLength:(bytes < 16 ? 16 : bytes)
                                                          options:MTLResourceStorageModeShared];
       if (buffer == nil) return NULL;
       RaspaMetalBuffer* handle = new RaspaMetalBuffer{};

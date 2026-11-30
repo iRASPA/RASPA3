@@ -232,3 +232,31 @@ TEST(LAMBDA_HISTOGRAM_FREE_ENERGY, unvisited_bins_are_left_out_of_the_errors_and
   EXPECT_DOUBLE_EQ(missing, 0.0);
   EXPECT_DOUBLE_EQ(missingError, 0.0);
 }
+
+// The profile is that of the normalised unbiased distribution. Normalising the biased histogram alone, a block
+// that visited an improbable state less often shifted its whole profile, the most probable state included.
+TEST(LAMBDA_HISTOGRAM_FREE_ENERGY, the_profile_of_a_block_does_not_follow_the_visits_to_an_improbable_state)
+{
+  const std::vector<double> freeEnergy{0.0, 3000.0, 9000.0, 3000.0, -2000.0};  // [K]
+  PropertyLambdaProbabilityHistogram histogram(2, bins);
+  for (std::size_t i = 0; i < bins; ++i)
+  {
+    histogram.biasFactor[i] = beta * freeEnergy[i];
+    histogram.bookKeepingLambda[0][i] = 1000.0;
+    histogram.bookKeepingLambda[1][i] = 1000.0;
+  }
+  histogram.bookKeepingLambda[1][0] = 500.0;
+
+  const std::vector<double> first = histogram.averagedLandauFreeEnergyHistogram(0, beta);
+  const std::vector<double> second = histogram.averagedLandauFreeEnergyHistogram(1, beta);
+  // the unbiased probabilities add up to one
+  double sum = 0.0;
+  for (double value : first) sum += std::exp(-beta * value);
+  EXPECT_NEAR(sum, 1.0, 1e-9);
+  // the most probable state (the last bin) is where it was; the bin that was visited half as often moved by kT ln 2
+  EXPECT_NEAR(second[4], first[4], 1.0);
+  EXPECT_NEAR(second[0] - first[0], std::log(2.0) / beta, 1.0);
+
+  const auto [profile, error] = histogram.averageLandauFreeEnergyHistogram(beta);
+  EXPECT_LT(error[4], 5.0);
+}

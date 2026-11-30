@@ -46,6 +46,27 @@ std::vector<std::string> tokens(std::string_view line)
 
 double toDouble(const std::string &s) { return std::stod(s); }
 
+// An id, a type or a count: a non-negative integer. 'std::stoul' takes a minus sign and wraps the value around
+// (-1 became 2^64 - 1, an index far past every table).
+std::size_t toIndex(const std::string &s)
+{
+  long long value = 0;
+  try
+  {
+    value = std::stoll(s);
+  }
+  catch (const std::exception &)
+  {
+    throw std::runtime_error(std::format("[LAMMPS reader]: '{}' is not an integer\n", s));
+  }
+  // (what follows the digits is left as 'std::stoul' left it)
+  if (value < 0)
+  {
+    throw std::runtime_error(std::format("[LAMMPS reader]: '{}' is not a non-negative integer\n", s));
+  }
+  return static_cast<std::size_t>(value);
+}
+
 bool isNumber(const std::string &s)
 {
   if (s.empty()) return false;
@@ -211,7 +232,14 @@ StyleSpec parseStyle(const std::vector<std::string> &words)
   {
     for (const std::string &word : spec.arguments)
     {
-      if (!isNumber(word)) spec.hybridStyles.push_back(word);
+      if (isNumber(word)) continue;
+      // (the interpolation keyword of a table style is an argument of it, not a sub-style)
+      if (!spec.hybridStyles.empty() && spec.hybridStyles.back() == "table" &&
+          (word == "linear" || word == "spline" || word == "lookup" || word == "bitmap"))
+      {
+        continue;
+      }
+      spec.hybridStyles.push_back(word);
     }
   }
   return spec;
@@ -476,7 +504,7 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
       if (script.shake) warnings.push_back("[LAMMPS reader] more than one 'fix shake': their constraints are merged");
       InputScript::Shake shake = script.shake.value_or(InputScript::Shake{});
       shake.tolerance = toDouble(words[4]);
-      shake.iterations = static_cast<std::size_t>(std::stoul(words[5]));
+      shake.iterations = toIndex(words[5]);
       char keyword{};
       for (std::size_t i = 7; i < words.size(); ++i)
       {
@@ -495,13 +523,13 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
         switch (keyword)
         {
           case 'b':
-            shake.bondTypes.insert(static_cast<std::size_t>(std::stoul(words[i])));
+            shake.bondTypes.insert(toIndex(words[i]));
             break;
           case 'a':
-            shake.angleTypes.insert(static_cast<std::size_t>(std::stoul(words[i])));
+            shake.angleTypes.insert(toIndex(words[i]));
             break;
           case 't':
-            shake.atomTypes.insert(static_cast<std::size_t>(std::stoul(words[i])));
+            shake.atomTypes.insert(toIndex(words[i]));
             break;
           case 'm':
             shake.masses.push_back(toDouble(words[i]));
@@ -524,8 +552,8 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
         warnings.push_back(std::format("[LAMMPS reader] pair_coeff with wildcard '{}' is not expanded", raw));
         continue;
       }
-      std::size_t i = static_cast<std::size_t>(std::stoul(words[1]));
-      std::size_t j = static_cast<std::size_t>(std::stoul(words[2]));
+      std::size_t i = toIndex(words[1]);
+      std::size_t j = toIndex(words[2]);
       // 'pair_style hybrid/overlay' gives a pair one line per sub-style: the Van der Waals line and a Coulomb line
       // ('pair_coeff 1 1 coul/long') that carries no coefficients. One entry per pair kept the last of them, and a
       // Coulomb line after the Lennard-Jones one left the pair without its Lennard-Jones parameters (epsilon zero).
@@ -549,7 +577,7 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
         warnings.push_back(std::format("[LAMMPS reader] {} with wildcard '{}' is not expanded", command, raw));
         continue;
       }
-      std::size_t type = static_cast<std::size_t>(std::stoul(words[1]));
+      std::size_t type = toIndex(words[1]);
       CoefficientLine line = parseCoefficientLine(words, 2);
       if (command == "bond_coeff") script.bondCoefficients[type] = line;
       if (command == "angle_coeff") script.angleCoefficients[type] = line;
@@ -603,7 +631,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       continue;
     if (words.size() >= 3 && words[2] == "types")
     {
-      std::size_t n = static_cast<std::size_t>(std::stoul(words[0]));
+      std::size_t n = toIndex(words[0]);
       if (words[1] == "atom") data.numberOfAtomTypes = n;
       if (words[1] == "bond") data.numberOfBondTypes = n;
       if (words[1] == "angle") data.numberOfAngleTypes = n;
@@ -666,7 +694,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       nextSection = readSection(section, sectionComment,
                                 [&](const std::vector<std::string> &words, const std::string &original)
                                 {
-                                  std::size_t type = static_cast<std::size_t>(std::stoul(words[0]));
+                                  std::size_t type = toIndex(words[0]);
                                   data.masses[type] = toDouble(words[1]);
                                   std::string name = trailingComment(original);
                                   if (!name.empty()) data.typeNames[type] = tokens(name)[0];
@@ -677,7 +705,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       nextSection = readSection(section, sectionComment,
                                 [&](const std::vector<std::string> &words, const std::string &)
                                 {
-                                  std::size_t type = static_cast<std::size_t>(std::stoul(words[0]));
+                                  std::size_t type = toIndex(words[0]);
                                   data.pairCoefficients[type] = parseCoefficientLine(words, 1);
                                 });
     }
@@ -686,8 +714,8 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       nextSection = readSection(section, sectionComment,
                                 [&](const std::vector<std::string> &words, const std::string &)
                                 {
-                                  std::size_t i = static_cast<std::size_t>(std::stoul(words[0]));
-                                  std::size_t j = static_cast<std::size_t>(std::stoul(words[1]));
+                                  std::size_t i = toIndex(words[0]);
+                                  std::size_t j = toIndex(words[1]);
                                   data.pairIJCoefficients[{std::min(i, j), std::max(i, j)}] =
                                       parseCoefficientLine(words, 2);
                                 });
@@ -703,7 +731,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       nextSection = readSection(section, sectionComment,
                                 [&](const std::vector<std::string> &words, const std::string &)
                                 {
-                                  std::size_t type = static_cast<std::size_t>(std::stoul(words[0]));
+                                  std::size_t type = toIndex(words[0]);
                                   target[type] = parseCoefficientLine(words, 1);
                                 });
     }
@@ -715,18 +743,18 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
           [&](const std::vector<std::string> &words, const std::string &)
           {
             DataAtom atom;
-            atom.id = static_cast<std::size_t>(std::stoul(words[0]));
+            atom.id = toIndex(words[0]);
             std::size_t k = 1;
             if (data.atomStyle == "full" || data.atomStyle == "molecular" || data.atomStyle == "bond" ||
                 data.atomStyle == "angle")
             {
-              atom.molecule = static_cast<std::size_t>(std::stoul(words[k++]));
+              atom.molecule = toIndex(words[k++]);
             }
             else
             {
               atom.molecule = atom.id;  // atomic / charge styles: every atom its own molecule
             }
-            atom.type = static_cast<std::size_t>(std::stoul(words[k++]));
+            atom.type = toIndex(words[k++]);
             if (data.atomStyle == "full" || data.atomStyle == "charge") atom.charge = toDouble(words[k++]);
             if (k + 2 >= words.size())
               throw std::runtime_error(
@@ -752,9 +780,9 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
                                 {
                                   if (words.size() < 2 + count) return;
                                   DataBonded entry;
-                                  entry.type = static_cast<std::size_t>(std::stoul(words[1]));
+                                  entry.type = toIndex(words[1]);
                                   for (std::size_t i = 0; i < count; ++i)
-                                    entry.atoms.push_back(static_cast<std::size_t>(std::stoul(words[2 + i])));
+                                    entry.atoms.push_back(toIndex(words[2 + i]));
                                   target.push_back(entry);
                                 });
     }
@@ -765,7 +793,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
                                 [&](const std::vector<std::string> &words, const std::string &)
                                 {
                                   if (words.size() < 4) return;
-                                  data.velocities[static_cast<std::size_t>(std::stoul(words[0]))] = {
+                                  data.velocities[toIndex(words[0])] = {
                                       toDouble(words[1]), toDouble(words[2]), toDouble(words[3])};
                                 });
     }

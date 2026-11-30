@@ -876,7 +876,10 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
                                     averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadingData.first),
                                     loadingData.first, loadingData.second, frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; }),
-                                    averageLoadings.averageMoleFraction(componentId)));
+                                    averageLoadings.averageMoleFraction(componentId),
+                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings),
+                                    averageLoadings.averageExcessLoadingNumberOfMolecules(
+                                        componentId, c.amountOfExcessMolecules)));
     ++componentId;
   }
   if (crossLinks.enabled()) std::print(stream, "Number of cross-links: {}\n", crossLinks.links.size());
@@ -1195,7 +1198,10 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
                                     averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadingData.first),
                                     loadingData.first, loadingData.second, frameworkMass(),
                                     framework.transform([](const Framework& f) { return f.numberOfUnitCells; }),
-                                    averageLoadings.averageMoleFraction(componentId)));
+                                    averageLoadings.averageMoleFraction(componentId),
+                                    averageLoadings.excessMolecules(c.amountOfExcessMolecules, loadings),
+                                    averageLoadings.averageExcessLoadingNumberOfMolecules(
+                                        componentId, c.amountOfExcessMolecules)));
     ++componentId;
   }
   if (crossLinks.enabled()) std::print(stream, "Number of cross-links: {}\n", crossLinks.links.size());

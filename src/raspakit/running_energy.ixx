@@ -185,12 +185,21 @@ export struct RunningEnergy
    */
   inline double CoulombEnergy() const
   {
-    return frameworkMoleculeCharge + moleculeMoleculeCharge + ewald_fourier + ewald_self + ewald_exclusion;
+    // every charge term of potentialEnergy(): the external field on the charges and the intramolecular pairs too
+    return externalFieldCharge + frameworkMoleculeCharge + moleculeMoleculeCharge + ewald_fourier + ewald_self +
+           ewald_exclusion + intraCoul;
   }
 
+  /**
+   * \brief Computes the total Van der Waals energy.
+   *
+   * Every Van der Waals term of potentialEnergy(): the pair energies between and within molecules, the external
+   * field and the tail correction. With the Coulomb, bonded, cross-link and polarization terms it adds up to the
+   * potential energy.
+   */
   inline double VanDerWaalsEnergy() const
   {
-    return frameworkMoleculeVDW + moleculeMoleculeVDW;
+    return externalFieldVDW + frameworkMoleculeVDW + moleculeMoleculeVDW + intraVDW + tail;
   }
 
   /**

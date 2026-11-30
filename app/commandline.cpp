@@ -732,6 +732,18 @@ void CommandLine::run(int argc, char *argv[])
     std::exit(-1);
   }
 
+  // No analysis asked for: the structure was read and the program exited as if something had been computed.
+  if (state.none())
+  {
+    std::cerr << "\u001b[31;1mERROR: no analysis asked for (see --help)\u001b[0m\n";
+    std::exit(-1);
+  }
+  // (the distributions start at zero: the option was read and never used)
+  if (minimum_range.has_value())
+  {
+    std::cerr << "WARNING: --minimum-range is not used: the pore-size distributions start at zero\n";
+  }
+
   // start running
   // the one positional argument, as given: split on spaces, a path with a space in it was taken for two files, and an
   // empty one for none, so the analyses asked for ran on nothing and the program exited as if it had succeeded

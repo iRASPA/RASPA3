@@ -1079,6 +1079,69 @@ static std::size_t nonNegativeInteger(const nlohmann::basic_json<nlohmann::raspa
   return static_cast<std::size_t>(value);
 }
 
+
+// The keys that take a count (a number of cycles, molecules, bins, steps, an index). JSON has one number type, and a
+// count written as 1e5 or 100000.0 is parsed as a floating-point number: the tests on an unsigned integer then
+// skipped the key without a word, and the run went on with the default (no cycles). Such a value is taken as the
+// integer it is; one that is no non-negative integer is refused.
+const std::set<std::string_view> integerValuedKeys = {
+      "BETScoutMaximumCycles", "BarostatChainLength", "BinsPerDecadeRadicalWaitingTimes", "BufferLengthVACF",
+      "ConstraintMaximumIterations", "ConversionBinsPolymerChains", "CrankshaftMaxSegmentSize",
+      "CreateNumberOfMolecules", "ElasticConstantsSampleEvery", "HybridMCMoveNumberOfSteps", "InitialEvents",
+      "LagStepsPolymerChains", "LambdaBinIndex", "LambdaExchangeEvery", "LaunchTrajectoryEvery",
+      "LowerLimitNumberOfMoleculesHistogram", "MacroStateMaximumNumberOfMolecules",
+      "MacroStateMinimumNumberOfMolecules", "MaximumCollectiveShell", "MaximumNumberOfMinimizationSteps",
+      "MinimumLengthPolymerChains", "NLDFTGridSize", "NormalModeMoviePeriods", "NormalModeMoviePointsPerPeriod",
+      "NumberOfBinsConventionalRDF", "NumberOfBinsEnergyHistogram", "NumberOfBinsMoleculeProperties",
+      "NumberOfBinsMoleculeShape", "NumberOfBinsRDF", "NumberOfBlockElementsEndToEndACF",
+      "NumberOfBlockElementsMSD", "NumberOfBlocks", "NumberOfBuffersVACF", "NumberOfConstrainedEquilibrationCycles",
+      "NumberOfEquilibrationCycles", "NumberOfFreeEnergyBins", "NumberOfInitializationCycles", "NumberOfLambdaBins",
+      "NumberOfOrientations", "NumberOfPilotCycles", "NumberOfPreInitializationCycles", "NumberOfProductionCycles",
+      "NumberOfReplicas", "NumberOfRespaSteps", "NumberOfThreads", "NumberOfTransmissionCycles",
+      "NumberOfTrialMolecules", "NumberOfWaveVectorsMoleculeBackbone", "NumberOfWindowCycles",
+      "NumberOfWindowEquilibrationCycles", "NumberOfWindows", "NumberOfYoshidaSuzukiSteps", "OptimizeMCMovesEvery",
+      "PPPMInterpolationOrder", "PairComponent", "ParallelTemperingSwapEvery", "PhononDOSNumberOfBins",
+      "PhononDispersionPointsPerSegment", "PivotCBMCNumberOfTrialAngles", "PrintEvery", "RandomSeed",
+      "RescaleWangLandauEvery", "ReweightingNumberOfPressures", "SampleConventionalRDFEvery",
+      "SampleDensityGridEvery", "SampleEndToEndACFEvery", "SampleEnergyHistogramEvery", "SampleEvery",
+      "SampleMSDEvery", "SampleMoleculeBackboneEvery", "SampleMoleculePropertiesEvery", "SampleMoleculeShapeEvery",
+      "SampleMovieEvery", "SampleNumberOfMoleculesEvolutionEvery", "SampleNumberOfMoleculesHistogramEvery",
+      "SamplePolymerChainsEvery", "SampleRDFEvery", "SampleReweightingEvery", "SampleTrajectoryEvery",
+      "SampleVACFEvery", "SampleVolumeEvolutionEvery", "StartingBead", "TMMCUpdateEvery", "TerminationEvents",
+      "ThermostatChainLength", "TrajectoriesPerConfiguration", "UpperLimitNumberOfMoleculesHistogram",
+      "WHAMIterations", "WhamMaximumIterations", "WriteBinaryRestartEvery", "WriteConventionalRDFEvery",
+      "WriteDensityGridEvery", "WriteEndToEndACFEvery", "WriteEnergyHistogramEvery", "WriteLammpsDataEvery",
+      "WriteMSDEvery", "WriteMoleculeBackboneEvery", "WriteMoleculePropertiesEvery", "WriteMoleculeShapeEvery",
+      "WriteNumberOfMoleculesEvolutionEvery", "WriteNumberOfMoleculesHistogramEvery", "WritePolymerChainsEvery",
+      "WriteRDFEvery", "WriteRadicalWaitingTimesEvery", "WriteVACFEvery", "WriteVolumeEvolutionEvery",
+};
+
+static void normalizeIntegerValues(nlohmann::basic_json<nlohmann::raspa_map>& node, bool integerValued, const std::string& key)
+{
+  if (node.is_object())
+  {
+    for (auto item = node.begin(); item != node.end(); ++item)
+    {
+      normalizeIntegerValues(item.value(), integerValuedKeys.contains(item.key()), item.key());
+    }
+  }
+  else if (node.is_array())
+  {
+    // (the elements of the array of such a key are counts too; other arrays may hold objects)
+    for (auto& element : node) normalizeIntegerValues(element, integerValued, key);
+  }
+  else if (integerValued && node.is_number_float())
+  {
+    const double number = node.get<double>();
+    if (!(number >= 0.0) || !(number <= 9007199254740992.0) || std::floor(number) != number)
+    {
+      throw std::runtime_error(
+          std::format("[Input reader]: '{}' should be a non-negative integer, not {}\n", key, node.dump()));
+    }
+    node = static_cast<std::size_t>(number);
+  }
+}
+
 InputReader::InputReader(const std::string inputFile)
 {
   if (!std::filesystem::exists(inputFile))
@@ -1099,6 +1162,8 @@ InputReader::InputReader(const std::string inputFile)
     throw std::runtime_error(
         std::format("[Input reader]: parse error in '{}' at byte {}\n{}\n", inputFile, ex.byte, ex.what()));
   }
+
+  normalizeIntegerValues(parsed_data, false, "");
 
   validateInput(parsed_data);
 
@@ -5467,10 +5532,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             for (std::string string : string_list)
             {
               std::optional<std::size_t> atomType = systems[systemId].forceField.findPseudoAtom(string);
-              if (atomType.has_value())
+              // (a name that is no pseudo-atom was left out, and a list of misspelled names was an empty filter:
+              // the grid of every atom)
+              if (!atomType.has_value())
               {
-                densityGridPseudoAtomsList.push_back(atomType.value());
+                throw std::runtime_error(std::format(
+                    "[Input reader]: system {}: 'DensityGridPseudoAtomsList' names '{}', which is not a pseudo-atom "
+                    "of the force field\n",
+                    systemId, string));
               }
+              densityGridPseudoAtomsList.push_back(atomType.value());
             }
           }
 

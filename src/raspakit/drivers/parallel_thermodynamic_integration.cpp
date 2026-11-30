@@ -527,7 +527,10 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
                   freshPressureTime = std::chrono::steady_clock::now() - start;
                 }
                 // (the pressure is sampled in the cycles its tensor was computed for)
-                system.sampleProperties(replicaId, estimation.currentBin, cycle, false, freshPressure.has_value());
+                // (the movie and LAMMPS frames are named by the lambda-bin the replica holds, as the sampled
+                // properties below: named by the replica, one file mixed the frames of every lambda it visited)
+                system.sampleProperties(system.components[tiComponentId].fixedLambdaBin.value(), estimation.currentBin,
+                                        cycle, false, freshPressure.has_value());
                 // the force-based RDF needs the full gradients, which the moves leave out: sampled as in MonteCarlo
                 if (system.forceBasedRDFSampleDue(cycle)) system.sampleForceBasedRDFWithFullGradients(cycle, estimation.currentBin);
 

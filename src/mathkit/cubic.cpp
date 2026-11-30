@@ -52,9 +52,16 @@ int cubic(double A[4], double X[3], int* L)
     // cubic problem: x = t - W turns it into the depressed cubic t^3 + 3 p t - 2 Q = 0
     W = A[2] / A[3] * THIRD;
     const double p = A[1] / A[3] * THIRD - W * W;
-    P = p * p * p;
     Q = -.5 * (2.0 * W * W * W - (A[1] * W - A[0]) / A[3]);
-    DIS = Q * Q + P;
+    // The discriminant Q^2 + p^3 is of the sixth power of the roots: taken as it stands it left the range of a
+    // double for roots beyond 1e51 (Q^2 to +inf, p^3 to -inf, their sum not a number), on polynomials whose roots
+    // and coefficients are all representable. It is taken of the cubic scaled by the size of its roots,
+    // t = scale tau, where p / scale^2 and Q / scale^3 are of order one.
+    const double scale = std::max(std::sqrt(std::abs(p)), CBRT(std::abs(Q)));
+    const double pScaled = scale > 0.0 ? p / scale / scale : 0.0;
+    const double qScaled = scale > 0.0 ? Q / scale / scale / scale : 0.0;
+    P = pScaled * pScaled * pScaled;
+    DIS = qScaled * qScaled + P;
     // p and Q are differences of terms of these magnitudes, so they carry rounding errors of that size
     const double pScale = std::abs(A[1] / A[3]) * THIRD + W * W;
     const double qScale = 2.0 * std::abs(W * W * W) + (std::abs(A[1] * W) + std::abs(A[0])) / std::abs(A[3]);
@@ -64,7 +71,8 @@ int cubic(double A[4], double X[3], int* L)
       X[0] = X[1] = X[2] = -W;
       *L = 3;
     }
-    else if (p < 0.0 && std::abs(DIS) <= epsilon * (3.0 * p * p * pScale + 2.0 * std::abs(Q) * qScale))
+    else if (p < 0.0 && std::abs(DIS) <= epsilon * (3.0 * pScaled * pScaled * (pScale / scale / scale) +
+                                                    2.0 * std::abs(qScaled) * (qScale / scale / scale / scale)))
     {
       // vanishing discriminant: the depressed cubic has the double root d = -cbrt(Q) = -sign(Q) sqrt(-p) and
       // the simple root -2 d (a small p > 0 with a small Q leaves a single real root, DIS = Q^2 + p^3 > 0, which
@@ -80,7 +88,7 @@ int cubic(double A[4], double X[3], int* L)
     {
       // three real solutions!
       // Confine the argument of ACOS to the interval [-1;1]!
-      PHI = std::acos(std::min(1.0, std::max(-1.0, Q / std::sqrt(-P))));
+      PHI = std::acos(std::min(1.0, std::max(-1.0, qScaled / std::sqrt(-P))));
       P = 2.0 * std::sqrt(-p);
       for (i = 0; i < 3; i++) U[i] = P * std::cos((PHI + 2.0 * (static_cast<double>(i)) * PI) * THIRD) - W;
       X[0] = std::min(U[0], std::min(U[1], U[2]));
@@ -94,8 +102,8 @@ int cubic(double A[4], double X[3], int* L)
       // cancellation and the other from the product (cbrt(Q - sqrt(DIS)) lost its digits when Q and sqrt(DIS) are
       // close, a root far from the others)
       DIS = std::sqrt(DIS);
-      const double u = CBRT(Q + std::copysign(DIS, Q));
-      X[0] = (u != 0.0 ? u - p / u : 0.0) - W;
+      const double u = CBRT(qScaled + std::copysign(DIS, qScaled));
+      X[0] = scale * (u != 0.0 ? u - pScaled / u : 0.0) - W;
       *L = 1;
     }
   }

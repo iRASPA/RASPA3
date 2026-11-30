@@ -178,7 +178,16 @@ std::string readRequiredLine(Scanner& scanner, const std::string& context)
   return line;
 }
 
-double readScaleFactor(Scanner& scanner)
+// The second line: one universal scaling factor, or three factors for the x, y and z components of the lattice
+// vectors and the Cartesian positions (VASP). The first of three was taken as the universal one: unit vectors
+// under "4.0 5.0 6.0" gave a cubic cell of 4 A instead of a cell of 4 x 5 x 6 A.
+struct ScaleFactor
+{
+  double universal{1.0};
+  std::optional<double3> perAxis{};
+};
+
+ScaleFactor readScaleFactor(Scanner& scanner)
 {
   const std::string scaleLine = readRequiredLine(scanner, "missing universal scaling factor");
   const std::vector<std::string> tokens = splitTokens(scaleLine);
@@ -187,7 +196,32 @@ double readScaleFactor(Scanner& scanner)
     throw std::runtime_error("POSCAR parse error: missing universal scaling factor");
   }
 
-  return parseNumber(tokens.front(), "the universal scaling factor");
+  ScaleFactor factor{};
+  factor.universal = parseNumber(tokens.front(), "the universal scaling factor");
+  // (a comment may follow the one factor: three factors are three numbers)
+  const auto isNumberToken = [](const std::string& token)
+  {
+    try
+    {
+      parseNumber(token, "a scaling factor");
+      return true;
+    }
+    catch (const std::exception&)
+    {
+      return false;
+    }
+  };
+  if (tokens.size() >= 3 && isNumberToken(tokens[1]) && isNumberToken(tokens[2]))
+  {
+    const double3 axes(factor.universal, parseNumber(tokens[1], "the scaling factor of y"),
+                       parseNumber(tokens[2], "the scaling factor of z"));
+    if (!(axes.x > 0.0) || !(axes.y > 0.0) || !(axes.z > 0.0))
+    {
+      throw std::runtime_error("POSCAR parse error: three scaling factors have to be positive");
+    }
+    factor.perAxis = axes;
+  }
+  return factor;
 }
 
 double3x3 readLatticeVectors(Scanner& scanner, double scale)
@@ -231,7 +265,16 @@ std::vector<int> parseSpeciesCounts(const std::vector<std::string>& tokens, cons
     {
       throw std::runtime_error(std::format("POSCAR parse error: expected species count in {}", context));
     }
-    const int count = std::stoi(token);
+    // (a count beyond an int left 'std::stoi' as std::out_of_range, not as the parse error of every other line)
+    int count = 0;
+    try
+    {
+      count = std::stoi(token);
+    }
+    catch (const std::exception&)
+    {
+      throw std::runtime_error(std::format("POSCAR parse error: species count {} in {} is out of range", token, context));
+    }
     // a negative count would be summed into the number of atoms and cast to an unsigned size downstream
     if (count < 0)
     {
@@ -416,9 +459,26 @@ void SKPOSCARParser::startParsing() noexcept(false)
   // scaling factor for the comment)
   std::string comment;
   _scanner.scanLine(comment);
-  const double scaleFactor = readScaleFactor(_scanner);
+  const ScaleFactor scaleFactors = readScaleFactor(_scanner);
+  const double scaleFactor = scaleFactors.perAxis.has_value() ? 1.0 : scaleFactors.universal;
+  // three factors scale the Cartesian components one by one
+  const double3 axisScale = scaleFactors.perAxis.value_or(double3(1.0, 1.0, 1.0));
+  const auto scaleComponents = [&](double3 vector)
+  { return double3(axisScale.x * vector.x, axisScale.y * vector.y, axisScale.z * vector.z); };
   // a negative scaling factor is the volume of the cell: the lattice vectors are scaled to it
-  const double3x3 rawUnitCell = readLatticeVectors(_scanner, 1.0);
+  double3x3 rawUnitCell = readLatticeVectors(_scanner, 1.0);
+  if (scaleFactors.perAxis.has_value())
+  {
+    rawUnitCell.ax *= axisScale.x;
+    rawUnitCell.bx *= axisScale.x;
+    rawUnitCell.cx *= axisScale.x;
+    rawUnitCell.ay *= axisScale.y;
+    rawUnitCell.by *= axisScale.y;
+    rawUnitCell.cy *= axisScale.y;
+    rawUnitCell.az *= axisScale.z;
+    rawUnitCell.bz *= axisScale.z;
+    rawUnitCell.cz *= axisScale.z;
+  }
   // a zero scaling factor or a cell without volume gave infinite or NaN coordinates instead of an error
   if (scaleFactor == 0.0)
   {
@@ -458,7 +518,7 @@ void SKPOSCARParser::startParsing() noexcept(false)
       assignAtomElement(atom, chemicalElementString, speciesIndex);
       if (hasSelectiveDynamics) atom->setIsFixed(parseFixedFlags(tokens));
       // Cartesian positions are scaled by the scaling factor like the lattice vectors
-      atom->setPosition(cartesian ? inverseUnitCell * (scale * position) : position);
+      atom->setPosition(cartesian ? inverseUnitCell * (scale * scaleComponents(position)) : position);
       _frame->atoms.push_back(atom);
     }
   }

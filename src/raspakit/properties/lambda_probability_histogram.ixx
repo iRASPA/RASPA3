@@ -374,11 +374,31 @@ export struct PropertyLambdaProbabilityHistogram
   static std::vector<double> landauFreeEnergyTransform(const std::vector<double>& bins, const std::vector<double>& bias,
                                                        double beta)
   {
+    // The profile is that of the normalised unbiased distribution, P(i) = p_i exp(-eta_i) / sum_j p_j exp(-eta_j).
+    // Normalising the biased histogram alone left every block with its own offset -ln(p_0)/beta: under a bias that
+    // flattens a barrier that offset is set by the few visits to the improbable states, and it entered the block
+    // error of every bin. The sum is taken relative to its largest term, which can be far outside exp's range.
+    double largest = 0.0;
+    bool found = false;
+    for (std::size_t i = 0; i < bins.size(); ++i)
+    {
+      if (!(bins[i] > 0.0)) continue;
+      const double term = std::log(bins[i]) - bias[i];
+      if (!found || term > largest) largest = term;
+      found = true;
+    }
+    double sum = 0.0;
+    for (std::size_t i = 0; i < bins.size(); ++i)
+    {
+      if (bins[i] > 0.0) sum += std::exp(std::log(bins[i]) - bias[i] - largest);
+    }
+    const double logNormalization = found ? largest + std::log(sum) : 0.0;
+
     std::vector<double> freeEnergy(bins.size());
     for (std::size_t i = 0; i < bins.size(); ++i)
     {
       // an unsampled bin has no estimate: left at zero rather than the infinity of log(0)
-      freeEnergy[i] = bins[i] > 0.0 ? (-std::log(bins[i]) + bias[i]) / beta : 0.0;
+      freeEnergy[i] = bins[i] > 0.0 ? (-std::log(bins[i]) + bias[i] + logNormalization) / beta : 0.0;
     }
     return freeEnergy;
   }

@@ -296,8 +296,10 @@ double BendPotential::generateBendAngle(RandomNumber &random, double beta) const
       // to (0, pi), accepted with the sin(theta) solid-angle Jacobian (a valid envelope: sin <= 1).
       // Soft or zero-strength bends (sigma not well below pi, where Gaussian proposals rarely land
       // inside the interval; for k = 0 never) use the generic grid-envelope sampler instead.
-      sigma = std::sqrt(1.0 / (beta * parameters[0]));
-      if (!(sigma < 1.0))
+      // (a term of no strength has no width: taken through the soft branch on its strength, not on a
+      // comparison with the infinity of 1/0, which the finite-math build may fold away)
+      sigma = (parameters[0] > 0.0) ? std::sqrt(1.0 / (beta * parameters[0])) : 0.0;
+      if (!(parameters[0] > 0.0) || !(sigma < 1.0))
       {
         return sampleBendAngleRejection(tag, random, beta,
             [&](double t) { return 0.5 * parameters[0] * (t - parameters[1]) * (t - parameters[1]); });

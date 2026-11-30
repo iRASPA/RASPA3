@@ -60,6 +60,12 @@ import forcefield_settings;
 import uint3;
 import spatial_decomposition_cell_list;
 import property_molecule_properties;
+import cif_reader;
+import bond_potential;
+import bend_bend_potential;
+import potential_correction_vdw;
+import potential_correction_pressure;
+import double4;
 
 // A light rigid body whose moments lie between the zero thresholds of the two counts: the inverse inertia zeroes an
 // axis below max(1e-2, S) * 1e-5, and the degrees of freedom were counted against S * 1e-5, or against 1e-5 when the
@@ -960,4 +966,140 @@ TEST(SIMULATION_SETUP_FIXES, pair_and_group_cfcmc_moves_need_their_fractional_mo
   system.components[0].groupComponentIds = {1uz};
   system.components[0].mc_moves_probabilities.setProbability(Move::Types::GroupSwapCBCFCMC, 1.0);
   EXPECT_TRUE(system.missingFractionalMoleculeReason().has_value());
+}
+
+// The Van der Waals and Coulomb sums are every term of that kind of the potential energy: the tail correction, the
+// external field and the intramolecular pairs were left out of them.
+TEST(SIMULATION_SETUP_FIXES, van_der_waals_and_coulomb_sums_hold_every_term_of_their_kind)
+{
+  RunningEnergy energy{};
+  energy.externalFieldVDW = 1.0;
+  energy.frameworkMoleculeVDW = 2.0;
+  energy.moleculeMoleculeVDW = 4.0;
+  energy.intraVDW = 8.0;
+  energy.tail = 16.0;
+  energy.externalFieldCharge = 32.0;
+  energy.frameworkMoleculeCharge = 64.0;
+  energy.moleculeMoleculeCharge = 128.0;
+  energy.ewald_fourier = 256.0;
+  energy.ewald_self = 512.0;
+  energy.ewald_exclusion = 1024.0;
+  energy.intraCoul = 2048.0;
+  EXPECT_DOUBLE_EQ(energy.VanDerWaalsEnergy(), 31.0);
+  EXPECT_DOUBLE_EQ(energy.CoulombEnergy(), 4064.0);
+  EXPECT_DOUBLE_EQ(energy.VanDerWaalsEnergy() + energy.CoulombEnergy(), energy.potentialEnergy());
+}
+
+// An exponential term without strength is commonly given a decay of zero: 0 / 0^3 made the tail correction NaN.
+// With strength and no decay the tail does not converge.
+TEST(SIMULATION_SETUP_FIXES, tail_corrections_of_exponential_terms_without_strength)
+{
+  const double cutOff = 12.0;
+  const VDWParameters dispersionOnly(double4(0.0, 0.0, 100.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::BuckingHam);
+  EXPECT_DOUBLE_EQ(Potentials::potentialCorrectionVDW(dispersionOnly, cutOff), -100.0 / (3.0 * cutOff * cutOff * cutOff));
+  EXPECT_DOUBLE_EQ(Potentials::potentialCorrectionPressure(dispersionOnly, cutOff),
+                   200.0 / (cutOff * cutOff * cutOff));
+
+  const VDWParameters oneTerm(double4(1000.0, 3.0, 0.0, 0.0), 0.0, 0.0, 0.0,
+                              VDWParameters::Type::MatsuokaClementiYoshimine);
+  const double energyTail = Potentials::potentialCorrectionVDW(oneTerm, cutOff);
+  EXPECT_EQ(energyTail, energyTail);
+  EXPECT_GT(energyTail, 0.0);
+  const double pressureTail = Potentials::potentialCorrectionPressure(oneTerm, cutOff);
+  EXPECT_EQ(pressureTail, pressureTail);
+
+  const VDWParameters noDecay(double4(1000.0, 0.0, 100.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::BuckingHam);
+  EXPECT_THROW((void)Potentials::potentialCorrectionVDW(noDecay, cutOff), std::runtime_error);
+  EXPECT_THROW((void)Potentials::potentialCorrectionPressure(noDecay, cutOff), std::runtime_error);
+}
+
+// A harmonic bond without strength has no width: 1 / (beta * 0) was compared with a bound, which the finite-math
+// build is free to fold either way.
+TEST(SIMULATION_SETUP_FIXES, a_harmonic_bond_without_strength_samples_its_interval)
+{
+  const BondPotential bond({0, 1}, BondType::Harmonic, {0.0, 1.5});
+  RandomNumber random(17);
+  for (std::size_t i = 0; i < 100; ++i)
+  {
+    const double length = bond.generateBondLength(random, 1.0 / 300.0);
+    EXPECT_GE(length, 0.0);
+    EXPECT_LE(length, 4.5);
+  }
+}
+
+// The angles of a bend-bend term from atan2: acos returned pi itself within 1.5e-8 rad of a straight bend, so the
+// energy did not change there at all (and the Hessian, which takes atan2, was of another angle).
+TEST(SIMULATION_SETUP_FIXES, bend_bend_energy_resolves_the_angle_near_a_straight_bend)
+{
+  const BendBendPotential term({0, 1, 2, 3}, BendBendType::CVFF, {50000.0, 109.5, 109.5});
+  const double3 center(0.0, 0.0, 0.0);
+  const double3 a(1.0, 0.0, 0.0);
+  const double3 d(0.0, 1.0, 0.0);
+  const auto energyAt = [&](double delta)
+  { return term.calculateEnergy(a, center, double3(-std::cos(delta), 0.0, std::sin(delta)), d); };
+  const double straight = energyAt(0.0);
+  const double near = energyAt(1.0e-9);
+  const double twice = energyAt(2.0e-9);
+  EXPECT_NE(near, straight);
+  EXPECT_NEAR((near - straight) / (twice - straight), 0.5, 1.0e-3);
+}
+
+// A data block without atoms is no part of the structure: its cell was kept for the block that followed.
+TEST(SIMULATION_SETUP_FIXES, cif_cell_of_an_atomless_block_is_not_carried_over)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const std::string cif = R"(data_global
+_cell_angle_alpha 60.0
+_cell_angle_beta 70.0
+_cell_angle_gamma 80.0
+data_structure
+_cell_length_a ' 10.0 '
+_cell_length_b '11.0'
+_cell_length_c 12.0
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Si 0.1 0.2 0.3
+O1  O  0.4 0.5 0.6
+)";
+  const auto parsed = CIFReader::readCIFString(cif, forceField, CIFReader::UseChargesFrom::CIF_File);
+  ASSERT_TRUE(parsed.has_value());
+  const auto& [simulationBox, spaceGroupHallNumber, definedAtoms, unitCellAtoms] = parsed.value();
+  // (the quoted lengths are read whole, blanks inside the quotes included)
+  EXPECT_NEAR(simulationBox.lengthA, 10.0, 1.0e-12);
+  EXPECT_NEAR(simulationBox.lengthB, 11.0, 1.0e-12);
+  EXPECT_NEAR(simulationBox.volume, 10.0 * 11.0 * 12.0, 1.0e-9);
+}
+
+// The charges of a file that gives them per atom type are those of its sites; a site with its own keeps it.
+TEST(SIMULATION_SETUP_FIXES, cif_charges_per_atom_type_are_used)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const std::string cif = R"(data_structure
+_cell_length_a 10.0
+_cell_length_b 11.0
+_cell_length_c 12.0
+loop_
+_atom_type_symbol
+_atom_type_partial_charge
+Si 2.05
+O -1.025
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Si 0.1 0.2 0.3
+O1  O  0.4 0.5 0.6
+)";
+  const auto parsed = CIFReader::readCIFString(cif, forceField, CIFReader::UseChargesFrom::CIF_File);
+  ASSERT_TRUE(parsed.has_value());
+  const auto& [simulationBox, spaceGroupHallNumber, definedAtoms, unitCellAtoms] = parsed.value();
+  ASSERT_EQ(definedAtoms.size(), 2uz);
+  EXPECT_NEAR(definedAtoms[0].charge, 2.05, 1.0e-12);
+  EXPECT_NEAR(definedAtoms[1].charge, -1.025, 1.0e-12);
 }

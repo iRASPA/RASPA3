@@ -1134,6 +1134,12 @@ std::optional<RunningEnergy> Interactions::computeInterMolecularElectricFieldDif
   const double cutOffMoleculeVDWSquared = forceField.cutOffMoleculeVDW * forceField.cutOffMoleculeVDW;
   const double cutOffChargeSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
 
+  // The field changes are gathered apart and added once no overlap was found: an overlap returned with the
+  // fields of the pairs walked so far already changed. The field on the moved molecule is indexed by its atoms;
+  // a removal alone may come without that buffer (the old atoms then wrote past its end).
+  std::vector<double3> fieldChangeMolecules(accumulateField ? electricFieldMolecules.size() : 0uz);
+  std::vector<double3> fieldChangeMolecule(accumulateField ? electricFieldMolecule.size() : 0uz);
+
   for (std::span<const Atom>::iterator it1 = moleculeAtoms.begin(); it1 != moleculeAtoms.end(); ++it1)
   {
     std::size_t indexA = static_cast<std::size_t>(std::distance(moleculeAtoms.begin(), it1));
@@ -1191,10 +1197,10 @@ std::optional<RunningEnergy> Interactions::computeInterMolecularElectricFieldDif
           Potentials::PairDerivatives<1> gradient = Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
 
           double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
-          electricFieldMolecules[indexA] -= gradientFactorA * dr;
+          if (indexA < fieldChangeMolecules.size()) fieldChangeMolecules[indexA] -= gradientFactorA * dr;
 
           double gradientFactorB = scalingCoulombA * chargeA * gradient.firstDerivativeFactor;
-          electricFieldMolecule[indexB] += gradientFactorB * dr;
+          if (indexB < fieldChangeMolecule.size()) fieldChangeMolecule[indexB] += gradientFactorB * dr;
         }
       }
     }
@@ -1243,14 +1249,17 @@ std::optional<RunningEnergy> Interactions::computeInterMolecularElectricFieldDif
           Potentials::PairDerivatives<1> gradient = Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
 
           double gradientFactorA = scalingCoulombB * chargeB * gradient.firstDerivativeFactor;
-          electricFieldMolecules[indexA] += gradientFactorA * dr;
+          if (indexA < fieldChangeMolecules.size()) fieldChangeMolecules[indexA] += gradientFactorA * dr;
 
           double gradientFactorB = scalingCoulombA * chargeA * gradient.firstDerivativeFactor;
-          electricFieldMolecule[indexB] -= gradientFactorB * dr;
+          if (indexB < fieldChangeMolecule.size()) fieldChangeMolecule[indexB] -= gradientFactorB * dr;
         }
       }
     }
   }
+
+  for (std::size_t i = 0; i < fieldChangeMolecules.size(); ++i) electricFieldMolecules[i] += fieldChangeMolecules[i];
+  for (std::size_t i = 0; i < fieldChangeMolecule.size(); ++i) electricFieldMolecule[i] += fieldChangeMolecule[i];
 
   return std::optional{energySum};
 }

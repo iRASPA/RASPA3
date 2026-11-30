@@ -467,16 +467,17 @@ void System::rebuildForFramework(const Framework& newFramework, const Simulation
   precomputeTotalRigidEnergy();
 }
 
-void System::determineSwappableComponents()
+std::vector<bool> System::swappableFromMoves() const
 {
+  std::vector<bool> swappable(components.size(), false);
   // A component whose molecule count a move of another component changes is swappable even when it
   // carries no swap probability itself: the satellites of a group swap, the partner of a pair swap (the
   // move may be configured on one ion of the pair only) and the targets of an identity change. Its count
   // then fluctuates (enthalpy and partial molar properties), and its mole fraction is normalized together
   // with the others (the pair fugacity product and the identity-change fugacity ratio use it).
-  auto markSwappable = [this](std::size_t targetComponentId)
+  auto markSwappable = [&](std::size_t targetComponentId)
   {
-    if (targetComponentId < components.size()) components[targetComponentId].swappable = true;
+    if (targetComponentId < components.size()) swappable[targetComponentId] = true;
   };
   for (const Component& component : components)
   {
@@ -505,7 +506,7 @@ void System::determineSwappableComponents()
     }
   }
 
-  for (std::size_t componentId{0}; Component& component : components)
+  for (std::size_t componentId{0}; const Component& component : components)
   {
     if (component.mc_moves_probabilities.getProbability(Move::Types::Swap) > 0.0 ||
         component.mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) > 0.0 ||
@@ -522,7 +523,7 @@ void System::determineSwappableComponents()
         component.mc_moves_probabilities.getProbability(Move::Types::SwapCBCFCMC) > 0.0 ||
         component.mc_moves_probabilities.getProbability(Move::Types::IdentityChangeCBMC) > 0.0)
     {
-      component.swappable = true;
+      swappable[componentId] = true;
     }
 
     if (component.mc_moves_probabilities.getProbability(Move::Types::GibbsSwapCBMC) > 0.0 ||
@@ -533,8 +534,20 @@ void System::determineSwappableComponents()
         component.mc_moves_probabilities.getProbability(Move::Types::GibbsConventionalCBCFCMC) > 0.0 ||
         component.mc_moves_probabilities.getProbability(Move::Types::GibbsIdentityChangeCBMC) > 0.0)
     {
-      component.swappable = true;
+      swappable[componentId] = true;
     }
+
+    ++componentId;
+  }
+  return swappable;
+}
+
+void System::determineSwappableComponents()
+{
+  const std::vector<bool> swappable = swappableFromMoves();
+  for (std::size_t componentId{0}; Component& component : components)
+  {
+    if (swappable[componentId]) component.swappable = true;
 
     if (component.swappable)
     {
@@ -543,6 +556,48 @@ void System::determineSwappableComponents()
 
     ++componentId;
   }
+}
+
+std::optional<std::string> System::staleMoveSetupReason() const
+{
+  // What the constructor derives from the move tables (the system moves joined into the tables of the components,
+  // the swappable components with their normalized mole fractions, the equation of state over them, the sizes of
+  // the enthalpy and partial-molar averages) is not derived again when a table is changed afterwards: the tables
+  // of a system built in code or from Python are live objects. A change that the derived state does not hold is
+  // refused where the system is taken into a run, rather than run with half of it.
+  const auto hasMoves = [](const Component& component)
+  { return std::ranges::any_of(component.mc_moves_probabilities.probabilities, [](double p) { return p > 0.0; }); };
+  const bool anyComponentMoves = std::ranges::any_of(components, hasMoves);
+  for (std::size_t move = 0; move != static_cast<std::size_t>(Move::Types::Count); ++move)
+  {
+    const double probability = mc_moves_probabilities.probabilities[move];
+    if (!(probability > 0.0)) continue;
+    for (const Component& component : components)
+    {
+      if (anyComponentMoves && !hasMoves(component)) continue;
+      if (component.mc_moves_probabilities.probabilities[move] != probability)
+      {
+        return std::format(
+            "the probability of a move of the system (move {}) was changed after the system was constructed: the "
+            "moves of a system are drawn through the tables of its components, which were filled when it was "
+            "constructed; give the probabilities to the constructor",
+            move);
+      }
+    }
+  }
+  const std::vector<bool> swappable = swappableFromMoves();
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    if (swappable[componentId] && !components[componentId].swappable)
+    {
+      return std::format(
+          "a move that inserts or deletes molecules of component {} ('{}') was switched on after the system was "
+          "constructed: the mole fractions, the equation of state and the averages of the system were set up "
+          "without it; give the probabilities of the component before the system is constructed",
+          componentId, components[componentId].name);
+    }
+  }
+  return std::nullopt;
 }
 
 // determine the required number of fractional molecules
@@ -1013,9 +1068,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   {
     averageEnergyHistogram->addSample(
         currentBlock, currentCycle,
-        {runningEnergies.potentialEnergy(), runningEnergies.frameworkMoleculeVDW + runningEnergies.moleculeMoleculeVDW,
-         runningEnergies.frameworkMoleculeCharge + runningEnergies.moleculeMoleculeCharge +
-             runningEnergies.ewald_fourier + runningEnergies.ewald_self + runningEnergies.ewald_exclusion,
+        {runningEnergies.potentialEnergy(), runningEnergies.VanDerWaalsEnergy(), runningEnergies.CoulombEnergy(),
          runningEnergies.polarization},
         w);
   }
@@ -1749,6 +1802,7 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
   std::vector<std::array<double3, 9>> polarizationFieldStrain;
   std::vector<double3> polarizationComOffset;
   std::vector<double> polarizationPolarizability;
+  std::vector<double3> polarizationFrameworkComOffset;
   Interactions::PolarizationFieldStrain polarizationGather{};
   const Interactions::PolarizationFieldStrain* frameworkGather = nullptr;
   const Interactions::PolarizationFieldStrain* interGather = nullptr;
@@ -1802,6 +1856,31 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
                           std::span<std::array<double3, 9>>(polarizationFieldStrain),
                           std::span<const double3>(polarizationComOffset),
                           std::span<const double>(polarizationPolarizability)};
+    // the arms of the sources in the rigid groups of a mixed framework (the centre of mass as taken for the
+    // virial of those groups below)
+    if (framework && framework->isMixed())
+    {
+      const std::span<const Atom> frameworkAtoms = spanOfFrameworkAtoms();
+      polarizationFrameworkComOffset.assign(frameworkAtoms.size(), double3(0.0, 0.0, 0.0));
+      for (const FrameworkGroup& group : framework->groups)
+      {
+        if (!group.isRigidBody() || group.atoms.empty()) continue;
+        double3 com{};
+        if (group.mass > 0.0)
+        {
+          for (std::size_t k = 0; k != group.atoms.size(); ++k)
+            com += group.atomMasses[k] * frameworkAtoms[group.atoms[k]].position;
+          com = com / group.mass;
+        }
+        else
+        {
+          for (std::size_t atom : group.atoms) com += frameworkAtoms[atom].position;
+          com = com / static_cast<double>(group.atoms.size());
+        }
+        for (std::size_t atom : group.atoms) polarizationFrameworkComOffset[atom] = frameworkAtoms[atom].position - com;
+      }
+      polarizationGather.frameworkCenterOfMassOffset = std::span<const double3>(polarizationFrameworkComOffset);
+    }
     frameworkGather = &polarizationGather;
     // The inter-molecular field obeys the omit flags of the polarization model; the routine's own
     // omitInterInteractions early-out covers the remaining case.

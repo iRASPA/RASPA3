@@ -885,3 +885,24 @@ TEST(MATHKIT_FIXES, symmetric_matrix_layout_is_a_layout_mapping)
   EXPECT_TRUE(Mapping(std::dextents<std::size_t, 2>(3, 3)) == Mapping(std::dextents<std::size_t, 2>(3, 3)));
   EXPECT_FALSE(Mapping(std::dextents<std::size_t, 2>(3, 3)) == Mapping(std::dextents<std::size_t, 2>(4, 4)));
 }
+
+// The discriminant of a cubic is of the sixth power of its roots: taken unscaled it left the range of a double for
+// roots beyond 1e51, and one NaN "root" was returned for a polynomial with three representable ones.
+TEST(MATHKIT_FIXES, cubic_with_large_roots_keeps_its_three_roots)
+{
+  const double a = 1.0e55, b = 2.0e55, c = 3.0e55;
+  double coefficients[4] = {-a * b * c, a * b + a * c + b * c, -(a + b + c), 1.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(coefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / a, 1.0, 1e-9);
+  EXPECT_NEAR(roots[1] / b, 1.0, 1e-9);
+  EXPECT_NEAR(roots[2] / c, 1.0, 1e-9);
+
+  // one real root of that size
+  double single[4] = {-a * a * a, 0.0, 0.0, 1.0};
+  cubic(single, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0] / a, 1.0, 1e-9);
+}

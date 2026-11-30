@@ -1559,6 +1559,11 @@ export struct System
   /// A reason when a component enables a fractional-molecule move for which the system holds no fractional
   /// molecule (the moves were switched on after the system was built), std::nullopt otherwise.
   std::optional<std::string> missingFractionalMoleculeReason() const;
+  /// The components a move of the tables inserts or deletes (their own swaps, and the partners, satellites and
+  /// targets of the swaps of others).
+  std::vector<bool> swappableFromMoves() const;
+  /// Why the move tables no longer match the state derived from them at construction; empty when they do.
+  std::optional<std::string> staleMoveSetupReason() const;
   void createReactionFractionalMolecules();
   void createParallelReactionFractionalMolecules();
   void createSerialReactionFractionalMolecules();

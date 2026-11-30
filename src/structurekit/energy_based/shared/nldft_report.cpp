@@ -56,12 +56,34 @@ void NLDFTIsotherm::run(const EnergyBackend &backend, const PairInteractions &in
                                     blockingSpheres, blockedEnergyPerAngstrom, ceiling, potentialOrNothing,
                                     Units::CoulombicConversionFactor);
   }
+  // A field that has one orientation only although several were asked for is that of a probe whose sites coincide
+  // (hydrogen without its charges, say): every orientation has the energy of the one. It is written out per
+  // orientation here. Taken for a field that did not fit in memory, it was built a second time and the guest
+  // modelled as one sphere, with a warning about the memory.
+  const auto expandSingleOrientation = [&]()
+  {
+    const std::size_t voxels = this->field.energy.size();
+    if (!wantsMolecular || this->field.numberOfOrientations != 1 || !this->field.orientationEnergy.empty() ||
+        voxels == 0 || voxels * numberOfOrientations > 1'000'000'000uz)
+    {
+      return;
+    }
+    this->field.orientationEnergy.resize(voxels * numberOfOrientations);
+    for (std::size_t voxel = 0; voxel < voxels; ++voxel)
+    {
+      std::fill_n(this->field.orientationEnergy.begin() + static_cast<std::ptrdiff_t>(voxel * numberOfOrientations),
+                  numberOfOrientations, this->field.energy[voxel]);
+    }
+    this->field.numberOfOrientations = numberOfOrientations;
+  };
+  expandSingleOrientation();
   if (!backend.wellField ||
       (wantsMolecular && this->field.orientationEnergy.size() != this->field.energy.size() * numberOfOrientations))
   {
     this->field = computeWellField(interactions, framework, probe, gridSize, numberOfOrientations, thermalEnergy,
                                    blockingSpheres, blockedEnergyPerAngstrom, ceiling, potentialOrNothing,
                                    Units::CoulombicConversionFactor);
+    expandSingleOrientation();
   }
 
   std::vector<float> energyKelvin(this->field.energy.size());
