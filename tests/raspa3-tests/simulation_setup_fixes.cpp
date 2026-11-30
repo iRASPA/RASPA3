@@ -53,6 +53,13 @@ import sksymmetrycell;
 import mc_moves_gibbs_swap_multi_trial_cbmc;
 import mc_moves_gibbs_identity_change;
 import mc_moves_lambda_exchange;
+import potential_intra_pair;
+import potential_pair_derivatives;
+import interpolation_energy_grid;
+import forcefield_settings;
+import uint3;
+import spatial_decomposition_cell_list;
+import property_molecule_properties;
 
 // A light rigid body whose moments lie between the zero thresholds of the two counts: the inverse inertia zeroes an
 // axis below max(1e-2, S) * 1e-5, and the degrees of freedom were counted against S * 1e-5, or against 1e-5 when the
@@ -807,4 +814,150 @@ TEST(SIMULATION_SETUP_FIXES, idealized_monoclinic_cell_keeps_the_angle_of_its_un
       SKSymmetryCell::createFromUnitCell(double3x3::fromCellParameters(5.0, 6.0, 7.0, right, angle, right));
   EXPECT_NEAR(uniqueB.idealized(5, "b1").beta(), angle, 1.0e-10);
   EXPECT_NEAR(uniqueB.idealized(5, "").beta(), angle, 1.0e-10);
+}
+
+// A coordinate a rounding error below zero (or on a lattice point) wraps to exactly zero: the cell it is filed
+// under is then the first one, not the last (the stored position and its cell were on opposite faces of the box,
+// and the pairs across that face were missed).
+TEST(SIMULATION_SETUP_FIXES, cell_list_files_a_wrapped_position_under_its_own_cell)
+{
+  for (const double length : {40.0, 49.0, 98.0})
+  {
+    const SimulationBox box(length, length, length);
+    std::vector<Atom> atoms{Atom(double3(1.0, 1.0, 1.0), 0.0, 1.0, 0, 0, 0, false, false)};
+    MCCellList list;
+    list.build(atoms, box, 9.0);
+    ASSERT_GT(list.numberOfCells.x, 1);
+    for (const double x : {-2.22e-16, -1.0e-18, length, 2.0 * length, 3.0 * length, -length, 0.0,
+                           std::nextafter(length, 0.0), 0.5 * length})
+    {
+      const double3 position(x, x, x);
+      const double3 wrapped = list.wrappedPosition(position);
+      EXPECT_GE(wrapped.x, 0.0);
+      EXPECT_LT(wrapped.x, length);
+      EXPECT_EQ(list.cellIndexOf(position), list.cellIndexOf(wrapped)) << length << " " << x;
+      // the cell the position is filed under is the cell its stored coordinate lies in (to a rounding error at a
+      // boundary between two cells, not to a box length)
+      const double cellWidth = length / static_cast<double>(list.numberOfCells.x);
+      const std::size_t cellsPerPlane =
+          static_cast<std::size_t>(list.numberOfCells.y) * static_cast<std::size_t>(list.numberOfCells.z);
+      const double cellX = static_cast<double>(list.cellIndexOf(position) / cellsPerPlane);
+      EXPECT_GE(wrapped.x, cellX * cellWidth - 1.0e-9) << length << " " << x;
+      EXPECT_LE(wrapped.x, (cellX + 1.0) * cellWidth + 1.0e-9) << length << " " << x;
+    }
+  }
+}
+
+// A pair of zero scaling is carried for its exclusion term alone and may sit at r = 0; the completion of the
+// shifted methods is taken in its pole-free form.
+TEST(SIMULATION_SETUP_FIXES, intramolecular_coulomb_of_a_zero_scaled_pair_is_finite_at_zero_distance)
+{
+  ForceField forceField({{"C", true, 12.0, 0.0, 0.0, 6, true}}, {{80.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, false, false, true);
+  forceField.EwaldAlpha = 0.25;
+  for (const ForceField::ChargeMethod method :
+       {ForceField::ChargeMethod::Ewald, ForceField::ChargeMethod::Wolf, ForceField::ChargeMethod::DampedShiftedForce,
+        ForceField::ChargeMethod::ModifiedShiftedForce, ForceField::ChargeMethod::ZeroDipole})
+  {
+    forceField.chargeMethod = method;
+    const Potentials::PairDerivatives<2> atZero =
+        Potentials::intraMolecularCoulomb<2>(forceField, 0.0, 1.0, 1.0, 0.0, 1.0, -1.0);
+    EXPECT_TRUE(std::isfinite(atZero.energy));
+    EXPECT_TRUE(std::isfinite(atZero.firstDerivativeFactor));
+    EXPECT_TRUE(std::isfinite(atZero.secondDerivativeFactor));
+    EXPECT_GT(atZero.energy, 0.0);
+    const Potentials::PairDerivatives<2> nearZero =
+        Potentials::intraMolecularCoulomb<2>(forceField, 0.0, 1.0, 1.0, 1.0e-7, 1.0, -1.0);
+    EXPECT_NEAR(atZero.energy, nearZero.energy, 1.0e-3);
+
+    // a scaled pair at an ordinary distance: the bare pair and the exclusion term, as before
+    if (method != ForceField::ChargeMethod::Ewald)
+    {
+      const double r = 2.0;
+      const Potentials::CoulombRealSpaceFactors whole = Potentials::coulombRealSpaceFactors(forceField, r);
+      const Potentials::PairDerivatives<2> pair =
+          Potentials::intraMolecularCoulomb<2>(forceField, 0.5, 1.0, 1.0, r, 1.0, -1.0);
+      const double prefactor = -Units::CoulombicConversionFactor;
+      EXPECT_NEAR(pair.energy, prefactor * (0.5 / r + whole.potential - 1.0 / r), 1.0e-9 * std::fabs(prefactor));
+      EXPECT_NEAR(pair.secondDerivativeFactor,
+                  prefactor * (1.5 / std::pow(r, 5) + whole.secondDerivativeFactor - 3.0 / std::pow(r, 5)),
+                  1.0e-9 * std::fabs(prefactor));
+    }
+  }
+}
+
+// A grid that is not periodic and has fewer planes than the stencil: the polynomial runs through its own planes
+// (it wrapped, and took the far wall for a copy of the near one).
+TEST(SIMULATION_SETUP_FIXES, small_non_periodic_grid_keeps_its_far_wall)
+{
+  InterpolationEnergyGrid grid(SimulationBox(4.0, 4.0, 4.0), double3(0.0, 0.0, 0.0), uint3(4, 4, 4),
+                               ForceFieldSettings::InterpolationScheme::Polynomial);
+  grid.periodic = false;
+  const auto field = [](double3 r) { return r.x * r.x + r.y * r.y + r.z * r.z; };
+  for (std::size_t k = 0; k < 4; ++k)
+    for (std::size_t j = 0; j < 4; ++j)
+      for (std::size_t i = 0; i < 4; ++i)
+        grid.data[i + 4 * (j + 4 * k)] = field(double3(4.0 * static_cast<double>(i) / 3.0,
+                                                       4.0 * static_cast<double>(j) / 3.0,
+                                                       4.0 * static_cast<double>(k) / 3.0));
+  for (const double3 position : {double3(4.0, 0.0, 0.0), double3(4.0, 4.0, 4.0), double3(0.0, 0.0, 0.0),
+                                 double3(1.7, 0.3, 3.9), double3(2.0, 2.0, 2.0)})
+  {
+    EXPECT_NEAR(grid.interpolate(position), field(position), 1.0e-10);
+  }
+}
+
+// Without a list cut-off there is one cell (the quotient was infinite, and held at 1024 cells per axis).
+TEST(SIMULATION_SETUP_FIXES, cell_list_without_a_list_cutoff_has_one_cell)
+{
+  CellList list;
+  list.setup(SimulationBox(30.0, 30.0, 30.0), 0.0, 0.0, 1uz, std::nullopt);
+  EXPECT_EQ(list.numberOfCells, int3(1, 1, 1));
+
+  // and a grid of more cells than the 32-bit stencil offsets hold is coarsened
+  CellList fine;
+  fine.setup(SimulationBox(300.0, 300.0, 300.0), 0.9, 0.0, 1uz, std::nullopt);
+  EXPECT_LE(static_cast<std::int64_t>(fine.numberOfCells.x) * fine.numberOfCells.y * fine.numberOfCells.z,
+            std::int64_t{1} << 24);
+}
+
+// A property that is written by block and has fewer blocks than the system is not "the blocks of the system".
+TEST(SIMULATION_SETUP_FIXES, molecule_properties_follow_the_blocks_of_the_system)
+{
+  const ForceField forceField({{"Ar", false, 39.948, 0.0, 0.0, 18, false}}, {VDWParameters(119.8, 3.4)},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  const Component argon(forceField, "argon", 150.86, 4.898e6, -0.00219,
+                        {Atom(double3(0.0, 0.0, 0.0), 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e5, 1.0, {}, {argon}, {}, {2}, 5);
+  ASSERT_TRUE(system.hasNumberOfBlocks(5));
+  system.propertyMoleculeProperties = PropertyMoleculeProperties(3, system.components);
+  EXPECT_FALSE(system.hasNumberOfBlocks(5));
+  system.setNumberOfBlocks(5);
+  EXPECT_EQ(system.propertyMoleculeProperties->numberOfBlocks, 5uz);
+  EXPECT_TRUE(system.hasNumberOfBlocks(5));
+}
+
+// The pair and group CFCMC moves need their fractional molecules as the swaps do: enabled on a component of a
+// system that was built without them, the moves indexed an empty slot.
+TEST(SIMULATION_SETUP_FIXES, pair_and_group_cfcmc_moves_need_their_fractional_molecules)
+{
+  const ForceField forceField({{"Ar", false, 39.948, 0.0, 0.0, 18, false}}, {VDWParameters(119.8, 3.4)},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  const Component first(forceField, "first", 150.86, 4.898e6, -0.00219,
+                        {Atom(double3(0.0, 0.0, 0.0), 0.0, 1.0, 0, 0, 0, false, false)}, {}, {}, 5, 21);
+  const Component second(forceField, "second", 150.86, 4.898e6, -0.00219,
+                         {Atom(double3(0.0, 0.0, 0.0), 0.0, 1.0, 0, 0, 1, false, false)}, {}, {}, 5, 21);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e5, 1.0, {}, {first, second}, {}, {2, 2},
+                5);
+  ASSERT_FALSE(system.missingFractionalMoleculeReason().has_value());
+
+  system.components[0].pairComponentId = 1uz;
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::PairSwapCFCMC, 1.0);
+  EXPECT_TRUE(system.missingFractionalMoleculeReason().has_value());
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::PairSwapCFCMC, 0.0);
+  ASSERT_FALSE(system.missingFractionalMoleculeReason().has_value());
+
+  system.components[0].groupComponentIds = {1uz};
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::GroupSwapCBCFCMC, 1.0);
+  EXPECT_TRUE(system.missingFractionalMoleculeReason().has_value());
 }

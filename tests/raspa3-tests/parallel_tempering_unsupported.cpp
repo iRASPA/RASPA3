@@ -101,10 +101,14 @@ System makeParticleBox(double boxLength, double temperature)
 // swap refuse every attempt.
 TEST(PARALLEL_TEMPERING_UNSUPPORTED, replicas_at_different_volumes_with_automatic_cutoffs_share_the_hamiltonian)
 {
-  const System a = makeParticleBox(22.0, 300.0);
-  const System b = makeParticleBox(24.0, 330.0);
+  System a = makeParticleBox(22.0, 300.0);
+  System b = makeParticleBox(24.0, 330.0);
   ASSERT_TRUE(a.forceField.cutOffCoulombAutomatic);
   ASSERT_NE(a.forceField.cutOffCoulomb, b.forceField.cutOffCoulomb);
+  // two fixed boxes of different volume are two ensembles, and do not exchange: the box is not a coordinate of
+  // either replica (it travelled with the configuration, with a p dV term of the reservoir pressure)
+  EXPECT_FALSE(MC_Moves::ParallelTemperingLogAcceptance(a, b).has_value());
+  for (System* system : {&a, &b}) system->mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
   EXPECT_TRUE(MC_Moves::ParallelTemperingLogAcceptance(a, b).has_value());
 }
 

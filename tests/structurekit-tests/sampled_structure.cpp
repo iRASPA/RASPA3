@@ -289,3 +289,18 @@ TEST(sampled_structure, an_empty_structure_has_a_bottleneck_that_doubles_into_a_
   EXPECT_LT(2.0 * bottleneck.radius, std::numeric_limits<double>::max());
   EXPECT_GT(bottleneck.radius, 1.0e300);
 }
+
+// A cell without volume has no perpendicular widths: refused, where the widths came out as zero or NaN and the
+// image counts made of them as the conversion of infinity to an integer.
+TEST(sampled_structure, a_cell_without_volume_has_no_perpendicular_widths)
+{
+  EXPECT_THROW(UnitCell(double3x3(double3(10.0, 0.0, 0.0), double3(0.0, 10.0, 0.0), double3(10.0, 10.0, 0.0)))
+                   .perpendicularWidths(),
+               std::invalid_argument);
+  EXPECT_THROW(UnitCell(double3x3(double3(10.0, 0.0, 0.0), double3(0.0, 10.0, 0.0), double3(10.0, 10.0, 0.0)))
+                   .smallestNumberOfUnitCellsForMinimumImagesConvention(12.0),
+               std::invalid_argument);
+  const double3 widths = UnitCell(10.0, 20.0, 30.0).perpendicularWidths();
+  EXPECT_NEAR(widths.x, 10.0, 1.0e-12);
+  EXPECT_NEAR(widths.z, 30.0, 1.0e-12);
+}

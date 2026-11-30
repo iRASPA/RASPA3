@@ -187,8 +187,11 @@ void addBondedTerms(Topology &topology, TableRegistry &tables, const Potentials:
     {
       std::optional<std::string> class2 = bendClass2(bend);
       std::optional<std::string> bb = bondBond ? bondBondClass2(*bondBond) : std::optional<std::string>{};
-      std::optional<std::string> ba =
-          bondBend ? bondBendClass2(*bondBend, bend.parameters[1]) : std::optional<std::string>{};
+      // the two cross terms may name the bend from opposite ends: the orientation is that of the bond-bond term
+      // (below), and a bond-bend term named the other way has its two bonds exchanged
+      const bool bondBendReversed = bondBond && bondBend && bondBend->identifiers[0] != bondBond->identifiers[0];
+      std::optional<std::string> ba = bondBend ? bondBendClass2(*bondBend, bend.parameters[1], bondBendReversed)
+                                               : std::optional<std::string>{};
       if (class2.has_value() && (!bondBond || bb.has_value()) && (!bondBend || ba.has_value()))
       {
         // the cross term fixes the A-B-C orientation (r1 belongs to the first bond)
@@ -302,6 +305,14 @@ void addBondedTerms(Topology &topology, TableRegistry &tables, const Potentials:
   {
     for (const Term &term : improperTorsionTerms(improper))
     {
+      // a term that is left out is a warning of the export, not a comment in the coefficients alone (a FIXED or
+      // blocked term has no energy to leave out)
+      if (term.style == "zero" && !term.exact && improper.type != TorsionType::Fixed &&
+          improper.type != TorsionType::CVFFBlocked)
+      {
+        warning(std::format("improper torsion {}-{}-{}-{}: {}", improper.identifiers[0], improper.identifiers[1],
+                            improper.identifiers[2], improper.identifiers[3], term.note));
+      }
       const std::size_t type = topology.impropers.add(term);
       topology.improperList.push_back({type, ids2(improper.identifiers)});
     }

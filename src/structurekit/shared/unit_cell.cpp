@@ -4,6 +4,7 @@ module unit_cell;
 
 import std;
 
+import finite_value;
 import double3;
 import int3;
 import double3x3;
@@ -274,6 +275,13 @@ double3 UnitCell::perpendicularWidths() const
   double3 c3 = double3::cross(cell[0], cell[2]);
 
   double v = std::fabs(cell[0].x * c2.x + cell[0].y * c2.y + cell[0].z * c2.z);
+
+  // A cell without volume (a zero or a coplanar lattice vector) has no widths: they came out as zero or NaN, and
+  // the image counts and grid sizes made of them as the conversion of infinity to an integer.
+  if (!isFiniteValue(v) || !(v > 0.0))
+  {
+    throw std::invalid_argument("UnitCell: the cell has no volume (its lattice vectors are coplanar or not finite)");
+  }
 
   return double3(v / std::sqrt(double3::dot(c2, c2)), v / std::sqrt(double3::dot(c3, c3)),
                  v / std::sqrt(double3::dot(c1, c1)));

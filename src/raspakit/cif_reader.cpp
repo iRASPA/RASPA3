@@ -569,6 +569,19 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
         // found before the symbol is stripped to its element
         const std::string chemicalElement = index != dictionary.end() ? index->second : std::string{};
 
+        // Before the pseudo-atom is looked up: a second table keyed by the site label (anisotropic displacements,
+        // say) has no coordinates and is not a list of atoms, and its labels need not name a pseudo-atom.
+        if (!dictionary.contains("_atom_site_fract_x") || !dictionary.contains("_atom_site_fract_y") ||
+            !dictionary.contains("_atom_site_fract_z"))
+        {
+          if (dictionary.contains("_atom_site_cartn_x") || dictionary.contains("_atom_site_Cartn_x"))
+          {
+            // Cartesian coordinates are not read: an input that can not be used, rather than no atoms
+            return std::unexpected(CIFReader::ParseError::invalidInput);
+          }
+          continue;
+        }
+
         Atom atom = Atom();
 
         auto lookUpExact = [&](const std::string& name) -> std::optional<std::size_t>

@@ -19,6 +19,7 @@ int narrowed(std::int64_t value)
 }
 
 std::int64_t wide(int value) { return static_cast<std::int64_t>(value); }
+std::int64_t wide(std::int64_t value) { return value; }
 
 template <typename T>
 int sign(T val)
@@ -345,12 +346,12 @@ std::tuple<RingMatrix, RingMatrix, RingMatrix> RingMatrix::ColumnReduction(RingM
   // Clean up above
   for (std::size_t i = 0; i < row_start; i++)
   {
-    int s1 = -Ring::floorDivision(A(i, col_1), std::get<0>(extendedGCD));
+    const std::int64_t s1 = -wide(Ring::floorDivision(A(i, col_1), std::get<0>(extendedGCD)));
     for (std::size_t j = col_1; j < m; j++)
     {
       A(i, j) = narrowed(wide(A(i, j)) + wide(s1) * A(row_start, j));
     }
-    int s2 = -Ring::floorDivision(A(i, col_2), t2);
+    const std::int64_t s2 = -wide(Ring::floorDivision(A(i, col_2), t2));
     for (std::size_t j = col_1; j < m; j++)
     {
       A(i, j) = narrowed(wide(A(i, j)) + wide(s2) * A(row_start + 1, j));
@@ -366,12 +367,12 @@ std::tuple<RingMatrix, RingMatrix, RingMatrix> RingMatrix::ColumnReduction(RingM
   for (std::size_t i = (row_start + 2); i < n; i++)
   {
     // assert A[i, col_1] % t1 == 0
-    int s1 = -Ring::floorDivision(A(i, col_1), std::get<0>(extendedGCD));
+    const std::int64_t s1 = -wide(Ring::floorDivision(A(i, col_1), std::get<0>(extendedGCD)));
     for (std::size_t j = col_1; j < m; j++)
     {
       A(i, j) = narrowed(wide(A(i, j)) + wide(s1) * A(row_start, j));
     }
-    int s2 = -Ring::floorDivision(A(i, col_2), t2);
+    const std::int64_t s2 = -wide(Ring::floorDivision(A(i, col_2), t2));
     for (std::size_t j = col_1; j < m; j++)
     {
       A(i, j) = narrowed(wide(A(i, j)) + wide(s2) * A(row_start + 1, j));
@@ -718,7 +719,7 @@ void RingMatrix::Smith_Theorem5(RingMatrix& A, RingMatrix& U, RingMatrix& V, std
   {
     // Apply lemma 7 to submatrix starting at (j, j)
     std::tuple<int, int, int> extendedGCD = Ring::extendedGreatestCommonDivisor(A(j, j), A(j, col));
-    int ss = -A(j, col) / std::get<0>(extendedGCD);
+    const std::int64_t ss = -wide(A(j, col)) / std::get<0>(extendedGCD);
     int tt = A(j, j) / std::get<0>(extendedGCD);
     // Transform columns j and col by a 2x2 matrix
     A(j, j) = std::get<0>(extendedGCD);
@@ -808,7 +809,7 @@ void RingMatrix::Smith_Theorem8(RingMatrix& A, RingMatrix& U, RingMatrix& V, std
     if (A(row, j) != 0)
     {
       std::tuple<int, int, int> extendedGCD = Ring::extendedGreatestCommonDivisor(A(row, row), A(row, j));
-      int ss = -A(row, j) / std::get<0>(extendedGCD);
+      const std::int64_t ss = -wide(A(row, j)) / std::get<0>(extendedGCD);
       int tt = A(row, row) / std::get<0>(extendedGCD);
       // Transform columns row and j by a 2x2 matrix
       A(row, row) = std::get<0>(extendedGCD);

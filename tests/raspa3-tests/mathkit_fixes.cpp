@@ -20,6 +20,7 @@ import randomnumbers;
 import marching_cubes;
 import special_functions;
 import entity_hessian_layout;
+import symmetric_matrix_layout;
 
 TEST(MATHKIT_FIXES, normalise_divides_by_the_four_dimensional_length)
 {
@@ -806,4 +807,81 @@ TEST(MATHKIT_FIXES, entity_hessian_layout_of_static_extents_has_their_stride)
   const layout_entity_hessian::mapping<std::dextents<std::size_t, 2>> rectangular(std::dextents<std::size_t, 2>(2, 3));
   EXPECT_EQ(rectangular.required_span_size(), 6uz);
   EXPECT_EQ(rectangular(1, 2), 5uz);
+}
+
+// With c - a - b an integer the logarithmic form is taken, whose gamma functions (Gamma(c) with the 1 / m! of the
+// sum) are beyond a double from c = 172 on while their product is not.
+TEST(MATHKIT_FIXES, hypergeometric_near_one_with_a_large_integer_difference_is_finite)
+{
+  // 2F1(1, 1; c; z) = sum_n n! z^n / (c)_n
+  double reference = 0.0;
+  double term = 1.0;
+  for (int n = 0; n < 400; ++n)
+  {
+    reference += term;
+    term *= static_cast<double>(n + 1) * 0.8 / (200.0 + static_cast<double>(n));
+  }
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 200.0, 0.8), reference, 1.0e-10);
+  // Pfaff: 2F1(1, 199; 200; z) = (1 - z)^-1 2F1(1, 1; 200; z / (z - 1))
+  EXPECT_NEAR(hypergeometric2F1(1.0, 199.0, 200.0, -4.0), 0.2 * reference, 1.0e-10);
+}
+
+// One negative and one large positive parameter at a negative argument: the transformation is taken with the
+// positive one (the direct series alternates with terms far above its sum).
+TEST(MATHKIT_FIXES, hypergeometric_of_a_negative_argument_with_one_negative_parameter)
+{
+  // 2F1(-1/2, 120; 1; z) = (1 - z)^-120 2F1(120, 3/2; 1; z / (z - 1)), a series of positive terms
+  const auto reference = [](double z)
+  {
+    const double x = z / (z - 1.0);
+    double sum = 0.0;
+    double term = 1.0;
+    for (int n = 0; n < 2000; ++n)
+    {
+      sum += term;
+      term *= (120.0 + n) * (1.5 + n) / ((1.0 + n) * (1.0 + n)) * x;
+    }
+    return std::pow(1.0 - z, -120.0) * sum;
+  };
+  for (const double z : {-0.3, -0.5, -0.7, -3.0})
+  {
+    const double expected = reference(z);
+    EXPECT_NEAR(hypergeometric2F1(-0.5, 120.0, 1.0, z), expected, 1.0e-9 * std::fabs(expected)) << z;
+    EXPECT_NEAR(hypergeometric2F1(120.0, -0.5, 1.0, z), expected, 1.0e-9 * std::fabs(expected)) << z;
+  }
+}
+
+// The quotient of the smallest int by -1 is not an int: refused, where the cast gave the smallest int back. The
+// multipliers of the Hermite normal form are negated in 64 bits.
+TEST(MATHKIT_FIXES, floor_division_of_the_smallest_int_and_its_hermite_normal_form)
+{
+  const int smallest = std::numeric_limits<int>::min();
+  EXPECT_THROW(Ring::floorDivision(smallest, -1), std::overflow_error);
+  EXPECT_EQ(Ring::floorDivision(smallest, 1), smallest);
+  EXPECT_EQ(Ring::floorDivision(-7, 2), -4);
+
+  // (an intermediate entry of this reduction is 2^31: refused, where the negation in 32 bits was undefined)
+  RingMatrix A(2, 2, std::vector<std::vector<int>>{{1, smallest}, {0, -1}});
+  EXPECT_THROW(A.HermiteNormalForm(), std::overflow_error);
+  RingMatrix B(2, 2, std::vector<std::vector<int>>{{1, smallest + 1}, {0, -1}});
+  const auto [T, H, rankProfile] = B.HermiteNormalForm();
+  EXPECT_EQ(rankProfile.size(), 2uz);
+  EXPECT_EQ(H(0, 0), 1);
+  EXPECT_EQ(H(1, 1), 1);
+  EXPECT_EQ(H(0, 1), 0);
+}
+
+// The members of a layout mapping, and a span that covers every index the extents allow.
+TEST(MATHKIT_FIXES, symmetric_matrix_layout_is_a_layout_mapping)
+{
+  std::array<double, 6> buffer{};
+  std::mdspan<double, std::extents<std::size_t, 3, 3>, layout_symmetric_matrix> matrix(buffer.data());
+  EXPECT_EQ(matrix.mapping().required_span_size(), 6uz);
+  matrix[2, 1] = 4.0;
+  EXPECT_EQ((matrix[1, 2]), 4.0);
+  EXPECT_EQ(buffer[4], 4.0);
+
+  using Mapping = layout_symmetric_matrix::mapping<std::dextents<std::size_t, 2>>;
+  EXPECT_TRUE(Mapping(std::dextents<std::size_t, 2>(3, 3)) == Mapping(std::dextents<std::size_t, 2>(3, 3)));
+  EXPECT_FALSE(Mapping(std::dextents<std::size_t, 2>(3, 3)) == Mapping(std::dextents<std::size_t, 2>(4, 4)));
 }

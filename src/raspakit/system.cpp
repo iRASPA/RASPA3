@@ -1221,7 +1221,7 @@ void System::reconcileDegreesOfFreedom()
   updateCenterOfMassConstraint();
 }
 
-void System::requireSupportedDynamicsConstraints() const
+void System::requireSupportedFrameworkDynamicsConstraints() const
 {
   // A flexible framework is integrated atom by atom without SHAKE/RATTLE: a FIXED bond or a FIXED/RIGID bend that
   // moves one of its flexible atoms has no energy and no force, and its atoms drifted apart (inside a rigid group or
@@ -1256,6 +1256,11 @@ void System::requireSupportedDynamicsConstraints() const
           "Coulomb cutoff; the dynamics needs a cell of at least twice the cutoffs, use more unit cells\n");
     }
   }
+}
+
+void System::requireSupportedDynamicsConstraints() const
+{
+  requireSupportedFrameworkDynamicsConstraints();
 
   bool constrained = false;
   for (const Component& component : components)
@@ -2082,7 +2087,17 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
       {
         com += group.atomMasses[k] * frameworkAtoms[group.atoms[k]].position;
       }
-      com = com / group.mass;
+      if (group.mass > 0.0)
+      {
+        com = com / group.mass;
+      }
+      else
+      {
+        // a group without mass (dummy sites): the centroid, as the rigid-body helpers take it
+        com = double3{};
+        for (std::size_t atom : group.atoms) com += frameworkAtoms[atom].position;
+        if (!group.atoms.empty()) com = com / static_cast<double>(group.atoms.size());
+      }
       for (std::size_t atom : group.atoms)
       {
         const double3 arm = frameworkAtoms[atom].position - com;
@@ -2168,7 +2183,17 @@ bool System::hasNumberOfBlocks(std::size_t blocks) const
                                return sized(reaction.lambda) && sized(reaction.lambdaProductSide);
                              }) &&
          (!propertyElasticConstantsFluctuation.has_value() ||
-          propertyElasticConstantsFluctuation->numberOfBlocks == blocks);
+          propertyElasticConstantsFluctuation->numberOfBlocks == blocks) &&
+         // every property that is written by block: one of fewer blocks is indexed past its end by the sampling
+         (!propertyMoleculeProperties.has_value() || propertyMoleculeProperties->numberOfBlocks == blocks) &&
+         (!propertyMoleculeShape.has_value() || propertyMoleculeShape->numberOfBlocks == blocks) &&
+         (!propertyMoleculeBackbone.has_value() || propertyMoleculeBackbone->numberOfBlocks == blocks) &&
+         (!averageNumberOfMoleculesHistogram.has_value() || averageNumberOfMoleculesHistogram->numberOfBlocks == blocks) &&
+         (!averageEnergyHistogram.has_value() || averageEnergyHistogram->histogram.numberOfBlocks == blocks) &&
+         (!propertyConventionalRadialDistributionFunction.has_value() ||
+          propertyConventionalRadialDistributionFunction->histogram.numberOfBlocks == blocks) &&
+         (!propertyRadialDistributionFunction.has_value() ||
+          propertyRadialDistributionFunction->histogram.numberOfBlocks == blocks);
 }
 
 void System::setNumberOfBlocks(std::size_t blocks)
@@ -2192,7 +2217,28 @@ void System::setNumberOfBlocks(std::size_t blocks)
   if (propertyMoleculeBackbone.has_value() && propertyMoleculeBackbone->numberOfBlocks != blocks)
     propertyMoleculeBackbone = PropertyMoleculeBackbone(blocks, components);
 
-  if (averageEnergies.numberOfBlocks == blocks) return;
+  // the sampled properties that keep blocks: their setters size them for the blocks of the system (given a copy,
+  // as a setter clears the property before it reads the settings). Also where the system itself has the blocks
+  // already: one that was assigned with other blocks is made anew, the others are left with their samples.
+  const auto resizeBlockHistograms = [&](bool all)
+  {
+    if (averageNumberOfMoleculesHistogram.has_value() &&
+        (all || averageNumberOfMoleculesHistogram->numberOfBlocks != blocks))
+      setNumberOfMoleculesHistogram(std::optional(*averageNumberOfMoleculesHistogram));
+    if (averageEnergyHistogram.has_value() && (all || averageEnergyHistogram->histogram.numberOfBlocks != blocks))
+      setAverageEnergyHistogram(std::optional(*averageEnergyHistogram));
+    if (propertyConventionalRadialDistributionFunction.has_value() &&
+        (all || propertyConventionalRadialDistributionFunction->histogram.numberOfBlocks != blocks))
+      setPropertyConventionalRDF(std::optional(*propertyConventionalRadialDistributionFunction));
+    if (propertyRadialDistributionFunction.has_value() &&
+        (all || propertyRadialDistributionFunction->histogram.numberOfBlocks != blocks))
+      setPropertyRDF(std::optional(*propertyRadialDistributionFunction));
+  };
+  if (averageEnergies.numberOfBlocks == blocks)
+  {
+    resizeBlockHistograms(false);
+    return;
+  }
 
   averageEnergies = PropertyEnergy(blocks, 1, framework.has_value() ? 1 : 0, components.size());
   // (the reference volume of the excess loadings is of the system, not of the blocks: made anew without it, the
@@ -2211,15 +2257,7 @@ void System::setNumberOfBlocks(std::size_t blocks)
   averagePressure = PropertyPressure(blocks);
   averageSimulationBox = PropertySimulationBox(blocks);
 
-  // the sampled properties that keep blocks: their setters size them for the blocks of the system (given a copy,
-  // as a setter clears the property before it reads the settings)
-  if (averageNumberOfMoleculesHistogram.has_value())
-    setNumberOfMoleculesHistogram(std::optional(*averageNumberOfMoleculesHistogram));
-  if (averageEnergyHistogram.has_value()) setAverageEnergyHistogram(std::optional(*averageEnergyHistogram));
-  if (propertyConventionalRadialDistributionFunction.has_value())
-    setPropertyConventionalRDF(std::optional(*propertyConventionalRadialDistributionFunction));
-  if (propertyRadialDistributionFunction.has_value())
-    setPropertyRDF(std::optional(*propertyRadialDistributionFunction));
+  resizeBlockHistograms(true);
 }
 
 void System::setTimeStep(double dt)

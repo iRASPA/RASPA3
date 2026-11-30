@@ -14,9 +14,22 @@ export struct layout_symmetric_matrix
   struct mapping
   {
     using extents_type = Extents;
+    using index_type = typename extents_type::index_type;
     using size_type = typename extents_type::size_type;
+    using rank_type = typename extents_type::rank_type;
+    using layout_type = layout_symmetric_matrix;
 
-    constexpr mapping(const extents_type &extents) noexcept : _extents(extents), n(extents.extent(0))
+    // (the members a layout mapping has to have: without the default constructor and the comparison an mdspan of
+    // static extents could not be made from a pointer alone)
+    constexpr mapping() noexcept
+        : _extents(extents_type{}), n(std::max(extents_type{}.extent(0), extents_type{}.extent(1)))
+    {
+    }
+
+    // n is the larger of the two extents: every index the extents allow then lies inside the span this mapping
+    // asks for (with the assertion compiled out, extents (2, 3) asked for 3 elements and indexed the sixth)
+    constexpr mapping(const extents_type &extents) noexcept
+        : _extents(extents), n(std::max(extents.extent(0), extents.extent(1)))
     {
       if constexpr (extents_type::rank_dynamic() == 0)
       {
@@ -41,6 +54,12 @@ export struct layout_symmetric_matrix
     static constexpr bool is_always_unique() noexcept { return false; }
     static constexpr bool is_always_exhaustive() noexcept { return true; }
     static constexpr bool is_always_strided() noexcept { return false; }
+
+    template <class OtherExtents>
+    friend constexpr bool operator==(const mapping &lhs, const mapping<OtherExtents> &rhs) noexcept
+    {
+      return lhs.extents() == rhs.extents();
+    }
 
     static constexpr bool is_unique() noexcept { return false; }
     static constexpr bool is_exhaustive() noexcept { return true; }

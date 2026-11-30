@@ -16,6 +16,10 @@ int Ring::floorDivision(int a, int b)
   const long long wideB = b;
   long long quotient = wideA / wideB;
   if ((wideA % wideB != 0) && ((a < 0) != (b < 0))) quotient -= 1;
+  if (quotient > std::numeric_limits<int>::max())
+  {
+    throw std::overflow_error("Ring: the quotient does not fit in an int\n");
+  }
   return static_cast<int>(quotient);
 }
 

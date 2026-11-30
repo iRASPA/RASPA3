@@ -647,7 +647,11 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
                                           !component.idealGasRosenbluthWeightEstimate.has_value() &&
                                           insertionsDivideByIdealGasRosenbluthWeight(systems[i], componentId);
         component.logInsertionNormalization =
-            dividesByGivenWeight ? component.logIdealGasRosenbluthWeight() : -systems[i].beta * correction;
+            dividesByGivenWeight
+                ? component.logIdealGasRosenbluthWeight()
+                // by the cut-off of the replica itself: an automatic cut-off follows the box of each replica
+                : -systems[i].beta *
+                      systems[i].isolatedChargeCorrectionEnergy(referenceAtoms(systems[i].components[componentId], componentId));
       }
       for (std::size_t i = 0; i < otherTemperatures.size(); ++i)
       {

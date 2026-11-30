@@ -285,14 +285,10 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
 
   const bool flexibleFramework = system.framework && !system.framework->rigid;
   const bool hasMovableFramework = flexibleFramework && system.framework->hasMobileAtoms();
-  // the periodic-image pair list of a framework in a cell narrower than twice the cutoff is that of the starting
-  // positions, and is not rebuilt along the trajectory (see Framework::hasReplicatedNonBondedPairs)
-  if (hasMovableFramework && system.framework->hasReplicatedNonBondedPairs())
-  {
-    throw std::runtime_error(
-        "[Hybrid MC]: the cell of the flexible framework is narrower than twice the van der Waals or Coulomb cutoff; "
-        "the hybrid MC move needs a cell of at least twice the cutoffs, use more unit cells\n");
-  }
+  // the framework limits of molecular dynamics hold for the trajectory as well: FIXED bonds and FIXED/RIGID bends
+  // between flexible atoms are not held (no energy, no force, no SHAKE), and the periodic-image pair list of a
+  // cell narrower than twice the cutoff is not rebuilt along the trajectory
+  system.requireSupportedFrameworkDynamicsConstraints();
 
   // The total momentum is conserved along the trajectory of a bulk fluid or of a flexible framework without Fixed
   // atoms (the lab frame is free). The centre-of-mass velocity is removed from the drawn velocities by the same rule

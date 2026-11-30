@@ -235,9 +235,28 @@ bool sameExternalField(const System& systemA, const System& systemB)
          !systemB.framework.has_value() && samplesItsVolume(systemA) && samplesItsVolume(systemB);
 }
 
+// Without a framework the box travels with the configuration, which is an exchange of states only where the box
+// is a coordinate of the state: replicas that sample their volume. Two fixed boxes of different volume (NVT or
+// muVT fluids) are two ensembles of different V: the exchange handed each replica a volume it does not sample,
+// with a p dV work term taken from the reservoir pressure of the fugacities.
+bool sameBoxUnlessSampled(const System& systemA, const System& systemB)
+{
+  if (systemA.framework.has_value() || systemB.framework.has_value()) return true;
+  if (!(systemA.simulationBox != systemB.simulationBox)) return true;
+  auto samplesItsVolume = [](const System& system)
+  {
+    return system.mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+           system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0 ||
+           system.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0 ||
+           system.thermobarostat.has_value();
+  };
+  return samplesItsVolume(systemA) && samplesItsVolume(systemB);
+}
+
 bool compatibleMobileTopology(const System& systemA, const System& systemB)
 {
   if (!sameSoluteTempering(systemA, systemB)) return false;
+  if (!sameBoxUnlessSampled(systemA, systemB)) return false;
   if (!sameHamiltonianUpToSoluteTempering(systemA, systemB) || !sameExternalField(systemA, systemB) ||
       systemA.components.size() != systemB.components.size() ||
       systemA.numberOfFrameworkAtoms != systemB.numberOfFrameworkAtoms ||

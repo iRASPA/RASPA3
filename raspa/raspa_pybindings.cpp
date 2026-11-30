@@ -835,6 +835,48 @@ bool cellIsDiagonal(const double3x3& cell)
   return cell.ay == 0.0 && cell.az == 0.0 && cell.bx == 0.0 && cell.bz == 0.0 && cell.cx == 0.0 && cell.cy == 0.0;
 }
 
+// A box from lengths and angles (degrees) that make a cell: finite and positive lengths, angles that close a
+// parallelepiped (the cell matrix had a NaN in it otherwise, or no volume), and right angles for a box that is
+// called RECTANGULAR (it reads the diagonal of its cell alone).
+SimulationBox checkedBox(double a, double b, double c, double alpha, double beta, double gamma,
+                         std::optional<SimulationBox::Type> type)
+{
+  for (double length : {a, b, c})
+  {
+    if (!isFiniteValue(length) || !(length > 0.0))
+      throw std::invalid_argument("SimulationBox: the lengths must be positive and finite (a box without volume)");
+  }
+  for (double angle : {alpha, beta, gamma})
+  {
+    if (!isFiniteValue(angle) || !(angle > 0.0) || !(angle < 180.0))
+      throw std::invalid_argument("SimulationBox: the angles must lie between 0 and 180 degrees");
+  }
+  const double ca = std::cos(alpha * Units::DegreesToRadians);
+  const double cb = std::cos(beta * Units::DegreesToRadians);
+  const double cg = std::cos(gamma * Units::DegreesToRadians);
+  if (!(1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg > 1.0e-12))
+    throw std::invalid_argument("SimulationBox: the angles do not make a cell (no volume)");
+  if (type == SimulationBox::Type::Rectangular && (alpha != 90.0 || beta != 90.0 || gamma != 90.0))
+    throw std::invalid_argument("SimulationBox: a cell with angles other than 90 degrees is not RECTANGULAR");
+  if (type.has_value())
+  {
+    return SimulationBox(a, b, c, alpha * Units::DegreesToRadians, beta * Units::DegreesToRadians,
+                         gamma * Units::DegreesToRadians, type.value());
+  }
+  return SimulationBox(a, b, c, alpha * Units::DegreesToRadians, beta * Units::DegreesToRadians,
+                       gamma * Units::DegreesToRadians);
+}
+
+// The atoms of a term are distinct: a pair of an atom with itself is evaluated at r = 0.
+template <std::size_t N>
+void requireDistinctAtoms(const std::array<std::size_t, N>& identifiers, std::string_view name)
+{
+  for (std::size_t i = 0; i < N; ++i)
+    for (std::size_t j = i + 1; j < N; ++j)
+      if (identifiers[i] == identifiers[j])
+        throw std::invalid_argument(std::format("{}: atom {} is named twice", name, identifiers[i]));
+}
+
 Framework frameworkFromCIF(const ForceField& forceField, const std::string& content, const std::string& name,
                            std::optional<int3> numberOfUnitCells, CIFReader::UseChargesFrom useChargesFrom,
                            const std::optional<FrameworkDefinition>& definition,
@@ -1583,25 +1625,26 @@ EXPAND_MODULE(MODULE_NAME)
       .value("TRICLINIC", SimulationBox::Type::Triclinic);
 
   simulationBox
-      .def(nanobind::init<double, double, double>(), nanobind::arg("a"), nanobind::arg("b"), nanobind::arg("c"))
+      .def(
+          "__init__",
+          [](SimulationBox* box, double a, double b, double c)
+          {
+            checkedBox(a, b, c, 90.0, 90.0, 90.0, std::nullopt);
+            new (box) SimulationBox(a, b, c);
+          },
+          nanobind::arg("a"), nanobind::arg("b"), nanobind::arg("c"))
       // the angles in degrees (as documented, and as a CIF file gives them); the C++ constructors take radians
       .def(
           "__init__",
           [](SimulationBox* box, double a, double b, double c, double alpha, double beta, double gamma)
-          {
-            new (box) SimulationBox(a, b, c, alpha * Units::DegreesToRadians, beta * Units::DegreesToRadians,
-                                    gamma * Units::DegreesToRadians);
-          },
+          { new (box) SimulationBox(checkedBox(a, b, c, alpha, beta, gamma, std::nullopt)); },
           nanobind::arg("a"), nanobind::arg("b"), nanobind::arg("c"), nanobind::arg("alpha"), nanobind::arg("beta"),
           nanobind::arg("gamma"))
       .def(
           "__init__",
           [](SimulationBox* box, double a, double b, double c, double alpha, double beta, double gamma,
              SimulationBox::Type type)
-          {
-            new (box) SimulationBox(a, b, c, alpha * Units::DegreesToRadians, beta * Units::DegreesToRadians,
-                                    gamma * Units::DegreesToRadians, type);
-          },
+          { new (box) SimulationBox(checkedBox(a, b, c, alpha, beta, gamma, type)); },
           nanobind::arg("a"), nanobind::arg("b"), nanobind::arg("c"), nanobind::arg("alpha"), nanobind::arg("beta"),
           nanobind::arg("gamma"), nanobind::arg("type"))
       // A rectangular box reads the diagonal of its cell alone (the minimum image, the wrap): a tilted cell that is
@@ -1614,6 +1657,12 @@ EXPAND_MODULE(MODULE_NAME)
             {
               throw std::invalid_argument("SimulationBox: a cell with off-diagonal elements is not RECTANGULAR");
             }
+            for (double element : {cell.ax, cell.ay, cell.az, cell.bx, cell.by, cell.bz, cell.cx, cell.cy, cell.cz})
+            {
+              if (!isFiniteValue(element)) throw std::invalid_argument("SimulationBox: the cell must be finite");
+            }
+            if (!(std::abs(cell.determinant()) > 0.0))
+              throw std::invalid_argument("SimulationBox: the cell has no volume");
             new (box) SimulationBox(cell, type);
           })
       .def_prop_rw(
@@ -2150,6 +2199,8 @@ EXPAND_MODULE(MODULE_NAME)
         name,
         [maker](const ForceField& force_field, int3 number_of_unit_cells)
         {
+          if (number_of_unit_cells.x < 1 || number_of_unit_cells.y < 1 || number_of_unit_cells.z < 1)
+            throw std::invalid_argument("Framework: number_of_unit_cells must be at least 1 in every direction");
           try
           {
             return maker(force_field, number_of_unit_cells);
@@ -2294,8 +2345,15 @@ EXPAND_MODULE(MODULE_NAME)
 
   // the pairs of atoms inside a molecule whose non-bonded interaction is given, instead of following from the bonds
   nanobind::class_<VanDerWaalsPotential>(m, "VanDerWaalsPotential")
-      .def(nanobind::init<std::array<std::size_t, 2>, const VDWParameters&, double>(), nanobind::arg("identifiers"),
-           nanobind::arg("parameters"), nanobind::arg("scaling") = 1.0)
+      .def(
+          "__init__",
+          [](VanDerWaalsPotential* potential, std::array<std::size_t, 2> identifiers, const VDWParameters& parameters,
+             double scaling)
+          {
+            requireDistinctAtoms(identifiers, "VanDerWaalsPotential");
+            new (potential) VanDerWaalsPotential(identifiers, parameters, scaling);
+          },
+          nanobind::arg("identifiers"), nanobind::arg("parameters"), nanobind::arg("scaling") = 1.0)
       .def_ro("identifiers", &VanDerWaalsPotential::identifiers)
       .def_ro("scaling", &VanDerWaalsPotential::scaling);
 
@@ -2304,7 +2362,10 @@ EXPAND_MODULE(MODULE_NAME)
           "__init__",
           [](CoulombPotential* potential, std::array<std::size_t, 2> identifiers, double charge_a, double charge_b,
              double scaling)
-          { new (potential) CoulombPotential(identifiers, CoulombType::Coulomb, charge_a, charge_b, scaling); },
+          {
+            requireDistinctAtoms(identifiers, "CoulombPotential");
+            new (potential) CoulombPotential(identifiers, CoulombType::Coulomb, charge_a, charge_b, scaling);
+          },
           nanobind::arg("identifiers"), nanobind::arg("charge_a"), nanobind::arg("charge_b"),
           nanobind::arg("scaling") = 1.0)
       .def_ro("identifiers", &CoulombPotential::identifiers)
@@ -2334,8 +2395,14 @@ EXPAND_MODULE(MODULE_NAME)
       .def("__repr__", &CMAPMap::print);
 
   nanobind::class_<CMAPPotential>(m, "CMAPPotential")
-      .def(nanobind::init<std::array<std::size_t, 5>, std::size_t>(), nanobind::arg("identifiers"),
-           nanobind::arg("map_index"),
+      .def(
+          "__init__",
+          [](CMAPPotential* potential, std::array<std::size_t, 5> identifiers, std::size_t map_index)
+          {
+            requireDistinctAtoms(identifiers, "CMAPPotential");
+            new (potential) CMAPPotential(identifiers, map_index);
+          },
+          nanobind::arg("identifiers"), nanobind::arg("map_index"),
            "A CMAP term of the five atoms A, B, C, D, E with the map at 'map_index' of the maps of the potentials.")
       .def_ro("identifiers", &CMAPPotential::identifiers)
       .def_ro("map_index", &CMAPPotential::mapIndex)

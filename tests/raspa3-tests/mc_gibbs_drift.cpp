@@ -1729,6 +1729,10 @@ TEST(MC_GIBBS_DRIFT, parallel_tempering_swaps_complete_configuration_only)
   System systemB(forceField, boxB, false, 450.0, 1e4, 1.0, {}, {particle}, {}, {4}, 7);
   systemA.mc_moves_statistics.setMaxChange(Move::Types::ParallelTempering, 0.123);
   systemB.mc_moves_statistics.setMaxChange(Move::Types::ParallelTempering, 0.456);
+  // the box travels with the configuration where it is a coordinate of the state: replicas that sample their
+  // volume (two fixed boxes of different volume do not exchange)
+  systemA.mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
+  systemB.mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
   systemA.runningEnergies = systemA.computeTotalEnergies();
   systemA.trialEik = systemA.storedEik;
   systemB.runningEnergies = systemB.computeTotalEnergies();
@@ -2179,6 +2183,7 @@ TEST(MC_GIBBS_DRIFT, parallel_tempering_exchange_carries_the_deviatoric_work_of_
   for (System* system : {&systemA, &systemB})
   {
     system->mc_moves_probabilities.setProbability(Move::Types::AnisotropicVolumeChange, 0.0);
+    system->mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
   }
   const std::optional<double> isotropic = MC_Moves::ParallelTemperingLogAcceptance(systemA, systemB);
   ASSERT_TRUE(isotropic.has_value());

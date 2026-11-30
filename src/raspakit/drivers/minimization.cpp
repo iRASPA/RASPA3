@@ -816,6 +816,15 @@ void Minimization::runPhase()
     // cutoff only while the cell is at least twice the cutoff across. The cutoffs are held while the cell is
     // stepped, so a cell that shrinks can come to be narrower than that, and the pairs between half a width and
     // the cutoff are then silently one image short. A run whose cell was wide enough is stopped when it is not.
+    // The periodic-image pair list of a flexible framework in a narrow cell is that of the positions it was built
+    // at (the set-up); Monte Carlo stages ahead of the minimization have moved on from there, and the first
+    // evaluation would take the stale list.
+    if (system.framework.has_value() && !system.framework->rigid)
+    {
+      system.framework->regenerateVanDerWaalsImageList(system.forceField, system.simulationBox,
+                                                       system.forceField.cutOffFrameworkVDW,
+                                                       system.spanOfFrameworkAtoms());
+    }
     const auto minimumImageHolds = [&]()
     {
       if (system.moleculeData.empty()) return true;

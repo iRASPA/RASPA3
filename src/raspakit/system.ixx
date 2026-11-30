@@ -534,6 +534,8 @@ export struct System
   /// 'Component::distanceConstraints'), or when constrained molecules meet something that needs the atomic virial,
   /// which leaves the constraint forces out: atomic barostat coupling, the stress-fluctuation elastic constants.
   void requireSupportedDynamicsConstraints() const;
+  /// The framework part of 'requireSupportedDynamicsConstraints' (also the limits of a hybrid MC trajectory).
+  void requireSupportedFrameworkDynamicsConstraints() const;
   /// Sets the translational centre-of-mass constraint of the system and its thermostat accordingly.
   void updateCenterOfMassConstraint() noexcept;
   void precomputeTotalGradients() noexcept;
@@ -1361,6 +1363,12 @@ export struct System
     if (!framework.has_value()) return std::nullopt;
     if (framework->rigid && !framework->isMixed())
       return "a barostat with a rigid framework (its atoms do not follow the cell); make the framework flexible";
+    // Fixed atoms of a mixed framework are lab-frozen: the cell would carry them along (an affine scaling of atoms
+    // whose mutual interactions are left out of the energy and the virial, and whose Fourier term is taken off
+    // without its real-space counterpart), as the variable-cell minimization refuses them
+    if (framework->numberOfFixedAtoms() > 0)
+      return "a barostat with a framework that has Fixed atoms (they do not follow the cell, and their mutual "
+             "interactions are not in the virial); make them flexible or a rigid group";
     if (!forceField.settings.gridPseudoAtomIndices.empty())
       return "a barostat with framework interpolation grids (tabulated for the initial cell); switch off "
              "'UseInterpolationGrids'";

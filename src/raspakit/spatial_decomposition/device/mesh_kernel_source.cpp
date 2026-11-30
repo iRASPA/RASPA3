@@ -90,7 +90,9 @@ DEVICE_FUNCTION void bsplineWeights(float w, PRIVATE float* weights, PRIVATE flo
 DEVICE_FUNCTION int anchor(float s, uint K, PRIVATE float* w)
 {
   const float u = min(s * (float)K, nextafter((float)K, 0.0f));
-  const int k0 = min((int)u, (int)K - 1);
+  // (held at zero from below as well: a position that is not finite converts to the most negative integer, and
+  // the spreading then wrote far outside the mesh)
+  const int k0 = max(min((int)u, (int)K - 1), 0);
   *w = u - (float)k0;
   return k0;
 }

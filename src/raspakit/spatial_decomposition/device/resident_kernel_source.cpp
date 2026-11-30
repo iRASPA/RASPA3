@@ -736,6 +736,26 @@ void residentMoleculesB(GLOBAL const float4* RESTRICT velocityInHi, GLOBAL const
       }
       virial = dfMul(FLOAT2(mass.x, mass.y), df3Dot(velocity, velocity));
     }
+    else
+    {
+      // The kinetic virial M |V|^2 of the centre of mass on a fixed-cell step as well: the next step may be a
+      // barostatted one, whose first half-kick of the cell takes it (left at zero it dropped the ideal-gas
+      // pressure from that kick).
+      DF3 centre = velocity;
+      if (info.w == 0u)
+      {
+        DF3 momentum;
+        momentum.x = momentum.y = momentum.z = dfOf(0.0f);
+        for (uint b = 0; b < info.y; ++b)
+        {
+          const uint atom = info.x + b;
+          const float4 am = atomMass[atom];
+          momentum = df3Add(momentum, df3Scale(df3Load(atomVelocityHi, atomVelocityLo, atom), FLOAT2(am.x, am.y)));
+        }
+        centre = df3KickScaled(df3Scale(momentum, invMass), dfOf(1.0f), factor, g);
+      }
+      virial = dfMul(FLOAT2(mass.x, mass.y), df3Dot(centre, centre));
+    }
     df3Store(velocityOutHi, velocityOutLo, m, velocity, 0.0f);
     DF4 p = df4Load(momentumInHi, momentumInLo, m);
     if (info.w != 0u)

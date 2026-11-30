@@ -89,12 +89,62 @@ std::optional<std::string> System::missingFractionalMoleculeReason() const
     const bool missingGibbs =
         (enabled(Move::Types::GibbsConventionalCFCMC) || enabled(Move::Types::GibbsConventionalCBCFCMC)) &&
         numberOfGibbsFractionalMoleculesPerComponent_CFCMC[i] == 0;
-    if (missingGC || missingGibbsSwap || missingGibbs)
+    // the pair and group moves: the slots of the component that drives the move and of its partners
+    const bool missingPair =
+        (enabled(Move::Types::PairSwapCFCMC) && numberOfPairSwapFractionalMoleculesPerComponent_CFCMC[i] == 0) ||
+        (enabled(Move::Types::PairSwapCBCFCMC) && numberOfPairSwapCBFractionalMoleculesPerComponent_CFCMC[i] == 0);
+    const auto missingAmong = [&](const std::vector<std::size_t> &counts, std::span<const std::size_t> partners)
+    {
+      return counts[i] == 0 || std::ranges::any_of(partners, [&](std::size_t partner)
+                                                   { return partner >= components.size() || counts[partner] == 0; });
+    };
+    const std::vector<std::size_t> pairPartner =
+        components[i].pairComponentId.has_value() ? std::vector<std::size_t>{components[i].pairComponentId.value()}
+                                                  : std::vector<std::size_t>{};
+    const bool missingPairPartner =
+        (enabled(Move::Types::PairSwapCFCMC) &&
+         missingAmong(numberOfPairSwapFractionalMoleculesPerComponent_CFCMC, pairPartner)) ||
+        (enabled(Move::Types::PairSwapCBCFCMC) &&
+         missingAmong(numberOfPairSwapCBFractionalMoleculesPerComponent_CFCMC, pairPartner));
+    const bool missingGroup =
+        (enabled(Move::Types::GroupSwapCFCMC) &&
+         missingAmong(numberOfGroupSwapFractionalMoleculesPerComponent_CFCMC, components[i].groupComponentIds)) ||
+        (enabled(Move::Types::GroupSwapCBCFCMC) &&
+         missingAmong(numberOfGroupSwapCBFractionalMoleculesPerComponent_CFCMC, components[i].groupComponentIds));
+    if (missingGC || missingGibbsSwap || missingGibbs || missingPair || missingPairPartner || missingGroup)
     {
       return std::format(
           "component '{}' enables a fractional-molecule (CFCMC) move, but the system was built without its "
           "fractional molecule: set the move probabilities of a component before the system is created",
           components[i].name);
+    }
+  }
+  // the reaction moves: the fractional molecules of every participant of every reaction, as
+  // 'precomputeReactionFractionalLayout' lays them out for the moves that are enabled now
+  const bool useSerial = usesSerialReactionCFCMC();
+  const bool useParallel = usesParallelReactionCFCMC();
+  for (std::size_t reactionId = 0; (useSerial || useParallel) && reactionId < reactions.list.size(); ++reactionId)
+  {
+    const Reaction &reaction = reactions.list[reactionId];
+    for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+    {
+      if (componentId >= reaction.reactantStoichiometry.size() || componentId >= reaction.productStoichiometry.size())
+        continue;
+      std::size_t count = 0;
+      if (reaction.isSerialRxCFC() && useSerial)
+        count = std::max(reaction.reactantStoichiometry[componentId], reaction.productStoichiometry[componentId]);
+      else if (reaction.isParallelRxCFC() && useParallel)
+        count = reaction.reactantStoichiometry[componentId] + reaction.productStoichiometry[componentId];
+      const bool laidOut = reactionId < numberOfReactionFractionalMoleculesPerComponent_CFCMC.size() &&
+                           componentId < numberOfReactionFractionalMoleculesPerComponent_CFCMC[reactionId].size() &&
+                           numberOfReactionFractionalMoleculesPerComponent_CFCMC[reactionId][componentId] >= count;
+      if (count > 0 && !laidOut)
+      {
+        return std::format(
+            "reaction {} enables a fractional-molecule (CFCMC) reaction move, but the system was built without "
+            "the fractional molecules of component '{}': set the reaction moves before the system is created",
+            reactionId, components[componentId].name);
+      }
     }
   }
   return std::nullopt;

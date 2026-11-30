@@ -403,9 +403,17 @@ TEST(spatial_decomposition, cell_grid_is_capped_per_axis)
   CellList cells;
   cells.setup(SimulationBox(40.0, 40.0, 40.0), 10.0, 1.0, 1, int3(1, 1, 1));
   const int3 huge = cells.cellGridFor(SimulationBox(100000.0, 50000.0, 20000.0), 3);
-  EXPECT_EQ(huge.x, 1024);
-  EXPECT_EQ(huge.y, 1024);
-  EXPECT_EQ(huge.z, 1024);
+  EXPECT_LE(huge.x, 1024);
+  EXPECT_LE(huge.y, 1024);
+  EXPECT_LE(huge.z, 1024);
+  // and in all: the offsets into the stencil (171 entries per cell) are 32-bit as well, which 1024^3 cells pass
+  EXPECT_LE(static_cast<std::int64_t>(huge.x) * huge.y * huge.z, std::int64_t{1} << 24);
+  EXPECT_GT(static_cast<std::int64_t>(huge.x) * huge.y * huge.z, std::int64_t{1} << 23);
+  // a flat box keeps its resolution along the long axes
+  const int3 flat = cells.cellGridFor(SimulationBox(100000.0, 50000.0, 40.0), 3);
+  EXPECT_EQ(flat.x, 1024);
+  EXPECT_EQ(flat.y, 1024);
+  EXPECT_EQ(flat.z, 10);
   const int3 small = cells.cellGridFor(SimulationBox(40.0, 40.0, 40.0), 1);
   EXPECT_EQ(small.x, 3);
 }

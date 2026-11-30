@@ -937,46 +937,70 @@ double polynomialInterpolate(const std::vector<double>& data, const uint3& numbe
   // stored plane (index numberOfCells) is the copy of the first one (s = 0 and s = 1), so the wrap is modulo
   // numberOfCells, not modulo numberOfGridPoints. A grid that is not periodic has no planes beyond its faces: the
   // stencil is moved inside (one-sided at a face; it wrapped onto the opposite wall, a polynomial through a jump).
-  // Along a direction of fewer points than the stencil spans there is no inside to move it to: it wraps there as well.
-  const auto wraps = [&](Index points) { return periodic || points < NumPoints; };
+  // Along a direction of fewer points than the stencil spans a periodic grid wraps more than once; a grid that is
+  // not periodic has no more than its own planes there, and the polynomial runs through all of them (a lower
+  // order): its last plane is the far wall, not a copy of the first one.
+  const auto stencilSize = [&](Index points) { return periodic ? Index{NumPoints} : std::min(Index{NumPoints}, points); };
   const auto stencilStart = [&](Index cell0, Index points)
-  { return wraps(points) ? cell0 + mstart : std::clamp(cell0 + mstart, Index{0}, points - NumPoints); };
-  const auto gridIndex = [&](Index index, Index cells, Index points)
-  { return wraps(points) ? ((index % cells) + cells) % cells : index; };
+  { return periodic ? cell0 + mstart : std::clamp(cell0 + mstart, Index{0}, points - stencilSize(points)); };
+  const auto gridIndex = [&](Index index, Index cells) { return periodic ? ((index % cells) + cells) % cells : index; };
+  // Lagrange interpolation through the first 'count' points (the full stencil goes through polint)
+  const auto interpolate1D = [&](const std::array<double, NumPoints>& xa, const std::array<double, NumPoints>& ya,
+                                 Index count, double x) -> double
+  {
+    double value{};
+    if (count == NumPoints)
+    {
+      Interpolation::polint<NumPoints>(xa, ya, x, &value, &dummy);
+      return value;
+    }
+    for (Index i = 0; i < count; ++i)
+    {
+      double weight = 1.0;
+      for (Index j = 0; j < count; ++j)
+      {
+        if (j == i) continue;
+        weight *= (x - xa[static_cast<std::size_t>(j)]) /
+                  (xa[static_cast<std::size_t>(i)] - xa[static_cast<std::size_t>(j)]);
+      }
+      value += weight * ya[static_cast<std::size_t>(i)];
+    }
+    return value;
+  };
+  const Index xCount = stencilSize(static_cast<Index>(numberOfGridPoints.x));
+  const Index yCount = stencilSize(static_cast<Index>(numberOfGridPoints.y));
+  const Index zCount = stencilSize(static_cast<Index>(numberOfGridPoints.z));
   const Index zStart = stencilStart(z0, static_cast<Index>(numberOfGridPoints.z));
   const Index yStart = stencilStart(y0, static_cast<Index>(numberOfGridPoints.y));
   const Index xStart = stencilStart(x0, static_cast<Index>(numberOfGridPoints.x));
 
-  for (Index l0 = 0; l0 < NumPoints; ++l0)
+  for (Index l0 = 0; l0 < zCount; ++l0)
   {
     zt[static_cast<std::size_t>(l0)] = static_cast<double>(zStart + l0 - z0);
 
     // modulo the period: a grid of fewer cells than the stencil half-width wraps more than once
-    const Index lp =
-        gridIndex(zStart + l0, static_cast<Index>(numberOfCells.z), static_cast<Index>(numberOfGridPoints.z));
+    const Index lp = gridIndex(zStart + l0, static_cast<Index>(numberOfCells.z));
 
-    for (Index k0 = 0; k0 < NumPoints; ++k0)
+    for (Index k0 = 0; k0 < yCount; ++k0)
     {
       yt[static_cast<std::size_t>(k0)] = static_cast<double>(yStart + k0 - y0);
 
-      const Index kp =
-          gridIndex(yStart + k0, static_cast<Index>(numberOfCells.y), static_cast<Index>(numberOfGridPoints.y));
+      const Index kp = gridIndex(yStart + k0, static_cast<Index>(numberOfCells.y));
 
-      for (Index j0 = 0; j0 < NumPoints; ++j0)
+      for (Index j0 = 0; j0 < xCount; ++j0)
       {
         xt[static_cast<std::size_t>(j0)] = static_cast<double>(xStart + j0 - x0);
 
-        const Index jp =
-            gridIndex(xStart + j0, static_cast<Index>(numberOfCells.x), static_cast<Index>(numberOfGridPoints.x));
+        const Index jp = gridIndex(xStart + j0, static_cast<Index>(numberOfCells.x));
 
         yjtmp[static_cast<std::size_t>(j0)] =
             data_cell[0, static_cast<std::size_t>(jp), static_cast<std::size_t>(kp), static_cast<std::size_t>(lp)];
       }
-      Interpolation::polint<NumPoints>(xt, yjtmp, s.x, &yktmp[static_cast<std::size_t>(k0)], &dummy);
+      yktmp[static_cast<std::size_t>(k0)] = interpolate1D(xt, yjtmp, xCount, s.x);
     }
-    Interpolation::polint<NumPoints>(yt, yktmp, s.y, &yltmp[static_cast<std::size_t>(l0)], &dummy);
+    yltmp[static_cast<std::size_t>(l0)] = interpolate1D(yt, yktmp, yCount, s.y);
   }
-  Interpolation::polint<NumPoints>(zt, yltmp, s.z, &energy, &dummy);
+  energy = interpolate1D(zt, yltmp, zCount, s.z);
 
   return energy;
 }

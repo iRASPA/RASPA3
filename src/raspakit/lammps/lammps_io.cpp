@@ -555,6 +555,8 @@ ExportFiles exportSystem(std::span<const Component> components, std::span<const 
   files.table = writeTableFile(topology);
   files.pairList = writePairListFile(topology);
   files.warnings = topology.warnings;
+  // (the note of the input script on a charge method without a pair style is a warning of the export as well)
+  if (topology.useCharge) coulombStyle(topology, files.warnings);
   return files;
 }
 }  // namespace LAMMPS

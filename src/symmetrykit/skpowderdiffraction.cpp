@@ -100,7 +100,7 @@ void validate(const SKPowderDiffraction::Settings& settings)
           line.wavelength, line.weight));
     }
   }
-  if (!(settings.mixing >= 0.0) || !(settings.mixing <= 1.0))
+  if (!isFiniteValue(settings.mixing) || !(settings.mixing >= 0.0) || !(settings.mixing <= 1.0))
   {
     throw std::invalid_argument(
         std::format("powder diffraction: the pseudo-Voigt mixing {} is not between 0 and 1", settings.mixing));
@@ -131,6 +131,17 @@ std::vector<Species> gatherSpecies(std::span<const SKPowderDiffraction::Atom> at
 std::vector<Reflection> reflections(const double3x3& unitCell, const std::vector<Species>& species,
                                     const SKPowderDiffraction::Settings& settings, double maximumReciprocalLength)
 {
+  // (tested by its bits: with -ffast-math a NaN passes the comparisons below, and the index ranges are then the
+  // conversion of a NaN to an integer)
+  for (double element : {unitCell.ax, unitCell.ay, unitCell.az, unitCell.bx, unitCell.by, unitCell.bz, unitCell.cx,
+                         unitCell.cy, unitCell.cz})
+  {
+    if (!isFiniteValue(element)) throw std::invalid_argument("powder diffraction: the unit cell is not finite");
+  }
+  if (!isFiniteValue(unitCell.determinant()) || !(std::fabs(unitCell.determinant()) > 0.0))
+  {
+    throw std::invalid_argument("powder diffraction: the unit cell has no volume");
+  }
   const double3x3 inverseCell = unitCell.inverse();
 
   const bool anomalous =

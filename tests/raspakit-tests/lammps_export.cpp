@@ -5,6 +5,7 @@ import std;
 import atom;
 import bend_potential;
 import bond_potential;
+import bond_bend_potential;
 import component;
 import connectivity_table;
 import double3;
@@ -2345,4 +2346,30 @@ read_data chain.data
   Component reread = readComponent(forceField, definition, "chain-without-angles");
   EXPECT_EQ(reread.intraMolecularPotentials.bends.size(), 2u);
   EXPECT_EQ(reread.intraMolecularPotentials.torsions.size(), 1u);
+}
+
+// The class2 bond-angle coefficients of a term that names its angle from the other end: N1 and r1 belong to the
+// first bond of the angle as it is written, so the two bonds change places.
+TEST(lammps_export, class2_bond_bend_named_from_the_other_end_exchanges_its_bonds)
+{
+  const BondBendPotential bondBend({2, 1, 0}, BondBendType::CVFF, {109.5, 4000.0, 1.0, 9000.0, 1.5});
+  const std::optional<std::string> forward = LAMMPS::bondBendClass2(bondBend, 109.5);
+  const std::optional<std::string> reversed = LAMMPS::bondBendClass2(bondBend, 109.5, true);
+  ASSERT_TRUE(forward.has_value());
+  ASSERT_TRUE(reversed.has_value());
+  const auto values = [](const std::string& text)
+  {
+    std::istringstream stream(text);
+    std::vector<double> numbers{};
+    for (double value; stream >> value;) numbers.push_back(value);
+    return numbers;
+  };
+  const std::vector<double> f = values(*forward), r = values(*reversed);
+  ASSERT_EQ(f.size(), 4uz);
+  ASSERT_EQ(r.size(), 4uz);
+  EXPECT_DOUBLE_EQ(r[0], f[1]);
+  EXPECT_DOUBLE_EQ(r[1], f[0]);
+  EXPECT_DOUBLE_EQ(r[2], f[3]);
+  EXPECT_DOUBLE_EQ(r[3], f[2]);
+  EXPECT_NE(f[0], f[1]);
 }

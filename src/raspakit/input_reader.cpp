@@ -2861,6 +2861,25 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
       }
 
+      // a list of zero-based indices into 'Components': a negative number wrapped around to a huge index and an
+      // index past the components was skipped without a word (a group that lost a member, a one-based list)
+      const auto componentIndices = [&](const auto& object, const char* key)
+      {
+        std::vector<std::size_t> indices{};
+        for (const auto& entry : object[key])
+        {
+          if (!entry.is_number_unsigned() || entry.template get<std::size_t>() >= jsonNumberOfComponents)
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: '{}' of component '{}' must list indices of components ({} components; the "
+                "indices are zero-based), got {}\n",
+                key, jsonComponentName, jsonNumberOfComponents, entry.dump()));
+          }
+          indices.push_back(entry.template get<std::size_t>());
+        }
+        return indices;
+      };
+
       if (item.contains("PairComponent") && item["PairComponent"].is_number_integer())
       {
         std::size_t pair_component = nonNegativeInteger(item, "PairComponent");
@@ -2889,7 +2908,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (item.contains("GroupComponents") && item["GroupComponents"].is_array())
       {
         std::vector<std::size_t> group_component_ids =
-            item["GroupComponents"].get<std::vector<std::size_t>>();
+            componentIndices(item, "GroupComponents");
         for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
         {
           jsonComponents[i][componentId].groupComponentIds = group_component_ids;
@@ -2946,7 +2965,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("IdentityChanges") && item["IdentityChanges"].is_array())
       {
-        std::vector<std::size_t> identity_changes = item["IdentityChanges"].get<std::vector<std::size_t>>();
+        std::vector<std::size_t> identity_changes = componentIndices(item, "IdentityChanges");
         if (std::ranges::contains(identity_changes, componentId))
         {
           throw std::runtime_error(
@@ -2961,7 +2980,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("IdentitySwitches") && item["IdentitySwitches"].is_array())
       {
-        std::vector<std::size_t> identity_switches = item["IdentitySwitches"].get<std::vector<std::size_t>>();
+        std::vector<std::size_t> identity_switches = componentIndices(item, "IdentitySwitches");
         if (std::ranges::contains(identity_switches, componentId))
         {
           throw std::runtime_error(
@@ -2976,7 +2995,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("GibbsIdentityChanges") && item["GibbsIdentityChanges"].is_array())
       {
-        std::vector<std::size_t> gibbs_identity_changes = item["GibbsIdentityChanges"].get<std::vector<std::size_t>>();
+        std::vector<std::size_t> gibbs_identity_changes = componentIndices(item, "GibbsIdentityChanges");
         if (std::ranges::contains(gibbs_identity_changes, componentId))
         {
           throw std::runtime_error(
@@ -4151,6 +4170,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           else if (value["NumberOfUnitCells"].is_array())
           {
             jsonNumberOfUnitCells = parseInt3("NumberOfUnitCells", value["NumberOfUnitCells"]);
+            if (jsonNumberOfUnitCells.x < 1 || jsonNumberOfUnitCells.y < 1 || jsonNumberOfUnitCells.z < 1)
+            {
+              throw std::runtime_error(
+                  "[Input reader]: 'NumberOfUnitCells' must be at least 1 in every direction\n");
+            }
           }
           else
           {
@@ -4271,7 +4295,24 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         {
           boxAngles = parseDouble3("BoxAngles", value["BoxAngles"]);
         }
+        // lengths and angles that make a cell: the cell matrix had a NaN in it otherwise, or no volume (and the
+        // perpendicular widths, the cut-offs and the wave vectors of the Ewald sum with it)
+        for (double length : {boxLengths.x, boxLengths.y, boxLengths.z})
+        {
+          if (!isFiniteValue(length) || !(length > 0.0))
+            throw std::runtime_error("[Input reader]: 'BoxLengths' must be positive and finite\n");
+        }
+        for (double angle : {boxAngles.x, boxAngles.y, boxAngles.z})
+        {
+          if (!isFiniteValue(angle) || !(angle > 0.0) || !(angle < 180.0))
+            throw std::runtime_error("[Input reader]: 'BoxAngles' must lie between 0 and 180 degrees\n");
+        }
         boxAngles = boxAngles * (std::numbers::pi / 180.0);
+        {
+          const double ca = std::cos(boxAngles.x), cb = std::cos(boxAngles.y), cg = std::cos(boxAngles.z);
+          if (!(1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg > 1.0e-12))
+            throw std::runtime_error("[Input reader]: 'BoxAngles' do not make a cell (no volume)\n");
+        }
 
         if (!forceFields[systemId].has_value())
         {
@@ -5924,7 +5965,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     for (std::size_t componentId = 0uz; componentId < systems[i].components.size(); ++componentId)
     {
       const Component& component = systems[i].components[componentId];
-      if ((component.swappable || reacts(componentId)) &&
+      // a Widom probe divides by the same ideal-gas weight (computed once, at the cut-off of the first box)
+      const bool probed = std::ranges::any_of(
+          std::array{Move::Types::Widom, Move::Types::WidomCFCMC, Move::Types::WidomCBCFCMC},
+          [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+      if ((component.swappable || probed || reacts(componentId)) &&
           std::ranges::any_of(component.atoms, [](const Atom& atom) { return atom.charge != 0.0; }))
       {
         exchangesChargedMolecules = true;

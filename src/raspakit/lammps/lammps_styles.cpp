@@ -536,7 +536,8 @@ std::optional<std::string> bondBondClass2(const BondBondPotential &bondBond)
   }
 }
 
-std::optional<std::string> bondBendClass2(const BondBendPotential &bondBend, [[maybe_unused]] double bendTheta0)
+std::optional<std::string> bondBendClass2(const BondBendPotential &bondBend, [[maybe_unused]] double bendTheta0,
+                                          bool reversed)
 {
   const auto &p = bondBend.parameters;
   switch (bondBend.type)
@@ -544,6 +545,8 @@ std::optional<std::string> bondBendClass2(const BondBendPotential &bondBend, [[m
     case BondBendType::CVFF:
     case BondBendType::CFF:
       // (theta - p0)(p1 (r_ab - p2) + p3 (r_cb - p4))  ->  ba: N1 N2 r1 r2  (theta0 taken from the angle)
+      // 'reversed': written for the angle named from its other end (N1 and r1 belong to its first bond)
+      if (reversed) return formatValues(std::array{p[3] * toKCal, p[1] * toKCal, p[4], p[2]});
       return formatValues(std::array{p[1] * toKCal, p[3] * toKCal, p[2], p[4]});
     default:
       return std::nullopt;

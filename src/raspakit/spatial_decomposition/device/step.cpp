@@ -239,6 +239,13 @@ void DeviceStep::initialize(PairDevice device)
   mappedRelative = nullptr;
   mappedForces = nullptr;
   mappedPositionFloats = mappedRelativeFloats = mappedForceFloats = 0;
+  // the state of the old lists and of the resident loop goes with the buffers: left in resident mode the next
+  // build skipped the mapping of the inputs and packed positions through the null pointers above
+  residentMode = false;
+  laneListsValid = false;
+  compactedThisStep = false;
+  meshProfiled = false;
+  padded = 0;
   deviceKind = device;
   context = createDeviceContext(device);
 

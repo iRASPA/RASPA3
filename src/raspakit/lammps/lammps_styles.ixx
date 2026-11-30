@@ -81,7 +81,8 @@ Term outOfPlaneBendTerm(const OutOfPlaneBendPotential &outOfPlane);
 
 /// class2 cross-term coefficient strings; nullopt when the RASPA form is not the class2 form.
 std::optional<std::string> bondBondClass2(const BondBondPotential &bondBond);
-std::optional<std::string> bondBendClass2(const BondBendPotential &bondBend, double bendTheta0);
+std::optional<std::string> bondBendClass2(const BondBendPotential &bondBend, double bendTheta0,
+                                          bool reversed = false);
 std::optional<std::string> bendTorsionClass2(const BendTorsionPotential &bendTorsion);
 std::optional<std::string> bendBendClass2(const BendBendPotential &bendBend);
 

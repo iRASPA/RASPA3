@@ -186,15 +186,19 @@ double reciprocalGamma(double x) { return isNonPositiveInteger(x) ? 0.0 : 1.0 / 
 // where an argument is beyond the range of the gamma function (171.6): there Gamma(c) is an infinity and the
 // reciprocal of Gamma(c - a) zero, and their product, which is of order one, came out as NaN; it is then formed
 // from the logarithms.
-double gammaRatio(double n1, double n2, double d1, double d2)
+// (with a third factor Gamma(d3) of the denominator where one is given)
+double gammaRatio(double n1, double n2, double d1, double d2, double d3 = 1.0)
 {
-  if (isNonPositiveInteger(d1) || isNonPositiveInteger(d2)) return 0.0;
-  const double largest = std::max({std::fabs(n1), std::fabs(n2), std::fabs(d1), std::fabs(d2)});
-  if (largest < 170.0) return std::tgamma(n1) * std::tgamma(n2) * reciprocalGamma(d1) * reciprocalGamma(d2);
+  if (isNonPositiveInteger(d1) || isNonPositiveInteger(d2) || isNonPositiveInteger(d3)) return 0.0;
+  const double largest = std::max({std::fabs(n1), std::fabs(n2), std::fabs(d1), std::fabs(d2), std::fabs(d3)});
+  if (largest < 170.0)
+  {
+    return std::tgamma(n1) * std::tgamma(n2) * reciprocalGamma(d1) * reciprocalGamma(d2) * reciprocalGamma(d3);
+  }
   // (the sign of Gamma(x): negative for x in (-1, 0), (-3, -2), ...)
   const auto sign = [](double x) { return (x < 0.0 && std::fmod(std::floor(x), 2.0) != 0.0) ? -1.0 : 1.0; };
-  return sign(n1) * sign(n2) * sign(d1) * sign(d2) *
-         std::exp(std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2));
+  return sign(n1) * sign(n2) * sign(d1) * sign(d2) * sign(d3) *
+         std::exp(std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2) - std::lgamma(d3));
 }
 
 // psi(x) = Gamma'(x) / Gamma(x): reflection for x <= 0, the recurrence up to x >= 10 and the asymptotic series
@@ -215,10 +219,13 @@ double digamma(double x)
 // the logarithmic sum of Abramowitz & Stegun 15.3.10-12 in w = 1 - z,
 //   sum_n (a + s)_n (b + s)_n / (n! (n + m)!) w^n [ln w - psi(n + 1) - psi(n + m + 1) + psi(a + s + n) + psi(b + s +
 //   n)]
-double logarithmicSum(double a, double b, int m, double w)
+// 'prefactor' multiplies the sum and is taken into its terms: with 1 / m! it is their first coefficient, and where
+// the gamma functions of the prefactor are beyond the range of a double (c above 171) the two are of opposite
+// extremes while their product is not.
+double logarithmicSum(double a, double b, int m, double w, double prefactor)
 {
   const double logW = std::log(w);
-  double term = 1.0 / std::tgamma(static_cast<double>(m) + 1.0);
+  double term = prefactor;
   double sum{};
   for (int n = 0; n < 100000; ++n)
   {
@@ -258,20 +265,20 @@ double hypergeometric2F1NearOne(double a, double b, double c, double w)
     return (first != 0.0 ? first * hypergeometric(a, b, 1.0 - m, w) : 0.0) +
            (second != 0.0 ? std::pow(w, m) * second * hypergeometric(c - a, c - b, m + 1.0, w) : 0.0);
   }
+  // (the gamma functions through 'gammaRatio', with the 1 / k! of the logarithmic sum among them: taken one by
+  // one, Gamma(c) is an infinity from c = 172 on and the reciprocals of the others zero)
   if (integerM >= 0.0)
   {
     const int k = static_cast<int>(integerM);
-    const double finite = k > 0 ? std::tgamma(static_cast<double>(k)) * std::tgamma(c) * reciprocalGamma(a + k) *
-                                      reciprocalGamma(b + k) * finiteSum(a, b, k, w)
-                                : 0.0;
-    return finite - std::pow(-w, k) * std::tgamma(c) * reciprocalGamma(a) * reciprocalGamma(b) *
-                        logarithmicSum(a + k, b + k, k, w);
+    const double finite = k > 0 ? gammaRatio(static_cast<double>(k), c, a + k, b + k) * finiteSum(a, b, k, w) : 0.0;
+    const double prefactor = gammaRatio(c, 1.0, a, b, static_cast<double>(k) + 1.0);
+    return finite - (prefactor != 0.0 ? std::pow(-w, k) * logarithmicSum(a + k, b + k, k, w, prefactor) : 0.0);
   }
   const int k = static_cast<int>(-integerM);
-  const double finite = std::tgamma(static_cast<double>(k)) * std::tgamma(c) * reciprocalGamma(a) * reciprocalGamma(b) *
-                        std::pow(w, -k) * finiteSum(a - k, b - k, k, w);
-  return finite - (k % 2 == 0 ? 1.0 : -1.0) * std::tgamma(c) * reciprocalGamma(a - k) * reciprocalGamma(b - k) *
-                      logarithmicSum(a, b, k, w);
+  const double finite =
+      gammaRatio(static_cast<double>(k), c, a, b) * std::pow(w, -k) * finiteSum(a - k, b - k, k, w);
+  const double prefactor = gammaRatio(c, 1.0, a - k, b - k, static_cast<double>(k) + 1.0);
+  return finite - (prefactor != 0.0 ? (k % 2 == 0 ? 1.0 : -1.0) * logarithmicSum(a, b, k, w, prefactor) : 0.0);
 }
 }  // namespace
 
@@ -308,6 +315,14 @@ double hypergeometric2F1(double a, double b, double c, double z)
         }
         return std::pow(1.0 - z, -smaller) * series_2F1(smaller, c - larger, c, z / (z - 1.0));
       }
+      // One parameter negative (and not an integer) and the other positive: the transformation taken with the
+      // positive one, whose partner c - smaller is then positive as well for c > 0, a series of positive terms.
+      // (The direct series alternates with the terms of the large parameter: 2F1(-1/2, 120; 1; -1/2) lost every
+      // digit.)
+      if (larger > 0.0 && c > 0.0)
+      {
+        return std::pow(1.0 - z, -larger) * series_2F1(larger, c - smaller, c, z / (z - 1.0));
+      }
     }
     return series_2F1(a, b, c, z);
   }
@@ -333,6 +348,9 @@ double hypergeometric2F1(double a, double b, double c, double z)
     // 2F1 is symmetric in a and b: transform with the smaller one, so that (1 - z)^(-a) does not underflow while
     // w^(b - a) in the connection formula overflows (0 * inf) for a > b
     if (a > b) std::swap(a, b);
+    // (one negative and one positive: with the positive one, whose partner c - b is then positive for c > 0; with
+    // the negative one the transformed function has the large negative parameter c - b and cancels)
+    if (a < 0.0 && b > 0.0 && c > 0.0) std::swap(a, b);
     const double pfaffB = c - b;
     const double zPfaff = z / (z - 1.0);
     const double prefactor = std::pow(1.0 - z, -a);
