@@ -577,3 +577,12 @@ class Component():
 
     @property
     def ln_partition_function_species(self) -> str | None: ...
+
+    @property
+    def name(self) -> str:
+        """The name of the component."""
+        ...
+
+    def print_status(self, component_id: int, force_field: ForceField, input_pressure: float) -> str:
+        """The description of the component as the output file has it."""
+        ...

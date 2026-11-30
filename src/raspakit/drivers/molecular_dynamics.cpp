@@ -1751,7 +1751,7 @@ void MolecularDynamics::output()
     std::print(stream, "{}", system.averageTranslationalTemperature.writeAveragesStatistics("Translational"));
     std::print(stream, "{}", system.averageRotationalTemperature.writeAveragesStatistics("Rotational"));
 
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
     }

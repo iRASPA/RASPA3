@@ -191,10 +191,14 @@ void EnergyPoreAnalysis::run(const EnergyBackend &backend, const PairInteraction
   std::print(myfile, "# Iso-value: {} [internal], {:.4f} [K]\n", this->isoValue, inKelvin(this->isoValue));
   std::print(myfile, "# Grid points inside the contour: {} of {}\n", this->diameters.numberOfVoidVoxels,
              numberOfVoxels);
-  std::print(myfile, "Di (largest included sphere):            {} [Å]\n", this->diameters.includedSphereDiameter);
-  std::print(myfile, "Df (largest free sphere):                {} [Å]\n", this->diameters.freeSphereDiameter);
+  // a diameter without a bound (a cell without atoms, a direction nothing closes) is a sentinel, not a length: named,
+  // as the pore-size distributions name it, rather than printed as 6.8e+38 Angstrom
+  const auto diameterText = [](double diameter)
+  { return poreSizeIsUnlimited(diameter) ? std::string("unlimited") : std::format("{}", diameter); };
+  std::print(myfile, "Di (largest included sphere):            {} [Å]\n", diameterText(this->diameters.includedSphereDiameter));
+  std::print(myfile, "Df (largest free sphere):                {} [Å]\n", diameterText(this->diameters.freeSphereDiameter));
   std::print(myfile, "Dif (included sphere along free path):   {} [Å]\n",
-             this->diameters.includedAlongFreePathDiameter);
+             diameterText(this->diameters.includedAlongFreePathDiameter));
   if (!this->diameters.percolates)
   {
     std::print(myfile, "At this level the region does not percolate: every piece closes inside one cell.\n");
@@ -205,7 +209,7 @@ void EnergyPoreAnalysis::run(const EnergyBackend &backend, const PairInteraction
   {
     const double diameter = this->diameters.freeSphereDiameterByDimension[static_cast<std::size_t>(dimension - 1)];
     if (diameter > 0.0)
-      std::print(myfile, "Df in {} direction(s) or more:            {} [Å]\n", dimension, diameter);
+      std::print(myfile, "Df in {} direction(s) or more:            {} [Å]\n", dimension, diameterText(diameter));
     else
       std::print(myfile, "Df in {} direction(s) or more:            none\n", dimension);
   }

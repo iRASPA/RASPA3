@@ -1057,7 +1057,7 @@ void HyperParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
                                                               system.components));
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
     }

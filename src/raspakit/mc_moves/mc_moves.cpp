@@ -3317,6 +3317,15 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         selectedSecondSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
         selectedSecondSystem.mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
       }
+      else
+      {
+        // With three or more boxes the fractional molecule can be in a box that is not one of the two drawn: the
+        // move does nothing, but it was drawn. Uncounted, the step was missing from the counts and the timings.
+        selectedSystem.components[selectedComponent].mc_moves_statistics.addAllCounts(moveType);
+        std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
+        selectedSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
+        selectedSystem.mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
+      }
       break;
     }
     case Move::Types::GibbsConventionalCFCMC:
@@ -3570,8 +3579,10 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       selectedSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
       selectedSystem.components[selectedComponent].mc_moves_statistics.addAllCounts(moveType);
     }
-    else
+    else if (moveType != Move::Types::ParallelTempering)
     {
+      // (the replica-exchange swap counts its own calls, for the drivers that call it outside this routine: counted
+      // here as well, every swap of a Monte Carlo run was listed twice)
       selectedSystem.mc_moves_statistics.addAllCounts(moveType);
     }
     // the Gibbs volume move is a move of both boxes (it counts its trials in both): so are its call count and

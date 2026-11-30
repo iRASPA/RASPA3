@@ -24,6 +24,7 @@ import atom;
 import double3;
 import double3x3;
 import property_lambda_probability_histogram;
+import mc_moves_move_types;
 import mc_moves;
 import system_preparation;
 import mc_moves_cputime;
@@ -682,6 +683,9 @@ void ParallelThermodynamicIntegration::output()
       countTotal += component.mc_moves_statistics;
     }
   }
+  // (booked on both of its systems, and so in these sums twice)
+  total.countPairedMovesOnce({Move::Types::ParallelTempering});
+  countTotal.countPairedMovesOnce({Move::Types::ParallelTempering});
 
   std::print(stream, "\n");
   std::print(stream, "========================================================================================================================\n");
@@ -833,7 +837,7 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
                                                               system.components));
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
     }

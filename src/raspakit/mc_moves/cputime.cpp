@@ -167,12 +167,16 @@ const nlohmann::json MCMoveCpuTime::jsonSystemMCMoveCPUTimeStatistics() const
     if (moveTimings[std::to_underlying(Move::Timing::Total)] > std::chrono::duration<double>::zero())
     {
       const std::string& moveName = Move::moveNames[std::to_underlying(moveType)];
-      status[moveName]["Total"] = moveTimings[std::to_underlying(Move::Timing::Total)].count();
+      double overhead = moveTimings[std::to_underlying(Move::Timing::Total)].count();
+      status[moveName]["Total"] = overhead;
       for (const Move::Timing& timing : Move::timingKeys[std::to_underlying(moveType)])
       {
-        status[moveName][Move::timingNames[std::to_underlying(timing)]] =
-            moveTimings[std::to_underlying(timing)].count();
+        const std::string& timingName = Move::timingNames[std::to_underlying(timing)];
+        status[moveName][timingName] = moveTimings[std::to_underlying(timing)].count();
+        if (timingName.find("Total") == std::string::npos) overhead -= moveTimings[std::to_underlying(timing)].count();
       }
+      // (as the moves of the components have it)
+      status[moveName]["Overhead"] = overhead;
     }
   };
 
@@ -198,16 +202,12 @@ const nlohmann::json MCMoveCpuTime::jsonComponentMCMoveCPUTimeStatistics() const
 {
   nlohmann::json status;
 
-  for (std::size_t i = 0; i != timingMap.size(); ++i)
+  // the moves of a component, as the text report lists them: taken over every move but four, the moves between
+  // systems (the Gibbs swaps, whose time is booked on the component too) were written here and again, with other
+  // keys, by the system
+  for (const Move::Types& moveType : componentMoves)
   {
-    if (i == std::to_underlying(Move::Types::VolumeChange) ||
-        i == std::to_underlying(Move::Types::AnisotropicVolumeChange) ||
-        i == std::to_underlying(Move::Types::GibbsVolume) ||
-        i == std::to_underlying(Move::Types::HybridMC))
-    {
-      continue;
-    }
-
+    const std::size_t i = std::to_underlying(moveType);
     double total = timingMap[i][std::to_underlying(Move::Timing::Total)].count();
     if (total > 0.0)
     {

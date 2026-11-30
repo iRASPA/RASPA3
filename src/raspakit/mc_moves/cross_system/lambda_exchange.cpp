@@ -291,7 +291,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::LambdaExchange(
   const double lambdaValueB = static_cast<double>(binB) * lambdaB.delta;
 
   // (counted as a move that was called: the statistics list only the moves with a count)
+  // (a move of both replicas, as its trials and its time are: called for the first only, the last replica listed
+  // no exchange at all. The totals over the replicas count it once, see 'countPairedMovesOnce'.)
   systemA.mc_moves_statistics.addAllCounts(move);
+  systemB.mc_moves_statistics.addAllCounts(move);
   systemA.mc_moves_statistics.addTrial(move);
   systemB.mc_moves_statistics.addTrial(move);
 

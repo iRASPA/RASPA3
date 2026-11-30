@@ -78,7 +78,8 @@ double BondTorsionPotential::calculateEnergy(const double3 &posA, const double3 
   double3 Dab = posA - posB;
 
   double3 Dcb = posC - posB;
-  double r_bc = std::sqrt(double3::dot(Dcb, Dcb));
+  // (the two central atoms on one point have no axis: the length is held off zero so that the term stays a number)
+  double r_bc = std::max(std::sqrt(double3::dot(Dcb, Dcb)), 1.0e-10);
   Dcb /= r_bc;
 
   double3 Ddc = posD - posC;
@@ -121,7 +122,8 @@ std::tuple<double, std::array<double3, 4>, double3x3> BondTorsionPotential::pote
   double rab = std::sqrt(double3::dot(Dab, Dab));
 
   double3 Dcb = posC - posB;
-  double rbc = std::sqrt(double3::dot(Dcb, Dcb));
+  // (the two central atoms on one point have no axis: the length is held off zero so that the term stays a number)
+  double rbc = std::max(std::sqrt(double3::dot(Dcb, Dcb)), 1.0e-10);
   double3 Dcb_unit = Dcb / rbc;
 
   double3 Ddc = posD - posC;

@@ -2882,7 +2882,7 @@ void ReweightedHistogram::writeReplicaFinalReports(std::vector<RunningEnergy>& r
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
                                                               system.components));
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
     }

@@ -1214,6 +1214,9 @@ void MonteCarlo::output()
       countTotal += component.mc_moves_statistics;
     }
   }
+  // (booked on both of its systems, and so in these sums twice)
+  total.countPairedMovesOnce({Move::Types::GibbsVolume});
+  countTotal.countPairedMovesOnce({Move::Types::GibbsVolume});
 
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -1270,7 +1273,7 @@ void MonteCarlo::output()
         stream, "{}",
         system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components));
 
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
     }

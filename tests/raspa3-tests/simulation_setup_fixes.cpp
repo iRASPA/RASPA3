@@ -61,6 +61,10 @@ import uint3;
 import spatial_decomposition_cell_list;
 import property_molecule_properties;
 import cif_reader;
+import json;
+import coulomb_potential;
+import mc_moves_statistics;
+import mc_moves_cputime;
 import bond_potential;
 import bend_bend_potential;
 import potential_correction_vdw;
@@ -1102,4 +1106,97 @@ O1  O  0.4 0.5 0.6
   ASSERT_EQ(definedAtoms.size(), 2uz);
   EXPECT_NEAR(definedAtoms[0].charge, 2.05, 1.0e-12);
   EXPECT_NEAR(definedAtoms[1].charge, -1.025, 1.0e-12);
+}
+
+// A move of two systems that is booked on both is in a sum over the systems twice: the sum lists it once.
+TEST(SIMULATION_SETUP_FIXES, paired_moves_are_counted_once_in_the_sum_over_the_systems)
+{
+  MCMoveStatistics first{}, second{};
+  for (MCMoveStatistics* statistics : {&first, &second})
+  {
+    statistics->addAllCounts(Move::Types::GibbsVolume);
+    statistics->addTrial(Move::Types::GibbsVolume);
+    statistics->addAllCounts(Move::Types::VolumeChange);
+  }
+  MCMoveStatistics sum{};
+  sum += first;
+  sum += second;
+  sum.countPairedMovesOnce({Move::Types::GibbsVolume});
+  const auto allCounts = [&](Move::Types move)
+  { return std::visit([](const auto& s) { return s.allCounts; }, sum[move]); };
+  EXPECT_EQ(allCounts(Move::Types::GibbsVolume), 1uz);
+  EXPECT_EQ(allCounts(Move::Types::VolumeChange), 2uz);
+
+  MCMoveCpuTime time{};
+  time[Move::Types::GibbsVolume][Move::Timing::Total] = std::chrono::duration<double>(4.0);
+  time[Move::Types::VolumeChange][Move::Timing::Total] = std::chrono::duration<double>(4.0);
+  time.countPairedMovesOnce({Move::Types::GibbsVolume});
+  EXPECT_DOUBLE_EQ(time[Move::Types::GibbsVolume][Move::Timing::Total].count(), 2.0);
+  EXPECT_DOUBLE_EQ(time[Move::Types::VolumeChange][Move::Timing::Total].count(), 4.0);
+}
+
+// The timings of a component in JSON are those of the moves of a component, as its text report: the moves between
+// systems were written there too. The moves of the system carry their overhead, as those of the components do.
+TEST(SIMULATION_SETUP_FIXES, component_json_timings_hold_the_moves_of_a_component)
+{
+  MCMoveCpuTime time{};
+  time[Move::Types::Translation][Move::Timing::Total] = std::chrono::duration<double>(1.0);
+  time[Move::Types::GibbsSwapCBMC][Move::Timing::Total] = std::chrono::duration<double>(2.0);
+  time[Move::Types::VolumeChange][Move::Timing::Total] = std::chrono::duration<double>(3.0);
+
+  const nlohmann::json component = time.jsonComponentMCMoveCPUTimeStatistics();
+  EXPECT_TRUE(component.contains(Move::moveNames[std::to_underlying(Move::Types::Translation)]));
+  EXPECT_FALSE(component.contains(Move::moveNames[std::to_underlying(Move::Types::GibbsSwapCBMC)]));
+  EXPECT_FALSE(component.contains(Move::moveNames[std::to_underlying(Move::Types::VolumeChange)]));
+
+  const nlohmann::json system = time.jsonSystemMCMoveCPUTimeStatistics();
+  const std::string volumeChange = Move::moveNames[std::to_underlying(Move::Types::VolumeChange)];
+  ASSERT_TRUE(system.contains(volumeChange));
+  EXPECT_TRUE(system[volumeChange].contains("Overhead"));
+  EXPECT_TRUE(system.contains(Move::moveNames[std::to_underlying(Move::Types::GibbsSwapCBMC)]));
+}
+
+// Two grids of one size and order are read through one cell only when they are laid out alike: one with another
+// origin was read at the cell of the first.
+TEST(SIMULATION_SETUP_FIXES, paired_grids_with_different_origins_are_read_each_on_its_own)
+{
+  const uint3 size(8, 8, 8);
+  InterpolationEnergyGrid first(SimulationBox(8.0, 8.0, 8.0), double3(0.0, 0.0, 0.0), size,
+                                ForceFieldSettings::InterpolationScheme::Tricubic);
+  InterpolationEnergyGrid second(SimulationBox(8.0, 8.0, 8.0), double3(1.5, 0.0, 0.0), size,
+                                 ForceFieldSettings::InterpolationScheme::Tricubic);
+  EXPECT_TRUE(first.sharesLatticeWith(first));
+  EXPECT_FALSE(first.sharesLatticeWith(second));
+  for (std::size_t i = 0; i < second.data.size(); ++i)
+  {
+    first.data[i] = std::sin(0.37 * static_cast<double>(i));
+    second.data[i] = std::cos(0.11 * static_cast<double>(i));
+  }
+  const double3 position(2.3, 4.1, 5.7);
+  const auto [valueFirst, valueSecond] = first.interpolate(second, position);
+  EXPECT_DOUBLE_EQ(valueFirst, first.interpolate(position));
+  EXPECT_DOUBLE_EQ(valueSecond, second.interpolate(position));
+  const auto [gradientFirst, gradientSecond] = first.interpolateGradient(second, position);
+  EXPECT_DOUBLE_EQ(gradientSecond.first, second.interpolateGradient(position).first);
+  EXPECT_DOUBLE_EQ(gradientSecond.second.x, second.interpolateGradient(position).second.x);
+}
+
+// Two bonded atoms on one point: the terms stay numbers (1/0 and 0/0 are not, in the finite-math build).
+TEST(SIMULATION_SETUP_FIXES, bonded_terms_of_coincident_atoms_are_numbers)
+{
+  const double3 point(1.0, 2.0, 3.0);
+  const auto isNumber = [](double value) { return value == value && std::abs(value) < 1.0e300; };
+
+  const BondPotential harmonic({0, 1}, BondType::Harmonic, {50000.0, 1.5});
+  const auto [bondEnergy, bondGradient, bondStrain] = harmonic.potentialEnergyGradientStrain(point, point);
+  EXPECT_TRUE(isNumber(bondEnergy));
+  EXPECT_TRUE(isNumber(bondGradient[0].x) && isNumber(bondGradient[1].z));
+
+  const BondPotential dispersion({0, 1}, BondType::LJ_12_6, {1.0e6, 1.0e3});
+  EXPECT_TRUE(isNumber(dispersion.calculateEnergy(point, point)));
+
+  const CoulombPotential charges({0, 1}, CoulombType::Coulomb, 1.0, -1.0, 1.0);
+  const auto [chargeEnergy, chargeGradient, chargeStrain] = charges.potentialEnergyGradientStrain(point, point);
+  EXPECT_TRUE(isNumber(chargeEnergy));
+  EXPECT_TRUE(isNumber(chargeGradient[0].x) && isNumber(chargeStrain.ax));
 }

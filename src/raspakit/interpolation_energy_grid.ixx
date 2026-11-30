@@ -54,6 +54,8 @@ export struct InterpolationEnergyGrid
   /// overlap sentinel of the vertices inside a framework atom (the entries above 'overlapCriteria') is kept.
   void scaleEnergy(double factor, double overlapCriteria);
 
+  /// Whether a position falls in the same cell, with the same basis functions, on both grids.
+  bool sharesLatticeWith(const InterpolationEnergyGrid& other) const;
   /// Whether the grid holds the field at 'pos': everywhere for a periodic grid, else within the cell.
   bool covers(double3 pos) const;
 

@@ -266,7 +266,9 @@ double BondBendPotential::calculateEnergy(const double3& posA, const double3& po
         return (parameters[0] / 8.0) * temp2 * std::exp(-(r_ab / parameters[2] + r_cb / parameters[3]));
       }
       temp = (parameters[1] - std::numbers::pi) * (parameters[1] - std::numbers::pi) - temp2;
-      return (parameters[0] / (8.0 * temp2)) * temp * temp * std::exp(-(r_ab / parameters[2] + r_cb / parameters[3]));
+      // (the wall of the form at the straight angle: held off the division by zero, a very large energy and a number)
+      return (parameters[0] / (8.0 * std::max(temp2, 1.0e-16))) * temp * temp *
+             std::exp(-(r_ab / parameters[2] + r_cb / parameters[3]));
     case BondBendType::TruncatedVessal:
       // p_0*[pow(theta,p_2)*(theta-p_1)^2*(theta+p_1-2.0*PI)^2-0.5*p_2*pow(PI,p_2-1.0)*(theta-p_1)^2*pow(PI-p_1,3)]
       //    *exp(-(pow(rab,8)+pow(rbc,8))/pow(p_3,8))
@@ -356,10 +358,10 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
       if ((theta - std::numbers::pi) == 0.0)
       {
         // p_1 != 180 degrees at the straight angle itself: the wall of the form is infinite there and has no
-        // direction; the (infinite) energy as before but no force, instead of infinity times a zero (NaN)
+        // direction; the energy of 'calculateEnergy' there (very large, held off the division by zero) but no
+        // force, instead of infinity times a zero (NaN)
         temp = (parameters[1] - std::numbers::pi) * (parameters[1] - std::numbers::pi);
-        pterm = (parameters[0] / (8.0 * (theta - std::numbers::pi) * (theta - std::numbers::pi))) * temp * temp *
-                exp_term;
+        pterm = (parameters[0] / (8.0 * 1.0e-16)) * temp * temp * exp_term;
         gamma = 0.0;
         gamsa = 0.0;
         gamsc = 0.0;

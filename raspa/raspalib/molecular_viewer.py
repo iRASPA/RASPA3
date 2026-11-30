@@ -58,14 +58,17 @@ def create_molecular_movie(view, pdb_path, framework=None, interval=200):
   def pos(arr):
       return {'x': float(arr[0]), 'y': float(arr[1]), 'z': float(arr[2])}
 
-  box = read(pdb_path).get_cell()
+  # the cell of the first frame (the frame the movie opens on; the default of 'read' is the last one)
+  box = read(pdb_path, index=0).get_cell()
   a, b, c = box[0], box[1], box[2]
   v0 = [0, 0, 0]; v1, v2, v3 = a, b, c; v12, v13, v23 = a + b, a + c, b + c; v123 = a + b + c
   edges = [(v0, v1), (v0, v2), (v0, v3), (v1, v12), (v1, v13), (v2, v12), (v2, v23), (v3, v13), (v3, v23), (v12, v123), (v13, v123), (v23, v123) ]
   for start_node, end_node in edges:
       view.addCylinder({'start': pos(start_node), 'end': pos(end_node), 'radius': 0.2, 'color': 'white', 'fromCap': 1, 'toCap': 1})
   
-  pdb_string = open(pdb_path, 'r').read()
+  # (closed again: the handle was left open for as long as the interpreter kept it)
+  with open(pdb_path, 'r') as pdb_file:
+    pdb_string = pdb_file.read()
   view.addModelsAsFrames(pdb_string,'multimodelpdb')
 
   if framework:

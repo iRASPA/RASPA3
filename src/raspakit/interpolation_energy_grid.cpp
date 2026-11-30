@@ -1189,11 +1189,25 @@ std::tuple<double, double3, double3x3> InterpolationEnergyGrid::interpolateHessi
   return {0.0, double3(0.0, 0.0, 0.0), double3x3{}};
 }
 
+bool InterpolationEnergyGrid::sharesLatticeWith(const InterpolationEnergyGrid& other) const
+{
+  // The cell of a position and the basis functions in it are those of this grid: they are the other's only when the
+  // two are laid out alike, in every respect that places a position on the grid. Grids of the same order and size
+  // were taken to coincide, also when they differed in origin, shift, cell or periodicity (the grid of an external
+  // field next to that of a framework): the other was then read at this grid's cell.
+  const double3x3& a = unitCellBox.cell;
+  const double3x3& b = other.unitCellBox.cell;
+  return other.order == order && other.numberOfGridPoints == numberOfGridPoints && other.periodic == periodic &&
+         other.origin.x == origin.x && other.origin.y == origin.y && other.origin.z == origin.z &&
+         other.shift.x == shift.x && other.shift.y == shift.y && other.shift.z == shift.z && a.ax == b.ax &&
+         a.ay == b.ay && a.az == b.az && a.bx == b.bx && a.by == b.by && a.bz == b.bz && a.cx == b.cx &&
+         a.cy == b.cy && a.cz == b.cz;
+}
+
 std::pair<double, double> InterpolationEnergyGrid::interpolate(const InterpolationEnergyGrid& other, double3 pos) const
 {
   // The cell and the basis functions are shared only when the two grids coincide.
-  if (other.order != order || !(other.numberOfGridPoints == numberOfGridPoints) ||
-      order == ForceFieldSettings::InterpolationScheme::Polynomial)
+  if (!sharesLatticeWith(other) || order == ForceFieldSettings::InterpolationScheme::Polynomial)
   {
     other.prefetch(pos);
     return {interpolate(pos), other.interpolate(pos)};
@@ -1232,8 +1246,7 @@ std::pair<double, double> InterpolationEnergyGrid::interpolate(const Interpolati
 std::pair<std::pair<double, double3>, std::pair<double, double3>> InterpolationEnergyGrid::interpolateGradient(
     const InterpolationEnergyGrid& other, double3 pos) const
 {
-  if (other.order != order || !(other.numberOfGridPoints == numberOfGridPoints) ||
-      order == ForceFieldSettings::InterpolationScheme::Polynomial)
+  if (!sharesLatticeWith(other) || order == ForceFieldSettings::InterpolationScheme::Polynomial)
   {
     other.prefetch(pos);
     return {interpolateGradient(pos), other.interpolateGradient(pos)};

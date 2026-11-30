@@ -383,3 +383,44 @@ class System():
         """The probabilities of the moves of the system (volume, Gibbs
         volume, reactions)."""
         ...
+
+    @property
+    def input_pressure(self) -> float:
+        """The external pressure as it was given [Pa]."""
+        ...
+
+    @property
+    def thermostat(self) -> Thermostat | None:
+        """The thermostat of the system, if it has one."""
+        ...
+
+    @property
+    def atom_data(self) -> collections.abc.Sequence[Atom]:
+        """The atoms of the system: those of the framework first, then those
+        of the molecules."""
+        ...
+
+    @property
+    def translational_degrees_of_freedom(self) -> int: ...
+
+    @translational_degrees_of_freedom.setter
+    def translational_degrees_of_freedom(self, value: int) -> None: ...
+
+    @property
+    def rotational_degrees_of_freedom(self) -> int: ...
+
+    @rotational_degrees_of_freedom.setter
+    def rotational_degrees_of_freedom(self, value: int) -> None: ...
+
+    @property
+    def time_step(self) -> float:
+        """The MD time step [ps]; set, it is also that of the thermostat, the
+        barostat and the correlation functions."""
+        ...
+
+    @time_step.setter
+    def time_step(self, value: float) -> None: ...
+
+    def write_mc_move_statistics(self) -> str:
+        """The statistics of the Monte Carlo moves of the system, as text."""
+        ...

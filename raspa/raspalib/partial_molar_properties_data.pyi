@@ -22,7 +22,11 @@ class PartialMolarPropertiesData():
 
     @property
     def partial_molar_energy(self) -> collections.abc.Sequence[float]:
-        """Return the partial molar internal energy per component (simulation units)."""
+        """Return the partial molar internal energy per component.
+
+        In Kelvin for the data returned by
+        :meth:`PropertyPartialMolarProperties.average_properties` (which converts it);
+        an object made directly holds what was put in it."""
         ...
 
     @property

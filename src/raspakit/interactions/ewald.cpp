@@ -2955,7 +2955,9 @@ void Interactions::computeEwaldFourierChargeEquilibrationPotentialMatrix(
     {
       double3 dr = atoms[i].position - atoms[j].position;
       dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-      double r = std::sqrt(double3::dot(dr, dr));
+      // (two sites on one point, the alternatives of a disordered position: held off zero, the entry is very large
+      // rather than the infinity that made every charge NaN)
+      double r = std::max(std::sqrt(double3::dot(dr, dr)), 1.0e-8);
       potentialMatrix[i * numberOfAtoms + j] += std::erfc(alpha * r) / r;
     }
   }

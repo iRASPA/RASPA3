@@ -1004,7 +1004,7 @@ void ParallelTemperingMolecularDynamics::writeReplicaFinalReports(std::vector<Ru
     std::print(replicaStream, "{}", system.averageTranslationalTemperature.writeAveragesStatistics("Translational"));
     std::print(replicaStream, "{}", system.averageRotationalTemperature.writeAveragesStatistics("Rotational"));
 
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
     }

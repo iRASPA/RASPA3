@@ -47,3 +47,22 @@ class SimulationBox():
         """Return the simulation-box volume."""
         ...
 
+    @property
+    def length_a(self) -> float:
+        """The length of the first cell vector [Angstrom]."""
+        ...
+
+    @property
+    def length_b(self) -> float:
+        """The length of the second cell vector [Angstrom]."""
+        ...
+
+    @property
+    def length_c(self) -> float:
+        """The length of the third cell vector [Angstrom]."""
+        ...
+
+    @property
+    def type(self) -> 'SimulationBox.SimulationBoxType':
+        """Whether the box is rectangular or triclinic."""
+        ...

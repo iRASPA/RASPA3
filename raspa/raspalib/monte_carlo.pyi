@@ -155,3 +155,7 @@ class MonteCarlo():
         ``output_to_files`` is set.
         """
         ...
+
+    def cycle(self) -> None:
+        """Perform one cycle of the stage the driver is in (after ``setup``)."""
+        ...
