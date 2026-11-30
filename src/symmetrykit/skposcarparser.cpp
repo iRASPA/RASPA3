@@ -125,18 +125,6 @@ std::string trim(const std::string& string)
   return string.substr(start, end - start);
 }
 
-bool startsWithIgnoreCase(const std::string& line, std::string_view prefix)
-{
-  if (line.size() < prefix.size())
-  {
-    return false;
-  }
-
-  return std::equal(prefix.begin(), prefix.end(), line.begin(),
-                    [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) ==
-                                                std::tolower(static_cast<unsigned char>(b)); });
-}
-
 bool isIntegerToken(const std::string& token)
 {
   if (token.empty())
@@ -282,7 +270,10 @@ std::pair<std::vector<std::string>, std::vector<int>> readSpeciesLines(Scanner& 
 
 bool isSelectiveDynamicsLine(const std::string& line)
 {
-  return startsWithIgnoreCase(line, "selective");
+  // VASP reads the first character alone: 'S' or 's' switches selective dynamics on ("S", "Sel", "selective
+  // dynamics"), after any leading blanks
+  const std::size_t first = line.find_first_not_of(" \t");
+  return first != std::string::npos && (line[first] == 'S' || line[first] == 's');
 }
 
 void readCoordinateModeLine(Scanner& scanner, bool& cartesian, bool& hasSelectiveDynamics)

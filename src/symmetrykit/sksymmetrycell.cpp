@@ -264,8 +264,27 @@ SKSymmetryCell SKSymmetryCell::idealized(std::size_t pointGroupNumber, std::stri
                                                           double3(_c * cb, _c * (ca - cb * cg) / sg, temp)));
     }
     case Holohedry::monoclinic:
+    {
+      // The free angle is that of the unique axis of the setting, the first letter of its qualifier ("a1",
+      // "-c2", ...; none: b). Taken as beta for all of them, a cell with unique axis a or c (beta = 90 degrees)
+      // was idealized to an orthorhombic one.
+      const std::size_t letter = (!qualifier.empty() && qualifier.front() == '-') ? 1uz : 0uz;
+      const char uniqueAxis = letter < qualifier.size() ? qualifier[letter] : 'b';
+      if (uniqueAxis == 'a')
+      {
+        return SKSymmetryCell::createFromUnitCell(
+            double3x3(double3(_a, 0.0, 0.0), double3(0.0, _b, 0.0),
+                      double3(0.0, _c * std::cos(_alpha), _c * std::sin(_alpha))));
+      }
+      if (uniqueAxis == 'c')
+      {
+        return SKSymmetryCell::createFromUnitCell(
+            double3x3(double3(_a, 0.0, 0.0), double3(_b * std::cos(_gamma), _b * std::sin(_gamma), 0.0),
+                      double3(0.0, 0.0, _c)));
+      }
       return SKSymmetryCell::createFromUnitCell(double3x3(double3(_a, 0.0, 0.0), double3(0.0, _b, 0.0),
                                                           double3(_c * std::cos(_beta), 0.0, _c * std::sin(_beta))));
+    }
     case Holohedry::orthorhombic:
       return SKSymmetryCell::createFromUnitCell(
           double3x3(double3(_a, 0.0, 0.0), double3(0.0, _b, 0.0), double3(0.0, 0.0, _c)));

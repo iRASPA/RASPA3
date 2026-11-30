@@ -592,7 +592,8 @@ void SpatialDecompositionForceEngine::refreshCutoffs(System& system)
   // change prepares them again (the generic kernel reads the force field directly); the cluster lists of the
   // specialised kernel follow the choice at the next build
   if (parametersOf(forceField) != prepared ||
-      (fastCoulomb && (forceField.EwaldAlpha != ewaldTable.alpha || !ewaldTable.spans(forceField.cutOffCoulomb))))
+      (fastCoulomb && (forceField.EwaldAlpha != ewaldTable.alpha ||
+                       (!deviceKernel && !ewaldTable.spans(forceField.cutOffCoulomb)))))
   {
     prepareKernel(system);
     cellList.numberOfBuilds = 0;
@@ -1536,7 +1537,9 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
       {
         ewaldTable.build(forceField.EwaldAlpha, forceField.cutOffCoulomb);
       }
-      if (ewaldTable.spans(forceField.cutOffCoulomb))
+      // (the device kernel evaluates erfc itself and reads no table: the cap of the table, 47.88 A, is no limit
+      // for it, and a charged box wider than twice that was refused on the device for no reason)
+      if (ewaldTable.spans(forceField.cutOffCoulomb) || deviceKernel)
       {
         fastCoulomb = true;
       }

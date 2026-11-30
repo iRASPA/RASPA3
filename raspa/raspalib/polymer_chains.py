@@ -8,7 +8,7 @@ and again), so the error of a mean is taken from the scatter of the means of the
 each run weighted by its number of samples:
 
     mean = sum_r S_r / sum_r n_r
-    error^2 = sum_r (n_r / n_bar)^2 (m_r - mean)^2 / (R (R - 1)),     m_r = S_r / n_r,  n_bar = sum_r n_r / R
+    error^2 = sum_r (n_r / N) (m_r - mean)^2 / (R - 1),     m_r = S_r / n_r,  N = sum_r n_r
 
 with R the number of runs that have samples of the key (the error is NaN when fewer than two have).
 

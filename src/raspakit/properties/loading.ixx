@@ -209,7 +209,10 @@ export struct PropertyLoading : BlockAverage<LoadingData>
   /// The excess molecules of a component for an average (a block, the run) or a sample of the loading.
   double excessMolecules(double amountOfExcessMolecules, const LoadingData &average) const
   {
-    if (!(excessReferenceVolume > 0.0) || !(average.volume > 0.0)) return amountOfExcessMolecules;
+    if (!(excessReferenceVolume > 0.0)) return amountOfExcessMolecules;
+    // (an average without samples has no volume and no fluid in it: its excess loading is zero, not minus the
+    // excess of the reference volume)
+    if (!(average.volume > 0.0)) return 0.0;
     return amountOfExcessMolecules * average.volume / excessReferenceVolume;
   }
 

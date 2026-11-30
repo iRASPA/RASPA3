@@ -695,8 +695,10 @@ std::string angleTableBody(const BendPotential &bend, std::string_view keyword, 
   auto energy = [&](double thetaDeg)
   {
     const double theta = thetaDeg * Units::DegreesToRadians;
+    // (no fourth atom: given one, even at the origin, the in-plane form of the bend was taken, which is 0 / 0 at
+    // the collinear first point of the table)
     return bend.calculateEnergy(double3{std::cos(theta), std::sin(theta), 0.0}, double3{0.0, 0.0, 0.0},
-                                double3{1.0, 0.0, 0.0}, double3{0.0, 0.0, 0.0}) *
+                                double3{1.0, 0.0, 0.0}, std::nullopt) *
            toKCal;
   };
   std::print(out,

@@ -20,7 +20,8 @@ class PropertyEnthalpy():
 
         Args:
             number_of_blocks: Number of blocks used for block averaging.
-            number_of_components: Number of components in the system.
+            number_of_components: Number of components the property holds terms for. A System keeps
+                one per swappable component (none in a closed ensemble), not one per component.
         """
 
     def result(self, ideal_gas_energies: collections.abc.Sequence[float] = ()) -> list[tuple[float, float]]:

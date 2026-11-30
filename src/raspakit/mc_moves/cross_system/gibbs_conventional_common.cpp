@@ -303,6 +303,8 @@ RunningEnergy retraceEwaldTailDifference(
 std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConventionalCommon::gibbsConventionalMove(
     RandomNumber& random, System& systemA, System& systemB, std::size_t selectedComponent, bool useCBMC)
 {
+  // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
+  if (&systemA == &systemB) return std::nullopt;
   // the transfers move molecules between the boxes without the induced-dipole terms (the input reader refuses the
   // mix up front; a system built in code is held here)
   if (systemA.forceField.computePolarization || systemB.forceField.computePolarization) return std::nullopt;

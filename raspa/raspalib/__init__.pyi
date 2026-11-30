@@ -55,8 +55,13 @@ from raspalib.system import *
 from raspalib.monte_carlo import *
 from raspalib.molecular_dynamics import *
 from raspalib.equation_of_state import *
+from raspalib.utilities import *
 
 __all__ = [
+    "RandomNumber",
+    "CIFReader",
+    "MeanSquaredDisplacementData",
+    "VelocityAutoCorrelationFunctionData",
     "PseudoAtom",
     "VDWParameters",
     "Atom",

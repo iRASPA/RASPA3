@@ -8,13 +8,7 @@ class EnergyStatus():
     including the total energy packaged as an :class:`EnergyDuDlambda`.
     """
 
-    def __init__(
-        self
-    ) -> None:
-        ...
-        """
-        Initialize an :class:`EnergyStatus`.
-        """
+    # (no constructor: the objects are made by the library)
 
     @property
     def total_energy(self) -> EnergyDuDlambda:

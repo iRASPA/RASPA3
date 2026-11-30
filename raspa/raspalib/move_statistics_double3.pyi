@@ -5,13 +5,7 @@ class MoveStatisticsDouble3():
     This container stores accepted/constructed counters, running totals, and
     adaptive bounds/targets for three-component move parameters.
     """
-    def __init__(
-        self
-    ) -> None:
-        ...
-        """
-        Initialize a :class:`MoveStatisticsDouble3`.
-        """
+    # (no constructor: the objects are made by the library)
 
     @property
     def accepted(self) -> tuple[float, float, float]:

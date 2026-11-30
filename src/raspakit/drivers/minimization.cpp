@@ -333,14 +333,19 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
     {
       return false;
     }
-    system.forceField.cutOffFrameworkVDWAutomatic = false;
-    system.forceField.cutOffMoleculeVDWAutomatic = false;
-    system.forceField.cutOffCoulomb = std::min(system.forceField.cutOffCoulomb, halfSmallestWidth);
-    system.forceField.initializeEwaldParameters(primitiveBox);
+    // Retargeted on a copy and taken over whole: each of the steps below can throw (the Ewald parameters of a
+    // short cutoff, the image list of a narrow cell), and the caller then goes on with the simulation cell. Done
+    // in place, it went on with the cutoff of the primitive cell and the alpha of the simulation cell.
+    System reduced = system;
+    reduced.forceField.cutOffFrameworkVDWAutomatic = false;
+    reduced.forceField.cutOffMoleculeVDWAutomatic = false;
+    reduced.forceField.cutOffCoulomb = std::min(reduced.forceField.cutOffCoulomb, halfSmallestWidth);
+    reduced.forceField.initializeEwaldParameters(primitiveBox);
 
-    system.rebuildForFramework(primitiveFramework, primitiveBox);
-    system.framework->regenerateVanDerWaalsImageList(system.forceField, primitiveBox,
-                                                     system.forceField.cutOffFrameworkVDW);
+    reduced.rebuildForFramework(primitiveFramework, primitiveBox);
+    reduced.framework->regenerateVanDerWaalsImageList(reduced.forceField, primitiveBox,
+                                                      reduced.forceField.cutOffFrameworkVDW);
+    system = std::move(reduced);
     return true;
   }
   catch (const std::exception&)

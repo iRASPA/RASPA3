@@ -358,7 +358,8 @@ void polymerTerms(GLOBAL const float4* RESTRICT position,     // per slot: wrapp
         // are more than half a box apart in the stored geometry meet at the minimum image.)
         const float3 stored = pos[0] - pos[1];
         const float3 imaged = polymerMinimumImage(pos4[0].xyz - pos4[1].xyz, p);
-        const float3 drWanted = (term.type == 2u) ? stored : imaged;
+        // (the wanted treatment follows the polymer bonds: always the minimum image, as on the host)
+        const float3 drWanted = imaged;
         const float3 drCounted = (term.type2 == 2u) ? stored : imaged;
         // An intramolecular correction (a scaled pair with a retyped atom, flag 2) differs between its two
         // treatments in the Lennard-Jones parameters only: the Coulomb parts would cancel exactly in the energy and

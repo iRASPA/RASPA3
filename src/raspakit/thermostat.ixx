@@ -54,7 +54,17 @@ export struct Thermostat
     {
       throw std::runtime_error("Error: Yoshida-Suzuki-steps should be: 1,3,5,7 or 9\n");
     }
+    // (isFiniteValue is not imported here: a NaN fails the comparison, an infinity the product)
+    if (!(timeScaleParameterThermostat > 0.0) || !(timeScaleParameterThermostat < 1.0e300))
+    {
+      throw std::runtime_error("Thermostat: the time-scale parameter must be a finite positive number\n");
+    }
+    // the weights of the factorization: left at zero, every sub-step of the chain was multiplied by zero
+    setYoshidaSuzukiWeights();
   }
+
+  /// Fills 'w' with the Yoshida-Suzuki weights of 'numberOfYoshidaSuzukiSteps'.
+  void setYoshidaSuzukiWeights();
       
 
   /**

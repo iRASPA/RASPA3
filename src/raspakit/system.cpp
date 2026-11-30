@@ -2724,6 +2724,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.atomTags;
   archive << s.initialVelocities;
   archive << s.propertyPolymerChains;
+  archive << s.printMoveStatistics;  // (version 2)
 
   // 'interpolationGrids' and 'externalFieldInterpolationGrid' are intentionally not serialized:
   // they are derived data that can dominate the checkpoint size and are rebuilt deterministically
@@ -2912,6 +2913,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   archive >> s.initialVelocities;
 
   archive >> s.propertyPolymerChains;
+  // (version 2; a run continued from a restart printed the move statistics it was told to leave out)
+  if (versionNumber >= 2) archive >> s.printMoveStatistics;
 
   // archive >> s.columnNumberOfGridPoints;
   // archive >> s.columnTotalPressure;

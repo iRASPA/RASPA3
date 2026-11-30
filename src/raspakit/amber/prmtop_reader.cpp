@@ -121,12 +121,15 @@ std::map<std::string, Section> readSections(const std::filesystem::path& file)
       // fixed-width strings, kept untrimmed (a title keeps its blanks; names are trimmed on use). The blank slots
       // after the last name of a line are padding, however many there are (only the very last one was taken for
       // padding, and the others were read as blank names); a blank slot before a name is a name.
-      const std::size_t first = section.fields.size();
+      // The padding is that of the last line of the section, and is taken off when the section is complete (below):
+      // taken off every line, a blank name in the last slot of a full line went with it and every later name moved
+      // up one atom. Blanks beyond the last whole slot of a line are no slot.
       for (std::size_t offset = 0; offset < line.size(); offset += section.width)
       {
-        section.fields.push_back(line.substr(offset, section.width));
+        std::string field = line.substr(offset, section.width);
+        if (field.size() < section.width && trim(field).empty()) continue;
+        section.fields.push_back(std::move(field));
       }
-      while (section.fields.size() > first && trim(section.fields.back()).empty()) section.fields.pop_back();
     }
     else
     {
@@ -137,6 +140,11 @@ std::map<std::string, Section> readSections(const std::filesystem::path& file)
         section.fields.push_back(field);
       }
     }
+  }
+  for (auto& [flag, section] : sections)
+  {
+    if (section.kind != 'a') continue;
+    while (!section.fields.empty() && trim(section.fields.back()).empty()) section.fields.pop_back();
   }
   return sections;
 }

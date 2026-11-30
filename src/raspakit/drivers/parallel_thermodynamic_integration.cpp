@@ -104,6 +104,14 @@ void ParallelThermodynamicIntegration::setup()
 
     // every replica carries its own fractional molecule(s), pinned at its lambda
     system.setContainsTheFractionalMolecules(true);
+
+    // The time-correlation properties stay with the replica while the lambda exchange moves its trajectory on,
+    // and each replica follows its pinned fractional molecule as a molecule of the ensemble (the input reader
+    // refuses them; systems built in code are held here).
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
+    {
+      throw std::runtime_error(std::format("[Parallel thermodynamic integration]: {}\n", *reason));
+    }
   }
 
   // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
@@ -860,6 +868,11 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
     replicaJsons[replicaId]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
+    // (as the text report of the driver and the JSON of the Monte Carlo driver)
+    replicaJsons[replicaId]["properties"]["averageEnthalpy"] =
+        system.averageEnthalpiesOfAdsorption.jsonAveragesStatistics(system.swappableComponents, system.components);
+    replicaJsons[replicaId]["properties"]["averagePartialMolarProperties"] =
+        system.averagePartialMolarProperties.jsonAveragesStatistics(system.swappableComponents, system.components);
 
     // the replica's own per-bin dU/dlambda book-keeping (samples over the bins it visited)
     const PropertyLambdaProbabilityHistogram& histogram = system.components[tiComponentId].fixedLambdaHistogram();
@@ -1042,12 +1055,28 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
     std::print(outStream, "        Block[ {:2d}] integral (spline): {: .6e} [K]\n", blockIndex,
                Units::EnergyToKelvin * blockSplineIntegrals[blockIndex]);
   }
+  // (the blocks that hold samples: an empty one is an integral of zero, not an estimate, and a run shorter than
+  // its number of blocks had them in the error of every rule, as 'writeDUdlambdaSnapshot' does not)
+  const auto filled = [&](const std::vector<double>& values)
+  {
+    std::vector<double> kept;
+    for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
+    {
+      double blockSampleCount = 0.0;
+      for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
+      {
+        blockSampleCount += stitched.bookKeepingDUdlambda[blockIndex][bin].second;
+      }
+      if (blockSampleCount > 0.0) kept.push_back(values[blockIndex]);
+    }
+    return kept;
+  };
   const double splineIntegral = cubicSplineIntegral(dudlambda.first, stitched.delta);
-  const double splineError = blockErrorEstimate<double>(blockSplineIntegrals, splineIntegral);
+  const double splineError = blockErrorEstimate<double>(filled(blockSplineIntegrals), splineIntegral);
   const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first);
-  const double simpsonError = blockErrorEstimate<double>(blockSimpsonIntegrals, simpsonIntegral);
+  const double simpsonError = blockErrorEstimate<double>(filled(blockSimpsonIntegrals), simpsonIntegral);
   const double trapezoidalIntegral = trapezoidIntegral(dudlambda.first, stitched.delta);
-  const double trapezoidError = blockErrorEstimate<double>(blockTrapezoidIntegrals, trapezoidalIntegral);
+  const double trapezoidError = blockErrorEstimate<double>(filled(blockTrapezoidIntegrals), trapezoidalIntegral);
 
   std::print(outStream, "    --------------------------------------------------------------------------------------------------------------------\n");
   std::print(outStream, "    excess chemical potential\n");
@@ -1101,12 +1130,28 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
     blockTrapezoidIntegrals[blockIndex] = trapezoidIntegral(blockAverage, stitched.delta);
     blockSplineIntegralsInKelvin[blockIndex] = Units::EnergyToKelvin * blockSplineIntegrals[blockIndex];
   }
+  // (the blocks that hold samples: an empty one is an integral of zero, not an estimate, and a run shorter than
+  // its number of blocks had them in the error of every rule, as 'writeDUdlambdaSnapshot' does not)
+  const auto filled = [&](const std::vector<double>& values)
+  {
+    std::vector<double> kept;
+    for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
+    {
+      double blockSampleCount = 0.0;
+      for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
+      {
+        blockSampleCount += stitched.bookKeepingDUdlambda[blockIndex][bin].second;
+      }
+      if (blockSampleCount > 0.0) kept.push_back(values[blockIndex]);
+    }
+    return kept;
+  };
   const double splineIntegral = cubicSplineIntegral(dudlambda.first, stitched.delta);
-  const double splineError = blockErrorEstimate<double>(blockSplineIntegrals, splineIntegral);
+  const double splineError = blockErrorEstimate<double>(filled(blockSplineIntegrals), splineIntegral);
   const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first);
-  const double simpsonError = blockErrorEstimate<double>(blockSimpsonIntegrals, simpsonIntegral);
+  const double simpsonError = blockErrorEstimate<double>(filled(blockSimpsonIntegrals), simpsonIntegral);
   const double trapezoidalIntegral = trapezoidIntegral(dudlambda.first, stitched.delta);
-  const double trapezoidError = blockErrorEstimate<double>(blockTrapezoidIntegrals, trapezoidalIntegral);
+  const double trapezoidError = blockErrorEstimate<double>(filled(blockTrapezoidIntegrals), trapezoidalIntegral);
 
   status[component.name]["numberOfLambdaBins"] = numberOfLambdaBins;
   status[component.name]["lambda"] = lambdas;

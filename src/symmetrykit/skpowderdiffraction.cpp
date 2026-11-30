@@ -71,6 +71,15 @@ void validate(const SKPowderDiffraction::Settings& settings)
         std::format("powder diffraction: the two-theta range [{}, {}] is not within 0 and 180 degrees",
                     settings.twoThetaMin, settings.twoThetaMax));
   }
+  // (asked of the bit pattern: with fast floating-point arithmetic a NaN passes the comparisons above and below, and
+  // reaches the size of the grid; an infinite or NaN Caglioti coefficient gives a width that is neither)
+  if (!isFiniteValue(settings.twoThetaMin) || !isFiniteValue(settings.twoThetaMax) ||
+      !isFiniteValue(settings.twoThetaStep) || !isFiniteValue(settings.u) || !isFiniteValue(settings.v) ||
+      !isFiniteValue(settings.w))
+  {
+    throw std::invalid_argument("powder diffraction: the two-theta range, its step and the Caglioti coefficients "
+                                "u, v and w must be finite");
+  }
   if (!(settings.twoThetaStep > 0.0))
   {
     throw std::invalid_argument(
@@ -365,6 +374,12 @@ SKPowderDiffraction SKPowderDiffraction::compute(const double3x3& unitCell, std:
       const double tanTheta = sinTheta / cosTheta;
       const double fullWidth =
           std::sqrt(std::max(0.0, settings.u * tanTheta * tanTheta + settings.v * tanTheta + settings.w));
+      if (!isFiniteValue(fullWidth))
+      {
+        throw std::invalid_argument(std::format(
+            "powder diffraction: the Caglioti width at two-theta {} is not finite (u {}, v {}, w {})", twoTheta,
+            settings.u, settings.v, settings.w));
+      }
       drawn.push_back(Bragg{twoTheta, fullWidth, peakIntensity});
 
       if (twoTheta >= settings.twoThetaMin - 1.0e-9 && twoTheta <= settings.twoThetaMax + 1.0e-9)

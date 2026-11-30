@@ -754,3 +754,56 @@ TEST(MATHKIT_FIXES, division_modulo_forms_its_product_in_64_bits)
   EXPECT_EQ(Ring::divisionModulo(7, -2), std::make_pair(-4, -1));
   EXPECT_EQ(Ring::divisionModulo(-7, 2), std::make_pair(-4, 1));
 }
+
+// With c at or below the larger of a and b the transformed series has a negative second parameter and was not
+// taken: the direct, alternating series returned -120 for a value of 3.6e-12.
+TEST(MATHKIT_FIXES, hypergeometric_series_of_a_negative_argument_with_a_small_c)
+{
+  const double value = hypergeometric2F1(60.0, 60.0, 55.5, -0.5);
+  EXPECT_GT(value, 0.0);
+  EXPECT_NEAR(value, hypergeometric2F1(60.0, 60.0, 55.5, -0.500001), 1.0e-3 * value);
+  EXPECT_NEAR(value, 3.6288e-12, 1.0e-15);
+}
+
+// Gamma(c) overflows beyond c = 171.6 while the product with 1 / Gamma(c - a) is of order one.
+TEST(MATHKIT_FIXES, hypergeometric_near_one_with_a_large_c_is_finite)
+{
+  // 2F1(1, 1; c; z) = sum_n n! z^n / (c)_n
+  double reference = 0.0;
+  double term = 1.0;
+  for (int n = 0; n < 200; ++n)
+  {
+    reference += term;
+    term *= static_cast<double>(n + 1) * 0.8 / (200.5 + static_cast<double>(n));
+  }
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 200.5, 0.8), reference, 1.0e-10);
+}
+
+// The remainder of the smallest int by -1 and the Bezout products are formed in 64 bits.
+TEST(MATHKIT_FIXES, greatest_common_divisors_of_the_smallest_int)
+{
+  const int smallest = std::numeric_limits<int>::min();
+  EXPECT_EQ(Ring::greatestCommonDivisor(smallest, -1), 1);
+  EXPECT_EQ(Ring::greatestCommonDivisor(smallest, 6), 2);
+  EXPECT_THROW(Ring::greatestCommonDivisor(smallest, 0), std::overflow_error);
+  const std::tuple<int, int, int> bezout = Ring::extendedGreatestCommonDivisor(1, smallest);
+  EXPECT_EQ(std::get<0>(bezout), 1);
+  EXPECT_EQ(static_cast<long long>(std::get<1>(bezout)) + static_cast<long long>(std::get<2>(bezout)) * smallest, 1);
+  EXPECT_EQ(Ring::extendedGreatestCommonDivisor(12, 18), std::make_tuple(6, -1, 1));
+}
+
+// A default-built mapping of static extents has the stride of those extents (every row was row 0).
+TEST(MATHKIT_FIXES, entity_hessian_layout_of_static_extents_has_their_stride)
+{
+  std::array<double, 9> buffer{};
+  std::mdspan<double, std::extents<std::size_t, 3, 3>, layout_entity_hessian> hessian(buffer.data());
+  EXPECT_EQ(hessian.mapping().required_span_size(), 9uz);
+  hessian[1, 2] = 5.0;
+  EXPECT_EQ(buffer[5], 5.0);
+  EXPECT_EQ(buffer[2], 0.0);
+
+  // extents that are not square stay inside their span
+  const layout_entity_hessian::mapping<std::dextents<std::size_t, 2>> rectangular(std::dextents<std::size_t, 2>(2, 3));
+  EXPECT_EQ(rectangular.required_span_size(), 6uz);
+  EXPECT_EQ(rectangular(1, 2), 5uz);
+}

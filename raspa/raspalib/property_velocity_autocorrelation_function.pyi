@@ -1,5 +1,23 @@
 import collections.abc
 
+class VelocityAutoCorrelationFunctionData:
+    """One point of a velocity autocorrelation function: its time, the values (``xyz``: the total, ``x``, ``y``, ``z``:
+    the components) and the number of samples it is the average of."""
+
+    @property
+    def time(self) -> float: ...
+    @property
+    def xyz(self) -> float: ...
+    @property
+    def x(self) -> float: ...
+    @property
+    def y(self) -> float: ...
+    @property
+    def z(self) -> float: ...
+    @property
+    def number_of_samples(self) -> float: ...
+
+
 class PropertyVelocityAutoCorrelationFunction:
     """
     Configure and access velocity-autocorrelation sampling in RASPA.

@@ -177,9 +177,13 @@ std::pair<double, double> PropertyLoading::averageMoleFraction(std::size_t comp)
   {
     throw std::out_of_range("PropertyLoading: no such component\n");
   }
+  // (a block of an empty box has no mole fraction: left out of the error, where a zero was a sample of it)
   return statistics(
-      [comp](const LoadingData &data)
-      { return data.totalNumberOfMolecules > 0.0 ? data.numberOfMolecules[comp] / data.totalNumberOfMolecules : 0.0; });
+      [comp](const LoadingData &data) -> std::optional<double>
+      {
+        if (!(data.totalNumberOfMolecules > 0.0)) return std::nullopt;
+        return data.numberOfMolecules[comp] / data.totalNumberOfMolecules;
+      });
 }
 
 // The loadings (with a framework) or the densities (without one) of the text statistics, per component.
@@ -259,6 +263,10 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
 std::pair<double, double> PropertyLoading::averageExcessLoadingNumberOfMolecules(std::size_t comp,
                                                                                 double amountOfExcessMolecules) const
 {
+  if (comp >= zeroSample.numberOfMolecules.size())
+  {
+    throw std::out_of_range("PropertyLoading: no such component\n");
+  }
   return statistics([this, comp, amountOfExcessMolecules](const LoadingData &data)
                     { return data.numberOfMolecules[comp] - excessMolecules(amountOfExcessMolecules, data); });
 }

@@ -44,6 +44,12 @@ Thermostat::Thermostat(double temperature, double timeStep,
   {
     throw std::runtime_error("Thermostat: the time-scale parameter must be a finite positive number\n");
   }
+  setYoshidaSuzukiWeights();
+}
+
+void Thermostat::setYoshidaSuzukiWeights()
+{
+  w.assign(numberOfYoshidaSuzukiSteps, 0.0);
   switch (numberOfYoshidaSuzukiSteps)
   {
     case 1:
@@ -97,6 +103,13 @@ void Thermostat::refreshDegreesOfFreedom(std::size_t newTranslationalDegreesOfFr
       std::min(newTranslationalCenterOfMassConstraint, newTranslationalDegreesOfFreedom);
   const std::size_t effectiveTranslationalDegreesOfFreedom =
       translationalDegreesOfFreedom - translationalCenterOfMassConstraint;
+
+  // a default-built thermostat has no chain: its first element was written all the same
+  if (thermostatChainLength == 0 || thermostatMassTranslation.size() != thermostatChainLength ||
+      thermostatMassRotation.size() != thermostatChainLength)
+  {
+    throw std::runtime_error("Thermostat: the thermostat has no chain (it was built without settings)\n");
+  }
 
   thermostatDegreesOfFreedomTranslation[0] =
       static_cast<double>(effectiveTranslationalDegreesOfFreedom) * Units::KB * temperature;

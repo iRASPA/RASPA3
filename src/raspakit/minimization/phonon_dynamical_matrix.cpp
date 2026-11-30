@@ -317,7 +317,11 @@ std::vector<std::complex<double>> ewaldReciprocalCartesianMatrix(const System& s
                                          static_cast<double>(kz) * cStar);
         const double3 qVector = kCartesian + gVector;
         const double qSquared = double3::dot(qVector, qVector);
-        if (qSquared < 1.0e-12 || qSquared >= reciprocalCutOffSquared)
+        // q = 0 (Gamma, or k on a reciprocal lattice vector) has no term. Asked of the indices, within rounding:
+        // the term of a small k is of order one, whatever its length (it is the macroscopic field that splits
+        // the longitudinal from the transverse optical modes), and an absolute bound of 1e-12 on |q|^2 dropped
+        // it for every k below 1e-6 per Angstrom.
+        if (nx * nx + ny * ny + nz * nz < 1.0e-24 || !(qSquared > 0.0) || qSquared >= reciprocalCutOffSquared)
         {
           continue;
         }

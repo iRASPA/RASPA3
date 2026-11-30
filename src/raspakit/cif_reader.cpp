@@ -136,6 +136,9 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
       }
       else if (keyword.starts_with(std::string("data_")))
       {
+        // One structure is read: the first data block that has atoms. Read on to the end of the file, the atoms
+        // and symmetry operations of every later block were added to it, in the cell of the last one.
+        if (!cif_reader.fractionalAtoms.empty()) break;
         cif_reader.parseName(keyword);
       }
       else if (keyword.starts_with(std::string("loop_")))

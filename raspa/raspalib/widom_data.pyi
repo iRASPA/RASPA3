@@ -6,11 +6,7 @@ class WidomData:
     quantities derived from Widom sampling.
     """
 
-    def __init__(self) -> None:
-        ...
-        """
-        Initialize a :class:`WidomData`.
-        """
+    # (no constructor: the objects are made by the library)
     @property
     def total(self) -> float:
         """Return the total Widom-derived quantity."""

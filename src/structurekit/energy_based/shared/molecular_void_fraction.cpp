@@ -70,7 +70,11 @@ MolecularVoidFraction MolecularVoidFraction::fromGrid(const MolecularEnergyGrid 
                     Units::AvogadroConstant);
   if (density > 0.0)
   {
-    result.henryCoefficient = result.boltzmannAverage / (Units::MolarGasConstant * temperature * density);
+    // (a saturated average divided by an R T rho below one is past the largest double: held there)
+    const double scale = Units::MolarGasConstant * temperature * density;
+    result.henryCoefficient = result.boltzmannAverage < std::numeric_limits<double>::max() * std::min(scale, 1.0)
+                                  ? result.boltzmannAverage / scale
+                                  : std::numeric_limits<double>::max();
   }
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;

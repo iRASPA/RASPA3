@@ -53,12 +53,12 @@ class PropertyLambdaProbabilityHistogram():
         ...
 
     @property
-    def occupancy_count(self) -> float:
+    def occupancy_count(self) -> int:
         """Return the counted number of occupied histogram samples."""
         ...
 
     @property
-    def occupancy_total(self) -> float:
+    def occupancy_total(self) -> int:
         """Return the total occupancy accumulator for normalization."""
         ...
 

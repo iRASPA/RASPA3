@@ -99,6 +99,12 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
 {
   std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
 
+  // (a cell without atoms: the clearance of its points is unbounded, and no diameter comes out of it)
+  if (structure.positions.empty())
+  {
+    throw std::runtime_error("BruteForceDiameters: the structure has no atoms\n");
+  }
+
   BruteForceDiameters self;
   self.spacing = voxels.spacing;
   self.numberOfVoidVoxels = voxels.numberOfVoidVoxels;

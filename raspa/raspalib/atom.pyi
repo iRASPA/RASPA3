@@ -40,6 +40,15 @@ class Atom():
         """
 
     @property
+    def position(self) -> tuple[float, float, float]:
+        """The position of the atom [Å]."""
+        ...
+
+    @position.setter
+    def position(self, value: tuple[float, float, float]) -> None:
+        ...
+
+    @property
     def charge(self) -> float:
         """The charge of the atom [e]."""
         ...

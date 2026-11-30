@@ -412,7 +412,13 @@ void ParallelTemperingMolecularDynamics::prepareReplicaMolecularDynamicsStage(st
                                       system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(),
                                       &system.forceField, system.spanOfGroupData(),
                                       system.spanOfFrameworkGroupData());
-    // a configuration read with its velocities starts from those
+    // A configuration read with its velocities starts from those, where they still belong to it: not after the
+    // Monte Carlo cycles of the initialization, and not on a ladder, whose replicas would all start with the
+    // velocities of the one temperature the file was written at.
+    if (systems.size() > 1uz || numberOfPreInitializationCycles + numberOfInitializationCycles > 0uz)
+    {
+      system.initialVelocities.clear();
+    }
     system.applyInitialVelocities();
     // Only a conserved momentum can be removed, and then its degrees of freedom go with it, with or without a
     // thermostat. Lab-fixed atoms or an external field exert a net force, and a single molecule would freeze.
@@ -1055,6 +1061,11 @@ void ParallelTemperingMolecularDynamics::writeReplicaFinalReports(std::vector<Ru
     replicaJsons[replicaId]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
+    // (as the text report of the driver and the JSON of the Monte Carlo driver)
+    replicaJsons[replicaId]["properties"]["averageEnthalpy"] =
+        system.averageEnthalpiesOfAdsorption.jsonAveragesStatistics(system.swappableComponents, system.components);
+    replicaJsons[replicaId]["properties"]["averagePartialMolarProperties"] =
+        system.averagePartialMolarProperties.jsonAveragesStatistics(system.swappableComponents, system.components);
 
     std::ofstream json(replicaJsonFileNames[replicaId]);
     json << replicaJsons[replicaId].dump(4);

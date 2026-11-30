@@ -263,7 +263,20 @@ Interactions::PolarizationDerivatives Interactions::computePolarizationDerivativ
             centerOfMass +=
                 component.definedAtoms[localAtom].second * moleculeAtoms[molecule.atomIndex + localAtom].position;
           }
-          centerOfMass = centerOfMass / group.mass;
+          if (group.mass > 0.0)
+          {
+            centerOfMass = centerOfMass / group.mass;
+          }
+          else if (!group.atoms.empty())
+          {
+            // (a massless group at its geometric centre, as Minimization::RigidDerivativeCache)
+            centerOfMass = double3{};
+            for (const std::size_t localAtom : group.atoms)
+            {
+              centerOfMass += moleculeAtoms[molecule.atomIndex + localAtom].position;
+            }
+            centerOfMass = centerOfMass / static_cast<double>(group.atoms.size());
+          }
           for (const std::size_t localAtom : group.atoms)
           {
             const std::size_t index = molecule.atomIndex + localAtom;

@@ -105,12 +105,16 @@ double3 rigidBodyCenterOfMass(const System& system, const RigidBodyDofInfo& body
     const FrameworkGroup& group = framework.groups[body.groupIndex];
     const std::span<const Atom> atoms = system.spanOfFrameworkAtoms();
     double3 weighted{};
+    double3 centre{};
     double mass{};
     for (std::size_t k = 0; k != group.atoms.size(); ++k)
     {
       weighted += group.atomMasses[k] * atoms[group.atoms[k]].position;
+      centre += atoms[group.atoms[k]].position;
       mass += group.atomMasses[k];
     }
+    // (a group of massless sites has no centre of mass: its geometric centre, where 0 / 0 was a NaN)
+    if (!(mass > 0.0)) return group.atoms.empty() ? centre : centre / static_cast<double>(group.atoms.size());
     return weighted / mass;
   }
 
@@ -123,13 +127,16 @@ double3 rigidBodyCenterOfMass(const System& system, const RigidBodyDofInfo& body
   const Fragment& group = component.fragmentGraph.fragments[body.groupIndex];
   const std::span<const Atom> atoms = system.spanOfMoleculeAtoms().subspan(molecule.atomIndex, molecule.numberOfAtoms);
   double3 weighted{};
+  double3 centre{};
   double mass{};
   for (const std::size_t atom : group.atoms)
   {
     const double atomMass = component.definedAtoms[atom].second;
     weighted += atomMass * atoms[atom].position;
+    centre += atoms[atom].position;
     mass += atomMass;
   }
+  if (!(mass > 0.0)) return group.atoms.empty() ? centre : centre / static_cast<double>(group.atoms.size());
   return weighted / mass;
 }
 

@@ -1109,6 +1109,18 @@ struct DriverOfGivenSystems : Driver
 
   std::vector<nanobind::object> givenSystems;
 
+  // Whether 'setup' (or 'run', or a restart) has prepared the driver. Without output files the stages had no
+  // way to tell: they ran with ideal-gas weights of one, no Ewald or grid initialization and none of the checks.
+  bool prepared{false};
+  void requirePrepared(const char* stage) const
+  {
+    if (!prepared)
+    {
+      throw std::runtime_error(std::format("'{}' needs a driver that was set up: call 'setup' first (or 'run', "
+                                           "which runs every stage)", stage));
+    }
+  }
+
   void copyOut()
   {
     if (givenSystems.size() != this->systems.size()) return;
@@ -1243,6 +1255,12 @@ void bindDriver(nanobind::module_& m, const char* name)
     for (const nanobind::object& item : given)
     {
       copies.push_back(nanobind::cast<const System&>(item));
+      // (the components of a system are live objects: a move switched on through them after the system was built
+      // has no fractional molecule, and addressed one past the atoms)
+      if (const std::optional<std::string> reason = copies.back().missingFractionalMoleculeReason())
+      {
+        throw std::invalid_argument(*reason);
+      }
       if (!copies.back().hasNumberOfBlocks(number_of_blocks)) copies.back().setNumberOfBlocks(number_of_blocks);
 
       // The analyses of the molecules that the components ask for (their histograms, shape, backbone statistics and
@@ -1266,7 +1284,11 @@ void bindDriver(nanobind::module_& m, const char* name)
                                                       component.moleculeBackboneSettings.has_value() ||
                                                       component.endToEndACFSettings.has_value();
                                              });
-      if (asked)
+      // a system that comes back from an earlier driver brings what that driver sampled: made again here, a
+      // continuation started its histograms and correlation functions from nothing (the MSD above is kept likewise)
+      const bool sampled = system.propertyMoleculeProperties.has_value() || system.propertyMoleculeShape.has_value() ||
+                           system.propertyMoleculeBackbone.has_value() || system.propertyEndToEndACF.has_value();
+      if (asked && !sampled)
       {
         try
         {
@@ -1302,9 +1324,11 @@ void bindDriver(nanobind::module_& m, const char* name)
 
   auto step = [&driver](const char* pythonName, void (Driver::*function)())
   {
-    driver.def(pythonName, [function](Bound& d)
+    const bool prepares = std::string_view(pythonName) != "tear_down";
+    driver.def(pythonName, [function, prepares](Bound& d)
                {
                  (d.*function)();
+                 if (prepares) d.prepared = true;
                  d.copyOut();
                });
   };
@@ -1312,8 +1336,9 @@ void bindDriver(nanobind::module_& m, const char* name)
   {
     driver.def(
         pythonName,
-        [function](Bound& d, std::optional<CallBack> call_back_function, std::size_t call_back_every)
+        [function, pythonName](Bound& d, std::optional<CallBack> call_back_function, std::size_t call_back_every)
         {
+          d.requirePrepared(pythonName);
           // None, as the type stubs advertise, is no callback (nanobind refused it for a plain std::function)
           (d.*function)(call_back_function.has_value() ? std::move(call_back_function.value()) : CallBack([]() {}),
                         call_back_every);
@@ -1407,6 +1432,7 @@ void bindDriver(nanobind::module_& m, const char* name)
         }
         if (d.outputToFiles) d.createOutputFiles();
         d.createInterpolationGrids();
+        d.prepared = true;
         d.copyOut();
       },
       nanobind::arg("file_name") = "restart_data.bin",
@@ -1416,7 +1442,11 @@ void bindDriver(nanobind::module_& m, const char* name)
   // a single cycle does not copy out: the phases and 'tear_down' do
   if constexpr (requires(Driver d) { d.performCycle(); })
   {
-    driver.def("cycle", [](Bound& d) { d.performCycle(); });
+    driver.def("cycle", [](Bound& d)
+               {
+                 d.requirePrepared("cycle");
+                 d.performCycle();
+               });
   }
 
   driver.def_prop_ro(
@@ -1475,9 +1505,32 @@ EXPAND_MODULE(MODULE_NAME)
         .def_rw("fugacity_coefficient", &EquationOfState::FluidResult::fugacityCoefficient)
         .def_rw("fluid_state", &EquationOfState::FluidResult::fluidState);
 
-    eos.def(nanobind::init<EquationOfState::Type, EquationOfState::MixingRules,
-                  double, double, const SimulationBox &, double,
-                  std::vector<Component> &>())
+    // The components are the caller's objects: bound as a 'std::vector<Component>&' the list was copied, the
+    // fugacity coefficients and excess molecules were written to the copy, and the copy was dropped.
+    eos.def(
+        "__init__",
+        [](EquationOfState* self, EquationOfState::Type type, EquationOfState::MixingRules rules, double temperature,
+           double pressure, const SimulationBox& box, double heliumVoidFraction, nanobind::list given)
+        {
+          std::vector<Component> components;
+          for (nanobind::handle item : given) components.push_back(nanobind::cast<const Component&>(item));
+          new (self) EquationOfState(type, rules, temperature, pressure, box, heliumVoidFraction, components);
+          std::size_t index = 0;
+          for (nanobind::handle item : given)
+          {
+            Component& component = nanobind::cast<Component&>(item);
+            component.fugacityCoefficient = components[index].fugacityCoefficient;
+            component.amountOfExcessMolecules = components[index].amountOfExcessMolecules;
+            component.bulkFluidDensity = components[index].bulkFluidDensity;
+            component.compressibility = components[index].compressibility;
+            ++index;
+          }
+        },
+        nanobind::arg("type"), nanobind::arg("mixing_rules"), nanobind::arg("temperature"),
+        nanobind::arg("pressure"), nanobind::arg("simulation_box"), nanobind::arg("helium_void_fraction"),
+        nanobind::arg("components"),
+        "Computes the fugacity coefficients and excess molecules of the given components, and sets them on those "
+        "components (a coefficient a component already has is kept).")
        .def_static("compute_fluid_properties", &EquationOfState::computeFluidProperties,
          nanobind::arg("temperature"), 
          nanobind::arg("pressure"),
@@ -2824,8 +2877,18 @@ EXPAND_MODULE(MODULE_NAME)
               c.setStartingBead(bead);
             },
             "The atom the growth of the molecule starts from.")
-        .def_rw("ideal_gas_rosenbluth_weight", &Component::idealGasRosenbluthWeight,
-                nanobind::for_setter(nanobind::arg("value").none()),
+        .def_prop_rw(
+            "ideal_gas_rosenbluth_weight", [](const Component& c) { return c.idealGasRosenbluthWeight; },
+            [](Component& c, std::optional<double> weight)
+            {
+              // (the moves take its logarithm and divide by it)
+              if (weight.has_value() && (!isFiniteValue(*weight) || !(*weight > 0.0)))
+              {
+                throw std::invalid_argument("ideal_gas_rosenbluth_weight must be a finite positive number");
+              }
+              c.idealGasRosenbluthWeight = weight;
+            },
+            nanobind::for_setter(nanobind::arg("value").none()),
                 "The Rosenbluth weight of the isolated molecule [-]; None computes it at the start of the run.")
         .def_prop_rw(
             "ideal_gas_rosenbluth_weight_tolerance",
@@ -3873,7 +3936,7 @@ EXPAND_MODULE(MODULE_NAME)
       .def_ro("number_of_molecules_per_component", &System::numberOfMoleculesPerComponent)
       .def_ro("mc_moves_statistics", &System::mc_moves_statistics)
       .def_ro("loadings", &System::loadings)
-      .def_rw("average_loadings", &System::averageLoadings)
+      .def_ro("average_loadings", &System::averageLoadings)
       .def_ro("average_energies", &System::averageEnergies)
       .def_ro("average_pressure", &System::averagePressure)
       .def_ro("thermostat", &System::thermostat)
@@ -3948,8 +4011,8 @@ EXPAND_MODULE(MODULE_NAME)
       .def_ro("write_lammps_data", &System::writeLammpsData)
       .def_ro("property_volume_evolution", &System::propertyVolumeEvolution)
       .def_ro("property_conserved_energy_evolution", &System::propertyConservedEnergyEvolution)
-      .def_rw("average_enthalpies_of_adsorption", &System::averageEnthalpiesOfAdsorption)
-      .def_rw("average_partial_molar_properties", &System::averagePartialMolarProperties)
+      .def_ro("average_enthalpies_of_adsorption", &System::averageEnthalpiesOfAdsorption)
+      .def_ro("average_partial_molar_properties", &System::averagePartialMolarProperties)
       // read only: the atoms are kept in step with their dynamics, molecules and groups
       .def_ro("atom_data", &System::atomData)
       .def_rw("translational_degrees_of_freedom", &System::translationalDegreesOfFreedom)
@@ -3964,7 +4027,7 @@ EXPAND_MODULE(MODULE_NAME)
           "external_pressure_diagonal", [](const System& s) { return s.input_pressureTensorDiagonal; },
           [](System& s, double3 pressure)
           {
-            if (!std::isfinite(pressure.x) || !std::isfinite(pressure.y) || !std::isfinite(pressure.z))
+            if (!isFiniteValue(pressure.x) || !isFiniteValue(pressure.y) || !isFiniteValue(pressure.z))
             {
               throw std::invalid_argument("System.external_pressure_diagonal: the pressures must be finite");
             }
@@ -3976,6 +4039,21 @@ EXPAND_MODULE(MODULE_NAME)
             {
               s.input_pressure = pressure.x;
               s.pressure = pressure.x / Units::PressureConversionFactor;
+              // what follows the pressure follows it here too: the barostat's set point, and (for a pressure
+              // an equation of state takes) the fugacity coefficients and excess molecules of the fluid
+              if (s.thermobarostat.has_value()) s.thermobarostat->pressure = s.pressure;
+              if (pressure.x >= 0.0)
+              {
+                // (a coefficient that was computed, not given, is computed again)
+                for (Component& component : s.components)
+                {
+                  if (!component.fugacityCoefficientGiven) component.fugacityCoefficient = std::nullopt;
+                }
+                s.equationOfState = EquationOfState(EquationOfState::Type::PengRobinson,
+                                                    EquationOfState::MixingRules::VanDerWaals, s.temperature,
+                                                    s.input_pressure, s.simulationBox, s.heliumVoidFraction,
+                                                    s.components);
+              }
             }
           },
           "The external pressure along x, y and z [Pa], for the volume moves. Three equal values are the hydrostatic "

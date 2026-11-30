@@ -75,6 +75,31 @@ static bool pinsFixedLambda(const Component &component, Component::FixedLambdaCo
   return component.fixedLambdaBin.has_value() && component.fixedLambdaCoordinate == coordinate;
 }
 
+std::optional<std::string> System::missingFractionalMoleculeReason() const
+{
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    const MCMoveProbabilities &moves = components[i].mc_moves_probabilities;
+    auto enabled = [&](Move::Types move) { return moves.getProbability(move) > 0.0; };
+    const bool missingGC = (enabled(Move::Types::SwapCFCMC) || enabled(Move::Types::WidomCFCMC) ||
+                            enabled(Move::Types::SwapCBCFCMC) || enabled(Move::Types::WidomCBCFCMC)) &&
+                           numberOfGCFractionalMoleculesPerComponent_CFCMC[i] == 0;
+    const bool missingGibbsSwap = (enabled(Move::Types::GibbsSwapCFCMC) || enabled(Move::Types::GibbsSwapCBCFCMC)) &&
+                                  numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[i] == 0;
+    const bool missingGibbs =
+        (enabled(Move::Types::GibbsConventionalCFCMC) || enabled(Move::Types::GibbsConventionalCBCFCMC)) &&
+        numberOfGibbsFractionalMoleculesPerComponent_CFCMC[i] == 0;
+    if (missingGC || missingGibbsSwap || missingGibbs)
+    {
+      return std::format(
+          "component '{}' enables a fractional-molecule (CFCMC) move, but the system was built without its "
+          "fractional molecule: set the move probabilities of a component before the system is created",
+          components[i].name);
+    }
+  }
+  return std::nullopt;
+}
+
 void System::determineFractionalComponents()
 {
   for (std::size_t i = 0; i < components.size(); ++i)

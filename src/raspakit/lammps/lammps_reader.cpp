@@ -1235,7 +1235,14 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
       }
       // a FIXED term holds a length or an angle and no energy: the energy units (eV under 'units metal') do not apply,
       // and scaling turned a 1.54 A bond into 35.5 A
-      if (term->type != "FIXED") scaleEnergies(*term, energyIndices, unitFactor);
+      // (the quartic form of bond_style class2 has three force constants, K2 K3 K4 at 0, 2 and 3: with the first
+      // alone, as for a harmonic bond, its cubic and quartic constants stayed in eV)
+      static constexpr std::array<std::size_t, 3> quarticEnergy{0, 2, 3};
+      if (term->type != "FIXED")
+      {
+        scaleEnergies(*term, term->type == "CFF_QUARTIC" ? std::span<const std::size_t>(quarticEnergy) : energyIndices,
+                      unitFactor);
+      }
       if (!term->note.empty()) result.warnings.push_back(std::format("[LAMMPS reader] {} type {}: {}", label, type, term->note));
       converted[type] = *term;
     }

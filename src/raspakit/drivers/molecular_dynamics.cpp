@@ -1036,6 +1036,9 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
   {
     system.precomputeTotalRigidEnergy();
     system.runningEnergies = system.computeTotalEnergies();
+    // The Monte Carlo moves of this stage displace, rotate and regrow the molecules: velocities read with the
+    // starting configuration no longer belong to it, and the equilibration draws them anew.
+    if (numberOfPreInitializationCycles > 0uz) system.initialVelocities.clear();
   }
 
   for (currentCycle = 0uz; currentCycle < numberOfPreInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
@@ -1128,6 +1131,9 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
   {
     system.precomputeTotalRigidEnergy();
     system.runningEnergies = system.computeTotalEnergies();
+    // The Monte Carlo moves of this stage displace, rotate and regrow the molecules: velocities read with the
+    // starting configuration no longer belong to it, and the equilibration draws them anew.
+    if (numberOfInitializationCycles > 0uz) system.initialVelocities.clear();
   }
 
   for (currentCycle = 0uz; currentCycle < numberOfInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)

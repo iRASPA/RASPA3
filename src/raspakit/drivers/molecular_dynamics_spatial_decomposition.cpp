@@ -654,6 +654,8 @@ void MolecularDynamicsSpatialDecomposition::createOutputFiles()
 {
   const std::ios::openmode mode = (simulationStage != SimulationStage::Uninitialized) ? std::ios::app : std::ios::out;
 
+  // a second call replaces the streams: appended ones were never indexed
+  streams.clear();
   std::filesystem::create_directories("output");
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -902,6 +904,9 @@ void MolecularDynamicsSpatialDecomposition::preInitialize()
   {
     system.precomputeTotalRigidEnergy();
     system.runningEnergies = system.computeTotalEnergies();
+    // The Monte Carlo moves of this stage displace, rotate and regrow the molecules: velocities read with the
+    // starting configuration no longer belong to it, and the equilibration draws them anew.
+    if (numberOfPreInitializationCycles > 0uz) system.initialVelocities.clear();
   }
 
   for (currentCycle = 0uz; currentCycle < numberOfPreInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
@@ -976,6 +981,9 @@ void MolecularDynamicsSpatialDecomposition::initialize()
   {
     system.precomputeTotalRigidEnergy();
     system.runningEnergies = system.computeTotalEnergies();
+    // The Monte Carlo moves of this stage displace, rotate and regrow the molecules: velocities read with the
+    // starting configuration no longer belong to it, and the equilibration draws them anew.
+    if (numberOfInitializationCycles > 0uz) system.initialVelocities.clear();
   }
 
   for (currentCycle = 0uz; currentCycle < numberOfInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
@@ -1387,6 +1395,14 @@ void MolecularDynamicsSpatialDecomposition::production()
   {
     ensureEngines();
     goto continueProductionStage;
+  }
+  // 'equilibrate' draws the velocities and sets the masses of the thermostat and barostat chains: without it the
+  // production step divided by masses of zero (as MolecularDynamics::production)
+  if (simulationStage != SimulationStage::Equilibration)
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: 'production' needs 'equilibrate' first (with zero cycles, if none are wanted): it sets "
+        "up the velocities and the thermostat and barostat masses\n");
   }
   simulationStage = SimulationStage::Production;
 

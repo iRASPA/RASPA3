@@ -6,11 +6,7 @@ class RunningEnergy:
     Kelvin.
     """
 
-    def __init__(self) -> None:
-        ...
-        """
-        Initialize a :class:`RunningEnergy`.
-        """
+    # (no constructor: the objects are made by the library)
     def conserved_energy(self) -> float:
         """Return the conserved total energy."""
         ...

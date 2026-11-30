@@ -1,5 +1,23 @@
 import collections.abc
 
+class MeanSquaredDisplacementData:
+    """One point of a mean-squared displacement: its time, the values (``xyz``: the total, ``x``, ``y``, ``z``:
+    the components) and the number of samples it is the average of."""
+
+    @property
+    def time(self) -> float: ...
+    @property
+    def xyz(self) -> float: ...
+    @property
+    def x(self) -> float: ...
+    @property
+    def y(self) -> float: ...
+    @property
+    def z(self) -> float: ...
+    @property
+    def number_of_samples(self) -> float: ...
+
+
 class PropertyMeanSquaredDisplacement:
     """
     Configure and access mean-squared-displacement sampling in RASPA.

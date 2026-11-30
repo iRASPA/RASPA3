@@ -124,7 +124,8 @@ class EquationOfState():
         helium_void_fraction: float,
         components: collections.abc.Sequence[Component],
     ) -> None:
-        """Compute the fugacity coefficients of the components (positional arguments only)."""
+        """Compute the fugacity coefficients and excess molecules of the components and set them on
+        those components (a coefficient a component already has is kept)."""
         ...
 
     @staticmethod

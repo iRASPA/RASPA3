@@ -264,6 +264,8 @@ static void acceptLambdaRescale(System &system, const LambdaRescaleTrial &trial)
 std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::LambdaExchange(RandomNumber &random, System &systemA,
                                                                                 System &systemB)
 {
+  // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
+  if (&systemA == &systemB) return std::nullopt;
   const Move::Types move = Move::Types::ParallelTempering;
 
   const std::optional<std::size_t> tiComponentA = fixedLambdaComponent(systemA);

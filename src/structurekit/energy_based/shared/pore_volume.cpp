@@ -151,7 +151,9 @@ void EnergyPoreVolume::run(const EnergyBackend &backend, const PairInteractions 
     {
       sum += std::exp(-beta * static_cast<double>(this->grid.freeEnergy[v]) - deepest);
     }
-    fraction = std::exp(std::min(deepest + std::log(sum / total), 709.0));
+    // (held at 690, not at the 709 of the largest double: the fraction is multiplied by the volume of the cell
+    // and by the gravimetric factor below, which the largest double times anything above one does not survive)
+    fraction = std::exp(std::min(deepest + std::log(sum / total), 690.0));
   }
   this->boltzmannFraction = fraction;
   this->boltzmannVolume = this->boltzmannFraction * volume;

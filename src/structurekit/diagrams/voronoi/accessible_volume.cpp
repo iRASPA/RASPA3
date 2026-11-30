@@ -30,6 +30,14 @@ VolumeSample sampleAccessibleVolume(const PoreAccessibility& accessibility, std:
       classification = accessibility.classify(accessibility.unitCell.cell * fractional);
       if (!classification.resample) break;
     }
+    // A cell without atoms has no network to decide a point with, and nothing in the way of the probe either:
+    // every point of it is open. (With atoms an undecided point means that no node has room for the probe, and
+    // then neither has the point.)
+    if (classification.resample && accessibility.atomPositions.empty())
+    {
+      ++accessibleCount;
+      continue;
+    }
     if (classification.inside || classification.resample) continue;
     if (classification.accessible)
       ++accessibleCount;

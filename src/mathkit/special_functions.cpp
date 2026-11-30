@@ -182,6 +182,21 @@ bool isNonPositiveInteger(double x) { return x <= 0.0 && x == std::floor(x); }
 // 1 / Gamma(x), zero at the poles of Gamma
 double reciprocalGamma(double x) { return isNonPositiveInteger(x) ? 0.0 : 1.0 / std::tgamma(x); }
 
+// Gamma(n1) Gamma(n2) / (Gamma(d1) Gamma(d2)), zero at a pole of the denominator. The plain product, except
+// where an argument is beyond the range of the gamma function (171.6): there Gamma(c) is an infinity and the
+// reciprocal of Gamma(c - a) zero, and their product, which is of order one, came out as NaN; it is then formed
+// from the logarithms.
+double gammaRatio(double n1, double n2, double d1, double d2)
+{
+  if (isNonPositiveInteger(d1) || isNonPositiveInteger(d2)) return 0.0;
+  const double largest = std::max({std::fabs(n1), std::fabs(n2), std::fabs(d1), std::fabs(d2)});
+  if (largest < 170.0) return std::tgamma(n1) * std::tgamma(n2) * reciprocalGamma(d1) * reciprocalGamma(d2);
+  // (the sign of Gamma(x): negative for x in (-1, 0), (-3, -2), ...)
+  const auto sign = [](double x) { return (x < 0.0 && std::fmod(std::floor(x), 2.0) != 0.0) ? -1.0 : 1.0; };
+  return sign(n1) * sign(n2) * sign(d1) * sign(d2) *
+         std::exp(std::lgamma(n1) + std::lgamma(n2) - std::lgamma(d1) - std::lgamma(d2));
+}
+
 // psi(x) = Gamma'(x) / Gamma(x): reflection for x <= 0, the recurrence up to x >= 10 and the asymptotic series
 double digamma(double x)
 {
@@ -237,10 +252,11 @@ double hypergeometric2F1NearOne(double a, double b, double c, double w)
   const double integerM = std::round(m);
   if (std::fabs(m - integerM) > 1.0e-8)
   {
-    return std::tgamma(c) * std::tgamma(m) * reciprocalGamma(c - a) * reciprocalGamma(c - b) *
-               hypergeometric(a, b, 1.0 - m, w) +
-           std::pow(w, m) * std::tgamma(c) * std::tgamma(-m) * reciprocalGamma(a) * reciprocalGamma(b) *
-               hypergeometric(c - a, c - b, m + 1.0, w);
+    // (a term whose prefactor is zero is left out: its series can be an infinity times that zero)
+    const double first = gammaRatio(c, m, c - a, c - b);
+    const double second = gammaRatio(c, -m, a, b);
+    return (first != 0.0 ? first * hypergeometric(a, b, 1.0 - m, w) : 0.0) +
+           (second != 0.0 ? std::pow(w, m) * second * hypergeometric(c - a, c - b, m + 1.0, w) : 0.0);
   }
   if (integerM >= 0.0)
   {
@@ -281,8 +297,15 @@ double hypergeometric2F1(double a, double b, double c, double z)
     {
       const double smaller = std::min(a, b);
       const double larger = std::max(a, b);
-      if (smaller > 0.0 && c > larger)
+      // (also for c <= the larger one: the second parameter c - b is then negative, and the transformed series
+      // ends, or alternates only in its tail with terms that fall as (1/3)^n; 2F1(60, 60; 55.5; -1/2) = 3.6e-12
+      // came out of the direct series as -120)
+      if (smaller > 0.0)
       {
+        if (isNonPositiveInteger(c - larger))
+        {
+          return std::pow(1.0 - z, -smaller) * hypergeometric(smaller, c - larger, c, z / (z - 1.0));
+        }
         return std::pow(1.0 - z, -smaller) * series_2F1(smaller, c - larger, c, z / (z - 1.0));
       }
     }
@@ -297,7 +320,7 @@ double hypergeometric2F1(double a, double b, double c, double z)
     // Gamma(c) Gamma(a+b-c) / (Gamma(a) Gamma(b)) (of -Gamma(c) log(1-z) / (Gamma(a) Gamma(b)) for c - a - b = 0)
     // (with the reciprocals of the gamma functions below, which are zero at their poles: for c - a or c - b a
     // non-positive integer the value is zero, where the division by the gamma function at its pole gave a NaN)
-    if (mu > 0.0) return std::tgamma(c) * std::tgamma(mu) * reciprocalGamma(c - a) * reciprocalGamma(c - b);
+    if (mu > 0.0) return gammaRatio(c, mu, c - a, c - b);
     const double prefactor = std::tgamma(c) * (mu < 0.0 ? std::tgamma(-mu) : 1.0) / (std::tgamma(a) * std::tgamma(b));
     return std::copysign(std::numeric_limits<double>::infinity(), prefactor);
   }

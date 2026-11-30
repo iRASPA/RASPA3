@@ -47,6 +47,12 @@ import potential_coulomb_real_space;
 import scanner;
 import characterset;
 import units;
+import property_loading;
+import elastic_tensor;
+import sksymmetrycell;
+import mc_moves_gibbs_swap_multi_trial_cbmc;
+import mc_moves_gibbs_identity_change;
+import mc_moves_lambda_exchange;
 
 // A light rigid body whose moments lie between the zero thresholds of the two counts: the inverse inertia zeroes an
 // axis below max(1e-2, S) * 1e-5, and the degrees of freedom were counted against S * 1e-5, or against 1e-5 when the
@@ -695,4 +701,110 @@ TEST(SIMULATION_SETUP_FIXES, scanner_reads_lines_ended_by_a_carriage_return)
   std::string line{};
   while (scanner.scanLine(line)) lines.push_back(line);
   EXPECT_EQ(lines, (std::vector<std::string>{"first", "second", "third", "fourth"}));
+}
+
+// One system paired with itself is not a pair of boxes: both ends of a cross-system move would act on the same
+// molecule storage (the single-box drivers pass the pair (system, system)).
+TEST(SIMULATION_SETUP_FIXES, cross_system_moves_leave_a_system_paired_with_itself_alone)
+{
+  RandomNumber random(5);
+  {
+    System system = makeGibbsTestSystem({Move::Types::GibbsSwapMultiTrialCBMC});
+    const std::size_t molecules = system.numberOfMoleculesPerComponent[0];
+    for (std::size_t attempt = 0uz; attempt < 20uz; ++attempt)
+    {
+      EXPECT_FALSE(MC_Moves::GibbsSwapMoveMultiTrialCBMC(random, system, system, 0uz).has_value());
+    }
+    EXPECT_EQ(system.numberOfMoleculesPerComponent[0], molecules);
+  }
+  {
+    System system = makeGibbsTestSystem({Move::Types::GibbsIdentityChangeCBMC, Move::Types::GibbsIdentityChangeCBMC});
+    EXPECT_FALSE(MC_Moves::GibbsIdentityChangeMove_CBMC(random, system, system, 0uz).has_value());
+  }
+  {
+    // an odd number of sample points: at the middle bin the complementarity of the two lambdas held for the
+    // system with itself
+    System system = makeGibbsTestSystem({Move::Types::GibbsConventionalCFCMC});
+    EXPECT_FALSE(MC_Moves::GibbsConventionalCFCMCMove(random, system, system, 0uz).has_value());
+  }
+  {
+    System system = makeGibbsTestSystem({Move::Types::Translation});
+    EXPECT_FALSE(MC_Moves::LambdaExchange(random, system, system).has_value());
+  }
+}
+
+// The three-argument constructor holds the Yoshida-Suzuki weights (left at zero, every sub-step of the chain was
+// multiplied by zero), and refuses a time scale that is not positive.
+TEST(SIMULATION_SETUP_FIXES, thermostat_settings_hold_their_yoshida_suzuki_weights)
+{
+  for (const std::size_t steps : {1uz, 3uz, 5uz, 7uz, 9uz})
+  {
+    const Thermostat thermostat(3, steps, 0.15);
+    double sum = 0.0;
+    for (const double weight : thermostat.w) sum += weight;
+    EXPECT_NEAR(sum, 1.0, 1.0e-12);
+  }
+  EXPECT_THROW(Thermostat(3, 5, 0.0), std::runtime_error);
+  EXPECT_THROW(Thermostat(3, 5, -1.0), std::runtime_error);
+}
+
+// The size of a pair is where its potential crosses zero: for the 9-6 and exp-6 forms, whose length is the position
+// of the minimum, a fixed fraction of that length.
+TEST(SIMULATION_SETUP_FIXES, size_parameter_is_the_zero_crossing_of_the_potential)
+{
+  EXPECT_NEAR(VDWParameters(100.0, 3.0).sizeParameter(), 3.0, 1.0e-12);
+  const double cff = VDWParameters(100.0, 4.0, VDWParameters::Type::CFFEpsilonSigma).sizeParameter();
+  EXPECT_NEAR(2.0 * std::pow(4.0 / cff, 9) - 3.0 * std::pow(4.0 / cff, 6), 0.0, 1.0e-10);
+  const double mm3 = VDWParameters(100.0, 4.0, VDWParameters::Type::MM3).sizeParameter();
+  EXPECT_NEAR(1.84e5 * std::exp(-12.0 * mm3 / 4.0) - 2.25 * std::pow(4.0 / mm3, 6), 0.0, 1.0e-8);
+}
+
+// An average without samples has no fluid in it: its excess loading is zero.
+TEST(SIMULATION_SETUP_FIXES, excess_molecules_of_an_empty_average_are_zero)
+{
+  PropertyLoading loading(5, 1);
+  loading.excessReferenceVolume = 1000.0;
+  LoadingData empty(1);
+  EXPECT_EQ(loading.excessMolecules(2.5, empty), 0.0);
+  LoadingData sampled(1);
+  sampled.volume = 500.0;
+  EXPECT_NEAR(loading.excessMolecules(2.5, sampled), 1.25, 1.0e-12);
+  EXPECT_THROW(static_cast<void>(loading.averageExcessLoadingNumberOfMolecules(3, 2.5)), std::out_of_range);
+}
+
+// An indefinite stiffness is invertible, and its compliance can have a zero where a modulus divides by it.
+TEST(SIMULATION_SETUP_FIXES, elastic_moduli_of_an_indefinite_stiffness_are_finite)
+{
+  std::array<double, 36> stiffness{};
+  // C11 = C22 = 0 with C12 = 1: the compliance has S11 = S22 = 0
+  elasticAt(stiffness, 0, 1) = 1.0;
+  elasticAt(stiffness, 1, 0) = 1.0;
+  for (std::size_t i = 2; i < 6; ++i) elasticAt(stiffness, i, i) = 1.0;
+  const ElasticDerivedProperties properties = deriveElasticProperties(stiffness);
+  ASSERT_TRUE(properties.complianceAvailable);
+  for (const double modulus : properties.youngModuli) EXPECT_TRUE(std::isfinite(modulus));
+  for (const double ratio : properties.poissonRatios) EXPECT_TRUE(std::isfinite(ratio));
+  EXPECT_TRUE(std::isfinite(properties.bulkModulusReuss));
+  EXPECT_TRUE(std::isfinite(properties.shearModulusReuss));
+  EXPECT_EQ(properties.youngModuli[0], 0.0);
+  EXPECT_NEAR(properties.youngModuli[2], 1.0, 1.0e-12);
+}
+
+// The free angle of a monoclinic cell is that of the unique axis of its setting.
+TEST(SIMULATION_SETUP_FIXES, idealized_monoclinic_cell_keeps_the_angle_of_its_unique_axis)
+{
+  const double angle = 100.0 * std::numbers::pi / 180.0;
+  const double right = 0.5 * std::numbers::pi;
+  // point group 5 (2/m) has the monoclinic holohedry
+  SKSymmetryCell uniqueC =
+      SKSymmetryCell::createFromUnitCell(double3x3::fromCellParameters(5.0, 6.0, 7.0, right, right, angle));
+  EXPECT_NEAR(uniqueC.idealized(5, "c1").gamma(), angle, 1.0e-10);
+  EXPECT_NEAR(uniqueC.idealized(5, "-c2").gamma(), angle, 1.0e-10);
+  SKSymmetryCell uniqueA =
+      SKSymmetryCell::createFromUnitCell(double3x3::fromCellParameters(5.0, 6.0, 7.0, angle, right, right));
+  EXPECT_NEAR(uniqueA.idealized(5, "a1").alpha(), angle, 1.0e-10);
+  SKSymmetryCell uniqueB =
+      SKSymmetryCell::createFromUnitCell(double3x3::fromCellParameters(5.0, 6.0, 7.0, right, angle, right));
+  EXPECT_NEAR(uniqueB.idealized(5, "b1").beta(), angle, 1.0e-10);
+  EXPECT_NEAR(uniqueB.idealized(5, "").beta(), angle, 1.0e-10);
 }

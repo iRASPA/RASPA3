@@ -1242,6 +1242,12 @@ InputReader::InputReader(const std::string inputFile)
           std::format("[Input reader]: {} not a valid simulation type", simulationTypeString, parsed_data.dump()));
     }
   }
+  else
+  {
+    // without it nothing was read: the program ran no cycles on no systems and ended as a success
+    throw std::runtime_error("[Input reader]: 'SimulationType' is missing or is not a string (\"MonteCarlo\", "
+                             "\"MolecularDynamics\", ...)\n");
+  }
 }
 
 void InputReader::parseFitting([[maybe_unused]] const nlohmann::basic_json<nlohmann::raspa_map>& parsed_data) {}
@@ -4075,6 +4081,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             std::string component_name = jsonComponents[systemId][i].name;
             if (!restart_data["Velocities"].contains(component_name)) continue;
             restart_velocities[i] = restart_data["Velocities"][component_name].get<std::vector<double3>>();
+            for (const double3& velocity : restart_velocities[i])
+            {
+              if (!isFiniteValue(velocity.x) || !isFiniteValue(velocity.y) || !isFiniteValue(velocity.z))
+              {
+                throw std::runtime_error(std::format(
+                    "[Input reader]: 'Velocities' of component '{}' in the restart file holds a value that is "
+                    "not finite\n", component_name));
+              }
+            }
             if (restart_velocities[i].size() != jsonRestartFilePositions[systemId][i].size())
             {
               throw std::runtime_error(std::format(
@@ -5590,7 +5605,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         if (molecularDynamicsUsesIsotropicBarostat(ensemble.value()) ||
             molecularDynamicsUsesFlexibleBarostat(ensemble.value()))
         {
-          if (!value.contains("ExternalPressure") || !value["ExternalPressure"].is_number())
+          // (with component chemical potentials the reservoir sets the pressure, and 'ExternalPressure' is refused
+          // next to them: asked for here all the same, MuPT and MuPTPR could not be run with chemical potentials)
+          const bool reservoirPressure =
+              molecularDynamicsHasParticleExchange(ensemble.value()) &&
+              std::ranges::any_of(jsonChemicalPotentials[systemId],
+                                  [](const std::optional<double>& mu) { return mu.has_value(); });
+          if (!reservoirPressure && (!value.contains("ExternalPressure") || !value["ExternalPressure"].is_number()))
             throw std::runtime_error("[Input reader]: NPT/NPTPR/MuPT/MuPTPR requires a numeric ExternalPressure");
           if (value.contains("ExternalPressureX") || value.contains("ExternalPressureY") ||
               value.contains("ExternalPressureZ"))

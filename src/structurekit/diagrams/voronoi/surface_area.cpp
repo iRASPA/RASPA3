@@ -115,9 +115,9 @@ void VoronoiSurfaceArea::run(const PairInteractions& interactions, const Crystal
   double probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
 
   const std::string reachName = reachabilityProbe.empty() ? probePseudoAtom : reachabilityProbe;
-  const bool hybrid = reachName != probePseudoAtom;
+  const bool reachGiven = reachName != probePseudoAtom;
   double reachRadius = probeRadius;
-  if (hybrid)
+  if (reachGiven)
   {
     std::optional<std::size_t> reachType = interactions.findType(reachName);
     if (!reachType.has_value())
@@ -131,6 +131,10 @@ void VoronoiSurfaceArea::run(const PairInteractions& interactions, const Crystal
           "VoronoiSurfaceArea: reachability probe must be no larger than the surface probe\n");
     }
   }
+  // Hybrid by the radii, not by the names: a second probe of the same size as the first (the same atom under
+  // another name) labels nothing the first does not, and taken as a hybrid it switched the sealing of closed
+  // pockets from the exact geometric rule to the network one.
+  const bool hybrid = reachGiven && reachRadius < probeRadius - 1.0e-12;
 
   std::vector<double3> fractionalPositions;
   std::vector<double> radii;

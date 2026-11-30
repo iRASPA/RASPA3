@@ -242,6 +242,7 @@ struct Neighbourhood
 
     static thread_local std::vector<NearbyImage> nearby;
     nearby.clear();
+    bool overlap = false;
     this->forEachNearby(centre,
                         [&](double3 dr, std::size_t atom)
                         {
@@ -252,14 +253,19 @@ struct Neighbourhood
                           const double clamped = std::max(rr, 1.0e-8);
                           const double ratio = pair.sigma2 / clamped;
                           const double ratio3 = ratio * ratio * ratio;
-                          energy += std::min(pair.epsilon4 * ratio3 * (ratio3 - 1.0) - pair.shift, this->ceiling);
+                          const double pairEnergy = pair.epsilon4 * ratio3 * (ratio3 - 1.0) - pair.shift;
+                          if (pairEnergy >= this->ceiling) overlap = true;
+                          energy += std::min(pairEnergy, this->ceiling);
                           // a pair without dispersion has no wall: it sets no clearance
                           if (pair.epsilon4 > 0.0) clearance = std::min(clearance, std::sqrt(clamped) - pair.contact);
                         });
 
     // Each pair is held to the ceiling, and so is their sum, as the molecular route and the device both do:
     // a voxel on top of several atoms is at the ceiling, not several times it.
-    energy = std::min(energy, this->ceiling);
+    // A pair at the ceiling is an overlap, and the site is at the ceiling outright (the rule of the molecular
+    // route, of the device and of the vertex refinement): summed with the attraction of the atoms around it, a
+    // voxel inside an atom came out below the ceiling.
+    energy = overlap ? this->ceiling : std::min(energy, this->ceiling);
 
     if (!(clearance < 1.0e9) || clearance < -0.5)
     {

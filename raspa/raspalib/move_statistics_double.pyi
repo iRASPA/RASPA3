@@ -5,13 +5,7 @@ class MoveStatisticsDouble():
     This container stores accepted/constructed counters, running totals, and
     adaptive bounds/targets used during move-step tuning.
     """
-    def __init__(
-        self
-    ) -> None:
-        ...
-        """
-        Initialize a :class:`MoveStatisticsDouble`.
-        """
+    # (no constructor: the objects are made by the library)
 
     @property
     def accepted(self) -> float:

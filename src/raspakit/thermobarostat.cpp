@@ -228,6 +228,12 @@ void Thermobarostat::initialize(RandomNumber& random)
 {
   if (chainLength == 0) throw std::runtime_error("BarostatChainLength must be positive");
   if (numberOfRespaSteps == 0) throw std::runtime_error("NumberOfRespaSteps must be positive");
+  // (a default-built barostat names a chain of five and holds none of it: the chain is sized here)
+  chainDegreesOfFreedom.resize(chainLength);
+  chainForce.resize(chainLength);
+  chainVelocity.resize(chainLength);
+  chainPosition.resize(chainLength);
+  chainMass.resize(chainLength);
   refreshDegreesOfFreedom(translationalDegreesOfFreedom, centerOfMassConstraint, std::exp(logVolumePosition));
   if (molecularDynamicsUsesIsotropicBarostat(ensemble))
     logVolumeVelocity = random.Gaussian() * std::sqrt(Units::KB * temperature / (logVolumeMass / 9.0));

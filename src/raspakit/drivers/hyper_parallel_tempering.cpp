@@ -158,7 +158,10 @@ HyperParallelTempering::HyperParallelTempering(InputReader& reader)
       {
         // A component without critical constants has no Peng-Robinson to take a coefficient from:
         // the one it was given (or the ideal gas's one) is kept, the same at every state point.
-        if (!EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
+        // A given coefficient is kept on a single state point, where it is unambiguous (as ParallelTMMC does on
+        // a single temperature).
+        if ((component.fugacityCoefficientGiven && numberOfReplicas == 1uz) ||
+            !EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
         {
           continue;
         }
@@ -1108,6 +1111,11 @@ void HyperParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>
     replicaJsons[replicaId]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
+    // (as the text report of the driver and the JSON of the Monte Carlo driver)
+    replicaJsons[replicaId]["properties"]["averageEnthalpy"] =
+        system.averageEnthalpiesOfAdsorption.jsonAveragesStatistics(system.swappableComponents, system.components);
+    replicaJsons[replicaId]["properties"]["averagePartialMolarProperties"] =
+        system.averagePartialMolarProperties.jsonAveragesStatistics(system.swappableComponents, system.components);
 
     std::ofstream json(replicaJsonFileNames[replicaId]);
     json << replicaJsons[replicaId].dump(4);

@@ -290,10 +290,16 @@ export struct VDWParameters
       case Type::LennardJonesSecondOrderTaylorShifted:
       case Type::LennardJonesSwitched:
       case Type::LennardJonesForceSwitched:
-      case Type::CFFEpsilonSigma:
-      case Type::MM3:
       case Type::WeeksChandlerAndersen:
         return parameters.y;
+      // The size is the distance at which the potential crosses zero, the sigma of a Lennard-Jones pair, which
+      // the geometric and energy analyses take it for. The length of these two forms is the position of the
+      // minimum: the 9-6 form 2 (r_m/r)^9 - 3 (r_m/r)^6 crosses zero at r_m (2/3)^(1/3), and the exp-6 form
+      // 1.84e5 exp(-12 r/r_m) - 2.25 (r_m/r)^6 at 0.8770 r_m.
+      case Type::CFFEpsilonSigma:
+        return 0.8735804647362989 * parameters.y;
+      case Type::MM3:
+        return 0.8770525521397674 * parameters.y;
       default:
         return 0.0;
     }

@@ -774,7 +774,9 @@ RunningEnergy Interactions::computeIntraMolecularInversionBendHessian(
       // planar centre (cos chi = 1 exactly), which made the gradient and Hessian NaN there, while the signed sine
       // passes through zero with a finite slope; mirrored, the powers of chi - chi_0 are exact for chi_0 = 0
       const Dual<12> sinChi = e / sqrtDual(rab2 * c);
-      const Dual<12> chi = sinChi.v < 0.0 ? -1.0 * asinDual(sinChi) : asinDual(sinChi);
+      // (the branch of the gradient, which takes the sign of e with std::copysign: at a planar centre with e = -0.0
+      // a comparison with zero took the other one, and the Hessian was that of minus the gradient)
+      const Dual<12> chi = std::signbit(e.v) ? -1.0 * asinDual(sinChi) : asinDual(sinChi);
 
       const auto& p = term.parameters;
       Dual<12> U{};

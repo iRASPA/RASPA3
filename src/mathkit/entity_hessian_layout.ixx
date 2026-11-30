@@ -21,9 +21,12 @@ export struct layout_entity_hessian
 
     std::size_t nDofs{};
 
-    constexpr mapping() noexcept = default;
+    // (static extents are those of the type: left at zero, every row of a default-built mapping was row 0)
+    constexpr mapping() noexcept : nDofs(extents_type{}.extent(1)) {}
 
-    constexpr mapping(const extents_type& extents) noexcept : nDofs(extents.extent(0)), _extents(extents)
+    // The stride of a row is the number of columns, so that extents that are not square (which dynamic ones
+    // can be) still address every element once and stay inside the required span.
+    constexpr mapping(const extents_type& extents) noexcept : nDofs(extents.extent(1)), _extents(extents)
     {
       if constexpr (extents_type::rank_dynamic() == 0)
       {
@@ -33,7 +36,7 @@ export struct layout_entity_hessian
 
     constexpr const extents_type &extents() const noexcept { return _extents; }
 
-    constexpr size_type required_span_size() const noexcept { return nDofs * nDofs; }
+    constexpr size_type required_span_size() const noexcept { return _extents.extent(0) * nDofs; }
 
     constexpr size_type operator()(size_type i, size_type j) const noexcept { return i * nDofs + j; }
 

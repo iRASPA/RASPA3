@@ -224,6 +224,8 @@ RunningEnergy boxEnergyDifference(const BoxIdentityChangeData& data)
 std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsIdentityChangeMove_CBMC(
     RandomNumber& random, System& systemI, System& systemII, std::size_t componentA)
 {
+  // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
+  if (&systemI == &systemII) return std::nullopt;
   const Move::Types move = Move::Types::GibbsIdentityChangeCBMC;
   Component& startComponent = systemI.components[componentA];
 

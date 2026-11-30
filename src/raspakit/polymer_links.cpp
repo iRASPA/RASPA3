@@ -1321,7 +1321,11 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
     return counted;
   };
   // what the polymer topology requires of a pair at graph distance d
-  auto requiredAt = [&](std::size_t d, const Component &component)
+  // A 1-4 pair of two components takes the larger of their two scalings: a co-reactant too small to have a 1-4
+  // pair of its own (or a rigid one, which reads none) carries the default of zero, and with the scaling of the
+  // component listed first such a co-reactant switched the 1-4 interactions across every bond to it off, or not,
+  // with its place in the list.
+  auto requiredAt = [&](std::size_t d, const Component &component, const Component &partner)
   {
     PairTreatment wanted{};
     if (d <= 2)
@@ -1331,7 +1335,9 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
     else if (d == 3)
     {
       wanted.state = PairState::Scaled;
-      wanted.scaling = {component.intra14VanDerWaalsScaling, component.intra14ChargeChargeScaling, pair14Parameters};
+      wanted.scaling = {std::max(component.intra14VanDerWaalsScaling, partner.intra14VanDerWaalsScaling),
+                        std::max(component.intra14ChargeChargeScaling, partner.intra14ChargeChargeScaling),
+                        pair14Parameters};
       if (wanted.scaling.scalingVDW == 1.0 && wanted.scaling.scalingCoulomb == 1.0 && !wanted.scaling.pair14)
       {
         wanted.state = PairState::Full;
@@ -1375,7 +1381,8 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
             (!breaking || du + 1 + dv > 2 || d <= 2))
           continue;
 
-        const PairTreatment wanted = requiredAt(d, components[layout.ref(key[0]).componentId]);
+        const PairTreatment wanted = requiredAt(d, components[layout.ref(key[0]).componentId],
+                                                components[layout.ref(key[1]).componentId]);
         if (wanted == current) continue;
 
         PairCorrection correction{};

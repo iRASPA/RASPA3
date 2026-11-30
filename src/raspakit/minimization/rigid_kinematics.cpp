@@ -94,7 +94,17 @@ Minimization::RigidDerivativeCache Minimization::RigidDerivativeCache::build(std
         centerOfMass += group.atomMasses[k] * frameworkAtoms[group.atoms[k]].position;
         totalMass += group.atomMasses[k];
       }
-      centerOfMass = centerOfMass / totalMass;
+      if (totalMass > 0.0)
+      {
+        centerOfMass = centerOfMass / totalMass;
+      }
+      else if (!group.atoms.empty())
+      {
+        // a group of massless sites has no centre of mass: its geometric centre (0 / 0 was a NaN)
+        centerOfMass = double3{};
+        for (const std::size_t atom : group.atoms) centerOfMass += frameworkAtoms[atom].position;
+        centerOfMass = centerOfMass / static_cast<double>(group.atoms.size());
+      }
       for (const std::size_t atom : group.atoms)
       {
         cache._frameworkBodyCentersOfMass[atom] = centerOfMass;
@@ -137,7 +147,16 @@ Minimization::RigidDerivativeCache Minimization::RigidDerivativeCache::build(std
         {
           centerOfMass += component.definedAtoms[localAtom].second * atoms[localAtom].position;
         }
-        centerOfMass = centerOfMass / group.mass;
+        if (group.mass > 0.0)
+        {
+          centerOfMass = centerOfMass / group.mass;
+        }
+        else if (!group.atoms.empty())
+        {
+          centerOfMass = double3{};
+          for (const std::size_t localAtom : group.atoms) centerOfMass += atoms[localAtom].position;
+          centerOfMass = centerOfMass / static_cast<double>(group.atoms.size());
+        }
         for (const std::size_t localAtom : group.atoms)
         {
           cache._bodyCentersOfMass[moleculeIndex][localAtom] = centerOfMass;

@@ -738,6 +738,11 @@ void ParallelTMMC::setup()
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
     system.refusePolarizationWithMobileFramework("Parallel TMMC");
+    // (the input reader refuses these; systems built in code are held here, as in the Monte Carlo driver)
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
+    {
+      throw std::runtime_error(std::format("[Parallel TMMC]: {}\n", *reason));
+    }
   }
 
   std::filesystem::create_directories("output");

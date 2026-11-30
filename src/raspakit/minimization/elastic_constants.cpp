@@ -249,6 +249,14 @@ MoleculeCenterOfMass moleculeCenterOfMass(const System& system, const Molecule& 
       ++rigidRank;
     }
   }
+  if (!(mass > 0.0))
+  {
+    // a molecule of massless sites has no centre of mass and no momentum: its geometric centre, at rest
+    double3 centre{};
+    for (std::size_t i = 0; i < atoms.size(); ++i) centre += atoms[i].position;
+    if (!atoms.empty()) centre = centre / static_cast<double>(atoms.size());
+    return {mass, centre, double3{}};
+  }
   return {mass, weightedPosition / mass, momentum / mass};
 }
 
@@ -410,13 +418,18 @@ double3x3 computeBarostatVirial(const System& system, const double3x3& molecular
         double groupMass = 0.0;
         double3 groupCom(0.0, 0.0, 0.0);
         double3 groupGradient(0.0, 0.0, 0.0);
+        double3 groupCentre(0.0, 0.0, 0.0);
         for (const std::size_t i : group.atoms)
         {
           groupMass += masses[i];
           groupCom += masses[i] * atoms[i].position;
+          groupCentre += atoms[i].position;
           groupGradient += dynamics[i].gradient;
         }
-        add(groupCom / groupMass - com, groupGradient);
+        // (a massless group at its geometric centre, as the molecule above)
+        if (group.atoms.empty()) continue;
+        add((groupMass > 0.0 ? groupCom / groupMass : groupCentre / static_cast<double>(group.atoms.size())) - com,
+            groupGradient);
       }
       // Flexible atoms: coupled individually.
       for (std::size_t i = 0; i < atoms.size(); ++i)

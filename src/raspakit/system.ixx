@@ -113,7 +113,7 @@ export struct System
          std::vector<std::size_t> initialNumberOfMolecules, std::size_t numberOfBlocks,
          const MCMoveProbabilities& systemProbabilities = MCMoveProbabilities());
 
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};
 
   double temperature{300.0};
   double pressure{1e4};
@@ -1297,6 +1297,19 @@ export struct System
             component.name);
       }
     }
+    // A fractional molecule is counted in its component and so followed as one of its molecules, which it is
+    // not: uncoupled it moves through the others (ballistically in molecular dynamics), and the trajectory around
+    // it is that of a biased, partially coupled system (a pinned lambda, the Widom CFCMC moves).
+    for (std::size_t i = 0; i < components.size(); ++i)
+    {
+      if (i < numberOfFractionalMoleculesPerComponent.size() && numberOfFractionalMoleculesPerComponent[i] > 0)
+      {
+        return std::format(
+            "MSD, VACF and end-to-end ACF are not supported with fractional molecules (component '{}'): the "
+            "fractional molecule would be followed as a molecule of the ensemble",
+            components[i].name);
+      }
+    }
     static constexpr std::array reactionMoves{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
                                               Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC,
                                               Move::Types::ReactionCBCFCMC};
@@ -1535,6 +1548,9 @@ export struct System
   void rescaleMoveProbabilities();
   void determineSwappableComponents();
   void determineFractionalComponents();
+  /// A reason when a component enables a fractional-molecule move for which the system holds no fractional
+  /// molecule (the moves were switched on after the system was built), std::nullopt otherwise.
+  std::optional<std::string> missingFractionalMoleculeReason() const;
   void createReactionFractionalMolecules();
   void createParallelReactionFractionalMolecules();
   void createSerialReactionFractionalMolecules();

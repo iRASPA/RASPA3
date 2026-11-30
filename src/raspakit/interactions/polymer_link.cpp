@@ -319,14 +319,28 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
     // split by a broken bond, or the ends of a molecule closed into a ring, that are more than half a box apart in
     // the stored geometry meet at the minimum image.)
     const double3 imaged = simulationBox.applyPeriodicBoundaryConditions(a.position - b.position);
-    const double3 excluded =
-        layout.ref(pair.atoms[0]).sameMolecule(layout.ref(pair.atoms[1])) ? a.position - b.position : imaged;
-    const double3 drWanted = pair.wanted == PairState::Excluded ? excluded : imaged;
+    const bool sameMolecule = layout.ref(pair.atoms[0]).sameMolecule(layout.ref(pair.atoms[1]));
+    const double3 excluded = sameMolecule ? a.position - b.position : imaged;
+    // The wanted treatment follows the polymer bonds, which hold their atoms at the minimum image: an exclusion
+    // that a bond closing a molecule through the boundary asks for is that of the near image. Taken at the stored
+    // separation it removed the Fourier term of the far image and left that of the bonded one.
+    const double3 drWanted = imaged;
     const double3 drCounted = pair.counted == PairState::Excluded ? excluded : imaged;
+    // A full pair within one molecule is not a pair of the inter-molecular sum: the intramolecular potentials of
+    // the component hold it at a scaling of one, also under 'omitInterInteractions', where the inter-molecular
+    // value is nothing. Taken as nothing there, a ring closure kept its non-bonded pair and a broken bond did not
+    // get it back.
+    const bool intraFull = forceField.omitInterInteractions && sameMolecule;
+    const PairScalingInfo unscaled{1.0, 1.0, false};
+    const bool wantedIntra = intraFull && pair.wanted == PairState::Full;
+    const bool countedIntra = intraFull && pair.counted == PairState::Full;
     const PairValue wanted =
-        pairValue<Order>(forceField, a, b, drWanted, double3::dot(drWanted, drWanted), pair.wanted, pair.wantedScaling);
-    const PairValue counted = pairValue<Order>(forceField, a, b, drCounted, double3::dot(drCounted, drCounted),
-                                               pair.counted, pair.countedScaling);
+        pairValue<Order>(forceField, a, b, drWanted, double3::dot(drWanted, drWanted),
+                         wantedIntra ? PairState::Scaled : pair.wanted, wantedIntra ? unscaled : pair.wantedScaling);
+    const PairValue counted =
+        pairValue<Order>(forceField, a, b, drCounted, double3::dot(drCounted, drCounted),
+                         countedIntra ? PairState::Scaled : pair.counted,
+                         countedIntra ? unscaled : pair.countedScaling);
     energy.moleculeMoleculeVDW += lambda * wanted.vdw + countedWeight * counted.vdw;
     energy.moleculeMoleculeCharge += lambda * wanted.coulomb + countedWeight * counted.coulomb;
     energy.ewald_exclusion += lambda * wanted.exclusion + countedWeight * counted.exclusion;
@@ -501,13 +515,20 @@ void Interactions::computePolymerLinkElectrostaticPotential(const ForceField &fo
     const Atom &b = moleculeAtoms[pair.atoms[1]];
     // the separations of the energy: the minimum image, and the stored geometry for an exclusion within a molecule
     const double3 imaged = simulationBox.applyPeriodicBoundaryConditions(a.position - b.position);
-    const double3 excluded =
-        layout.ref(pair.atoms[0]).sameMolecule(layout.ref(pair.atoms[1])) ? a.position - b.position : imaged;
-    const double rWanted = (pair.wanted == PairState::Excluded ? excluded : imaged).length();
+    const bool sameMolecule = layout.ref(pair.atoms[0]).sameMolecule(layout.ref(pair.atoms[1]));
+    const double3 excluded = sameMolecule ? a.position - b.position : imaged;
+    const double rWanted = imaged.length();
     const double rCounted = (pair.counted == PairState::Excluded ? excluded : imaged).length();
-    potential[pair.atoms[0]] += lambda * (pairPotential(a, b, rWanted, pair.wanted, pair.wantedScaling) -
-                                          pairPotential(a, b, rCounted, pair.counted, pair.countedScaling));
-    potential[pair.atoms[1]] += lambda * (pairPotential(b, a, rWanted, pair.wanted, pair.wantedScaling) -
-                                          pairPotential(b, a, rCounted, pair.counted, pair.countedScaling));
+    // (a full pair within one molecule is the intramolecular pair at a scaling of one, as for the energy)
+    const bool intraFull = forceField.omitInterInteractions && sameMolecule;
+    const PairScalingInfo unscaled{1.0, 1.0, false};
+    const PairState wantedState = intraFull && pair.wanted == PairState::Full ? PairState::Scaled : pair.wanted;
+    const PairState countedState = intraFull && pair.counted == PairState::Full ? PairState::Scaled : pair.counted;
+    const PairScalingInfo &wantedScaling = wantedState == pair.wanted ? pair.wantedScaling : unscaled;
+    const PairScalingInfo &countedScaling = countedState == pair.counted ? pair.countedScaling : unscaled;
+    potential[pair.atoms[0]] += lambda * (pairPotential(a, b, rWanted, wantedState, wantedScaling) -
+                                          pairPotential(a, b, rCounted, countedState, countedScaling));
+    potential[pair.atoms[1]] += lambda * (pairPotential(b, a, rWanted, wantedState, wantedScaling) -
+                                          pairPotential(b, a, rCounted, countedState, countedScaling));
   }
 }

@@ -106,9 +106,16 @@ PoreWindow PoreWindow::measure(const VoronoiNetwork& network, const double3& pos
   // The clearance first, since it sets the scale of everything else. Half the cell is the natural place
   // to start looking but is not always far enough, a passage in a small cell being able to be wider than
   // that, so the search widens until it finds the surface it is looking for.
+  // (No point of a cell with an atom in it is further from an atom image than the diagonal of the cell, which the
+  // three edge lengths bound: the search goes on until it has covered that. A multiple of the narrowest width
+  // alone stopped short in a strongly anisotropic cell, a thin sheet with a wide gallery between its images,
+  // and an open passage was then reported as shut.)
+  const double edgeSum = double3(cell.ax, cell.ay, cell.az).length() + double3(cell.bx, cell.by, cell.bz).length() +
+                         double3(cell.cx, cell.cy, cell.cz).length();
+  const double searchLimit = std::max(64.0 * cellReach, 2.0 * edgeSum);
   double clearance = std::numeric_limits<double>::max();
   for (double searchRadius = cellReach;
-       clearance == std::numeric_limits<double>::max() && searchRadius < 64.0 * cellReach; searchRadius *= 2.0)
+       clearance == std::numeric_limits<double>::max() && searchRadius < searchLimit; searchRadius *= 2.0)
   {
     forEachAtomImage(searchRadius, [&](std::size_t j, const double3& delta)
                      { clearance = std::min(clearance, delta.length() - radii[j]); });
