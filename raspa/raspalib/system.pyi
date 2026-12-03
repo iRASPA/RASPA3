@@ -53,7 +53,7 @@ class System():
         has_external_field: bool = False,
         external_temperature: float = 298.0,
         external_pressure: float | None = None,
-        helium_void_fraction: float = 0.0,
+        helium_void_fraction: float = 1.0,
         framework_components: Framework | None = None,
         components: collections.abc.Sequence[Component] = [],
         initial_positions: collections.abc.Sequence[collections.abc.Sequence[tuple[float, float, float]]] = [],
@@ -72,8 +72,11 @@ class System():
             has_external_field: Whether an external field is enabled.
             external_temperature: External-field temperature (K).
             external_pressure: Optional external pressure.
-            helium_void_fraction: Helium void fraction used for related
-                corrections/analysis.
+            helium_void_fraction: The fraction of the box volume open to
+                the fluid, which the excess loading is the absolute loading
+                less the bulk fluid in. Defaults to ``1.0``, as
+                ``HeliumVoidFraction`` does in the input file (it was
+                ``0.0``, which made the excess loading the absolute one).
             framework_components: Optional framework component definition.
             components: Sequence of mobile components in the system.
             initial_positions: Optional initial positions, per component the

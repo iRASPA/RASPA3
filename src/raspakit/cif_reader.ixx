@@ -37,7 +37,8 @@ export struct CIFReader
   enum class ParseError : std::size_t
   {
     invalidInput = 0,
-    invalidForceField = 1
+    invalidForceField = 1,
+    partialOccupancy = 2  ///< A site with an occupancy below one: a disordered model, which names no one structure.
   };
 
   /**

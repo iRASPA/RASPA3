@@ -215,6 +215,22 @@ std::string joinedText(const std::map<std::string, Section>& sections, const std
 // topology helpers
 // ---------------------------------------------------------------------------------------------------
 
+// Whether each field of an integer section is written with a minus sign. The sign of a dihedral's third and fourth
+// atom is a flag, and for atom 0 the number does not hold it: '-0' reads as 0.
+std::vector<char> minusSigns(const std::map<std::string, Section>& sections, const std::string& flag)
+{
+  std::vector<char> result{};
+  auto it = sections.find(flag);
+  if (it == sections.end()) return result;
+  result.reserve(it->second.fields.size());
+  for (const std::string& field : it->second.fields)
+  {
+    const std::size_t first = field.find_first_not_of(" \t");
+    result.push_back(first != std::string::npos && field[first] == '-');
+  }
+  return result;
+}
+
 std::string elementSymbol(std::int64_t atomicNumber, double mass)
 {
   if (atomicNumber > 0 && static_cast<std::size_t>(atomicNumber) < PredefinedElements::predefinedElements.size())
@@ -409,6 +425,8 @@ Prmtop parsePrmtop(const std::filesystem::path& file)
   prmtop.anglesWithoutHydrogen = integers(sections, "ANGLES_WITHOUT_HYDROGEN");
   prmtop.dihedralsIncHydrogen = integers(sections, "DIHEDRALS_INC_HYDROGEN");
   prmtop.dihedralsWithoutHydrogen = integers(sections, "DIHEDRALS_WITHOUT_HYDROGEN");
+  prmtop.dihedralsIncHydrogenMinus = minusSigns(sections, "DIHEDRALS_INC_HYDROGEN");
+  prmtop.dihedralsWithoutHydrogenMinus = minusSigns(sections, "DIHEDRALS_WITHOUT_HYDROGEN");
   prmtop.excludedAtomsList = integers(sections, "EXCLUDED_ATOMS_LIST");
   prmtop.amberAtomTypes = strings(sections, "AMBER_ATOM_TYPE");
   prmtop.solventPointers = integers(sections, "SOLVENT_POINTERS");
@@ -705,14 +723,53 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
   for (const std::vector<std::int64_t>* list : {&prmtop.anglesIncHydrogen, &prmtop.anglesWithoutHydrogen})
     for (std::size_t i = 0; i + 3 < list->size(); i += 4)
       angleList.push_back({(*list)[i] / 3, (*list)[i + 1] / 3, (*list)[i + 2] / 3, (*list)[i + 3]});
+  // The sign of the third atom says that the term carries no 1-4 interaction and that of the fourth that it is an
+  // improper, and the first atom of the file has no sign to give: its index is 0. LEaP keeps it out of both places
+  // by writing such a term backwards; a file that does not either writes '-0', which reads as the number 0, or
+  // drops the flag. An improper about atom 0 was then taken for a proper torsion, which no chain of bonds carries,
+  // and left out, while its scale factors went into those of the 1-4 interactions.
+  // The minus sign is read from the field, and where the flag is gone it is taken from what the term is: a term
+  // whose third atom is bonded to the three others, the first two of which are not bonded, is an improper; a
+  // second term over the same four atoms carries no 1-4 interaction, the first one having carried it.
+  std::set<std::pair<std::size_t, std::size_t>> bonded{};
+  for (const std::array<std::size_t, 2>& bond : allBonds)
+  {
+    bonded.insert({bond[0], bond[1]});
+    bonded.insert({bond[1], bond[0]});
+  }
   std::vector<std::array<std::int64_t, 6>> dihedralList{};
-  for (const std::vector<std::int64_t>* list : {&prmtop.dihedralsIncHydrogen, &prmtop.dihedralsWithoutHydrogen})
+  std::set<std::array<std::int64_t, 4>> seenQuadruples{};
+  std::size_t recoveredImpropers = 0;
+  for (const auto& [list, minus] :
+       {std::pair{&prmtop.dihedralsIncHydrogen, &prmtop.dihedralsIncHydrogenMinus},
+        std::pair{&prmtop.dihedralsWithoutHydrogen, &prmtop.dihedralsWithoutHydrogenMinus}})
     for (std::size_t i = 0; i + 4 < list->size(); i += 5)
     {
-      std::int64_t flags = ((*list)[i + 2] < 0 ? 1 : 0) | ((*list)[i + 3] < 0 ? 2 : 0);
-      dihedralList.push_back({std::abs((*list)[i]) / 3, std::abs((*list)[i + 1]) / 3, std::abs((*list)[i + 2]) / 3,
-                              std::abs((*list)[i + 3]) / 3, (*list)[i + 4], flags});
+      const auto written = [&](std::size_t k)
+      { return (*list)[k] < 0 || ((*list)[k] == 0 && k < minus->size() && (*minus)[k] != 0); };
+      const std::array<std::int64_t, 4> atoms{std::abs((*list)[i]) / 3, std::abs((*list)[i + 1]) / 3,
+                                              std::abs((*list)[i + 2]) / 3, std::abs((*list)[i + 3]) / 3};
+      bool without14 = written(i + 2);
+      bool improper = written(i + 3);
+      const auto isBonded = [&](std::int64_t a, std::int64_t b)
+      { return bonded.contains({static_cast<std::size_t>(a), static_cast<std::size_t>(b)}); };
+      if (!improper && (*list)[i + 3] == 0 && isBonded(atoms[0], atoms[2]) && isBonded(atoms[1], atoms[2]) &&
+          isBonded(atoms[3], atoms[2]) && !isBonded(atoms[0], atoms[1]))
+      {
+        improper = true;
+        ++recoveredImpropers;
+      }
+      if (!without14 && (*list)[i + 2] == 0 && seenQuadruples.contains(atoms)) without14 = true;
+      seenQuadruples.insert(atoms);
+      // (an improper carries no 1-4 interaction, whatever the sign of its third atom)
+      const std::int64_t flags = ((without14 || improper) ? 1 : 0) | (improper ? 2 : 0);
+      dihedralList.push_back({atoms[0], atoms[1], atoms[2], atoms[3], (*list)[i + 4], flags});
     }
+  if (recoveredImpropers > 0)
+    result.warnings.push_back(std::format(
+        "[prmtop reader] {} dihedral term(s) with atom 1 in the fourth place carry no improper flag (the index 0 "
+        "has no sign) and are impropers by their bonds; they are read as impropers",
+        recoveredImpropers));
 
   // 1-4 scaling (uniform per component in RASPA; AMBER allows it per dihedral type), from the dihedrals of each
   // component: one value over the whole file put the factors of one force field on the molecules of another (GLYCAM
@@ -757,6 +814,79 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
       result.warnings.push_back(std::format(
           "[prmtop reader] ATOMS_PER_MOLECULE lists {} molecules, the bond graph has {}; using the bond graph",
           prmtop.atomsPerMolecule.size(), molecules.size()));
+  }
+
+  // The exclusions of the file against those of the bonds. RASPA leaves out the pairs one and two bonds apart and
+  // scales those three bonds apart, which is what EXCLUDED_ATOMS_LIST holds for a molecule of atoms; the list was
+  // read and not looked at. Where it holds more (an extra point or a lone pair is excluded from everything its
+  // parent is) those pairs interact in full here, and where it holds less a pair of AMBER is left out or scaled:
+  // either is said, a component having no list of exclusions of its own to take them.
+  if (prmtop.numberExcludedAtoms.size() == numberOfAtoms)
+  {
+    std::size_t listed = 0;
+    for (std::int64_t n : prmtop.numberExcludedAtoms) listed += static_cast<std::size_t>(std::max<std::int64_t>(n, 0));
+    if (listed == prmtop.excludedAtomsList.size())
+    {
+      std::vector<std::vector<std::size_t>> neighbours(numberOfAtoms);
+      for (const std::array<std::size_t, 2>& bond : allBonds)
+      {
+        neighbours[bond[0]].push_back(bond[1]);
+        neighbours[bond[1]].push_back(bond[0]);
+      }
+      std::size_t beyond = 0, absent = 0, offset = 0;
+      std::optional<std::pair<std::size_t, std::size_t>> firstBeyond{}, firstAbsent{};
+      for (std::size_t atom = 0; atom < numberOfAtoms; ++atom)
+      {
+        std::set<std::size_t> withinThreeBonds{};
+        std::vector<std::size_t> shell{atom};
+        std::set<std::size_t> visited{atom};
+        for (int depth = 0; depth < 3; ++depth)
+        {
+          std::vector<std::size_t> next{};
+          for (std::size_t a : shell)
+            for (std::size_t b : neighbours[a])
+              if (visited.insert(b).second)
+              {
+                next.push_back(b);
+                if (b > atom) withinThreeBonds.insert(b);
+              }
+          shell = std::move(next);
+        }
+        std::set<std::size_t> excluded{};
+        const std::size_t count = static_cast<std::size_t>(std::max<std::int64_t>(prmtop.numberExcludedAtoms[atom], 0));
+        for (std::size_t k = 0; k < count; ++k)
+        {
+          // (1-based; 0 fills the entry of an atom that excludes none)
+          const std::int64_t other = prmtop.excludedAtomsList[offset + k];
+          if (other > 0 && static_cast<std::size_t>(other) <= numberOfAtoms)
+            excluded.insert(static_cast<std::size_t>(other - 1));
+        }
+        offset += count;
+        for (std::size_t other : excluded)
+          if (other > atom && !withinThreeBonds.contains(other))
+          {
+            if (!firstBeyond.has_value()) firstBeyond = {atom + 1, other + 1};
+            ++beyond;
+          }
+        for (std::size_t other : withinThreeBonds)
+          if (!excluded.contains(other))
+          {
+            if (!firstAbsent.has_value()) firstAbsent = {atom + 1, other + 1};
+            ++absent;
+          }
+      }
+      if (beyond > 0)
+        result.warnings.push_back(std::format(
+            "[prmtop reader] EXCLUDED_ATOMS_LIST excludes {} pair(s) that are more than three bonds apart or not "
+            "bonded at all (the first: atoms {} and {}; extra points and lone pairs are of this kind). RASPA excludes "
+            "by the bonds, so these pairs interact in full",
+            beyond, firstBeyond->first, firstBeyond->second));
+      if (absent > 0)
+        result.warnings.push_back(std::format(
+            "[prmtop reader] {} pair(s) within three bonds are not in EXCLUDED_ATOMS_LIST (the first: atoms {} and "
+            "{}). RASPA excludes or scales them by the bonds, where AMBER has them interact in full",
+            absent, firstAbsent->first, firstAbsent->second));
+    }
   }
 
   // per-molecule topology, keyed on the first atom of the molecule

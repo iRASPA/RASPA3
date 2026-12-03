@@ -56,7 +56,8 @@ class PropertyNumberOfMoleculesEvolution():
 
     @property
     def result(self) -> collections.abc.Sequence[collections.abc.Sequence[int]]:
-        """Return sampled molecule counts indexed by cycle and component."""
+        """Return sampled molecule counts, ``result[component][sample]``: one sequence per
+        component, of its number of molecules at each sample."""
         ...
 
 

@@ -2373,3 +2373,24 @@ TEST(lammps_export, class2_bond_bend_named_from_the_other_end_exchanges_its_bond
   EXPECT_DOUBLE_EQ(r[3], f[2]);
   EXPECT_NE(f[0], f[1]);
 }
+
+// 'dihedral_style harmonic' takes any multiplicity, and GAFF and CHARMM decks have terms of 0 and 6: only 1 to 4
+// were read, and the others refused. They are CVFF terms, K [1 + cos(n phi - delta)], delta = 180 degrees for d = -1.
+TEST(lammps_export, harmonic_dihedrals_of_every_multiplicity_are_read)
+{
+  const double K = Units::KCalPerMolToEnergy * Units::EnergyToKelvin;
+  for (const auto& [d, n, delta] : {std::tuple{1.0, 6.0, 0.0}, std::tuple{-1.0, 6.0, 180.0},
+                                    std::tuple{1.0, 0.0, 0.0}, std::tuple{-1.0, 5.0, 180.0}})
+  {
+    std::optional<LAMMPS::RaspaTerm> term = LAMMPS::torsionFromLammps("harmonic", std::array{1.5, d, n});
+    ASSERT_TRUE(term.has_value()) << n;
+    EXPECT_EQ(term->type, "CVFF");
+    ASSERT_EQ(term->parameters.size(), 3uz);
+    EXPECT_NEAR(term->parameters[0], 1.5 * K, 1e-9);
+    EXPECT_DOUBLE_EQ(term->parameters[1], n);
+    EXPECT_DOUBLE_EQ(term->parameters[2], delta);
+  }
+  std::optional<LAMMPS::RaspaTerm> two = LAMMPS::torsionFromLammps("harmonic", std::array{1.5, -1.0, 2.0});
+  ASSERT_TRUE(two.has_value());
+  EXPECT_EQ(two->type, "TRAPPE_EXTENDED");
+}

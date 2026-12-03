@@ -221,6 +221,10 @@ class ForceField():
     @cutoff_coulomb.setter
     def cutoff_coulomb(self, value: float) -> None: ...
 
+    def find_pseudo_atom(self, name: str) -> int | None:
+        """Return the index of the pseudo-atom of that name, or ``None`` when the force field has none."""
+        ...
+
     def set_ewald_parameters(self, alpha: float, number_of_wave_vectors: collections.abc.Sequence[int]) -> None:
         """Fix the Ewald damping parameter alpha [1/Angstrom] and the number
         of wave vectors, instead of choosing them from ``ewald_precision``."""

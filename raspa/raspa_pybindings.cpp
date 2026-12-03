@@ -1576,11 +1576,34 @@ EXPAND_MODULE(MODULE_NAME)
         {
           std::vector<Component> components;
           for (nanobind::handle item : given) components.push_back(nanobind::cast<const Component&>(item));
+          // The fluid is made of the components that a move inserts, which a system decides and Python can not
+          // set: components that are in no system are none of them swappable, and the equation of state then
+          // skipped every one and took the coefficients they had away. Such a list is the fluid as it is given.
+          // A coefficient that was computed before (by the system, with Peng-Robinson) is computed again with the
+          // equation asked for here, where it was kept for being there; one that was given is kept.
+          const bool anySwappable =
+              std::ranges::any_of(components, [](const Component& component) { return component.swappable; });
+          std::vector<char> partOfFluid(components.size());
+          for (std::size_t i = 0; i < components.size(); ++i)
+          {
+            if (!anySwappable) components[i].swappable = true;
+            partOfFluid[i] = components[i].swappable;
+            if (components[i].swappable && !components[i].fugacityCoefficientGiven)
+            {
+              components[i].fugacityCoefficient = std::nullopt;
+            }
+          }
           new (self) EquationOfState(type, rules, temperature, pressure, box, heliumVoidFraction, components);
           std::size_t index = 0;
           for (nanobind::handle item : given)
           {
             Component& component = nanobind::cast<Component&>(item);
+            // (a component that is no part of the fluid keeps what it has)
+            if (!partOfFluid[index])
+            {
+              ++index;
+              continue;
+            }
             component.fugacityCoefficient = components[index].fugacityCoefficient;
             component.amountOfExcessMolecules = components[index].amountOfExcessMolecules;
             component.bulkFluidDensity = components[index].bulkFluidDensity;
@@ -1592,7 +1615,8 @@ EXPAND_MODULE(MODULE_NAME)
         nanobind::arg("pressure"), nanobind::arg("simulation_box"), nanobind::arg("helium_void_fraction"),
         nanobind::arg("components"),
         "Computes the fugacity coefficients and excess molecules of the given components, and sets them on those "
-        "components (a coefficient a component already has is kept).")
+        "components. The fluid is made of the swappable components of the list, or of all of them when none is "
+        "(components that are in no system). A coefficient given to a component is kept.")
        .def_static("compute_fluid_properties", &EquationOfState::computeFluidProperties,
          nanobind::arg("temperature"), 
          nanobind::arg("pressure"),
@@ -3986,7 +4010,7 @@ EXPAND_MODULE(MODULE_NAME)
            },
            nanobind::arg("force_field"), nanobind::arg("simulation_box") = nanobind::none(),
            nanobind::arg("has_external_field") = false, nanobind::arg("external_temperature") = 298.0,
-           nanobind::arg("external_pressure") = nanobind::none(), nanobind::arg("helium_void_fraction") = 0.0,
+           nanobind::arg("external_pressure") = nanobind::none(), nanobind::arg("helium_void_fraction") = 1.0,
            nanobind::arg("framework_components") = nanobind::none(),
            nanobind::arg("components") = std::vector<Component>(),
            nanobind::arg("initial_positions") = std::vector<std::vector<double3>>(),

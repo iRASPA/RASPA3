@@ -479,8 +479,9 @@ TEST(MATHKIT_FIXES, ring_floor_division_and_modulo_round_down_and_accept_a_zero_
   EXPECT_EQ(Ring::floorDivision(-8, 2), -4);
   EXPECT_EQ(Ring::modulo(7, 2), 1);
   EXPECT_EQ(Ring::modulo(-7, 2), 1);
-  EXPECT_EQ(Ring::modulo(7, -2), -1);
-  EXPECT_EQ(Ring::modulo(-7, -2), -1);
+  // (the remainder is the least non-negative one for a divisor of either sign)
+  EXPECT_EQ(Ring::modulo(7, -2), 1);
+  EXPECT_EQ(Ring::modulo(-7, -2), 1);
   EXPECT_EQ(Ring::modulo(-8, 2), 0);
 
   // a zero divisor used to cast an infinite double to int; it gives 0, as divisionModulo does
@@ -752,7 +753,12 @@ TEST(MATHKIT_FIXES, division_modulo_forms_its_product_in_64_bits)
   EXPECT_EQ(result.first, -2);
   EXPECT_EQ(result.second, 900000000);
   EXPECT_EQ(Ring::modulo(std::numeric_limits<int>::min(), 3), 1);
-  EXPECT_EQ(Ring::divisionModulo(7, -2), std::make_pair(-4, -1));
+  EXPECT_EQ(Ring::divisionModulo(7, -2), std::make_pair(-3, 1));
+  EXPECT_EQ(Ring::divisionModulo(-7, -2), std::make_pair(4, 1));
+  // the smallest int by -1 is one past the largest: refused, where it was cut to the smallest int
+  EXPECT_THROW((void)Ring::divisionModulo(std::numeric_limits<int>::min(), -1), std::overflow_error);
+  EXPECT_EQ(Ring::divisionModulo(std::numeric_limits<int>::min(), 1),
+            std::make_pair(std::numeric_limits<int>::min(), 0));
   EXPECT_EQ(Ring::divisionModulo(-7, 2), std::make_pair(-4, 1));
 }
 
@@ -950,4 +956,26 @@ TEST(MATHKIT_FIXES, cubic_keeps_two_roots_that_are_close_on_the_scale_of_the_thi
   EXPECT_NEAR(roots[0] / a, 1.0, 1.0e-9);
   EXPECT_NEAR(roots[1] / b, 1.0, 1.0e-9);
   EXPECT_NEAR(roots[2] / c, 1.0, 1.0e-9);
+}
+
+// The poles of the Euler angles were taken from an attitude of 89.6 degrees on: an orientation within 0.36 degrees
+// of a pole came back as the pole itself, with a bank of zero.
+TEST(MATHKIT_FIXES, euler_angles_close_to_a_pole_are_not_snapped_to_it)
+{
+  const double toRadians = std::numbers::pi / 180.0;
+  for (const double attitude : {89.7, 89.9, 89.99, -89.7, -89.99})
+  {
+    const double3 angles(0.3, attitude * toRadians, -0.2);
+    simd_quatd q(angles);
+    const double3 found = q.EulerAngles();
+    EXPECT_NEAR(found.x, angles.x, 1.0e-8) << attitude;
+    EXPECT_NEAR(found.y, angles.y, 1.0e-8) << attitude;
+    EXPECT_NEAR(found.z, angles.z, 1.0e-8) << attitude;
+  }
+  // at the pole the heading and the bank are one angle, returned as the heading
+  simd_quatd pole(double3(0.3, 0.5 * std::numbers::pi, 0.0));
+  const double3 found = pole.EulerAngles();
+  EXPECT_NEAR(found.y, 0.5 * std::numbers::pi, 1.0e-12);
+  EXPECT_NEAR(found.x, 0.3, 1.0e-6);
+  EXPECT_EQ(found.z, 0.0);
 }

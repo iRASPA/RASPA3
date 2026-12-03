@@ -757,6 +757,15 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
   topology.options = std::move(options);
   TableRegistry tables{};
 
+  // The files are written in 'units real'. Reduced units have no Angstrom, femtosecond or kcal/mol to be turned
+  // into: the conversion factors are all one, and the box and the positions came out 1e10 times their size next
+  // to sizes and cut-offs that were left as they were.
+  if (Units::unitSystem == Units::System::ReducedUnits)
+  {
+    throw std::runtime_error(
+        "LAMMPS export: the files are written in 'units real' (Angstrom, kcal/mol), which a system in reduced "
+        "units can not be converted to\n");
+  }
   const double toAngstrom = Units::LengthConversionFactor * 1e10;
   const double toAngstromPerFemtosecond = Units::VelocityConversionFactor * 1e-5;
 
@@ -831,7 +840,9 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
         entry.tableKeyword = std::format("P{}_{}", i + 1, j + 1);
         topology.tables.emplace_back(
             entry.tableKeyword,
-            pairTableBody(forceField, i, j, forceField.cutOffMoleculeVDW, entry.tableKeyword, topology.options.grid));
+            // (to the cut-off of the pair: a framework-molecule pair with its own cut-off was tabulated to that of
+            // the molecules)
+            pairTableBody(forceField, i, j, forceField.cutOffVDW(i, j), entry.tableKeyword, topology.options.grid));
       }
       topology.pairs.push_back(std::move(entry));
     }

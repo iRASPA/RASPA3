@@ -460,8 +460,10 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
   status["excessChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * excessChemicalPotential.second;
   status["idealGasChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * idealGasChemicalPotential.first;
   status["idealGasChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * idealGasChemicalPotential.second;
-  status["totalGasChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.first;
-  status["totalGasChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.second;
+  // (the key was "totalGasChemicalPotential": it is the total, the excess and the ideal-gas part together, and no
+  // property of a gas)
+  status["totalChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.first;
+  status["totalChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.second;
 
   status["excessChemicalPotential"]["mean"]["[kJ/mol]"] =
       Units::EnergyToKJPerMol * (excessChemicalPotential.first + excessChemicalPotentialBias);
@@ -470,8 +472,8 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
   status["idealGasChemicalPotential"]["mean"]["[kJ/mol]"] = Units::EnergyToKJPerMol * idealGasChemicalPotential.first;
   status["idealGasChemicalPotential"]["confidence"]["[kJ/mol]"] =
       Units::EnergyToKJPerMol * idealGasChemicalPotential.second;
-  status["totalGasChemicalPotential"]["mean"]["[kJ/mol]"] = Units::EnergyToKJPerMol * totalChemicalPotential.first;
-  status["totalGasChemicalPotential"]["confidence"]["[kJ/mol]"] =
+  status["totalChemicalPotential"]["mean"]["[kJ/mol]"] = Units::EnergyToKJPerMol * totalChemicalPotential.first;
+  status["totalChemicalPotential"]["confidence"]["[kJ/mol]"] =
       Units::EnergyToKJPerMol * totalChemicalPotential.second;
 
   if (imposedChemicalPotential)

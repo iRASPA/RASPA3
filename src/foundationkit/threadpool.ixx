@@ -231,6 +231,11 @@ class ThreadPool
                     {
                       // steal a task
                       unassigned_tasks_.fetch_sub(1, std::memory_order_release);
+                      // and the permit it was enqueued with, if it is still there: left behind, it woke the
+                      // owner of the queue for a task that was gone, once for every task stolen from it. (Taken
+                      // only after the task: a queue never holds a task without a permit for its owner. Where
+                      // the owner has the permit already, or it is not released yet, there is none to take.)
+                      (void)tasks_[index].signal.try_acquire();
                       try
                       {
                         std::invoke(std::move(task.value()));

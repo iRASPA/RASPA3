@@ -903,7 +903,8 @@ void Minimization::runPhase()
 
       // periodic binary-restart checkpoint: the displacement of this iteration has been applied,
       // so a resumed run continues at 'iteration + 1' from the stored system state
-      if (writeBinaryRestartEvery != 0uz && (iteration + 1uz) % writeBinaryRestartEvery == 0uz && !step.converged)
+      if (writeBinaryRestartEvery != 0uz && (iteration + 1uz) % writeBinaryRestartEvery == 0uz && !step.converged &&
+          outputToFiles)
       {
         runSystemIndex = systemIndex;
         runIteration = iteration + 1uz;
@@ -1226,7 +1227,11 @@ void Minimization::writeBinaryRestartFile() noexcept
 void Minimization::checkpointIfDue(std::size_t currentCycle)
 {
   // periodic binary restart file
-  if (writeBinaryRestartEvery != 0uz && currentCycle % writeBinaryRestartEvery == 0uz)
+  // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
+  // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
+  // never at the end of a stage of exactly that many cycles.
+  // (and only where the run writes files at all, as the other drivers)
+  if (writeBinaryRestartEvery != 0uz && (currentCycle + 1uz) % writeBinaryRestartEvery == 0uz && outputToFiles)
   {
     writeBinaryRestartFile();
   }

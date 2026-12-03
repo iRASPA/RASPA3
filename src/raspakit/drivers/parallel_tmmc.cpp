@@ -2549,7 +2549,10 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         for (std::size_t index = 0; index < logProbability.size(); ++index)
         {
           if (logProbability[index] <= logZeroThreshold) continue;
-          meanMolecules += static_cast<double>(index) * std::exp(logProbability[index] - logTotal);
+          // (the number of molecules of the macrostate, not its index: a range that starts above zero was reported
+          // short by its first macrostate)
+          meanMolecules +=
+              static_cast<double>(minMacrostate + index) * std::exp(logProbability[index] - logTotal);
         }
         const std::optional<std::pair<std::size_t, double>> split = findPhaseSplit(logProbability);
         if (!split.has_value()) return {std::nullopt, meanMolecules};

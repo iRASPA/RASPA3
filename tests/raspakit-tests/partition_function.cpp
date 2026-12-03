@@ -28,7 +28,8 @@ TEST(partition_function, janaf_fallback_below_nasa_temperature_range)
 {
   // the NASA polynomials start at 200 K, the JANAF tables at 100 K
   EXPECT_THROW(std::ignore = NASAPolynomials::logPartitionFunction("N2", 150.0), std::runtime_error);
-  EXPECT_EQ(PartitionFunction::logPartitionFunction("N2", 150.0), JANAF::logPartitionFunction("N2", 150.0));
+  // (the same routine through two inlinings: equal to the last digits, not bit for bit under -ffast-math)
+  EXPECT_DOUBLE_EQ(PartitionFunction::logPartitionFunction("N2", 150.0), JANAF::logPartitionFunction("N2", 150.0));
 }
 
 TEST(partition_function, janaf_only_source)

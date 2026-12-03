@@ -125,7 +125,9 @@ class EquationOfState():
         components: collections.abc.Sequence[Component],
     ) -> None:
         """Compute the fugacity coefficients and excess molecules of the components and set them on
-        those components (a coefficient a component already has is kept)."""
+        those components. The fluid is made of the swappable components of the list, or of all of
+        them when none is (components that are in no system). A coefficient that was given to a
+        component is kept; one that was computed before is computed again."""
         ...
 
     @staticmethod

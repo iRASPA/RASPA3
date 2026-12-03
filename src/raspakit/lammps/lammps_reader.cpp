@@ -1112,6 +1112,8 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   std::optional<double> dampingAlpha{};
   std::optional<double> styleCutOffVDW{};
   std::optional<double> styleCutOffCoulomb{};
+  std::optional<double> charmmInnerRadius{};
+  bool charmmForceSwitch = false;
   for (auto [style, numbers] : pairStyleNumbers)
   {
     if (style == "table" || numbers.empty()) continue;
@@ -1131,7 +1133,12 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
       // lj/charmm/coul/...: inner and outer radius of the switching, then the Coulomb cutoff ('coul/long': one
       // number; 'coul/charmm': its inner and outer radius). The cutoff is the outer radius; the inner one, where the
       // switching starts, was taken for it, and a third number was dropped.
-      if (!styleCutOffVDW) styleCutOffVDW = numbers[1];
+      if (!styleCutOffVDW)
+      {
+        styleCutOffVDW = numbers[1];
+        charmmInnerRadius = numbers[0];
+        charmmForceSwitch = style.starts_with("lj/charmmfsw");
+      }
       if (!styleCutOffCoulomb) styleCutOffCoulomb = numbers.size() > 2 ? numbers.back() : numbers[1];
     }
     else if (style.contains("coul"))
@@ -1149,6 +1156,22 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   if (!styleCutOffVDW && styleCutOffCoulomb) cutOffVDW = *styleCutOffCoulomb;
   forceField["CutOffVDW"] = cutOffVDW;
   forceField["CutOffCoulomb"] = cutOffCoulomb;
+  // The lj/charmm styles switch the Lennard-Jones interaction off between their inner and outer radius. The inner
+  // radius was read and dropped, and the pairs were truncated (or shifted) at the outer one, a step in the energy
+  // the deck does not have. 'lj/charmmfsw' is the CHARMM force switch, RASPA's 'force-switched'; the other
+  // lj/charmm styles switch the energy with the CHARMM polynomial in r^2, for which RASPA has the quintic switch
+  // of OpenMM and GROMACS over the same interval: the same range and end points, not the same curve in between.
+  if (charmmInnerRadius.has_value() && *charmmInnerRadius < cutOffVDW)
+  {
+    forceField["TruncationMethod"] = charmmForceSwitch ? "force-switched" : "switched";
+    forceField["SwitchingDistance"] = *charmmInnerRadius;
+    if (!charmmForceSwitch)
+      result.warnings.push_back(std::format(
+          "[LAMMPS reader] the lj/charmm switching between {} and {} A is read as RASPA's 'switched' truncation "
+          "over that interval, which is another switching polynomial: the energies inside the interval are not "
+          "those of the deck",
+          *charmmInnerRadius, cutOffVDW));
+  }
 
   std::string pairStyleName = script.pair.name;
   bool anyCharge = std::any_of(data.atoms.begin(), data.atoms.end(), [](const DataAtom &a) { return a.charge != 0.0; });

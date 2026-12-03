@@ -338,7 +338,10 @@ void MonteCarlo::createOutputFiles()
 void MonteCarlo::checkpointIfDue(std::size_t currentCycle)
 {
   // periodic binary restart file
-  if (writeBinaryRestartEvery != 0uz && currentCycle % writeBinaryRestartEvery == 0uz && outputToFiles)
+  // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
+  // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
+  // never at the end of a stage of exactly that many cycles.
+  if (writeBinaryRestartEvery != 0uz && (currentCycle + 1uz) % writeBinaryRestartEvery == 0uz && outputToFiles)
   {
     writeBinaryRestartFile(*this);
   }

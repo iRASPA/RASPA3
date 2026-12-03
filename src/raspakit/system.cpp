@@ -2800,7 +2800,6 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
 
   archive << s.averageEnergies;
   archive << s.averageLoadings;
-  archive << s.averageLoadings.excessReferenceVolume;
   archive << s.averageEnthalpiesOfAdsorption;
   archive << s.averagePartialMolarProperties;
   archive << s.averageTemperature;
@@ -2983,7 +2982,6 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
 
   archive >> s.averageEnergies;
   archive >> s.averageLoadings;
-  archive >> s.averageLoadings.excessReferenceVolume;
   archive >> s.averageEnthalpiesOfAdsorption;
   archive >> s.averagePartialMolarProperties;
   archive >> s.averageTemperature;

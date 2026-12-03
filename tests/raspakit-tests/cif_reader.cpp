@@ -408,3 +408,54 @@ O1 O 'it's here' 0.4 0.5 0.6
   EXPECT_NEAR(definedAtoms[1].position.x, 0.4, 1e-12);
   EXPECT_NEAR(definedAtoms[1].position.z, 0.6, 1e-12);
 }
+
+// The charge-assignment tools write the charge of a site as a column of the site loop under the name
+// _atom_type_partial_charge, which was read in a loop over atom types only: every charge of such a file was left at
+// zero. A site that was not located is no atom (it was put at the origin), and a site with an occupancy below one
+// is an alternative of a disordered model, loaded as a whole atom next to the other alternatives.
+TEST(cif_reader, site_loop_charges_unlocated_sites_and_partial_occupancies)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const auto cif = [](std::string_view chargeTag, std::string_view thirdRow, std::string_view occupancyOfSecond)
+  {
+    return std::format(R"(
+data_test
+_cell_length_a 10.0
+_cell_length_b 10.0
+_cell_length_c 10.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+loop_
+_atom_site_type_symbol
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+{}
+Si Si1 0.1 0.2 0.3 1.0 2.05
+O  O1  0.4 0.5 0.6 {} -1.025
+{}
+)",
+                       chargeTag, occupancyOfSecond, thirdRow);
+  };
+
+  for (std::string_view tag : {"_atom_type_partial_charge", "_atom_site_partial_charge", "_atom_site_charge"})
+  {
+    const auto parsed = CIFReader::readCIFString(cif(tag, "O  O2  ? ? ? 1.0 -1.0", "1.000(2)"), forceField,
+                                                 CIFReader::UseChargesFrom::CIF_File);
+    ASSERT_TRUE(parsed.has_value()) << tag;
+    const auto& [simulationBox, spaceGroupHallNumber, definedAtoms, unitCellAtoms] = parsed.value();
+    ASSERT_EQ(definedAtoms.size(), 2uz) << tag;
+    EXPECT_DOUBLE_EQ(definedAtoms[0].charge, 2.05) << tag;
+    EXPECT_DOUBLE_EQ(definedAtoms[1].charge, -1.025) << tag;
+    ASSERT_EQ(unitCellAtoms.size(), 2uz) << tag;
+    EXPECT_DOUBLE_EQ(unitCellAtoms[0].charge, 2.05) << tag;
+  }
+
+  const auto disordered = CIFReader::readCIFString(cif("_atom_type_partial_charge", "O  O2  0.45 0.5 0.6 0.5 -1.0", "0.5"),
+                                                   forceField, CIFReader::UseChargesFrom::CIF_File);
+  ASSERT_FALSE(disordered.has_value());
+  EXPECT_EQ(disordered.error(), CIFReader::ParseError::partialOccupancy);
+}

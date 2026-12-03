@@ -34,9 +34,12 @@ class Atom():
             group_id: The 1-based dU/dlambda group of the atom, at most 4;
                 ``0`` (the default) for an atom that is in none. A larger
                 value raises ``ValueError``.
-            is_fractional: Whether ``position`` is provided in fractional
-                coordinates instead of Cartesian coordinates. Defaults to ``0``
-                (``False``).
+            is_fractional: Whether the atom is of a fractional molecule (a
+                molecule of CFCMC whose interactions are scaled). Nothing to
+                do with fractional coordinates: ``position`` is Cartesian
+                either way, and the properties that count whole molecules
+                (radial distribution functions, density grids, molecule
+                properties) leave such an atom out. Defaults to ``False``.
         """
 
     @property

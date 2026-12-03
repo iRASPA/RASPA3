@@ -827,8 +827,11 @@ void MolecularDynamics::createOutputFiles()
 
 void MolecularDynamics::checkpointIfDue(std::size_t currentCycle)
 {
+  // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
+  // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
+  // never at the end of a stage of exactly that many cycles.
   const bool periodic =
-      writeBinaryRestartEvery != 0uz && currentCycle % writeBinaryRestartEvery == 0uz && outputToFiles;
+      writeBinaryRestartEvery != 0uz && (currentCycle + 1uz) % writeBinaryRestartEvery == 0uz && outputToFiles;
   if (periodic)
   {
     writeBinaryRestartFile(*this);

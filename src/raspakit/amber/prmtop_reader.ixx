@@ -74,6 +74,9 @@ struct Prmtop
   std::vector<std::int64_t> anglesWithoutHydrogen{};
   std::vector<std::int64_t> dihedralsIncHydrogen{};
   std::vector<std::int64_t> dihedralsWithoutHydrogen{};
+  /// Whether each field of the two sections above is written with a minus sign ('-0' is the number 0).
+  std::vector<char> dihedralsIncHydrogenMinus{};
+  std::vector<char> dihedralsWithoutHydrogenMinus{};
   std::vector<std::int64_t> excludedAtomsList{};
   std::vector<std::string> amberAtomTypes{};
   std::vector<std::int64_t> solventPointers{};

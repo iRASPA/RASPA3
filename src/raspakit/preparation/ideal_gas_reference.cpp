@@ -639,19 +639,30 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
       // their acceptance whatever the weight. (A weight that was given was skipped here, and the replicas were
       // reweighted as if they sampled beta f.)
       const double correction = systems.front().isolatedChargeCorrectionEnergy(referenceAtoms(reference, componentId));
-      if (correction == 0.0) continue;
+      // Decided over all the replicas: the first one having no such energy (no charged pair within its cut-off)
+      // ended this here, before the replicas whose own cut-off does give the molecule an energy were looked at, and
+      // their normalizations were left unset. (A weight that is given does not by itself ask for a normalization:
+      // without one the exchange takes the weight from the component.)
+      std::vector<double> normalizations(numberOfSystems, 0.0);
+      bool any = correction != 0.0;
       for (std::size_t i = 0; i < numberOfSystems; ++i)
       {
-        Component& component = systems[i].components[componentId];
+        const Component& component = systems[i].components[componentId];
         const bool dividesByGivenWeight = component.idealGasRosenbluthWeight.has_value() &&
                                           !component.idealGasRosenbluthWeightEstimate.has_value() &&
                                           insertionsDivideByIdealGasRosenbluthWeight(systems[i], componentId);
-        component.logInsertionNormalization =
+        normalizations[i] =
             dividesByGivenWeight
                 ? component.logIdealGasRosenbluthWeight()
                 // by the cut-off of the replica itself: an automatic cut-off follows the box of each replica
                 : -systems[i].beta *
-                      systems[i].isolatedChargeCorrectionEnergy(referenceAtoms(systems[i].components[componentId], componentId));
+                      systems[i].isolatedChargeCorrectionEnergy(referenceAtoms(component, componentId));
+        any = any || (!dividesByGivenWeight && normalizations[i] != 0.0);
+      }
+      if (!any) continue;
+      for (std::size_t i = 0; i < numberOfSystems; ++i)
+      {
+        systems[i].components[componentId].logInsertionNormalization = normalizations[i];
       }
       for (std::size_t i = 0; i < otherTemperatures.size(); ++i)
       {

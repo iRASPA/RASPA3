@@ -19,7 +19,7 @@
 | Energy               | \f$U\f$      | \f$J = \text{mass} \times \text{length}^2 / \text{time}^2\f$     | \f$1.66054 \times 10^{-23}\f$ (=\f$10\f$ J/mol)      |
 | Pressure             | \f$p\f$      | \f$\text{Pa} = \text{mass} / (\text{length} \times \text{time}^2)\f$ | \f$1.66054 \times 10^7\f$                        |
 | Diffusion constant   | \f$D\f$      | \f$D = \text{length}^2 / \text{time}\f$                          | \f$1 \times 10^{-8}\f$                           |
-| Force                | \f$f\f$      | \f$f = \text{length} / \text{time}^2\f$                          | \f$1.66054 \times 10^{-13}\f$                    |
+| Force                | \f$f\f$      | \f$f = \text{mass} \times \text{length} / \text{time}^2\f$                      | \f$1.66054 \times 10^{-13}\f$                    |
 | ...                  | ...      | ...                                                          | ...                                          |
 
 A pressure input of 10 Pascal in the input file is converted to 'internal units' by dividing by \f$1.66054 \times 10^7\f$. In the output, any internal pressure is printed, multiplied by \f$1.66054 \times 10^7\f$. It is not necessary to convert units besides input and output, with a few exceptions.

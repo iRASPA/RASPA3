@@ -696,6 +696,25 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
           }
           continue;
         }
+        // A site that was not located ('?', or '.' for a value that does not apply) is no atom of the model: it was
+        // read as zero in each coordinate, an atom at the origin.
+        {
+          const auto unknown = [](const std::string& value) { return value == "?" || value == "."; };
+          if (unknown(atom_site_x->second) || unknown(atom_site_y->second) || unknown(atom_site_z->second)) continue;
+        }
+        // A site that is not fully occupied is one of the alternatives of a disordered model, or a share of a mixed
+        // one: the alternatives were all loaded as whole atoms, on top of or next to one another. Which of them is
+        // there is not in the file, so the file is refused rather than read as a structure it does not describe.
+        if (const auto occupancy = dictionary.find(std::string("_atom_site_occupancy"));
+            occupancy != dictionary.end() && occupancy->second != "?" && occupancy->second != ".")
+        {
+          std::istringstream stream(occupancy->second);
+          double value{};
+          if ((stream >> value) && value < 1.0 - 1.0e-6)
+          {
+            return std::unexpected(CIFReader::ParseError::partialOccupancy);
+          }
+        }
         {
           double3 position;
           // bool succes = false;
@@ -705,7 +724,18 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
           atom.position = position;
         }
 
-        std::map<std::string, std::string>::iterator atom_charge = dictionary.find(std::string("_atom_site_charge"));
+        // The charge of the site: _atom_site_charge, or the tags the charge-assignment tools write as a column of
+        // the site loop (_atom_type_partial_charge by RASPA2, EQeq, REPEAT and the databases made with them;
+        // _atom_site_partial_charge by others). Only the first was read here, and the second only in a loop over
+        // the atom types, so that the charges of such a file were all left at zero.
+        std::map<std::string, std::string>::iterator atom_charge = dictionary.end();
+        for (const char* tag : {"_atom_site_charge", "_atom_site_partial_charge", "_atom_type_partial_charge",
+                                "_atom_type.partial_charge"})
+        {
+          atom_charge = dictionary.find(std::string(tag));
+          if (atom_charge != dictionary.end() && atom_charge->second != "?" && atom_charge->second != ".") break;
+          atom_charge = dictionary.end();
+        }
         fractionalAtomTypeSymbols.push_back(chemicalElement);
         fractionalAtomHasSiteCharge.push_back(atom_charge != dictionary.end() && atom_charge->second != "?" &&
                                               atom_charge->second != ".");
@@ -718,19 +748,6 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
           {
             atom.charge = q;
           }
-        }
-
-        std::map<std::string, std::string>::iterator atom_occupancy =
-            dictionary.find(std::string("_atom_site_occupancy"));
-        if (atom_occupancy != dictionary.end())
-        {
-          // double occpuancy = 0.0;
-          // bool succes = false;
-          // occpuancy = atom_occupancy->second.split('(').at(0).toDouble(&succes);
-          // if (succes)
-          //{
-          //   atom->setOccupancy(occpuancy);
-          //}
         }
 
         if (std::map<std::string, std::size_t>::iterator chemicalElementIndex =

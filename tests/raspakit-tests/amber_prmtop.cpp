@@ -762,3 +762,28 @@ TEST(amber_prmtop, chamber_topology_without_scale_factors_does_not_scale_the_14_
   EXPECT_NEAR(definition["Intra14VanDerWaalsScalingValue"].get<double>(), 1.0, 1e-12);
   EXPECT_NEAR(definition["Intra14ChargeChargeScalingValue"].get<double>(), 1.0, 1e-12);
 }
+
+// The first atom of the file can not carry the sign that marks an improper: its index is 0. Written last in an
+// improper, as '-0' or as '0', the term was taken for a proper torsion that no chain of bonds carries and was
+// dropped. The sign is read from the field, and without it the bonds say what the term is.
+TEST(amber_prmtop, an_improper_that_ends_on_the_first_atom_is_kept)
+{
+  const std::string original = "       0      18     -12     -15       8";
+  for (const std::string replacement :
+       {"      15      18     -12      -0       8", "      15      18     -12       0       8"})
+  {
+    TestFiles files;
+    std::string text = prmtopText;
+    const std::size_t at = text.find(original);
+    ASSERT_NE(at, std::string::npos);
+    ASSERT_EQ(replacement.size(), original.size());
+    text.replace(at, original.size(), replacement);
+    writeText(files.prmtop, text.c_str());
+
+    AMBER::ReadResult result = AMBER::readPrmtop(files.prmtop, files.inpcrd);
+    const nlohmann::json &definition = result.components[0].definition;
+    EXPECT_EQ(definition["ImproperTorsions"].size(), 5uz) << replacement;
+    EXPECT_EQ(definition["Torsions"].size(), 16uz) << replacement;
+    EXPECT_NEAR(definition["Intra14ChargeChargeScalingValue"].get<double>(), 1.0 / 1.2, 1e-12) << replacement;
+  }
+}

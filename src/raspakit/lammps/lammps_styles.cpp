@@ -605,6 +605,8 @@ PairTerm pairTerm(const ForceField &forceField, std::size_t typeA, std::size_t t
       return term;
     case VDWParameters::Type::BuckingHam:
       // x exp(-y r) - z / r^6  ->  buck: A rho C
+      // (without an exponent there is no rho = 1 / y to write, 'inf' in the file: tabulated)
+      if (!(y > 0.0)) break;
       term.style = "buck";
       term.coefficients = formatValues(std::array{x * toKCal, 1.0 / y, z * toKCal});
       return term;
@@ -615,7 +617,7 @@ PairTerm pairTerm(const ForceField &forceField, std::size_t typeA, std::size_t t
       return term;
     case VDWParameters::Type::BornHugginsMeyer:
       // x exp(y (z - r)) - w/r^6 - p2.x/r^8 - p2.y/r^10  ->  born: A rho sigma C D  (E = ... - C/r^6 + D/r^8)
-      if (std::abs(vdw.parameters2.y) > 0.0) break;
+      if (std::abs(vdw.parameters2.y) > 0.0 || !(y > 0.0)) break;
       term.style = "born";
       term.coefficients = formatValues(std::array{x * toKCal, 1.0 / y, z, w * toKCal, -vdw.parameters2.x * toKCal});
       return term;
@@ -854,7 +856,13 @@ std::optional<RaspaTerm> torsionFromLammps(std::string_view style, std::span<con
   {
     // K [1 + d cos(n phi)]  ->  TRAPPE_EXTENDED with p0 = K, p_n = d K
     const long n = std::lround(c[2]);
-    if (n < 1 || n > 4) return std::nullopt;
+    if (n < 0) return std::nullopt;
+    // Any multiplicity is a dihedral of LAMMPS, and 0 and 6 are those of GAFF and CHARMM decks; only 1 to 4 were
+    // read. The others are the same term as CVFF, K [1 + cos(n phi - delta)], with delta = 180 degrees for d = -1.
+    if (n < 1 || n > 4)
+    {
+      return RaspaTerm{"CVFF", {c[0] * K, static_cast<double>(n), c[1] < 0.0 ? 180.0 : 0.0}};
+    }
     std::vector<double> parameters(5, 0.0);
     parameters[0] = c[0] * K;
     parameters[static_cast<std::size_t>(n)] = c[1] * c[0] * K;

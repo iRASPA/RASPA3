@@ -1852,19 +1852,30 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     {
       threadingType = ThreadPool::ThreadingType::Serial;
     }
-    if (caseInSensStringCompare(threadingTypeString, "ThreadPool"))
+    else if (caseInSensStringCompare(threadingTypeString, "ThreadPool"))
     {
       threadingType = ThreadPool::ThreadingType::ThreadPool;
+    }
+    else
+    {
+      // (a type that is neither was passed over, and the run went on with the default)
+      throw std::runtime_error(std::format(
+          "[Input reader]: 'ThreadingType' must be 'Serial' or 'ThreadPool', got '{}'\n", threadingTypeString));
     }
   }
 
   if (parsed_data.contains("NumberOfThreads") && parsed_data["NumberOfThreads"].is_number_unsigned())
   {
     numberOfThreads = parsed_data["NumberOfThreads"].get<std::size_t>();
-    if (numberOfThreads > 1)
-      threadingType = ThreadPool::ThreadingType::ThreadPool;
-    else
-      threadingType = ThreadPool::ThreadingType::Serial;
+    // The number of threads decides the type where none is given. A type that is given stands: it was
+    // overwritten here, so that 'Serial' with a number of threads above one ran on the pool all the same.
+    if (!(parsed_data.contains("ThreadingType") && parsed_data["ThreadingType"].is_string()))
+    {
+      if (numberOfThreads > 1)
+        threadingType = ThreadPool::ThreadingType::ThreadPool;
+      else
+        threadingType = ThreadPool::ThreadingType::Serial;
+    }
   }
 
   // Spatial-decomposition MD engine ('SimulationType': 'MolecularDynamicsSpatialDecomposition'): the thread count
@@ -4345,6 +4356,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
               "[Input reader]: not all atoms of the CIF file of framework '{}' are defined in the force field\n",
               frameworkNameString));
         }
+        else if (cif.error() == CIFReader::ParseError::partialOccupancy)
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: the CIF file of framework '{}' has sites with an occupancy below one (a disordered "
+              "structure). The alternatives would all be loaded as whole atoms; keep the sites of one of them in "
+              "the file, at an occupancy of one\n",
+              frameworkNameString));
+        }
       }
       else if (caseInSensStringCompare(typeString, "Box"))
       {
@@ -5552,6 +5571,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             if (caseInSensStringCompare(normString, "NumberDensity"))
             {
               norm = PropertyDensityGrid::Normalization::NumberDensity;
+            }
+            else if (caseInSensStringCompare(normString, "Max"))
+            {
+              norm = PropertyDensityGrid::Normalization::Max;
+            }
+            else
+            {
+              // (as the binning below: another word was passed over, and the grid was normalized by its maximum)
+              throw std::runtime_error(std::format(
+                  "Error: DensityGridNormalization must be 'Max' or 'NumberDensity', got '{}'", normString));
             }
           }
 

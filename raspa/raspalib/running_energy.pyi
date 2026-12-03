@@ -32,3 +32,8 @@ class RunningEnergy:
         """Return the Van der Waals energy contribution."""
         ...
 
+    molecule_molecule_vdw: float
+    """The Van der Waals energy between the molecules."""
+    framework_molecule_vdw: float
+    """The Van der Waals energy between the framework and the molecules."""
+

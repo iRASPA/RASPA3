@@ -89,6 +89,7 @@ __all__ = [
     "PropertyDensityGrid",
     "PropertyLambdaProbabilityHistogram",
     "PropertyWidom",
+    "PropertyGibbsWidom",
     "PropertyPressure",
     "Move",
     "MoveStatisticsDouble3",

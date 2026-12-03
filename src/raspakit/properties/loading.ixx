@@ -246,3 +246,20 @@ export struct PropertyLoading : BlockAverage<LoadingData>
    */
   std::string repr() const;
 };
+// The archive of the property with its reference volume. The archive of a block average holds the blocks alone, and
+// that is what a PropertyLoading was written with: the volume its excess loadings scale by was left out, and came
+// back as zero (unless the owner wrote it next to the property, as the system did). The bytes are those the system
+// wrote: the blocks, then the volume.
+export inline Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const PropertyLoading &p)
+{
+  archive << static_cast<const BlockAverage<LoadingData> &>(p);
+  archive << p.excessReferenceVolume;
+  return archive;
+}
+
+export inline Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLoading &p)
+{
+  archive >> static_cast<BlockAverage<LoadingData> &>(p);
+  archive >> p.excessReferenceVolume;
+  return archive;
+}

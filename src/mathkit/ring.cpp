@@ -7,7 +7,8 @@ import std;
 Ring::Ring() {}
 
 // division rounding towards minus infinity, in integer arithmetic (the quotient of two doubles cast to int is
-// undefined for b == 0, where it is infinite or NaN); b == 0 gives 0, as 'divisionModulo' does
+// undefined for b == 0, where it is infinite or NaN); b == 0 gives 0, as 'divisionModulo' does. (For a negative
+// divisor this is not the quotient of 'divisionModulo', whose remainder is never negative.)
 int Ring::floorDivision(int a, int b)
 {
   if (b == 0) return 0;
@@ -113,11 +114,19 @@ std::pair<int, int> Ring::divisionModulo(int a, int b)
   {
     return std::make_pair(0, 0);
   }
-  // The remainder lies in [0, |b|) and is an int, but b times the quotient need not be (a = -1500000000 and
-  // b = 1200000000: -2400000000): the product is formed in 64 bits.
+  // The remainder lies in [0, |b|), for a divisor of either sign: a = b q + r with the least non-negative r. The
+  // quotient was rounded down, which leaves the remainder the sign of the divisor, so that a row reduced modulo a
+  // negative pivot kept negative entries. It is an int, but b times the quotient need not be (a = -1500000000 and
+  // b = 1200000000: -2400000000): all of it is formed in 64 bits.
   const long long wideA = a;
   const long long wideB = b;
-  long long quotient = wideA / wideB;
-  if ((wideA % wideB != 0) && ((a < 0) != (b < 0))) quotient -= 1;
-  return std::make_pair(static_cast<int>(quotient), static_cast<int>(wideA - wideB * quotient));
+  long long remainder = wideA % wideB;
+  if (remainder < 0) remainder += (wideB < 0 ? -wideB : wideB);
+  const long long quotient = (wideA - remainder) / wideB;
+  // (the smallest int by -1: the quotient is one past the largest int, and was cut to the smallest)
+  if (quotient > std::numeric_limits<int>::max() || quotient < std::numeric_limits<int>::min())
+  {
+    throw std::overflow_error("Ring::divisionModulo: the quotient does not fit in an int\n");
+  }
+  return std::make_pair(static_cast<int>(quotient), static_cast<int>(remainder));
 }

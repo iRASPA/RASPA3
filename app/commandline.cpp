@@ -444,8 +444,10 @@ void CommandLine::run(int argc, char *argv[])
            [&well_depth_factor](std::string const &) { well_depth_factor = std::pow(2.0, 1.0 / 6.0); })
       .reg({"--iso-value"},
            argparser::required_argument,
-           "Sets the isovalue for the iso-surface energy surfaces", 
-           [&](std::string const &arg) { iso_value = finiteNumber(arg, "--iso-value"); })
+           "Sets the isovalue for the iso-surface energy surfaces, in Kelvin",
+           // (in Kelvin, as every energy the program takes: the number was handed on as it was, in the internal
+           // unit of 10 J/mol, 1.2 K to the unit)
+           [&](std::string const &arg) { iso_value = finiteNumber(arg, "--iso-value") * Units::KelvinToEnergy; })
       .reg({"--blocking-threshold"},
            argparser::required_argument,
            "How many kT a region must cost a molecule to leave before the energy route blocks it (default 30, "
@@ -990,7 +992,9 @@ void CommandLine::run(int argc, char *argv[])
     analysis_blocking.clear();
     forgetMolecularField();
     const bool wants_energy_blocking =
-        apply_blocking && (use_energy_methods || state.test(State::WellSurface) || state.test(State::BET));
+        // (the percolation barrier is an energy route as well: without it here its blocking was never computed)
+        apply_blocking && (use_energy_methods || state.test(State::WellSurface) || state.test(State::BET) ||
+                           state.test(State::PercolationBarrier));
     if (wants_energy_blocking)
     {
       // helium, as the surface-area route labels with it: a cage a hard sphere the size of the adsorbate cannot
@@ -1523,13 +1527,14 @@ void CommandLine::run(int argc, char *argv[])
 
           if (use_cpu)
           {
-            MC_PoreSizeDistribution psd(1000);
+            // (the bins asked for with --number-of-bins, which the Monte Carlo route alone ignored)
+            MC_PoreSizeDistribution psd(number_of_bins.value_or(1000));
             psd.run(structure, number_of_iterations, number_of_inner_steps, maximum_range);
           }
 
           if (use_gpu)
           {
-            MC_OpenCL_PoreSizeDistribution psd(1000);
+            MC_OpenCL_PoreSizeDistribution psd(number_of_bins.value_or(1000));
             psd.run(structure, number_of_iterations, number_of_inner_steps, maximum_range);
           }
         }
