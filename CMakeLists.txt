@@ -37,6 +37,23 @@ project(raspa3
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
+# An lld that is newer than the clang that compiled the objects cannot be trusted to strip dead symbols under
+# ThinLTO. From LLVM 23 on the dead symbols of a module are found by a GUID stored in the bitcode, which the
+# bitcode of an older clang does not have: a dead template instantiation with copies in several object files is
+# then kept while the dead functions it calls are removed, and the link fails on undefined symbols (seen in the
+# unit tests, with the clang 22 and lld 23 that conda-forge resolved to). Where the two disagree the dead-symbol
+# computation is switched off, which costs only size.
+if(CMAKE_INTERPROCEDURAL_OPTIMIZATION AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+   AND CMAKE_CXX_COMPILER_LINKER_ID STREQUAL "LLD" AND CMAKE_CXX_COMPILER_LINKER_VERSION)
+  string(REGEX MATCH "^[0-9]+" RASPA_CLANG_MAJOR "${CMAKE_CXX_COMPILER_VERSION}")
+  string(REGEX MATCH "^[0-9]+" RASPA_LLD_MAJOR "${CMAKE_CXX_COMPILER_LINKER_VERSION}")
+  if(RASPA_LLD_MAJOR GREATER RASPA_CLANG_MAJOR)
+    message(WARNING "lld ${CMAKE_CXX_COMPILER_LINKER_VERSION} is newer than clang ${CMAKE_CXX_COMPILER_VERSION}: "
+                    "ThinLTO dead-symbol stripping is switched off; use an lld of the version of the compiler")
+    add_link_options(LINKER:-mllvm,-compute-dead=false)
+  endif()
+endif()
+
 add_definitions(-DVERSION=${PROJECT_VERSION})
 
 
