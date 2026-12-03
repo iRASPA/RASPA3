@@ -500,10 +500,114 @@ bool gatherTangents(const PoreAccessibility& accessibility, const BoundaryCompon
 }
 
 
+// The planes bounding the concave patch of a probe resting on four atoms or more: the great circles through the
+// pairs of contact directions that are edges of their spherical convex hull, each facing the hull. False where the
+// directions bound no patch; true with no plane at all where they lie in no hemisphere (a probe held between atoms
+// on every side, four at the corners of a tetrahedron for one): every pair then has contacts on both sides, the
+// triangles between the contacts cover the probe's sphere, and the patch is all of it.
+//
+// A fourth sphere counts as touching within 'contactTolerance' of the vertex, so its direction is known to about
+// that, and the side of a plane a contact lies on is decided no finer ('sideTolerance'). It was decided at 1e-9, a
+// hundredth of what the contacts are gathered at: four contacts within 1e-7 of one plane, alternately above and
+// below it, left every pair with a contact on either side, no edge at all, and no patch. Contacts all within the
+// tolerance of one plane are taken in order round it, each plane facing the way the contacts lean as a whole, as
+// three contacts are taken round their cycle: the patch is the hemisphere where they go all the way round and
+// nothing where they leave more than half the circle open. The plane through two directions all but parallel or
+// opposite turns with the last digits of them, and is left out.
+bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, std::vector<double3>& normals,
+                        std::vector<std::pair<std::size_t, std::size_t>>& pairs)
+{
+  const double sideTolerance = 4.0 * contactTolerance;
+  constexpr double pairTolerance = 1.0e-5;
+  const std::size_t touching = t.size();
+
+  // the plane of the two directions furthest from parallel
+  double3 pole(0.0, 0.0, 0.0);
+  double longest = 0.0;
+  std::size_t first = 0;
+  for (std::size_t a = 0; a + 1 < touching; ++a)
+  {
+    for (std::size_t b = a + 1; b < touching; ++b)
+    {
+      const double3 normal = double3::cross(t[a], t[b]);
+      const double length = normal.length();
+      if (length > longest)
+      {
+        longest = length;
+        pole = normal * (1.0 / length);
+        first = a;
+      }
+    }
+  }
+  if (longest < pairTolerance) return false;
+
+  double lean = 0.0;
+  bool coplanar = true;
+  for (const double3& direction : t)
+  {
+    const double side = double3::dot(pole, direction);
+    lean += side;
+    if (std::abs(side) > sideTolerance) coplanar = false;
+  }
+  if (coplanar)
+  {
+    if (lean < 0.0) pole = -pole;
+    const double3 u = t[first];
+    const double3 v = double3::cross(pole, u);
+    std::vector<std::size_t> order(touching);
+    std::iota(order.begin(), order.end(), 0uz);
+    std::vector<double> angle(touching);
+    for (std::size_t i = 0; i < touching; ++i) angle[i] = std::atan2(double3::dot(t[i], v), double3::dot(t[i], u));
+    std::ranges::sort(order, [&](std::size_t a, std::size_t b) { return angle[a] < angle[b]; });
+    for (std::size_t i = 0; i < touching; ++i)
+    {
+      const std::size_t a = order[i];
+      const std::size_t b = order[(i + 1) % touching];
+      const double3 normal = double3::cross(t[a], t[b]);
+      const double length = normal.length();
+      if (length < pairTolerance) continue;
+      normals.push_back(normal * (1.0 / length));
+      pairs.emplace_back(a, b);
+    }
+    return !normals.empty();
+  }
+
+  for (std::size_t a = 0; a + 1 < touching; ++a)
+  {
+    for (std::size_t b = a + 1; b < touching; ++b)
+    {
+      double3 normal = double3::cross(t[a], t[b]);
+      const double length = normal.length();
+      if (length < pairTolerance) continue;
+      normal = normal * (1.0 / length);
+
+      bool anyPositive = false;
+      bool anyNegative = false;
+      double sides = 0.0;
+      for (std::size_t c = 0; c < touching; ++c)
+      {
+        if (c == a || c == b) continue;
+        const double side = double3::dot(normal, t[c]);
+        sides += side;
+        if (side > sideTolerance) anyPositive = true;
+        if (side < -sideTolerance) anyNegative = true;
+      }
+      if (anyPositive && anyNegative) continue;  // not an edge of the hull
+      // with every other direction within the tolerance of the plane, the side they lean to as a whole
+      const bool flip = anyNegative || (!anyPositive && sides < 0.0);
+      normals.push_back(flip ? -normal : normal);
+      pairs.emplace_back(a, b);
+    }
+  }
+  // no edge at all: the contacts lie in no hemisphere, and the patch is the whole sphere
+  return normals.empty() || normals.size() >= 3;
+}
+
+
 // The planes bounding the concave patch on the probe's sphere. It is bounded by the great circles through
 // pairs of tangent directions, and for more than three of them by those pairs that are edges of their
-// spherical convex hull: the pair whose plane leaves every other direction on one side. False where fewer
-// than three such planes are found, which leaves no patch to bound.
+// spherical convex hull: the pair whose plane leaves every other direction on one side. False where the
+// directions bound no patch; true without a plane where the patch is the whole sphere ('hullOfManyContacts').
 bool gatherHullNormals(SasVertex& vertex)
 {
   constexpr double coplanarTolerance = 1.0e-9;
@@ -531,33 +635,8 @@ bool gatherHullNormals(SasVertex& vertex)
     return vertex.hullNormals.size() >= 3;
   }
 
-  for (std::size_t a = 0; a + 1 < touching; ++a)
-  {
-    for (std::size_t b = a + 1; b < touching; ++b)
-    {
-      double3 normal = double3::cross(vertex.tangents[a], vertex.tangents[b]);
-      double length = normal.length();
-      if (length < coplanarTolerance) continue;
-      normal = normal * (1.0 / length);
-
-      bool anyPositive = false;
-      bool anyNegative = false;
-      double sides = 0.0;
-      for (std::size_t c = 0; c < touching; ++c)
-      {
-        if (c == a || c == b) continue;
-        double side = double3::dot(normal, vertex.tangents[c]);
-        sides += side;
-        if (side > coplanarTolerance) anyPositive = true;
-        if (side < -coplanarTolerance) anyNegative = true;
-      }
-      if (anyPositive && anyNegative) continue;  // not an edge of the hull
-      // with every other direction within the tolerance of the plane, the side they lean to as a whole
-      const bool flip = anyNegative || (!anyPositive && sides < 0.0);
-      vertex.hullNormals.push_back(flip ? -normal : normal);
-    }
-  }
-  return vertex.hullNormals.size() >= 3;
+  std::vector<std::pair<std::size_t, std::size_t>> pairs;
+  return hullOfManyContacts(vertex.tangents, touchTolerance, vertex.hullNormals, pairs);
 }
 
 
@@ -1026,6 +1105,24 @@ SolventExcludedGeometry solventExcludedGeometry(const PoreAccessibility& accessi
     VertexTerms terms = vertexTerms(vertex, probeRadius, neighbours, subdivisions);
     if (terms.clipped) ++result.diagnostics.clippedVertices;
     if (terms.vanished) ++result.diagnostics.vanishedVertices;
+
+    if (vertex.hullNormals.empty())
+    {
+      // A probe held on every side, its patch the whole of its sphere ('hullOfManyContacts'). It can move nowhere,
+      // so the room it stands in is sealed whatever surface the atoms round it are on, and is the ball of the
+      // probe itself: a cage at the radius it closes at has no surface left to enclose it and be charged with it.
+      // Entered under the surface of those atoms, which is the wall of the channel outside, the ball was open
+      // void for the one radius, and the pore-size distribution read a room of the channels there.
+      result.shellVolume += terms.shell;
+      result.inaccessiblePoreVolume += terms.shell;
+      result.heldProbes.push_back({vertex.position, terms.shell, terms.normalSpeed});
+      result.concaveDistribution += terms.normalSpeed;
+      result.distribution += terms.normalSpeed;
+      result.inaccessibleDistribution += terms.normalSpeed;
+      result.area.concave += terms.area;
+      result.inaccessibleArea.concave += terms.area;
+      continue;
+    }
 
     totals.addShell(vertex.component, terms.shell);
     result.concaveDistribution += terms.normalSpeed;

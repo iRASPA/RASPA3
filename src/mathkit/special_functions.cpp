@@ -216,76 +216,227 @@ double digamma(double x)
          f * (1.0 / 12.0 - f * (1.0 / 120.0 - f * (1.0 / 252.0 - f * (1.0 / 240.0 - f / 132.0))));
 }
 
+// A value with an estimate of its absolute rounding error: the rounding unit times the sum of the magnitudes of
+// the terms it was added up from (an infinity where a series did not converge or the value is not a number).
+// 2F1 has several representations at every z, and which of them cancel depends on the parameters: the function
+// below works out the ones that apply and keeps the one with the smallest estimate.
+struct Estimate
+{
+  double value{std::numeric_limits<double>::quiet_NaN()};
+  double error{std::numeric_limits<double>::infinity()};
+
+  double relativeError() const
+  {
+    if (!std::isfinite(value) || !std::isfinite(error)) return std::numeric_limits<double>::infinity();
+    return value != 0.0 ? error / std::fabs(value) : (error == 0.0 ? 0.0 : std::numeric_limits<double>::infinity());
+  }
+};
+
+constexpr double roundingUnit = 4.0 * std::numeric_limits<double>::epsilon();
+
+struct SeriesSum
+{
+  double value;
+  double magnitude;  // the sum of the magnitudes of the terms
+  bool converged;
+};
+
+// the series sum_n (a)_n (b)_n / (c)_n z^n / n! for |z| < 1 (and a terminating one)
+SeriesSum powerSeries(double a, double b, double c, double z)
+{
+  const int maximumNumberOfTerms = 200000;
+  double term = 1.0;
+  double value = 1.0;
+  double magnitude = 1.0;
+  for (int n = 0; n < maximumNumberOfTerms; ++n)
+  {
+    // a zero numerator ends the polynomial; checked first so that a = c = -m does not divide 0 by 0
+    if (a + n == 0.0 || b + n == 0.0) return {value, magnitude, true};
+    const double ratio = (a + n) * (b + n) * z / ((c + n) * (n + 1.0));
+    term *= ratio;
+    if (term == 0.0) return {value, magnitude, true};
+    value += term;
+    magnitude += std::fabs(term);
+    if (!std::isfinite(value)) return {value, magnitude, false};
+    // the ratio of successive terms tends to z: the rest of the series is about term * ratio / (1 - ratio)
+    if (std::fabs(ratio) < 1.0 &&
+        std::fabs(term) <= std::numeric_limits<double>::epsilon() * (1.0 - std::fabs(ratio)) *
+                               std::max(std::fabs(value), std::numeric_limits<double>::epsilon() * magnitude))
+    {
+      return {value, magnitude, true};
+    }
+  }
+  return {value, magnitude, false};
+}
+
+// prefactor * 2F1(a, b; c; z) from the series
+Estimate seriesEstimate(double prefactor, double a, double b, double c, double z)
+{
+  if (!(std::fabs(z) < 1.0) && !isNonPositiveInteger(a) && !isNonPositiveInteger(b)) return {};
+  const SeriesSum sum = powerSeries(a, b, c, z);
+  const double value = prefactor * sum.value;
+  if (!sum.converged) return {};
+  // (a value beyond the range of a double is kept as that, without an error estimate)
+  if (!std::isfinite(value)) return {value, std::numeric_limits<double>::infinity()};
+  return {value, roundingUnit * std::fabs(prefactor) * sum.magnitude};
+}
+
 // the logarithmic sum of Abramowitz & Stegun 15.3.10-12 in w = 1 - z,
 //   sum_n (a + s)_n (b + s)_n / (n! (n + m)!) w^n [ln w - psi(n + 1) - psi(n + m + 1) + psi(a + s + n) + psi(b + s +
 //   n)]
 // 'prefactor' multiplies the sum and is taken into its terms: with 1 / m! it is their first coefficient, and where
 // the gamma functions of the prefactor are beyond the range of a double (c above 171) the two are of opposite
 // extremes while their product is not.
-double logarithmicSum(double a, double b, int m, double w, double prefactor)
+SeriesSum logarithmicSum(double a, double b, int m, double w, double prefactor)
 {
   const double logW = std::log(w);
   double term = prefactor;
   double sum{};
+  double magnitude{};
   for (int n = 0; n < 100000; ++n)
   {
     if (n > 0) term *= (a + n - 1) * (b + n - 1) / (static_cast<double>(n) * static_cast<double>(n + m)) * w;
-    const double value = term * (logW - digamma(n + 1.0) - digamma(n + m + 1.0) + digamma(a + n) + digamma(b + n));
+    const double psi = digamma(a + n) + digamma(b + n);
+    const double value = term * (logW - digamma(n + 1.0) - digamma(n + m + 1.0) + psi);
     sum += value;
-    if (n > 3 && std::fabs(value) <= std::numeric_limits<double>::epsilon() * std::fabs(sum)) break;
+    // (the digamma functions of large arguments cancel among themselves as well)
+    magnitude += std::fabs(term) * (std::fabs(logW) + std::fabs(digamma(n + 1.0)) + std::fabs(digamma(n + m + 1.0)) +
+                                    std::fabs(digamma(a + n)) + std::fabs(digamma(b + n)));
+    if (n > 3 && std::fabs(value) <= std::numeric_limits<double>::epsilon() * std::fabs(sum))
+      return {sum, magnitude, true};
   }
-  return sum;
+  return {sum, magnitude, false};
 }
 
 // the finite sum sum_{n < m} (a)_n (b)_n / (n! (1 - m)_n) w^n of A&S 15.3.11-12
-double finiteSum(double a, double b, int m, double w)
+SeriesSum finiteSum(double a, double b, int m, double w)
 {
   double term = 1.0;
   double sum{};
+  double magnitude{};
   for (int n = 0; n < m; ++n)
   {
     if (n > 0) term *= (a + n - 1) * (b + n - 1) / (static_cast<double>(n) * (1.0 - m + n - 1)) * w;
     sum += term;
+    magnitude += std::fabs(term);
   }
-  return sum;
+  return {sum, magnitude, true};
 }
 
-// 2F1(a, b; c; z) for 1/2 < z < 1 from the connection formula in 1 - z (A&S 15.3.6), and its logarithmic forms
-// (15.3.10-12) when c - a - b is an integer (within 1e-8, where the two terms of 15.3.6 cancel to the rounding of
-// Gamma(c - a - b)). It takes w = 1 - z, which the caller forms without cancellation.
-double hypergeometric2F1NearOne(double a, double b, double c, double w)
+// the connection formula in w = 1 - z (A&S 15.3.6) for c - a - b not an integer
+Estimate connectionFormula(double a, double b, double c, double w)
 {
   const double m = c - a - b;
-  const double integerM = std::round(m);
-  if (std::fabs(m - integerM) > 1.0e-8)
+  // (a term whose prefactor is zero is left out: its series can be an infinity times that zero)
+  const double first = gammaRatio(c, m, c - a, c - b);
+  const double second = gammaRatio(c, -m, a, b) * std::pow(w, m);
+  double value{};
+  double error{};
+  if (first != 0.0)
   {
-    // (a term whose prefactor is zero is left out: its series can be an infinity times that zero)
-    const double first = gammaRatio(c, m, c - a, c - b);
-    const double second = gammaRatio(c, -m, a, b);
-    return (first != 0.0 ? first * hypergeometric(a, b, 1.0 - m, w) : 0.0) +
-           (second != 0.0 ? std::pow(w, m) * second * hypergeometric(c - a, c - b, m + 1.0, w) : 0.0);
+    const SeriesSum sum = powerSeries(a, b, 1.0 - m, w);
+    if (!sum.converged) return {};
+    value += first * sum.value;
+    error += std::fabs(first) * sum.magnitude;
   }
+  if (second != 0.0)
+  {
+    const SeriesSum sum = powerSeries(c - a, c - b, m + 1.0, w);
+    if (!sum.converged) return {};
+    value += second * sum.value;
+    error += std::fabs(second) * sum.magnitude;
+  }
+  if (!std::isfinite(value)) return {value, std::numeric_limits<double>::infinity()};
+  // (the gamma functions are a few rounding units off themselves)
+  return {value, 4.0 * roundingUnit * error};
+}
+
+// the logarithmic forms (A&S 15.3.10-12) of the connection formula, for c - a - b the integer 'integerM'
+Estimate logarithmicFormula(double a, double b, double c, double w, double integerM)
+{
   // (the gamma functions through 'gammaRatio', with the 1 / k! of the logarithmic sum among them: taken one by
   // one, Gamma(c) is an infinity from c = 172 on and the reciprocals of the others zero)
+  double value{};
+  double error{};
   if (integerM >= 0.0)
   {
     const int k = static_cast<int>(integerM);
-    const double finite = k > 0 ? gammaRatio(static_cast<double>(k), c, a + k, b + k) * finiteSum(a, b, k, w) : 0.0;
+    if (k > 0)
+    {
+      const double factor = gammaRatio(static_cast<double>(k), c, a + k, b + k);
+      const SeriesSum finite = finiteSum(a, b, k, w);
+      value += factor * finite.value;
+      error += std::fabs(factor) * finite.magnitude;
+    }
     const double prefactor = gammaRatio(c, 1.0, a, b, static_cast<double>(k) + 1.0);
-    return finite - (prefactor != 0.0 ? std::pow(-w, k) * logarithmicSum(a + k, b + k, k, w, prefactor) : 0.0);
+    if (prefactor != 0.0)
+    {
+      const SeriesSum logarithmic = logarithmicSum(a + k, b + k, k, w, prefactor);
+      if (!logarithmic.converged) return {};
+      const double power = std::pow(-w, k);
+      value -= power * logarithmic.value;
+      error += std::fabs(power) * logarithmic.magnitude;
+    }
   }
-  const int k = static_cast<int>(-integerM);
-  const double finite =
-      gammaRatio(static_cast<double>(k), c, a, b) * std::pow(w, -k) * finiteSum(a - k, b - k, k, w);
-  const double prefactor = gammaRatio(c, 1.0, a - k, b - k, static_cast<double>(k) + 1.0);
-  return finite - (prefactor != 0.0 ? (k % 2 == 0 ? 1.0 : -1.0) * logarithmicSum(a, b, k, w, prefactor) : 0.0);
+  else
+  {
+    const int k = static_cast<int>(-integerM);
+    const double factor = gammaRatio(static_cast<double>(k), c, a, b) * std::pow(w, -k);
+    const SeriesSum finite = finiteSum(a - k, b - k, k, w);
+    value += factor * finite.value;
+    error += std::fabs(factor) * finite.magnitude;
+    const double prefactor = gammaRatio(c, 1.0, a - k, b - k, static_cast<double>(k) + 1.0);
+    if (prefactor != 0.0)
+    {
+      const SeriesSum logarithmic = logarithmicSum(a, b, k, w, prefactor);
+      if (!logarithmic.converged) return {};
+      value -= (k % 2 == 0 ? 1.0 : -1.0) * logarithmic.value;
+      error += logarithmic.magnitude;
+    }
+  }
+  if (!std::isfinite(value)) return {value, std::numeric_limits<double>::infinity()};
+  return {value, 4.0 * roundingUnit * error};
 }
+
+Estimate better(const Estimate& first, const Estimate& second)
+{
+  return second.relativeError() < first.relativeError() ? second : first;
+}
+
+// 2F1(a, b; c; z) for 1/2 < z < 1 from the connection formula in 1 - z (A&S 15.3.6), and its logarithmic forms
+// (15.3.10-12) when c - a - b is an integer. It takes w = 1 - z, which the caller forms without cancellation.
+// Close to an integer the two terms of 15.3.6 cancel to the rounding of Gamma(c - a - b), while the logarithmic
+// form taken at that integer is off by the distance to it: both are worked out there, each with its error.
+Estimate hypergeometric2F1NearOne(double a, double b, double c, double w)
+{
+  const double m = c - a - b;
+  const double integerM = std::round(m);
+  const double distance = std::fabs(m - integerM);
+  if (distance == 0.0) return logarithmicFormula(a, b, c, w, integerM);
+  const Estimate connection = connectionFormula(a, b, c, w);
+  if (distance > 1.0e-6) return connection;
+  Estimate logarithmic = logarithmicFormula(a, b, c, w, integerM);
+  // (the derivative of the function to c - a - b, by the size of its terms)
+  logarithmic.error += distance * (logarithmic.error / (4.0 * roundingUnit)) *
+                       (1.0 + std::fabs(std::log(w)) + std::log1p(std::fabs(a) + std::fabs(b) + std::fabs(c)));
+  return better(connection, logarithmic);
+}
+
+// the sign of Gamma(x): negative for x in (-1, 0), (-3, -2), ...
+double signOfGamma(double x) { return (x < 0.0 && std::fmod(std::floor(x), 2.0) != 0.0) ? -1.0 : 1.0; }
 }  // namespace
 
 // 2F1(a, b; c; z) for real z <= 1: the power series for |z| <= 1/2 (and for a terminating series), Pfaff's
 // transformation 2F1(a, b; c; z) = (1 - z)^(-a) 2F1(a, c - b; c; z / (z - 1)) for z < -1/2, and the connection
 // formula in 1 - z for 1/2 < z < 1. (Gosper's recurrence, used before for |z| > 1/2, diverges for
 // 2 sqrt(2) - 2 < z < 1 and z <= -4.)
+// Each of these loses digits for some parameters (the connection formula for large ones, where its two terms are
+// of the size of Gamma(c) and cancel: 2F1(1, 200; 205; 0.8) = 4.56 came out as 4.85e10; an alternating series
+// where a parameter is negative and another large). Every representation is therefore summed along with the
+// magnitudes of its terms, and where the one tried first has lost digits the others that hold at that z are worked
+// out too -- the series itself, which converges for every |z| < 1, Euler's transformation
+// (1 - z)^(c - a - b) 2F1(c - a, c - b; c; z), and Pfaff's with either parameter -- and the one that lost the
+// fewest is returned.
 double hypergeometric2F1(double a, double b, double c, double z)
 {
   // a polynomial first, for every z: it ends before a pole of c at a non-positive integer below a or b, where the
@@ -293,38 +444,6 @@ double hypergeometric2F1(double a, double b, double c, double z)
   if (isNonPositiveInteger(a) || isNonPositiveInteger(b))
   {
     return hypergeometric(a, b, c, z);
-  }
-  if (std::fabs(z) <= 0.5)
-  {
-    // For z < 0 the series alternates, and with large positive a and b its terms grow far beyond its sum before
-    // they fall (2F1(60, 60; 65; -1/2) = 1.7e-10 from terms of 1e14: the sum came out as 0.025). Pfaff's
-    // transformation, as below for z < -1/2, turns it into a series of positive terms in z / (z - 1) <= 1/3 where
-    // its parameters a, c - b and c are positive (the smaller of a and b kept as a).
-    if (z < 0.0)
-    {
-      const double smaller = std::min(a, b);
-      const double larger = std::max(a, b);
-      // (also for c <= the larger one: the second parameter c - b is then negative, and the transformed series
-      // ends, or alternates only in its tail with terms that fall as (1/3)^n; 2F1(60, 60; 55.5; -1/2) = 3.6e-12
-      // came out of the direct series as -120)
-      if (smaller > 0.0)
-      {
-        if (isNonPositiveInteger(c - larger))
-        {
-          return std::pow(1.0 - z, -smaller) * hypergeometric(smaller, c - larger, c, z / (z - 1.0));
-        }
-        return std::pow(1.0 - z, -smaller) * series_2F1(smaller, c - larger, c, z / (z - 1.0));
-      }
-      // One parameter negative (and not an integer) and the other positive: the transformation taken with the
-      // positive one, whose partner c - smaller is then positive as well for c > 0, a series of positive terms.
-      // (The direct series alternates with the terms of the large parameter: 2F1(-1/2, 120; 1; -1/2) lost every
-      // digit.)
-      if (larger > 0.0 && c > 0.0)
-      {
-        return std::pow(1.0 - z, -larger) * series_2F1(larger, c - smaller, c, z / (z - 1.0));
-      }
-    }
-    return series_2F1(a, b, c, z);
   }
 
   const double mu = c - a - b;
@@ -336,27 +455,79 @@ double hypergeometric2F1(double a, double b, double c, double z)
     // (with the reciprocals of the gamma functions below, which are zero at their poles: for c - a or c - b a
     // non-positive integer the value is zero, where the division by the gamma function at its pole gave a NaN)
     if (mu > 0.0) return gammaRatio(c, mu, c - a, c - b);
-    const double prefactor = std::tgamma(c) * (mu < 0.0 ? std::tgamma(-mu) : 1.0) / (std::tgamma(a) * std::tgamma(b));
-    return std::copysign(std::numeric_limits<double>::infinity(), prefactor);
+    // (only the sign of that prefactor is used: the gamma functions themselves are infinities from 172 on, and
+    // their quotient was not a number for a = b = 180, c = 200)
+    const double sign = signOfGamma(c) * (mu < 0.0 ? signOfGamma(-mu) : 1.0) * signOfGamma(a) * signOfGamma(b);
+    return std::copysign(std::numeric_limits<double>::infinity(), sign);
   }
-  if (z > 1.0) return std::numeric_limits<double>::quiet_NaN();
-  if (z < 0.0)
+  if (z > 1.0 || std::isnan(z)) return std::numeric_limits<double>::quiet_NaN();
+  if (z == 0.0) return 1.0;
+
+  // The representations that hold at this z, the one that converges fastest and is the best conditioned for
+  // ordinary parameters first. One that has lost no more than three digits is taken as it is.
+  const double acceptedRelativeError = 1.0e3 * std::numeric_limits<double>::epsilon();
+  std::vector<std::function<Estimate()>> representations;
+  const auto direct = [&] { return seriesEstimate(1.0, a, b, c, z); };
+  const auto euler = [&] { return seriesEstimate(std::pow(1.0 - z, mu), c - a, c - b, c, z); };
+  // Pfaff with 'first': z' = z / (z - 1), and its distance from 1 is 1 / (1 - z), formed as that: as 1 - z' it lost
+  // the digits of |z| and was exactly 1 (an infinity, at z' = 1) for z below -2^53, where the function decays as
+  // (-z)^-min(a, b)
+  const auto pfaff = [&](double first, double second)
   {
-    // Pfaff: z' = z / (z - 1) lies in (1/3, 1), and its distance from 1 is 1 / (1 - z), formed as that: as 1 - z' it
-    // lost the digits of |z| and was exactly 1 (an infinity, at z' = 1) for z below -2^53, where the function decays
-    // as (-z)^-min(a, b)
-    // 2F1 is symmetric in a and b: transform with the smaller one, so that (1 - z)^(-a) does not underflow while
-    // w^(b - a) in the connection formula overflows (0 * inf) for a > b
-    if (a > b) std::swap(a, b);
-    // (one negative and one positive: with the positive one, whose partner c - b is then positive for c > 0; with
-    // the negative one the transformed function has the large negative parameter c - b and cancels)
-    if (a < 0.0 && b > 0.0 && c > 0.0) std::swap(a, b);
-    const double pfaffB = c - b;
     const double zPfaff = z / (z - 1.0);
-    const double prefactor = std::pow(1.0 - z, -a);
-    if (isNonPositiveInteger(pfaffB)) return prefactor * hypergeometric(a, pfaffB, c, zPfaff);
-    if (zPfaff <= 0.5) return prefactor * series_2F1(a, pfaffB, c, zPfaff);
-    return prefactor * hypergeometric2F1NearOne(a, pfaffB, c, 1.0 / (1.0 - z));
+    const double prefactor = std::pow(1.0 - z, -first);
+    if (zPfaff <= 0.5 || isNonPositiveInteger(c - second)) return seriesEstimate(prefactor, first, c - second, c, zPfaff);
+    Estimate estimate = hypergeometric2F1NearOne(first, c - second, c, 1.0 / (1.0 - z));
+    estimate.value *= prefactor;
+    estimate.error *= std::fabs(prefactor);
+    if (!std::isfinite(estimate.value)) estimate.error = std::numeric_limits<double>::infinity();
+    return estimate;
+  };
+  // (for z' beyond 1/2 also by its series, which converges slowly there but does not cancel for positive parameters)
+  const auto pfaffSeries = [&](double first, double second)
+  { return seriesEstimate(std::pow(1.0 - z, -first), first, c - second, c, z / (z - 1.0)); };
+
+  if (z > 0.5)
+  {
+    representations = {[&] { return hypergeometric2F1NearOne(a, b, c, 1.0 - z); }, direct, euler};
   }
-  return hypergeometric2F1NearOne(a, b, c, 1.0 - z);
+  else if (z > 0.0)
+  {
+    representations = {direct, euler, [&] { return pfaff(a, b); }, [&] { return pfaff(b, a); }};
+  }
+  else
+  {
+    // For z < 0 the series alternates, and with large positive a and b its terms grow far beyond its sum before
+    // they fall (2F1(60, 60; 65; -1/2) = 1.7e-10 from terms of 1e14: the sum came out as 0.025). Pfaff's
+    // transformation turns it into a series of positive terms in z / (z - 1) where its parameters a, c - b and c
+    // are positive. It is taken with the smaller of a and b first, so that (1 - z)^(-a) does not underflow while
+    // w^(b - a) in the connection formula overflows (0 * inf) for a > b; with one of them negative and the other
+    // positive with the positive one first, whose transformed series has terms of one sign from its second on
+    // (2F1(-3/2, 100; -1/2; -0.4) = -900.16 came out of the direct series as -2064.9).
+    double first = std::min(a, b);
+    double second = std::max(a, b);
+    if (first < 0.0 && second > 0.0) std::swap(first, second);
+    representations = {[&, first, second] { return pfaff(first, second); },
+                       [&, first, second] { return pfaff(second, first); }};
+    if (z > -1.0)
+    {
+      representations.push_back(direct);
+      representations.push_back(euler);
+    }
+    if (z < -1.0)
+    {
+      representations.push_back([&, first, second] { return pfaffSeries(first, second); });
+      representations.push_back([&, first, second] { return pfaffSeries(second, first); });
+    }
+  }
+
+  Estimate best{};
+  for (const std::function<Estimate()>& representation : representations)
+  {
+    const Estimate estimate = representation();
+    if (estimate.relativeError() <= acceptedRelativeError) return estimate.value;
+    // (the first one that has a value, when none has an error estimate: a zero, or an infinity)
+    if (std::isnan(best.value) || estimate.relativeError() < best.relativeError()) best = estimate;
+  }
+  return best.value;
 }

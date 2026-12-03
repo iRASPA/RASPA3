@@ -38,7 +38,7 @@ void ApolloniusBlockingSpheres::run(const PairInteractions& interactions, const 
   double volume = framework.unitCell.volume;
 
   ExactVoidSplit split = exactVoidSplitByComponents(classifier.accessibility, volume);
-  fallbackReason = measuredSpheresRefused(split);
+  fallbackReason = blockingSpheresRefused(split);
   if (fallbackReason.empty())
   {
     measured = true;

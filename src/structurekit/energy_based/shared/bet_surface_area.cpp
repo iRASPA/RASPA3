@@ -360,24 +360,34 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
   // above where a micropore fills. Every candidate window then lies on the plateau, where x/(n(1-x)) is a
   // straight line through the origin, and the fit turns on the sign of an intercept that is numerically
   // zero: the same isotherm reads either the Gurvich capacity or nothing at all.
+  // The maximum is looked for where a window can be: up to the conventional 0.30, and the first point beyond it
+  // (which says whether n(1-x) is still rising there). Taken over the whole isotherm it was the mesopore step of a
+  // hierarchical material, beyond 0.30, whose micropores fill decades below: the ceiling then stood at 0.30 and the
+  // windows under it ran along the micropore plateau, where n(1-x) falls.
+  std::span<const IsothermPoint> rising(result.isotherm);
+  {
+    std::size_t count = 0;
+    while (count < rising.size() && rising[count].relativePressure <= 0.30) ++count;
+    if (count > 0) rising = rising.first(std::min(count + 1, rising.size()));
+  }
   double xCap = 0.0;
   if (onCurve)
   {
-    xCap = maximumOnCurve(result.isotherm);
+    xCap = maximumOnCurve(rising);
   }
   else
   {
     // n(1-x) is nonnegative, so -1 is below every value the scan can see (an infinity sentinel is not safe
     // under this build's fast-math flags).
     double best = -1.0;
-    for (const IsothermPoint &point : result.isotherm)
+    for (const IsothermPoint &point : rising)
     {
       best = std::max(best, point.moleculesPerCell * (1.0 - point.relativePressure));
     }
     // The first point to reach the maximum, so that noise out on the plateau of a simulated isotherm
     // cannot drag the ceiling past the knee.
-    xCap = result.isotherm.front().relativePressure;
-    for (const IsothermPoint &point : result.isotherm)
+    xCap = rising.front().relativePressure;
+    for (const IsothermPoint &point : rising)
     {
       if (point.moleculesPerCell * (1.0 - point.relativePressure) >= best * 0.999)
       {
@@ -398,8 +408,46 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
     LinearFit fit;
     double low;
     double high;
+    bool monolayerInWindow;
   };
   std::vector<Candidate> admissible;
+
+  // Rouquerol's first criterion inside a window: n(1-x) does not fall between its points. The ceiling is the
+  // maximum below 0.30, but n(1-x) need not rise all the way up to it (a micropore plateau below the step of a
+  // small mesopore), and a window across such a fall is not a BET line whatever its r². A sampled isotherm has
+  // noise on its points, a part in a hundred, which is not a fall; a curve has none.
+  const double fallTolerance = onCurve ? 1.0e-3 : 1.0e-2;
+  const auto risesWithin = [&](double low, double high)
+  {
+    double highest = -1.0;
+    for (const IsothermPoint &point : result.isotherm)
+    {
+      if (point.relativePressure < low || point.relativePressure > high) continue;
+      const double rise = point.moleculesPerCell * (1.0 - point.relativePressure);
+      if (rise < highest * (1.0 - fallTolerance)) return false;
+      highest = std::max(highest, rise);
+    }
+    return true;
+  };
+  // The relative pressure at which the isotherm holds a given loading, between its points (along the straight line
+  // in ln x where a logarithm can be taken): for the third and fourth criterion.
+  const auto pressureAtLoading = [&](double loading) -> std::optional<double>
+  {
+    for (std::size_t index = 0; index < result.isotherm.size(); ++index)
+    {
+      const IsothermPoint &point = result.isotherm[index];
+      if (point.moleculesPerCell < loading) continue;
+      if (index == 0) return point.moleculesPerCell == loading ? std::optional<double>(point.relativePressure) : std::nullopt;
+      const IsothermPoint &below = result.isotherm[index - 1];
+      const double fraction = (loading - below.moleculesPerCell) / (point.moleculesPerCell - below.moleculesPerCell);
+      if (below.relativePressure > 0.0)
+      {
+        return below.relativePressure * std::pow(point.relativePressure / below.relativePressure, fraction);
+      }
+      return below.relativePressure + fraction * (point.relativePressure - below.relativePressure);
+    }
+    return std::nullopt;
+  };
 
   for (double highFraction : {1.0, 0.75, 0.5, 0.35, 0.25})
   {
@@ -409,8 +457,12 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
       double low = high * lowFraction;
       LinearFit fit = lineOf(low, high);
       if (!fit.ok || !(fit.intercept > 0.0)) continue;
+      // A line that falls (-intercept < slope < 0) has 0 < C < 1 and a positive capacity, and on a Type III
+      // isotherm it can be as straight as any: it is not the line of a monolayer, which rises.
+      if (!(fit.slope >= 0.0)) continue;
       if (!(1.0 / (fit.slope + fit.intercept) > 0.0)) continue;
       if (!(1.0 + fit.slope / fit.intercept > 0.0)) continue;
+      if (!risesWithin(low, high)) continue;
       // A monolayer cannot hold more than the pore holds when it is full. The condition costs nothing on
       // an open surface, where the stack keeps growing and the isotherm has no saturation to exceed, and
       // it is what keeps a window from being fitted to the filling step of a microporous isotherm: the
@@ -421,9 +473,19 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
       {
         continue;
       }
-      admissible.push_back(Candidate{fit, low, high});
+      // Rouquerol's third and fourth criterion: the pressure at which the isotherm holds the monolayer lies in
+      // the window, and the pressure the line itself puts the monolayer at, 1 / (sqrt(C) + 1), is that one to
+      // within 20%.
+      const double monolayer = 1.0 / (fit.slope + fit.intercept);
+      const double c = 1.0 + fit.slope / fit.intercept;
+      const std::optional<double> monolayerPressure = pressureAtLoading(monolayer);
+      const bool monolayerInWindow =
+          monolayerPressure.has_value() && *monolayerPressure >= low && *monolayerPressure <= high &&
+          std::fabs(1.0 / (std::sqrt(c) + 1.0) - *monolayerPressure) <= 0.2 * *monolayerPressure;
+      admissible.push_back(Candidate{fit, low, high, monolayerInWindow});
     }
   }
+  result.monolayerPressureConsistent = false;
 
   if (!admissible.empty())
   {
@@ -433,10 +495,20 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
       bestMisfit = std::min(bestMisfit, 1.0 - candidate.fit.rSquared);
     }
     const double tolerated = 2.0 * bestMisfit + 1.0e-12;
+    // Among the windows that are straight, those that meet all four criteria, where there are any. A micropore
+    // often has none: its isotherm is a Langmuir one, whose line bends, and the windows that hold the monolayer
+    // pressure are the high ones where it has bent away (they read the capacity a fifth low). The windows that
+    // meet the first two criteria are then what there is, as before; 'monolayerPressureConsistent' says which of
+    // the two the area is from.
+    const bool consistent = std::ranges::any_of(admissible, [&](const Candidate &candidate)
+                                                { return candidate.monolayerInWindow &&
+                                                         !(1.0 - candidate.fit.rSquared > tolerated); });
+    result.monolayerPressureConsistent = consistent;
     const Candidate *pick = nullptr;
     for (const Candidate &candidate : admissible)
     {
       if (1.0 - candidate.fit.rSquared > tolerated) continue;
+      if (consistent && !candidate.monolayerInWindow) continue;
       if (pick == nullptr || candidate.high > pick->high ||
           (candidate.high == pick->high && candidate.low < pick->low))
       {
@@ -458,7 +530,7 @@ void applyWindowFit(BETSurfaceArea &result, double mass, double cellVolume, doub
     LinearFit fit = lineOf(xLow, xCap);
     chosen = fit;
     xHigh = xCap;
-    if (fit.ok && fit.intercept > 0.0 && std::fabs(fit.slope + fit.intercept) > 0.0)
+    if (fit.ok && fit.intercept > 0.0 && fit.slope >= 0.0 && std::fabs(fit.slope + fit.intercept) > 0.0)
     {
       const double c = 1.0 + fit.slope / fit.intercept;
       const double monolayer = 1.0 / (fit.slope + fit.intercept);
@@ -1026,7 +1098,8 @@ BETSurfaceArea BETSurfaceArea::fromIsothermFixedWindow(std::vector<IsothermPoint
 
   const LinearFit fit = fitLine(result.isotherm, windowLow, windowHigh);
   result.rSquared = fit.rSquared;
-  if (!fit.ok || !(fit.intercept > 0.0) || !(std::fabs(fit.slope + fit.intercept) > 0.0))
+  // (a falling line is refused as in the search for a window: 0 < C < 1 is not a monolayer)
+  if (!fit.ok || !(fit.intercept > 0.0) || !(fit.slope >= 0.0) || !(std::fabs(fit.slope + fit.intercept) > 0.0))
   {
     return result;
   }

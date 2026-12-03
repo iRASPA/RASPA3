@@ -184,6 +184,27 @@ std::string measuredSpheresRefused(const ExactVoidSplit& split)
   return {};
 }
 
+std::string blockingSpheresRefused(const ExactVoidSplit& split)
+{
+  std::string refused = measuredSpheresRefused(split);
+  if (!refused.empty()) return refused;
+
+  // One sphere about the centroid blocks a pocket only where it holds all of it: where a channel is nearer the
+  // centroid than the far end of the pocket, the sphere is capped at the channel and what lies beyond it is left
+  // open, to be filled by insertion as if it could be reached. That is a long pocket, or one beside a channel; and
+  // a pocket bent round a wall, whose centroid lies in the framework nearer a channel than the pocket itself, was
+  // given a sphere that holds none of it. These were written as measured all the same. They are covered by several
+  // spheres instead, which the sampled route places.
+  std::size_t uncovered = static_cast<std::size_t>(
+      std::ranges::count_if(split.pockets, [](const PocketGeometry& pocket) { return !pocket.coversPocket(); }));
+  if (uncovered > 0)
+  {
+    return std::format("{} of {} pockets reach further from their centroid than the nearest channel is", uncovered,
+                       split.pockets.size());
+  }
+  return {};
+}
+
 double periodicDistance(const UnitCell& unitCell, const double3& a, const double3& b)
 {
   double3 delta = unitCell.applyPeriodicBoundaryConditions(a - b);
@@ -473,9 +494,10 @@ void VoronoiBlockingSpheres::compute(const UnitCell& unitCell, const std::vector
   // The pockets come from the surface around them, which also says how far each may be blocked. Sampling is
   // what is left where that has to be refused: for the reasons the void fraction's division is refused, which
   // are surface the decomposition could not place and boundaries that did not close, or for the one reason
-  // particular to a sphere, a centre that turns out to lie in a channel.
+  // particular to a sphere, a centre that turns out to lie in a channel, or the one particular to a single
+  // sphere, a pocket that reaches further from its centre than the nearest channel is.
   ExactVoidSplit split = exactVoidSplitByComponents(accessibility, volume);
-  fallbackReason = measuredSpheresRefused(split);
+  fallbackReason = blockingSpheresRefused(split);
   if (fallbackReason.empty())
   {
     measured = true;

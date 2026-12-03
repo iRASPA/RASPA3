@@ -514,7 +514,9 @@ TEST(IDEAL_GAS_REFERENCES, computed_weight_follows_the_temperature)
   std::vector<System> made;
   made.push_back(makeSystem(forceField, "butane", molecule_fixtures::kButaneJson, 500.0));
   Preparation::prepareSystems(made);
-  EXPECT_EQ(made[0].components[0].idealGasRosenbluthWeight.value(), hot);
+  // (to rounding: the two agreed to the last bit until 'double3::rotateAroundAxis' turned the other way, and
+  // differ by 4e-16 since)
+  EXPECT_NEAR(made[0].components[0].idealGasRosenbluthWeight.value(), hot, 1.0e-12 * hot);
 }
 
 // The chunks of grows are independent of the thread that makes them: the weight is the same number on one thread

@@ -196,15 +196,19 @@ TEST(exact_regression, itq29_pore_size_distribution)
   // on a shortfall as on an excess and to give every room of the network a bracket of its own: the two parts
   // now come to 1.0007 where they came to 1.0039, and the reachable curve ends at 10.3175 where the framework's
   // largest sphere is, 10.3176; the rows below did not move)
+  // (and again when a probe resting on four atoms or more had the side of each contact decided at the tolerance
+  // the contacts are gathered at, and a probe held on every side its whole sphere for a patch: the samples the
+  // sweep narrows onto a closing room moved the cliff of the 9.53 room by 1.3e-4, and 4e-5 of the weight from
+  // the continuous part to the spikes, the two coming to 1.00073 as before; the rows below did not move)
   expectRecorded({
       {"void volume", 926.80710761972296, curve.voidVolume},
       {"probe accessible volume", 703.88411171993005, curve.probeAccessibleVolume},
 
-      {"integral", 0.26694968713482953, curve.integral},
-      {"singular weight", 0.73378343827867365, curve.singularWeight},
-      {"largest diameter", 9.5315220620776024, curve.largestDiameter},
+      {"integral", 0.26690426887094321, curve.integral},
+      {"singular weight", 0.73382148759155275, curve.singularWeight},
+      {"largest diameter", 9.5313935775402001, curve.largestDiameter},
 
-      {"probe accessible integral", 0.18360142390607134, curve.probeAccessibleIntegral},
+      {"probe accessible integral", 0.18360142385421721, curve.probeAccessibleIntegral},
       {"probe accessible singular weight", 0.81704219034130199, curve.probeAccessibleSingularWeight},
       {"probe accessible largest diameter", 10.317499816416699, curve.probeAccessibleLargestDiameter},
   });

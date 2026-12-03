@@ -133,6 +133,18 @@ export struct SolventExcludedGeometry
   double inaccessiblePoreVolume{0.0};
   double undecidedPoreVolume{0.0};
 
+  // Of the inaccessible volume, the balls of probes held on every side: rooms at the radius they close at, which
+  // have no surface of their own to be entered under, and so are in no entry of the per-surface accounts below.
+  // Sealed to this probe, which cannot move from there; a caller dividing the void by another probe asks that
+  // probe's network about each (the largest sphere of an open void is one of them).
+  struct HeldProbe
+  {
+    double3 position;          // Cartesian, of the probe's centre
+    double volume{0.0};        // Å³, of its ball
+    double distribution{0.0};  // its share of the derivative
+  };
+  std::vector<HeldProbe> heldProbes;
+
   // Per connected surface of the boundary: which side it faces, its share of the derivative, and the two parts
   // of the volume opened up in the region it bounds, which is what it encloses plus the shell over it. The
   // enclosed part means nothing for a surface that runs away through the crystal and is left at zero there.

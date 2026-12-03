@@ -85,6 +85,13 @@ void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, co
     std::print(stream, "{}    no linear BET window: Type I reading (monolayer = plateau, C from Henry slope)\n",
                indent);
   }
+  else if (!bet.monolayerPressureConsistent && bet.monolayerCapacity > 0.0)
+  {
+    std::print(stream,
+               "{}    the window meets Rouquerol's criteria 1 and 2 only: no window as straight meets 3 and 4\n"
+               "{}    (the monolayer pressure inside the window and equal to 1/(sqrt(C)+1) within 20%)\n",
+               indent, indent);
+  }
   if (gravimetricAreaError.has_value())
   {
     std::print(stream, "{}    BET area:              {:14.4f} ± {:.4f} [m²/g]   {:12.4f} [m²/cm³]\n", indent,
@@ -139,6 +146,10 @@ void writeNitrogenBETTable(std::ostream& stream, const BETSurfaceArea& bet, cons
   {
     std::print(stream, "# Rouquerol window: {:.6g} -- {:.6g} in P/P0, r² = {:.5f}\n", bet.windowLow, bet.windowHigh,
                bet.rSquared);
+    if (!bet.monolayerPressureConsistent)
+    {
+      std::print(stream, "# the window meets Rouquerol's criteria 1 and 2 only: no window as straight holds the monolayer pressure\n");
+    }
   }
   std::print(stream, "# column 5 is 1 inside the fitted window (the points the BET line is read from)\n");
   std::print(stream, "# {:>12} {:>16} {:>16} {:>16} {:>8}\n", "x = P/P0", "n [molec/cell]", "n(1-x)", "x/(n(1-x))",
@@ -166,6 +177,7 @@ nlohmann::json nitrogenBETJson(const BETSurfaceArea& bet, const BETProbeProperti
                         {"windowHigh", bet.windowHigh},
                         {"rSquared", bet.rSquared},
                         {"plateauReading", bet.plateauReading},
+                        {"monolayerPressureConsistent", bet.monolayerPressureConsistent},
                         {"saturationLoading", bet.saturationLoading},
                         {"microporeVolume", bet.microporeVolume},
                         {"tPlotMicroporeVolume", bet.tPlotMicroporeVolume},

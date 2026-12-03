@@ -15,6 +15,8 @@ export struct BruteForceRegion
   double volume{0.0};  // Å³
   bool percolates{false};
   std::size_t dimensionality{0};  // in how many independent directions it runs away
+  // how many pieces of the crystal it is: the index of the lattice of its translations ('latticeSublatticeIndex')
+  std::size_t multiplicity{1};
 
   std::size_t deepestVoxel{0};  // the roomiest voxel of the piece, an index into the grid
   double deepestClearance{0.0};  // Å, the room there

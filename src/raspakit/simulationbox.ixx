@@ -174,16 +174,30 @@ export struct SimulationBox
   /// ('rangeSquared', from minimumImageRangeSquared): beyond that a skewed cell can hold a shorter image in a
   /// neighbouring cell (a hexagonal cell of 5 A has a range of 2.2 A, less than a contact radius), which the
   /// images around the rounded one give.
+  /// An image n of the rounded one lies at least (|n_k| - 1/2) w_k away, with w_k the perpendicular width along
+  /// axis k, so the images that can be shorter than the rounded one of length R are those with
+  /// |n_k| <= floor(R / w_k + 1/2). In a reduced cell that is the shell of nearest neighbours; in a cell that is
+  /// not reduced (a long skewed axis over a small width) it reaches further, and the nearest shell alone missed
+  /// the shortest image there: a covalent bond or a blocked pocket across such a cell went unseen.
   double shortestImageDistanceSquared(const double3& dr, double rangeSquared) const
   {
     const double3 wrapped = applyPeriodicBoundaryConditions(dr);
     double shortest = double3::dot(wrapped, wrapped);
     if (type == SimulationBox::Type::Rectangular || shortest <= rangeSquared) return shortest;
-    for (int i = -1; i <= 1; ++i)
+    const double3 widths = perpendicularWidths();
+    const double length = std::sqrt(shortest);
+    const auto shells = [length](double width)
     {
-      for (int j = -1; j <= 1; ++j)
+      // (a cell without width has no shortest image to find; the nearest shell, as a cell that is reduced)
+      const double count = std::floor(length / width + 0.5);
+      return (width > 0.0 && std::isfinite(count)) ? static_cast<int>(std::clamp(count, 1.0, 1.0e3)) : 1;
+    };
+    const int3 n(shells(widths.x), shells(widths.y), shells(widths.z));
+    for (int i = -n.x; i <= n.x; ++i)
+    {
+      for (int j = -n.y; j <= n.y; ++j)
       {
-        for (int k = -1; k <= 1; ++k)
+        for (int k = -n.z; k <= n.z; ++k)
         {
           if (i == 0 && j == 0 && k == 0) continue;
           const double3 image =

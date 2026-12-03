@@ -906,3 +906,48 @@ TEST(MATHKIT_FIXES, cubic_with_large_roots_keeps_its_three_roots)
   ASSERT_EQ(numberOfRoots, 1);
   EXPECT_NEAR(roots[0] / a, 1.0, 1e-9);
 }
+
+// Two roots close together on the scale of the third: the discriminant of the depressed cubic, taken on the scale
+// of the largest root, was rounding noise for a separation below about 1e-7 of that root. It was read as a double
+// root at the mean of the two (x (x - 1) (x - 1e8) returned 0.5, 0.5, 1e8) or, by its sign, as three real roots
+// where the cubic has one.
+TEST(MATHKIT_FIXES, cubic_keeps_two_roots_that_are_close_on_the_scale_of_the_third)
+{
+  // x (x - 1) (x - 1e8) = x^3 - (1e8 + 1) x^2 + 1e8 x
+  double integerRoots[4] = {0.0, 1.0e8, -(1.0e8 + 1.0), 1.0};
+  double roots[3]{};
+  int numberOfRoots = 0;
+  cubic(integerRoots, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0], 0.0, 1.0e-12);
+  EXPECT_NEAR(roots[1], 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[2] / 1.0e8, 1.0, 1.0e-12);
+
+  // the compressibilities of a cubic equation of state at low pressure: a vapour root at one, the liquid and the
+  // middle root nine orders of magnitude below it
+  const double liquid = 5.3e-10, middle = 3.1e-9, vapour = 1.0;
+  double lowPressure[4] = {-liquid * middle * vapour, liquid * middle + liquid * vapour + middle * vapour,
+                           -(liquid + middle + vapour), 1.0};
+  cubic(lowPressure, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / liquid, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[1] / middle, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[2] / vapour, 1.0, 1.0e-12);
+
+  // (x - 1) ((x - 1e-9)^2 + 1e-18): one real root, the complex pair is not turned into two real ones
+  double single[4] = {-2.0e-18, 2.0e-18 + 2.0e-9, -(1.0 + 2.0e-9), 1.0};
+  cubic(single, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0], 1.0, 1.0e-12);
+
+  // roots beyond the cube root of the largest double, and a leading coefficient far from one
+  const double a = 1.0e120, b = 2.0e120, c = 3.0e120, leading = 1.0e-150;
+  double large[4] = {-leading * a * b * c, leading * (a * b + a * c + b * c), -leading * (a + b + c), leading};
+  large[0] = -(leading * a) * b * c;
+  large[1] = (leading * a) * b + (leading * a) * c + (leading * b) * c;
+  cubic(large, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / a, 1.0, 1.0e-9);
+  EXPECT_NEAR(roots[1] / b, 1.0, 1.0e-9);
+  EXPECT_NEAR(roots[2] / c, 1.0, 1.0e-9);
+}

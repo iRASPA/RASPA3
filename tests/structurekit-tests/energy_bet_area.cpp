@@ -761,3 +761,79 @@ TEST(energy_bet_area, a_c_constant_at_the_edge_of_the_range_of_a_double_leaves_t
     EXPECT_NEAR(below, above, 1.0e-9) << "layers = " << layers;
   }
 }
+
+// A hierarchical material: micropores that are full by x = 1e-3 and a mesopore step beyond 0.30. The maximum of
+// n(1-x) over the whole isotherm is the step, so the ceiling stood at 0.30 and the windows under it ran along the
+// micropore plateau, where n(1-x) falls (Rouquerol's first criterion).
+TEST(energy_bet_area, the_window_of_a_hierarchical_isotherm_stays_where_n_one_minus_x_rises)
+{
+  std::vector<IsothermPoint> isotherm;
+  for (int i = 0; i < 120; ++i)
+  {
+    const double x = std::exp(std::log(1.0e-7) + (std::log(0.95) - std::log(1.0e-7)) * static_cast<double>(i) / 119.0);
+    const double micropores = 20.0 * 1.0e5 * x / (1.0 + 1.0e5 * x);
+    const double mesopores = 60.0 / (1.0 + std::exp(-(x - 0.5) / 0.03));
+    isotherm.push_back(IsothermPoint{x, micropores + mesopores});
+  }
+  for (const WindowReading reading : {WindowReading::Points, WindowReading::Curve})
+  {
+    const BETSurfaceArea fit =
+        BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume, reading);
+    ASSERT_FALSE(fit.plateauReading);
+    EXPECT_LT(fit.windowHigh, 0.05);
+    EXPECT_NEAR(fit.monolayerCapacity, 20.0, 1.0);
+    double highest = 0.0;
+    for (const IsothermPoint& point : fit.isotherm)
+    {
+      if (point.relativePressure < fit.windowLow || point.relativePressure > fit.windowHigh) continue;
+      const double rise = point.moleculesPerCell * (1.0 - point.relativePressure);
+      EXPECT_GE(rise, highest * (1.0 - 1.0e-2)) << point.relativePressure;
+      highest = std::max(highest, rise);
+    }
+  }
+}
+
+// A Type III isotherm (C = 1/2): x / (n (1 - x)) is a straight line that falls. It has a positive intercept and a
+// positive "capacity", and was taken as a BET line with r² = 1; no window of it is one.
+TEST(energy_bet_area, a_falling_line_is_not_a_bet_line)
+{
+  const double nMono = 10.0;
+  const double C = 0.5;
+  std::vector<IsothermPoint> isotherm;
+  for (int i = 0; i < 60; ++i)
+  {
+    const double x = std::exp(std::log(1.0e-4) + (std::log(0.6) - std::log(1.0e-4)) * static_cast<double>(i) / 59.0);
+    isotherm.push_back(IsothermPoint{x, nMono * C * x / ((1.0 - x) * (1.0 - x + C * x))});
+  }
+  const BETSurfaceArea fit =
+      BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  EXPECT_TRUE(fit.plateauReading);
+  EXPECT_FALSE(fit.monolayerPressureConsistent);
+
+  const BETSurfaceArea fixed = BETSurfaceArea::fromIsothermFixedWindow(isotherm, 100.0, 1000.0, 0.05, 0.30,
+                                                                       nitrogenCrossSection, nitrogenLiquidVolume);
+  EXPECT_EQ(fixed.monolayerCapacity, 0.0);
+}
+
+// Rouquerol's third and fourth criterion on a classical isotherm: the window holds the pressure at which the
+// isotherm reaches the monolayer, which is 1 / (sqrt(C) + 1).
+TEST(energy_bet_area, the_window_of_a_classical_isotherm_holds_the_monolayer_pressure)
+{
+  const double nMono = 10.0;
+  const double C = 80.0;
+  std::vector<IsothermPoint> isotherm;
+  for (int i = 0; i < 80; ++i)
+  {
+    const double x = std::exp(std::log(1.0e-4) + (std::log(0.8) - std::log(1.0e-4)) * static_cast<double>(i) / 79.0);
+    isotherm.push_back(IsothermPoint{x, nMono * C * x / ((1.0 - x) * (1.0 - x + C * x))});
+  }
+  const BETSurfaceArea fit =
+      BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  ASSERT_FALSE(fit.plateauReading);
+  EXPECT_TRUE(fit.monolayerPressureConsistent);
+  const double monolayerPressure = 1.0 / (std::sqrt(C) + 1.0);
+  EXPECT_LE(fit.windowLow, monolayerPressure);
+  EXPECT_GE(fit.windowHigh, monolayerPressure);
+  EXPECT_NEAR(fit.monolayerCapacity, nMono, 1.0e-6 * nMono);
+  EXPECT_NEAR(fit.cConstant, C, 1.0e-6 * C);
+}

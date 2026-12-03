@@ -274,6 +274,7 @@ void BETSurfaceArea::run(const EnergyBackend &backend, const PairInteractions &i
   this->tPlotRSquared = latticeFit.tPlotRSquared;
   this->tPlotNumberOfPoints = latticeFit.tPlotNumberOfPoints;
   this->plateauReading = latticeFit.plateauReading;
+  this->monolayerPressureConsistent = latticeFit.monolayerPressureConsistent;
   this->isotherm = std::move(latticeFit.isotherm);
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;

@@ -325,25 +325,21 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
       const int3 between(toRootA.x + crossing.x - toRootB.x, toRootA.y + crossing.y - toRootB.y,
                          toRootA.z + crossing.z - toRootB.z);
       if (between.x == 0 && between.y == 0 && between.z == 0) return std::nullopt;
-      // (the translations of a piece are many, one for every join that went round the cell: at most three of
-      // them that are independent are kept, and found again when the piece has gained one)
+      // (the translations of a piece are many, one for every join that went round the cell: a basis of the
+      // lattice they generate is kept, at most three vectors, and found again when the piece has gained one)
       SpanOfPiece &span = spans[rootA];
       const std::vector<int3> &cycles = pieces.cycles[rootA];
       if (span.numberOfCycles != cycles.size())
       {
-        span.basis.clear();
-        for (const int3 &vector : cycles)
-        {
-          if (span.basis.size() == 3) break;
-          span.basis.push_back(vector);
-          if (static_cast<std::size_t>(latticeVectorRank(span.basis)) != span.basis.size()) span.basis.pop_back();
-        }
+        span.basis = latticeBasis(cycles);
         span.numberOfCycles = cycles.size();
       }
-      if (span.basis.size() == 3) return std::nullopt;
+      // A translation that is already among those of the piece joins nothing. One outside their lattice does,
+      // whether it adds a direction or lies in the directions there are: the piece is then fewer pieces of the
+      // crystal than its translations so far say (see 'latticeSublatticeIndex').
       std::vector<int3> extended = span.basis;
       extended.push_back(between);
-      if (static_cast<std::size_t>(latticeVectorRank(extended)) == span.basis.size()) return std::nullopt;
+      if (latticeBasis(extended) == span.basis) return std::nullopt;
       return between;
     };
 
@@ -479,6 +475,7 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
     {
       BruteForceRegion region;
       region.dimensionality = static_cast<std::size_t>(latticeVectorRank(pieces.cycles[root]));
+      region.multiplicity = latticeSublatticeIndex(pieces.cycles[root]);
       region.percolates = region.dimensionality > 0;
       region.deepestVoxel = voxel;
       region.deepestClearance = self.clearance[voxel];
@@ -501,8 +498,10 @@ BruteForceVoxels BruteForceVoxels::build(const BruteForceStructure &structure, d
   {
     region.volume = static_cast<double>(region.numberOfVoxels) * self.voxelVolume;
 
+    // A piece whose translations generate a sublattice of index m is m channels of the crystal that fall on the
+    // same voxels of the cell; it was counted as one.
     if (region.percolates)
-      ++self.numberOfChannels;
+      self.numberOfChannels += region.multiplicity;
     else
       ++self.numberOfPockets;
   }

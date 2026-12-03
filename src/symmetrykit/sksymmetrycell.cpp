@@ -912,13 +912,22 @@ SKSymmetryCell::computeReducedNiggliCellAndChangeOfBasisMatrix()
 
   // Every branch condition below is homogeneous of degree one in (A, B, C, xi, eta, zeta), so scaling all six
   // quantities by a common positive factor leaves the chosen integer change-of-basis matrices unchanged. We
-  // normalize by a characteristic squared length (the geometric mean of A, B, C) so that the fixed absolute
-  // tolerance `epsilon` behaves as a relative tolerance. This follows the recommendation of Grosse-Kunstleve
-  // et al. (2004) to scale the tolerance by (a b c)^(1/3), which in squared-length units equals (A B C)^(1/3).
+  // normalize by a characteristic squared length so that the fixed absolute tolerance `epsilon` behaves as a
+  // relative tolerance. Grosse-Kunstleve et al. (2004) take that length from the cell volume, V^(2/3), which is
+  // the same for every basis of the lattice. The geometric mean (A B C)^(1/3) of the basis handed in is not: on a
+  // skewed basis (long vectors that span a small volume, a reciprocal cell of the band path for one) it is far
+  // larger than V^(2/3), and the reduced cell normalized by it shrinks to the size of epsilon, where every
+  // comparison is a tie. V^2 is the determinant of the metric tensor.
   // The scale is only used for the comparisons; the metric quantities are restored to absolute units before
   // constructing the reduced cell, and the returned change-of-basis matrix is unaffected.
-  double scale = std::cbrt(A * B * C);
-  if (!(scale > 0.0))
+  // the determinant is a difference of terms of the size A B C: what is left of it below their rounding error (a
+  // basis skewed beyond what the cell lengths and angles resolve) is replaced by that error, the largest V^2 the
+  // basis can still have
+  const double volumeSquared =
+      std::max(A * B * C + 0.25 * (xi * eta * zeta - A * xi * xi - B * eta * eta - C * zeta * zeta),
+               16.0 * std::numeric_limits<double>::epsilon() * A * B * C);
+  double scale = std::cbrt(volumeSquared);
+  if (!(scale > 0.0) || !std::isfinite(scale))
   {
     scale = 1.0;
   }
@@ -929,13 +938,31 @@ SKSymmetryCell::computeReducedNiggliCellAndChangeOfBasisMatrix()
   eta /= scale;
   zeta /= scale;
 
+  // The change-of-basis matrix is a product of integer matrices held in 32-bit integers: a reduction that does not
+  // converge grows its entries without bound. Each factor below has entries in {-1, 0, 1}, so a product stays in
+  // range as long as the entries of the matrix it multiplies are below a third of the largest integer.
+  const auto entriesInRange = [](const SKTransformationMatrix& matrix)
+  {
+    const int limit = std::numeric_limits<int>::max() / 4;
+    for (int entry : matrix.transformation.m)
+    {
+      if (entry > limit || entry < -limit) return false;
+    }
+    return true;
+  };
+
   SKTransformationMatrix changeOfBasisMatrix = SKTransformationMatrix::identity;
 
 algorithmStart:
 {
   counter += 1;
-  if (counter > 10000)
+  if (counter > 10000 || !entriesInRange(changeOfBasisMatrix))
   {
+    return std::nullopt;
+  }
+  if (!(A > 0.0) || !(B > 0.0) || !(C > 0.0))
+  {
+    // a squared length that is not positive: the metric lost its meaning to rounding
     return std::nullopt;
   }
 
@@ -987,9 +1014,10 @@ algorithmStart:
     // assert(matrixC.determinant() == 1);
     changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
 
-    xi = std::fabs(xi);
-    eta = std::fabs(eta);
-    zeta = std::fabs(zeta);
+    // the metric of the basis with the flipped vectors (a congruence): xi = 2 b.c picks up the signs of b and c
+    xi *= f[1] * f[2];
+    eta *= f[0] * f[2];
+    zeta *= f[0] * f[1];
   }
   else  // step 4:
   {
@@ -1027,9 +1055,12 @@ algorithmStart:
     // assert(matrixC.determinant() == 1);
     changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
 
-    xi = -std::fabs(xi);
-    eta = -std::fabs(eta);
-    zeta = -std::fabs(zeta);
+    // the metric of the basis with the flipped vectors (a congruence). Taking -|xi|, -|eta|, -|zeta| instead
+    // turned an entry in (0, epsilon], one that counts as zero and whose vectors were not flipped, negative
+    // without a change of basis behind it: the metric then no longer belonged to the matrix that is returned
+    xi *= f[1] * f[2];
+    eta *= f[0] * f[2];
+    zeta *= f[0] * f[1];
   }
 
   // step 5

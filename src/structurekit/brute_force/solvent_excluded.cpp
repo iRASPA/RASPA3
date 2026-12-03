@@ -267,6 +267,109 @@ double lowestAlongArc(const double3 &m, const double3 &p, const double3 &q)
   if (opposite <= std::acos(along)) lowest = std::min(lowest, -std::sqrt(a * a + b * b));
   return lowest;
 }
+// The planes bounding the concave patch of a probe resting on four atoms or more: the great circles through the
+// pairs of contact directions that are edges of their spherical convex hull, each facing the hull. False where the
+// directions bound no patch; true with no plane at all where they lie in no hemisphere (a probe held between atoms
+// on every side, four at the corners of a tetrahedron for one): every pair then has contacts on both sides, the
+// triangles between the contacts cover the probe's sphere, and the patch is all of it.
+//
+// A fourth sphere counts as touching within 'contactTolerance' of the vertex, so its direction is known to about
+// that, and the side of a plane a contact lies on is decided no finer ('sideTolerance'). It was decided at 1e-9, a
+// hundredth of what the contacts are gathered at: four contacts within 1e-7 of one plane, alternately above and
+// below it, left every pair with a contact on either side, no edge at all, and no patch. Contacts all within the
+// tolerance of one plane are taken in order round it, each plane facing the way the contacts lean as a whole, as
+// three contacts are taken round their cycle: the patch is the hemisphere where they go all the way round and
+// nothing where they leave more than half the circle open. The plane through two directions all but parallel or
+// opposite turns with the last digits of them, and is left out.
+bool hullOfManyContacts(const std::vector<double3>& t, double contactTolerance, std::vector<double3>& normals,
+                        std::vector<std::pair<std::size_t, std::size_t>>& pairs)
+{
+  const double sideTolerance = 4.0 * contactTolerance;
+  constexpr double pairTolerance = 1.0e-5;
+  const std::size_t touching = t.size();
+
+  // the plane of the two directions furthest from parallel
+  double3 pole(0.0, 0.0, 0.0);
+  double longest = 0.0;
+  std::size_t first = 0;
+  for (std::size_t a = 0; a + 1 < touching; ++a)
+  {
+    for (std::size_t b = a + 1; b < touching; ++b)
+    {
+      const double3 normal = double3::cross(t[a], t[b]);
+      const double length = normal.length();
+      if (length > longest)
+      {
+        longest = length;
+        pole = normal * (1.0 / length);
+        first = a;
+      }
+    }
+  }
+  if (longest < pairTolerance) return false;
+
+  double lean = 0.0;
+  bool coplanar = true;
+  for (const double3& direction : t)
+  {
+    const double side = double3::dot(pole, direction);
+    lean += side;
+    if (std::abs(side) > sideTolerance) coplanar = false;
+  }
+  if (coplanar)
+  {
+    if (lean < 0.0) pole = -pole;
+    const double3 u = t[first];
+    const double3 v = double3::cross(pole, u);
+    std::vector<std::size_t> order(touching);
+    std::iota(order.begin(), order.end(), 0uz);
+    std::vector<double> angle(touching);
+    for (std::size_t i = 0; i < touching; ++i) angle[i] = std::atan2(double3::dot(t[i], v), double3::dot(t[i], u));
+    std::ranges::sort(order, [&](std::size_t a, std::size_t b) { return angle[a] < angle[b]; });
+    for (std::size_t i = 0; i < touching; ++i)
+    {
+      const std::size_t a = order[i];
+      const std::size_t b = order[(i + 1) % touching];
+      const double3 normal = double3::cross(t[a], t[b]);
+      const double length = normal.length();
+      if (length < pairTolerance) continue;
+      normals.push_back(normal * (1.0 / length));
+      pairs.emplace_back(a, b);
+    }
+    return !normals.empty();
+  }
+
+  for (std::size_t a = 0; a + 1 < touching; ++a)
+  {
+    for (std::size_t b = a + 1; b < touching; ++b)
+    {
+      double3 normal = double3::cross(t[a], t[b]);
+      const double length = normal.length();
+      if (length < pairTolerance) continue;
+      normal = normal * (1.0 / length);
+
+      bool anyPositive = false;
+      bool anyNegative = false;
+      double sides = 0.0;
+      for (std::size_t c = 0; c < touching; ++c)
+      {
+        if (c == a || c == b) continue;
+        const double side = double3::dot(normal, t[c]);
+        sides += side;
+        if (side > sideTolerance) anyPositive = true;
+        if (side < -sideTolerance) anyNegative = true;
+      }
+      if (anyPositive && anyNegative) continue;  // not an edge of the hull
+      // with every other direction within the tolerance of the plane, the side they lean to as a whole
+      const bool flip = anyNegative || (!anyPositive && sides < 0.0);
+      normals.push_back(flip ? -normal : normal);
+      pairs.emplace_back(a, b);
+    }
+  }
+  // no edge at all: the contacts lie in no hemisphere, and the patch is the whole sphere
+  return normals.empty() || normals.size() >= 3;
+}
+
 }  // namespace
 
 BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStructure &structure,
@@ -765,38 +868,14 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
                        edgePairs.emplace_back(a, b);
                      }
                    }
-                   else
+                   else if (!hullOfManyContacts(corner.contact, contactTolerance, edges, edgePairs))
                    {
-                     for (std::size_t a = 0; a + 1 < corner.contact.size(); ++a)
-                     {
-                       for (std::size_t b = a + 1; b < corner.contact.size(); ++b)
-                       {
-                         double3 normal = double3::cross(corner.contact[a], corner.contact[b]);
-                         double length = normal.length();
-                         if (length < 1.0e-9) continue;
-                         normal = (1.0 / length) * normal;
-
-                         bool anyAbove = false;
-                         bool anyBelow = false;
-                         double sides = 0.0;
-                         for (std::size_t c = 0; c < corner.contact.size(); ++c)
-                         {
-                           if (c == a || c == b) continue;
-                           double side = double3::dot(normal, corner.contact[c]);
-                           sides += side;
-                           if (side > 1.0e-9) anyAbove = true;
-                           if (side < -1.0e-9) anyBelow = true;
-                         }
-                         if (anyAbove && anyBelow) continue;  // the pair spans the hull rather than bounding it
-
-                         // all within the tolerance of the plane: the side they lean to as a whole
-                         const bool flip = anyBelow || (!anyAbove && sides < 0.0);
-                         edges.push_back(flip ? -1.0 * normal : normal);
-                         edgePairs.emplace_back(a, b);
-                       }
-                     }
+                     return;
                    }
-                   if (edges.size() < 3) return;
+                   // (no plane at all with four contacts or more: they lie in no hemisphere and the patch is the
+                   // whole sphere)
+                   const bool wholeSphere = edges.empty() && corner.contact.size() > 3;
+                   if (edges.size() < 3 && !wholeSphere) return;
 
                    // Drawing over the whole sphere to find a small patch is mostly waste, so the draw is confined to a
                    // cap that holds it and the cap's own area is what the fraction is taken of. The cap is about the
@@ -810,8 +889,8 @@ BruteForceSolventExcluded BruteForceSolventExcluded::compute(const BruteForceStr
                    for (const double3 &contact : corner.contact) middle += contact;
 
                    double middleLength = middle.length();
-                   if (middleLength <= 1.0e-12) return;
-                   middle = (1.0 / middleLength) * middle;
+                   if (middleLength <= 1.0e-12 && !wholeSphere) return;
+                   middle = middleLength > 1.0e-12 ? (1.0 / middleLength) * middle : double3(0.0, 0.0, 1.0);
 
                    double cosine = 1.0;
                    for (const double3 &contact : corner.contact)

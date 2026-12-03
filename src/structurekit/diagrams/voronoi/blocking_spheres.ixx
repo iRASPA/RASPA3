@@ -90,6 +90,14 @@ export std::vector<BlockingSphere> untouchedRoomSpheres(const PoreAccessibility&
 // puts in a channel, which is a centre no radius makes safe.
 export std::string measuredSpheresRefused(const ExactVoidSplit& split);
 
+// Why the measured spheres cannot be handed to a simulation as its blocking spheres: the reasons above, and a
+// pocket the one sphere about its centroid does not hold, a channel being nearer the centroid than the far end of
+// the pocket is (`coversPocket`). The sphere is then capped at the channel, and the rest of the pocket, or all of
+// it where the centroid of a bent pocket lies in the wall, stays open to insertion. The hybrid pore-size routes
+// take the capped sphere as it is, since they inflate it by the radius of every row and it holds the rest from
+// there on; a simulation reads it at one size, and is given the several spheres of the sampled route instead.
+export std::string blockingSpheresRefused(const ExactVoidSplit& split);
+
 // The balls with nothing of their own to block, dropped. In a sealed, highly symmetric structure a pocket's
 // centroid lands on a special position, and that is exactly where the centroid of the small pocket it wraps
 // around, or a framework atom, may also sit: a shell-shaped pocket has its centroid at its symmetry centre.

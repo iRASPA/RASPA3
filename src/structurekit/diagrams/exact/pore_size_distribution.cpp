@@ -234,6 +234,19 @@ void Sampler::splitByReference(const PoreAccessibility& accessibility, const Bou
   unplaced = 0.0;
   reachableDerivative = 0.0;
 
+  // A probe held on every side stands in a room no surface is charged with, the room having closed down to the
+  // one position: it is put to the network by where it stands.
+  for (const SolventExcludedGeometry::HeldProbe& held : geometry.heldProbes)
+  {
+    const PointClassification classification = against.classify(held.position);
+    if (classification.resample)
+      unplaced += held.volume;
+    else if (!classification.inside && classification.accessible)
+      reachableDerivative += held.distribution;
+    else
+      sealed += held.volume;
+  }
+
   // Not `surfaceSides`, and the difference is the whole point of this curve rather than an oversight.
   // That division asks whether a surface seals void, and answers from the sign of the volume the
   // surface encloses before it consults anything: a surface that closes around void has sealed it, at

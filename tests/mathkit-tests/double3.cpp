@@ -121,3 +121,31 @@ TEST(double3, Test_normalized_returns_a_copy)
   EXPECT_EQ(c.normalized().y, 1.0);
   EXPECT_EQ(double3(0.0, 0.0, 0.0).normalized().x, 0.0);
 }
+
+// The rotation about an axis is counter-clockwise looking down the axis (the right-hand rule, as the quaternion
+// 'simd_quatd::fromAxisAngle' turns), and the axis is a direction: its length does not enter.
+TEST(double3, rotateAroundAxis_is_right_handed_and_takes_the_axis_as_a_direction)
+{
+  const double quarter = 0.5 * std::numbers::pi;
+  const double3 z(0.0, 0.0, 1.0);
+  const double3 rotated = z.rotateAroundAxis(double3(1.0, 0.0, 0.0), quarter);
+  EXPECT_NEAR(rotated.x, 0.0, 1e-15);
+  EXPECT_NEAR(rotated.y, 1.0, 1e-15);
+  EXPECT_NEAR(rotated.z, 0.0, 1e-15);
+
+  const double3 along = double3(0.0, 0.0, 2.0).rotateAroundAxis(double3(0.0, 0.0, 1.0), quarter);
+  EXPECT_NEAR(along.x, 0.0, 1e-15);
+  EXPECT_NEAR(along.y, 0.0, 1e-15);
+  EXPECT_NEAR(along.z, 1.0, 1e-15);
+
+  const double3 axis(1.0, -2.0, 0.5);
+  const double3 point(0.3, 0.7, -1.1);
+  const double angle = 0.83;
+  const double3 byMatrix = axis.rotateAroundAxis(point, angle);
+  const simd_quatd q = simd_quatd::fromAxisAngle(angle, axis.normalized());
+  const double3 byQuaternion = q * point;
+  EXPECT_NEAR(byMatrix.x, byQuaternion.x, 1e-14);
+  EXPECT_NEAR(byMatrix.y, byQuaternion.y, 1e-14);
+  EXPECT_NEAR(byMatrix.z, byQuaternion.z, 1e-14);
+  EXPECT_NEAR(byMatrix.length(), point.length(), 1e-14);
+}

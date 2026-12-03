@@ -471,7 +471,7 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
                                split.numberOfPockets, this->blockingPockets.pockets.size()),
           .applicable = false});
 
-      std::string refused = measuredSpheresRefused(split);
+      std::string refused = blockingSpheresRefused(split);
       if (refused.empty())
       {
         std::vector<BlockingSphere> spheres = exactBlockingSpheres(split);

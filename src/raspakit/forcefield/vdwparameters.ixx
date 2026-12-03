@@ -275,10 +275,20 @@ export struct VDWParameters
       case Type::MM3:
       case Type::WeeksChandlerAndersen:
         return parameters.x;
+      // A / r^12 - B / r^6 is the Lennard-Jones pair of epsilon = B^2 / (4 A) and sigma = (A / B)^(1/6); it was
+      // given no strength and no size, and a pair of this form was taken for no interaction at all.
+      case Type::Potential12_6:
+        return (parameters.x > 0.0 && parameters.y > 0.0) ? 0.25 * parameters.y * parameters.y / parameters.x : 0.0;
       default:
         return 0.0;
     }
   };
+
+  /// Whether the pair is the Lennard-Jones 12-6 pair of 'strengthParameter' and 'sizeParameter' (up to how it is
+  /// brought to zero at the cut-off), which is the form the energy grids of the structural analyses evaluate. The
+  /// 9-6 and exp-6 forms have a size and a strength as well, the zero crossing and the well depth, which is what a
+  /// geometric analysis reads; their energy at any other distance is not that of the 12-6 pair with those two.
+  bool isLennardJonesTwelveSix() const { return isLennardJonesForm(type) || type == Type::Potential12_6; }
 
   double sizeParameter() const
   {
@@ -296,6 +306,8 @@ export struct VDWParameters
       // the geometric and energy analyses take it for. The length of these two forms is the position of the
       // minimum: the 9-6 form 2 (r_m/r)^9 - 3 (r_m/r)^6 crosses zero at r_m (2/3)^(1/3), and the exp-6 form
       // 1.84e5 exp(-12 r/r_m) - 2.25 (r_m/r)^6 at 0.8770 r_m.
+      case Type::Potential12_6:
+        return (parameters.x > 0.0 && parameters.y > 0.0) ? std::pow(parameters.x / parameters.y, 1.0 / 6.0) : 0.0;
       case Type::CFFEpsilonSigma:
         return 0.8735804647362989 * parameters.y;
       case Type::MM3:

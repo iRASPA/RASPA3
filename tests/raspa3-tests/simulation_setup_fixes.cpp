@@ -635,6 +635,20 @@ TEST(SIMULATION_SETUP_FIXES, shortest_image_of_a_skewed_cell_beyond_half_its_wid
   EXPECT_DOUBLE_EQ(box.shortestImageDistanceSquared(near, range), double3::dot(near, near));
 }
 
+// A cell that is not reduced (a cubic lattice of 5 A with b given as b + 5 a): the shortest image is several cells
+// away from the rounded one along a, beyond the shell of nearest neighbours that was searched.
+TEST(SIMULATION_SETUP_FIXES, shortest_image_of_a_cell_that_is_not_reduced)
+{
+  const SimulationBox box(double3x3(double3(5.0, 0.0, 0.0), double3(25.0, 5.0, 0.0), double3(0.0, 0.0, 5.0)),
+                          SimulationBox::Type::Triclinic);
+  const double range = box.minimumImageRangeSquared();
+  for (const double3& dr : {double3(2.4, 2.4, 0.0), double3(-2.4, 2.4, 1.0), double3(2.0, -2.45, -2.3)})
+  {
+    EXPECT_GT(box.applyPeriodicBoundaryConditions(dr).length(), dr.length() + 1.0);
+    EXPECT_NEAR(box.shortestImageDistanceSquared(dr, range), double3::dot(dr, dr), 1.0e-10);
+  }
+}
+
 // <N / V> / (beta <W>) is the fugacity of an ideal gas whether or not the box runs empty; <V W / N> over the
 // non-empty samples went to 1 / (beta V) for a box that is nearly always empty.
 TEST(SIMULATION_SETUP_FIXES, gibbs_widom_fugacity_of_a_box_that_runs_empty)
@@ -1199,4 +1213,24 @@ TEST(SIMULATION_SETUP_FIXES, bonded_terms_of_coincident_atoms_are_numbers)
   const auto [chargeEnergy, chargeGradient, chargeStrain] = charges.potentialEnergyGradientStrain(point, point);
   EXPECT_TRUE(isNumber(chargeEnergy));
   EXPECT_TRUE(isNumber(chargeGradient[0].x) && isNumber(chargeStrain.ax));
+}
+
+// A / r^12 - B / r^6 is a Lennard-Jones pair, of epsilon = B^2 / (4 A) and sigma = (A / B)^(1/6): it was handed to
+// the structural analyses with no strength and no size, as no interaction at all. The 9-6 and exp-6 forms have a
+// zero crossing and a well depth to hand over, but are not the 12-6 pair of those two.
+TEST(SIMULATION_SETUP_FIXES, a_twelve_six_pair_has_the_size_and_strength_of_its_lennard_jones_form)
+{
+  const double epsilon = 119.8, sigma = 3.4;
+  const double sigma6 = std::pow(sigma, 6);
+  const VDWParameters pair(double4(4.0 * epsilon * sigma6 * sigma6, 4.0 * epsilon * sigma6, 0.0, 0.0), 0.0, 0.0, 0.0,
+                           VDWParameters::Type::Potential12_6);
+  EXPECT_NEAR(pair.strengthParameter(), epsilon, 1.0e-10 * epsilon);
+  EXPECT_NEAR(pair.sizeParameter(), sigma, 1.0e-12 * sigma);
+  EXPECT_TRUE(pair.isLennardJonesTwelveSix());
+  EXPECT_TRUE(VDWParameters(epsilon, sigma).isLennardJonesTwelveSix());
+
+  const VDWParameters nineSix(double4(epsilon, sigma, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::CFFEpsilonSigma);
+  EXPECT_FALSE(nineSix.isLennardJonesTwelveSix());
+  const VDWParameters buckingham(double4(1.0e5, 3.0, 500.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::BuckingHam);
+  EXPECT_FALSE(buckingham.isLennardJonesTwelveSix());
 }

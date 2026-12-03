@@ -2114,7 +2114,7 @@ static ForceField metalOrganicFrameworkForceFieldWithoutChargeCentres(double rc,
                      {"Ti", true, 47.867, 0.0, 0.0, 22, false},       //  22
                      {"V", true, 50.9415, 0.0, 0.0, 23, false},       //  23
                      {"Cr", true, 51.9961, 0.0, 0.0, 24, false},      //  24
-                     {"Mn", true, 54.939045, 0.0, 0.0, 25, false},    //  25
+                     {"Mn", true, 54.938045, 0.0, 0.0, 25, false},    //  25
                      {"Fe", true, 55.845, 0.0, 0.0, 26, false},       //  26
                      {"Co", true, 58.933195, 0.0, 0.0, 27, false},    //  27
                      {"Ni", true, 58.6934, 0.0, 0.0, 28, false},      //  28
@@ -2385,7 +2385,7 @@ ForceField ForceField::makeZeoPlusPlusForceField(double rc, bool shifted, bool t
        {"Ti", false, 47.867, 0.0, 0.0, 22, false},
        {"V", false, 50.9415, 0.0, 0.0, 23, false},
        {"Cr", false, 51.9961, 0.0, 0.0, 24, false},
-       {"Mn", false, 54.939045, 0.0, 0.0, 25, false},
+       {"Mn", false, 54.938045, 0.0, 0.0, 25, false},
        {"Fe", false, 55.845, 0.0, 0.0, 26, false},
        {"Co", false, 58.933195, 0.0, 0.0, 27, false},
        {"Ni", false, 58.6934, 0.0, 0.0, 28, false},

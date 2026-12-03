@@ -535,9 +535,14 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     }
     return std::size_t{1};
   };
-  const std::size_t strideX = strideFor(nx, cell.lengthA);
-  const std::size_t strideY = strideFor(ny, cell.lengthB);
-  const std::size_t strideZ = strideFor(nz, cell.lengthC);
+  // The spacing of a grid along an axis is the distance between its planes there, the perpendicular width of the
+  // cell over the number of points, which is what its highest wavevector along that axis is the inverse of. In a
+  // skewed cell the length of the axis is larger than that, and taking it for the spacing kept a finer grid than
+  // the target asks for.
+  const double3 widths = cell.perpendicularWidths();
+  const std::size_t strideX = strideFor(nx, widths.x);
+  const std::size_t strideY = strideFor(ny, widths.y);
+  const std::size_t strideZ = strideFor(nz, widths.z);
   // The block's free energy is worked out from its lowest energy down: u_min - kT ln <exp(-(u - u_min)/kT)>.
   // Every term of the average is then between nought and one and the lowest is one itself, so nothing
   // overflows and the average is never nought, however deep a well is and however high a wall. Summing
@@ -719,8 +724,12 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
   // it the whole of the bulk are untouched. Sharing a sample among its eight grid points smooths the kernel by about a
   // voxel, which is second order in the spacing.
   {
-    const double spacing = std::min({cell.lengthA / static_cast<double>(nx), cell.lengthB / static_cast<double>(ny),
-                                     cell.lengthC / static_cast<double>(nz)});
+    // (the distance between the planes of the grid, the perpendicular width over the number of points: from the
+    // lengths of the axes of a skewed cell the samples on the shells came out further apart than the grid they
+    // are shared out over is fine)
+    const double3 planeWidths = cell.perpendicularWidths();
+    const double spacing = std::min({planeWidths.x / static_cast<double>(nx), planeWidths.y / static_cast<double>(ny),
+                                     planeWidths.z / static_cast<double>(nz)});
     const double sampleSpacing = 0.25 * spacing;
     auto forEachOnShell = [&](double radius, auto &&visit)
     {

@@ -188,6 +188,10 @@ export struct BETSurfaceArea
   // Set when no window in the isotherm was a BET line and it was read as Type I instead: the monolayer is
   // the plateau and C comes from the Henry slope.
   bool plateauReading{false};
+  // Set when the window meets all four of Rouquerol's criteria: besides a rising n(1-x) and a positive C, the
+  // pressure at which the isotherm holds the monolayer lies in the window and agrees with 1 / (sqrt(C) + 1) to
+  // within 20%. Unset, no window as straight did, and the area is from one that meets the first two.
+  bool monolayerPressureConsistent{false};
 
   std::vector<IsothermPoint> isotherm;
 
