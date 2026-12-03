@@ -164,7 +164,13 @@ extern "C"
       MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
       if (@available(macOS 15.0, *))
       {
+#if defined(__MAC_15_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_15_0
         options.mathMode = mathMode == 0 ? MTLMathModeSafe : mathMode == 1 ? MTLMathModeRelaxed : MTLMathModeFast;
+#else
+        // an SDK older than macOS 15 (conda-forge builds against 11.0) does not declare 'mathMode': set it by
+        // name, with the values of MTLMathMode (safe 0, relaxed 1, fast 2)
+        [options setValue:@(mathMode == 0 ? 0 : mathMode == 1 ? 1 : 2) forKey:@"mathMode"];
+#endif
       }
       else
       {

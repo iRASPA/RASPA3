@@ -2,6 +2,9 @@
 
 import std;
 
+#if !(defined(__has_include) && __has_include(<mdspan>))
+import mdspan;
+#endif
 import bool3;
 import double3;
 import float3;

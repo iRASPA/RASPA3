@@ -1,8 +1,10 @@
 module;
 
-class SKAtomCopy;
-
 export module skatom:skasymmetricatom;
+
+// (SKAtomCopy is a class of this module: a forward declaration in the global module fragment declared another class
+// of that name, of the global module, and the copies of an atom were then of a type nothing defines)
+import :skatomcopy;
 
 import std;
 
