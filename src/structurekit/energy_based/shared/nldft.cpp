@@ -646,8 +646,10 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
   auto complexFree = [](fftw_complex *p) { fftw_free(p); };
   using RealArray = std::unique_ptr<double[], decltype(realFree)>;
   using ComplexArray = std::unique_ptr<fftw_complex[], decltype(complexFree)>;
-  auto makeReal = [&]() { return RealArray(fftw_alloc_real(N), realFree); };
-  auto makeComplex = [&]() { return ComplexArray(fftw_alloc_complex(nC), complexFree); };
+  // fftw_malloc and not fftw_alloc_real / fftw_alloc_complex: those came with FFTW 3.3, and CentOS 6 has 3.2
+  auto makeReal = [&]() { return RealArray(static_cast<double *>(fftw_malloc(sizeof(double) * N)), realFree); };
+  auto makeComplex = [&]()
+  { return ComplexArray(static_cast<fftw_complex *>(fftw_malloc(sizeof(fftw_complex) * nC)), complexFree); };
 
   RealArray rho = makeReal();
   RealArray rhoSite = makeReal();

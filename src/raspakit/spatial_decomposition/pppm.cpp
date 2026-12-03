@@ -122,11 +122,12 @@ void PPPM::initialize(const SimulationBox& box, double alphaValue, double meshSp
 
   const std::size_t threads = std::max<std::size_t>(1, numberOfThreads);
   const std::size_t n = realSize();
-  fft.chargeMesh = fftw_alloc_real(n);
+  // fftw_malloc and not fftw_alloc_real / fftw_alloc_complex: those came with FFTW 3.3, and CentOS 6 has 3.2
+  fft.chargeMesh = static_cast<double*>(fftw_malloc(sizeof(double) * n));
   std::fill_n(fft.chargeMesh, n, 0.0);
-  fft.potential = fftw_alloc_real(n);
+  fft.potential = static_cast<double*>(fftw_malloc(sizeof(double) * n));
   std::fill_n(fft.potential, n, 0.0);
-  fft.spectrum = fftw_alloc_complex(complexSize());
+  fft.spectrum = static_cast<fftw_complex*>(fftw_malloc(sizeof(fftw_complex) * complexSize()));
 
   threadBuffers.assign(threads, ThreadBuffer{});
   partialEnergy.assign(threads, 0.0);
