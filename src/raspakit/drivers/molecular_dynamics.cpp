@@ -419,6 +419,41 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
     {
       Integrators::initializeMoleculeVelocity(random, molecule, atoms, dynamics, component, system.temperature);
     }
+
+    // Where the total momentum is held at zero the molecule comes in with three degrees of freedom of the motion
+    // relative to the others, of reduced mass m M_old / M_new, and (3/2) k_B T belongs to them. A velocity drawn
+    // for the mass m and projected by the drift removal below leaves (3/2) k_B T M_old / M_new: half of it for the
+    // second molecule of two, while a deletion with the same projection takes exactly (3/2) k_B T along, so every
+    // insertion cooled the system. The velocity of the centre of mass of the molecule is scaled by
+    // sqrt(M_new / M_old) before the projection. (With a mobile framework the masses are those of the molecules
+    // alone and the factor is left at one: the framework outweighs them, and the factor is one to that ratio.)
+    if (system.conservesCenterOfMassMomentum() && !(system.framework && system.framework->hasMobileAtoms()))
+    {
+      double newMass = 0.0;
+      for (const Molecule& record : system.moleculeData) newMass += record.mass;
+      const double oldMass = newMass - molecule.mass;
+      if (oldMass > 0.0 && molecule.mass > 0.0)
+      {
+        const double3 shift = (std::sqrt(newMass / oldMass) - 1.0) * molecule.velocity;
+        molecule.velocity += shift;
+        if (component.isSemiFlexible())
+        {
+          const std::size_t offset = system.groupDataOffsetOfMolecule(selectedComponent, selectedMolecule);
+          for (std::size_t g = 0; g != component.numberOfRigidFragments(); ++g)
+          {
+            system.groupData[offset + g].velocity += shift;
+          }
+          for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
+          {
+            if (!component.rigidFragmentContaining(i).has_value()) dynamics[i].velocity += shift;
+          }
+        }
+        else
+        {
+          for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i) dynamics[i].velocity += shift;
+        }
+      }
+    }
   }
 
   // An inserted molecule brings thermal momentum and a deleted one takes its momentum along: while the centre-of-mass

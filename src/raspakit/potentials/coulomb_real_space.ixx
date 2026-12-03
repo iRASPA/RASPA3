@@ -123,10 +123,13 @@ inline double coulombSelfEnergyPrefactor(const ForceField& forceField)
       const double beta = forceField.modifiedShiftedForceBeta;
       const double shortRangePrime =
           -erfc / (cutoff * cutoff) - 2.0 * alpha * exponential * inverseSqrtPi / cutoff;
-      const double longRangePrime =
-          2.0 * alpha * exponential * inverseSqrtPi / cutoff - std::erf(alphaCutoff) / (cutoff * cutoff);
-      return -0.5 * (erfc / cutoff - shortRangePrime / beta + 2.0 * alpha * inverseSqrtPi -
-                     longRangePrime * std::exp(-beta * cutoff) / beta);
+      // Half the limit of the pair term less 1/r at r = 0, as for the other methods: a charge and its opposite on
+      // one point then have no energy, and beta -> 0 is the damped shifted force. The exponential term carried the
+      // derivative of the long-range part (with the other sign) in the place of that of the short-range part; the
+      // two differ by 1 / r_c^2, which left exp(-beta r_c) / (2 beta r_c^2): a pole in beta, and an energy for
+      // coincident opposite charges.
+      return -0.5 * (erfc / cutoff + 2.0 * alpha * inverseSqrtPi +
+                     shortRangePrime * std::expm1(-beta * cutoff) / beta);
     }
     case ForceField::ChargeMethod::ZeroDipole:
       return (-alphaCutoff * (1.0 + 0.5 * exponential) * inverseSqrtPi - 0.75 * erfc) / cutoff;

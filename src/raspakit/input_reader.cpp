@@ -6499,6 +6499,31 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         const bool lambdaChain = (tracked.mc_moves_probabilities.getProbability(Move::Types::SwapCFCMC) > 0.0 ||
                                   tracked.mc_moves_probabilities.getProbability(Move::Types::SwapCBCFCMC) > 0.0) &&
                                  tracked.lambdaGC.numberOfSamplePoints > 1uz;
+        // A fractional molecule that the chain does not walk (a Widom CFCMC move, a pinned lambda) on a chain over
+        // N alone: its lambda is no coordinate of the matrix, so the energy differences of the N steps were
+        // collected next to a fractional molecule at whatever coupling it had, and the Widom anchor of the
+        // parallel driver took every such configuration for one with the fractional molecule decoupled.
+        if (!lambdaChain)
+        {
+          for (std::size_t componentId = 0; componentId < systems[i].components.size(); ++componentId)
+          {
+            const Component& component = systems[i].components[componentId];
+            const bool walksLambda =
+                (component.mc_moves_probabilities.getProbability(Move::Types::WidomCFCMC) != 0.0 ||
+                 component.mc_moves_probabilities.getProbability(Move::Types::WidomCBCFCMC) != 0.0) &&
+                component.lambdaGC.numberOfSamplePoints > 1uz;
+            if (walksLambda || component.fixedLambdaBin.has_value())
+            {
+              throw std::runtime_error(std::format(
+                  "Error [TMMC, system {}, component {} ('{}')]: a Widom CFCMC move ('CFCMC_WidomProbability', "
+                  "'CFCMC_CBMC_WidomProbability') or a fixed lambda cannot be combined with a transition matrix over N "
+                  "alone; the fractional molecule interacts at a lambda the matrix does not hold, and the "
+                  "transition probabilities would be those next to a partly coupled molecule. Use 'WidomProbability', "
+                  "or the CFCMC swap for an (N, lambda) chain.\n",
+                  i, componentId, component.name));
+            }
+          }
+        }
         const std::array integerSwapMoves{
             std::pair{Move::Types::Swap, "SwapConventionalProbability"},
             std::pair{Move::Types::SwapCBMC, "SwapProbability"},
@@ -6842,6 +6867,29 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       };
       if (systems[systemId].hasExternalField) reject("an external field");
       if (systems[systemId].forceField.computePolarization) reject("polarization");
+
+      // A CFCMC move needs its lambda walked, and these drivers make no such move during the dynamics: the
+      // fractional molecule stayed at whatever lambda the initialization ended on, partly coupled for the whole
+      // run, and no average of it is taken at lambda = 0. A lambda that is pinned is a state point of its own.
+      for (const Component& component : systems[systemId].components)
+      {
+        if (component.fixedLambdaBin.has_value()) continue;
+        for (const Move::Types move :
+             {Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC, Move::Types::WidomCFCMC, Move::Types::WidomCBCFCMC,
+              Move::Types::GibbsSwapCFCMC, Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,
+              Move::Types::GibbsConventionalCBCFCMC, Move::Types::PairSwapCFCMC, Move::Types::PairSwapCBCFCMC,
+              Move::Types::GroupSwapCFCMC, Move::Types::GroupSwapCBCFCMC})
+        {
+          if (component.mc_moves_probabilities.getProbability(move) != 0.0)
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: '{}' does not support the CFCMC move '{}' of component '{}' (system {}): the "
+                "lambda of its fractional molecule is not walked during the dynamics. Use a Monte Carlo simulation "
+                "type, or a fixed lambda ('ThermodynamicIntegration')\n",
+                driverName, Move::moveNames[std::to_underlying(move)], component.name, systemId));
+          }
+        }
+      }
     }
   }
 

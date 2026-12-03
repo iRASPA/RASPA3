@@ -587,6 +587,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
 
   archive << p.occupancyCount;
   archive << p.occupancyTotal;
+  archive << p.isolatedMoleculeEnergy;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -619,6 +620,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLamb
 
   archive >> p.occupancyCount;
   archive >> p.occupancyTotal;
+  archive >> p.isolatedMoleculeEnergy;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

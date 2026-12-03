@@ -10,6 +10,7 @@ import component;
 import double3;
 import double3x3;
 import elastic_constants;
+import elastic_tensor;
 import thermobarostat;
 import forcefield;
 import framework;
@@ -123,35 +124,116 @@ TEST(elastic_constants, relaxed_harmonic_dimer_removes_clamped_axial_stiffness)
   }
 }
 
-// The Barron-Klein stress-strain coefficients at the hydrostatic stress -P from the infinitesimal-strain tensor: +P
-// between different normal strains, nothing on the normal diagonal and -P/2 on the shear diagonal (the RASPA2
-// correction put -P on the normal diagonal and nothing off it, leaving every normal entry P too low).
-TEST(elastic_constants, applies_the_barron_klein_pressure_correction_once)
+// The Barron-Klein stress-strain coefficients from the infinitesimal-strain tensor, at the stress the crystal is
+// under. For a hydrostatic stress -P: +P between different normal strains, nothing on the normal diagonal and
+// -P/2 on the shear diagonal (the RASPA2 correction put -P on the normal diagonal and nothing off it); from the
+// Green-Lagrange tensor of the fluctuation route -P, +P and -P. A stress with a deviatoric part has entries of its
+// own, which the scalar form with the mean pressure does not give.
+TEST(elastic_constants, prestress_correction_for_a_hydrostatic_and_a_uniaxial_stress)
 {
-  constexpr double pressurePa = 2.0e5;
-  System zeroPressureSystem = makeHarmonicDimer();
-  System pressuredSystem = makeHarmonicDimer(pressurePa);
-  const ElasticConstantsResult zeroPressure = computeElasticConstants(zeroPressureSystem);
-  const ElasticConstantsResult pressured = computeElasticConstants(pressuredSystem);
-  const double pressureInternal = pressuredSystem.pressure;
-
-  for (std::size_t row = 0; row < 3; ++row)
+  constexpr double pressure = 0.3;
+  const std::array<double, 36> infinitesimal = elasticPrestressCorrection({-pressure, -pressure, -pressure, 0, 0, 0}, 0.25);
+  const std::array<double, 36> greenLagrange = elasticPrestressCorrection({-pressure, -pressure, -pressure, 0, 0, 0}, 0.5);
+  for (std::size_t row = 0; row < 6; ++row)
   {
-    for (std::size_t column = 0; column < 3; ++column)
+    for (std::size_t column = 0; column < 6; ++column)
     {
-      EXPECT_DOUBLE_EQ(pressured.pressureCorrection[row * 6 + column], row == column ? 0.0 : pressureInternal);
+      const bool normal = row < 3 && column < 3;
+      const double expectedInfinitesimal =
+          normal ? (row == column ? 0.0 : pressure) : (row == column ? -0.5 * pressure : 0.0);
+      const double expectedGreenLagrange = normal ? (row == column ? -pressure : pressure) : (row == column ? -pressure : 0.0);
+      EXPECT_NEAR(infinitesimal[row * 6 + column], expectedInfinitesimal, 1.0e-15);
+      EXPECT_NEAR(greenLagrange[row * 6 + column], expectedGreenLagrange, 1.0e-15);
     }
   }
-  for (std::size_t shear = 3; shear < 6; ++shear)
+
+  // a tension s along x alone
+  constexpr double s = 0.8;
+  const std::array<double, 36> uniaxial = elasticPrestressCorrection({s, 0, 0, 0, 0, 0}, 0.25);
+  std::array<double, 36> expected{};
+  expected[0 * 6 + 1] = expected[1 * 6 + 0] = -0.5 * s;  // (xx, yy)
+  expected[0 * 6 + 2] = expected[2 * 6 + 0] = -0.5 * s;  // (xx, zz)
+  expected[4 * 6 + 4] = 0.25 * s;                        // (xz, xz)
+  expected[5 * 6 + 5] = 0.25 * s;                        // (xy, xy)
+  for (std::size_t index = 0; index < 36; ++index) EXPECT_NEAR(uniaxial[index], expected[index], 1.0e-15) << index;
+}
+
+// The static route takes the stress from the crystal itself, (1 / V) dU / d(strain): the external pressure of the
+// input stood in for it, which is the stress only of a cell relaxed at that pressure. A dimer stretched along x
+// in a cell that is not relaxed is under a uniaxial tension, whatever the pressure of the input; the affine
+// stress-strain coefficients, Born term plus correction, are the derivatives of its stress with respect to strain.
+TEST(elastic_constants, the_static_correction_is_at_the_stress_of_the_cell_and_not_at_the_input_pressure)
+{
+  const auto stretched = [](double pressure)
   {
-    EXPECT_DOUBLE_EQ(pressured.pressureCorrection[shear * 6 + shear], -0.5 * pressureInternal);
-  }
+    System system = makeHarmonicDimer(pressure);
+    system.spanOfFrameworkAtoms()[1].position = {5.7, 5.0, 5.0};
+    return system;
+  };
+  const System system = stretched(0.0);
+  const ElasticConstantsResult result = computeElasticConstants(system);
+  const ElasticConstantsResult pressured = computeElasticConstants(stretched(2.0e5));
   for (std::size_t index = 0; index < 36; ++index)
   {
-    EXPECT_NEAR(pressured.born[index], zeroPressure.born[index],
-                1.0e-12 * std::max(1.0, std::abs(zeroPressure.born[index])));
-    EXPECT_NEAR(pressured.relaxation[index], zeroPressure.relaxation[index],
-                1.0e-12 * std::max(1.0, std::abs(zeroPressure.relaxation[index])));
+    EXPECT_NEAR(pressured.pressureCorrection[index], result.pressureCorrection[index], 1.0e-12);
+  }
+
+  constexpr std::array<std::size_t, 6> voigtToRegular = {0, 3, 5, 4, 2, 1};
+  constexpr double delta = 1.0e-4;
+  // the stress (Voigt) of the cell strained by 'strain' (regular coordinates): the derivative of the energy with
+  // respect to a further strain, over the volume
+  const auto stressAt = [&](const std::array<double, 6>& strain)
+  {
+    System strained = system;
+    strained.cellMinimizationType = CellMinimizationType::Regular;
+    const MinimizationDofLayout layout = buildMinimizationDofLayout(strained.moleculeData, strained.components,
+                                                                    strained.spanOfFrameworkAtoms().size(), 6);
+    std::vector<double> displacement(layout.numDofs(), 0.0);
+    for (std::size_t coordinate = 0; coordinate < 6; ++coordinate)
+    {
+      displacement[*layout.cellDof(coordinate)] = strain[coordinate];
+    }
+    applyGeneralizedDisplacement(strained, layout, displacement);
+    std::array<double, 6> stress{};
+    for (std::size_t index = 0; index < 6; ++index)
+    {
+      std::array<double, 6> plus{}, minus{};
+      plus[voigtToRegular[index]] = delta;
+      minus[voigtToRegular[index]] = -delta;
+      stress[index] = (energyAtLogarithmicStrain(strained, plus) - energyAtLogarithmicStrain(strained, minus)) /
+                      (2.0 * delta * strained.simulationBox.volume);
+    }
+    return stress;
+  };
+
+  const std::array<double, 6> stress = stressAt({});
+  ASSERT_GT(stress[0], 1.0e-3);
+  for (std::size_t index = 1; index < 6; ++index) EXPECT_NEAR(stress[index], 0.0, 1.0e-8);
+  const std::array<double, 36> expected = elasticPrestressCorrection(stress, 0.25);
+  for (std::size_t index = 0; index < 36; ++index)
+  {
+    EXPECT_NEAR(result.pressureCorrection[index], expected[index], 1.0e-7) << index;
+  }
+
+  // d(stress_row) / d(strain_column), made symmetric in the two as the correction is
+  std::array<std::array<double, 6>, 6> derivative{};
+  for (std::size_t column = 0; column < 6; ++column)
+  {
+    std::array<double, 6> plus{}, minus{};
+    plus[voigtToRegular[column]] = delta;
+    minus[voigtToRegular[column]] = -delta;
+    const std::array<double, 6> stressPlus = stressAt(plus), stressMinus = stressAt(minus);
+    for (std::size_t row = 0; row < 6; ++row) derivative[row][column] = (stressPlus[row] - stressMinus[row]) / (2.0 * delta);
+  }
+  for (std::size_t row = 0; row < 6; ++row)
+  {
+    for (std::size_t column = 0; column < 6; ++column)
+    {
+      const double numerical = 0.5 * (derivative[row][column] + derivative[column][row]);
+      const double analytic = result.born[row * 6 + column] + result.pressureCorrection[row * 6 + column];
+      EXPECT_NEAR(analytic, numerical, 1.0e-5 * std::max(1.0, std::abs(analytic)))
+          << "row=" << row << " column=" << column;
+    }
   }
 }
 

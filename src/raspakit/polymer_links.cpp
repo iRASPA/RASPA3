@@ -1639,8 +1639,28 @@ void PolymerLinkTable::rebuild(const ForceField &forceField, const std::vector<C
     {
       auto hasBoth = [&](std::span<const std::size_t> identifiers)
       { return std::ranges::contains(identifiers, pair[0]) && std::ranges::contains(identifiers, pair[1]); };
+      // A Urey-Bradley term names its two outer atoms alone, so it never held both atoms of a bond: the one whose
+      // angle runs through the broken bond (an outer atom on the bond, the other bonded to its far end) went
+      // unseen, and its spring kept the separated fragments tied together.
+      const auto bonded = [&](std::size_t x, std::size_t y)
+      {
+        return x < component.connectivityTable.numberOfBeads &&
+               std::ranges::contains(component.connectivityTable.findAllNeighbors(x), y);
+      };
+      const auto spansBrokenBond = [&](std::span<const std::size_t> outer)
+      {
+        for (const auto& [x, y] : {std::pair{outer[0], outer[1]}, std::pair{outer[1], outer[0]}})
+        {
+          for (const auto& [p, q] : {std::pair{pair[0], pair[1]}, std::pair{pair[1], pair[0]}})
+          {
+            if (x == p && y != q && bonded(q, y)) return true;
+          }
+        }
+        return false;
+      };
       const bool unsupported =
-          std::ranges::any_of(intra.ureyBradleys, [&](const auto& t) { return hasBoth(t.identifiers); }) ||
+          std::ranges::any_of(intra.ureyBradleys, [&](const auto& t)
+                              { return hasBoth(t.identifiers) || spansBrokenBond(t.identifiers); }) ||
           std::ranges::any_of(intra.inversionBends, [&](const auto& t) { return hasBoth(t.identifiers); }) ||
           std::ranges::any_of(intra.outOfPlaneBends, [&](const auto& t) { return hasBoth(t.identifiers); }) ||
           std::ranges::any_of(intra.improperTorsions, [&](const auto& t) { return hasBoth(t.identifiers); }) ||
@@ -1670,6 +1690,16 @@ double PolymerLinkTable::angularStrain(std::uint32_t a, std::uint32_t b, const S
                                         const std::vector<Component> &components, std::span<const Atom> atoms,
                                         const std::map<std::uint32_t, std::uint16_t> &retyped) const
 {
+  const std::array<std::array<std::uint32_t, 2>, 1> formed{{{a, b}}};
+  return angularStrain(formed, {}, simulationBox, components, atoms, retyped);
+}
+
+double PolymerLinkTable::angularStrain(std::span<const std::array<std::uint32_t, 2>> formed,
+                                        std::span<const std::array<std::uint32_t, 2>> broken,
+                                        const SimulationBox &simulationBox, const std::vector<Component> &components,
+                                        std::span<const Atom> atoms,
+                                        const std::map<std::uint32_t, std::uint16_t> &retyped) const
+{
   auto typeOf = [&](std::uint32_t atom) -> std::uint16_t
   {
     const auto it = retyped.find(atom);
@@ -1678,56 +1708,79 @@ double PolymerLinkTable::angularStrain(std::uint32_t a, std::uint32_t b, const S
   // positions imaged along the chain of the term (the first atom at its own position)
   auto next = [&](const double3 &from, std::uint32_t to)
   { return from + simulationBox.applyPeriodicBoundaryConditions(atoms[to].position - from); };
-  auto without = [](std::vector<std::uint32_t> list, std::uint32_t exclude)
+
+  // The neighbours of an atom in the topology of the products: without the bonds the reaction breaks, with all
+  // the bonds it forms. Taken from the topology before the reaction, a ring opening weighed the bends of the
+  // product across the bond it breaks (the 60 degree angle of an epoxide against the angle of an ether, some
+  // 25000 K, which shut the reaction off), and a reaction that forms several bonds at once missed the bends at the
+  // atoms they share and the torsions that run through two of them.
+  auto neighbours = [&](std::uint32_t atom)
   {
-    std::erase(list, exclude);
+    std::vector<std::uint32_t> list = neighboursOf(atom, components);
+    for (const std::array<std::uint32_t, 2> &pair : broken)
+    {
+      if (pair[0] == atom) std::erase(list, pair[1]);
+      if (pair[1] == atom) std::erase(list, pair[0]);
+    }
+    for (const std::array<std::uint32_t, 2> &pair : formed)
+    {
+      if (pair[0] == atom && !std::ranges::contains(list, pair[1])) list.push_back(pair[1]);
+      if (pair[1] == atom && !std::ranges::contains(list, pair[0])) list.push_back(pair[0]);
+    }
     return list;
   };
 
-  const double3 pA = atoms[a].position;
-  const double3 pB = next(pA, b);
-  const std::vector<std::uint32_t> nA = without(neighboursOf(a, components), b);
-  const std::vector<std::uint32_t> nB = without(neighboursOf(b, components), a);
-
-  double strain = 0.0;
-  auto addBend = [&](std::uint32_t x, std::uint32_t y, std::uint32_t z, const double3 &px, const double3 &py,
-                     const double3 &pz)
+  // the terms through the new bonds, each once (a term through two of them belongs to both)
+  std::set<std::array<std::uint32_t, 3>> bends{};
+  std::set<std::array<std::uint32_t, 4>> torsions{};
+  for (const std::array<std::uint32_t, 2> &bond : formed)
   {
-    const std::optional<double> value = templates.bendStrain({typeOf(x), typeOf(y), typeOf(z)}, px, py, pz);
-    if (value.has_value()) strain += value.value();
-  };
-  auto addTorsion = [&](std::uint32_t w, std::uint32_t x, std::uint32_t y, std::uint32_t z, const double3 &pw,
-                        const double3 &px, const double3 &py, const double3 &pz)
-  {
-    const std::optional<double> value =
-        templates.torsionStrain({typeOf(w), typeOf(x), typeOf(y), typeOf(z)}, pw, px, py, pz);
-    if (value.has_value()) strain += value.value();
-  };
-
-  for (std::uint32_t X : nA)
-  {
-    const double3 pX = next(pA, X);
-    addBend(X, a, b, pX, pA, pB);
+    const std::uint32_t A = bond[0];
+    const std::uint32_t B = bond[1];
+    std::vector<std::uint32_t> nA = neighbours(A);
+    std::vector<std::uint32_t> nB = neighbours(B);
+    std::erase(nA, B);
+    std::erase(nB, A);
+    for (std::uint32_t X : nA)
+    {
+      bends.insert(canonical<3>({X, A, B}));
+      for (std::uint32_t Y : nB)
+      {
+        if (X != Y) torsions.insert(canonical<4>({X, A, B, Y}));
+      }
+      for (std::uint32_t W : neighbours(X))
+      {
+        if (W != A && W != B) torsions.insert(canonical<4>({W, X, A, B}));
+      }
+    }
     for (std::uint32_t Y : nB)
     {
-      if (X == Y) continue;
-      addTorsion(X, a, b, Y, pX, pA, pB, next(pB, Y));
-    }
-    for (std::uint32_t W : neighboursOf(X, components))
-    {
-      if (W == a || W == b) continue;
-      addTorsion(W, X, a, b, next(pX, W), pX, pA, pB);
+      bends.insert(canonical<3>({A, B, Y}));
+      for (std::uint32_t Z : neighbours(Y))
+      {
+        if (Z != B && Z != A) torsions.insert(canonical<4>({A, B, Y, Z}));
+      }
     }
   }
-  for (std::uint32_t Y : nB)
+
+  double strain = 0.0;
+  for (const std::array<std::uint32_t, 3> &t : bends)
   {
-    const double3 pY = next(pB, Y);
-    addBend(a, b, Y, pA, pB, pY);
-    for (std::uint32_t Z : neighboursOf(Y, components))
-    {
-      if (Z == b || Z == a) continue;
-      addTorsion(a, b, Y, Z, pA, pB, pY, next(pY, Z));
-    }
+    const double3 p0 = atoms[t[0]].position;
+    const double3 p1 = next(p0, t[1]);
+    const double3 p2 = next(p1, t[2]);
+    const std::optional<double> value = templates.bendStrain({typeOf(t[0]), typeOf(t[1]), typeOf(t[2])}, p0, p1, p2);
+    if (value.has_value()) strain += value.value();
+  }
+  for (const std::array<std::uint32_t, 4> &t : torsions)
+  {
+    const double3 p0 = atoms[t[0]].position;
+    const double3 p1 = next(p0, t[1]);
+    const double3 p2 = next(p1, t[2]);
+    const double3 p3 = next(p2, t[3]);
+    const std::optional<double> value =
+        templates.torsionStrain({typeOf(t[0]), typeOf(t[1]), typeOf(t[2]), typeOf(t[3])}, p0, p1, p2, p3);
+    if (value.has_value()) strain += value.value();
   }
   return strain;
 }

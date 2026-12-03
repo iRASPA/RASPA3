@@ -3400,8 +3400,9 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       std::size_t N = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
       double V = selectedSystem.simulationBox.volume;
 
-      selectedSystem.components[selectedComponent].averageRosenbluthWeights.addWidomSample(currentBlock, value, N, V,
-                                                                                           selectedSystem.weight());
+      selectedSystem.components[selectedComponent].averageRosenbluthWeights.addWidomSample(
+          currentBlock, value, N, V, selectedSystem.weight(),
+          selectedSystem.numberOfMoleculesIsFixed(selectedComponent));
       selectedSystem.components[selectedComponent].averageGibbsRosenbluthWeights.addWidomSample(
           currentBlock, value, N, V, selectedSystem.weight());
       break;

@@ -111,6 +111,16 @@ void Thermostat::refreshDegreesOfFreedom(std::size_t newTranslationalDegreesOfFr
     throw std::runtime_error("Thermostat: the thermostat has no chain (it was built without settings)\n");
   }
 
+  // The masses of the first chain elements follow the number of degrees of freedom, Q_0 = N_f k_B T tau^2, and
+  // their velocities are distributed as exp(-Q_0 v_0^2 / (2 k_B T)). A move that changes N_f on configurational
+  // grounds alone (an insertion or deletion between two stretches of dynamics) keeps that distribution only if it
+  // keeps Q_0 v_0^2: the velocity goes with sqrt(Q_old / Q_new). Left as it was, the kinetic energy of the element
+  // jumped with the mass (by N_f' / N_f), heat that the chain passed on to the particles. This holds through a
+  // box that has no degrees of freedom for a while as well (the mass of one stands in there, and Q_0 v_0^2 is what
+  // comes back out), and makes the force on the second element below that of a canonical first one.
+  const double oldMassTranslation = thermostatMassTranslation[0];
+  const double oldMassRotation = thermostatMassRotation[0];
+
   thermostatDegreesOfFreedomTranslation[0] =
       static_cast<double>(effectiveTranslationalDegreesOfFreedom) * Units::KB * temperature;
   for (std::size_t i = 1; i != thermostatChainLength; ++i)
@@ -138,6 +148,15 @@ void Thermostat::refreshDegreesOfFreedom(std::size_t newTranslationalDegreesOfFr
         thermostatDegreesOfFreedomRotation[i] > 0.0
             ? thermostatDegreesOfFreedomRotation[i] * timeScaleParameterThermostat * timeScaleParameterThermostat
             : 1.0;
+  }
+
+  if (oldMassTranslation > 0.0 && thermostatMassTranslation[0] != oldMassTranslation)
+  {
+    thermostatVelocityTranslation[0] *= std::sqrt(oldMassTranslation / thermostatMassTranslation[0]);
+  }
+  if (oldMassRotation > 0.0 && thermostatMassRotation[0] != oldMassRotation)
+  {
+    thermostatVelocityRotation[0] *= std::sqrt(oldMassRotation / thermostatMassRotation[0]);
   }
 
   // The forces on the chain beyond the first, G_k = (Q_(k-1) v_(k-1)^2 - k_B T) / Q_k, are carried from one sweep to
@@ -172,14 +191,20 @@ void Thermostat::initialize(RandomNumber &random)
 
   // The chain momenta p_i = Q_i v_i are canonically distributed, exp(-p_i^2 / (2 Q_i k_B T)), so every chain
   // velocity is Gaussian with variance k_B T / Q_i (independent of the number of particle degrees of freedom).
+  // (A box with degrees of freedom that the centre-of-mass constraint all takes away has nothing to thermostat and
+  // nothing to come: its chain stays at rest.)
+  // (An empty box, which an open ensemble may start from, has no degrees of freedom yet: its chains are drawn all
+  // the same, with the stand-in mass of the first element, and 'refreshDegreesOfFreedom' carries Q_0 v_0^2 over to
+  // the mass of the molecules that come. Set to zero, every chain element started at rest once they did.)
   const double kT = Units::KB * temperature;
+  const bool emptyBox = translationalDegreesOfFreedom == 0 && rotationalDegreesOfFreedom == 0;
   for (std::size_t i = 0; i != thermostatChainLength; ++i)
   {
-    thermostatVelocityTranslation[i] = effectiveTranslationalDegreesOfFreedom == 0
+    thermostatVelocityTranslation[i] = (effectiveTranslationalDegreesOfFreedom == 0 && !emptyBox)
                                            ? 0.0
                                            : random.Gaussian() * std::sqrt(kT / thermostatMassTranslation[i]);
 
-    thermostatVelocityRotation[i] = rotationalDegreesOfFreedom == 0
+    thermostatVelocityRotation[i] = (rotationalDegreesOfFreedom == 0 && !emptyBox)
                                         ? 0.0
                                         : random.Gaussian() * std::sqrt(kT / thermostatMassRotation[i]);
   }

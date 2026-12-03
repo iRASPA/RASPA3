@@ -502,7 +502,6 @@ ElasticConstantsResult computeElasticConstants(const System& system, double rela
   }
   throwIfElasticConstantsUnsupported(system);
 
-  const double externalPressure = system.pressure;
   System derivativeSystem = system;
   derivativeSystem.pressure = 0.0;
   derivativeSystem.cellMinimizationType = CellMinimizationType::Regular;
@@ -579,21 +578,19 @@ ElasticConstantsResult computeElasticConstants(const System& system, double rela
   symmetrizeElasticTensor(result.born);
   symmetrizeElasticTensor(result.relaxation);
 
-  // Barron-Klein stress-strain coefficients at the hydrostatic stress -P from the infinitesimal-strain tensor C~:
-  // B = C~ + P delta_ij delta_kl - P/2 (delta_ik delta_jl + delta_il delta_jk), in Voigt notation +P between different
-  // normal strains, 0 on the normal diagonal and -P/2 on the shear diagonal. (The RASPA2 correction, -P on the normal
-  // and -P/2 on the shear diagonal, left every normal entry P too low: an ideal gas came out with bulk modulus zero.)
-  for (std::size_t row = 0; row < 3; ++row)
+  // Barron-Klein stress-strain coefficients from the infinitesimal-strain tensor C~ at the stress the crystal is
+  // under: its own static stress, (1 / V) dU / d(strain), which the gradient with respect to the cell holds
+  // ('elasticPrestressCorrection'). The external pressure of the input stood in for it, as a hydrostatic stress
+  // -P. That is the stress only of a cell relaxed at that pressure: a cell that was not relaxed (the default, with
+  // a pressure of zero) got no correction whatever its stress, so that an energy that depends on the volume alone
+  // came out with a shear modulus of half its internal pressure. For a cell relaxed at P the two agree: +P between
+  // different normal strains, 0 on the normal diagonal and -P/2 on the shear diagonal.
+  std::array<double, 6> stress{};
+  for (std::size_t index = 0; index < elasticVoigtSize; ++index)
   {
-    for (std::size_t column = 0; column < 3; ++column)
-    {
-      if (row != column) elasticAt(result.pressureCorrection, row, column) = externalPressure;
-    }
+    stress[index] = gradient[*layout.cellDof(elasticRegularToVoigt[index])] * inverseVolume;
   }
-  for (std::size_t shear = 3; shear < elasticVoigtSize; ++shear)
-  {
-    elasticAt(result.pressureCorrection, shear, shear) = -0.5 * externalPressure;
-  }
+  result.pressureCorrection = elasticPrestressCorrection(stress, 0.25);
   for (std::size_t index = 0; index < result.stiffness.size(); ++index)
   {
     result.stiffness[index] = result.born[index] - result.relaxation[index] + result.pressureCorrection[index];

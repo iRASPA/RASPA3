@@ -161,7 +161,10 @@ ForceField::ForceField(std::string filePath)
     double jsonMass = item.value("mass", 0.0);
     std::string jsonElement = item.value("element", "C");
     double jsonCharge = item.value("charge", 0.0);
-    double jsonPolarizibility = item.value("polarizibility", 0.0);
+    // ("polarizability", as everywhere else; the key read here was the misspelt "polarizibility" alone, so that the
+    // polarizabilities of a force-field file were all zero. The misspelling is still read, for the files that
+    // were written to it.)
+    double jsonPolarizibility = item.value("polarizability", item.value("polarizibility", 0.0));
     bool jsonPrintToOutput = item.value("print_to_output", true);
     std::string jsonSource = item.value("source", "");
 
@@ -1286,6 +1289,7 @@ std::vector<nlohmann::json> ForceField::jsonPseudoAtomStatus() const
     jsonPseudoAtoms[i]["name"] = pseudoAtoms[i].name;
     jsonPseudoAtoms[i]["mass"] = pseudoAtoms[i].mass;
     jsonPseudoAtoms[i]["charge"] = pseudoAtoms[i].charge;
+    jsonPseudoAtoms[i]["polarizability"] = pseudoAtoms[i].polarizability;
 
     if (!pseudoAtoms[i].source.empty())
     {

@@ -310,8 +310,12 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, weight_ignores_lambda_bias_without_fractional_mo
   EXPECT_DOUBLE_EQ(system.weight(), 1.0);
   system.numberOfGCFractionalMoleculesPerComponent_CFCMC[0] = 1;
   EXPECT_TRUE(system.lambdaWangLandauIsActive(0));
+  // (decoupled: one, whatever the bias of the bin; coupled: not a configuration of the system asked for)
   system.components[0].lambdaGC.biasFactor[0] = std::log(2.0);
-  EXPECT_NEAR(system.weight(), 0.5, 1.0e-12);
+  system.components[0].lambdaGC.setCurrentBin(0);
+  EXPECT_DOUBLE_EQ(system.weight(), 1.0);
+  system.components[0].lambdaGC.setCurrentBin(1);
+  EXPECT_DOUBLE_EQ(system.weight(), 0.0);
 }
 
 TEST(REWEIGHTED_HISTOGRAM_WHAM, weight_includes_pair_and_group_swap_lambda_bias)
@@ -356,17 +360,32 @@ TEST(REWEIGHTED_HISTOGRAM_WHAM, weight_includes_pair_and_group_swap_lambda_bias)
   driver.lambdaPairSwapCB.biasFactor.assign(driver.lambdaPairSwapCB.numberOfSamplePoints, std::log(3.0));
   driver.lambdaGroupSwap.biasFactor.assign(driver.lambdaGroupSwap.numberOfSamplePoints, std::log(5.0));
   driver.lambdaGroupSwapCB.biasFactor.assign(driver.lambdaGroupSwapCB.numberOfSamplePoints, std::log(7.0));
-  EXPECT_NEAR(system.weight(), 1.0 / (2.0 * 3.0 * 5.0 * 7.0), 1.0e-12);
+  // every one of them decoupled: the configuration counts, with one whatever the biases
+  for (auto* histogram :
+       {&driver.lambdaPairSwap, &driver.lambdaPairSwapCB, &driver.lambdaGroupSwap, &driver.lambdaGroupSwapCB})
+  {
+    histogram->setCurrentBin(0);
+  }
+  EXPECT_DOUBLE_EQ(system.weight(), 1.0);
+  // any one of them coupled: it does not
+  for (auto* histogram :
+       {&driver.lambdaPairSwap, &driver.lambdaPairSwapCB, &driver.lambdaGroupSwap, &driver.lambdaGroupSwapCB})
+  {
+    histogram->setCurrentBin(1);
+    EXPECT_DOUBLE_EQ(system.weight(), 0.0);
+    // (its own histogram is sampled at every lambda of its own)
+    EXPECT_DOUBLE_EQ(system.decoupledWeight(histogram), 1.0);
+    histogram->setCurrentBin(0);
+  }
 
-  // the GC lambda bias multiplies in alongside the pair/group biases once the component has that coordinate
+  // the GC lambda counts alongside the pair/group ones once the component has that coordinate
   driver.lambdaGC.biasFactor.assign(driver.lambdaGC.numberOfSamplePoints, std::log(11.0));
-  EXPECT_NEAR(system.weight(), 1.0 / (2.0 * 3.0 * 5.0 * 7.0), 1.0e-12);
+  driver.lambdaGC.setCurrentBin(1);
+  EXPECT_DOUBLE_EQ(system.weight(), 1.0);
   system.numberOfGCFractionalMoleculesPerComponent_CFCMC[0] = 1;
-  EXPECT_NEAR(system.weight(), 1.0 / (2.0 * 3.0 * 5.0 * 7.0 * 11.0), 1.0e-12);
-
-  // the weight must stay finite and strictly positive
-  EXPECT_TRUE(std::isfinite(system.weight()));
-  EXPECT_GT(system.weight(), 0.0);
+  EXPECT_DOUBLE_EQ(system.weight(), 0.0);
+  driver.lambdaGC.setCurrentBin(0);
+  EXPECT_DOUBLE_EQ(system.weight(), 1.0);
 }
 
 TEST(REWEIGHTED_HISTOGRAM_WHAM, empty_loading_average_is_finite)

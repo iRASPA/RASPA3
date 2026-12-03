@@ -171,7 +171,7 @@ TEST(BUG_REPORT_FIXES, lambda_histogram_reports_no_chemical_potential_without_an
   for (std::size_t block = 0; block < 5; ++block)
   {
     lambda.setCurrentBin(0);
-    lambda.sampleHistogram(block, 1.0e-3, 0.0, true, 1.0, false);
+    lambda.sampleHistogram(block, 1.0e-3, 0.0, true, 1.0, 1.0);
   }
   ASSERT_FALSE(lambda.sampledAtBothEnds());
   EXPECT_EQ(lambda.averageTotalChemicalPotential(beta, 0.0).first, 0.0);
@@ -183,7 +183,7 @@ TEST(BUG_REPORT_FIXES, lambda_histogram_reports_no_chemical_potential_without_an
   for (std::size_t block = 0; block < 5; ++block)
   {
     lambda.setCurrentBin(10);
-    lambda.sampleHistogram(block, 1.0e-3, 0.0, true, 1.0, false);
+    lambda.sampleHistogram(block, 1.0e-3, 0.0, true, 1.0, 1.0);
   }
   ASSERT_TRUE(lambda.sampledAtBothEnds());
   EXPECT_NE(lambda.averageTotalChemicalPotential(beta, 0.0).first, 0.0);

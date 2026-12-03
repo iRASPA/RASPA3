@@ -534,3 +534,70 @@ TEST(polarization_pressure, soft_core_lennard_jones_is_finite_at_overlap)
     }
   }
 }
+
+// The reciprocal field of the framework under a deformation r' = F r of the cell, the framework and the centres of
+// mass (the arm of a field point to its centre of mass kept): the wave vectors go with the inverse transpose of F.
+// The strain response was written for wave vectors that go with the inverse of F itself, which is the same for a
+// symmetric strain and not for a shear of one axis along another: every entry dU/dF[j][m] of the tensor that is
+// not made symmetric is the derivative of the energy for that one deformation.
+TEST(ewald_polarization, the_reciprocal_field_strain_is_the_derivative_for_a_deformation_that_is_not_symmetric)
+{
+  const System reference = makeOverlappingDummySystem(ForceField::ChargeMethod::Ewald, true, double3(3.0, 3.0, 12.0));
+  const std::size_t numberOfAtoms = reference.spanOfMoleculeAtoms().size();
+  ASSERT_EQ(numberOfAtoms, 2uz);
+  const std::vector<double3> arms{double3(0.3, -0.2, 0.5), double3(-0.4, 0.1, 0.25)};
+  const std::vector<double> polarizability{1.5, 0.7};
+
+  // the reciprocal part alone: nothing gathered in real space
+  const auto evaluate = [&](const System& system)
+  {
+    std::vector<double3> field(numberOfAtoms, double3(0.0, 0.0, 0.0));
+    std::vector<std::array<double3, 9>> fieldStrain(numberOfAtoms);
+    return Interactions::computePolarizationMolecularPressureStrain(system, field, fieldStrain, arms, polarizability);
+  };
+  const auto deformed = [&](std::size_t j, std::size_t m, double s)
+  {
+    const auto apply = [&](double3 r)
+    {
+      r[j] += s * r[m];
+      return r;
+    };
+    System system = reference;
+    const double3x3 cell = reference.simulationBox.cell;
+    system.simulationBox = SimulationBox(double3x3(apply(double3(cell.ax, cell.ay, cell.az)),
+                                                   apply(double3(cell.bx, cell.by, cell.bz)),
+                                                   apply(double3(cell.cx, cell.cy, cell.cz))));
+    for (Atom& atom : system.spanOfFrameworkAtoms()) atom.position = apply(atom.position);
+    std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+    for (std::size_t a = 0; a < numberOfAtoms; ++a) atoms[a].position = apply(atoms[a].position - arms[a]) + arms[a];
+    return system;
+  };
+
+  const auto [energy, strain] = evaluate(reference);
+  ASSERT_LT(energy, 0.0);
+  // dU/dF[j][m] with the moved coordinate j in the columns
+  const std::array<std::array<double, 3>, 3> analytic{{{strain.ax, strain.ay, strain.az},
+                                                       {strain.bx, strain.by, strain.bz},
+                                                       {strain.cx, strain.cy, strain.cz}}};
+  constexpr double s = 1.0e-5;
+  double scale = 0.0;
+  double asymmetry = 0.0;
+  for (std::size_t j = 0; j < 3; ++j)
+  {
+    for (std::size_t m = 0; m < 3; ++m)
+    {
+      scale = std::max(scale, std::abs(analytic[j][m]));
+      asymmetry = std::max(asymmetry, std::abs(analytic[j][m] - analytic[m][j]));
+    }
+  }
+  // (the two arrangements of the indices differ here)
+  ASSERT_GT(asymmetry, 1.0e-3 * scale);
+  for (std::size_t j = 0; j < 3; ++j)
+  {
+    for (std::size_t m = 0; m < 3; ++m)
+    {
+      const double numerical = (evaluate(deformed(j, m, s)).first - evaluate(deformed(j, m, -s)).first) / (2.0 * s);
+      EXPECT_NEAR(analytic[j][m], numerical, 1.0e-6 * scale) << "j=" << j << " m=" << m;
+    }
+  }
+}

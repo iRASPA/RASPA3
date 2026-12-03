@@ -535,6 +535,32 @@ void InterpolationEnergyGrid::makeExternalFieldInterpolationGrid(std::ostream& s
     // puts the surface origin in its header, is read back unshifted.
     shift = forceField.potentialEnergySurfaceOrigin -
             InterpolationEnergyGrid::parseExternalFieldGridOrigin(forceField.externalFieldGridFileName);
+
+    // A file that holds the plane at s = 1 along every axis, with other values than at s = 0, is not periodic: it
+    // is the field over the cell, as the files 'writeOutput' writes for the analytic surfaces. Every file was read
+    // as periodic, which has a period of one plane less than the file: the last plane was never read, the field
+    // at s = 1 was that at s = 0, and positions outside the cell were taken as covered.
+    const uint3 fileDimensions =
+        InterpolationEnergyGrid::parseExternalFieldGridDimensions(forceField.externalFieldGridFileName);
+    if (fileDimensions.x == numberOfGridPoints.x && fileDimensions.y == numberOfGridPoints.y &&
+        fileDimensions.z == numberOfGridPoints.z)
+    {
+      const std::size_t nx = numberOfGridPoints.x, ny = numberOfGridPoints.y, nz = numberOfGridPoints.z;
+      const auto at = [&](std::size_t ix, std::size_t iy, std::size_t iz) { return data[ix + nx * (iy + ny * iz)]; };
+      double scale = 0.0;
+      for (const double value : data) scale = std::max(scale, std::abs(value));
+      double difference = 0.0;
+      for (std::size_t iz = 0; iz < nz; ++iz)
+        for (std::size_t iy = 0; iy < ny; ++iy)
+          difference = std::max(difference, std::abs(at(nx - 1, iy, iz) - at(0, iy, iz)));
+      for (std::size_t iz = 0; iz < nz; ++iz)
+        for (std::size_t ix = 0; ix < nx; ++ix)
+          difference = std::max(difference, std::abs(at(ix, ny - 1, iz) - at(ix, 0, iz)));
+      for (std::size_t iy = 0; iy < ny; ++iy)
+        for (std::size_t ix = 0; ix < nx; ++ix)
+          difference = std::max(difference, std::abs(at(ix, iy, nz - 1) - at(ix, iy, 0)));
+      if (difference > 1.0e-8 * scale) periodic = false;
+    }
   }
   else
   {

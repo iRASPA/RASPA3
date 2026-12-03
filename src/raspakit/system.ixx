@@ -1434,19 +1434,38 @@ export struct System
                            std::size_t(0), [](const std::size_t& acc, const std::size_t& b) { return acc + b; });
   }
 
-  // The biased-to-Boltzmann reweighting factor of a configuration removes the bias of every
-  // fractional molecule simultaneously. The biasing weight functions W_i(lambda_i) add in the
-  // exponent, so the per-configuration weight is exp(-sum_i W_i) = prod_i exp(-W_i), i.e. the
-  // product of the individual lambda weights (each weight() already equals exp(-W_i)). This
-  // reduces to a single term when only one fractional molecule is present; inactive lambda
-  // coordinates contribute exp(0) = 1 and drop out of the product.
+  // The weight of a configuration in the averages of the system: one where every fractional molecule is decoupled
+  // (lambda = 0), zero elsewhere, times 1 / V for every fractional slot the volume moves scale.
+  //
+  // The averages were taken over all lambda, with the bias removed (exp(-sum_i W_i), the product of the weights of
+  // the lambda histograms). That gives the unbiased expanded ensemble, whose integer molecules feel the fractional
+  // one: P(N, lambda) ~ (beta f)^N / N! Z(N) <exp(-beta dU_frac(lambda))>_N. It is the distribution asked for at
+  // lambda = 0 only, where the fractional molecule does not interact. Where the excess chemical potential is far
+  // below zero nearly all of the unbiased weight lies at lambda near one: the fractional molecule then sat on the
+  // best site with its full energy and virial in the averages, and was not counted as a molecule (a pore of one
+  // site reported an empty pore). At lambda = 0 the bias is a constant, and the samples there count alike.
+  //
+  // A volume move weighs every scaled centre of mass with a factor V, the fractional slots included
+  // ('numberOfScaledMolecules'): that is what the lambda path needs (the ratio of the ends is then <V W> / <V>, the
+  // identity of the isobaric ensemble). The configurations at lambda = 0 then carry one V too many per slot for the
+  // system of the integer molecules, which the factor 1 / V takes off where the volume changes.
+  //
+  // A lambda that is pinned (thermodynamic integration at one lambda) is the state point asked for and has no
+  // decoupled state to wait for: it counts with one. So does the lambda of an (N, lambda) transition-matrix chain,
+  // which keeps its own statistics. The parallel reaction move has fractional molecules of both sides, of which
+  // one side is always coupled: there the bias is removed as before.
   // The ion-pair and group CFCMC lambda coordinates live on the driving component of the pair/group
   // (see componentDrivesPairSwapLambda / componentDrivesGroupSwapLambda) and are included under the
-  // same gating as in sampleProperties(), so that every biased coordinate is unbiased exactly once.
+  // same gating as in sampleProperties().
   // Improving the accuracy of computing chemical potentials in CFCMC simulations
   // A. Rahbari, R. Hens, D. Dubbeldam, and T.J.H Vlugt
   // Mol. Phys.  117(23-24), 3493-3508, 2019
-  double weight() const
+  double weight() const { return decoupledWeight(nullptr) * fractionalSlotVolumeWeight(); }
+
+  /// The first factor of 'weight': whether every fractional molecule is decoupled, that of the lambda histogram
+  /// 'excluded' left aside (the lambda histogram of a fractional molecule and its dU/dlambda are sampled at every
+  /// lambda of their own, in the configurations where the others are decoupled).
+  double decoupledWeight(const PropertyLambdaProbabilityHistogram* excluded) const
   {
     double w = 1.0;
     for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
@@ -1456,34 +1475,42 @@ export struct System
       {
         continue;
       }
+      const auto factor = [&](const PropertyLambdaProbabilityHistogram& histogram)
+      {
+        if (&histogram == excluded) return 1.0;
+        if (component.fixedLambdaBin.has_value() && &component.fixedLambdaHistogram() == &histogram) return 1.0;
+        return histogram.currentBin == 0uz ? 1.0 : 0.0;
+      };
 
-      // the GC lambda bias is the active box's: the inactive box of a serial Gibbs swap holds a switched-off
-      // placeholder and is not reweighted by it
+      // the GC lambda is the active box's: the inactive box of a serial Gibbs swap holds a switched-off
+      // placeholder
       // (and only of a component that has a GC lambda coordinate at all, see usesGCLambda)
-      // (nor on an (N, lambda) chain, where the moves leave the bias of the GC histogram out, see
-      // tmmcOwnsGCLambda)
-      w *= (gcFractionalMoleculeIsActive(componentId) && usesGCLambda(componentId) && !tmmcOwnsGCLambda(componentId)
-                ? component.lambdaGC.weight()
-                : 1.0) *
-           // (of a component that has the conventional Gibbs CFCMC move only: the histogram of another holds no
-           // molecule)
-           (component.usesGibbsConventionalCFCMC() ? component.lambdaGibbs.weight() : 1.0);
-
+      // (nor on an (N, lambda) chain, see tmmcOwnsGCLambda)
+      if (gcFractionalMoleculeIsActive(componentId) && usesGCLambda(componentId) && !tmmcOwnsGCLambda(componentId))
+      {
+        w *= factor(component.lambdaGC);
+      }
+      // (of a component that has the conventional Gibbs CFCMC move only: the histogram of another holds no
+      // molecule)
+      if (component.usesGibbsConventionalCFCMC())
+      {
+        w *= factor(component.lambdaGibbs);
+      }
       if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
       {
-        w *= component.lambdaPairSwap.weight();
+        w *= factor(component.lambdaPairSwap);
       }
       if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC))
       {
-        w *= component.lambdaPairSwapCB.weight();
+        w *= factor(component.lambdaPairSwapCB);
       }
       if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCFCMC))
       {
-        w *= component.lambdaGroupSwap.weight();
+        w *= factor(component.lambdaGroupSwap);
       }
       if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCBCFCMC))
       {
-        w *= component.lambdaGroupSwapCB.weight();
+        w *= factor(component.lambdaGroupSwapCB);
       }
     }
 
@@ -1493,11 +1520,61 @@ export struct System
       {
         // (a reaction of the ReactionCBMC move among them has no fractional molecules and no lambda)
         if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
-        w *= activeReactionLambdaHistogram(reaction).weight();
+        const PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
+        if (&histogram == excluded) continue;
+        w *= reaction.isParallelRxCFC() ? histogram.weight() : (histogram.currentBin == 0uz ? 1.0 : 0.0);
       }
     }
 
     return w;
+  }
+
+  /// Whether the volume of the box changes during the run (a barostat or a volume move).
+  bool volumeFluctuates() const
+  {
+    return thermobarostat.has_value() || mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+           mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0 ||
+           mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
+  }
+
+  /// The second factor of 'weight': V^-k for the k fractional slots the volume moves scale with the box (every
+  /// record of 'moleculeData' that is no integer molecule, less the switched-off placeholders of the serial Gibbs
+  /// swap, as 'numberOfScaledMolecules' counts them). One at a fixed volume.
+  double fractionalSlotVolumeWeight() const
+  {
+    if (!volumeFluctuates()) return 1.0;
+    const std::size_t integerMolecules = std::accumulate(numberOfIntegerMoleculesPerComponent.begin(),
+                                                         numberOfIntegerMoleculesPerComponent.end(), std::size_t{0});
+    std::size_t slots = moleculeData.size() - std::min(moleculeData.size(), integerMolecules);
+    for (std::size_t componentId = 0; componentId < numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC.size();
+         ++componentId)
+    {
+      if (!containsTheFractionalMolecule(componentId))
+      {
+        slots -= std::min(slots, numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId]);
+      }
+    }
+    return std::pow(simulationBox.volume, -static_cast<double>(slots));
+  }
+
+  /// Whether the number of molecules of a component is fixed: no move exchanges it with a reservoir, another box
+  /// or another species. Its fugacity then follows from the density of one molecule more (the Widom insertions and
+  /// the Widom CFCMC lambda path add a molecule to N of them; see sampleProperties and PropertyWidom).
+  bool numberOfMoleculesIsFixed(std::size_t componentId) const
+  {
+    const MCMoveProbabilities& p = components[componentId].mc_moves_probabilities;
+    for (const Move::Types move :
+         {Move::Types::Swap, Move::Types::SwapCBMC, Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC,
+          Move::Types::SwapMultiTrialCBMC, Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapCFCMC,
+          Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsSwapMultiTrialCBMC, Move::Types::GibbsConventionalCFCMC,
+          Move::Types::GibbsConventionalCBCFCMC, Move::Types::PairSwap, Move::Types::PairSwapCBMC,
+          Move::Types::PairSwapCFCMC, Move::Types::PairSwapCBCFCMC, Move::Types::GroupSwap,
+          Move::Types::GroupSwapCBMC, Move::Types::GroupSwapCFCMC, Move::Types::GroupSwapCBCFCMC,
+          Move::Types::IdentityChangeCBMC, Move::Types::GibbsIdentityChangeCBMC})
+    {
+      if (p.getProbability(move) > 0.0) return false;
+    }
+    return reactions.list.empty();
   }
 
   /// Wang-Landau updates the GC lambda bias only while this box holds a real fractional molecule.
@@ -1638,7 +1715,7 @@ export struct System
   /// lambda), and its weight exp(-bias) at zero for the whole production run.
   static void normalizeLambdaBiasFactors(std::span<System> systems) noexcept;
   void reactionLambdaWriteBiasingFiles(std::size_t systemId);
-  void reactionLambdaSampleProductionHistograms(std::size_t blockIndex, double weight) noexcept;
+  void reactionLambdaSampleProductionHistograms(std::size_t blockIndex) noexcept;
   void rescaleMolarFractions();
   /// For each component the driver of the pair swap it is the partner ion of, if any.
   static std::vector<std::optional<std::size_t>> pairSwapDriverOf(std::span<const Component> components);

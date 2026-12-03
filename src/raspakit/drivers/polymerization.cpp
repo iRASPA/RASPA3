@@ -480,9 +480,40 @@ void Polymerization::activate(std::size_t systemId)
           const std::optional<std::size_t> a = group.atomOf(type->roles[pair[0].role]);
           const std::optional<std::size_t> b = group.atomOf(type->roles[pair[1].role]);
           if (!a.has_value() || !b.has_value()) continue;
+          // (a rigid molecule and a rigid fragment hold the two atoms at their distance as well, with no
+          // constraint in the list to show for it, and so does a FIXED Urey-Bradley distance over an angle of
+          // which the bond is an arm, together with the other arm)
+          if (component.rigid ||
+              (component.rigidFragmentContaining(*a).has_value() &&
+               component.rigidFragmentContaining(*a) == component.rigidFragmentContaining(*b)))
+          {
+            throw std::runtime_error(std::format(
+                "[Polymerization]: reaction '{}' breaks the bond {}-{} of component '{}' inside a rigid body, which "
+                "holds the two atoms at their distance; make the atoms flexible with a stiff HARMONIC bond\n",
+                rule.name, *a, *b, component.name));
+          }
+          const auto bonded = [&](std::size_t x, std::size_t y)
+          {
+            return x < component.connectivityTable.numberOfBeads &&
+                   std::ranges::contains(component.connectivityTable.findAllNeighbors(x), y);
+          };
+          const auto overTheBond = [&](std::size_t x, std::size_t y)
+          {
+            for (const auto& [u, v] : {std::pair{x, y}, std::pair{y, x}})
+            {
+              for (const auto& [p, q] : {std::pair{*a, *b}, std::pair{*b, *a}})
+              {
+                if (u == p && v != q && bonded(q, v)) return true;
+              }
+            }
+            return false;
+          };
           if (std::ranges::any_of(
                   component.distanceConstraints, [&](const auto& constraint)
-                  { return (constraint.a == *a && constraint.b == *b) || (constraint.a == *b && constraint.b == *a); }))
+                  {
+                    return (constraint.a == *a && constraint.b == *b) || (constraint.a == *b && constraint.b == *a) ||
+                           (!bonded(constraint.a, constraint.b) && overTheBond(constraint.a, constraint.b));
+                  }))
           {
             throw std::runtime_error(std::format(
                 "[Polymerization]: reaction '{}' breaks the FIXED bond {}-{} of component '{}', a constraint of the "
@@ -859,13 +890,21 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
     {
       for (const auto& [role, type] : rule.retype[i]) retyped[table.atomOf(groups[i], role, components)] = type;
     }
-    double strain = 0.0;
+    // (in the topology of the products: the bonds the rule breaks gone, all the bonds it forms in place)
+    std::vector<std::array<std::uint32_t, 2>> formed{};
     for (const std::array<RoleIndex, 2>& bond : rule.bondAtoms)
     {
-      strain += table.angularStrain(table.atomOf(groups[bond[0].reactant], bond[0].role, components),
-                                    table.atomOf(groups[bond[1].reactant], bond[1].role, components),
-                                    system.simulationBox, components, atoms, retyped);
+      formed.push_back({table.atomOf(groups[bond[0].reactant], bond[0].role, components),
+                        table.atomOf(groups[bond[1].reactant], bond[1].role, components)});
     }
+    std::vector<std::array<std::uint32_t, 2>> broken{};
+    for (const std::array<RoleIndex, 2>& bond : rule.breakAtoms)
+    {
+      broken.push_back({table.atomOf(groups[bond[0].reactant], bond[0].role, components),
+                        table.atomOf(groups[bond[1].reactant], bond[1].role, components)});
+    }
+    const double strain =
+        table.angularStrain(formed, broken, system.simulationBox, components, atoms, retyped);
     return strain * Units::EnergyToKelvin;
   };
 

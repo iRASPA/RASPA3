@@ -209,8 +209,8 @@ Thermobarostat::Thermobarostat(MolecularDynamicsEnsemble ensemble, CellMinimizat
 }
 
 // Particle exchanges change the number of coupled degrees of freedom and therefore the barostat masses.
-// The cell momentum is a dynamical variable of the live trajectory and is deliberately left untouched here;
-// only 'initialize' draws it from the canonical distribution.
+// The cell velocity is carried over at the kinetic energy it had (see below); only 'initialize' draws it from
+// the canonical distribution.
 void Thermobarostat::refreshDegreesOfFreedom(std::size_t newTranslationalDegreesOfFreedom,
                                              std::size_t newCenterOfMassConstraint, double volume)
 {
@@ -218,9 +218,23 @@ void Thermobarostat::refreshDegreesOfFreedom(std::size_t newTranslationalDegrees
   translationalDegreesOfFreedom = newTranslationalDegreesOfFreedom;
   centerOfMassConstraint = newCenterOfMassConstraint;
 
+  // The mass of the cell follows the number of degrees of freedom, W = (N_f + 3) k_B T tau^2, and its velocity is
+  // distributed as exp(-W v^2 / (2 k_B T)). A move that changes N_f on configurational grounds alone (an insertion
+  // or deletion in the hybrid open ensembles, a replica exchange) keeps that distribution only if it keeps W v^2:
+  // the velocity goes with sqrt(W_old / W_new). Left as it was, the kinetic energy of the cell jumped with its mass
+  // on every change of N, which heats the cell on balance and weighs against expansion: an ideal gas at constant
+  // chemical potential and pressure came out a fifth too small.
+  const double oldLogVolumeMass = logVolumeMass;
   const double particleScale = static_cast<double>(translationalDegreesOfFreedom + 3) * Units::KB * temperature;
   logVolumeMass = particleScale * timeScaleParameterBarostat * timeScaleParameterBarostat;
   cellMass = particleScale * timeScaleParameterBarostat * timeScaleParameterBarostat / 3.0;
+  if (oldLogVolumeMass > 0.0 && logVolumeMass > 0.0 && oldLogVolumeMass != logVolumeMass)
+  {
+    const double scale = std::sqrt(oldLogVolumeMass / logVolumeMass);
+    logVolumeVelocity *= scale;
+    for (std::size_t column = 0; column != 3; ++column)
+      for (std::size_t row = 0; row != 3; ++row) cellVelocity.mm[column][row] *= scale;
+  }
   logVolumePosition = std::log(volume);
 }
 

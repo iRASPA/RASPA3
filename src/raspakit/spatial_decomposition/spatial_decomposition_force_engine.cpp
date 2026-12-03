@@ -850,8 +850,13 @@ void SpatialDecompositionForceEngine::residentRebuild(System& system)
   devicePairs.beginBuild(cellList, box, 1);
   resident.setLayout(devicePairs, cellList, box);
   resident.setReferenceMaps(box.cell * cellList.inverseCellAtBuild, box.cell * devicePairs.compactionInverseCell());
-  resident.enqueuePack();
+  // The pack ends in a read into a host buffer of the resident state, and its event is what says the read is
+  // done. It was dropped: 'finishBuild' waits for the build, which the blocking writes above have already seen
+  // through, so this returned with the pack and its read still in flight (the buffer read, or the state changed
+  // under it, by whatever came next).
+  const DeviceEvent packed = resident.enqueuePack();
   devicePairs.finishBuild();
+  devicePairs.deviceContext().wait(packed);
   timing.rebuild += std::chrono::steady_clock::now() - start;
 }
 

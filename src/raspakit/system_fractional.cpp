@@ -1533,7 +1533,7 @@ void System::pairSwapLambdaWriteBiasingFiles(std::size_t systemId)
   }
 }
 
-void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex, double weight) noexcept
+void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex) noexcept
 {
   if (reactions.list.empty() || !usesReactionConventionalCFCMC())
   {
@@ -1554,7 +1554,8 @@ void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex, do
     PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
     syncReactionLambdaBin(reaction);
     const double dudlambda = reactionDUdlambda(reaction);
-    histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals, weight);
+    histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals, decoupledWeight(&histogram),
+                              decoupledWeight(nullptr));
   }
 }
 

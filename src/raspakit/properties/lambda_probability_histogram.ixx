@@ -83,6 +83,14 @@ export struct PropertyLambdaProbabilityHistogram
   // per-block, per-bin (sum of dU/dlambda, number of samples)
   std::vector<std::vector<std::pair<double, double>>> bookKeepingDUdlambda;
 
+  // The energy a finite-cutoff charge method gives the molecule of this lambda path in isolation (its self term
+  // and the completion of its excluded pairs, 'System::isolatedChargeCorrectionEnergy'; zero for the Ewald
+  // summation). The path couples it with the charges, so it is in the free energy between the ends and in the
+  // integral of dU/dlambda; the ideal-gas molecule the excess chemical potential refers to has it as well. It is
+  // taken off both estimates, as the swap moves, the Widom insertions and the enthalpy take it off: left in, an
+  // ideal gas of SPC/E water under the Wolf method had an excess chemical potential of -245 K.
+  double isolatedMoleculeEnergy{0.0};
+
   // fractional molecule occupancy
   std::size_t occupancyCount{0};
   std::size_t occupancyTotal{0};
@@ -177,38 +185,28 @@ export struct PropertyLambdaProbabilityHistogram
     normalize(*std::min_element(biasFactor.cbegin(), biasFactor.cend()));
   }
 
-  /// 'w' is the weight of the configuration, exp(-sum of the biases of every fractional molecule)
-  /// ('System::weight'), and 'ownBiasInWeight' says whether the bias of this histogram is one of them.
+  /// 'weightOfTheOthers' is the weight of the configuration as far as the other fractional molecules go (one
+  /// where they are all decoupled, 'System::decoupledWeight'): the histogram and dU/dlambda are sampled at every
+  /// lambda of this histogram itself, under its own bias (the results take it out: the free-energy profile and the
+  /// excess chemical potential add the bias back, and dU/dlambda at one lambda does not feel it), in the
+  /// configurations in which no other fractional molecule interacts.
   ///
-  /// The histogram and dU/dlambda are kept under the bias of this histogram itself (the results take it out: the
-  /// free-energy profile and the excess chemical potential add the bias back, and dU/dlambda at one lambda does not
-  /// feel it), but the biases of the other fractional molecules in the box have to go: a sample counts with
-  /// exp(-sum of their biases), which is 'w' over the factor of this histogram. Counted with one, the
-  /// distribution along this lambda and the average dU/dlambda at each lambda were those of a system in which the
-  /// other fractional molecules are biased, as soon as two fractional molecules shared a box. With one fractional
-  /// molecule the factor is exactly one.
+  /// 'densityWeight' is the weight of the density sample, that of the configurations in which every fractional
+  /// molecule is decoupled, this one included. The fugacity identity beta f = <rho>_(lambda = 0) P(0) / P(1) takes
+  /// the density there: sampled at every lambda, weighted by exp(-bias), it was the density next to a fractional
+  /// molecule that is nearly whole wherever the excess chemical potential is well below zero.
   void sampleHistogram(std::size_t blockIndex, double fluidDensity, double dUdlambda,
-                       bool containsTheFractionalMolecule, double w, bool ownBiasInWeight = true)
+                       bool containsTheFractionalMolecule, double weightOfTheOthers, double densityWeight)
   {
     if (containsTheFractionalMolecule)
     {
-      double weightOfTheOthers = w;
-      if (ownBiasInWeight)
-      {
-        // bounds rather than std::isfinite, which -ffast-math compiles away: an overflow of either weight gave
-        // inf / inf, a NaN that stayed in the histogram and in dU/dlambda for the rest of the run
-        const double own = weight();
-        weightOfTheOthers = (isFiniteValue(own) && isFiniteValue(w) && own > 0.0 && own < 1.0e300 && w >= 0.0 && w < 1.0e300)
-                                ? w / own
-                                : 1.0;
-      }
       bookKeepingLambda[blockIndex][currentBin] += weightOfTheOthers;
 
       bookKeepingDUdlambda[blockIndex][currentBin].first += weightOfTheOthers * dUdlambda;
       bookKeepingDUdlambda[blockIndex][currentBin].second += weightOfTheOthers;
     }
 
-    density.addSample(blockIndex, fluidDensity, w);
+    density.addSample(blockIndex, fluidDensity, densityWeight);
   }
 
   inline double weight() const { return std::exp(-biasFactor[currentBin]); }
@@ -438,12 +436,14 @@ export struct PropertyLambdaProbabilityHistogram
 
   double averagedExcessChemicalPotential(std::size_t blockIndex, double beta) const
   {
-    return excessChemicalPotentialTransform(bookKeepingLambda[blockIndex], beta);
+    if (!blockSampledAtBothEnds(blockIndex)) return 0.0;
+    return excessChemicalPotentialTransform(bookKeepingLambda[blockIndex], beta) - isolatedMoleculeEnergy;
   }
 
   double averagedExcessChemicalPotential(double beta) const
   {
-    return excessChemicalPotentialTransform(summedLambdaBins(), beta);
+    if (!sampledAtBothEnds()) return 0.0;
+    return excessChemicalPotentialTransform(summedLambdaBins(), beta) - isolatedMoleculeEnergy;
   }
 
   std::pair<double, double> averageExcessChemicalPotential(double beta) const
@@ -625,13 +625,13 @@ export struct PropertyLambdaProbabilityHistogram
   double averagedExcessChemicalPotentialDUdlambda(std::size_t blockIndex) const
   {
     if (!blockSampledAtEveryLambda(blockIndex)) return 0.0;
-    return simpsonIntegral(averagedDUdlambda(blockIndex));
+    return simpsonIntegral(averagedDUdlambda(blockIndex)) - isolatedMoleculeEnergy;
   }
 
   double averagedExcessChemicalPotentialDUdlambda() const
   {
     if (!sampledAtEveryLambda()) return 0.0;
-    return simpsonIntegral(averagedDUdlambda());
+    return simpsonIntegral(averagedDUdlambda()) - isolatedMoleculeEnergy;
   }
 
   std::pair<double, double> averageExcessChemicalPotentialDUdlambda() const

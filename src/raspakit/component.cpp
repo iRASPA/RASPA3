@@ -1621,8 +1621,12 @@ const std::vector<Component::ConcertedRotationWindow> &Component::concertedRotat
       auto groupOf = [&](std::size_t atom) { return group[atom] == unassigned ? 0 : group[atom]; };
       const std::size_t x = ureyBradley.identifiers[0], y = ureyBradley.identifiers[1];
       if (groupOf(x) == groupOf(y)) continue;
-      const bool bothOnBackbone = std::ranges::find(b, x) != b.end() && std::ranges::find(b, y) != b.end();
-      if (!bothOnBackbone) return;
+      // (two window atoms two apart along the backbone, the ends of one of its bends: any two window atoms were
+      // let through, and the distance between the first and the fifth is one the move changes)
+      const auto px = std::ranges::find(b, x);
+      const auto py = std::ranges::find(b, y);
+      if (px == b.end() || py == b.end()) return;
+      if (std::abs(px - py) != 2) return;
     }
 
     for (std::vector<std::size_t> &substituent : window.substituents)
@@ -1792,6 +1796,23 @@ const Component::BridgingTopology &Component::bridgingTopology() const
       const std::size_t x = ureyBradley.identifiers[0], y = ureyBradley.identifiers[1];
       if (group(x) == group(y)) continue;
       if (x != backboneAtom(unitOfAtom[x]) || y != backboneAtom(unitOfAtom[y])) return false;
+      // Kept only where it is the distance over one backbone bend whose two bonds are held as well. Any two
+      // backbone atoms were let through, whatever lay between them. And a rebridging closes onto the atoms of
+      // another chain (or of the reversed segment) at the bond lengths it finds there: with harmonic bonds the
+      // arms of the bend at a junction change length, and the distance across it with them.
+      const std::size_t ux = unitOfAtom[x], uy = unitOfAtom[y];
+      if ((ux > uy ? ux - uy : uy - ux) != 2) return false;
+      const std::size_t middle = backboneAtom((ux + uy) / 2);
+      const auto heldBond = [&](std::size_t u, std::size_t v)
+      {
+        return std::ranges::any_of(intraMolecularPotentials.bonds, [&](const BondPotential &bond)
+        {
+          return bond.type == BondType::Fixed &&
+                 ((bond.identifiers[0] == u && bond.identifiers[1] == v) ||
+                  (bond.identifiers[0] == v && bond.identifiers[1] == u));
+        });
+      };
+      if (!heldBond(x, middle) || !heldBond(middle, y)) return false;
     }
     return true;
   };

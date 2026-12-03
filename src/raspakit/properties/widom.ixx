@@ -184,8 +184,24 @@ export struct PropertyWidom
   nlohmann::json jsonAveragesChemicalPotentialStatistics(double beta, std::optional<double> imposedChemicalPotential,
                                                          std::optional<double> imposedFugacity) const;
 
-  inline void addWidomSample(std::size_t blockIndex, double RosenbluthValue, std::size_t N, double V, double weight)
+  /// 'numberOfMoleculesIsFixed': no move exchanges the component (a closed ensemble, NVT or NPT).
+  inline void addWidomSample(std::size_t blockIndex, double RosenbluthValue, std::size_t N, double V, double weight,
+                             bool numberOfMoleculesIsFixed = false)
   {
+    // Where the number of molecules is fixed there is no exchange of N with N - 1 for the identity below to rest
+    // on. The insertion into N molecules gives F(N + 1) - F(N), and at a fluctuating volume the identity is that
+    // of Shing and Gubbins, beta f = (N + 1) / <V W>, with beta mu_ex = -ln(<V W> / <V>). Paired with <N / V> and
+    // <W>, the fugacity was low by N / (N + 1) (none at all for an empty box), and off by the covariance of V and
+    // W where the two move together (a breathing host). The raw terms are then V W, N + 1 and V (in the slot of
+    // the total, which the exchange form leaves at zero); 'chemicalPotentialTransform' divides by <V>.
+    if (numberOfMoleculesIsFixed)
+    {
+      rosenbluthWeight.addSample(blockIndex, RosenbluthValue, weight);
+      volumeRosenbluthWeight.addSample(blockIndex, V * RosenbluthValue, weight);
+      chemicalPotentialTerms.addSample(blockIndex, WidomData(V, V * RosenbluthValue, static_cast<double>(N + 1uz)),
+                                       weight);
+      return;
+    }
     // Sampling <W> and <N / V> separately (rather than <V / (N + 1) W>) uses the backward canonical identity
     // (N / V) Q(N, V) = Q(N - 1, V) <W>_{N-1,V}: in open, osmotic, and Gibbs ensembles <N / V> = beta f <W> holds
     // pointwise at every V without the (1 - P(N = 0)) low-loading bias of <V / (N + 1) W>, and at fixed N = 1 it
@@ -227,8 +243,10 @@ export struct PropertyWidom
   {
     // without molecules (no ideal-gas density) or without an insertion weight there is no estimate: the term is
     // left at zero rather than the infinity of log(0)
-    const double excess = terms.excess > 0.0 ? -(1.0 / beta) * std::log(terms.excess) : 0.0;
-    const double idealGas = terms.idealGas > 0.0 ? (1.0 / beta) * std::log(terms.idealGas) : 0.0;
+    // (a fixed number of molecules: the terms are <V W>, <N + 1> and <V>, see addWidomSample)
+    const double volume = terms.total > 0.0 ? terms.total : 1.0;
+    const double excess = terms.excess > 0.0 ? -(1.0 / beta) * std::log(terms.excess / volume) : 0.0;
+    const double idealGas = terms.idealGas > 0.0 ? (1.0 / beta) * std::log(terms.idealGas / volume) : 0.0;
     // (the total needs both: with one of them missing it was the other one alone, the excess chemical potential
     // reported as the total one of an empty box)
     const bool estimated = terms.excess > 0.0 && terms.idealGas > 0.0;

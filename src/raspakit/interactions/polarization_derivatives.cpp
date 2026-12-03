@@ -791,7 +791,6 @@ std::pair<double, double3x3> Interactions::computePolarizationMolecularPressureS
       if (polarizability[a] == 0.0) continue;
       const double3 positionA = moleculeAtoms[a].position;
       const double3 sigmaA = centerOfMassOffset[a];
-      const std::array<double, 3> sigmaComponents = {sigmaA.x, sigmaA.y, sigmaA.z};
       std::array<double3, 9>& tensor = fieldStrain[a];
 
       for (const PrecomputedReciprocal& entry : precomputedReciprocal)
@@ -804,10 +803,15 @@ std::pair<double, double3x3> Interactions::computePolarizationMolecularPressureS
 
         field[a] += entry.weight * fValue * entry.k;
 
-        // Strain response of the reciprocal field under F = exp(s B): the weight carries
-        // beta = -tr B + (1/(4 alpha^2) + 1/k^2) 2 k.Bk, the wave vector deforms as -Bk, and the phase of
-        // a COM-scaled field point moves by -(Bk).sigma_A. Linearized in B this gives
-        //   dE_A[i]/dF[j][m] += w [ f (2 phi k_j k_m - delta_jm) k_i - h k_i sigma_j k_m - f delta_ij k_m ].
+        // Strain response of the reciprocal field under F = exp(s B), r' = (1 + B) r: the weight carries
+        // beta = -tr B + (1/(4 alpha^2) + 1/k^2) 2 k.Bk, the wave vector deforms as -B^T k (the reciprocal vectors
+        // go with the inverse transpose of the cell), and the phase of a COM-scaled field point, whose arm sigma_A
+        // does not deform, moves by -(B^T k).sigma_A = -k.(B sigma_A). Linearized in B this gives
+        //   dE_A[i]/dF[j][m] += w [ f (2 phi k_j k_m - delta_jm) k_i - h k_i k_j sigma_m - f delta_im k_j ].
+        // The last two terms were written for a wave vector that deforms as -B k, with j and m the other way
+        // round (-h k_i sigma_j k_m and -f delta_ij k_m). For a symmetric B that is the same; for a rotation the
+        // reciprocal field then turned against the real-space one, and the tensor that is not symmetrized (the
+        // cell modes of an upper-triangular barostat) was wrong.
         const double kSquared = double3::dot(entry.k, entry.k);
         const double twoPhi = 2.0 * (0.25 / alphaSquared + 1.0 / kSquared);
         const std::array<double, 3> kComponents = {entry.k.x, entry.k.y, entry.k.z};
@@ -815,9 +819,9 @@ std::pair<double, double3x3> Interactions::computePolarizationMolecularPressureS
         {
           for (std::size_t j = 0; j < 3; ++j)
           {
-            const double scalar = fValue * twoPhi * kComponents[i] * kComponents[j] -
-                                  hValue * kComponents[i] * sigmaComponents[j] - (i == j ? fValue : 0.0);
-            double3 contribution = scalar * entry.k;
+            double3 contribution = (fValue * twoPhi * kComponents[i] * kComponents[j]) * entry.k -
+                                   (hValue * kComponents[i] * kComponents[j]) * sigmaA;
+            contribution[i] -= fValue * kComponents[j];
             contribution[j] -= fValue * kComponents[i];
             tensor[3 * i + j] += entry.weight * contribution;
           }

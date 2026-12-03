@@ -1983,3 +1983,66 @@ TEST(INPUT_READER, time_correlation_properties_refuse_the_moves_that_change_the_
     }
   }
 }
+
+// A fractional molecule the chain does not walk has no place on a transition matrix over N alone: the energy
+// differences of the N steps were collected next to a molecule at whatever coupling it had.
+TEST(INPUT_READER_TMMC, rejects_a_widom_cfcmc_move_on_a_chain_over_n_alone)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Components"][0]["WidomProbability"] = 1.0;
+    TemporaryInput temporary(std::move(input), "widom_on_n_chain", workspace.path());
+    EXPECT_NO_THROW(InputReader(temporary.path().filename().string()));
+  }
+  for (const char* key : {"CFCMC_WidomProbability", "CFCMC_CBMC_WidomProbability"})
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Components"][0][key] = 1.0;
+    TemporaryInput temporary(std::move(input), "widom_cfcmc_on_n_chain", workspace.path());
+    EXPECT_THROW(InputReader(temporary.path().filename().string()), std::runtime_error) << key;
+  }
+}
+
+// The molecular-dynamics drivers make no lambda move: a CFCMC move left its fractional molecule partly coupled
+// for the whole run.
+TEST(INPUT_READER_MD, rejects_cfcmc_moves_whose_lambda_the_dynamics_does_not_walk)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  {
+    nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+    TemporaryInput temporary(std::move(input), "md_plain", workspace.path());
+    EXPECT_NO_THROW(InputReader(temporary.path().filename().string()));
+  }
+  for (const char* key : {"CFCMC_SwapProbability", "CFCMC_CBMC_SwapProbability", "CFCMC_WidomProbability"})
+  {
+    nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+    input["Components"][0][key] = 1.0;
+    TemporaryInput temporary(std::move(input), "md_cfcmc", workspace.path());
+    EXPECT_THROW(InputReader(temporary.path().filename().string()), std::runtime_error) << key;
+  }
+}
+
+// The polarizability of a pseudo atom is read from "polarizability" (the key read was the misspelt
+// "polarizibility" alone, which is still taken), and written to the JSON status.
+TEST(INPUT_READER, the_polarizability_of_a_pseudo_atom_is_read_under_its_own_name)
+{
+  TemporaryDirectory workspace;
+  nlohmann::json forceField = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+  forceField["PseudoAtoms"].push_back(forceField["PseudoAtoms"][0]);
+  forceField["PseudoAtoms"][1]["name"] = "second";
+  forceField["SelfInteractions"].push_back(forceField["SelfInteractions"][0]);
+  forceField["SelfInteractions"][1]["name"] = "second";
+  forceField["PseudoAtoms"][0]["polarizability"] = 1.5;
+  forceField["PseudoAtoms"][1]["polarizibility"] = 0.5;
+  workspace.write("force_field.json", forceField.dump(2));
+
+  const ForceField read = ForceField::readForceField(workspace.path().string(), "force_field.json").value();
+  ASSERT_EQ(read.pseudoAtoms.size(), 2uz);
+  EXPECT_GT(read.pseudoAtoms[0].polarizability, 0.0);
+  EXPECT_NEAR(read.pseudoAtoms[0].polarizability / read.pseudoAtoms[1].polarizability, 3.0, 1.0e-12);
+  const nlohmann::json status = read.jsonPseudoAtomStatus();
+  EXPECT_TRUE(status.dump().contains("polarizability"));
+}

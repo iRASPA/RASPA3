@@ -515,7 +515,10 @@ TEST(thermobarostat, isotropic_kinetic_energy_uses_the_mass_of_ln_volume)
   EXPECT_NEAR(variance / expected, 1.0, 0.05);
 }
 
-TEST(thermobarostat, refreshing_degrees_of_freedom_keeps_the_live_cell_momentum)
+// The mass of the cell follows the number of degrees of freedom. A change of that number between two stretches
+// of dynamics keeps the canonical distribution of the cell velocity only if it keeps W v^2: the velocity goes
+// with sqrt(W_old / W_new). Left as it was, the kinetic energy of the cell jumped with its mass.
+TEST(thermobarostat, refreshing_degrees_of_freedom_keeps_the_kinetic_energy_of_the_cell)
 {
   Thermobarostat state(MolecularDynamicsEnsemble::MuPTPR, CellMinimizationType::Regular, MonoclinicAngleType::Beta,
                        300.0, 1.0, 0.001, 12, 3, 1, 0.5);
@@ -526,8 +529,15 @@ TEST(thermobarostat, refreshing_degrees_of_freedom_keeps_the_live_cell_momentum)
   state.cellVelocity = cellVelocity;
   state.logVolumeVelocity = 0.25;
   const std::vector<double> chainVelocity = state.chainVelocity;
+  const double oldLogVolumeMass = state.logVolumeMass;
+  const double oldCellMass = state.cellMass;
 
   state.refreshDegreesOfFreedom(24, 0, 8000.0);
+  const double scale = std::sqrt(15.0 / 27.0);
+  EXPECT_NEAR(state.logVolumeMass * state.logVolumeVelocity * state.logVolumeVelocity, oldLogVolumeMass * 0.25 * 0.25,
+              1.0e-12 * oldLogVolumeMass);
+  EXPECT_NEAR(state.cellMass * state.cellVelocity.mm[1][1] * state.cellVelocity.mm[1][1],
+              oldCellMass * cellVelocity.mm[1][1] * cellVelocity.mm[1][1], 1.0e-12 * oldCellMass);
 
   EXPECT_EQ(state.translationalDegreesOfFreedom, 24u);
   EXPECT_NEAR(state.logVolumeMass, 27.0 * Units::KB * 300.0 * 0.25, 1.0e-12);
@@ -535,9 +545,14 @@ TEST(thermobarostat, refreshing_degrees_of_freedom_keeps_the_live_cell_momentum)
   EXPECT_DOUBLE_EQ(state.logVolumePosition, std::log(8000.0));
   for (std::size_t column = 0; column != 3; ++column)
     for (std::size_t row = 0; row != 3; ++row)
-      EXPECT_DOUBLE_EQ(state.cellVelocity.mm[column][row], cellVelocity.mm[column][row]);
-  EXPECT_DOUBLE_EQ(state.logVolumeVelocity, 0.25);
+      EXPECT_NEAR(state.cellVelocity.mm[column][row], scale * cellVelocity.mm[column][row], 1.0e-14);
+  EXPECT_NEAR(state.logVolumeVelocity, scale * 0.25, 1.0e-14);
   EXPECT_EQ(state.chainVelocity, chainVelocity);
+
+  // the same number of degrees of freedom: nothing changes
+  const double logVolumeVelocity = state.logVolumeVelocity;
+  state.refreshDegreesOfFreedom(24, 0, 8000.0);
+  EXPECT_DOUBLE_EQ(state.logVolumeVelocity, logVolumeVelocity);
 }
 
 TEST(thermostat, initialization_sets_the_chain_forces_consistent_with_the_drawn_velocities)
@@ -603,6 +618,27 @@ TEST(thermostat, chain_is_inert_when_the_centre_of_mass_constraint_removes_all_t
   }
 }
 
+// An open ensemble may start from an empty box: its chain is drawn all the same (with the stand-in mass of the
+// first element), and the kinetic energy of the first element is what the first molecules find. Set to zero, the
+// whole chain started at rest when they came.
+TEST(thermostat, the_chain_of_an_empty_box_is_drawn_and_carried_over_to_the_first_molecules)
+{
+  Thermostat state(300.0, 0.0005, 0, 0, 3, 1, 0.15);
+  RandomNumber random(31);
+  state.initialize(random);
+  for (std::size_t i = 0; i != state.thermostatChainLength; ++i)
+  {
+    EXPECT_NE(state.thermostatVelocityTranslation[i], 0.0);
+    EXPECT_TRUE(std::isfinite(state.thermostatVelocityTranslation[i]));
+  }
+  const double kinetic =
+      state.thermostatMassTranslation[0] * state.thermostatVelocityTranslation[0] * state.thermostatVelocityTranslation[0];
+  state.refreshDegreesOfFreedom(30, 0, 3);
+  EXPECT_NEAR(
+      state.thermostatMassTranslation[0] * state.thermostatVelocityTranslation[0] * state.thermostatVelocityTranslation[0],
+      kinetic, 1.0e-12 * kinetic);
+}
+
 TEST(system, sampled_temperatures_are_finite_without_translational_degrees_of_freedom)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(11.8, false, false, false);
@@ -631,13 +667,20 @@ TEST(thermostat, refreshes_variable_particle_degrees_of_freedom_without_resettin
   state.initialize(random);
   state.thermostatPositionTranslation[0] = 1.25;
   state.thermostatVelocityTranslation[0] = -0.75;
+  const double oldMass = state.thermostatMassTranslation[0];
+  const double secondVelocity = state.thermostatVelocityTranslation[1];
 
   state.refreshDegreesOfFreedom(12, 6, 3);
 
   EXPECT_EQ(state.translationalDegreesOfFreedom, 12u);
   EXPECT_EQ(state.rotationalDegreesOfFreedom, 6u);
   EXPECT_DOUBLE_EQ(state.thermostatPositionTranslation[0], 1.25);
-  EXPECT_DOUBLE_EQ(state.thermostatVelocityTranslation[0], -0.75);
+  // the first element is carried over at its kinetic energy Q_0 v_0^2 / 2 (its mass follows the number of degrees
+  // of freedom; at the old velocity its kinetic energy jumped with the mass); the others keep mass and velocity
+  const double newMass = state.thermostatMassTranslation[0];
+  ASSERT_GT(newMass, oldMass);
+  EXPECT_NEAR(state.thermostatVelocityTranslation[0], -0.75 * std::sqrt(oldMass / newMass), 1.0e-14);
+  EXPECT_DOUBLE_EQ(state.thermostatVelocityTranslation[1], secondVelocity);
   EXPECT_NEAR(state.thermostatDegreesOfFreedomTranslation[0], 9.0 * Units::KB * 300.0, 1.0e-14);
 }
 
@@ -1714,6 +1757,7 @@ TEST(molecular_dynamics, accepted_particle_exchange_refreshes_barostat_with_mole
                                                    system.thermobarostat->cellType,
                                                    system.thermobarostat->monoclinicAngle);
   system.thermobarostat->cellVelocity = cellVelocity;
+  const double oldCellMass = system.thermobarostat->cellMass;
 
   MC_Moves::ParticleExchangeResult result = MC_Moves::ParticleExchangeResult::Rejected;
   for (std::size_t attempt = 0; attempt != 200 && result != MC_Moves::ParticleExchangeResult::Inserted; ++attempt)
@@ -1727,9 +1771,12 @@ TEST(molecular_dynamics, accepted_particle_exchange_refreshes_barostat_with_mole
   EXPECT_EQ(system.thermobarostat->translationalDegreesOfFreedom,
             barostatTranslationalDegreesOfFreedom(system, system.thermobarostat->coupling));
   EXPECT_EQ(system.thermostat->translationalDegreesOfFreedom, system.translationalDegreesOfFreedom);
+  // (the cell velocity carried over at its kinetic energy, see refreshDegreesOfFreedom)
+  ASSERT_GT(system.thermobarostat->cellMass, oldCellMass);
+  const double scale = std::sqrt(oldCellMass / system.thermobarostat->cellMass);
   for (std::size_t column = 0; column != 3; ++column)
     for (std::size_t row = 0; row != 3; ++row)
-      EXPECT_DOUBLE_EQ(system.thermobarostat->cellVelocity.mm[column][row], cellVelocity.mm[column][row]);
+      EXPECT_NEAR(system.thermobarostat->cellVelocity.mm[column][row], scale * cellVelocity.mm[column][row], 1.0e-14);
 }
 
 TEST(integrators, semi_flexible_molecule_velocity_matches_group_and_atom_com)

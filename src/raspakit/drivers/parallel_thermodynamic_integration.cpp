@@ -617,6 +617,11 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
 void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle, std::size_t numberOfCycles) const
 {
   const PropertyLambdaProbabilityHistogram stitched = stitchedHistogram();
+  // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
+  // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
+  // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
+  const double isolatedMoleculeEnergy =
+      -systems.front().logIsolatedChargeWeightOfRigidComponent(tiComponentId) / systems.front().beta;
   const std::vector<double> average = stitched.averagedDUdlambda();
 
   // Mid-run only the blocks reached so far contain samples; the confidence intervals are computed
@@ -634,15 +639,15 @@ void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle,
     if (blockSampleCount > 0.0)
     {
       filledBlockAverages.push_back(stitched.averagedDUdlambda(blockIndex));
-      filledBlockIntegrals.push_back(cubicSplineIntegral(filledBlockAverages.back(), stitched.delta));
+      filledBlockIntegrals.push_back((cubicSplineIntegral(filledBlockAverages.back(), stitched.delta) - isolatedMoleculeEnergy));
     }
   }
 
   const std::vector<double> errors = blockErrorEstimate(filledBlockAverages, average);
-  const double splineIntegral = cubicSplineIntegral(average, stitched.delta);
+  const double splineIntegral = (cubicSplineIntegral(average, stitched.delta) - isolatedMoleculeEnergy);
   const double splineError = blockErrorEstimate<double>(filledBlockIntegrals, splineIntegral);
-  const double simpsonIntegral = stitched.simpsonIntegral(average);
-  const double trapezoidalIntegral = trapezoidIntegral(average, stitched.delta);
+  const double simpsonIntegral = stitched.simpsonIntegral(average) - isolatedMoleculeEnergy;
+  const double trapezoidalIntegral = (trapezoidIntegral(average, stitched.delta) - isolatedMoleculeEnergy);
 
   std::ofstream snapshot(dudlambdaFileName, std::ios::trunc);
   std::print(snapshot, "# Parallel thermodynamic integration: stitched <dU/dlambda>(lambda) curve\n");
@@ -1026,6 +1031,11 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   std::ostringstream outStream;
 
   const PropertyLambdaProbabilityHistogram stitched = stitchedHistogram();
+  // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
+  // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
+  // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
+  const double isolatedMoleculeEnergy =
+      -systems.front().logIsolatedChargeWeightOfRigidComponent(tiComponentId) / systems.front().beta;
   const Component& component = systems.front().components[tiComponentId];
 
   std::print(outStream, "Parallel thermodynamic integration: stitched <dU/dlambda>(lambda) curve\n");
@@ -1056,9 +1066,9 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
     const std::vector<double> blockAverage = stitched.averagedDUdlambda(blockIndex);
-    blockSplineIntegrals[blockIndex] = cubicSplineIntegral(blockAverage, stitched.delta);
-    blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage);
-    blockTrapezoidIntegrals[blockIndex] = trapezoidIntegral(blockAverage, stitched.delta);
+    blockSplineIntegrals[blockIndex] = (cubicSplineIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
+    blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage) - isolatedMoleculeEnergy;
+    blockTrapezoidIntegrals[blockIndex] = (trapezoidIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
     std::print(outStream, "        Block[ {:2d}] integral (spline): {: .6e} [K]\n", blockIndex,
                Units::EnergyToKelvin * blockSplineIntegrals[blockIndex]);
   }
@@ -1078,11 +1088,11 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
     }
     return kept;
   };
-  const double splineIntegral = cubicSplineIntegral(dudlambda.first, stitched.delta);
+  const double splineIntegral = (cubicSplineIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
   const double splineError = blockErrorEstimate<double>(filled(blockSplineIntegrals), splineIntegral);
-  const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first);
+  const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first) - isolatedMoleculeEnergy;
   const double simpsonError = blockErrorEstimate<double>(filled(blockSimpsonIntegrals), simpsonIntegral);
-  const double trapezoidalIntegral = trapezoidIntegral(dudlambda.first, stitched.delta);
+  const double trapezoidalIntegral = (trapezoidIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
   const double trapezoidError = blockErrorEstimate<double>(filled(blockTrapezoidIntegrals), trapezoidalIntegral);
 
   std::print(outStream, "    --------------------------------------------------------------------------------------------------------------------\n");
@@ -1111,6 +1121,11 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
   nlohmann::json status;
 
   const PropertyLambdaProbabilityHistogram stitched = stitchedHistogram();
+  // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
+  // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
+  // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
+  const double isolatedMoleculeEnergy =
+      -systems.front().logIsolatedChargeWeightOfRigidComponent(tiComponentId) / systems.front().beta;
   const Component& component = systems.front().components[tiComponentId];
 
   std::pair<std::vector<double>, std::vector<double>> dudlambda = stitched.averageDuDlambda();
@@ -1132,9 +1147,9 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
     const std::vector<double> blockAverage = stitched.averagedDUdlambda(blockIndex);
-    blockSplineIntegrals[blockIndex] = cubicSplineIntegral(blockAverage, stitched.delta);
-    blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage);
-    blockTrapezoidIntegrals[blockIndex] = trapezoidIntegral(blockAverage, stitched.delta);
+    blockSplineIntegrals[blockIndex] = (cubicSplineIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
+    blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage) - isolatedMoleculeEnergy;
+    blockTrapezoidIntegrals[blockIndex] = (trapezoidIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
     blockSplineIntegralsInKelvin[blockIndex] = Units::EnergyToKelvin * blockSplineIntegrals[blockIndex];
   }
   // (the blocks that hold samples: an empty one is an integral of zero, not an estimate, and a run shorter than
@@ -1153,11 +1168,11 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
     }
     return kept;
   };
-  const double splineIntegral = cubicSplineIntegral(dudlambda.first, stitched.delta);
+  const double splineIntegral = (cubicSplineIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
   const double splineError = blockErrorEstimate<double>(filled(blockSplineIntegrals), splineIntegral);
-  const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first);
+  const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first) - isolatedMoleculeEnergy;
   const double simpsonError = blockErrorEstimate<double>(filled(blockSimpsonIntegrals), simpsonIntegral);
-  const double trapezoidalIntegral = trapezoidIntegral(dudlambda.first, stitched.delta);
+  const double trapezoidalIntegral = (trapezoidIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
   const double trapezoidError = blockErrorEstimate<double>(filled(blockTrapezoidIntegrals), trapezoidalIntegral);
 
   status[component.name]["numberOfLambdaBins"] = numberOfLambdaBins;

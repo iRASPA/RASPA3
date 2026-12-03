@@ -596,6 +596,13 @@ export struct PolymerLinkTable
                        const std::vector<Component> &components, std::span<const Atom> atoms,
                        const std::map<std::uint32_t, std::uint16_t> &retyped) const;
 
+  /// The same for a reaction as a whole: the bends and torsions through any of the bonds it forms, each once, in
+  /// the topology of the products (the bonds in 'broken' gone, every bond of 'formed' in place).
+  double angularStrain(std::span<const std::array<std::uint32_t, 2>> formed,
+                       std::span<const std::array<std::uint32_t, 2>> broken, const SimulationBox &simulationBox,
+                       const std::vector<Component> &components, std::span<const Atom> atoms,
+                       const std::map<std::uint32_t, std::uint16_t> &retyped) const;
+
   /**
    * \brief Cluster and cycle analysis of the molecule graph (nodes: molecules, edges: polymer bonds).
    *
