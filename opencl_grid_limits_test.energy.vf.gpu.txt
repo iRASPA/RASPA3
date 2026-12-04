@@ -1,0 +1,17 @@
+# Void-fraction using energy-based method
+# Crystal: opencl_grid_limits_test
+# Space-group Hall-number: 1
+# Space-group Hall-symbol:  P 1
+# Space-group HM-symbol: P 1
+# Space-group IT number: 1
+# Number of framework atoms: 1
+# Crystal volume: 1000 [Å³]
+# Crystal mass: 16 [g/mol]
+# Crystal density: 26.568619627503583 [kg/m³]
+# Probe atom: X strength/kʙ: 120.2724284692786 [K] size: 3 [Å]
+# Temperature: 298 [K]
+# Blocking spheres: 0
+# Cutoff: 4 [Å], replicas: 1x1x1
+# Grid: 16 x 16 x 16 points, sampled without the far face
+# GPU Timing: 0.004081709 [s]
+0.956806

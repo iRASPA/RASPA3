@@ -6,6 +6,7 @@ import std;
 import mdspan;
 #endif
 import bool3;
+import int128;
 import double3;
 import float3;
 import double4;
@@ -389,10 +390,10 @@ TEST(MATHKIT_FIXES, hermite_normal_form_transformation_is_unimodular)
   const auto determinant = [](const RingMatrix& matrix)
   {
     const std::size_t n = matrix.rows();
-    std::vector<__int128> m(n * n);
+    std::vector<int128> m(n * n);
     for (std::size_t i = 0; i < n; ++i)
       for (std::size_t j = 0; j < n; ++j) m[i * n + j] = matrix(i, j);
-    __int128 previous = 1;
+    int128 previous = 1;
     int sign = 1;
     for (std::size_t k = 0; k + 1 < n; ++k)
     {

@@ -5,6 +5,7 @@ module channel_analysis;
 import std;
 
 import int3;
+import int128;
 import voronoi_network;
 
 int latticeVectorRank(const std::vector<int3>& vectors)
@@ -50,8 +51,8 @@ int latticeVectorRank(const std::vector<int3>& vectors)
         rank = 2;
       }
     }
-    else if (static_cast<__int128>(normal[0]) * row[0] + static_cast<__int128>(normal[1]) * row[1] +
-             static_cast<__int128>(normal[2]) * row[2] != 0)
+    else if (static_cast<int128>(normal[0]) * row[0] + static_cast<int128>(normal[1]) * row[1] +
+             static_cast<int128>(normal[2]) * row[2] != 0)
     {
       return 3;
     }
@@ -63,9 +64,9 @@ namespace
 {
 // The lattice the vectors generate, as a basis in row echelon form over the integers (at most three vectors, one to
 // a leading column), by the extended Euclidean algorithm on the leading entries.
-std::vector<std::array<__int128, 3>> echelonBasis(const std::vector<int3>& vectors)
+std::vector<std::array<int128, 3>> echelonBasis(const std::vector<int3>& vectors)
 {
-  using wide = __int128;
+  using wide = int128;
   using row = std::array<wide, 3>;
   std::array<row, 3> pivot{};
   std::array<bool, 3> held{};
@@ -126,7 +127,7 @@ std::vector<std::array<__int128, 3>> echelonBasis(const std::vector<int3>& vecto
 std::vector<int3> latticeBasis(const std::vector<int3>& vectors)
 {
   std::vector<int3> basis;
-  for (const std::array<__int128, 3>& row : echelonBasis(vectors))
+  for (const std::array<int128, 3>& row : echelonBasis(vectors))
   {
     basis.push_back(int3(static_cast<int>(row[0]), static_cast<int>(row[1]), static_cast<int>(row[2])));
   }
@@ -135,7 +136,7 @@ std::vector<int3> latticeBasis(const std::vector<int3>& vectors)
 
 std::size_t latticeSublatticeIndex(const std::vector<int3>& vectors)
 {
-  using wide = __int128;
+  using wide = int128;
   const std::vector<std::array<wide, 3>> basis = echelonBasis(vectors);
   const auto magnitude = [](wide value) { return value < 0 ? -value : value; };
   const auto gcd = [&](wide a, wide b)
