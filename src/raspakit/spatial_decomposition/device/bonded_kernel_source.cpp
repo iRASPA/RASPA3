@@ -364,7 +364,8 @@ DEVICE_FUNCTION float torsionTerm(uint type, PRIVATE const float* P, float3 posA
       shifted_cos_phi = cos(phi);
       shifted_sin_phi = sin(phi);
       shifted_cos_phi2 = shifted_cos_phi * shifted_cos_phi;
-      U = P[0] + P[1] + 2.0f * P[2] + P[3] + (P[1] - 3.0f * P[3]) * shifted_cos_phi - 2.0f * P[2] * shifted_cos_phi2 +
+)CLC"
+R"CLC(      U = P[0] + P[1] + 2.0f * P[2] + P[3] + (P[1] - 3.0f * P[3]) * shifted_cos_phi - 2.0f * P[2] * shifted_cos_phi2 +
           4.0f * P[3] * shifted_cos_phi * shifted_cos_phi2;
       dUdphi = -((P[1] - 3.0f * P[3]) * shifted_sin_phi - 4.0f * P[2] * shifted_cos_phi * shifted_sin_phi +
                  12.0f * P[3] * shifted_cos_phi2 * shifted_sin_phi);
@@ -634,7 +635,8 @@ void bondedTerms(GLOBAL const float4* RESTRICT relative,            // per atom 
     out[1] = FLOAT4(gB, 0.0f);
     acc[min(term.kind, (uint)(TERM_STRAIN - 1))] = U;
   }
-
+)CLC"
+R"CLC(
   for (uint q = 0; q < TERM_PARTIALS; ++q) scratch[q * TERM_GROUP + lid] = acc[q];
   reducePartials(scratch, TERM_PARTIALS, partials, lid, TERM_GROUP, GROUP_ID());
 }

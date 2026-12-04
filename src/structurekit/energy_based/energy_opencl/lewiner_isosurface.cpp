@@ -435,7 +435,8 @@ void interpolate_edge(__global const float *field, int i, int j, int k, int nx, 
   float3 d0 = (float3)((float)edgeD0[edge * 3], (float)edgeD0[edge * 3 + 1], (float)edgeD0[edge * 3 + 2]);
   float3 d1 = (float3)((float)edgeD1[edge * 3], (float)edgeD1[edge * 3 + 1], (float)edgeD1[edge * 3 + 2]);
   *pos = (float3)((float)i, (float)j, (float)k) + d0 + (d1 - d0) * u;
-
+)CL"
+R"CL(
   int ax = i + edgeD0[edge * 3];
   int ay = j + edgeD0[edge * 3 + 1];
   int az = k + edgeD0[edge * 3 + 2];

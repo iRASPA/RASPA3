@@ -47,8 +47,7 @@ def main(new_version_or_part):
     pyproject_file = "pyproject.toml"
     cmake_file = "CMakeLists.txt"
     pkgbuild_arm_file = "packaging/PKGBUILD-arm64"
-    pkgbuild_core_file = "packaging/PKGBUILD-core-avx2"
-    pkgbuild_skyl_file = "packaging/PKGBUILD-skylake-avx512"
+    pkgbuild_x86_file = "packaging/PKGBUILD-x86_64"
     makefilemanual_file = "src/makefile-manual"
     infoplist_file = "packaging/Info.plist"
     doxy_file_raspa = "docs/Doxyfile_raspa"
@@ -85,8 +84,7 @@ def main(new_version_or_part):
     bump_version(pyproject_file, pyproject_pattern, new_pyproject_version)
     bump_version(cmake_file, cmake_pattern, new_cmake_version)
     bump_version(pkgbuild_arm_file, pkgbuild_pattern, new_pkgbuild_version)
-    bump_version(pkgbuild_core_file, pkgbuild_pattern, new_pkgbuild_version)
-    bump_version(pkgbuild_skyl_file, pkgbuild_pattern, new_pkgbuild_version)
+    bump_version(pkgbuild_x86_file, pkgbuild_pattern, new_pkgbuild_version)
     bump_version(makefilemanual_file, makefilemanual_pattern, new_makefilemanual_version)
     bump_version(infoplist_file, infoplist_pattern, new_infoplist_version)
     bump_version(doxy_file_raspa, doxyfile_pattern, new_doxyfile_version)

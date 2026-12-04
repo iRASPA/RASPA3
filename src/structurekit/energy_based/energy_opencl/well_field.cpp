@@ -1026,7 +1026,8 @@ static df reduceOrientations(df *energies, float *clearances, int *dummyHit, int
   }
   return leastDf;
 }
-
+)foo"
+R"foo(
 static float3 wrapUnit(float3 s)
 {
   return s - floor(s);
@@ -1301,7 +1302,8 @@ static df energyAtShift(__global const float4 *position,
     dummyHit[o] = 0;
     overlapHit[o] = 0;
   }
-
+)foo"
+R"foo(
   float4 query = centre + shiftFractional;
   query.w = 0.0f;
 
@@ -1568,7 +1570,8 @@ __kernel void RefineWellVertices(__global float4 *corners,
       x1 = x2;
       f1 = f2;
       x2 = a + GOLDEN_INVPHI * (b - a);
-      f2 = blockedOrEnergy(energyAtShift(position, epsilonTimesFour, sigmaSquared, contact, shiftValue, chargeProduct, siteOffset,
+)foo"
+R"foo(      f2 = blockedOrEnergy(energyAtShift(position, epsilonTimesFour, sigmaSquared, contact, shiftValue, chargeProduct, siteOffset,
                          siteCharge, siteDispersion, screenedTable, smoothPotential, point, direction * x2,
                          rayFractional * x2, potentialGridSize, numberOfAtoms, numberOfSites, numberOfOrientations,
                          shells, widths, cellRow0, cellRow1, cellRow2, cutOffSquared, coulombCutOffSquared,

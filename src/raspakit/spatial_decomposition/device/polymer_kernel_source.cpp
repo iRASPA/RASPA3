@@ -293,7 +293,8 @@ void polymerTerms(GLOBAL const float4* RESTRICT position,     // per slot: wrapp
       pos[i] = ((term.flags & 8u) != 0u) ? pos[0] + (relative[term.atoms[i]].xyz - relative[term.atoms[0]].xyz)
                                          : reference + polymerMinimumImage(pos4[i].xyz - reference, p);
     }
-
+)CLC"
+R"CLC(
     // named gradients (not an array: the device compilers mishandle the address of an indexed vector element)
     float3 gA = FLOAT3(0.0f, 0.0f, 0.0f), gB = gA, gC = gA, gD = gA;
     if (lam != 0.0f || unlisted)

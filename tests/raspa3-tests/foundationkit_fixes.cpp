@@ -9,8 +9,10 @@
 #include <CL/opencl.h>
 #endif
 
+#if !defined(_WIN32)
 #include <signal.h>
 #include <sys/resource.h>
+#endif
 
 #include "../test_support.hpp"
 
@@ -409,6 +411,8 @@ TEST(FOUNDATIONKIT_FIXES, argparser_tolerates_a_negative_count_and_shows_help_fr
   EXPECT_NE(shown.find("Usage:"), std::string::npos);
 }
 
+// Not on Windows, which has no file-size limit to simulate it with.
+#if !defined(_WIN32)
 // A restart checkpoint that runs out of space mid-payload (simulated with a file-size limit, which fails the write
 // with EFBIG like ENOSPC or a quota) is dropped: the stream buffer swap after the payload cleared the failure, so
 // the truncated payload was sealed with a valid checksum and renamed over the latest checkpoint, and the next
@@ -452,6 +456,8 @@ TEST(FOUNDATIONKIT_FIXES, restart_checkpoint_that_runs_out_of_space_keeps_both_p
   readBinaryRestartFile(restored, fileName);
   EXPECT_TRUE(restored == payload(2.0));
 }
+
+#endif
 
 // A pool switched to serial after its workers started keeps them alive, but runs every task on the calling thread:
 // the dispatch used to hand tasks to the workers whatever the threading type.

@@ -393,7 +393,8 @@ DEVICE_FUNCTION void reduceMax(LOCAL float2* scratch, float2 value, uint lid, ui
 // ---------------------------------------------------------------------------------------------------------------
 // first half of the step
 // ---------------------------------------------------------------------------------------------------------------
-
+)KERNEL"
+R"KERNEL(
 // flexible atoms: v = scaleT v - dt/2 g / m, r += dt v (the atoms of rigid molecules are set by the molecules)
 KERNEL_GROUP_SIZE(ATOM_GROUP)
 void residentAtomsA(GLOBAL float4* RESTRICT positionHi, GLOBAL float4* RESTRICT positionLo,
@@ -629,7 +630,8 @@ void residentPack(GLOBAL const float4* RESTRICT positionHi, GLOBAL const float4*
   }
   reduceMax(scratch, displacement, LOCAL_ID(), ATOM_GROUP, partials, GROUP_ID());
 }
-
+)KERNEL"
+R"KERNEL(
 // ---------------------------------------------------------------------------------------------------------------
 // second half of the step
 // ---------------------------------------------------------------------------------------------------------------

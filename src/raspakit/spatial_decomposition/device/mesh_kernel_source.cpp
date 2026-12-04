@@ -326,7 +326,8 @@ KERNEL void fftRealForward(GLOBAL int2* RESTRICT fixedPoint, GLOBAL float2* REST
     data[(line0 + t) * H + k] = even + cmul(halfTwiddle[k], odd);
   }
 }
-
+)CLC"
+R"CLC(
 // Inverse of fftRealForward: the half spectrum (M + 1 complex values per line) to 2M real values per line of the
 // potential mesh (written as M pairs), unnormalized like the complex transforms (the result is 2M times the
 // inverse DFT): E = (X[k] + conj X[M-k]) / 2, O = conj(W^k) (X[k] - conj X[M-k]) / 2, Z = E + i O, and after the

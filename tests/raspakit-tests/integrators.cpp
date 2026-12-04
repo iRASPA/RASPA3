@@ -1,4 +1,9 @@
 #include <gtest/gtest.h>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "../test_support.hpp"
 

@@ -324,7 +324,8 @@ __kernel void ComputeWidestWays(__global const float4 *atoms,
 {
   int id = get_global_id(0);
   if (id >= numberOfCases) return;
-
+)foo"
+R"foo(
   ulong state = seedOf(seeds[id]);
 
   BendFrame stack[MAXIMUM_BENDING_DEPTH + 1];
