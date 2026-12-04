@@ -475,11 +475,7 @@ inline int SGA_stricmp(const char *a, const char *b) const {
      */
     bool operator()(const std::string &a, const std::string &b) const
     {
-#if defined(WIN32) || defined(_WIN32) || defined(__WIN32__) || defined(__NT__)
-      return _stricmp(a.c_str(), b.c_str()) < 0;
-#else
       return SGA_stricmp(a.c_str(), b.c_str()) < 0;
-#endif
     }
   };
 
