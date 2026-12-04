@@ -61,7 +61,8 @@ void wrapMoleculeToPrimaryCell(System& system, std::size_t moleculeIndex)
   }
 }
 
-double3x3 matrixExponential(double3x3 matrix)
+// (not 'matrixExponential': the thermobarostat module exports a function of that name)
+double3x3 strainExponential(double3x3 matrix)
 {
   const double norm = std::max({std::abs(matrix.m11) + std::abs(matrix.m12) + std::abs(matrix.m13),
                                 std::abs(matrix.m21) + std::abs(matrix.m22) + std::abs(matrix.m23),
@@ -100,7 +101,7 @@ void applyCellDisplacement(System& system, const MinimizationDofLayout& layout, 
   {
     logarithmicStrain += displacement[*layout.cellDof(coordinate)] * cellLayout.bases[coordinate];
   }
-  const double3x3 deformation = matrixExponential(logarithmicStrain);
+  const double3x3 deformation = strainExponential(logarithmicStrain);
 
   std::span<Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
   if (system.framework && system.framework->isMixed())
