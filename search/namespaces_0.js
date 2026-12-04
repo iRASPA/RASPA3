@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['hardwareinfo_0',['HardwareInfo',['../namespaceHardwareInfo.html',1,'']]]
+  ['amber_0',['AMBER',['../namespaceAMBER.html',1,'']]]
 ];

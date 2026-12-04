@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -124,8 +124,8 @@ $(document).ready(function(){initNavTree('index.html',''); initResizable(); });
  Dr. David Dubbeldam, University of Amsterdam</p>
 <h1>Contributors</h1>
 <p>Olivier Marchand, equitable binning and site resolved density grid support<br  />
- Alvaro Vazquez Mayagoitia, Argonne National Lab, contribution to openmp-implementation discussion<br  />
- Anserme, better README.md and packaging</p>
+ Alvaro Vazquez Mayagoitia, Argonne National Lab, contribution to threading-implementation discussion<br  />
+ Anserme, better README.md and packaging Samiha Sharlin, canonical identity-switch move</p>
 <h1>Citing RASPA3</h1>
 <p>Y.A. Ran, S. Sharma, S.R.G. Balestra, Z. Li, S. Calero, T.J.H. Vlugt, R.Q. Snurr, D. Dubbeldam, _"RASPA3: A Monte Carlo code for computing adsorption and diffusion in nanoporous materials and thermodynamics properties of fluids"_, <b>2024</b>, J. Chem. Phys., 161, 114106, <a href="https://doi.org/10.1063/5.0226249">DOI</a></p>
 <h1>Running</h1>
@@ -154,21 +154,34 @@ $(document).ready(function(){initNavTree('index.html',''); initResizable(); });
 <h1>Experimental</h1>
 <ul>
 <li>flexible molecules (CBMC)</li>
+<li>flexible molecules (MD)</li>
+<li>mixed flexible/rigid molecule</li>
+<li>flexible (fused-)rings</li>
 <li>partial insertion move</li>
+<li>identity change</li>
+<li>Gibbs identity change</li>
+<li>Gibbs CFCMC/CBMC</li>
+<li>Gibbs conventional CFCMC</li>
+<li>Gibbs conventional CFCMC/CBMC</li>
+<li>reaction ensemble</li>
+<li><a class="el" href="structReaction.html" title="Represents a chemical reaction within the simulation.">Reaction</a> MC CBMC</li>
+<li><a class="el" href="structReaction.html" title="Represents a chemical reaction within the simulation.">Reaction</a> MC conventional CFCMC</li>
+<li><a class="el" href="structReaction.html" title="Represents a chemical reaction within the simulation.">Reaction</a> MC conventional CFCMC/CBMC</li>
+<li><a class="el" href="structReaction.html" title="Represents a chemical reaction within the simulation.">Reaction</a> MC CFCMC</li>
+<li><a class="el" href="structReaction.html" title="Represents a chemical reaction within the simulation.">Reaction</a> MC CFCMC/CBMC</li>
+<li>Translation / rotation smart MC</li>
+<li>partial molar energies/volumes</li>
+<li>polarization</li>
+<li>Baker/MFO-optimization</li>
+<li>flexible frameworks</li>
+<li>elastic constants</li>
+<li>phonon dispersion curves</li>
 </ul>
 <h1>Todo-list</h1>
 <ul>
-<li>flexible molecules (MD)</li>
-<li>zeo++-type calculations</li>
-<li>flexible frameworks</li>
-<li>reaction ensemble</li>
-<li>identity change</li>
-<li>polarization</li>
+<li>ASE interface</li>
 <li>cell-lists for rigid frameworks</li>
-<li>partial molar volumes</li>
-<li>partial molar enthalpies/volumes</li>
-<li>optimization</li>
-<li>elastic constants</li>
+<li>zeo++-type calculations</li>
 <li>HDF5 property writing </li>
 </ul>
 </div></div><!-- PageDoc -->

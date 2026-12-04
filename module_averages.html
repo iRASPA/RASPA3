@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -100,6 +100,7 @@ $(document).ready(function(){initNavTree('module_averages.html',''); initResizab
 
 <div class="header">
   <div class="summary">
+<a href="#concepts">Concepts</a> &#124;
 <a href="#classes">Classes</a> &#124;
 <a href="#enum-members">Enumerations</a> &#124;
 <a href="#func-members">Functions</a> &#124;
@@ -109,6 +110,15 @@ $(document).ready(function(){initNavTree('module_averages.html',''); initResizab
 </div><!--header-->
 <div class="contents">
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="concepts" name="concepts"></a>
+Concepts</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">concept &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="conceptBlockAverageable.html">BlockAverageable</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Requirements for a value type that supports block-average error estimation. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">concept &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="conceptCompositePropertyTerms.html">CompositePropertyTerms</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Requirements for a raw-fluctuation-term type that yields a composite property. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
 Classes</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockErrorEstimation.html">BlockErrorEstimation</a></td></tr>
@@ -131,9 +141,28 @@ Enumerations</h2></td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
+<tr class="memitem:a5f82d29dfd2fe059436260413f44d436" id="r_a5f82d29dfd2fe059436260413f44d436"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="averages_8ixx.html#a5f82d29dfd2fe059436260413f44d436">studentTCriticalValue</a> (std::size_t degreesOfFreedom)</td></tr>
+<tr class="memdesc:a5f82d29dfd2fe059436260413f44d436"><td class="mdescLeft">&#160;</td><td class="mdescRight">Two-sided critical value of the Student t-distribution for the chosen confidence level.  <br /></td></tr>
+<tr class="separator:a5f82d29dfd2fe059436260413f44d436"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a0e5c036268ced13d624432ee9141ef5f" id="r_a0e5c036268ced13d624432ee9141ef5f"><td class="memTemplParams" colspan="2">template&lt;typename A , typename B &gt; </td></tr>
+<tr class="memitem:a0e5c036268ced13d624432ee9141ef5f"><td class="memTemplItemLeft" align="right" valign="top">std::pair&lt; A, B &gt;&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="averages_8ixx.html#a0e5c036268ced13d624432ee9141ef5f">pairSum</a> (const std::pair&lt; A, B &gt; &amp;lhs, const std::pair&lt; A, B &gt; &amp;rhs)</td></tr>
+<tr class="memdesc:a0e5c036268ced13d624432ee9141ef5f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Component-wise sum of two pairs.  <br /></td></tr>
+<tr class="separator:a0e5c036268ced13d624432ee9141ef5f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:afbee24edd5753aed103bebf0dbdc3641" id="r_afbee24edd5753aed103bebf0dbdc3641"><td class="memItemLeft" align="right" valign="top">std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="averages_8ixx.html#afbee24edd5753aed103bebf0dbdc3641">meanConfidence</a> (std::vector&lt; double &gt; &amp;data)</td></tr>
 <tr class="memdesc:afbee24edd5753aed103bebf0dbdc3641"><td class="mdescLeft">&#160;</td><td class="mdescRight">Calculates the mean and confidence interval of a dataset.  <br /></td></tr>
 <tr class="separator:afbee24edd5753aed103bebf0dbdc3641"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1b8cdc757b30335280c7490c2379103b" id="r_a1b8cdc757b30335280c7490c2379103b"><td class="memTemplParams" colspan="2">template&lt;<a class="el" href="conceptBlockAverageable.html">BlockAverageable</a> T&gt; </td></tr>
+<tr class="memitem:a1b8cdc757b30335280c7490c2379103b"><td class="memTemplItemLeft" align="right" valign="top">T&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="averages_8ixx.html#a1b8cdc757b30335280c7490c2379103b">blockErrorEstimate</a> (const std::vector&lt; T &gt; &amp;blockAverages, const T &amp;average)</td></tr>
+<tr class="memdesc:a1b8cdc757b30335280c7490c2379103b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Estimates the confidence-interval error from a set of block averages.  <br /></td></tr>
+<tr class="separator:a1b8cdc757b30335280c7490c2379103b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adadcb5dcd75337bf40806e7e38b10f6b" id="r_adadcb5dcd75337bf40806e7e38b10f6b"><td class="memTemplParams" colspan="2">template&lt;<a class="el" href="conceptBlockAverageable.html">BlockAverageable</a> T, typename BookKeeping , typename PerBlockAverage &gt; </td></tr>
+<tr class="memitem:adadcb5dcd75337bf40806e7e38b10f6b"><td class="memTemplItemLeft" align="right" valign="top">T&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="averages_8ixx.html#adadcb5dcd75337bf40806e7e38b10f6b">blockErrorEstimate</a> (const BookKeeping &amp;bookKeeping, const T &amp;average, PerBlockAverage perBlockAverage)</td></tr>
+<tr class="memdesc:adadcb5dcd75337bf40806e7e38b10f6b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Estimates the confidence-interval error directly from a block book-keeping container.  <br /></td></tr>
+<tr class="separator:adadcb5dcd75337bf40806e7e38b10f6b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9b75cecb3dc734230e31a4f4f05c064b" id="r_a9b75cecb3dc734230e31a4f4f05c064b"><td class="memTemplParams" colspan="2">template&lt;<a class="el" href="conceptBlockAverageable.html">BlockAverageable</a> T&gt; </td></tr>
+<tr class="memitem:a9b75cecb3dc734230e31a4f4f05c064b"><td class="memTemplItemLeft" align="right" valign="top">std::vector&lt; T &gt;&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="averages_8ixx.html#a9b75cecb3dc734230e31a4f4f05c064b">blockErrorEstimate</a> (const std::vector&lt; std::vector&lt; T &gt; &gt; &amp;blockAverages, const std::vector&lt; T &gt; &amp;average)</td></tr>
+<tr class="memdesc:a9b75cecb3dc734230e31a4f4f05c064b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Estimates the per-element confidence-interval error for histogram-valued properties.  <br /></td></tr>
+<tr class="separator:a9b75cecb3dc734230e31a4f4f05c064b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="var-members" name="var-members"></a>
 Variables</h2></td></tr>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,12 +102,38 @@ $(document).ready(function(){initNavTree('functions_func_m.html',''); initResiza
 <div class="textblock">Here is a list of all documented functions with links to the class documentation for each member:</div>
 
 <h3><a id="index_m" name="index_m"></a>- m -</h3><ul>
+<li>makeFractionalMoleculeWhole()&#160;:&#160;<a class="el" href="structSystem.html#aa253fd691c592791164af8178b5c6856">System</a></li>
+<li>makeGrowContext()&#160;:&#160;<a class="el" href="structSystem.html#af87340383fd257d5178c0df6590ae967">System</a></li>
+<li>makeIdealGasGrowContext()&#160;:&#160;<a class="el" href="structSystem.html#a1acaa4da043b2fb2662ba9ec747d3c64">System</a></li>
+<li>makeSphericalProbe()&#160;:&#160;<a class="el" href="structComponent.html#a5683fcdd1fcdbed7a2726f5b92cd9340">Component</a></li>
 <li>makeSuperCell()&#160;:&#160;<a class="el" href="structFramework.html#a168c49f456383c575b9f350b7473214b">Framework</a></li>
+<li>makeWholeMoleculeFractional()&#160;:&#160;<a class="el" href="structSystem.html#aaddbdd1caf8a46569c14fb5205a18d1d">System</a></li>
+<li>map()&#160;:&#160;<a class="el" href="classDeviceContext.html#a16492f6bc6d85655ca3306219dac96f3">DeviceContext</a></li>
+<li>markReported()&#160;:&#160;<a class="el" href="structMoveStatistics.html#aec26855ee0598ec0d610189f2f514a2f">MoveStatistics&lt; T &gt;</a></li>
+<li>masslessFlexibleSiteReason()&#160;:&#160;<a class="el" href="structSystem.html#ac8ab59ad7ee7ed50427a076a2cc8ad46">System</a></li>
+<li>matches()&#160;:&#160;<a class="el" href="structEwaldRealSpaceTable.html#a9bc26a0b18ae552e86cef7e093ed3283">EwaldRealSpaceTable</a></li>
+<li>mayUseGrowthPlans()&#160;:&#160;<a class="el" href="structComponent.html#ac3d931cc340b74cca8e2a71e3765b9b3">Component</a></li>
 <li>MCMoveCpuTime()&#160;:&#160;<a class="el" href="structMCMoveCpuTime.html#aee1fbf32e831ccda6bf8ee1bd4bc2bdd">MCMoveCpuTime</a></li>
-<li>MolecularDynamics()&#160;:&#160;<a class="el" href="structMolecularDynamics.html#aae3b95bbba24b7aae2fb1a38e9f849c8">MolecularDynamics</a></li>
+<li>meanRoundTripSweeps()&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#afed33e5811715145ff223225a38cb29c">ReplicaRoundTrips</a></li>
+<li>measure()&#160;:&#160;<a class="el" href="structPropertyPolymerChains.html#a470a3a7e239b3f6c03a94c0668365c89">PropertyPolymerChains</a></li>
+<li>median()&#160;:&#160;<a class="el" href="structPropertyRadicalWaitingTimes_1_1Histogram.html#a2525d5c23eb8d4f2cdf3dbb8737927a4">PropertyRadicalWaitingTimes::Histogram</a></li>
+<li>minimumImageRangeSquared()&#160;:&#160;<a class="el" href="structSimulationBox.html#a43b471c718aa859e88bc5e5fd6a9e8bf">SimulationBox</a></li>
+<li>missingFractionalMoleculeReason()&#160;:&#160;<a class="el" href="structSystem.html#ab4c85c1be18fe295232c225513b0ec10">System</a></li>
+<li>mixTable()&#160;:&#160;<a class="el" href="structForceField.html#af030eebc78acb7f5acaaa586b6c55fb6">ForceField</a></li>
+<li>MolecularDynamics()&#160;:&#160;<a class="el" href="structMolecularDynamics.html#aeb48da788e95c5fd291767f440cadcd4">MolecularDynamics</a></li>
+<li>molecularDynamicsEnsembleMismatchReason()&#160;:&#160;<a class="el" href="structSystem.html#ac2392b07bb4b14ab2431b5293fcf1c48">System</a></li>
+<li>molecularDynamicsStep()&#160;:&#160;<a class="el" href="structMolecularDynamicsSpatialDecomposition.html#ac74fb423423f9cb68513861c2b814d7a">MolecularDynamicsSpatialDecomposition</a></li>
+<li>molecularPressureTensor()&#160;:&#160;<a class="el" href="classForceEngine.html#a2bdb8faf38b2b9c2845739ae10ab511a">ForceEngine</a>, <a class="el" href="classSpatialDecompositionForceEngine.html#aa0a72107f3ae511d5ff9f169da40369f">SpatialDecompositionForceEngine</a></li>
 <li>Molecule()&#160;:&#160;<a class="el" href="structMolecule.html#ac8edc753255d7488c4581c87619b7344">Molecule</a></li>
+<li>moleculeDeleted()&#160;:&#160;<a class="el" href="structCrossLinkTable.html#a265eb718c12dc9a3e62ab2a0ac38cb06">CrossLinkTable</a></li>
+<li>moleculeInserted()&#160;:&#160;<a class="el" href="structCrossLinkTable.html#a1da19280170b0e3b7589f8e2ee0fbd5f">CrossLinkTable</a></li>
+<li>moleculeMoved()&#160;:&#160;<a class="el" href="structCrossLinkTable.html#a3fd4bd11ed21f2c939dff8c353c34be4">CrossLinkTable</a></li>
+<li>moleculeOf()&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1Layout.html#ac476da5359b02dd1ba6c374ad532064a">PolymerLinkTable::Layout</a></li>
+<li>moleculeOfAtom()&#160;:&#160;<a class="el" href="classDeviceBonded.html#ab450aea8890c72548a3e57f98f8d2e6f">DeviceBonded</a></li>
+<li>moleculesExchanged()&#160;:&#160;<a class="el" href="structCrossLinkTable.html#a71b3a4f3e882d2ad9f8307f8839f2403">CrossLinkTable</a></li>
 <li>MonteCarlo()&#160;:&#160;<a class="el" href="structMonteCarlo.html#ab59a7679e86d34701f8e2a063bccc93e">MonteCarlo</a></li>
 <li>MonteCarloTransitionMatrix()&#160;:&#160;<a class="el" href="structMonteCarloTransitionMatrix.html#a4df08908ad8d8d8ec5aabd85e5635601">MonteCarloTransitionMatrix</a></li>
+<li>moveMolecule()&#160;:&#160;<a class="el" href="structSystem.html#a0b15c258d3faebf0c2af86779f674d0f">System</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

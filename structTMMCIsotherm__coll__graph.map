@@ -1,0 +1,7 @@
+<map id="TMMCIsotherm" name="TMMCIsotherm">
+<area shape="rect" id="Node000001" title="The three TMMC isotherm branches at one temperature." alt="" coords="47,225,169,251"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,93,211,133"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="111,147,111,225,105,225,105,147"/>
+<area shape="rect" id="Node000003" href="$structTMMCIsothermPoint.html" title="One point of a TMMC&#45;reweighted isotherm, after the analysis has run." alt="" coords="31,5,185,31"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="111,44,111,93,105,93,105,44"/>
+</map>

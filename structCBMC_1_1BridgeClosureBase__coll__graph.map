@@ -1,0 +1,5 @@
+<map id="CBMC::BridgeClosureBase" name="CBMC::BridgeClosureBase">
+<area shape="rect" id="Node000001" title="A sampled closure base: the closing bead on the c&#45;B circle (random azimuth), and its base weight." alt="" coords="5,93,197,119"/>
+<area shape="rect" id="Node000002" href="$structAtom.html" title="Represents an atom in the simulation system." alt="" coords="73,5,130,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="104,45,104,93,99,93,99,45"/>
+</map>

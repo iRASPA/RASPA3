@@ -1,0 +1,7 @@
+<map id="System::fractionalSlotVolumeWeight" name="System::fractionalSlotVolumeWeight">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,35,220,75"/>
+<area shape="rect" id="Node000002" href="$structSystem.html#a2dedf2bb4c096cd86e5522fd4339bad7" title="Whether this box holds the serial Gibbs CFCMC fractional molecule of &#39;componentId&#39; (true without an e..." alt="" coords="268,5,491,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="220,40,254,36,255,42,221,46"/>
+<area shape="rect" id="Node000003" href="$structSystem.html#a2de0061dbc9de9aca35211f05114cd58" title="Whether the volume of the box changes during the run (a barostat or a volume move)." alt="" coords="281,70,477,95"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="221,63,268,68,267,74,220,69"/>
+</map>

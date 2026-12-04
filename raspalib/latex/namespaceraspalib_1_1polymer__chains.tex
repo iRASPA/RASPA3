@@ -1,0 +1,86 @@
+\doxysection{raspalib.\+polymer\+\_\+chains Namespace Reference}
+\hypertarget{namespaceraspalib_1_1polymer__chains}{}\label{namespaceraspalib_1_1polymer__chains}\index{raspalib.polymer\_chains@{raspalib.polymer\_chains}}
+\doxysubsubsection*{Functions}
+\begin{DoxyCompactItemize}
+\item 
+\mbox{\hyperlink{namespaceraspalib_1_1polymer__chains_aa5bb3a2d31db3cdbd205520a3c47d219}{\+\_\+load}} (source)
+\item 
+list\mbox{[}dict\mbox{]} \mbox{\hyperlink{namespaceraspalib_1_1polymer__chains_ab5a11d4e14530dfa166c5dc17a349b90}{combine}} (Iterable sources, Sequence\mbox{[}str\mbox{]} by=("{}length"{}, "{}topology"{}))
+\item 
+None \mbox{\hyperlink{namespaceraspalib_1_1polymer__chains_a0fb4fa13f56309e619639e188c024820}{write}} (Sequence\mbox{[}dict\mbox{]} rows, str path, Sequence\mbox{[}str\mbox{]} names=("{}Rg\texorpdfstring{$^\wedge$}{\string^}2"{}, "{}Rg"{}, "{}R\texorpdfstring{$^\wedge$}{\string^}2"{}, "{}k\texorpdfstring{$^\wedge$}{\string^}2"{}))
+\end{DoxyCompactItemize}
+\doxysubsubsection*{Variables}
+\begin{DoxyCompactItemize}
+\item 
+\Hypertarget{namespaceraspalib_1_1polymer__chains_a09bcb323ae973192f7a69d28efef9d55}\label{namespaceraspalib_1_1polymer__chains_a09bcb323ae973192f7a69d28efef9d55} 
+tuple {\bfseries KEY\+\_\+\+FIELDS} = ("{}length"{}, "{}topology"{}, "{}living"{}, "{}conversion\+Bin"{})
+\end{DoxyCompactItemize}
+
+
+\doxysubsection{Detailed Description}
+\begin{DoxyVerb}Combines the chain-length resolved polymer chain statistics of independent polymerization runs.
+
+Every run of a polymerization with 'ComputePolymerChains' (or a ``PropertyPolymerChains`` given to a system of
+the Python driver) holds per key (chain length, topology, living, conversion bin) the number of chain samples and
+the sums and sums of squares of the per-chain values (Rg^2, Rg, the eigenvalues of the gyration tensor, R^2, ...).
+The runs are combined by adding these sums. The samples of one run are correlated (the same chains, sampled again
+and again), so the error of a mean is taken from the scatter of the means of the runs about the combined mean,
+each run weighted by its number of samples:
+
+    mean = sum_r S_r / sum_r n_r
+    error^2 = sum_r (n_r / N) (m_r - mean)^2 / (R - 1),     m_r = S_r / n_r,  N = sum_r n_r
+
+with R the number of runs that have samples of the key (the error is NaN when fewer than two have).
+
+    from raspalib import polymer_chains
+    rows = polymer_chains.combine(glob.glob("run*/polymer_chains/polymer_chains.s0.json"))
+    for row in rows:
+        print(row["length"], row["topology"], row["mean"]["Rg^2"], row["error"]["Rg^2"])
+\end{DoxyVerb}
+ 
+
+\doxysubsection{Function Documentation}
+\Hypertarget{namespaceraspalib_1_1polymer__chains_aa5bb3a2d31db3cdbd205520a3c47d219}\label{namespaceraspalib_1_1polymer__chains_aa5bb3a2d31db3cdbd205520a3c47d219} 
+\index{raspalib.polymer\_chains@{raspalib.polymer\_chains}!\_load@{\_load}}
+\index{\_load@{\_load}!raspalib.polymer\_chains@{raspalib.polymer\_chains}}
+\doxysubsubsection{\texorpdfstring{\_load()}{\_load()}}
+{\footnotesize\ttfamily raspalib.\+polymer\+\_\+chains.\+\_\+load (\begin{DoxyParamCaption}\item[{}]{source }\end{DoxyParamCaption})\hspace{0.3cm}{\ttfamily [protected]}}
+
+\begin{DoxyVerb}The JSON content of a run: a path, an already parsed dictionary, or a PropertyPolymerChains.\end{DoxyVerb}
+ Here is the caller graph for this function\+:
+\nopagebreak
+\begin{figure}[H]
+\begin{center}
+\leavevmode
+\includegraphics[width=350pt]{namespaceraspalib_1_1polymer__chains_aa5bb3a2d31db3cdbd205520a3c47d219_icgraph}
+\end{center}
+\end{figure}
+\Hypertarget{namespaceraspalib_1_1polymer__chains_ab5a11d4e14530dfa166c5dc17a349b90}\label{namespaceraspalib_1_1polymer__chains_ab5a11d4e14530dfa166c5dc17a349b90} 
+\index{raspalib.polymer\_chains@{raspalib.polymer\_chains}!combine@{combine}}
+\index{combine@{combine}!raspalib.polymer\_chains@{raspalib.polymer\_chains}}
+\doxysubsubsection{\texorpdfstring{combine()}{combine()}}
+{\footnotesize\ttfamily  list\mbox{[}dict\mbox{]} raspalib.\+polymer\+\_\+chains.\+combine (\begin{DoxyParamCaption}\item[{Iterable}]{sources,  }\item[{Sequence\mbox{[}str\mbox{]} }]{by = {\ttfamily ("{}length"{},~"{}topology"{})} }\end{DoxyParamCaption})}
+
+\begin{DoxyVerb}Combines runs per key ``by`` (a subset of 'length', 'topology', 'living', 'conversionBin').
+
+Returns one dictionary per key, sorted, with the key fields, 'runs' (the number of runs with samples),
+'count' (the samples), and per value name 'mean', 'error' (from the scatter between the runs; NaN when fewer
+than two runs have samples of the key) and 'standard_deviation' (the width of the distribution over all samples), plus
+'end_to_end_ratio' <R^2>/<Rg^2>.
+\end{DoxyVerb}
+ Here is the call graph for this function\+:
+\nopagebreak
+\begin{figure}[H]
+\begin{center}
+\leavevmode
+\includegraphics[width=350pt]{namespaceraspalib_1_1polymer__chains_ab5a11d4e14530dfa166c5dc17a349b90_cgraph}
+\end{center}
+\end{figure}
+\Hypertarget{namespaceraspalib_1_1polymer__chains_a0fb4fa13f56309e619639e188c024820}\label{namespaceraspalib_1_1polymer__chains_a0fb4fa13f56309e619639e188c024820} 
+\index{raspalib.polymer\_chains@{raspalib.polymer\_chains}!write@{write}}
+\index{write@{write}!raspalib.polymer\_chains@{raspalib.polymer\_chains}}
+\doxysubsubsection{\texorpdfstring{write()}{write()}}
+{\footnotesize\ttfamily  None raspalib.\+polymer\+\_\+chains.\+write (\begin{DoxyParamCaption}\item[{Sequence\mbox{[}dict\mbox{]}}]{rows,  }\item[{str}]{path,  }\item[{Sequence\mbox{[}str\mbox{]} }]{names = {\ttfamily ("{}Rg\texorpdfstring{$^\wedge$}{\string^}2"{},~"{}Rg"{},~"{}R\texorpdfstring{$^\wedge$}{\string^}2"{},~"{}k\texorpdfstring{$^\wedge$}{\string^}2"{})} }\end{DoxyParamCaption})}
+
+\begin{DoxyVerb}Writes combined rows as a column table: the key fields, runs, samples, and per name the mean and error.\end{DoxyVerb}
+ 

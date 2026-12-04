@@ -1,0 +1,7 @@
+<map id="Atom::setScaling" name="Atom::setScaling">
+<area shape="rect" id="Node000001" title="Sets the scaling factors based on lambda; flags are left untouched." alt="" coords="264,31,396,56"/>
+<area shape="rect" id="Node000002" href="$structAtom.html#a00416319fecc2446e5e777b046fe6427" title="Transition to the active&#45;fractional state, preserving the dU/dlambda tag." alt="" coords="5,5,216,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="250,37,216,33,217,28,251,32"/>
+<area shape="rect" id="Node000003" href="$structAtom.html#aaaad572908e3c285d268c6d046d4ccbe" title="Transition to the active&#45;fractional state at the given lambda." alt="" coords="5,55,216,80"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="251,55,217,58,216,53,250,49"/>
+</map>

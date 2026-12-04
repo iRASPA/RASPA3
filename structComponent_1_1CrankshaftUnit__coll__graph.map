@@ -1,0 +1,7 @@
+<map id="Component::CrankshaftUnit" name="Component::CrankshaftUnit">
+<area shape="rect" id="Node000001" title=" " alt="" coords="78,108,281,133"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,159,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="113,53,169,106,165,110,110,57"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="183,13,370,38"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="257,49,193,110,190,106,253,46"/>
+</map>

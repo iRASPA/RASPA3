@@ -1,0 +1,9 @@
+<map id="System::gibbsTransferTMMCBiasFactor" name="System::gibbsTransferTMMCBiasFactor">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,23,240,63"/>
+<area shape="rect" id="Node000002" href="$structTransitionMatrix.html#adf1c483cd55a538200ae27566db1635e" title="Calculates the bias factor between two macrostates." alt="" coords="288,5,489,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="240,29,274,26,274,32,241,35"/>
+<area shape="rect" id="Node000003" href="$structSystem.html#a60855823dd9b1040db139552b2c7f530" title=" " alt="" coords="309,55,468,80"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="241,51,296,56,295,62,240,57"/>
+<area shape="rect" id="Node000004" href="$structSystem.html#a2dfc7661357391b34b7ac570f36e7c3e" title=" " alt="" coords="537,55,729,80"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="468,65,524,65,524,70,468,70"/>
+</map>

@@ -1,0 +1,15 @@
+<map id="ClusterPairKernel&lt; Real &gt;::Domain" name="ClusterPairKernel&lt; Real &gt;::Domain">
+<area shape="rect" id="Node000001" title=" " alt="" coords="580,275,724,315"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="209,147,412,173"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="427,161,493,174,557,198,582,214,605,234,639,273,635,276,601,237,579,218,555,202,491,179,426,167"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="235,237,386,262"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="400,256,556,276,580,280,580,285,556,281,399,262"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="215,286,406,311"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="420,295,580,293,580,298,420,300"/>
+<area shape="rect" id="Node000005" href="$structLocalForce.html" title="Force on one atom of the compact local (owned + ghost image) array of a sub&#45;domain; always double." alt="" coords="5,286,96,311"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="110,296,215,296,215,301,110,301"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="228,357,393,382"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="407,367,481,360,555,344,589,330,620,313,623,317,592,335,557,349,482,365,408,372"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="231,406,390,461"/>
+<area shape="poly" id="edge6_Node000001_Node000007" title=" " alt="" coords="404,426,480,412,518,400,555,384,579,369,600,350,634,313,638,317,604,354,582,373,557,389,520,405,481,417,405,431"/>
+</map>

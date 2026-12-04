@@ -1,0 +1,7 @@
+<map id="NitrogenBETPressurePlan" name="NitrogenBETPressurePlan">
+<area shape="rect" id="Node000001" title="Henry&#45;based nitrogen BET pressure placement: sampling ladder (WHAM) and reweighting span (WHAM and TM..." alt="" coords="85,93,272,119"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,171,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="99,42,115,68,132,81,150,91,148,96,129,85,111,71,95,45"/>
+<area shape="rect" id="Node000003" href="$structBETProbeProperties.html" title="Probe properties for BET area, Gurvich packing and relative pressure x = P / P0." alt="" coords="195,5,346,31"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="262,45,243,71,207,96,204,91,239,67,258,41"/>
+</map>

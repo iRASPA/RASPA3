@@ -1,0 +1,5 @@
+<map id="RunningEnergy" name="RunningEnergy">
+<area shape="rect" id="Node000001" title="Accumulates energy components during simulation." alt="" coords="95,137,215,163"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,305,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="158,59,158,137,153,137,153,59"/>
+</map>

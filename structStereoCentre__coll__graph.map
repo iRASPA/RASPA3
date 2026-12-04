@@ -1,0 +1,5 @@
+<map id="StereoCentre" name="StereoCentre">
+<area shape="rect" id="Node000001" title="A stereocentre created by a reaction (&#39;Stereo&#39; of a ReactionRule): the centre atom and its three subs..." alt="" coords="36,108,143,133"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,173,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="92,59,92,108,87,108,87,59"/>
+</map>

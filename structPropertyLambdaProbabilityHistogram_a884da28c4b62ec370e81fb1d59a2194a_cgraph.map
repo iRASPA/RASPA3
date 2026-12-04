@@ -1,0 +1,5 @@
+<map id="PropertyLambdaProbabilityHistogram::averagedProbabilityHistogram" name="PropertyLambdaProbabilityHistogram::averagedProbabilityHistogram">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,5,235,60"/>
+<area shape="rect" id="Node000002" href="$structPropertyLambdaProbabilityHistogram.html#a74f5d3b80fdd15a248fe588b901be363" title="The visit counts normalised to a probability (unit sum); zero when nothing was sampled." alt="" coords="283,13,521,53"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="235,30,269,30,269,35,235,35"/>
+</map>

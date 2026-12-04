@@ -1,0 +1,7 @@
+<map id="DeviceStep::Results" name="DeviceStep::Results">
+<area shape="rect" id="Node000001" title=" " alt="" coords="106,93,258,119"/>
+<area shape="rect" id="Node000002" href="$structDeviceBondedResults.html" title="The per&#45;molecule results of a step (bonded chain), summed over all molecules." alt="" coords="5,5,169,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="112,38,171,91,167,95,109,42"/>
+<area shape="rect" id="Node000003" href="$structDevicePolymerResults.html" title=" " alt="" coords="193,5,363,31"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="257,42,197,95,194,91,253,38"/>
+</map>

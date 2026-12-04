@@ -1,0 +1,11 @@
+<map id="CBMC::StepTethers" name="CBMC::StepTethers">
+<area shape="rect" id="Node000001" title="Which cross&#45;link tethers of the context are evaluated at which step of a plan." alt="" coords="712,63,857,88"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="318,5,505,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="519,28,688,53,726,60,725,65,688,58,518,33"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="333,55,490,95"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="504,73,711,73,711,78,504,78"/>
+<area shape="rect" id="Node000004" href="$structCBMC_1_1OverlapExemption.html" title="A pair of a trial atom and a background atom that the overlap test of the external energy leaves alon..." alt="" coords="5,63,195,88"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="208,73,332,73,332,78,208,78"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="308,119,515,159"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="528,131,607,122,687,107,753,86,755,91,689,113,608,127,529,136"/>
+</map>

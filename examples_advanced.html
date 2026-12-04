@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -106,14 +106,16 @@ $(document).ready(function(){initNavTree('examples_advanced.html',''); initResiz
 <ol type="1">
 <li><a class="el" href="examples_advanced.html#Example_advanced_1">Monte Carlo: CFCMC Gibbs CO₂</a></li>
 <li><a class="el" href="examples_advanced.html#Example_advanced_2">Monte Carlo: CFCMC adsorption of CO₂ in MFI</a></li>
-<li><a class="el" href="examples_advanced.html#Example_advanced_3">Monte Carlo: CFCMC binary mixture adsorption of CO₂ and N₂ in DMOF</a></li>
-<li><a class="el" href="examples_advanced.html#Example_advanced_4">HMC CFCMC co2 in MFI</a></li>
-<li><a class="el" href="examples_advanced.html#Example_advanced_5">Transition Matrix Monte Carlo: methane in Tobacco-667</a></li>
+<li><a class="el" href="examples_advanced.html#Example_advanced_3">HMC CFCMC CO₂ in MFI</a></li>
+<li><a class="el" href="examples_advanced.html#Example_advanced_4">Transition Matrix Monte Carlo: methane in Tobacco-667</a></li>
+<li><a class="el" href="examples_advanced.html#Example_advanced_5">Thermodynamic integration: NaCl in water</a></li>
+<li><a class="el" href="examples_advanced.html#Example_advanced_6">Reweighted histogram: methane in MFI</a></li>
+<li><a class="el" href="examples_advanced.html#Example_advanced_7">Reweighted histogram: methane VLE</a></li>
 </ol>
 <h3>Monte Carlo: CFCMC Gibbs CO₂<a class="anchor" id="Example_advanced_1"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 100000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 100000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 50000,</div>
 <div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 100000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 5000,</div>
@@ -144,7 +146,7 @@ $(document).ready(function(){initNavTree('examples_advanced.html',''); initResiz
 <div class="line">      &quot;TranslationProbability&quot; : 0.5,</div>
 <div class="line">      &quot;RotationProbability&quot; : 0.5,</div>
 <div class="line">      &quot;ReinsertionProbability&quot; : 0.5,</div>
-<div class="line">      &quot;Gibbs_CFCMC_SwapProbability&quot; : 1.0,</div>
+<div class="line">      &quot;GibbsSwapCFCMCProbability&quot; : 1.0,</div>
 <div class="line">      &quot;WidomProbability&quot; : 1.0,</div>
 <div class="line">      &quot;CreateNumberOfMolecules&quot; : [256, 256]</div>
 <div class="line">    }</div>
@@ -185,7 +187,7 @@ $(document).ready(function(){initNavTree('examples_advanced.html',''); initResiz
 </div><!-- fragment --><h3>Monte Carlo: Monte Carlo: CFCMC adsorption of CO₂ in MFI<a class="anchor" id="Example_advanced_2"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 50000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 50000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 25000,</div>
 <div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 25000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 5000,</div>
@@ -484,13 +486,10 @@ $(document).ready(function(){initNavTree('examples_advanced.html',''); initResiz
 <div class="line">    Swap (CB/CFCMC)      accepted:         174273     174264     450560</div>
 <div class="line">    Swap (CB/CFCMC)      fraction:       0.480231   0.473898   0.553459</div>
 <div class="line">    Swap (CB/CFCMC)      max-change:     0.100000   0.100000   1.000000</div>
-</div><!-- fragment --><h3>Monte Carlo: CFCMC binary mixture adsorption of CO₂ and N₂ in DMOF<a class="anchor" id="Example_advanced_3"></a></h3>
-<div class="fragment"><div class="line">{</div>
-<div class="line">}</div>
-</div><!-- fragment --><h3>HMC CFCMC co2 in MFI<a class="anchor" id="Example_advanced_4"></a></h3>
+</div><!-- fragment --><h3>HMC CFCMC CO₂ in MFI<a class="anchor" id="Example_advanced_3"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot;: &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot;: 10000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot;: 10000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot;: 5000,</div>
 <div class="line">  &quot;NumberOfEquilibrationCycles&quot;: 5000,</div>
 <div class="line">  &quot;PrintEvery&quot;: 1000,</div>
@@ -525,10 +524,12 @@ $(document).ready(function(){initNavTree('examples_advanced.html',''); initResiz
 <div class="line">    }</div>
 <div class="line">  ]</div>
 <div class="line">}</div>
-</div><!-- fragment --><h3>Transition Matrix Monte Carlo: methane in Tobacco-667<a class="anchor" id="Example_advanced_5"></a></h3>
+</div><!-- fragment --><h3>Transition Matrix Monte Carlo: methane in Tobacco-667<a class="anchor" id="Example_advanced_4"></a></h3>
+<p>Windowed TMMC of methane adsorption in tobacco-667 at 111.58 K. The example is split into five overlapping macrostate windows in subdirectories <code>0</code>–<code>4</code>. Window 0 covers \(N = 0\ldots 84\); later windows continue the range. Combine the collected ln Π(N) with <code>combine-tmmc-data.py</code>. The multithreaded analogue that runs all windows in one process is <code>examples/parallel/4_parallel_tmmc_vle_methane</code>.</p>
+<p>Run from <code>examples/advanced/4_tmmc_methane_in_tobacco_667/0</code>:</p>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarloTransitionMatrix&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 200000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 200000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 100000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 5000,</div>
 <div class="line"> </div>
@@ -542,8 +543,8 @@ $(document).ready(function(){initNavTree('examples_advanced.html',''); initResiz
 <div class="line">      &quot;ExternalPressure&quot; : 36000,</div>
 <div class="line">      &quot;ChargeMethod&quot; : &quot;None&quot;,</div>
 <div class="line">      &quot;MacroStateUseBias&quot; : true,</div>
-<div class="line">      &quot;MacroStateMinimumNumberOfMolecules&quot; : 84,</div>
-<div class="line">      &quot;MacroStateMaximumNumberOfMolecules&quot; : 168</div>
+<div class="line">      &quot;MacroStateMinimumNumberOfMolecules&quot; : 0,</div>
+<div class="line">      &quot;MacroStateMaximumNumberOfMolecules&quot; : 84</div>
 <div class="line">    }</div>
 <div class="line">  ],</div>
 <div class="line"> </div>
@@ -554,7 +555,123 @@ $(document).ready(function(){initNavTree('examples_advanced.html',''); initResiz
 <div class="line">      &quot;TranslationProbability&quot; : 1.0,</div>
 <div class="line">      &quot;ReinsertionProbability&quot; : 1.0,</div>
 <div class="line">      &quot;SwapProbability&quot; : 1.0,</div>
-<div class="line">      &quot;CreateNuMberofmolecules&quot; : 120</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 10</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><h3>Thermodynamic integration: NaCl in water<a class="anchor" id="Example_advanced_5"></a></h3>
+<p>Fixed-λ thermodynamic integration of an NaCl ion pair in 300 water molecules at 298 K. Sodium is pinned at λ-bin 75 of 101; chloride is the paired component. The parallel driver that samples every λ-bin in one run is <code>examples/parallel/3_parallel_ti_nacl_in_water</code>.</p>
+<p>Run from <code>examples/advanced/5_ti_fixed_lambda_nacl_in_water</code>:</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot; : &quot;ThermodynamicIntegration&quot;,</div>
+<div class="line">  &quot;NumberOfLambdaBins&quot; : 101,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot; : 1000,</div>
+<div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 10000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 100000,</div>
+<div class="line">  &quot;PrintEvery&quot; : 5000,</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot; : [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Box&quot;,</div>
+<div class="line">      &quot;BoxLengths&quot; : [20.8, 20.8, 20.8],</div>
+<div class="line">      &quot;ExternalTemperature&quot; : 298.0,</div>
+<div class="line">      &quot;ExternalPressure&quot; : 1.0e5,</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;Ewald&quot;,</div>
+<div class="line">      &quot;VolumeMoveProbability&quot; : 0.01</div>
+<div class="line">    }</div>
+<div class="line">  ],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Components&quot; : [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;water&quot;,</div>
+<div class="line">      &quot;FugacityCoefficient&quot; : 1.0,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;RotationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 300</div>
+<div class="line">    },</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;sodium&quot;,</div>
+<div class="line">      &quot;FugacityCoefficient&quot; : 1.0,</div>
+<div class="line">      &quot;PairComponent&quot; : 2,</div>
+<div class="line">      &quot;LambdaBinIndex&quot; : 75,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 0</div>
+<div class="line">    },</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;chloride&quot;,</div>
+<div class="line">      &quot;FugacityCoefficient&quot; : 1.0,</div>
+<div class="line">      &quot;PairComponent&quot; : 1,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 0</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><h3>Reweighted histogram: methane in MFI<a class="anchor" id="Example_advanced_6"></a></h3>
+<p>Hyper-parallel tempering of methane in MFI on a \(3 \times 3\) temperature– pressure grid, with WHAM reweighting of the pooled (N, U) samples onto a fine isotherm at 300–400 K.</p>
+<p>Run from <code>examples/advanced/6_reweighted_histogram_methane_in_mfi</code>:</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot; : &quot;ReweightedHistogram&quot;,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot; : 10000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 100000,</div>
+<div class="line">  &quot;PrintEvery&quot; : 5000,</div>
+<div class="line">  &quot;ParallelTemperingSwapEvery&quot; : 10,</div>
+<div class="line">  &quot;SampleReweightingEvery&quot; : 5,</div>
+<div class="line">  &quot;ReweightingTemperatures&quot; : [300.0, 325.0, 350.0, 375.0, 400.0],</div>
+<div class="line">  &quot;ReweightingNumberOfPressures&quot; : 100,</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot; : [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Framework&quot;,</div>
+<div class="line">      &quot;Name&quot; : &quot;MFI_SI&quot;,</div>
+<div class="line">      &quot;NumberOfUnitCells&quot; : [2, 2, 2],</div>
+<div class="line">      &quot;ExternalTemperatures&quot; : [300.0, 350.0, 400.0],</div>
+<div class="line">      &quot;ExternalPressures&quot; : [1.0e4, 1.0e5, 1.0e6],</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;None&quot;</div>
+<div class="line">    }</div>
+<div class="line">  ],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Components&quot; : [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;methane&quot;,</div>
+<div class="line">      &quot;IdealGasRosenbluthWeight&quot; : 1.0,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;ReinsertionProbability&quot; : 0.5,</div>
+<div class="line">      &quot;SwapProbability&quot; : 1.0,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 0</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><h3>Reweighted histogram: methane VLE<a class="anchor" id="Example_advanced_7"></a></h3>
+<p>The same WHAM driver for bulk methane, used to locate vapour–liquid coexistence by the equal-weight criterion. The temperature ladder sits near the critical point; the run starts from a liquid-density configuration so both phases are visited.</p>
+<p>Run from <code>examples/advanced/7_reweighted_histogram_vle_methane</code>:</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot; : &quot;ReweightedHistogram&quot;,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot; : 10000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 100000,</div>
+<div class="line">  &quot;PrintEvery&quot; : 5000,</div>
+<div class="line">  &quot;ParallelTemperingSwapEvery&quot; : 10,</div>
+<div class="line">  &quot;SampleReweightingEvery&quot; : 5,</div>
+<div class="line">  &quot;ReweightingTemperatures&quot; : [155.0, 160.0, 165.0, 170.0, 175.0, 180.0, 185.0],</div>
+<div class="line">  &quot;ReweightingPressureRange&quot; : [5.0e5, 6.0e6],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot; : [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Box&quot;,</div>
+<div class="line">      &quot;BoxLengths&quot; : [30.0, 30.0, 30.0],</div>
+<div class="line">      &quot;ExternalTemperatures&quot; : [160.0, 170.0, 180.0, 186.0],</div>
+<div class="line">      &quot;ExternalPressures&quot; : [1.2e6, 2.4e6, 4.0e6],</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;None&quot;</div>
+<div class="line">    }</div>
+<div class="line">  ],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Components&quot; : [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;methane&quot;,</div>
+<div class="line">      &quot;IdealGasRosenbluthWeight&quot; : 1.0,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;ReinsertionProbability&quot; : 0.5,</div>
+<div class="line">      &quot;SwapProbability&quot; : 1.0,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 300</div>
 <div class="line">    }</div>
 <div class="line">  ]</div>
 <div class="line">}</div>

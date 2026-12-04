@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -117,7 +117,7 @@ $(document).ready(function(){initNavTree('examples_density_grids.html',''); init
 <p>This example demonstrates the generation of site-resolved density grids for a binary mixture of CO<sub>2</sub> and CH<sub>4</sub> adsorbed in IRMOF-1. By restricting the density grid calculation to selected pseudo atom types, separate probability plots are written for each interaction site. This allows adsorption behaviour to be resolved at the atomic level in multi-component systems. In this example, density grids are generated only for the pseudo atoms associated with CO<sub>2</sub>. If density grids for CH<sub>4</sub> interaction sites are also of interest, the corresponding pseudo atom name can be added to the <code>"DensityGridPseudoAtomsList"</code> to generate those probability plots as well.</p>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 1000000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 1000000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 100000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 10000,</div>
 <div class="line">  </div>

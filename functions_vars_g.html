@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -103,10 +103,28 @@ $(document).ready(function(){initNavTree('functions_vars_g.html',''); initResiza
 
 <h3><a id="index_g" name="index_g"></a>- g -</h3><ul>
 <li>gamma&#160;:&#160;<a class="el" href="structCIFReader.html#af22592d56fbfbf063c452141313287ec">CIFReader</a></li>
+<li>gelFraction&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1NetworkStatistics.html#ae7ee04d77672ee767a4d4a74ef60fe6b">PolymerLinkTable::NetworkStatistics</a></li>
 <li>generalOptions&#160;:&#160;<a class="el" href="structInputReader.html#a897016a02879dc1f7dba9d0abbb7a2b9">InputReader</a></li>
-<li>gradient&#160;:&#160;<a class="el" href="structAtom.html#aeb8d8772382196cdc4697ed58d64912f">Atom</a>, <a class="el" href="structMolecule.html#a32850edc85f6b4af856e7dec0e0fef40">Molecule</a></li>
+<li>gradient&#160;:&#160;<a class="el" href="structAtomDynamics.html#acafe99a1bcd6f5782b5e453be1302adb">AtomDynamics</a>, <a class="el" href="structChiralVolume.html#ac94ff91c596343bfe63c9c34c6823181">ChiralVolume</a>, <a class="el" href="structGroupState.html#ad9daea90b32d0f0510284e22dfbef03c">GroupState</a>, <a class="el" href="structMolecule.html#a32850edc85f6b4af856e7dec0e0fef40">Molecule</a></li>
+<li>gradientOffset&#160;:&#160;<a class="el" href="structBondedTopology.html#a6d54f20f95043320dc7db0f14b40d477">BondedTopology</a></li>
+<li>grid&#160;:&#160;<a class="el" href="structDomainDecomposition.html#a7c429f6a74f90d3b4537aad1f4ad5706">DomainDecomposition</a>, <a class="el" href="structDynamicallyCorrectedTSTFreeEnergy.html#a869f76b18553228c04d6507f733c5375">DynamicallyCorrectedTSTFreeEnergy</a></li>
+<li>gridPseudoAtomIndices&#160;:&#160;<a class="el" href="structForceFieldSettings.html#a86add50bc69dad80dfb22127ae2c00cc">ForceFieldSettings</a></li>
+<li>gridSize&#160;:&#160;<a class="el" href="structNLDFTParameters.html#aa6870958c114cbcac3e2831e47896bd0">NLDFTParameters</a></li>
+<li>groupChirality&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#af55187812d3de4f565b847fca4077ed8">PolymerLinkTable</a></li>
+<li>groupComponentIds&#160;:&#160;<a class="el" href="structComponent.html#a246cbd38e1cc26c1d0e96136dcb35b86">Component</a></li>
 <li>groupId&#160;:&#160;<a class="el" href="structAtom.html#ac1aa11fec4079c797fa1e14b6a0573ec">Atom</a></li>
-<li>growType&#160;:&#160;<a class="el" href="structComponent.html#a8a29ab25a9a8386008c8ca965cfbf520">Component</a></li>
+<li>groupIndex&#160;:&#160;<a class="el" href="structRigidBodyDofInfo.html#ac22b1d8d70863a43a46dcec6c6d22c62">RigidBodyDofInfo</a></li>
+<li>groupInitial&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#ab9990837f8567a07433e5210d7814dbe">PolymerLinkTable</a></li>
+<li>groupLastRadical&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#af9c3d2ad54d586b9d0d95264c72bbaa5">PolymerLinkTable</a></li>
+<li>groupOffset&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a77320f3e70b6702cde837702127b76fc">PolymerLinkTable</a></li>
+<li>groupRadical&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#aaf0e9a486b652950c1bd0906426ab491">PolymerLinkTable</a></li>
+<li>groups&#160;:&#160;<a class="el" href="structPolymerization_1_1ReactionEvent.html#a3e202d2ef6536b76aa916af9bebd1ea3">Polymerization::ReactionEvent</a></li>
+<li>groupsPerMolecule&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a1a6360d8a40129dd88c669d8b88d070c">PolymerLinkTable</a></li>
+<li>groupState&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a91fd64d71051bbeaf8eb2b96eaa2ef4a">PolymerLinkTable</a></li>
+<li>groupStep&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#aed458ffa5970f78ca4bcc64913a4d5e8">PolymerLinkTable</a></li>
+<li>groupType&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a54f91c05aaae7f7c877769ec92ec7f51">PolymerLinkTable</a></li>
+<li>growthOrder&#160;:&#160;<a class="el" href="structFragmentGraph.html#a78ff6f21f981fe2e6a22ab2f2c4e610c">FragmentGraph</a></li>
+<li>gurvichCap&#160;:&#160;<a class="el" href="structNitrogenBETFillingCeiling.html#acae2d3b077b14afd6f50b31918ea9c14">NitrogenBETFillingCeiling</a>, <a class="el" href="structNitrogenBETScoutPoint.html#a5d1d2f8d46699d0f25ae8834f08b183c">NitrogenBETScoutPoint</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

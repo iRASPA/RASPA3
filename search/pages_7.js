@@ -1,7 +1,5 @@
 var searchData=
 [
-  ['installing_0',['Installing',['../installing.html',1,'md_docs_2manual']]],
-  ['installing_20from_20source_1',['Installing from Source',['../installing_from_source.html',1,'installing']]],
-  ['installing_20pre_20compiled_20packages_2',['Installing pre-Compiled Packages',['../installing_binary_packages.html',1,'installing']]],
-  ['installing_20using_20conda_3',['Installing using Conda',['../installing_using_conda.html',1,'installing']]]
+  ['histogram_20reweighting_20wham_0',['Histogram reweighting (WHAM)',['../driver_reweighted_histogram.html',1,'drivers']]],
+  ['hyper_20parallel_20tempering_1',['Hyper-parallel tempering',['../driver_hyper_parallel_tempering.html',1,'drivers']]]
 ];

@@ -1,0 +1,5 @@
+<map id="IntraMolecularExclusions::forEachNonExcludedPair" name="IntraMolecularExclusions::forEachNonExcludedPair">
+<area shape="rect" id="Node000001" title="Calls &#39;function(i, j, scalingVDW, scalingCoulomb, pair14)&#39; for every non&#45;excluded pair i &lt; j of the m..." alt="" coords="5,5,193,45"/>
+<area shape="rect" id="Node000002" href="$structIntraMolecularExclusions.html#ac80ad0399e2ee01be18df8e96e3aeca7" title="The excluded partners of atom &#39;i&#39;, sorted." alt="" coords="241,5,427,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="193,23,228,23,228,28,193,28"/>
+</map>

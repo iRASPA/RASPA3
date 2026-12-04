@@ -1,0 +1,17 @@
+<map id="make_mc_move_figures.draw_members" name="make_mc_move_figures.draw_members">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,49,221,89"/>
+<area shape="poly" id="edge2_Node000001_Node000001" title=" " alt="" coords="61,49,57,39,66,30,85,24,113,22,146,25,164,32,162,37,145,30,113,27,86,29,69,34,63,40,66,47"/>
+<area shape="rect" id="Node000002" href="$namespacemake__mc__move__figures.html#a62f23f6441a472e1524f7d7699718795" title=" " alt="" coords="579,5,835,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="221,52,269,47,565,24,565,29,270,53,222,58"/>
+<area shape="rect" id="Node000003" href="$namespacemake__mc__move__figures.html#af8342133608a631574fd756e4d10473d" title=" " alt="" coords="599,55,815,80"/>
+<area shape="poly" id="edge3_Node000001_Node000003" title=" " alt="" coords="222,66,585,65,585,70,222,71"/>
+<area shape="rect" id="Node000004" href="$namespacemake__mc__move__figures.html#a62340b1875941168aabfa6166f5ff407" title=" " alt="" coords="269,107,531,132"/>
+<area shape="poly" id="edge4_Node000001_Node000004" title=" " alt="" coords="222,85,314,102,314,107,221,90"/>
+<area shape="poly" id="edge6_Node000004_Node000002" title=" " alt="" coords="425,104,493,72,578,39,610,31,611,36,579,45,495,77,427,109"/>
+<area shape="poly" id="edge9_Node000004_Node000003" title=" " alt="" coords="475,104,617,80,618,85,476,109"/>
+<area shape="rect" id="Node000005" href="$namespacemake__mc__move__figures.html#aef3522e013cf16a1bc759d65cf0488f2" title=" " alt="" coords="605,105,809,145"/>
+<area shape="poly" id="edge5_Node000004_Node000005" title=" " alt="" coords="531,119,591,120,591,125,531,124"/>
+<area shape="rect" id="Node000006" href="$namespacemake__mc__move__figures.html#af63c4960a7f43e06ee050f4cd063c7fe" title=" " alt="" coords="597,193,816,219"/>
+<area shape="poly" id="edge7_Node000004_Node000006" title=" " alt="" coords="447,130,648,187,647,192,445,135"/>
+<area shape="poly" id="edge8_Node000006_Node000006" title=" " alt="" coords="658,195,647,185,652,175,673,169,707,167,752,171,763,176,766,183,762,185,760,180,750,176,707,172,674,174,656,179,652,184,661,191"/>
+</map>

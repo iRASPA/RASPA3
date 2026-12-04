@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,35 +102,91 @@ $(document).ready(function(){initNavTree('functions_e.html',''); initResizable()
 <div class="textblock">Here is a list of all documented class members with links to the class documentation for each member:</div>
 
 <h3><a id="index_e" name="index_e"></a>- e -</h3><ul>
-<li>ElectricConstant&#160;:&#160;<a class="el" href="structUnits.html#a06af164e3dc7103345a1a01023a75e80">Units</a></li>
-<li>ElectricFieldConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a3ccc6364c2ae50611cf94261dd3158fb">Units</a></li>
-<li>ElectricPotentialConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a95a74af9d2a507d38079c9d393d76c89">Units</a></li>
-<li>ElectronicChargeUnit&#160;:&#160;<a class="el" href="structUnits.html#a9dd698250e8fc12ec81fc2c56f57cb2b">Units</a></li>
-<li>EnergyConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#ae31e01c2ebfc8a50ed5fbc72d5fbecc5">Units</a></li>
+<li>effectiveCycleRank&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1NetworkStatistics.html#a47acd6038ee85b71ffd5471e318db874">PolymerLinkTable::NetworkStatistics</a></li>
+<li>effectiveSamples&#160;:&#160;<a class="el" href="structReweightedIsothermPoint.html#a2777470e2950ec74691b8a94c1a14e77">ReweightedIsothermPoint</a></li>
+<li>eigenvalues&#160;:&#160;<a class="el" href="structNormalModesResult.html#a0e3fd2c7673fd99e3b521e0421602091">NormalModesResult</a>, <a class="el" href="structPhononModes.html#a72465e7b3465268a5d466295947202ad">PhononModes</a>, <a class="el" href="structPropertyMoleculeShape_1_1Descriptors.html#ab3d12c899135431e0cfccdd8b8476dd7">PropertyMoleculeShape::Descriptors</a></li>
+<li>eigenvectors&#160;:&#160;<a class="el" href="structNormalModesResult.html#a622081004863459758f903a12817e772">NormalModesResult</a></li>
+<li>empty()&#160;:&#160;<a class="el" href="structCrossLinkTable.html#ae8c5c6b58429a50babcc4c882b08aab1">CrossLinkTable</a>, <a class="el" href="structPolymerLinkTable.html#ae2ed13878e346712b12ec6730d2950ef">PolymerLinkTable</a></li>
+<li>enabled()&#160;:&#160;<a class="el" href="structCrossLinkTable.html#a8dd2c52aa6f1923713c51086ad432313">CrossLinkTable</a>, <a class="el" href="structMCCellList.html#a15b4e7cfdb56d2038a8c60c6837262c0">MCCellList</a></li>
+<li>endOfSweep()&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#a7fea32f9e167618cebaae9fcd85788ed">ReplicaRoundTrips</a></li>
+<li>EndToEnd&#160;:&#160;<a class="el" href="structPropertyPolymerChains.html#a8a22ada53ec33b5821fe4d40883eb4c6ab7fd961d16641969950ffcc619953654">PropertyPolymerChains</a></li>
+<li>endToEndBinWidth&#160;:&#160;<a class="el" href="structMoleculePropertiesSettings.html#ab3164ebba546fe6b0ca162ef4effab0d">MoleculePropertiesSettings</a></li>
+<li>endToEndRange&#160;:&#160;<a class="el" href="structMoleculePropertiesSettings.html#a159371f2dc50f1e5616c9e690bdf97f1">MoleculePropertiesSettings</a></li>
+<li>endToEndRangePerComponent&#160;:&#160;<a class="el" href="structPropertyMoleculeProperties.html#a8ea781b9ab37c5ea3abc536223301a77">PropertyMoleculeProperties</a></li>
+<li>endToEndSquared&#160;:&#160;<a class="el" href="structEndToEndRelaxationTimes.html#ac335dd080503c09695643f6935b01734">EndToEndRelaxationTimes</a></li>
+<li>EndToEndSquared&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction.html#abafab6fe9819a8b2904d5fc9d83f8941a04e03283fa9dc1ee844c98033127190c">PropertyEndToEndAutoCorrelationFunction</a>, <a class="el" href="structPropertyMoleculeBackbone.html#aa80205d11cf4d2448c82ec4f0097c209a2ceb684dcf130bf847fb862a192e95c5">PropertyMoleculeBackbone</a>, <a class="el" href="structPropertyMoleculeShape.html#ac2bde830fbd0752e4c8f1392a513274aa3e95a619bd5a3d206b49a6b21c6fb64a">PropertyMoleculeShape</a>, <a class="el" href="structPropertyPolymerChains.html#a8a22ada53ec33b5821fe4d40883eb4c6addde53f700bf3e893cd4f6259c06b252">PropertyPolymerChains</a></li>
+<li>endToEndSquaredACF&#160;:&#160;<a class="el" href="structEndToEndAutoCorrelationFunctionData.html#a55f55622a927fdb13c3b3a77ac60cb03">EndToEndAutoCorrelationFunctionData</a></li>
+<li>energies&#160;:&#160;<a class="el" href="structCMAPMap.html#a71c9e7250c9f08833a4eb47d9c963de9">CMAPMap</a></li>
+<li>energy&#160;:&#160;<a class="el" href="structEnergyDuDlambda.html#a517c49fab17043b189919158ced24834">EnergyDuDlambda</a>, <a class="el" href="structReweightedHistogram_1_1Sample.html#aa753b286806613f9079904c2505f8225">ReweightedHistogram::Sample</a></li>
+<li>EnergyDuDlambda()&#160;:&#160;<a class="el" href="structEnergyDuDlambda.html#a4c07f5846856f4bcb6d77446d14022a1">EnergyDuDlambda</a></li>
 <li>energyOverlapCriteria&#160;:&#160;<a class="el" href="structForceField.html#a1de969f26e26bbafc6ce6711bef75bb9">ForceField</a></li>
 <li>energyPressureComputation&#160;:&#160;<a class="el" href="structMCMoveCpuTime.html#a3ba10e6d15880f86fb274f21912ec612">MCMoveCpuTime</a></li>
-<li>EnergyToEV&#160;:&#160;<a class="el" href="structUnits.html#ab06b1f8f587a757809ad47057cae9e87">Units</a></li>
-<li>EnergyToKCalPerMol&#160;:&#160;<a class="el" href="structUnits.html#af2712feace8de6eb56dddef5c3bd1491">Units</a></li>
-<li>EnergyToKelvin&#160;:&#160;<a class="el" href="structUnits.html#a6d2413acb358697a3441789db70417bb">Units</a></li>
-<li>EnergyToKJPerMol&#160;:&#160;<a class="el" href="structUnits.html#a1274ad5a447d4c8e8f04598dc4d7f60e">Units</a></li>
-<li>EnergyUnit&#160;:&#160;<a class="el" href="structUnits.html#a6fb196425dd5f5be841cc293281eda9f">Units</a></li>
-<li>EnthalpyConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a20ec87dc12cebe8736b9b4ec3813ed0d">Units</a></li>
+<li>energyStatusSampleDue()&#160;:&#160;<a class="el" href="structMolecularDynamicsSpatialDecomposition.html#a36d90a17eeb352d4b2498212e7bc8ee4">MolecularDynamicsSpatialDecomposition</a></li>
+<li>engines&#160;:&#160;<a class="el" href="structMolecularDynamicsSpatialDecomposition.html#a18756f5d01b7565fd6e3b6e0594c0f51">MolecularDynamicsSpatialDecomposition</a></li>
+<li>engineSeconds&#160;:&#160;<a class="el" href="structSpatialDecompositionForceEngine_1_1Validation.html#ade4ba3e87fa44f4f62528666ad1a18c0">SpatialDecompositionForceEngine::Validation</a></li>
+<li>enqueue()&#160;:&#160;<a class="el" href="classDeviceBonded.html#a287c3221ca3bd25a6a627b4903043b85">DeviceBonded</a>, <a class="el" href="classDeviceMesh.html#a587105422e98f22f5db7c1eced430630">DeviceMesh</a>, <a class="el" href="classDevicePolymerOverlay.html#aad69a8beb860b386d5296a0389b5e316">DevicePolymerOverlay</a></li>
+<li>enqueueFirstHalf()&#160;:&#160;<a class="el" href="classDeviceResident.html#a7439aec5f5f388078428edc83a87e61d">DeviceResident</a></li>
+<li>enqueuePack()&#160;:&#160;<a class="el" href="classDeviceResident.html#a0561fcc707e729fc03564acd846c1761">DeviceResident</a></li>
+<li>enqueueRead()&#160;:&#160;<a class="el" href="classDeviceBonded.html#a46048a9cad973b0934b59b13c470bd2f">DeviceBonded</a>, <a class="el" href="classDeviceMesh.html#a7added2bcf31a917e34fc6b5272194f0">DeviceMesh</a>, <a class="el" href="classDevicePolymerOverlay.html#ad5b1dfca2752414d961a22441ba15585">DevicePolymerOverlay</a></li>
+<li>enqueueScale()&#160;:&#160;<a class="el" href="classDeviceResident.html#a817f5bc109e2b112d381cd4c6443ee5a">DeviceResident</a></li>
+<li>enqueueSecondHalf()&#160;:&#160;<a class="el" href="classDeviceResident.html#afb3238ea00b1874027b39a4db09ab53b">DeviceResident</a></li>
+<li>ensureEngines()&#160;:&#160;<a class="el" href="structMolecularDynamicsSpatialDecomposition.html#a04d470abb97b0f9f363151ef453d0e6e">MolecularDynamicsSpatialDecomposition</a></li>
+<li>ensurePair14Table()&#160;:&#160;<a class="el" href="structForceField.html#a21d5b7d4c866d5023538ede09551fe27">ForceField</a></li>
+<li>epsilon4&#160;:&#160;<a class="el" href="structLennardJonesPair.html#a63da6297feaff6525211f4982d2aeb62">LennardJonesPair</a></li>
 <li>equationOfState&#160;:&#160;<a class="el" href="structEquationOfState.html#a3ba390021f69b0511144725495a96f6b">EquationOfState</a></li>
 <li>EquationOfState()&#160;:&#160;<a class="el" href="structEquationOfState.html#a03dc3da0d5bc8498d2799783577e64d3">EquationOfState</a></li>
 <li>equilibrate()&#160;:&#160;<a class="el" href="structMolecularDynamics.html#a0c76b495fc4b4074197a065411a6a446">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a7fa73a748a4381791ca50fac039228bc">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#ad842db42f074e450f80210fb0bce9aa2">MonteCarloTransitionMatrix</a></li>
-<li>equilibratedMoleculeRandomInBox()&#160;:&#160;<a class="el" href="structComponent.html#a9870bc11b66b9b2ef70ed3b7c45f4963">Component</a></li>
-<li>estimation&#160;:&#160;<a class="el" href="structMolecularDynamics.html#af77fbdf4654c54ec3f0b1efdacfba8e7">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a51ab0b9d8286781620be48c38d5e036a">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a1ece1bc94cbc7d79ad68df30fbd32130">MonteCarloTransitionMatrix</a></li>
-<li>EvToKelvin&#160;:&#160;<a class="el" href="structUnits.html#a3156a773ceeaba1e17fc5eb1966a63e0">Units</a></li>
-<li>EvToKJPerMol&#160;:&#160;<a class="el" href="structUnits.html#a21d18659d7fd0b60d6cba1fa4292f585">Units</a></li>
+<li>equilibratedIdealGasConformation()&#160;:&#160;<a class="el" href="structSystem.html#a5258b412aaf92cae5dec34afbd28a6d1">System</a></li>
+<li>equilibratedIdealGasMoleculeRandomInBox()&#160;:&#160;<a class="el" href="structSystem.html#a87478edcdf163c4ff8f9d83ba83625bd">System</a></li>
+<li>eraseAtomTags()&#160;:&#160;<a class="el" href="structSystem.html#a3add584e8284d9917c1eda82aa4e75f7">System</a></li>
+<li>errorString()&#160;:&#160;<a class="el" href="structCUDAApi.html#af23f13054156410158ea4668bddc3045">CUDAApi</a></li>
+<li>estimateRelaxationTimes()&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction.html#a938f915f612b67ee1783b6eff398245e">PropertyEndToEndAutoCorrelationFunction</a></li>
+<li>estimation&#160;:&#160;<a class="el" href="structMolecularDynamics.html#af77fbdf4654c54ec3f0b1efdacfba8e7">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a51ab0b9d8286781620be48c38d5e036a">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a1ece1bc94cbc7d79ad68df30fbd32130">MonteCarloTransitionMatrix</a>, <a class="el" href="structThermodynamicIntegration.html#a673d267bb56101a9c99f9034467db897">ThermodynamicIntegration</a></li>
+<li>evaluate()&#160;:&#160;<a class="el" href="structCMAPMap.html#acc3cdda8e4862cc95d1d40a2e9292220">CMAPMap</a>, <a class="el" href="structEwaldRealSpaceTable.html#a021f1ac996002dc3949b51fc4a382591">EwaldRealSpaceTable</a></li>
+<li>EventChannel&#160;:&#160;<a class="el" href="structDcTSTTransmissionAccumulator.html#a2a03df376b029c49fea8e1d4b927fa90">DcTSTTransmissionAccumulator</a></li>
+<li>eventFrameEvery&#160;:&#160;<a class="el" href="structPolymerizationSettings.html#a100edba63af721bbd848c58e1c396c41">PolymerizationSettings</a></li>
+<li>eventFrames&#160;:&#160;<a class="el" href="structPolymerization.html#afb6c097c946f73f18dad34a75a87b6d4">Polymerization</a></li>
+<li>eventFreeCappedFraction&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult.html#ad9b8802bbc1db8a754b0883422f11c5b">DynamicallyCorrectedTST::TransmissionResult</a></li>
+<li>eventFreeCappedSpeed&#160;:&#160;<a class="el" href="structDcTSTTransmissionAccumulator.html#ad80f9804215cf39811a84da104cfcf62">DcTSTTransmissionAccumulator</a></li>
+<li>eventLogs&#160;:&#160;<a class="el" href="structPolymerization.html#aa6d3731c91251305961e7d3af343d2a7">Polymerization</a></li>
+<li>eventOrders&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult.html#af779333e60268500fc44189ff9413ce6">DynamicallyCorrectedTST::TransmissionResult</a></li>
+<li>eventRecord()&#160;:&#160;<a class="el" href="structPolymerization.html#ae6aea409fb423edb52e4ba6ec14841e2">Polymerization</a></li>
 <li>ewald_exclusion&#160;:&#160;<a class="el" href="structRunningEnergy.html#a1d9f3b4cae89901cf24ed95a44ffca5a">RunningEnergy</a></li>
 <li>ewald_fourier&#160;:&#160;<a class="el" href="structRunningEnergy.html#a0aa210c5412497097cfcf51984172d97">RunningEnergy</a></li>
 <li>ewald_self&#160;:&#160;<a class="el" href="structRunningEnergy.html#ad1742a91c5a77ab8fb8b03800459f9d6">RunningEnergy</a></li>
 <li>EwaldAlpha&#160;:&#160;<a class="el" href="structForceField.html#a61deecd944a3183174fca841b751128f">ForceField</a></li>
 <li>ewaldFourier()&#160;:&#160;<a class="el" href="structRunningEnergy.html#a11b8beaf8eaa250603b85e573f99ce4f">RunningEnergy</a></li>
+<li>ewaldIntraCoulombCompensationEnergy()&#160;:&#160;<a class="el" href="structSystem.html#a2be92c3eb19235b50688d8b3aa8476c0">System</a></li>
+<li>ewaldMoveChargeDerivative()&#160;:&#160;<a class="el" href="structSystem.html#a65f95e2c5c227cbc97512873e1fb2f7c">System</a></li>
+<li>ewaldMoveNetCharge()&#160;:&#160;<a class="el" href="structSystem.html#ad646badbe3a58031843f3a0a3b6c9edf">System</a></li>
 <li>EwaldPrecision&#160;:&#160;<a class="el" href="structForceField.html#a299fec43ce18f393c247d16d34e956fa">ForceField</a></li>
-<li>excludedIntraCoulomb&#160;:&#160;<a class="el" href="structFramework.html#ac42912bbd546cbd5dc40c13766e3f304">Framework</a></li>
+<li>ewaldRealSpaceTable&#160;:&#160;<a class="el" href="structForceField.html#a8b20d01222ab46a1127b34851ae8aff9">ForceField</a></li>
+<li>exact()&#160;:&#160;<a class="el" href="structEwaldRealSpaceTable.html#a83b6e08d69ed274ed8dcc1f1c902c31b">EwaldRealSpaceTable</a></li>
+<li>excessMolecules()&#160;:&#160;<a class="el" href="structPropertyLoading.html#aa6b44f336993532a0f442cc7b8eba992">PropertyLoading</a></li>
+<li>excessPressureIsStale&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#a0f7d7631185dd7296a2c48350dc0a13c">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#adb30b8d849a56f7dde163be3ca11461f">ParallelTempering</a>, <a class="el" href="structReweightedHistogram.html#a768ed874777aa54a3e0174175eb8f275">ReweightedHistogram</a></li>
+<li>excessReferenceVolume&#160;:&#160;<a class="el" href="structPropertyLoading.html#af40953504ddca1858a649882cec7aa23">PropertyLoading</a></li>
+<li>exchangeAccepted&#160;:&#160;<a class="el" href="structParallelThermodynamicIntegration.html#a2a6aa5385dbf666de2f030b17e3b0180">ParallelThermodynamicIntegration</a></li>
+<li>exchangeAcceptedPerPair&#160;:&#160;<a class="el" href="structParallelThermodynamicIntegration.html#aae32864c77b22d469323416825e5bc1b">ParallelThermodynamicIntegration</a></li>
+<li>exchangeAtomTags()&#160;:&#160;<a class="el" href="structSystem.html#a32312cabe3da455fa671d3db4945a261">System</a></li>
+<li>exchangeAttempts&#160;:&#160;<a class="el" href="structParallelThermodynamicIntegration.html#ad3f69ddcc27520be9e705aefd8a35471">ParallelThermodynamicIntegration</a></li>
+<li>exchangeAttemptsPerPair&#160;:&#160;<a class="el" href="structParallelThermodynamicIntegration.html#ae77ef793b8773c908a342377c248ecf3">ParallelThermodynamicIntegration</a></li>
+<li>exchangeConfiguration()&#160;:&#160;<a class="el" href="structSystem.html#aa18958da25c92770b0d9bd18e1e0522b">System</a></li>
+<li>exchangeMolecule()&#160;:&#160;<a class="el" href="structSystem.html#a506c1346957f14de2ebe85241aaa7d0f">System</a></li>
+<li>exchangeSweeps&#160;:&#160;<a class="el" href="structParallelThermodynamicIntegration.html#a50e5143fac4c1865a5ebcecae31696c2">ParallelThermodynamicIntegration</a></li>
+<li>excludeIntra12Interactions&#160;:&#160;<a class="el" href="structFramework.html#ad66f777f26af83282e8ba3866390af39">Framework</a></li>
+<li>exclusionChargeProductSum&#160;:&#160;<a class="el" href="structBondedTopology.html#a9cbbf5cf7870535813fd94887ccfc72e">BondedTopology</a></li>
+<li>exclusionPartners&#160;:&#160;<a class="el" href="structBondedTopology.html#a122c90874a6432f634279f3d4dd70f6a">BondedTopology</a></li>
+<li>exclusions&#160;:&#160;<a class="el" href="structCrossLinkTether.html#adc0f3a2a3060a2f0a9bd9664dba4a8e9">CrossLinkTether</a></li>
+<li>exclusionStart&#160;:&#160;<a class="el" href="structBondedTopology.html#a60afa9c701900d1c8a02b844bebb5dda">BondedTopology</a></li>
+<li>exclusionStrain&#160;:&#160;<a class="el" href="structDeviceBondedResults.html#a934532b8a24a034966f22713e41459c5">DeviceBondedResults</a></li>
+<li>expandDefinedAtomsToUnitCell()&#160;:&#160;<a class="el" href="structCIFReader.html#aba0c12f5d65242b74a5a73b9868d4c1d">CIFReader</a></li>
+<li>exponent&#160;:&#160;<a class="el" href="structNitrogenBETPreIsothermFit.html#a946a8061ede506a7a0652f0c6c4a80d6">NitrogenBETPreIsothermFit</a></li>
+<li>exponentialFit&#160;:&#160;<a class="el" href="structRelaxationTimeEstimates.html#aa39c040812ef07c701f9315ef2add346">RelaxationTimeEstimates</a></li>
 <li>externalFieldCharge&#160;:&#160;<a class="el" href="structRunningEnergy.html#a81c9a92f8b5c449dd1da819eb404207f">RunningEnergy</a></li>
+<li>externalFieldGridDimensions()&#160;:&#160;<a class="el" href="structInterpolationEnergyGrid.html#ac39abfbe0d9cb70fefc5b941926809f9">InterpolationEnergyGrid</a></li>
 <li>externalFieldVDW&#160;:&#160;<a class="el" href="structRunningEnergy.html#a8f50572c04bc302d0f14b2867e0ecb95">RunningEnergy</a></li>
+<li>externalRates&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST.html#a4b6f2f8770f0571200730c72d50bfddd">DynamicallyCorrectedTST</a></li>
+<li>extraExclusions&#160;:&#160;<a class="el" href="structCellList.html#a3112359f0cf8dc5a5f8dbac63a145fa4">CellList</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

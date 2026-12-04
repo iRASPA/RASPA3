@@ -1,5 +1,5 @@
 <map id="EnergyInter" name="EnergyInter">
-<area shape="rect" id="Node000001" title=" " alt="" coords="46,152,143,177"/>
-<area shape="rect" id="Node000002" href="$structPotentials_1_1EnergyFactor.html" title="Represents an energy factor with energy and its derivative with respect to lambda." alt="" coords="5,5,184,31"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="97,45,97,152,92,152,92,45"/>
+<area shape="rect" id="Node000001" title=" " alt="" coords="29,152,126,177"/>
+<area shape="rect" id="Node000002" href="$structEnergyDuDlambda.html" title="Stores an energy term together with its thermodynamic&#45;integration derivative dU/dlambda." alt="" coords="5,5,149,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="80,45,80,152,75,152,75,45"/>
 </map>

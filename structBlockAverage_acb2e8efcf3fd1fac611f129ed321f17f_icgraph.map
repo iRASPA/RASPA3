@@ -1,0 +1,15 @@
+<map id="BlockAverage::filled" name="BlockAverage::filled">
+<area shape="rect" id="Node000001" title=" " alt="" coords="756,63,907,88"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html#a31c31d210333226d0ef402f8a77bfaf9" title=" " alt="" coords="528,37,708,63"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="742,67,708,63,708,58,742,62"/>
+<area shape="rect" id="Node000003" href="$structBlockAverage.html#a457bc83ad93f0a22ddd607cc15118dbe" title=" " alt="" coords="301,63,480,88"/>
+<area shape="poly" id="edge7_Node000001_Node000003" title=" " alt="" coords="742,78,480,78,480,73,742,73"/>
+<area shape="poly" id="edge2_Node000002_Node000002" title=" " alt="" coords="656,28,646,19,618,16,595,18,583,23,581,28,587,36,583,39,576,29,579,19,594,13,618,11,648,14,659,23"/>
+<area shape="poly" id="edge3_Node000002_Node000003" title=" " alt="" coords="515,64,480,68,480,63,514,59"/>
+<area shape="rect" id="Node000004" href="$structBlockAverage.html#a9572f99bc9081b804661631876bd56e4" title="Overall average together with its confidence&#45;interval error." alt="" coords="43,5,215,31"/>
+<area shape="poly" id="edge4_Node000003_Node000004" title=" " alt="" coords="322,62,253,46,193,33,194,28,254,41,324,57"/>
+<area shape="rect" id="Node000005" href="$structPropertyGibbsWidom.html#af25397111ea0e6ab1cc0a088811a8764" title="Each term from the blocks where it is defined (their zero stand&#45;in was mixed into the error)." alt="" coords="35,55,223,95"/>
+<area shape="poly" id="edge5_Node000003_Node000005" title=" " alt="" coords="287,78,223,78,223,73,287,73"/>
+<area shape="rect" id="Node000006" href="$structPropertyWidom.html#ab568680b2c3592c98861972024e1a166" title=" " alt="" coords="5,119,253,159"/>
+<area shape="poly" id="edge6_Node000003_Node000006" title=" " alt="" coords="325,94,212,122,211,117,324,89"/>
+</map>

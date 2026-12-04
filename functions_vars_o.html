@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,16 +102,36 @@ $(document).ready(function(){initNavTree('functions_vars_o.html',''); initResiza
 <div class="textblock">Here is a list of all documented variables with links to the class documentation for each member:</div>
 
 <h3><a id="index_o" name="index_o"></a>- o -</h3><ul>
+<li>occupancy&#160;:&#160;<a class="el" href="structDcTSTOccupancyState.html#abda5c83524710c7707b39debf49e88c0">DcTSTOccupancyState</a>, <a class="el" href="structDcTSTWindowState.html#af9c9f4256d1249fb23a61b2cb5c0a122">DcTSTWindowState</a>, <a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult_1_1Hybrid.html#a9b3bf22825acec59aa14d1543013a5a9">DynamicallyCorrectedTST::TransmissionResult::Hybrid</a></li>
+<li>occupancyPairs&#160;:&#160;<a class="el" href="structDcTSTPilotAccumulator.html#a457ae5862f169538cadec299ce112c48">DcTSTPilotAccumulator</a></li>
+<li>occupancyRateInputs&#160;:&#160;<a class="el" href="structDcTSTSettings.html#a2f014db93270bb2241058fc0fa926e43">DcTSTSettings</a></li>
+<li>occupancyStates&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST.html#a913805415519ad4461ab633948f69ce9">DynamicallyCorrectedTST</a></li>
+<li>occupancyWeights&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST.html#a5a21b36731f6d9722f6cd87e65b5c3e7">DynamicallyCorrectedTST</a></li>
+<li>offsets&#160;:&#160;<a class="el" href="structIntraMolecularExclusions.html#a80b630f96af7ff72d7a21564a79a3df0">IntraMolecularExclusions</a></li>
 <li>omitEwaldFourier&#160;:&#160;<a class="el" href="structForceField.html#a769468a3667a1d4b214cb026cdea9b69">ForceField</a></li>
 <li>omitInterInteractions&#160;:&#160;<a class="el" href="structForceField.html#af63e6ecb8544061747929b9388bd0258">ForceField</a></li>
 <li>omitInterPolarization&#160;:&#160;<a class="el" href="structForceField.html#a1c4b5e8c34a59973511e75f31e5964fa">ForceField</a></li>
-<li>optimizeMCMovesEvery&#160;:&#160;<a class="el" href="structInputReader.html#a00b5950cf2cf48e73ce5a75f0fe03cc9">InputReader</a>, <a class="el" href="structMolecularDynamics.html#ab028def70a530ddf588dbb171dceab5c">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a72b356e99a4ec690dc94ca8c07cb8671">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#aa474b5c81f1ecb3cab165653d3a798ee">MonteCarloTransitionMatrix</a></li>
-<li>options&#160;:&#160;<a class="el" href="structForceField.html#a6561a601c79b0ca30d6085de530b4767">ForceField</a></li>
-<li>orientation&#160;:&#160;<a class="el" href="structMolecule.html#a25047005ac17f124901439c934802a58">Molecule</a></li>
-<li>orientationGradient&#160;:&#160;<a class="el" href="structMolecule.html#a6cd35d0b8b331cde3ad46d7784b949b4">Molecule</a></li>
-<li>orientationMomentum&#160;:&#160;<a class="el" href="structMolecule.html#a8ec3acbe8159b3a8ffc1fb80d2ac5258">Molecule</a></li>
-<li>outputJsonFileNames&#160;:&#160;<a class="el" href="structMolecularDynamics.html#ad5f61e1fbc534d906e5da3c3fd120485">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a1601036a196c622afe9aa215648458df">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a6bd930d8925dda7ad46c4061b80b339b">MonteCarloTransitionMatrix</a></li>
-<li>outputJsons&#160;:&#160;<a class="el" href="structMolecularDynamics.html#ab196083e67226586f7b2f000ab2e6d0c">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a31d4e8e878b9a10f08bfa7a29f345d56">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a512985cac962f3ca04dea04953c1c360">MonteCarloTransitionMatrix</a></li>
+<li>oneOverE&#160;:&#160;<a class="el" href="structRelaxationTimeEstimates.html#a160d8fb3d19b53222befe7f620953a5e">RelaxationTimeEstimates</a></li>
+<li>optimizeMCMovesEvery&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#a256c9c840fad72eb426405532f44dd8b">HyperParallelTempering</a>, <a class="el" href="structInputReader.html#a00b5950cf2cf48e73ce5a75f0fe03cc9">InputReader</a>, <a class="el" href="structMolecularDynamics.html#ab028def70a530ddf588dbb171dceab5c">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a72b356e99a4ec690dc94ca8c07cb8671">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#aa474b5c81f1ecb3cab165653d3a798ee">MonteCarloTransitionMatrix</a>, <a class="el" href="structParallelTempering.html#a94d3e1cabb7b1c792ce23fcb99a42478">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#a05f215894cb5614a721224e6055921d0">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a7198a91ba01074b4aa2d291457d0ce46">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#ae49a00267100f11a477a3d176f9a38c0">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#afbb0d5714da4c5a75e231628f13735ff">ReweightedHistogram</a>, <a class="el" href="structSimulationSchedule.html#a6d2650fdec51708f975b6cfa02286669">SimulationSchedule</a>, <a class="el" href="structThermodynamicIntegration.html#a81a7255c62f61a46a85b47d62ec486b4">ThermodynamicIntegration</a></li>
+<li>options&#160;:&#160;<a class="el" href="structForceField.html#a6561a601c79b0ca30d6085de530b4767">ForceField</a>, <a class="el" href="structForceFieldSettings.html#a6a8edae1cf902f00160e2831f6b4034e">ForceFieldSettings</a></li>
+<li>order&#160;:&#160;<a class="el" href="structClusterPairKernel_1_1Domain.html#a2526418d3b3539439d3114ebff3c9a21">ClusterPairKernel&lt; Real &gt;::Domain</a>, <a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult_1_1EventOrder.html#a1156780743185e4a14769e4619abb7f7">DynamicallyCorrectedTST::TransmissionResult::EventOrder</a></li>
+<li>orientation&#160;:&#160;<a class="el" href="structGroupState.html#a4914346a2a78b259e14fb202cb65e153">GroupState</a>, <a class="el" href="structMolecule.html#a25047005ac17f124901439c934802a58">Molecule</a></li>
+<li>orientationGradient&#160;:&#160;<a class="el" href="structGroupState.html#a75fecb7c0fe44dfb13a05766b4a353a8">GroupState</a>, <a class="el" href="structMolecule.html#a6cd35d0b8b331cde3ad46d7784b949b4">Molecule</a></li>
+<li>orientationMomentum&#160;:&#160;<a class="el" href="structGroupState.html#a1650d0b7212d8e1aa38ec8c1e01873d3">GroupState</a>, <a class="el" href="structMolecule.html#a8ec3acbe8159b3a8ffc1fb80d2ac5258">Molecule</a></li>
+<li>orientationRejections&#160;:&#160;<a class="el" href="structPolymerization.html#a15f29ff9eff24f6ff878b1ef08aa7786">Polymerization</a></li>
+<li>orientationTemperature&#160;:&#160;<a class="el" href="structReactionRule.html#a71f1b160dd887d6cecd1d5c1d23f5751">ReactionRule</a></li>
+<li>origin&#160;:&#160;<a class="el" href="structClusterPairKernel_1_1Domain.html#a1422faf03692689bb483be7518b8dba8">ClusterPairKernel&lt; Real &gt;::Domain</a>, <a class="el" href="structDcTSTCageLattice.html#afdc7b7213d292603ed1745a34b4bb4d0">DcTSTCageLattice</a></li>
+<li>orthorhombic&#160;:&#160;<a class="el" href="structMCCellList.html#a27e8de51364845b0bc66272e6ab68e4c">MCCellList</a></li>
+<li>outputJson&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#ac8ca586bef76a8900eae97aaea95bf5a">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#a40855241986ad0b799513cb818083bb7">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#af6decf6fe4f9fdcfd8f3d567ecfe9df3">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a26a0f74fb0f72a65fc8d331efdb22bc4">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#ac705c686e80ba5fcadc3b6e76f1a2395">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#ad354d118fdc5f1b9a46014c7c1a689a2">ReweightedHistogram</a></li>
+<li>outputJsonFileName&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#a2be11f36eb3e06202b785de79b3ec4ad">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#a12125355bf2768701c0cc1e209f2be21">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#a56ec9cfa5546133d41dad913733a4396">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a6a61c8374f143e23a4993935bde1f185">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#aca04049659352d4e522fcf724479f408">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a4179414b5adc792a1e6f24bb834bfb71">ReweightedHistogram</a></li>
+<li>outputJsonFileNames&#160;:&#160;<a class="el" href="structMolecularDynamics.html#ad5f61e1fbc534d906e5da3c3fd120485">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a1601036a196c622afe9aa215648458df">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a6bd930d8925dda7ad46c4061b80b339b">MonteCarloTransitionMatrix</a>, <a class="el" href="structThermodynamicIntegration.html#a93d633645433eb93a944229ee90b02c7">ThermodynamicIntegration</a></li>
+<li>outputJsons&#160;:&#160;<a class="el" href="structMolecularDynamics.html#ab196083e67226586f7b2f000ab2e6d0c">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a31d4e8e878b9a10f08bfa7a29f345d56">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a512985cac962f3ca04dea04953c1c360">MonteCarloTransitionMatrix</a>, <a class="el" href="structThermodynamicIntegration.html#acb65ab54c3273fc669defed7f4210fc6">ThermodynamicIntegration</a></li>
+<li>outputMutex&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#ae76700615c640c947bbad90068f2e634">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#a23cc71143866537da133238398ff256f">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#a6bef43651843357a99fa3400aaf6bd80">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a1fd9eaa2109f09a5857a95b5408edf5f">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#a8d220928247b0bd51381880d73ab2708">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a38f3b61a399ace13b63a4b6a0cb2e582">ReweightedHistogram</a></li>
+<li>outsideChain&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a3c7ab902a1061c8ebf44dfe2177cf284">TransitionMatrix</a></li>
+<li>overlap&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy_1_1ProfileResult.html#a6bf60dbd8546a0b0728eebaafee4cf85">DynamicallyCorrectedTSTFreeEnergy::ProfileResult</a></li>
+<li>overlapDefined&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy_1_1ProfileResult.html#ad2bae85031db775d07e27129cd94a9f8">DynamicallyCorrectedTSTFreeEnergy::ProfileResult</a></li>
+<li>overlapMatrix&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy_1_1ProfileResult.html#a02b866ca7ffd8ee98a3593ff7fbb41bf">DynamicallyCorrectedTSTFreeEnergy::ProfileResult</a></li>
+<li>ownedAtoms&#160;:&#160;<a class="el" href="structCellList_1_1DomainLists.html#a644545437a5de7677ced0aad8093b778">CellList::DomainLists</a></li>
 <li>oxidationState&#160;:&#160;<a class="el" href="structPseudoAtom.html#a2aafb0d3e85279047ec62b3c41a2e797">PseudoAtom</a></li>
 </ul>
 </div><!-- contents -->

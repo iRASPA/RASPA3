@@ -1,4 +1,4 @@
 var module_mc__moves__move__types =
 [
-    [ "Move", "structMove.html", null ]
+    [ "Move", "structMove.html", "structMove" ]
 ];

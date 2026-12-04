@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -111,6 +111,10 @@ Functions</h2></td></tr>
 <tr class="memitem:a21a9a1b643d4f71b5a9452d633b17cb3" id="r_a21a9a1b643d4f71b5a9452d633b17cb3"><td class="memItemLeft" align="right" valign="top">std::optional&lt; <a class="el" href="structRunningEnergy.html">RunningEnergy</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#a21a9a1b643d4f71b5a9452d633b17cb3">MC_Moves::hybridMCMove</a> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;system)</td></tr>
 <tr class="memdesc:a21a9a1b643d4f71b5a9452d633b17cb3"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs a hybrid Monte Carlo move on the system.  <br /></td></tr>
 <tr class="separator:a21a9a1b643d4f71b5a9452d633b17cb3"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abb779f664fac133d0fa208a178b215d0" id="r_abb779f664fac133d0fa208a178b215d0"><td class="memItemLeft" align="right" valign="top"><a id="abb779f664fac133d0fa208a178b215d0" name="abb779f664fac133d0fa208a178b215d0"></a>
+std::string&#160;</td><td class="memItemRight" valign="bottom"><b>MC_Moves::hybridMCForceEngineReport</b> (const <a class="el" href="structSystem.html">System</a> &amp;system)</td></tr>
+<tr class="memdesc:abb779f664fac133d0fa208a178b215d0"><td class="mdescLeft">&#160;</td><td class="mdescRight">Status and timings of the force engine used by the hybrid MC move of the system (empty when none is used). <br /></td></tr>
+<tr class="separator:abb779f664fac133d0fa208a178b215d0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

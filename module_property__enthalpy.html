@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,15 +101,59 @@ $(document).ready(function(){initNavTree('module_property__enthalpy.html',''); i
 <div class="header">
   <div class="summary">
 <a href="#classes">Classes</a> &#124;
+<a href="#func-members">Functions</a> &#124;
 <a href="#files">Files</a>  </div>
   <div class="headertitle"><div class="title">property_enthalpy Module Reference</div></div>
 </div><!--header-->
 <div class="contents">
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="exports" name="exports"></a>
+Exported Modules</h2></td></tr>
+<tr class="memitem:property_block_average" id="r_property_block_average"><td class="memItemLeft" align="right" valign="top">module &#160;</td><td class="memItemRight" valign="bottom"><b>property_block_average</b></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:matrix" id="r_matrix"><td class="memItemLeft" align="right" valign="top">module &#160;</td><td class="memItemRight" valign="bottom"><b>matrix</b></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
 Classes</h2></td></tr>
-<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyEnthalpy.html">PropertyEnthalpy</a></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structEnthalpyOfAdsorptionTerms.html">EnthalpyOfAdsorptionTerms</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyEnthalpy.html">PropertyEnthalpy</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Block-averaged enthalpy of adsorption.  <a href="structPropertyEnthalpy.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
+Functions</h2></td></tr>
+<tr class="memitem:a437c0a9a1b39d4d347950d764ab25d62" id="r_a437c0a9a1b39d4d347950d764ab25d62"><td class="memItemLeft" align="right" valign="top"><a id="a437c0a9a1b39d4d347950d764ab25d62" name="a437c0a9a1b39d4d347950d764ab25d62"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>isFinite</b> (const <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;data)</td></tr>
+<tr class="memdesc:a437c0a9a1b39d4d347950d764ab25d62"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether a block's enthalpies are defined (a block with a singular particle-number covariance has none). <br /></td></tr>
+<tr class="separator:a437c0a9a1b39d4d347950d764ab25d62"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9b00b31645901ddded01c0d1306778c5" id="r_a9b00b31645901ddded01c0d1306778c5"><td class="memItemLeft" align="right" valign="top"><a id="a9b00b31645901ddded01c0d1306778c5" name="a9b00b31645901ddded01c0d1306778c5"></a>
+<a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator+</b> (const <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;a, const <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;b)</td></tr>
+<tr class="separator:a9b00b31645901ddded01c0d1306778c5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa7fa839d69771e22445e8acf9f979342" id="r_aa7fa839d69771e22445e8acf9f979342"><td class="memItemLeft" align="right" valign="top"><a id="aa7fa839d69771e22445e8acf9f979342" name="aa7fa839d69771e22445e8acf9f979342"></a>
+<a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator-</b> (const <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;a, const <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;b)</td></tr>
+<tr class="separator:aa7fa839d69771e22445e8acf9f979342"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afd2ab02e5ae7b205075f45ed7c16d645" id="r_afd2ab02e5ae7b205075f45ed7c16d645"><td class="memItemLeft" align="right" valign="top"><a id="afd2ab02e5ae7b205075f45ed7c16d645" name="afd2ab02e5ae7b205075f45ed7c16d645"></a>
+<a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator*</b> (const <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;a, const <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;b)</td></tr>
+<tr class="separator:afd2ab02e5ae7b205075f45ed7c16d645"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3179a25f996500eff6d625f9ff40c299" id="r_a3179a25f996500eff6d625f9ff40c299"><td class="memItemLeft" align="right" valign="top"><a id="a3179a25f996500eff6d625f9ff40c299" name="a3179a25f996500eff6d625f9ff40c299"></a>
+<a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator*</b> (const double &amp;a, const <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;b)</td></tr>
+<tr class="separator:a3179a25f996500eff6d625f9ff40c299"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3624b2f9b76eab4528ef9e9e614f5214" id="r_a3624b2f9b76eab4528ef9e9e614f5214"><td class="memItemLeft" align="right" valign="top"><a id="a3624b2f9b76eab4528ef9e9e614f5214" name="a3624b2f9b76eab4528ef9e9e614f5214"></a>
+<a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>sqrt</b> (const <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;a)</td></tr>
+<tr class="separator:a3624b2f9b76eab4528ef9e9e614f5214"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5d6641320b269d917bd8f170c9a8df05" id="r_a5d6641320b269d917bd8f170c9a8df05"><td class="memItemLeft" align="right" valign="top"><a id="a5d6641320b269d917bd8f170c9a8df05" name="a5d6641320b269d917bd8f170c9a8df05"></a>
+<a class="el" href="structEnthalpyOfAdsorptionTerms.html">EnthalpyOfAdsorptionTerms</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator+</b> (const <a class="el" href="structEnthalpyOfAdsorptionTerms.html">EnthalpyOfAdsorptionTerms</a> &amp;a, const <a class="el" href="structEnthalpyOfAdsorptionTerms.html">EnthalpyOfAdsorptionTerms</a> &amp;b)</td></tr>
+<tr class="separator:a5d6641320b269d917bd8f170c9a8df05"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8b84472f615ac74960d7d0b10391e4b0" id="r_a8b84472f615ac74960d7d0b10391e4b0"><td class="memItemLeft" align="right" valign="top"><a id="a8b84472f615ac74960d7d0b10391e4b0" name="a8b84472f615ac74960d7d0b10391e4b0"></a>
+<a class="el" href="structEnthalpyOfAdsorptionTerms.html">EnthalpyOfAdsorptionTerms</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator*</b> (const double &amp;a, const <a class="el" href="structEnthalpyOfAdsorptionTerms.html">EnthalpyOfAdsorptionTerms</a> &amp;b)</td></tr>
+<tr class="separator:a8b84472f615ac74960d7d0b10391e4b0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a62a6e2ea2e5e33580ab9b6c043620c98" id="r_a62a6e2ea2e5e33580ab9b6c043620c98"><td class="memItemLeft" align="right" valign="top"><a id="a62a6e2ea2e5e33580ab9b6c043620c98" name="a62a6e2ea2e5e33580ab9b6c043620c98"></a>
+<a class="el" href="structEnthalpyOfAdsorptionTerms.html">EnthalpyOfAdsorptionTerms</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator/</b> (const <a class="el" href="structEnthalpyOfAdsorptionTerms.html">EnthalpyOfAdsorptionTerms</a> &amp;a, const double &amp;b)</td></tr>
+<tr class="separator:a62a6e2ea2e5e33580ab9b6c043620c98"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

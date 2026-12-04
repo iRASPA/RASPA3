@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -149,9 +149,15 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a cl
 <tr class="memitem:a8c7f25bf6edf713190139eccbc34f915" id="r_a8c7f25bf6edf713190139eccbc34f915"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBondBondPotential.html#a8c7f25bf6edf713190139eccbc34f915">print</a> () const</td></tr>
 <tr class="memdesc:a8c7f25bf6edf713190139eccbc34f915"><td class="mdescLeft">&#160;</td><td class="mdescRight">Generates a string representation of the bond_bond potential.  <br /></td></tr>
 <tr class="separator:a8c7f25bf6edf713190139eccbc34f915"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aabd23b13da16296d53c3a655e670e7dd" id="r_aabd23b13da16296d53c3a655e670e7dd"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBondBondPotential.html#aabd23b13da16296d53c3a655e670e7dd">scaleEnergy</a> (double factor)</td></tr>
+<tr class="memdesc:aabd23b13da16296d53c3a655e670e7dd"><td class="mdescLeft">&#160;</td><td class="mdescRight">Multiplies every parameter with units of energy by 'factor'.  <br /></td></tr>
+<tr class="separator:aabd23b13da16296d53c3a655e670e7dd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae4875ffce5ff5e2e6852844282086c3a" id="r_ae4875ffce5ff5e2e6852844282086c3a"><td class="memItemLeft" align="right" valign="top"><a id="ae4875ffce5ff5e2e6852844282086c3a" name="ae4875ffce5ff5e2e6852844282086c3a"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posc) const</td></tr>
 <tr class="separator:ae4875ffce5ff5e2e6852844282086c3a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5a50ee36a5b2c0d17ccc30e0d306cb8d" id="r_a5a50ee36a5b2c0d17ccc30e0d306cb8d"><td class="memItemLeft" align="right" valign="top"><a id="a5a50ee36a5b2c0d17ccc30e0d306cb8d" name="a5a50ee36a5b2c0d17ccc30e0d306cb8d"></a>
+std::tuple&lt; double, std::array&lt; double3, 3 &gt;, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>potentialEnergyGradientStrain</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posC) const</td></tr>
+<tr class="separator:a5a50ee36a5b2c0d17ccc30e0d306cb8d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -168,7 +174,7 @@ BondBondType&#160;</td><td class="memItemRight" valign="bottom"><b>type</b></td>
 <tr class="memdesc:ab359dd62c07ad79806322afda868b23e"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of bond_bond potential. <br /></td></tr>
 <tr class="separator:ab359dd62c07ad79806322afda868b23e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a708a1b5760026f591defd05289d28693" id="r_a708a1b5760026f591defd05289d28693"><td class="memItemLeft" align="right" valign="top"><a id="a708a1b5760026f591defd05289d28693" name="a708a1b5760026f591defd05289d28693"></a>
-std::array&lt; double, maximumNumberOfBondBondParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b></td></tr>
+std::array&lt; double, maximumNumberOfBondBondParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b> {}</td></tr>
 <tr class="memdesc:a708a1b5760026f591defd05289d28693"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parameters associated with the bond_bond potential. <br /></td></tr>
 <tr class="separator:a708a1b5760026f591defd05289d28693"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
@@ -286,6 +292,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <p>Generates a string representation of the bond_bond potential. </p>
 <p>Provides a formatted string containing bond_bond type, particle IDs, and parameters.</p>
 <dl class="section return"><dt>Returns</dt><dd>A string describing the bond_bond potential. </dd></dl>
+
+</div>
+</div>
+<a id="aabd23b13da16296d53c3a655e670e7dd" name="aabd23b13da16296d53c3a655e670e7dd"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aabd23b13da16296d53c3a655e670e7dd">&#9670;&#160;</a></span>scaleEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void BondBondPotential::scaleEnergy </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Multiplies every parameter with units of energy by 'factor'. </p>
+<p>The potential energy is homogeneous of degree one in these parameters, so the energy, its derivatives and the CBMC sampling of the term are all scaled by the same factor (used by solute tempering, which scales the intramolecular Hamiltonian of one component). </p>
 
 </div>
 </div>

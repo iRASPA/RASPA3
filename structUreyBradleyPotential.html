@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -149,12 +149,18 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a cl
 <tr class="memitem:a2efb401865ed5e2d674583eec3989a71" id="r_a2efb401865ed5e2d674583eec3989a71"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structUreyBradleyPotential.html#a2efb401865ed5e2d674583eec3989a71">print</a> () const</td></tr>
 <tr class="memdesc:a2efb401865ed5e2d674583eec3989a71"><td class="mdescLeft">&#160;</td><td class="mdescRight">Generates a string representation of the ureyBradley potential.  <br /></td></tr>
 <tr class="separator:a2efb401865ed5e2d674583eec3989a71"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a788643098e82bd0899e626891c356dff" id="r_a788643098e82bd0899e626891c356dff"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structUreyBradleyPotential.html#a788643098e82bd0899e626891c356dff">scaleEnergy</a> (double factor)</td></tr>
+<tr class="memdesc:a788643098e82bd0899e626891c356dff"><td class="mdescLeft">&#160;</td><td class="mdescRight">Multiplies every parameter with units of energy by 'factor'.  <br /></td></tr>
+<tr class="separator:a788643098e82bd0899e626891c356dff"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a8d6c0988315108445924374a3e0667b0" id="r_a8d6c0988315108445924374a3e0667b0"><td class="memItemLeft" align="right" valign="top"><a id="a8d6c0988315108445924374a3e0667b0" name="a8d6c0988315108445924374a3e0667b0"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>generateUreyBradleyLength</b> (RandomNumber &amp;random, double beta) const</td></tr>
 <tr class="separator:a8d6c0988315108445924374a3e0667b0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6949d31996c611d6946c5b04ede8ab24" id="r_a6949d31996c611d6946c5b04ede8ab24"><td class="memItemLeft" align="right" valign="top"><a id="a6949d31996c611d6946c5b04ede8ab24" name="a6949d31996c611d6946c5b04ede8ab24"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB) const</td></tr>
 <tr class="separator:a6949d31996c611d6946c5b04ede8ab24"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8cdf99160d3c4b22444e152718b68108" id="r_a8cdf99160d3c4b22444e152718b68108"><td class="memItemLeft" align="right" valign="top"><a id="a8cdf99160d3c4b22444e152718b68108" name="a8cdf99160d3c4b22444e152718b68108"></a>
+std::tuple&lt; double, std::array&lt; double3, 2 &gt;, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>potentialEnergyGradientStrain</b> (const double3 &amp;posA, const double3 &amp;posB) const</td></tr>
+<tr class="separator:a8cdf99160d3c4b22444e152718b68108"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -171,7 +177,7 @@ UreyBradleyType&#160;</td><td class="memItemRight" valign="bottom"><b>type</b></
 <tr class="memdesc:a96028f3964ace80f8abb3d277a8f7bdd"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of ureyBradley potential. <br /></td></tr>
 <tr class="separator:a96028f3964ace80f8abb3d277a8f7bdd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac1b9e7c43fb98911f3e572860f68226d" id="r_ac1b9e7c43fb98911f3e572860f68226d"><td class="memItemLeft" align="right" valign="top"><a id="ac1b9e7c43fb98911f3e572860f68226d" name="ac1b9e7c43fb98911f3e572860f68226d"></a>
-std::array&lt; double, maximumNumberOfUreyBradleyParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b></td></tr>
+std::array&lt; double, maximumNumberOfUreyBradleyParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b> {}</td></tr>
 <tr class="memdesc:ac1b9e7c43fb98911f3e572860f68226d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parameters associated with the ureyBradley potential. <br /></td></tr>
 <tr class="separator:ac1b9e7c43fb98911f3e572860f68226d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
@@ -289,6 +295,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <p>Generates a string representation of the ureyBradley potential. </p>
 <p>Provides a formatted string containing ureyBradley type, particle IDs, and parameters.</p>
 <dl class="section return"><dt>Returns</dt><dd>A string describing the ureyBradley potential. </dd></dl>
+
+</div>
+</div>
+<a id="a788643098e82bd0899e626891c356dff" name="a788643098e82bd0899e626891c356dff"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a788643098e82bd0899e626891c356dff">&#9670;&#160;</a></span>scaleEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void UreyBradleyPotential::scaleEnergy </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Multiplies every parameter with units of energy by 'factor'. </p>
+<p>The potential energy is homogeneous of degree one in these parameters, so the energy, its derivatives and the CBMC sampling of the term are all scaled by the same factor (used by solute tempering, which scales the intramolecular Hamiltonian of one component). </p>
 
 </div>
 </div>

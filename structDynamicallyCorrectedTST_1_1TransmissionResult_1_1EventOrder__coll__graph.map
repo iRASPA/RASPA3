@@ -1,0 +1,10 @@
+<map id="DynamicallyCorrectedTST::TransmissionResult::EventOrder" name="DynamicallyCorrectedTST::TransmissionResult::EventOrder">
+<area shape="rect" id="Node000001" title=" " alt="" coords="869,86,1060,141"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="349,5,612,75"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="626,59,846,92,870,96,869,101,845,97,626,64"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,113,220,197"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="234,146,869,115,869,121,234,151"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="333,161,628,231"/>
+<area shape="poly" id="edge4_Node000004_Node000003" title=" " alt="" coords="234,166,333,177,333,182,233,171"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="641,188,743,178,845,159,905,138,906,143,846,164,743,183,642,193"/>
+</map>

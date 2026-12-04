@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,11 +102,19 @@ $(document).ready(function(){initNavTree('functions_func_o.html',''); initResiza
 <div class="textblock">Here is a list of all documented functions with links to the class documentation for each member:</div>
 
 <h3><a id="index_o" name="index_o"></a>- o -</h3><ul>
-<li>operator()()&#160;:&#160;<a class="el" href="structForceField_1_1InsensitiveCompare.html#ab2ab9c632cf8035fb3c6977c86c548da">ForceField::InsensitiveCompare</a>, <a class="el" href="structInputReader_1_1InsensitiveCompare.html#a137d2868703843767e8a5d799f63263b">InputReader::InsensitiveCompare</a></li>
-<li>operator==()&#160;:&#160;<a class="el" href="structReactions.html#ab77d2d1f43eb6bf53137bf6bdbd788cf">Reactions</a></li>
+<li>occupanciesSatisfied()&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST.html#abf2b00056bf35de3611fb4ff0ba7d757">DynamicallyCorrectedTST</a></li>
+<li>open()&#160;:&#160;<a class="el" href="structPropertyRadicalWaitingTimes.html#a04f507a1a2d2d27f2a947166421c5732">PropertyRadicalWaitingTimes</a></li>
+<li>openBondLogs()&#160;:&#160;<a class="el" href="structPolymerization.html#aa2f1e00d6b22ead2fea74064c691bf13">Polymerization</a></li>
+<li>operator()()&#160;:&#160;<a class="el" href="structBlockHistogram.html#a8ac32c2bce9126a59880068c42c8090f">BlockHistogram&lt; Value &gt;</a>, <a class="el" href="structForceField_1_1InsensitiveCompare.html#ab2ab9c632cf8035fb3c6977c86c548da">ForceField::InsensitiveCompare</a>, <a class="el" href="structInputReader_1_1InsensitiveCompare.html#a137d2868703843767e8a5d799f63263b">InputReader::InsensitiveCompare</a></li>
+<li>operator=()&#160;:&#160;<a class="el" href="structEwaldStructureFactor.html#ac3143c493e7ea7fd4a114f59fb5bf081">EwaldStructureFactor</a></li>
+<li>operator==()&#160;:&#160;<a class="el" href="structReactionRule.html#ae0a7513a4e5040ecaad13ee832cdafd2">ReactionRule</a>, <a class="el" href="structReactions.html#ab77d2d1f43eb6bf53137bf6bdbd788cf">Reactions</a></li>
 <li>optimizeAcceptance()&#160;:&#160;<a class="el" href="structMoveStatistics.html#a7f51d67d7658df6bf32cec152391bb2e">MoveStatistics&lt; T &gt;</a></li>
+<li>orientationText()&#160;:&#160;<a class="el" href="structPolymerization.html#aa9fb2624ea26c7d0a657131de83003f9">Polymerization</a></li>
+<li>orientationWeight()&#160;:&#160;<a class="el" href="structReactionRule.html#a9918d989e93f745ac73468741ff4823d">ReactionRule</a></li>
+<li>orientationWeighted()&#160;:&#160;<a class="el" href="structReactionScheme.html#a013f58ce900153fb5d2d7d27f40b621b">ReactionScheme</a></li>
 <li>OutOfPlaneBendPotential()&#160;:&#160;<a class="el" href="structOutOfPlaneBendPotential.html#a4d022fc1d822c6912177d95447ed098a">OutOfPlaneBendPotential</a></li>
-<li>output()&#160;:&#160;<a class="el" href="structMolecularDynamics.html#af76347f9d9fe461095a5fe35ad2ebc5d">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#ac5e987c51e635e8109585e46ac9aa769">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a3c4ca42cb3c5cb49b435a440ddef28a9">MonteCarloTransitionMatrix</a></li>
+<li>output()&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#a1e744c2f6c11001032b2c78c19f95626">HyperParallelTempering</a>, <a class="el" href="structMolecularDynamics.html#af76347f9d9fe461095a5fe35ad2ebc5d">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#ac5e987c51e635e8109585e46ac9aa769">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a3c4ca42cb3c5cb49b435a440ddef28a9">MonteCarloTransitionMatrix</a>, <a class="el" href="structParallelTempering.html#af5d6323ee99acdffd03c9c711c98f75f">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#a51d053d3ef08ed7c833be13eb9f90808">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#adf2479d87462dccb88944aa592a65ed3">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#a26cfbceb23c12f18b0947132d27bb1bf">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a09ce74950c649296f2b923f3e8173001">ReweightedHistogram</a>, <a class="el" href="structThermodynamicIntegration.html#ac55666343caad50fcd8cf3017740f8c4">ThermodynamicIntegration</a></li>
+<li>ownerOf()&#160;:&#160;<a class="el" href="structDomainDecomposition.html#a02310ab17a07f044d079abf8717e16f6">DomainDecomposition</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -112,13 +112,19 @@ Collaboration diagram for PropertyConventionalRadialDistributionFunction:</div>
 <div class="dyncontent">
 <div class="center"><img src="structPropertyConventionalRadialDistributionFunction__coll__graph.png" border="0" usemap="#aPropertyConventionalRadialDistributionFunction_coll__map" alt="Collaboration graph"/></div>
 <map name="aPropertyConventionalRadialDistributionFunction_coll__map" id="aPropertyConventionalRadialDistributionFunction_coll__map">
-<area shape="rect" title=" " alt="" coords="93,211,297,251"/>
-<area shape="rect" title=" " alt="" coords="5,93,180,133"/>
-<area shape="poly" title=" " alt="" coords="121,142,180,209,176,212,117,146"/>
-<area shape="rect" title=" " alt="" coords="10,5,175,31"/>
-<area shape="poly" title=" " alt="" coords="95,44,95,93,90,93,90,44"/>
-<area shape="rect" title=" " alt="" coords="205,101,391,126"/>
-<area shape="poly" title=" " alt="" coords="287,139,252,188,225,213,221,209,248,185,283,136"/>
+<area shape="rect" title=" " alt="" coords="751,113,955,153"/>
+<area shape="rect" href="structBlockHistogram.html" title=" " alt="" coords="371,50,571,75"/>
+<area shape="poly" title=" " alt="" coords="585,71,727,93,792,111,791,116,726,99,584,76"/>
+<area shape="rect" title=" " alt="" coords="5,5,208,45"/>
+<area shape="poly" title=" " alt="" coords="222,34,370,50,370,55,222,40"/>
+<area shape="rect" title=" " alt="" coords="24,102,189,127"/>
+<area shape="poly" title=" " alt="" coords="203,114,751,128,751,133,203,120"/>
+<area shape="poly" title=" " alt="" coords="203,98,381,73,382,78,203,104"/>
+<area shape="rect" title=" " alt="" coords="383,163,558,203"/>
+<area shape="poly" title=" " alt="" coords="165,129,233,145,384,170,383,175,231,151,163,134"/>
+<area shape="rect" title=" " alt="" coords="377,227,564,253"/>
+<area shape="poly" title=" " alt="" coords="570,222,647,207,726,185,810,151,812,156,728,191,648,212,571,228"/>
+<area shape="poly" title=" " alt="" coords="571,167,750,144,751,149,572,172"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -130,6 +136,10 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a1bc5db6b3f08abc4b4f3c923af690c36" id="r_a1bc5db6b3f08abc4b4f3c923af690c36"><td class="memItemLeft" align="right" valign="top"><a id="a1bc5db6b3f08abc4b4f3c923af690c36" name="a1bc5db6b3f08abc4b4f3c923af690c36"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>PropertyConventionalRadialDistributionFunction</b> (std::size_t numberOfBlocks, std::size_t numberOfPseudoAtoms, std::size_t numberOfBins, double range, std::size_t sampleEvery, std::optional&lt; std::size_t &gt; writeEvery)</td></tr>
 <tr class="separator:a1bc5db6b3f08abc4b4f3c923af690c36"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4fa7d385f5a07c3fe5b543f1d3a09f4e" id="r_a4fa7d385f5a07c3fe5b543f1d3a09f4e"><td class="memItemLeft" align="right" valign="top"><a id="a4fa7d385f5a07c3fe5b543f1d3a09f4e" name="a4fa7d385f5a07c3fe5b543f1d3a09f4e"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>channel</b> (std::size_t atomTypeA, std::size_t atomTypeB) const</td></tr>
+<tr class="memdesc:a4fa7d385f5a07c3fe5b543f1d3a09f4e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Channel index of an ordered pseudo-atom pair. <br /></td></tr>
+<tr class="separator:a4fa7d385f5a07c3fe5b543f1d3a09f4e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a47cc2dccca1e5c468763fc1010ee14b2" id="r_a47cc2dccca1e5c468763fc1010ee14b2"><td class="memItemLeft" align="right" valign="top"><a id="a47cc2dccca1e5c468763fc1010ee14b2" name="a47cc2dccca1e5c468763fc1010ee14b2"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averagedProbabilityHistogram</b> (std::size_t blockIndex, std::size_t atomTypeA, std::size_t atomTypeB) const</td></tr>
 <tr class="separator:a47cc2dccca1e5c468763fc1010ee14b2"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -139,12 +149,16 @@ std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><
 <tr class="memitem:a6ae87fdeb8bf9937c6cddefbd0e2b08a" id="r_a6ae87fdeb8bf9937c6cddefbd0e2b08a"><td class="memItemLeft" align="right" valign="top"><a id="a6ae87fdeb8bf9937c6cddefbd0e2b08a" name="a6ae87fdeb8bf9937c6cddefbd0e2b08a"></a>
 std::pair&lt; std::vector&lt; double &gt;, std::vector&lt; double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averageProbabilityHistogram</b> (std::size_t atomTypeA, std::size_t atomTypeB) const</td></tr>
 <tr class="separator:a6ae87fdeb8bf9937c6cddefbd0e2b08a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1c62715bc9344353417873d981ea2509" id="r_a1c62715bc9344353417873d981ea2509"><td class="memItemLeft" align="right" valign="top"><a id="a1c62715bc9344353417873d981ea2509" name="a1c62715bc9344353417873d981ea2509"></a>
+std::pair&lt; std::vector&lt; double &gt;, std::vector&lt; double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>normalized</b> (std::size_t atomTypeA, std::size_t atomTypeB) const</td></tr>
+<tr class="memdesc:a1c62715bc9344353417873d981ea2509"><td class="mdescLeft">&#160;</td><td class="mdescRight">g(r) of a pair of types and its error, per bin. <br /></td></tr>
+<tr class="separator:a1c62715bc9344353417873d981ea2509"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1935d0f0abeb78fa721276fadf23e074" id="r_a1935d0f0abeb78fa721276fadf23e074"><td class="memItemLeft" align="right" valign="top"><a id="a1935d0f0abeb78fa721276fadf23e074" name="a1935d0f0abeb78fa721276fadf23e074"></a>
 std::vector&lt; std::vector&lt; std::tuple&lt; std::vector&lt; double &gt;, std::vector&lt; double &gt;, std::vector&lt; double &gt; &gt; &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>result</b> () const</td></tr>
 <tr class="separator:a1935d0f0abeb78fa721276fadf23e074"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aba9ae107c7a40a309953604cb6ee5c18" id="r_aba9ae107c7a40a309953604cb6ee5c18"><td class="memItemLeft" align="right" valign="top"><a id="aba9ae107c7a40a309953604cb6ee5c18" name="aba9ae107c7a40a309953604cb6ee5c18"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>sample</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; frameworkAtoms, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtoms, std::size_t currentCycle, std::size_t block)</td></tr>
-<tr class="separator:aba9ae107c7a40a309953604cb6ee5c18"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acaceaa1037a2fdf1b40d56bf86ae2bc0" id="r_acaceaa1037a2fdf1b40d56bf86ae2bc0"><td class="memItemLeft" align="right" valign="top"><a id="acaceaa1037a2fdf1b40d56bf86ae2bc0" name="acaceaa1037a2fdf1b40d56bf86ae2bc0"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>sample</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; frameworkAtoms, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtoms, std::size_t currentCycle, std::size_t block, double weight=1.0)</td></tr>
+<tr class="separator:acaceaa1037a2fdf1b40d56bf86ae2bc0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a425938c4ef8b012f9d726c2735c418f3" id="r_a425938c4ef8b012f9d726c2735c418f3"><td class="memItemLeft" align="right" valign="top"><a id="a425938c4ef8b012f9d726c2735c418f3" name="a425938c4ef8b012f9d726c2735c418f3"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::size_t systemId, double volume, std::vector&lt; std::size_t &gt; &amp;numberOfPseudoAtomsType, std::size_t currentCycle)</td></tr>
 <tr class="separator:a425938c4ef8b012f9d726c2735c418f3"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -154,48 +168,42 @@ Public Attributes</h2></td></tr>
 <tr class="memitem:ad4352477cbaa816b5e146db871772c7e" id="r_ad4352477cbaa816b5e146db871772c7e"><td class="memItemLeft" align="right" valign="top"><a id="ad4352477cbaa816b5e146db871772c7e" name="ad4352477cbaa816b5e146db871772c7e"></a>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="separator:ad4352477cbaa816b5e146db871772c7e"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a305cdaee0402b47807815d4c47557f93" id="r_a305cdaee0402b47807815d4c47557f93"><td class="memItemLeft" align="right" valign="top"><a id="a305cdaee0402b47807815d4c47557f93" name="a305cdaee0402b47807815d4c47557f93"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBlocks</b></td></tr>
-<tr class="separator:a305cdaee0402b47807815d4c47557f93"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a05fcb3b375c8ef65ba7ddd2b5aebdd0b" id="r_a05fcb3b375c8ef65ba7ddd2b5aebdd0b"><td class="memItemLeft" align="right" valign="top"><a id="a05fcb3b375c8ef65ba7ddd2b5aebdd0b" name="a05fcb3b375c8ef65ba7ddd2b5aebdd0b"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfPseudoAtoms</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfPseudoAtoms</b> {}</td></tr>
 <tr class="separator:a05fcb3b375c8ef65ba7ddd2b5aebdd0b"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af9abdaa361a3ad7bbb5a9147283ddbf2" id="r_af9abdaa361a3ad7bbb5a9147283ddbf2"><td class="memItemLeft" align="right" valign="top"><a id="af9abdaa361a3ad7bbb5a9147283ddbf2" name="af9abdaa361a3ad7bbb5a9147283ddbf2"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfPseudoAtomsSymmetricMatrix</b></td></tr>
-<tr class="separator:af9abdaa361a3ad7bbb5a9147283ddbf2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ad09f53636a87c2946540da4dd8cf504c" id="r_ad09f53636a87c2946540da4dd8cf504c"><td class="memItemLeft" align="right" valign="top"><a id="ad09f53636a87c2946540da4dd8cf504c" name="ad09f53636a87c2946540da4dd8cf504c"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBins</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBins</b> {}</td></tr>
 <tr class="separator:ad09f53636a87c2946540da4dd8cf504c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a25e632c912714d4a8fa96bb730503886" id="r_a25e632c912714d4a8fa96bb730503886"><td class="memItemLeft" align="right" valign="top"><a id="a25e632c912714d4a8fa96bb730503886" name="a25e632c912714d4a8fa96bb730503886"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>range</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>range</b> {}</td></tr>
 <tr class="separator:a25e632c912714d4a8fa96bb730503886"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2c0fa82b7e2316b78bccae35ba5f31d3" id="r_a2c0fa82b7e2316b78bccae35ba5f31d3"><td class="memItemLeft" align="right" valign="top"><a id="a2c0fa82b7e2316b78bccae35ba5f31d3" name="a2c0fa82b7e2316b78bccae35ba5f31d3"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>deltaR</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>deltaR</b> {}</td></tr>
 <tr class="separator:a2c0fa82b7e2316b78bccae35ba5f31d3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5b8cdfe50125995534cff46626bf08ef" id="r_a5b8cdfe50125995534cff46626bf08ef"><td class="memItemLeft" align="right" valign="top"><a id="a5b8cdfe50125995534cff46626bf08ef" name="a5b8cdfe50125995534cff46626bf08ef"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b> {}</td></tr>
 <tr class="separator:a5b8cdfe50125995534cff46626bf08ef"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0524085630d25a1cbc1f5afd1b9a2f9e" id="r_a0524085630d25a1cbc1f5afd1b9a2f9e"><td class="memItemLeft" align="right" valign="top"><a id="a0524085630d25a1cbc1f5afd1b9a2f9e" name="a0524085630d25a1cbc1f5afd1b9a2f9e"></a>
 std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>writeEvery</b></td></tr>
 <tr class="separator:a0524085630d25a1cbc1f5afd1b9a2f9e"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a6c635df81bf9ec08162f0ae9105f95d6" id="r_a6c635df81bf9ec08162f0ae9105f95d6"><td class="memItemLeft" align="right" valign="top"><a id="a6c635df81bf9ec08162f0ae9105f95d6" name="a6c635df81bf9ec08162f0ae9105f95d6"></a>
-std::vector&lt; std::vector&lt; double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>sumProperty</b></td></tr>
-<tr class="separator:a6c635df81bf9ec08162f0ae9105f95d6"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a23091baa63bd88f0c87afd46b8ef4095" id="r_a23091baa63bd88f0c87afd46b8ef4095"><td class="memItemLeft" align="right" valign="top"><a id="a23091baa63bd88f0c87afd46b8ef4095" name="a23091baa63bd88f0c87afd46b8ef4095"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>totalNumberOfCounts</b></td></tr>
-<tr class="separator:a23091baa63bd88f0c87afd46b8ef4095"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a38ee0e4328e2f8d0349bd87d4ac853be" id="r_a38ee0e4328e2f8d0349bd87d4ac853be"><td class="memItemLeft" align="right" valign="top"><a id="a38ee0e4328e2f8d0349bd87d4ac853be" name="a38ee0e4328e2f8d0349bd87d4ac853be"></a>
-std::vector&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfCounts</b></td></tr>
-<tr class="separator:a38ee0e4328e2f8d0349bd87d4ac853be"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa0c698780bc8c92e07683992df87458d" id="r_aa0c698780bc8c92e07683992df87458d"><td class="memItemLeft" align="right" valign="top"><a id="aa0c698780bc8c92e07683992df87458d" name="aa0c698780bc8c92e07683992df87458d"></a>
+<a class="el" href="structBlockHistogram.html">BlockHistogram</a>&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>histogram</b></td></tr>
+<tr class="separator:aa0c698780bc8c92e07683992df87458d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a72d2e399b1683ba80c821854cd24bdef" id="r_a72d2e399b1683ba80c821854cd24bdef"><td class="memItemLeft" align="right" valign="top"><a id="a72d2e399b1683ba80c821854cd24bdef" name="a72d2e399b1683ba80c821854cd24bdef"></a>
 std::vector&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>pairCount</b></td></tr>
 <tr class="separator:a72d2e399b1683ba80c821854cd24bdef"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:adb25aa2e2c3ab4b9578f30d4c95f5846" id="r_adb25aa2e2c3ab4b9578f30d4c95f5846"><td class="memItemLeft" align="right" valign="top"><a id="adb25aa2e2c3ab4b9578f30d4c95f5846" name="adb25aa2e2c3ab4b9578f30d4c95f5846"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>volume_cummulative</b> {}</td></tr>
-<tr class="separator:adb25aa2e2c3ab4b9578f30d4c95f5846"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a4414b66de00b1b456a59f32c1f12fff8" id="r_a4414b66de00b1b456a59f32c1f12fff8"><td class="memItemLeft" align="right" valign="top"><a id="a4414b66de00b1b456a59f32c1f12fff8" name="a4414b66de00b1b456a59f32c1f12fff8"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>volume_count</b> {}</td></tr>
-<tr class="separator:a4414b66de00b1b456a59f32c1f12fff8"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a25e74950f9cf2a11bb2c5579355e6838" id="r_a25e74950f9cf2a11bb2c5579355e6838"><td class="memItemLeft" align="right" valign="top">std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyConventionalRadialDistributionFunction.html#a25e74950f9cf2a11bb2c5579355e6838">pairWeight</a></td></tr>
+<tr class="separator:a25e74950f9cf2a11bb2c5579355e6838"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9982bb5467dbf09fb4de4c8623f230d8" id="r_a9982bb5467dbf09fb4de4c8623f230d8"><td class="memItemLeft" align="right" valign="top"><a id="a9982bb5467dbf09fb4de4c8623f230d8" name="a9982bb5467dbf09fb4de4c8623f230d8"></a>
+std::vector&lt; std::vector&lt; double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>pairWeightPerBlock</b></td></tr>
+<tr class="memdesc:a9982bb5467dbf09fb4de4c8623f230d8"><td class="mdescLeft">&#160;</td><td class="mdescRight">The same per block, [block][channel]: a block is normalized by its own pairs (see 'normalized'). <br /></td></tr>
+<tr class="separator:a9982bb5467dbf09fb4de4c8623f230d8"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a0a329544954a597ab336731569a953ea" id="r_a0a329544954a597ab336731569a953ea"><td class="memItemLeft" align="right" valign="top"><a id="a0a329544954a597ab336731569a953ea" name="a0a329544954a597ab336731569a953ea"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>volumeCumulative</b> {}</td></tr>
+<tr class="separator:a0a329544954a597ab336731569a953ea"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3b4479bd8aa10298ae812507065cf68a" id="r_a3b4479bd8aa10298ae812507065cf68a"><td class="memItemLeft" align="right" valign="top"><a id="a3b4479bd8aa10298ae812507065cf68a" name="a3b4479bd8aa10298ae812507065cf68a"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>volumeSampleCount</b> {}</td></tr>
+<tr class="separator:a3b4479bd8aa10298ae812507065cf68a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -206,6 +214,22 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyConventionalRadialDistributionFunction.html">PropertyConventionalRadialDistributionFunction</a> &amp;temp)</td></tr>
 <tr class="separator:ad70b73c5fb10c7ea8c424db3bc6ca87b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Data Documentation</h2>
+<a id="a25e74950f9cf2a11bb2c5579355e6838" name="a25e74950f9cf2a11bb2c5579355e6838"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a25e74950f9cf2a11bb2c5579355e6838">&#9670;&#160;</a></span>pairWeight</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt;double&gt; PropertyConventionalRadialDistributionFunction::pairWeight</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The ordered pairs sampled per channel, each with the weight of its configuration over its volume: the denominator of g(r). </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>conventional_radial_distribution_function.ixx</b></li>
 </ul>

@@ -1,0 +1,19 @@
+<map id="PolymerLinkTable::LinkBendTerm" name="PolymerLinkTable::LinkBendTerm">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1157,79,1395,105"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="879,44,1047,84"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1060,70,1157,79,1157,84,1060,75"/>
+<area shape="rect" id="Node000003" href="$structBendPotential.html" title="Represents a bend potential between two particles." alt="" coords="906,109,1019,134"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="1033,112,1157,100,1157,106,1033,117"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="431,5,585,45"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="599,29,722,46,790,61,856,80,880,94,914,106,913,111,878,98,854,85,788,66,721,51,598,34"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="367,69,649,109"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="663,98,906,115,906,120,663,103"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="431,133,585,173"/>
+<area shape="poly" id="edge5_Node000003_Node000006" title=" " alt="" coords="598,148,854,132,905,126,906,132,855,137,599,153"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="363,197,653,237"/>
+<area shape="poly" id="edge6_Node000003_Node000007" title=" " alt="" coords="666,200,760,186,854,164,898,149,935,132,938,136,900,154,855,169,761,191,667,205"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="193,205,280,230"/>
+<area shape="poly" id="edge7_Node000007_Node000008" title=" " alt="" coords="294,215,362,215,362,220,294,220"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="5,197,144,237"/>
+<area shape="poly" id="edge8_Node000008_Node000009" title=" " alt="" coords="157,215,193,215,193,220,157,220"/>
+</map>

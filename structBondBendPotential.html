@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -137,21 +137,27 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:aa42f0b94ad72ae1e9cf20a6e8e01f6c2" id="r_aa42f0b94ad72ae1e9cf20a6e8e01f6c2"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBondBendPotential.html#aa42f0b94ad72ae1e9cf20a6e8e01f6c2">BondBendPotential</a> ()</td></tr>
 <tr class="memdesc:aa42f0b94ad72ae1e9cf20a6e8e01f6c2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Default constructor for <a class="el" href="structBondBendPotential.html" title="Represents a bond_bend potential between two particles.">BondBendPotential</a>.  <br /></td></tr>
 <tr class="separator:aa42f0b94ad72ae1e9cf20a6e8e01f6c2"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af807fe79413ffff2f5c9ce505ddc5f50" id="r_af807fe79413ffff2f5c9ce505ddc5f50"><td class="memItemLeft" align="right" valign="top"><a id="af807fe79413ffff2f5c9ce505ddc5f50" name="af807fe79413ffff2f5c9ce505ddc5f50"></a>
-&#160;</td><td class="memItemRight" valign="bottom"><b>BondBendPotential</b> (std::array&lt; std::size_t, 4 &gt; <a class="el" href="structBondBendPotential.html#a0668b639c921229935ab6fbb68775292">identifiers</a>, BondBendType <a class="el" href="structBondBendPotential.html#add00afea675bfe9c6f4083473ba0da04">type</a>, std::vector&lt; double &gt; vector_parameters)</td></tr>
-<tr class="separator:af807fe79413ffff2f5c9ce505ddc5f50"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ae674b72e9f83b45bbd268cb4aee5c95c" id="r_ae674b72e9f83b45bbd268cb4aee5c95c"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBondBendPotential.html#ae674b72e9f83b45bbd268cb4aee5c95c">BondBendPotential</a> (std::array&lt; std::size_t, 4 &gt; <a class="el" href="structBondBendPotential.html#a0668b639c921229935ab6fbb68775292">identifiers</a>, const BondBendType <a class="el" href="structBondBendPotential.html#add00afea675bfe9c6f4083473ba0da04">type</a>)</td></tr>
-<tr class="memdesc:ae674b72e9f83b45bbd268cb4aee5c95c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constructs a <a class="el" href="structBondBendPotential.html" title="Represents a bond_bend potential between two particles.">BondBendPotential</a> with specified type and bond_bend IDs.  <br /></td></tr>
-<tr class="separator:ae674b72e9f83b45bbd268cb4aee5c95c"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af6bc1185aab31607b73940d0a0524c49" id="r_af6bc1185aab31607b73940d0a0524c49"><td class="memItemLeft" align="right" valign="top"><a id="af6bc1185aab31607b73940d0a0524c49" name="af6bc1185aab31607b73940d0a0524c49"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>BondBendPotential</b> (std::array&lt; std::size_t, 3 &gt; <a class="el" href="structBondBendPotential.html#a2d285119ef3334850b5e719761ad272a">identifiers</a>, BondBendType <a class="el" href="structBondBendPotential.html#add00afea675bfe9c6f4083473ba0da04">type</a>, std::vector&lt; double &gt; vector_parameters)</td></tr>
+<tr class="separator:af6bc1185aab31607b73940d0a0524c49"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad8302dbe7c9e56a36dc0345e59121c78" id="r_ad8302dbe7c9e56a36dc0345e59121c78"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBondBendPotential.html#ad8302dbe7c9e56a36dc0345e59121c78">BondBendPotential</a> (std::array&lt; std::size_t, 3 &gt; <a class="el" href="structBondBendPotential.html#a2d285119ef3334850b5e719761ad272a">identifiers</a>, const BondBendType <a class="el" href="structBondBendPotential.html#add00afea675bfe9c6f4083473ba0da04">type</a>)</td></tr>
+<tr class="memdesc:ad8302dbe7c9e56a36dc0345e59121c78"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constructs a <a class="el" href="structBondBendPotential.html" title="Represents a bond_bend potential between two particles.">BondBendPotential</a> with specified type and bond_bend IDs.  <br /></td></tr>
+<tr class="separator:ad8302dbe7c9e56a36dc0345e59121c78"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:accd8c2c2a70647ee21d76d9d6e3e027a" id="r_accd8c2c2a70647ee21d76d9d6e3e027a"><td class="memItemLeft" align="right" valign="top"><a id="accd8c2c2a70647ee21d76d9d6e3e027a" name="accd8c2c2a70647ee21d76d9d6e3e027a"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a class="el" href="structBondBendPotential.html">BondBendPotential</a> const &amp;) const =default</td></tr>
 <tr class="separator:accd8c2c2a70647ee21d76d9d6e3e027a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2489877d97175de0040667c1354af91e" id="r_a2489877d97175de0040667c1354af91e"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBondBendPotential.html#a2489877d97175de0040667c1354af91e">print</a> () const</td></tr>
 <tr class="memdesc:a2489877d97175de0040667c1354af91e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Generates a string representation of the bond_bend potential.  <br /></td></tr>
 <tr class="separator:a2489877d97175de0040667c1354af91e"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a64b09cb474146aa095a3c9ae27f7325a" id="r_a64b09cb474146aa095a3c9ae27f7325a"><td class="memItemLeft" align="right" valign="top"><a id="a64b09cb474146aa095a3c9ae27f7325a" name="a64b09cb474146aa095a3c9ae27f7325a"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posc, const double3 &amp;posD) const</td></tr>
-<tr class="separator:a64b09cb474146aa095a3c9ae27f7325a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3cecced401d749edaefb49f39aedf6f6" id="r_a3cecced401d749edaefb49f39aedf6f6"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBondBendPotential.html#a3cecced401d749edaefb49f39aedf6f6">scaleEnergy</a> (double factor)</td></tr>
+<tr class="memdesc:a3cecced401d749edaefb49f39aedf6f6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Multiplies every parameter with units of energy by 'factor'.  <br /></td></tr>
+<tr class="separator:a3cecced401d749edaefb49f39aedf6f6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acd957f3d388ad8327065937ee7986df0" id="r_acd957f3d388ad8327065937ee7986df0"><td class="memItemLeft" align="right" valign="top"><a id="acd957f3d388ad8327065937ee7986df0" name="acd957f3d388ad8327065937ee7986df0"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posC) const</td></tr>
+<tr class="separator:acd957f3d388ad8327065937ee7986df0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adb3ab9c4eb133e1506fef35f028047c3" id="r_adb3ab9c4eb133e1506fef35f028047c3"><td class="memItemLeft" align="right" valign="top"><a id="adb3ab9c4eb133e1506fef35f028047c3" name="adb3ab9c4eb133e1506fef35f028047c3"></a>
+std::tuple&lt; double, std::array&lt; double3, 3 &gt;, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>potentialEnergyGradientStrain</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posC) const</td></tr>
+<tr class="separator:adb3ab9c4eb133e1506fef35f028047c3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -159,16 +165,16 @@ Public Attributes</h2></td></tr>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="memdesc:a0327a6b307ac6dcaa2833ff9c572d8ae"><td class="mdescLeft">&#160;</td><td class="mdescRight">Version number for serialization. <br /></td></tr>
 <tr class="separator:a0327a6b307ac6dcaa2833ff9c572d8ae"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a0668b639c921229935ab6fbb68775292" id="r_a0668b639c921229935ab6fbb68775292"><td class="memItemLeft" align="right" valign="top"><a id="a0668b639c921229935ab6fbb68775292" name="a0668b639c921229935ab6fbb68775292"></a>
-std::array&lt; std::size_t, 4 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>identifiers</b></td></tr>
-<tr class="memdesc:a0668b639c921229935ab6fbb68775292"><td class="mdescLeft">&#160;</td><td class="mdescRight">Identifiers of the two particles forming the bond_bend. <br /></td></tr>
-<tr class="separator:a0668b639c921229935ab6fbb68775292"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2d285119ef3334850b5e719761ad272a" id="r_a2d285119ef3334850b5e719761ad272a"><td class="memItemLeft" align="right" valign="top"><a id="a2d285119ef3334850b5e719761ad272a" name="a2d285119ef3334850b5e719761ad272a"></a>
+std::array&lt; std::size_t, 3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>identifiers</b></td></tr>
+<tr class="memdesc:a2d285119ef3334850b5e719761ad272a"><td class="mdescLeft">&#160;</td><td class="mdescRight">Identifiers of the three particles of the bond-bend. <br /></td></tr>
+<tr class="separator:a2d285119ef3334850b5e719761ad272a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:add00afea675bfe9c6f4083473ba0da04" id="r_add00afea675bfe9c6f4083473ba0da04"><td class="memItemLeft" align="right" valign="top"><a id="add00afea675bfe9c6f4083473ba0da04" name="add00afea675bfe9c6f4083473ba0da04"></a>
 BondBendType&#160;</td><td class="memItemRight" valign="bottom"><b>type</b></td></tr>
 <tr class="memdesc:add00afea675bfe9c6f4083473ba0da04"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of bond_bend potential. <br /></td></tr>
 <tr class="separator:add00afea675bfe9c6f4083473ba0da04"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2fc29eaa56e782d038e4f17b2fef06db" id="r_a2fc29eaa56e782d038e4f17b2fef06db"><td class="memItemLeft" align="right" valign="top"><a id="a2fc29eaa56e782d038e4f17b2fef06db" name="a2fc29eaa56e782d038e4f17b2fef06db"></a>
-std::array&lt; double, maximumNumberOfBondBendParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b></td></tr>
+std::array&lt; double, maximumNumberOfBondBendParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b> {}</td></tr>
 <tr class="memdesc:a2fc29eaa56e782d038e4f17b2fef06db"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parameters associated with the bond_bend potential. <br /></td></tr>
 <tr class="separator:a2fc29eaa56e782d038e4f17b2fef06db"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
@@ -222,8 +228,8 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 </div>
 </div>
-<a id="ae674b72e9f83b45bbd268cb4aee5c95c" name="ae674b72e9f83b45bbd268cb4aee5c95c"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#ae674b72e9f83b45bbd268cb4aee5c95c">&#9670;&#160;</a></span>BondBendPotential() <span class="overload">[2/2]</span></h2>
+<a id="ad8302dbe7c9e56a36dc0345e59121c78" name="ad8302dbe7c9e56a36dc0345e59121c78"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ad8302dbe7c9e56a36dc0345e59121c78">&#9670;&#160;</a></span>BondBendPotential() <span class="overload">[2/2]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -234,7 +240,7 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
         <tr>
           <td class="memname">BondBendPotential::BondBendPotential </td>
           <td>(</td>
-          <td class="paramtype">std::array&lt; std::size_t, 4 &gt;&#160;</td>
+          <td class="paramtype">std::array&lt; std::size_t, 3 &gt;&#160;</td>
           <td class="paramname"><em>identifiers</em>, </td>
         </tr>
         <tr>
@@ -286,6 +292,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <p>Generates a string representation of the bond_bend potential. </p>
 <p>Provides a formatted string containing bond_bend type, particle IDs, and parameters.</p>
 <dl class="section return"><dt>Returns</dt><dd>A string describing the bond_bend potential. </dd></dl>
+
+</div>
+</div>
+<a id="a3cecced401d749edaefb49f39aedf6f6" name="a3cecced401d749edaefb49f39aedf6f6"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a3cecced401d749edaefb49f39aedf6f6">&#9670;&#160;</a></span>scaleEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void BondBendPotential::scaleEnergy </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Multiplies every parameter with units of energy by 'factor'. </p>
+<p>The potential energy is homogeneous of degree one in these parameters, so the energy, its derivatives and the CBMC sampling of the term are all scaled by the same factor (used by solute tempering, which scales the intramolecular Hamiltonian of one component). </p>
 
 </div>
 </div>

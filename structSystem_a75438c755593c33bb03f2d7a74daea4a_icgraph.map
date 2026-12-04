@@ -1,0 +1,9 @@
+<map id="System::groupMoleculeCountChange" name="System::groupMoleculeCountChange">
+<area shape="rect" id="Node000001" title=" " alt="" coords="563,23,776,63"/>
+<area shape="rect" id="Node000002" href="$structSystem.html#ac7fbef0679cff43c778833ed7ff9c93f" title=" " alt="" coords="284,5,499,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="548,35,499,30,499,25,549,30"/>
+<area shape="rect" id="Node000004" href="$structSystem.html#aa697a277614fa31922ab498b10bd1f2a" title=" " alt="" coords="268,55,515,80"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="549,56,515,59,515,54,549,51"/>
+<area shape="rect" id="Node000003" href="$structSystem.html#a10b5b29e4ab9142f79a02bb3ffeca43b" title="The same for the tracked component of this system; true when TMMC is off." alt="" coords="5,5,220,31"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="270,21,220,21,220,15,270,15"/>
+</map>

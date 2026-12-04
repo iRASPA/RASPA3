@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,10 +102,34 @@ $(document).ready(function(){initNavTree('functions_func_u.html',''); initResiza
 <div class="textblock">Here is a list of all documented functions with links to the class documentation for each member:</div>
 
 <h3><a id="index_u" name="index_u"></a>- u -</h3><ul>
-<li>update()&#160;:&#160;<a class="el" href="structWriteLammpsData.html#a238cb9efccc471c86f0fcbe2eb309542">WriteLammpsData</a></li>
-<li>updateHistogram()&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a8ef96e6169ca0cc0b28c53d785d32c7e">TransitionMatrix</a></li>
+<li>unsymmetrizedMolecularPressureTensor()&#160;:&#160;<a class="el" href="classForceEngine.html#a69b8cffd8339bb35c9f0ca55c33e1113">ForceEngine</a>, <a class="el" href="classSpatialDecompositionForceEngine.html#a1a03d3ae95348e87861b8e0db9a9f54e">SpatialDecompositionForceEngine</a></li>
+<li>update()&#160;:&#160;<a class="el" href="structWriteLammpsData.html#a59acd6ddcc8f6479daf58a27d4846703">WriteLammpsData</a></li>
+<li>updateAtoms()&#160;:&#160;<a class="el" href="structMCCellList.html#a4f81d3e7b2032ddc86126026d85bc484">MCCellList</a></li>
+<li>updateBox()&#160;:&#160;<a class="el" href="classDeviceMesh.html#a0f4bd9b522baa379524ab0dd6040a976">DeviceMesh</a>, <a class="el" href="classPPPM.html#aa91f9ba17ff1b3c31e13464077404abe">PPPM</a></li>
+<li>updateCellGrid()&#160;:&#160;<a class="el" href="structCellList.html#a422683a1f72eca387db788e06df04c06">CellList</a></li>
+<li>updateCenterOfMassConstraint()&#160;:&#160;<a class="el" href="structSystem.html#ae15f8b35acb6a319f695e7598f7d3b8b">System</a></li>
+<li>updateEwaldRealSpaceTable()&#160;:&#160;<a class="el" href="structForceField.html#acf2318a5fd3c3180b2431ea5ecf0aa99">ForceField</a></li>
+<li>updateHistogram()&#160;:&#160;<a class="el" href="structTransitionMatrix.html#acd4a77348abc37624ca333acf73f965e">TransitionMatrix</a></li>
+<li>updateLnPartitionFunction()&#160;:&#160;<a class="el" href="structComponent.html#a2a0b62137b299fa7248713c3da952659">Component</a></li>
 <li>updateMatrix()&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a0c5695e1bce638313754a1878cfd3db1">TransitionMatrix</a></li>
+<li>updateMoleculeAtomInformation()&#160;:&#160;<a class="el" href="structSystem.html#ad9a614d1e4ec64e7d7e8a01701a739b8">System</a></li>
+<li>updateReportedPressure()&#160;:&#160;<a class="el" href="structMolecularDynamicsSpatialDecomposition.html#a4d7eb382401b57fb8457f29958bd3a0d">MolecularDynamicsSpatialDecomposition</a></li>
+<li>upFraction()&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#af03f26fc5b8a292132a494c26b31263b">ReplicaRoundTrips</a></li>
+<li>upgradeInterpolationSchemeForGradientMoves()&#160;:&#160;<a class="el" href="structSystem.html#a70a8d1b0473b20c074a0053999f68a5e">System</a></li>
+<li>upload()&#160;:&#160;<a class="el" href="classDeviceResident.html#ae3ef822790271b6e451eeffd0d4fb32f">DeviceResident</a></li>
 <li>UreyBradleyPotential()&#160;:&#160;<a class="el" href="structUreyBradleyPotential.html#a2882209d1fefc285720027d12939a2f8">UreyBradleyPotential</a></li>
+<li>usable()&#160;:&#160;<a class="el" href="structBlockAverage.html#aa36f07f472cb9533104a141e2683afd8">BlockAverage&lt; Sample &gt;</a></li>
+<li>usesCycles()&#160;:&#160;<a class="el" href="structPropertyMeanSquaredDisplacement.html#a431d83362d4c2a0f3d4731d220da8481">PropertyMeanSquaredDisplacement</a></li>
+<li>usesDevice()&#160;:&#160;<a class="el" href="classSpatialDecompositionForceEngine.html#ae6abb0e7cc79fff66f527e4b0caefa30">SpatialDecompositionForceEngine</a></li>
+<li>usesDeviceBonded()&#160;:&#160;<a class="el" href="classSpatialDecompositionForceEngine.html#a9e71de33608cbbaea55a7ab73be3b379">SpatialDecompositionForceEngine</a></li>
+<li>usesDeviceMesh()&#160;:&#160;<a class="el" href="classSpatialDecompositionForceEngine.html#ae389fab8fa885f792360fbb1669b2770">SpatialDecompositionForceEngine</a></li>
+<li>usesDevicePolymerOverlay()&#160;:&#160;<a class="el" href="classSpatialDecompositionForceEngine.html#adbbca88079d8a63e56bd15e849a6cb00">SpatialDecompositionForceEngine</a></li>
+<li>usesFastKernel()&#160;:&#160;<a class="el" href="classSpatialDecompositionForceEngine.html#a567c0abc617946b9b3264b56417b1358">SpatialDecompositionForceEngine</a></li>
+<li>usesGCLambda()&#160;:&#160;<a class="el" href="structSystem.html#a732e695ebead377175f1362808d05d83">System</a></li>
+<li>usesGibbsConventionalCFCMC()&#160;:&#160;<a class="el" href="structComponent.html#a6a16d679f17ab6844838fcf9f872f2c0">Component</a></li>
+<li>usesGibbsSwapCFCMC()&#160;:&#160;<a class="el" href="structSystem.html#a3e52b392a7bf0c393349dc79e7ec3bbe">System</a></li>
+<li>usesRealSpaceChargeCorrections()&#160;:&#160;<a class="el" href="structForceField.html#ab02e8a3da32c36dc175658b136ef322e">ForceField</a></li>
+<li>usesResident()&#160;:&#160;<a class="el" href="classForceEngine.html#ac1d82e36e90b81789316daaa65ca8468">ForceEngine</a>, <a class="el" href="classSpatialDecompositionForceEngine.html#a3e4ebdba320b37a4c8c9500107d0dceb">SpatialDecompositionForceEngine</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

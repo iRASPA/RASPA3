@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -280,7 +280,7 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </div><div class="memdoc">
 
 <p>Updates the current sample and bin index. </p>
-<p>Sets the current sample index and updates the current bin index if the sample reaches the next bin boundary.</p>
+<p>Sets the current sample index and the bin it falls in: the number of bin boundaries at or below it, at most the last bin. Derived from the sample alone, so a run resumed past a boundary (a restart), boundaries that coincide (fewer samples than bins) and samples in any order all land in the right bin; stepping to the next boundary only on equality stranded the bin in all three cases, and could step past the last bin.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">sample</td><td>The current sample index. </td></tr>

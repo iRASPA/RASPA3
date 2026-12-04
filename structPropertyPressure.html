@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,20 +101,34 @@ $(document).ready(function(){initNavTree('structPropertyPressure.html',''); init
 <div class="header">
   <div class="summary">
 <a href="#pub-methods">Public Member Functions</a> &#124;
-<a href="#pub-attribs">Public Attributes</a> &#124;
-<a href="#friends">Friends</a> &#124;
 <a href="structPropertyPressure-members.html">List of all members</a>  </div>
   <div class="headertitle"><div class="title">PropertyPressure Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_property__pressure.html">property_pressure</a></div></div></div>
 </div><!--header-->
 <div class="contents">
 <div class="dynheader">
+Inheritance diagram for PropertyPressure:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyPressure__inherit__graph.png" border="0" usemap="#aPropertyPressure_inherit__map" alt="Inheritance graph"/></div>
+<map name="aPropertyPressure_inherit__map" id="aPropertyPressure_inherit__map">
+<area shape="rect" title=" " alt="" coords="53,79,186,104"/>
+<area shape="rect" href="structBlockAverage.html" title=" " alt="" coords="5,5,233,31"/>
+<area shape="poly" title=" " alt="" coords="122,44,122,79,117,79,117,44"/>
+</map>
+<center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
+<div class="dynheader">
 Collaboration diagram for PropertyPressure:</div>
 <div class="dyncontent">
 <div class="center"><img src="structPropertyPressure__coll__graph.png" border="0" usemap="#aPropertyPressure_coll__map" alt="Collaboration graph"/></div>
 <map name="aPropertyPressure_coll__map" id="aPropertyPressure_coll__map">
-<area shape="rect" title=" " alt="" coords="42,108,175,133"/>
-<area shape="rect" title=" " alt="" coords="5,5,212,45"/>
-<area shape="poly" title=" " alt="" coords="111,59,111,108,106,108,106,59"/>
+<area shape="rect" title=" " alt="" coords="663,63,796,88"/>
+<area shape="rect" href="structBlockAverage.html" title=" " alt="" coords="385,63,613,88"/>
+<area shape="poly" title=" " alt="" coords="627,73,662,73,662,78,627,78"/>
+<area shape="rect" href="structPressureData.html" title=" " alt="" coords="54,5,163,31"/>
+<area shape="poly" title=" " alt="" coords="177,25,413,60,412,65,177,31"/>
+<area shape="rect" title=" " alt="" coords="5,55,212,95"/>
+<area shape="poly" title=" " alt="" coords="226,73,385,73,385,78,226,78"/>
+<area shape="rect" title=" " alt="" coords="15,120,202,145"/>
+<area shape="poly" title=" " alt="" coords="209,115,412,85,413,91,210,121"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -126,46 +140,142 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a0ddfdf98f71057cf258710f4f0ca0963" id="r_a0ddfdf98f71057cf258710f4f0ca0963"><td class="memItemLeft" align="right" valign="top"><a id="a0ddfdf98f71057cf258710f4f0ca0963" name="a0ddfdf98f71057cf258710f4f0ca0963"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a class="el" href="structPropertyPressure.html">PropertyPressure</a> const &amp;) const =default</td></tr>
 <tr class="separator:a0ddfdf98f71057cf258710f4f0ca0963"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a04dd3f30d4d196a8dd6488034d63ffa8" id="r_a04dd3f30d4d196a8dd6488034d63ffa8"><td class="memItemLeft" align="right" valign="top"><a id="a04dd3f30d4d196a8dd6488034d63ffa8" name="a04dd3f30d4d196a8dd6488034d63ffa8"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>addSample</b> (std::size_t blockIndex, double idealGasPressureValue, double3x3 excessPressureTensor, double weight)</td></tr>
+<tr class="memitem:a04dd3f30d4d196a8dd6488034d63ffa8" id="r_a04dd3f30d4d196a8dd6488034d63ffa8"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyPressure.html#a04dd3f30d4d196a8dd6488034d63ffa8">addSample</a> (std::size_t blockIndex, double idealGasPressureValue, double3x3 excessPressureTensor, double weight)</td></tr>
 <tr class="separator:a04dd3f30d4d196a8dd6488034d63ffa8"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aaeb24db578acf8bc199a120b4146242f" id="r_aaeb24db578acf8bc199a120b4146242f"><td class="memItemLeft" align="right" valign="top"><a id="aaeb24db578acf8bc199a120b4146242f" name="aaeb24db578acf8bc199a120b4146242f"></a>
-<a class="el" href="structPressureData.html">PressureData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>averagedPressures</b> (std::size_t blockIndex) const</td></tr>
-<tr class="separator:aaeb24db578acf8bc199a120b4146242f"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ab9e9edc4ad0175d4e913f72dd9456fb6" id="r_ab9e9edc4ad0175d4e913f72dd9456fb6"><td class="memItemLeft" align="right" valign="top"><a id="ab9e9edc4ad0175d4e913f72dd9456fb6" name="ab9e9edc4ad0175d4e913f72dd9456fb6"></a>
-<a class="el" href="structPressureData.html">PressureData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>averagedPressures</b> () const</td></tr>
-<tr class="separator:ab9e9edc4ad0175d4e913f72dd9456fb6"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:afe5d6c2a45cfcaff5b75e312d6d52ce7" id="r_afe5d6c2a45cfcaff5b75e312d6d52ce7"><td class="memItemLeft" align="right" valign="top"><a id="afe5d6c2a45cfcaff5b75e312d6d52ce7" name="afe5d6c2a45cfcaff5b75e312d6d52ce7"></a>
-std::pair&lt; <a class="el" href="structPressureData.html">PressureData</a>, <a class="el" href="structPressureData.html">PressureData</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>result</b> () const</td></tr>
-<tr class="separator:afe5d6c2a45cfcaff5b75e312d6d52ce7"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a95a8ba6f3770345155e2960611137b12" id="r_a95a8ba6f3770345155e2960611137b12"><td class="memItemLeft" align="right" valign="top"><a id="a95a8ba6f3770345155e2960611137b12" name="a95a8ba6f3770345155e2960611137b12"></a>
 std::string&#160;</td><td class="memItemRight" valign="bottom"><b>writeAveragesStatistics</b> () const</td></tr>
 <tr class="separator:a95a8ba6f3770345155e2960611137b12"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1cd1895ebce7f2ecdf69faaf451f5e9a" id="r_a1cd1895ebce7f2ecdf69faaf451f5e9a"><td class="memItemLeft" align="right" valign="top"><a id="a1cd1895ebce7f2ecdf69faaf451f5e9a" name="a1cd1895ebce7f2ecdf69faaf451f5e9a"></a>
 nlohmann::json&#160;</td><td class="memItemRight" valign="bottom"><b>jsonAveragesStatistics</b> () const</td></tr>
 <tr class="separator:a1cd1895ebce7f2ecdf69faaf451f5e9a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="inherit_header pub_methods_structBlockAverage"><td colspan="2" onclick="javascript:toggleInherit('pub_methods_structBlockAverage')"><img src="closed.png" alt="-"/>&#160;Public Member Functions inherited from <a class="el" href="structBlockAverage.html">BlockAverage&lt; PressureData &gt;</a></td></tr>
+<tr class="memitem:a7571694be793d698ac9b9e16308d643e inherit pub_methods_structBlockAverage" id="r_a7571694be793d698ac9b9e16308d643e"><td class="memItemLeft" align="right" valign="top">
+&#160;</td><td class="memItemRight" valign="bottom"><b>BlockAverage</b> (std::size_t numberOfBlocks, <a class="el" href="structPressureData.html">PressureData</a> zero=<a class="el" href="structPressureData.html">PressureData</a> {})</td></tr>
+<tr class="separator:a7571694be793d698ac9b9e16308d643e inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7a67398b7e2b3a9b3d2066681233e8fe inherit pub_methods_structBlockAverage" id="r_a7a67398b7e2b3a9b3d2066681233e8fe"><td class="memItemLeft" align="right" valign="top">
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a class="el" href="structBlockAverage.html">BlockAverage</a> const &amp;) const=default</td></tr>
+<tr class="separator:a7a67398b7e2b3a9b3d2066681233e8fe inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7152685bef397ff79a479a52580165ce inherit pub_methods_structBlockAverage" id="r_a7152685bef397ff79a479a52580165ce"><td class="memItemLeft" align="right" valign="top">
+void&#160;</td><td class="memItemRight" valign="bottom"><b>resize</b> (<a class="el" href="structPressureData.html">PressureData</a> zero)</td></tr>
+<tr class="memdesc:a7152685bef397ff79a479a52580165ce inherit pub_methods_structBlockAverage"><td class="mdescLeft">&#160;</td><td class="mdescRight">Rebuild the book-keeping for a new correctly-shaped zero sample. <br /></td></tr>
+<tr class="separator:a7152685bef397ff79a479a52580165ce inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acb2e8efcf3fd1fac611f129ed321f17f inherit pub_methods_structBlockAverage" id="r_acb2e8efcf3fd1fac611f129ed321f17f"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#acb2e8efcf3fd1fac611f129ed321f17f">filled</a> (std::size_t blockIndex) const</td></tr>
+<tr class="separator:acb2e8efcf3fd1fac611f129ed321f17f inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4e8122e769d7d571d2512086c0ec3478 inherit pub_methods_structBlockAverage" id="r_a4e8122e769d7d571d2512086c0ec3478"><td class="memItemLeft" align="right" valign="top">
+void&#160;</td><td class="memItemRight" valign="bottom"><b>addSample</b> (std::size_t blockIndex, const <a class="el" href="structPressureData.html">PressureData</a> &amp;sample, const double &amp;weight)</td></tr>
+<tr class="separator:a4e8122e769d7d571d2512086c0ec3478 inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a00b8e1c74ebe78d7a8c5866982809d4e inherit pub_methods_structBlockAverage" id="r_a00b8e1c74ebe78d7a8c5866982809d4e"><td class="memItemLeft" align="right" valign="top">
+<a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a>&#160;</td><td class="memItemRight" valign="bottom"><b>averaged</b> (std::size_t blockIndex) const</td></tr>
+<tr class="memdesc:a00b8e1c74ebe78d7a8c5866982809d4e inherit pub_methods_structBlockAverage"><td class="mdescLeft">&#160;</td><td class="mdescRight">Average of a single block. <br /></td></tr>
+<tr class="separator:a00b8e1c74ebe78d7a8c5866982809d4e inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a31c31d210333226d0ef402f8a77bfaf9 inherit pub_methods_structBlockAverage" id="r_a31c31d210333226d0ef402f8a77bfaf9"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#a31c31d210333226d0ef402f8a77bfaf9">averaged</a> () const</td></tr>
+<tr class="separator:a31c31d210333226d0ef402f8a77bfaf9 inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a457bc83ad93f0a22ddd607cc15118dbe inherit pub_methods_structBlockAverage" id="r_a457bc83ad93f0a22ddd607cc15118dbe"><td class="memItemLeft" align="right" valign="top">auto&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#a457bc83ad93f0a22ddd607cc15118dbe">statistics</a> (Transform transform) const</td></tr>
+<tr class="separator:a457bc83ad93f0a22ddd607cc15118dbe inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9572f99bc9081b804661631876bd56e4 inherit pub_methods_structBlockAverage" id="r_a9572f99bc9081b804661631876bd56e4"><td class="memItemLeft" align="right" valign="top">
+std::pair&lt; <a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a>, <a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>average</b> () const</td></tr>
+<tr class="memdesc:a9572f99bc9081b804661631876bd56e4 inherit pub_methods_structBlockAverage"><td class="mdescLeft">&#160;</td><td class="mdescRight">Overall average together with its confidence-interval error. <br /></td></tr>
+<tr class="separator:a9572f99bc9081b804661631876bd56e4 inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
-Public Attributes</h2></td></tr>
-<tr class="memitem:a36deea3fa6e27ca1b8b17593fab209b3" id="r_a36deea3fa6e27ca1b8b17593fab209b3"><td class="memItemLeft" align="right" valign="top"><a id="a36deea3fa6e27ca1b8b17593fab209b3" name="a36deea3fa6e27ca1b8b17593fab209b3"></a>
-std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
-<tr class="separator:a36deea3fa6e27ca1b8b17593fab209b3"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a783d6c1340b2c3a1e213d23f62996f9b" id="r_a783d6c1340b2c3a1e213d23f62996f9b"><td class="memItemLeft" align="right" valign="top"><a id="a783d6c1340b2c3a1e213d23f62996f9b" name="a783d6c1340b2c3a1e213d23f62996f9b"></a>
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="inherited" name="inherited"></a>
+Additional Inherited Members</h2></td></tr>
+<tr class="inherit_header pub_types_structBlockAverage"><td colspan="2" onclick="javascript:toggleInherit('pub_types_structBlockAverage')"><img src="closed.png" alt="-"/>&#160;Public Types inherited from <a class="el" href="structBlockAverage.html">BlockAverage&lt; PressureData &gt;</a></td></tr>
+<tr class="memitem:a17ff2655538e365784658606b58e5e6f inherit pub_types_structBlockAverage" id="r_a17ff2655538e365784658606b58e5e6f"><td class="memItemLeft" align="right" valign="top">
+using&#160;</td><td class="memItemRight" valign="bottom"><b>sample_type</b> = <a class="el" href="structPressureData.html">PressureData</a></td></tr>
+<tr class="separator:a17ff2655538e365784658606b58e5e6f inherit pub_types_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a444f4c0f7c645700922d99e5175cd301 inherit pub_types_structBlockAverage" id="r_a444f4c0f7c645700922d99e5175cd301"><td class="memItemLeft" align="right" valign="top">using&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a> = typename <a class="el" href="structBlockAverageDataType.html">BlockAverageDataType</a>&lt; <a class="el" href="structPressureData.html">PressureData</a> &gt;::type</td></tr>
+<tr class="separator:a444f4c0f7c645700922d99e5175cd301 inherit pub_types_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="inherit_header pub_static_methods_structBlockAverage"><td colspan="2" onclick="javascript:toggleInherit('pub_static_methods_structBlockAverage')"><img src="closed.png" alt="-"/>&#160;Static Public Member Functions inherited from <a class="el" href="structBlockAverage.html">BlockAverage&lt; PressureData &gt;</a></td></tr>
+<tr class="memitem:ab1fcfc8baf227b8f8fe178aea87cd1b3 inherit pub_static_methods_structBlockAverage" id="r_ab1fcfc8baf227b8f8fe178aea87cd1b3"><td class="memItemLeft" align="right" valign="top">static double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3">divisor</a> (double weight)</td></tr>
+<tr class="separator:ab1fcfc8baf227b8f8fe178aea87cd1b3 inherit pub_static_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa36f07f472cb9533104a141e2683afd8 inherit pub_static_methods_structBlockAverage" id="r_aa36f07f472cb9533104a141e2683afd8"><td class="memItemLeft" align="right" valign="top">static bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#aa36f07f472cb9533104a141e2683afd8">usable</a> (const Value &amp;value)</td></tr>
+<tr class="separator:aa36f07f472cb9533104a141e2683afd8 inherit pub_static_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="inherit_header pub_attribs_structBlockAverage"><td colspan="2" onclick="javascript:toggleInherit('pub_attribs_structBlockAverage')"><img src="closed.png" alt="-"/>&#160;Public Attributes inherited from <a class="el" href="structBlockAverage.html">BlockAverage&lt; PressureData &gt;</a></td></tr>
+<tr class="memitem:a1d6143f3e8735440a41e614bd2ced4ba inherit pub_attribs_structBlockAverage" id="r_a1d6143f3e8735440a41e614bd2ced4ba"><td class="memItemLeft" align="right" valign="top">
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b></td></tr>
+<tr class="separator:a1d6143f3e8735440a41e614bd2ced4ba inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7a6919a7351d00895282e63478a30b09 inherit pub_attribs_structBlockAverage" id="r_a7a6919a7351d00895282e63478a30b09"><td class="memItemLeft" align="right" valign="top">
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBlocks</b></td></tr>
-<tr class="separator:a783d6c1340b2c3a1e213d23f62996f9b"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a5354253eb323f39eaafcdf7ef2e98d98" id="r_a5354253eb323f39eaafcdf7ef2e98d98"><td class="memItemLeft" align="right" valign="top"><a id="a5354253eb323f39eaafcdf7ef2e98d98" name="a5354253eb323f39eaafcdf7ef2e98d98"></a>
-std::vector&lt; std::pair&lt; <a class="el" href="structPressureData.html">PressureData</a>, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingPressure</b></td></tr>
-<tr class="separator:a5354253eb323f39eaafcdf7ef2e98d98"><td class="memSeparator" colspan="2">&#160;</td></tr>
-</table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
-Friends</h2></td></tr>
-<tr class="memitem:a56c18febc338d4f889172e2d8543f1bd" id="r_a56c18febc338d4f889172e2d8543f1bd"><td class="memItemLeft" align="right" valign="top"><a id="a56c18febc338d4f889172e2d8543f1bd" name="a56c18febc338d4f889172e2d8543f1bd"></a>
-Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&lt;&lt;</b> (Archive&lt; std::ofstream &gt; &amp;archive, const <a class="el" href="structPropertyPressure.html">PropertyPressure</a> &amp;e)</td></tr>
-<tr class="separator:a56c18febc338d4f889172e2d8543f1bd"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af4dd2776a8405a5d40b036c242b05169" id="r_af4dd2776a8405a5d40b036c242b05169"><td class="memItemLeft" align="right" valign="top"><a id="af4dd2776a8405a5d40b036c242b05169" name="af4dd2776a8405a5d40b036c242b05169"></a>
-Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyPressure.html">PropertyPressure</a> &amp;e)</td></tr>
-<tr class="separator:af4dd2776a8405a5d40b036c242b05169"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="separator:a7a6919a7351d00895282e63478a30b09 inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3c75c007a06b41ea606bd9c8ec60e0d9 inherit pub_attribs_structBlockAverage" id="r_a3c75c007a06b41ea606bd9c8ec60e0d9"><td class="memItemLeft" align="right" valign="top">
+<a class="el" href="structPressureData.html">PressureData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>zeroSample</b></td></tr>
+<tr class="separator:a3c75c007a06b41ea606bd9c8ec60e0d9 inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a82c7628913e0df48248d253727bd82c5 inherit pub_attribs_structBlockAverage" id="r_a82c7628913e0df48248d253727bd82c5"><td class="memItemLeft" align="right" valign="top">
+std::vector&lt; std::pair&lt; <a class="el" href="structPressureData.html">PressureData</a>, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeeping</b></td></tr>
+<tr class="separator:a82c7628913e0df48248d253727bd82c5 inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae265f7f798e1705a7735f7c2cfdceca4 inherit pub_attribs_structBlockAverage" id="r_ae265f7f798e1705a7735f7c2cfdceca4"><td class="memItemLeft" align="right" valign="top">
+std::vector&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfSamples</b></td></tr>
+<tr class="memdesc:ae265f7f798e1705a7735f7c2cfdceca4 inherit pub_attribs_structBlockAverage"><td class="mdescLeft">&#160;</td><td class="mdescRight">The number of samples of each block: what 'filled' goes by. Without counts the blocks go by their weights. <br /></td></tr>
+<tr class="separator:ae265f7f798e1705a7735f7c2cfdceca4 inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Function Documentation</h2>
+<a id="a04dd3f30d4d196a8dd6488034d63ffa8" name="a04dd3f30d4d196a8dd6488034d63ffa8"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a04dd3f30d4d196a8dd6488034d63ffa8">&#9670;&#160;</a></span>addSample()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void PropertyPressure::addSample </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>blockIndex</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>idealGasPressureValue</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double3x3&#160;</td>
+          <td class="paramname"><em>excessPressureTensor</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>weight</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Builds the full <a class="el" href="structPressureData.html">PressureData</a> sample (tensors and scalar traces) from the sampled ideal-gas pressure and excess pressure tensor. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyPressure_a04dd3f30d4d196a8dd6488034d63ffa8_cgraph.png" border="0" usemap="#astructPropertyPressure_a04dd3f30d4d196a8dd6488034d63ffa8_cgraph" alt=""/></div>
+<map name="astructPropertyPressure_a04dd3f30d4d196a8dd6488034d63ffa8_cgraph" id="astructPropertyPressure_a04dd3f30d4d196a8dd6488034d63ffa8_cgraph">
+<area shape="rect" title=" " alt="" coords="5,29,220,55"/>
+<area shape="poly" title=" " alt="" coords="78,31,70,21,74,11,89,5,113,3,142,6,154,15,151,20,140,11,113,8,90,10,78,15,75,20,82,28"/>
+</map>
+</div>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyPressure_a04dd3f30d4d196a8dd6488034d63ffa8_icgraph.png" border="0" usemap="#astructPropertyPressure_a04dd3f30d4d196a8dd6488034d63ffa8_icgraph" alt=""/></div>
+<map name="astructPropertyPressure_a04dd3f30d4d196a8dd6488034d63ffa8_icgraph" id="astructPropertyPressure_a04dd3f30d4d196a8dd6488034d63ffa8_icgraph">
+<area shape="rect" title=" " alt="" coords="5,29,220,55"/>
+<area shape="poly" title=" " alt="" coords="151,20,140,11,113,8,90,10,78,15,75,20,82,28,78,31,70,21,74,11,89,5,113,3,142,6,154,15"/>
+</map>
+</div>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>pressure.ixx</b></li>
 </ul>

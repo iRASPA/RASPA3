@@ -1,0 +1,12 @@
+<map id="MC_Moves::ReactionCommon::MoleculeGroupRetraceData" name="MC_Moves::ReactionCommon::MoleculeGroupRetraceData">
+<area shape="rect" id="Node000001" title=" " alt="" coords="47,416,264,456"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="173,313,327,353"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="225,365,175,418,171,414,221,362"/>
+<area shape="rect" id="Node000003" href="$structCBMC_1_1RetraceResult.html" title=" " alt="" coords="171,225,331,251"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="254,264,253,313,248,313,248,264"/>
+<area shape="rect" id="Node000004" href="$structRunningEnergy.html" title="Accumulates energy components during simulation." alt="" coords="95,137,215,163"/>
+<area shape="poly" id="edge5_Node000001_Node000004" title=" " alt="" coords="158,176,158,416,153,416,153,176"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="180,170,240,223,236,227,177,174"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="5,5,305,45"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="158,59,158,137,153,137,153,59"/>
+</map>

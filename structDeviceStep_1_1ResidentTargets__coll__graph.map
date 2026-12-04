@@ -1,0 +1,5 @@
+<map id="DeviceStep::ResidentTargets" name="DeviceStep::ResidentTargets">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,152,213,177"/>
+<area shape="rect" id="Node000002" href="$structDeviceBuffer.html" title=" " alt="" coords="56,5,163,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="112,45,112,152,107,152,107,45"/>
+</map>

@@ -1,0 +1,5 @@
+<map id="Interactions::CrossLinkAtomLayout" name="Interactions::CrossLinkAtomLayout">
+<area shape="rect" id="Node000001" title="Resolves a CrossLinkSite to an index in the molecule&#45;atom span." alt="" coords="5,108,211,148"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="15,5,201,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="111,45,111,108,105,108,105,45"/>
+</map>

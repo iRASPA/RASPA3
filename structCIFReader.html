@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -116,11 +116,23 @@ Collaboration diagram for CIFReader:</div>
 <div class="dyncontent">
 <div class="center"><img src="structCIFReader__coll__graph.png" border="0" usemap="#aCIFReader_coll__map" alt="Collaboration graph"/></div>
 <map name="aCIFReader_coll__map" id="aCIFReader_coll__map">
-<area shape="rect" title="Handles the parsing of CIF (Crystallographic Information File) data." alt="" coords="39,181,128,207"/>
-<area shape="rect" title=" " alt="" coords="5,93,161,119"/>
-<area shape="poly" title=" " alt="" coords="86,133,86,181,81,181,81,133"/>
-<area shape="rect" href="structAtom.html" title="Represents an atom in the simulation system." alt="" coords="55,5,112,31"/>
-<area shape="poly" title=" " alt="" coords="86,45,86,93,81,93,81,45"/>
+<area shape="rect" title="Handles the parsing of CIF (Crystallographic Information File) data." alt="" coords="825,127,915,153"/>
+<area shape="rect" title=" " alt="" coords="409,14,565,39"/>
+<area shape="poly" title=" " alt="" coords="578,16,631,17,689,23,748,35,803,58,823,72,841,91,864,126,860,129,837,94,820,76,800,62,746,41,688,28,631,22,578,22"/>
+<area shape="rect" href="structAtom.html" title="Represents an atom in the simulation system." alt="" coords="208,14,265,39"/>
+<area shape="poly" title=" " alt="" coords="279,24,408,24,408,29,279,29"/>
+<area shape="rect" title=" " alt="" coords="193,127,280,153"/>
+<area shape="poly" title=" " alt="" coords="287,121,304,117,348,113,393,112,508,101,599,88,642,84,689,85,741,90,802,103,828,112,851,125,848,129,826,117,801,108,740,96,689,90,643,90,599,93,509,106,393,117,349,118,304,123,288,126"/>
+<area shape="rect" title=" " alt="" coords="393,127,580,153"/>
+<area shape="poly" title=" " alt="" coords="294,137,393,137,393,143,294,143"/>
+<area shape="rect" title=" " alt="" coords="405,177,568,217"/>
+<area shape="poly" title=" " alt="" coords="292,154,305,157,406,180,405,185,303,163,290,159"/>
+<area shape="rect" title=" " alt="" coords="5,120,144,160"/>
+<area shape="poly" title=" " alt="" coords="157,137,193,137,193,143,157,143"/>
+<area shape="poly" title=" " alt="" coords="594,137,825,137,825,143,594,143"/>
+<area shape="poly" title=" " alt="" coords="582,188,687,176,801,157,829,150,831,155,802,163,688,181,582,193"/>
+<area shape="rect" title=" " alt="" coords="412,242,561,267"/>
+<area shape="poly" title=" " alt="" coords="575,254,628,250,686,242,745,228,800,206,834,180,858,151,862,155,838,184,803,210,746,233,687,247,628,255,575,259"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -132,8 +144,9 @@ Public Types</h2></td></tr>
  }</td></tr>
 <tr class="memdesc:a8e48387245a107f3230ffd52afb92df6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Enumeration for specifying the source of atomic charges.  <a href="structCIFReader.html#a8e48387245a107f3230ffd52afb92df6">More...</a><br /></td></tr>
 <tr class="separator:a8e48387245a107f3230ffd52afb92df6"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a651e21f5b87a8afe1cadb1813a56292e" id="r_a651e21f5b87a8afe1cadb1813a56292e"><td class="memItemLeft" align="right" valign="top"><a id="a651e21f5b87a8afe1cadb1813a56292e" name="a651e21f5b87a8afe1cadb1813a56292e"></a>enum class &#160;</td><td class="memItemRight" valign="bottom"><b>ParseError</b> : std::size_t { <b>invalidInput</b> = 0
+<tr class="memitem:a651e21f5b87a8afe1cadb1813a56292e" id="r_a651e21f5b87a8afe1cadb1813a56292e"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#a651e21f5b87a8afe1cadb1813a56292e">ParseError</a> : std::size_t { <b>invalidInput</b> = 0
 , <b>invalidForceField</b> = 1
+, <a class="el" href="structCIFReader.html#a651e21f5b87a8afe1cadb1813a56292ea26e2be4bbfb94fefcf6f1e9c1cf7c651">partialOccupancy</a> = 2
  }</td></tr>
 <tr class="separator:a651e21f5b87a8afe1cadb1813a56292e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
@@ -160,7 +173,7 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:aba0973110e4dd6b69b46d6b0d68bb06b" id="r_aba0973110e4dd6b69b46d6b0d68bb06b"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#aba0973110e4dd6b69b46d6b0d68bb06b">parseName</a> (std::string &amp;string)</td></tr>
 <tr class="memdesc:aba0973110e4dd6b69b46d6b0d68bb06b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parses the name section of the CIF content.  <br /></td></tr>
 <tr class="separator:aba0973110e4dd6b69b46d6b0d68bb06b"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a581662a2cc2bff171cb5f176ac9c58b7" id="r_a581662a2cc2bff171cb5f176ac9c58b7"><td class="memItemLeft" align="right" valign="top">std::expected&lt; void, ParseError &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#a581662a2cc2bff171cb5f176ac9c58b7">parseLoop</a> (std::string &amp;string, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField)</td></tr>
+<tr class="memitem:a581662a2cc2bff171cb5f176ac9c58b7" id="r_a581662a2cc2bff171cb5f176ac9c58b7"><td class="memItemLeft" align="right" valign="top">std::expected&lt; void, <a class="el" href="structCIFReader.html#a651e21f5b87a8afe1cadb1813a56292e">ParseError</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#a581662a2cc2bff171cb5f176ac9c58b7">parseLoop</a> (std::string &amp;string, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField)</td></tr>
 <tr class="memdesc:a581662a2cc2bff171cb5f176ac9c58b7"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parses loop constructs within the CIF content.  <br /></td></tr>
 <tr class="separator:a581662a2cc2bff171cb5f176ac9c58b7"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:acfe205358579b54357c90076c9a8d32e" id="r_acfe205358579b54357c90076c9a8d32e"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#acfe205358579b54357c90076c9a8d32e">skipComment</a> ()</td></tr>
@@ -175,21 +188,30 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:ab565c94ff105b2feba0040a9adf954dd" id="r_ab565c94ff105b2feba0040a9adf954dd"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#ab565c94ff105b2feba0040a9adf954dd">scanDouble</a> ()</td></tr>
 <tr class="memdesc:ab565c94ff105b2feba0040a9adf954dd"><td class="mdescLeft">&#160;</td><td class="mdescRight">Scans and retrieves a double value from the CIF content.  <br /></td></tr>
 <tr class="separator:ab565c94ff105b2feba0040a9adf954dd"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a016bc561d982d6a9ce908198aafd64fd" id="r_a016bc561d982d6a9ce908198aafd64fd"><td class="memItemLeft" align="right" valign="top"><a id="a016bc561d982d6a9ce908198aafd64fd" name="a016bc561d982d6a9ce908198aafd64fd"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>scanCellValue</b> (double &amp;value)</td></tr>
+<tr class="separator:a016bc561d982d6a9ce908198aafd64fd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a49ccdbf6f29282887f2fc722b3fc2913" id="r_a49ccdbf6f29282887f2fc722b3fc2913"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#a49ccdbf6f29282887f2fc722b3fc2913">scanDouble</a> (std::string tempString)</td></tr>
 <tr class="memdesc:a49ccdbf6f29282887f2fc722b3fc2913"><td class="mdescLeft">&#160;</td><td class="mdescRight">Scans and retrieves a double value from a given string.  <br /></td></tr>
 <tr class="separator:a49ccdbf6f29282887f2fc722b3fc2913"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0289369fc9c000f8d448f413e73916e9" id="r_a0289369fc9c000f8d448f413e73916e9"><td class="memItemLeft" align="right" valign="top">std::optional&lt; std::string &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#a0289369fc9c000f8d448f413e73916e9">scanString</a> ()</td></tr>
 <tr class="memdesc:a0289369fc9c000f8d448f413e73916e9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Scans and retrieves a string value from the CIF content.  <br /></td></tr>
 <tr class="separator:a0289369fc9c000f8d448f413e73916e9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae05a5f652e1c356f8635476ce2f50136" id="r_ae05a5f652e1c356f8635476ce2f50136"><td class="memItemLeft" align="right" valign="top"><a id="ae05a5f652e1c356f8635476ce2f50136" name="ae05a5f652e1c356f8635476ce2f50136"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>resolveSpaceGroupHallNumber</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulation_box)</td></tr>
+<tr class="separator:ae05a5f652e1c356f8635476ce2f50136"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac1e0c8ed359b0ae2ff94943b8432338b" id="r_ac1e0c8ed359b0ae2ff94943b8432338b"><td class="memItemLeft" align="right" valign="top"><a id="ac1e0c8ed359b0ae2ff94943b8432338b" name="ac1e0c8ed359b0ae2ff94943b8432338b"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>resetBlock</b> ()</td></tr>
+<tr class="memdesc:ac1e0c8ed359b0ae2ff94943b8432338b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Forgets what was read of a data block (cell, symmetry, type charges): a new block starts. <br /></td></tr>
+<tr class="separator:ac1e0c8ed359b0ae2ff94943b8432338b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
 Static Public Member Functions</h2></td></tr>
 <tr class="memitem:a7a53baa3b66d3af823ff44c4700935a6" id="r_a7a53baa3b66d3af823ff44c4700935a6"><td class="memItemLeft" align="right" valign="top"><a id="a7a53baa3b66d3af823ff44c4700935a6" name="a7a53baa3b66d3af823ff44c4700935a6"></a>
-static auto&#160;</td><td class="memItemRight" valign="bottom"><b>readCIFString</b> (const std::string &amp;content, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, <a class="el" href="structCIFReader.html#a8e48387245a107f3230ffd52afb92df6">CIFReader::UseChargesFrom</a> useChargesFrom) -&gt; std::expected&lt; std::tuple&lt; <a class="el" href="structSimulationBox.html">SimulationBox</a>, std::size_t, std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt;, std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt; &gt;, CIFReader::ParseError &gt;</td></tr>
+static auto&#160;</td><td class="memItemRight" valign="bottom"><b>readCIFString</b> (const std::string &amp;content, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, <a class="el" href="structCIFReader.html#a8e48387245a107f3230ffd52afb92df6">CIFReader::UseChargesFrom</a> useChargesFrom) -&gt; std::expected&lt; std::tuple&lt; <a class="el" href="structSimulationBox.html">SimulationBox</a>, std::size_t, std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt;, std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt; &gt;, <a class="el" href="structCIFReader.html#a651e21f5b87a8afe1cadb1813a56292e">CIFReader::ParseError</a> &gt;</td></tr>
 <tr class="separator:a7a53baa3b66d3af823ff44c4700935a6"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a67494ea7d9949f095909b618bb68c3eb" id="r_a67494ea7d9949f095909b618bb68c3eb"><td class="memItemLeft" align="right" valign="top"><a id="a67494ea7d9949f095909b618bb68c3eb" name="a67494ea7d9949f095909b618bb68c3eb"></a>
-static std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>expandDefinedAtomsToUnitCell</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulation_box, std::size_t <a class="el" href="structCIFReader.html#a3eeeebdb01e1475397f2c7ac7d3f3030">spaceGroupHallNumber</a>, const std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt; &amp;definedAtoms)</td></tr>
-<tr class="separator:a67494ea7d9949f095909b618bb68c3eb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aba0c12f5d65242b74a5a73b9868d4c1d" id="r_aba0c12f5d65242b74a5a73b9868d4c1d"><td class="memItemLeft" align="right" valign="top">static std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#aba0c12f5d65242b74a5a73b9868d4c1d">expandDefinedAtomsToUnitCell</a> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulation_box, std::size_t <a class="el" href="structCIFReader.html#a3eeeebdb01e1475397f2c7ac7d3f3030">spaceGroupHallNumber</a>, const std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt; &amp;definedAtoms, const std::vector&lt; std::string &gt; &amp;symmetryOperationStrings={})</td></tr>
+<tr class="separator:aba0c12f5d65242b74a5a73b9868d4c1d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -201,39 +223,83 @@ Scanner&#160;</td><td class="memItemRight" valign="bottom"><b>scanner</b></td></
 std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>fractionalAtoms</b></td></tr>
 <tr class="memdesc:a3280d0e6e6c55cffa45f595fab54c51d"><td class="mdescLeft">&#160;</td><td class="mdescRight">List of atoms with fractional coordinates. <br /></td></tr>
 <tr class="separator:a3280d0e6e6c55cffa45f595fab54c51d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a3eeeebdb01e1475397f2c7ac7d3f3030" id="r_a3eeeebdb01e1475397f2c7ac7d3f3030"><td class="memItemLeft" align="right" valign="top"><a id="a3eeeebdb01e1475397f2c7ac7d3f3030" name="a3eeeebdb01e1475397f2c7ac7d3f3030"></a>
-std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>spaceGroupHallNumber</b></td></tr>
-<tr class="memdesc:a3eeeebdb01e1475397f2c7ac7d3f3030"><td class="mdescLeft">&#160;</td><td class="mdescRight">Optional space group Hall number. <br /></td></tr>
+<tr class="memitem:a3eeeebdb01e1475397f2c7ac7d3f3030" id="r_a3eeeebdb01e1475397f2c7ac7d3f3030"><td class="memItemLeft" align="right" valign="top">std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#a3eeeebdb01e1475397f2c7ac7d3f3030">spaceGroupHallNumber</a></td></tr>
 <tr class="separator:a3eeeebdb01e1475397f2c7ac7d3f3030"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a12b35cbaa2cf4c20869a3c21c3ff2bef" id="r_a12b35cbaa2cf4c20869a3c21c3ff2bef"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#a12b35cbaa2cf4c20869a3c21c3ff2bef">spaceGroupHallNumberFromHallSymbol</a> {false}</td></tr>
+<tr class="separator:a12b35cbaa2cf4c20869a3c21c3ff2bef"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a09984c50cd82bf99b4458c9515403616" id="r_a09984c50cd82bf99b4458c9515403616"><td class="memItemLeft" align="right" valign="top"><a id="a09984c50cd82bf99b4458c9515403616" name="a09984c50cd82bf99b4458c9515403616"></a>
+std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>spaceGroupInternationalNumber</b></td></tr>
+<tr class="separator:a09984c50cd82bf99b4458c9515403616"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7e4a383ba72482592ee4cefe56c37527" id="r_a7e4a383ba72482592ee4cefe56c37527"><td class="memItemLeft" align="right" valign="top"><a id="a7e4a383ba72482592ee4cefe56c37527" name="a7e4a383ba72482592ee4cefe56c37527"></a>
+std::string&#160;</td><td class="memItemRight" valign="bottom"><b>hmSymbol</b></td></tr>
+<tr class="separator:a7e4a383ba72482592ee4cefe56c37527"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad7decc3d32127801cbeee593c6b2ee0f" id="r_ad7decc3d32127801cbeee593c6b2ee0f"><td class="memItemLeft" align="right" valign="top"><a id="ad7decc3d32127801cbeee593c6b2ee0f" name="ad7decc3d32127801cbeee593c6b2ee0f"></a>
+std::vector&lt; std::string &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>symmetryOperationStrings</b></td></tr>
+<tr class="separator:ad7decc3d32127801cbeee593c6b2ee0f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5503f2257339145502fe3f9c3096b1fe" id="r_a5503f2257339145502fe3f9c3096b1fe"><td class="memItemLeft" align="right" valign="top"><a id="a5503f2257339145502fe3f9c3096b1fe" name="a5503f2257339145502fe3f9c3096b1fe"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>a</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>a</b> {0.0}</td></tr>
 <tr class="memdesc:a5503f2257339145502fe3f9c3096b1fe"><td class="mdescLeft">&#160;</td><td class="mdescRight">Cell length a. <br /></td></tr>
 <tr class="separator:a5503f2257339145502fe3f9c3096b1fe"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a685d91feda1eef7d9210910b2479ae96" id="r_a685d91feda1eef7d9210910b2479ae96"><td class="memItemLeft" align="right" valign="top"><a id="a685d91feda1eef7d9210910b2479ae96" name="a685d91feda1eef7d9210910b2479ae96"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>b</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>b</b> {0.0}</td></tr>
 <tr class="memdesc:a685d91feda1eef7d9210910b2479ae96"><td class="mdescLeft">&#160;</td><td class="mdescRight">Cell length b. <br /></td></tr>
 <tr class="separator:a685d91feda1eef7d9210910b2479ae96"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7149b4da5211b6f5b838b0d3292e492f" id="r_a7149b4da5211b6f5b838b0d3292e492f"><td class="memItemLeft" align="right" valign="top"><a id="a7149b4da5211b6f5b838b0d3292e492f" name="a7149b4da5211b6f5b838b0d3292e492f"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>c</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>c</b> {0.0}</td></tr>
 <tr class="memdesc:a7149b4da5211b6f5b838b0d3292e492f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Cell length c. <br /></td></tr>
 <tr class="separator:a7149b4da5211b6f5b838b0d3292e492f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a4cf19cdb14a1afe1228b3cc920a28f01" id="r_a4cf19cdb14a1afe1228b3cc920a28f01"><td class="memItemLeft" align="right" valign="top"><a id="a4cf19cdb14a1afe1228b3cc920a28f01" name="a4cf19cdb14a1afe1228b3cc920a28f01"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>alpha</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>alpha</b> {90.0}</td></tr>
 <tr class="memdesc:a4cf19cdb14a1afe1228b3cc920a28f01"><td class="mdescLeft">&#160;</td><td class="mdescRight">Cell angle alpha in degrees. <br /></td></tr>
 <tr class="separator:a4cf19cdb14a1afe1228b3cc920a28f01"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a9b7d8ee8dacb96ba0b7ce64eb00ed397" id="r_a9b7d8ee8dacb96ba0b7ce64eb00ed397"><td class="memItemLeft" align="right" valign="top"><a id="a9b7d8ee8dacb96ba0b7ce64eb00ed397" name="a9b7d8ee8dacb96ba0b7ce64eb00ed397"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>beta</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>beta</b> {90.0}</td></tr>
 <tr class="memdesc:a9b7d8ee8dacb96ba0b7ce64eb00ed397"><td class="mdescLeft">&#160;</td><td class="mdescRight">Cell angle beta in degrees. <br /></td></tr>
 <tr class="separator:a9b7d8ee8dacb96ba0b7ce64eb00ed397"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af22592d56fbfbf063c452141313287ec" id="r_af22592d56fbfbf063c452141313287ec"><td class="memItemLeft" align="right" valign="top"><a id="af22592d56fbfbf063c452141313287ec" name="af22592d56fbfbf063c452141313287ec"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>gamma</b></td></tr>
-<tr class="memdesc:af22592d56fbfbf063c452141313287ec"><td class="mdescLeft">&#160;</td><td class="mdescRight">Cell angle gamma in degrees. <br /></td></tr>
+<tr class="memitem:af22592d56fbfbf063c452141313287ec" id="r_af22592d56fbfbf063c452141313287ec"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCIFReader.html#af22592d56fbfbf063c452141313287ec">gamma</a> {90.0}</td></tr>
 <tr class="separator:af22592d56fbfbf063c452141313287ec"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6b221d6d2e6c6d03b88951767003b046" id="r_a6b221d6d2e6c6d03b88951767003b046"><td class="memItemLeft" align="right" valign="top"><a id="a6b221d6d2e6c6d03b88951767003b046" name="a6b221d6d2e6c6d03b88951767003b046"></a>
+std::map&lt; std::string, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>atomTypeCharges</b></td></tr>
+<tr class="memdesc:a6b221d6d2e6c6d03b88951767003b046"><td class="mdescLeft">&#160;</td><td class="mdescRight">The charges of a loop of atom types (_atom_type_symbol with _atom_type_partial_charge), by type symbol. <br /></td></tr>
+<tr class="separator:a6b221d6d2e6c6d03b88951767003b046"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a461c3c37ecf249d5735bf98e8090f26f" id="r_a461c3c37ecf249d5735bf98e8090f26f"><td class="memItemLeft" align="right" valign="top"><a id="a461c3c37ecf249d5735bf98e8090f26f" name="a461c3c37ecf249d5735bf98e8090f26f"></a>
+std::vector&lt; std::string &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>fractionalAtomTypeSymbols</b></td></tr>
+<tr class="memdesc:a461c3c37ecf249d5735bf98e8090f26f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Per atom read: its type symbol, and whether its row gave a charge (_atom_site_charge). <br /></td></tr>
+<tr class="separator:a461c3c37ecf249d5735bf98e8090f26f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afb17321b7bb7c47847b0169575c756fd" id="r_afb17321b7bb7c47847b0169575c756fd"><td class="memItemLeft" align="right" valign="top"><a id="afb17321b7bb7c47847b0169575c756fd" name="afb17321b7bb7c47847b0169575c756fd"></a>
+std::vector&lt; bool &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>fractionalAtomHasSiteCharge</b></td></tr>
+<tr class="separator:afb17321b7bb7c47847b0169575c756fd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock"><p>Handles the parsing of CIF (Crystallographic Information File) data. </p>
 <p>The <a class="el" href="structCIFReader.html" title="Handles the parsing of CIF (Crystallographic Information File) data.">CIFReader</a> struct is responsible for reading and interpreting CIF content, extracting relevant information such as atomic positions, simulation box parameters, and symmetry details. It utilizes a Scanner to navigate through the CIF content and populates structures like fractionalAtoms and simulationBox based on the parsed data. </p>
 </div><h2 class="groupheader">Member Enumeration Documentation</h2>
+<a id="a651e21f5b87a8afe1cadb1813a56292e" name="a651e21f5b87a8afe1cadb1813a56292e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a651e21f5b87a8afe1cadb1813a56292e">&#9670;&#160;</a></span>ParseError</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">enum class <a class="el" href="structCIFReader.html#a651e21f5b87a8afe1cadb1813a56292e">CIFReader::ParseError</a> : std::size_t</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">strong</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<table class="fieldtable">
+<tr><th colspan="2">Enumerator</th></tr><tr><td class="fieldname"><a id="a651e21f5b87a8afe1cadb1813a56292ea26e2be4bbfb94fefcf6f1e9c1cf7c651" name="a651e21f5b87a8afe1cadb1813a56292ea26e2be4bbfb94fefcf6f1e9c1cf7c651"></a>partialOccupancy&#160;</td><td class="fielddoc"><p>A site with an occupancy below one: a disordered model, which names no one structure. </p>
+</td></tr>
+</table>
+
+</div>
+</div>
 <a id="a8e48387245a107f3230ffd52afb92df6" name="a8e48387245a107f3230ffd52afb92df6"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a8e48387245a107f3230ffd52afb92df6">&#9670;&#160;</a></span>UseChargesFrom</h2>
 
@@ -297,6 +363,55 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>gamma</b></td></tr>
 </div>
 </div>
 <h2 class="groupheader">Member Function Documentation</h2>
+<a id="aba0c12f5d65242b74a5a73b9868d4c1d" name="aba0c12f5d65242b74a5a73b9868d4c1d"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aba0c12f5d65242b74a5a73b9868d4c1d">&#9670;&#160;</a></span>expandDefinedAtomsToUnitCell()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt; CIFReader::expandDefinedAtomsToUnitCell </td>
+          <td>(</td>
+          <td class="paramtype">const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;&#160;</td>
+          <td class="paramname"><em>simulation_box</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>spaceGroupHallNumber</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt; &amp;&#160;</td>
+          <td class="paramname"><em>definedAtoms</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::vector&lt; std::string &gt; &amp;&#160;</td>
+          <td class="paramname"><em>symmetryOperationStrings</em> = <code>{}</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Expands the asymmetric unit to the full cell. When the file lists its own symmetry operations, pass them: they describe the setting the coordinates are written in, which the Hall number alone does not preserve. </p>
+
+</div>
+</div>
 <a id="a88603c12d009bee70d4509f5ee2b597f" name="a88603c12d009bee70d4509f5ee2b597f"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a88603c12d009bee70d4509f5ee2b597f">&#9670;&#160;</a></span>parseAudit()</h2>
 
@@ -412,7 +527,7 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>gamma</b></td></tr>
 <div class="memproto">
       <table class="memname">
         <tr>
-          <td class="memname">std::expected&lt; void, ParseError &gt; CIFReader::parseLoop </td>
+          <td class="memname">std::expected&lt; void, <a class="el" href="structCIFReader.html#a651e21f5b87a8afe1cadb1813a56292e">ParseError</a> &gt; CIFReader::parseLoop </td>
           <td>(</td>
           <td class="paramtype">std::string &amp;&#160;</td>
           <td class="paramname"><em>string</em>, </td>
@@ -626,6 +741,52 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>gamma</b></td></tr>
 
 <p>Skips over comment lines in the CIF content. </p>
 <p>Advances the scanner past any comment lines to continue parsing relevant data. </p>
+
+</div>
+</div>
+<h2 class="groupheader">Member Data Documentation</h2>
+<a id="af22592d56fbfbf063c452141313287ec" name="af22592d56fbfbf063c452141313287ec"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#af22592d56fbfbf063c452141313287ec">&#9670;&#160;</a></span>gamma</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double CIFReader::gamma {90.0}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Cell angle gamma in degrees. </p>
+
+</div>
+</div>
+<a id="a3eeeebdb01e1475397f2c7ac7d3f3030" name="a3eeeebdb01e1475397f2c7ac7d3f3030"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a3eeeebdb01e1475397f2c7ac7d3f3030">&#9670;&#160;</a></span>spaceGroupHallNumber</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::optional&lt;std::size_t&gt; CIFReader::spaceGroupHallNumber</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Optional space group Hall number. </p>
+
+</div>
+</div>
+<a id="a12b35cbaa2cf4c20869a3c21c3ff2bef" name="a12b35cbaa2cf4c20869a3c21c3ff2bef"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a12b35cbaa2cf4c20869a3c21c3ff2bef">&#9670;&#160;</a></span>spaceGroupHallNumberFromHallSymbol</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool CIFReader::spaceGroupHallNumberFromHallSymbol {false}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Whether the Hall number came from a Hall symbol. A Hall symbol fixes the setting; a Hermann-Mauguin symbol does not, since forty of them name more than one setting. </p>
 
 </div>
 </div>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -111,9 +111,9 @@ $(document).ready(function(){initNavTree('structAtom.html',''); initResizable();
   <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#ab7fa10034d4d2a16b5288fd58430155f">charge</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structAtom.html#a94ccc2d868f5aeed7d5fe0661e100cd6">componentId</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>from_json</b> (defined in <a class="el" href="structAtom.html">Atom</a>)</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structAtom.html#aeb8d8772382196cdc4697ed58d64912f">gradient</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#ac1aa11fec4079c797fa1e14b6a0573ec">groupId</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structAtom.html#a514e1bcfdb9e09531756bb77933adf6d">isFractional</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structAtom.html#ac1aa11fec4079c797fa1e14b6a0573ec">groupId</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#a514e1bcfdb9e09531756bb77933adf6d">isFractional</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structAtom.html#ab44553918d9155d63ef00abda5225dcc">isFullyCoupled</a>() const</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#abe579e9b9d79ce538dce9996148ae83e">moleculeId</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&lt;&lt;</b> (defined in <a class="el" href="structAtom.html">Atom</a>)</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structAtom.html">Atom</a>)</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
@@ -122,12 +122,13 @@ $(document).ready(function(){initNavTree('structAtom.html',''); initResizable();
   <tr class="even"><td class="entry"><a class="el" href="structAtom.html#a141b1ee614e3130280ae1e613a09ae90">scalingCoulomb</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#aeedceee21f5bff240a2545d8b77e8450">scalingVDW</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structAtom.html#a12edd9a06ce7e1de712294fe60f31c35">setScaling</a>(double lambda)</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#a7b4162f6e202ba02e1b5009e826785eb">setScalingFullyOff</a>()</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structAtom.html#ae330edb90a127ffe2d9da329d59f6b99">setScalingFullyOn</a>()</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#aec135929b061456d83c5b8b7e035f321">setScalingOff</a>()</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structAtom.html#aaaad572908e3c285d268c6d046d4ccbe">setScalingToFractional</a>(double lambda, std::uint8_t dUdlambdaGroupId)</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#a00416319fecc2446e5e777b046fe6427">setScalingToFractional</a>(double lambda)</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structAtom.html#a100b6950bea2dc2efd37a5d512057a19">setScalingToInactiveFractional</a>()</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#ab23ef53928d46f89412819865d200d77">setScalingToInteger</a>()</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>to_json</b> (defined in <a class="el" href="structAtom.html">Atom</a>)</td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structAtom.html#ab40d717e67518b4ba2a1609701f477fb">type</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structAtom.html#a9224657c3bf70b298905cd2170dbeff4">velocity</a></td><td class="entry"><a class="el" href="structAtom.html">Atom</a></td><td class="entry"></td></tr>
 </table></div><!-- contents -->
 </div><!-- doc-content -->
 <!-- start footer part -->

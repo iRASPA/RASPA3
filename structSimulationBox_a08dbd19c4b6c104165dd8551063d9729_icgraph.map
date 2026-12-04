@@ -1,0 +1,7 @@
+<map id="SimulationBox::applyPeriodicBoundaryConditions" name="SimulationBox::applyPeriodicBoundaryConditions">
+<area shape="rect" id="Node000001" title="Applies periodic boundary conditions to a displacement vector." alt="" coords="272,37,485,77"/>
+<area shape="rect" id="Node000002" href="$structMCCellList.html#ad7d00517f3a0fa8dbe2231cdff503ca9" title="Visits every record whose nearest periodic image to &#39;centre&#39; lies within &#39;radius&#39; exactly once (or,..." alt="" coords="18,5,211,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="258,45,211,40,212,34,258,40"/>
+<area shape="rect" id="Node000003" href="$structSimulationBox.html#a7cb0558ca890865ca4b4d290682a424f" title=" " alt="" coords="5,69,224,109"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="259,75,224,79,224,73,258,69"/>
+</map>

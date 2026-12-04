@@ -1,0 +1,17 @@
+<map id="PropertyPartialMolarProperties" name="PropertyPartialMolarProperties">
+<area shape="rect" id="Node000001" title="Block&#45;averaged partial molar internal energy and partial molar volume." alt="" coords="1359,80,1580,105"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html" title=" " alt="" coords="1105,73,1309,113"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1323,90,1358,90,1358,95,1323,95"/>
+<area shape="rect" id="Node000003" href="$structPartialMolarPropertiesTerms.html" title="Raw fluctuation terms accumulated for partial&#45;molar&#45;property calculations." alt="" coords="753,80,959,105"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="973,90,1105,90,1105,95,973,95"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="302,5,489,31"/>
+<area shape="poly" id="edge8_Node000002_Node000004" title=" " alt="" coords="503,21,766,39,1082,70,1105,73,1105,78,1081,75,766,44,502,26"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="454,32,531,54,646,72,754,83,753,89,645,77,530,59,452,37"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="5,135,171,160"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="184,137,194,137,753,97,753,102,195,142,185,143"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="308,162,483,202"/>
+<area shape="poly" id="edge6_Node000006_Node000005" title=" " alt="" coords="185,156,308,170,308,175,184,161"/>
+<area shape="poly" id="edge5_Node000003_Node000006" title=" " alt="" coords="496,188,550,187,607,181,665,168,719,145,726,139,730,131,734,123,742,114,766,103,768,108,746,119,738,126,735,133,730,142,721,150,667,173,608,186,550,193,496,193"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="744,129,968,184"/>
+<area shape="poly" id="edge7_Node000002_Node000007" title=" " alt="" coords="981,131,1104,109,1105,114,982,136"/>
+</map>

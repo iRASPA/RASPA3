@@ -1,0 +1,22 @@
+<map id="BlockAverage::divisor" name="BlockAverage::divisor">
+<area shape="rect" id="Node000001" title=" " alt="" coords="859,128,1021,153"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html#a31c31d210333226d0ef402f8a77bfaf9" title=" " alt="" coords="631,83,811,108"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="864,128,782,111,783,105,865,123"/>
+<area shape="rect" id="Node000007" href="$structBlockAverage.html#a00b8e1c74ebe78d7a8c5866982809d4e" title="Average of a single block." alt="" coords="631,152,811,177"/>
+<area shape="poly" id="edge7_Node000001_Node000007" title=" " alt="" coords="846,154,811,157,811,152,845,148"/>
+<area shape="poly" id="edge2_Node000002_Node000002" title=" " alt="" coords="760,73,749,65,721,61,697,63,685,68,682,74,689,81,685,84,677,74,681,64,696,58,721,56,751,60,763,69"/>
+<area shape="rect" id="Node000003" href="$structBlockAverage.html#a457bc83ad93f0a22ddd607cc15118dbe" title=" " alt="" coords="353,63,531,88"/>
+<area shape="poly" id="edge3_Node000002_Node000003" title=" " alt="" coords="617,91,531,84,532,79,617,85"/>
+<area shape="rect" id="Node000004" href="$structBlockAverage.html#a9572f99bc9081b804661631876bd56e4" title="Overall average together with its confidence&#45;interval error." alt="" coords="43,5,215,31"/>
+<area shape="poly" id="edge4_Node000003_Node000004" title=" " alt="" coords="358,63,199,33,200,28,359,57"/>
+<area shape="rect" id="Node000005" href="$structPropertyGibbsWidom.html#af25397111ea0e6ab1cc0a088811a8764" title="Each term from the blocks where it is defined (their zero stand&#45;in was mixed into the error)." alt="" coords="35,55,223,95"/>
+<area shape="poly" id="edge5_Node000003_Node000005" title=" " alt="" coords="339,78,224,78,224,73,339,73"/>
+<area shape="rect" id="Node000006" href="$structPropertyWidom.html#ab568680b2c3592c98861972024e1a166" title=" " alt="" coords="5,119,253,159"/>
+<area shape="poly" id="edge6_Node000003_Node000006" title=" " alt="" coords="355,93,302,103,217,122,215,117,301,98,354,88"/>
+<area shape="rect" id="Node000008" href="$structPropertyLambdaProbabilityHistogram.html#a91c7a5445b4c1b6f69b69e70298c0f79" title=" " alt="" coords="301,113,583,153"/>
+<area shape="poly" id="edge8_Node000007_Node000008" title=" " alt="" coords="617,155,582,151,583,146,617,150"/>
+<area shape="rect" id="Node000009" href="$structPropertyGibbsWidom.html#aab3f27d2759115803b6e7b4eb10589fb" title=" " alt="" coords="361,177,523,217"/>
+<area shape="poly" id="edge9_Node000007_Node000009" title=" " alt="" coords="617,179,523,190,522,185,617,174"/>
+<area shape="rect" id="Node000010" href="$structPropertyWidom.html#a8316ff065ed1b16438ce3da3bd697230" title=" " alt="" coords="333,241,551,281"/>
+<area shape="poly" id="edge10_Node000007_Node000010" title=" " alt="" coords="685,186,637,209,584,231,543,243,542,238,582,226,635,204,683,181"/>
+</map>

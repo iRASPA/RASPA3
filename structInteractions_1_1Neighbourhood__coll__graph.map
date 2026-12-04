@@ -1,0 +1,9 @@
+<map id="Interactions::Neighbourhood" name="Interactions::Neighbourhood">
+<area shape="rect" id="Node000001" title="The background atoms a batch of Monte Carlo trial positions interacts with, gathered once into a stru..." alt="" coords="193,181,399,207"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,171,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="100,42,132,99,155,129,183,155,207,169,233,179,231,184,205,174,180,159,151,133,128,102,96,45"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="195,5,397,31"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="299,44,299,181,293,181,293,44"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="421,5,616,31"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="503,43,451,100,417,131,380,160,332,184,329,179,377,155,414,127,447,96,499,39"/>
+</map>

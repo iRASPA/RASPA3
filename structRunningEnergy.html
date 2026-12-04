@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -110,6 +110,16 @@ $(document).ready(function(){initNavTree('structRunningEnergy.html',''); initRes
 
 <p>Accumulates energy components during simulation.  
  <a href="structRunningEnergy.html#details">More...</a></p>
+<div class="dynheader">
+Collaboration diagram for RunningEnergy:</div>
+<div class="dyncontent">
+<div class="center"><img src="structRunningEnergy__coll__graph.png" border="0" usemap="#aRunningEnergy_coll__map" alt="Collaboration graph"/></div>
+<map name="aRunningEnergy_coll__map" id="aRunningEnergy_coll__map">
+<area shape="rect" title="Accumulates energy components during simulation." alt="" coords="95,137,215,163"/>
+<area shape="rect" title=" " alt="" coords="5,5,305,45"/>
+<area shape="poly" title=" " alt="" coords="158,59,158,137,153,137,153,59"/>
+</map>
+<center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
@@ -146,8 +156,8 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:ae7295096bf560c09dccc3d76f83772b1" id="r_ae7295096bf560c09dccc3d76f83772b1"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structRunningEnergy.html#ae7295096bf560c09dccc3d76f83772b1">CoulombEnergy</a> () const</td></tr>
 <tr class="memdesc:ae7295096bf560c09dccc3d76f83772b1"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the total Coulombic energy.  <br /></td></tr>
 <tr class="separator:ae7295096bf560c09dccc3d76f83772b1"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a01f9927244f8f27b58893c4a6d2c13c4" id="r_a01f9927244f8f27b58893c4a6d2c13c4"><td class="memItemLeft" align="right" valign="top"><a id="a01f9927244f8f27b58893c4a6d2c13c4" name="a01f9927244f8f27b58893c4a6d2c13c4"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>VanDerWaalsEnergy</b> () const</td></tr>
+<tr class="memitem:a01f9927244f8f27b58893c4a6d2c13c4" id="r_a01f9927244f8f27b58893c4a6d2c13c4"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structRunningEnergy.html#a01f9927244f8f27b58893c4a6d2c13c4">VanDerWaalsEnergy</a> () const</td></tr>
+<tr class="memdesc:a01f9927244f8f27b58893c4a6d2c13c4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the total Van der Waals energy.  <br /></td></tr>
 <tr class="separator:a01f9927244f8f27b58893c4a6d2c13c4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab6127cd5554d2a74c31536d5f235e641" id="r_ab6127cd5554d2a74c31536d5f235e641"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structRunningEnergy.html#ab6127cd5554d2a74c31536d5f235e641">kineticEnergy</a> () const</td></tr>
 <tr class="memdesc:ab6127cd5554d2a74c31536d5f235e641"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the total kinetic energy.  <br /></td></tr>
@@ -161,15 +171,41 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>rotationalPartKinet
 <tr class="memitem:a22129f368d76b32a67914845291beae0" id="r_a22129f368d76b32a67914845291beae0"><td class="memItemLeft" align="right" valign="top"><a id="a22129f368d76b32a67914845291beae0" name="a22129f368d76b32a67914845291beae0"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>thermostatEnergy</b> () const</td></tr>
 <tr class="separator:a22129f368d76b32a67914845291beae0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5f2844840485a631818b27bc5ee054f6" id="r_a5f2844840485a631818b27bc5ee054f6"><td class="memItemLeft" align="right" valign="top"><a id="a5f2844840485a631818b27bc5ee054f6" name="a5f2844840485a631818b27bc5ee054f6"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>extendedThermobarostatEnergy</b> () const</td></tr>
+<tr class="separator:a5f2844840485a631818b27bc5ee054f6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a11b8beaf8eaa250603b85e573f99ce4f" id="r_a11b8beaf8eaa250603b85e573f99ce4f"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structRunningEnergy.html#a11b8beaf8eaa250603b85e573f99ce4f">ewaldFourier</a> () const</td></tr>
 <tr class="memdesc:a11b8beaf8eaa250603b85e573f99ce4f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the total Ewald Fourier energy.  <br /></td></tr>
 <tr class="separator:a11b8beaf8eaa250603b85e573f99ce4f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a037c4889410d27de67265b7007d6cdc7" id="r_a037c4889410d27de67265b7007d6cdc7"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structRunningEnergy.html#a037c4889410d27de67265b7007d6cdc7">conservedEnergy</a> () const</td></tr>
 <tr class="memdesc:a037c4889410d27de67265b7007d6cdc7"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the conserved energy in molecular dynamics simulations.  <br /></td></tr>
 <tr class="separator:a037c4889410d27de67265b7007d6cdc7"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af629e873d054f7e6822cab247712b04c" id="r_af629e873d054f7e6822cab247712b04c"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structRunningEnergy.html#af629e873d054f7e6822cab247712b04c">dudlambda</a> (double lambda) const</td></tr>
-<tr class="memdesc:af629e873d054f7e6822cab247712b04c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the derivative of the potential energy with respect to lambda.  <br /></td></tr>
-<tr class="separator:af629e873d054f7e6822cab247712b04c"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab14d37c4b8640bd89ffe3647a0a6f508" id="r_ab14d37c4b8640bd89ffe3647a0a6f508"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structRunningEnergy.html#ab14d37c4b8640bd89ffe3647a0a6f508">dudlambda</a> (double lambda, std::size_t group=1) const</td></tr>
+<tr class="memdesc:ab14d37c4b8640bd89ffe3647a0a6f508"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the derivative of the potential energy with respect to lambda for a TI group.  <br /></td></tr>
+<tr class="separator:ab14d37c4b8640bd89ffe3647a0a6f508"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae212d7a3af9b65a38d52a599a8867589" id="r_ae212d7a3af9b65a38d52a599a8867589"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structRunningEnergy.html#ae212d7a3af9b65a38d52a599a8867589">addDudlambdaVDW</a> (std::uint8_t groupIdA, std::uint8_t groupIdB, double scalingA, double scalingB, double factor)</td></tr>
+<tr class="memdesc:ae212d7a3af9b65a38d52a599a8867589"><td class="mdescLeft">&#160;</td><td class="mdescRight">Accumulates a pair van der Waals dU/dlambda contribution into the per-group accumulators.  <br /></td></tr>
+<tr class="separator:ae212d7a3af9b65a38d52a599a8867589"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aec2863c00f5cce19a45c59d03d2d85ca" id="r_aec2863c00f5cce19a45c59d03d2d85ca"><td class="memItemLeft" align="right" valign="top"><a id="aec2863c00f5cce19a45c59d03d2d85ca" name="aec2863c00f5cce19a45c59d03d2d85ca"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>addDudlambdaCharge</b> (std::uint8_t groupIdA, std::uint8_t groupIdB, double scalingA, double scalingB, double factor)</td></tr>
+<tr class="memdesc:aec2863c00f5cce19a45c59d03d2d85ca"><td class="mdescLeft">&#160;</td><td class="mdescRight">Accumulates a pair real-space Coulomb dU/dlambda contribution (see addDudlambdaVDW). <br /></td></tr>
+<tr class="separator:aec2863c00f5cce19a45c59d03d2d85ca"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ace62ba002368a45ec2e131a4a568b46d" id="r_ace62ba002368a45ec2e131a4a568b46d"><td class="memItemLeft" align="right" valign="top"><a id="ace62ba002368a45ec2e131a4a568b46d" name="ace62ba002368a45ec2e131a4a568b46d"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>addDudlambdaEwald</b> (std::uint8_t groupIdA, std::uint8_t groupIdB, double scalingA, double scalingB, double factor)</td></tr>
+<tr class="memdesc:ace62ba002368a45ec2e131a4a568b46d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Accumulates a pair Ewald dU/dlambda contribution (see addDudlambdaVDW). <br /></td></tr>
+<tr class="separator:ace62ba002368a45ec2e131a4a568b46d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ade2f2fb07cb63cd484c833a07be8907a" id="r_ade2f2fb07cb63cd484c833a07be8907a"><td class="memItemLeft" align="right" valign="top"><a id="ade2f2fb07cb63cd484c833a07be8907a" name="ade2f2fb07cb63cd484c833a07be8907a"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>totalDudlambdaVDW</b> () const</td></tr>
+<tr class="memdesc:ade2f2fb07cb63cd484c833a07be8907a"><td class="mdescLeft">&#160;</td><td class="mdescRight">Total van der Waals dU/dlambda summed over all groups (diagnostics only). <br /></td></tr>
+<tr class="separator:ade2f2fb07cb63cd484c833a07be8907a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a06709798f4c38e3d8d7544b293df3dbd" id="r_a06709798f4c38e3d8d7544b293df3dbd"><td class="memItemLeft" align="right" valign="top"><a id="a06709798f4c38e3d8d7544b293df3dbd" name="a06709798f4c38e3d8d7544b293df3dbd"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>totalDudlambdaCharge</b> () const</td></tr>
+<tr class="memdesc:a06709798f4c38e3d8d7544b293df3dbd"><td class="mdescLeft">&#160;</td><td class="mdescRight">Total real-space Coulomb dU/dlambda summed over all groups (diagnostics only). <br /></td></tr>
+<tr class="separator:a06709798f4c38e3d8d7544b293df3dbd"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a765e77bad95bad8d1e7d2c311bc3a114" id="r_a765e77bad95bad8d1e7d2c311bc3a114"><td class="memItemLeft" align="right" valign="top"><a id="a765e77bad95bad8d1e7d2c311bc3a114" name="a765e77bad95bad8d1e7d2c311bc3a114"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>totalDudlambdaEwald</b> () const</td></tr>
+<tr class="memdesc:a765e77bad95bad8d1e7d2c311bc3a114"><td class="mdescLeft">&#160;</td><td class="mdescRight">Total Ewald dU/dlambda summed over all groups (diagnostics only). <br /></td></tr>
+<tr class="separator:a765e77bad95bad8d1e7d2c311bc3a114"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aed826b3a07ca686e707f602f14273a5a" id="r_aed826b3a07ca686e707f602f14273a5a"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structRunningEnergy.html#aed826b3a07ca686e707f602f14273a5a">zero</a> ()</td></tr>
 <tr class="memdesc:aed826b3a07ca686e707f602f14273a5a"><td class="mdescLeft">&#160;</td><td class="mdescRight">Resets all energy components to zero.  <br /></td></tr>
 <tr class="separator:aed826b3a07ca686e707f602f14273a5a"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -267,6 +303,10 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>bendBend</b></td></
 <tr class="memitem:afae58dd6efd23367d8d306e5024300dd" id="r_afae58dd6efd23367d8d306e5024300dd"><td class="memItemLeft" align="right" valign="top"><a id="afae58dd6efd23367d8d306e5024300dd" name="afae58dd6efd23367d8d306e5024300dd"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>bendTorsion</b></td></tr>
 <tr class="separator:afae58dd6efd23367d8d306e5024300dd"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abd918755c1a3ec43f3549d6f898110cc" id="r_abd918755c1a3ec43f3549d6f898110cc"><td class="memItemLeft" align="right" valign="top"><a id="abd918755c1a3ec43f3549d6f898110cc" name="abd918755c1a3ec43f3549d6f898110cc"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>cmap</b></td></tr>
+<tr class="memdesc:abd918755c1a3ec43f3549d6f898110cc"><td class="mdescLeft">&#160;</td><td class="mdescRight">CMAP (phi, psi) correction energy. <br /></td></tr>
+<tr class="separator:abd918755c1a3ec43f3549d6f898110cc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6e4b1176212f678c23bd5bc7f8d3d3af" id="r_a6e4b1176212f678c23bd5bc7f8d3d3af"><td class="memItemLeft" align="right" valign="top"><a id="a6e4b1176212f678c23bd5bc7f8d3d3af" name="a6e4b1176212f678c23bd5bc7f8d3d3af"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>intraVDW</b></td></tr>
 <tr class="memdesc:a6e4b1176212f678c23bd5bc7f8d3d3af"><td class="mdescLeft">&#160;</td><td class="mdescRight">Intramolecular van der Waals energy. <br /></td></tr>
@@ -275,6 +315,10 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>intraVDW</b></td></
 double&#160;</td><td class="memItemRight" valign="bottom"><b>intraCoul</b></td></tr>
 <tr class="memdesc:a30b1ec533ad027497b2d4d9bed936ddd"><td class="mdescLeft">&#160;</td><td class="mdescRight">Intramolecular Coulomb energy. <br /></td></tr>
 <tr class="separator:a30b1ec533ad027497b2d4d9bed936ddd"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae5c63457871251c9713cad7293aea376" id="r_ae5c63457871251c9713cad7293aea376"><td class="memItemLeft" align="right" valign="top"><a id="ae5c63457871251c9713cad7293aea376" name="ae5c63457871251c9713cad7293aea376"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>crossLink</b></td></tr>
+<tr class="memdesc:ae5c63457871251c9713cad7293aea376"><td class="mdescLeft">&#160;</td><td class="mdescRight">Cross-link bonded energy (inter-molecular bonds, junction bends, formation energies). <br /></td></tr>
+<tr class="separator:ae5c63457871251c9713cad7293aea376"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3d78e3c9d3c1ec203ee3028b3f4290df" id="r_a3d78e3c9d3c1ec203ee3028b3f4290df"><td class="memItemLeft" align="right" valign="top"><a id="a3d78e3c9d3c1ec203ee3028b3f4290df" name="a3d78e3c9d3c1ec203ee3028b3f4290df"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>tail</b></td></tr>
 <tr class="memdesc:a3d78e3c9d3c1ec203ee3028b3f4290df"><td class="mdescLeft">&#160;</td><td class="mdescRight">Tail correction energy for van der Waals interactions. <br /></td></tr>
@@ -283,18 +327,18 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>tail</b></td></tr>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>polarization</b></td></tr>
 <tr class="memdesc:a2dc812bf029458ec7eadc8930397b939"><td class="mdescLeft">&#160;</td><td class="mdescRight">Energy contribution from polarization effects. <br /></td></tr>
 <tr class="separator:a2dc812bf029458ec7eadc8930397b939"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a8813986a5dd5992e1b67fc8510deccf8" id="r_a8813986a5dd5992e1b67fc8510deccf8"><td class="memItemLeft" align="right" valign="top"><a id="a8813986a5dd5992e1b67fc8510deccf8" name="a8813986a5dd5992e1b67fc8510deccf8"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>dudlambdaVDW</b></td></tr>
-<tr class="memdesc:a8813986a5dd5992e1b67fc8510deccf8"><td class="mdescLeft">&#160;</td><td class="mdescRight">Derivative of van der Waals energy with respect to lambda. <br /></td></tr>
-<tr class="separator:a8813986a5dd5992e1b67fc8510deccf8"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a6cc715bfc56160b57c739d7e8d04d132" id="r_a6cc715bfc56160b57c739d7e8d04d132"><td class="memItemLeft" align="right" valign="top"><a id="a6cc715bfc56160b57c739d7e8d04d132" name="a6cc715bfc56160b57c739d7e8d04d132"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>dudlambdaCharge</b></td></tr>
-<tr class="memdesc:a6cc715bfc56160b57c739d7e8d04d132"><td class="mdescLeft">&#160;</td><td class="mdescRight">Derivative of Coulomb energy with respect to lambda (real space). <br /></td></tr>
-<tr class="separator:a6cc715bfc56160b57c739d7e8d04d132"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a18f7d611150882e27bbef3fed40c6bf4" id="r_a18f7d611150882e27bbef3fed40c6bf4"><td class="memItemLeft" align="right" valign="top"><a id="a18f7d611150882e27bbef3fed40c6bf4" name="a18f7d611150882e27bbef3fed40c6bf4"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>dudlambdaEwald</b></td></tr>
-<tr class="memdesc:a18f7d611150882e27bbef3fed40c6bf4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Derivative of Coulomb energy with respect to lambda (Ewald sum). <br /></td></tr>
-<tr class="separator:a18f7d611150882e27bbef3fed40c6bf4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5ca76adf25a3de29ed68197d6a9ae096" id="r_a5ca76adf25a3de29ed68197d6a9ae096"><td class="memItemLeft" align="right" valign="top"><a id="a5ca76adf25a3de29ed68197d6a9ae096" name="a5ca76adf25a3de29ed68197d6a9ae096"></a>
+std::array&lt; double, maximumNumberOfDUDlambdaGroups &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>dudlambdaVDW</b></td></tr>
+<tr class="memdesc:a5ca76adf25a3de29ed68197d6a9ae096"><td class="mdescLeft">&#160;</td><td class="mdescRight">Per-group derivative of van der Waals energy with respect to lambda. <br /></td></tr>
+<tr class="separator:a5ca76adf25a3de29ed68197d6a9ae096"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a15883b7761fddf43898014e39701616e" id="r_a15883b7761fddf43898014e39701616e"><td class="memItemLeft" align="right" valign="top"><a id="a15883b7761fddf43898014e39701616e" name="a15883b7761fddf43898014e39701616e"></a>
+std::array&lt; double, maximumNumberOfDUDlambdaGroups &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>dudlambdaCharge</b></td></tr>
+<tr class="memdesc:a15883b7761fddf43898014e39701616e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Per-group derivative of Coulomb energy with respect to lambda (real space). <br /></td></tr>
+<tr class="separator:a15883b7761fddf43898014e39701616e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adf8fc15f7a1340db79d9e9eec02356a4" id="r_adf8fc15f7a1340db79d9e9eec02356a4"><td class="memItemLeft" align="right" valign="top"><a id="adf8fc15f7a1340db79d9e9eec02356a4" name="adf8fc15f7a1340db79d9e9eec02356a4"></a>
+std::array&lt; double, maximumNumberOfDUDlambdaGroups &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>dudlambdaEwald</b></td></tr>
+<tr class="memdesc:adf8fc15f7a1340db79d9e9eec02356a4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Per-group derivative of Coulomb energy with respect to lambda (Ewald sum). <br /></td></tr>
+<tr class="separator:adf8fc15f7a1340db79d9e9eec02356a4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a28f3273ae836dcad36c9490be5e16398" id="r_a28f3273ae836dcad36c9490be5e16398"><td class="memItemLeft" align="right" valign="top"><a id="a28f3273ae836dcad36c9490be5e16398" name="a28f3273ae836dcad36c9490be5e16398"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>translationalKineticEnergy</b></td></tr>
 <tr class="memdesc:a28f3273ae836dcad36c9490be5e16398"><td class="mdescLeft">&#160;</td><td class="mdescRight">Translational kinetic energy. <br /></td></tr>
@@ -307,6 +351,10 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>rotationalKineticEn
 double&#160;</td><td class="memItemRight" valign="bottom"><b>NoseHooverEnergy</b></td></tr>
 <tr class="memdesc:acee34d61a746c2f818d668f815244bbb"><td class="mdescLeft">&#160;</td><td class="mdescRight">Energy associated with Nose-Hoover thermostat/barostat. <br /></td></tr>
 <tr class="separator:acee34d61a746c2f818d668f815244bbb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab260829ec4515d222594e71aac50d730" id="r_ab260829ec4515d222594e71aac50d730"><td class="memItemLeft" align="right" valign="top"><a id="ab260829ec4515d222594e71aac50d730" name="ab260829ec4515d222594e71aac50d730"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>thermobarostatEnergy</b></td></tr>
+<tr class="memdesc:ab260829ec4515d222594e71aac50d730"><td class="mdescLeft">&#160;</td><td class="mdescRight">Pressure-volume, cell kinetic, and barostat-chain energy. <br /></td></tr>
+<tr class="separator:ab260829ec4515d222594e71aac50d730"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -350,6 +398,63 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </div>
 </div>
 <h2 class="groupheader">Member Function Documentation</h2>
+<a id="ae212d7a3af9b65a38d52a599a8867589" name="ae212d7a3af9b65a38d52a599a8867589"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ae212d7a3af9b65a38d52a599a8867589">&#9670;&#160;</a></span>addDudlambdaVDW()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void RunningEnergy::addDudlambdaVDW </td>
+          <td>(</td>
+          <td class="paramtype">std::uint8_t&#160;</td>
+          <td class="paramname"><em>groupIdA</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::uint8_t&#160;</td>
+          <td class="paramname"><em>groupIdB</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>scalingA</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>scalingB</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Accumulates a pair van der Waals dU/dlambda contribution into the per-group accumulators. </p>
+<p>The potential functions return the symmetric derivative factor X with dU/d(scalingA) = scalingB * X and dU/d(scalingB) = scalingA * X. Each side is routed into the accumulator of the group its atom belongs to (group id 0 means the atom is not tracked). </p>
+
+</div>
+</div>
 <a id="a037c4889410d27de67265b7007d6cdc7" name="a037c4889410d27de67265b7007d6cdc7"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a037c4889410d27de67265b7007d6cdc7">&#9670;&#160;</a></span>conservedEnergy()</h2>
 
@@ -408,8 +513,8 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 </div>
 </div>
-<a id="af629e873d054f7e6822cab247712b04c" name="af629e873d054f7e6822cab247712b04c"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#af629e873d054f7e6822cab247712b04c">&#9670;&#160;</a></span>dudlambda()</h2>
+<a id="ab14d37c4b8640bd89ffe3647a0a6f508" name="ab14d37c4b8640bd89ffe3647a0a6f508"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab14d37c4b8640bd89ffe3647a0a6f508">&#9670;&#160;</a></span>dudlambda()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -421,8 +526,18 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
           <td class="memname">double RunningEnergy::dudlambda </td>
           <td>(</td>
           <td class="paramtype">double&#160;</td>
-          <td class="paramname"><em>lambda</em></td><td>)</td>
-          <td> const</td>
+          <td class="paramname"><em>lambda</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>group</em> = <code>1</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
         </tr>
       </table>
   </td>
@@ -432,11 +547,12 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </table>
 </div><div class="memdoc">
 
-<p>Computes the derivative of the potential energy with respect to lambda. </p>
-<p>Calculates the derivative of the potential energy with respect to the scaling parameter lambda, considering both van der Waals and Coulombic interactions.</p>
+<p>Computes the derivative of the potential energy with respect to lambda for a TI group. </p>
+<p>Calculates the derivative of the potential energy with respect to the scaling parameter lambda of the thermodynamic-integration group, considering both van der Waals and Coulombic interactions.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">lambda</td><td>The scaling parameter. </td></tr>
+    <tr><td class="paramname">lambda</td><td>The scaling parameter of the group. </td></tr>
+    <tr><td class="paramname">group</td><td>The 1-based thermodynamic-integration group id (0 means untracked and returns zero). </td></tr>
   </table>
   </dd>
 </dl>
@@ -570,6 +686,16 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <p>Computes the total potential energy. </p>
 <p>Sums up all the potential energy components, including interactions with external fields, framework-molecule interactions, molecule-molecule interactions, Ewald sums, intramolecular energies, tail corrections, and polarization.</p>
 <dl class="section return"><dt>Returns</dt><dd>The total potential energy. </dd></dl>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structRunningEnergy_a8649e563d585afaf3c43c78c0354711e_icgraph.png" border="0" usemap="#astructRunningEnergy_a8649e563d585afaf3c43c78c0354711e_icgraph" alt=""/></div>
+<map name="astructRunningEnergy_a8649e563d585afaf3c43c78c0354711e_icgraph" id="astructRunningEnergy_a8649e563d585afaf3c43c78c0354711e_icgraph">
+<area shape="rect" title="Computes the total potential energy." alt="" coords="268,5,453,45"/>
+<area shape="rect" href="structSystem.html#a731622a660a5cfacf36a811323a38866" title=" " alt="" coords="5,5,220,45"/>
+<area shape="poly" title=" " alt="" coords="254,28,220,28,220,23,254,23"/>
+</map>
+</div>
 
 </div>
 </div>
@@ -755,6 +881,34 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 <p>Returns a string representation of the <a class="el" href="structRunningEnergy.html" title="Accumulates energy components during simulation.">RunningEnergy</a> object. </p>
 <dl class="section return"><dt>Returns</dt><dd>A string describing the <a class="el" href="structRunningEnergy.html" title="Accumulates energy components during simulation.">RunningEnergy</a> object. </dd></dl>
+
+</div>
+</div>
+<a id="a01f9927244f8f27b58893c4a6d2c13c4" name="a01f9927244f8f27b58893c4a6d2c13c4"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a01f9927244f8f27b58893c4a6d2c13c4">&#9670;&#160;</a></span>VanDerWaalsEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">double RunningEnergy::VanDerWaalsEnergy </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Computes the total Van der Waals energy. </p>
+<p>Every Van der Waals term of <a class="el" href="structRunningEnergy.html#a8649e563d585afaf3c43c78c0354711e" title="Computes the total potential energy.">potentialEnergy()</a>: the pair energies between and within molecules, the external field and the tail correction. With the Coulomb, bonded, cross-link and polarization terms it adds up to the potential energy. </p>
 
 </div>
 </div>

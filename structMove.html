@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -111,13 +111,20 @@ Collaboration diagram for Move:</div>
 <div class="dyncontent">
 <div class="center"><img src="structMove__coll__graph.png" border="0" usemap="#aMove_coll__map" alt="Collaboration graph"/></div>
 <map name="aMove_coll__map" id="aMove_coll__map">
-<area shape="rect" title=" " alt="" coords="68,300,127,325"/>
-<area shape="rect" title=" " alt="" coords="5,183,189,237"/>
-<area shape="poly" title=" " alt="" coords="100,251,100,300,95,300,95,251"/>
-<area shape="rect" title=" " alt="" coords="54,95,141,120"/>
-<area shape="poly" title=" " alt="" coords="100,134,100,182,95,182,95,134"/>
-<area shape="rect" title=" " alt="" coords="28,5,167,45"/>
-<area shape="poly" title=" " alt="" coords="100,59,100,94,95,94,95,59"/>
+<area shape="rect" title=" " alt="" coords="804,99,863,124"/>
+<area shape="rect" title=" " alt="" coords="468,5,652,60"/>
+<area shape="poly" title=" " alt="" coords="666,56,781,89,804,97,803,102,779,94,665,61"/>
+<area shape="rect" title=" " alt="" coords="225,68,312,93"/>
+<area shape="poly" title=" " alt="" coords="326,69,467,45,468,50,327,74"/>
+<area shape="rect" title=" " alt="" coords="468,84,652,139"/>
+<area shape="poly" title=" " alt="" coords="326,84,468,99,467,104,326,89"/>
+<area shape="rect" title=" " alt="" coords="5,61,144,101"/>
+<area shape="poly" title=" " alt="" coords="158,78,225,78,225,83,158,83"/>
+<area shape="poly" title=" " alt="" coords="666,109,804,109,804,114,666,114"/>
+<area shape="rect" title=" " alt="" coords="457,163,663,233"/>
+<area shape="poly" title=" " alt="" coords="675,162,779,129,803,120,804,125,781,134,677,167"/>
+<area shape="rect" title=" " alt="" coords="193,178,344,218"/>
+<area shape="poly" title=" " alt="" coords="358,195,457,195,457,201,358,201"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -129,37 +136,179 @@ Public Types</h2></td></tr>
 , <b>Rotation</b> = 2
 , <b>RandomRotation</b> = 3
 , <br />
-&#160;&#160;<b>VolumeChange</b> = 4
-, <b>ReinsertionCBMC</b> = 5
-, <b>PartialReinsertionCBMC</b> = 6
-, <b>IdentityChangeCBMC</b> = 7
+&#160;&#160;<b>TranslationSmartMC</b> = 4
+, <b>TranslationSmartMCAll</b> = 5
+, <b>RotationSmartMC</b> = 6
+, <b>RotationSmartMCAll</b> = 7
 , <br />
-&#160;&#160;<b>Swap</b> = 8
-, <b>SwapCBMC</b> = 9
-, <b>SwapCFCMC</b> = 10
-, <b>SwapCBCFCMC</b> = 11
+&#160;&#160;<b>TranslationRotationSmartMC</b> = 8
+, <b>VolumeChange</b> = 9
+, <b>AnisotropicVolumeChange</b> = 10
+, <b>ReinsertionCBMC</b> = 11
 , <br />
-&#160;&#160;<b>GibbsVolume</b> = 12
-, <b>GibbsSwapCBMC</b> = 13
-, <b>GibbsSwapCFCMC</b> = 14
-, <b>Widom</b> = 15
+&#160;&#160;<b>PartialReinsertionCBMC</b> = 12
+, <b>IdentityChangeCBMC</b> = 13
+, <b>IdentitySwitchCBMC</b> = 14
+, <b>Swap</b> = 15
 , <br />
-&#160;&#160;<b>WidomCFCMC</b> = 16
-, <b>WidomCBCFCMC</b> = 17
-, <b>ParallelTempering</b> = 18
-, <b>HybridMC</b> = 19
+&#160;&#160;<b>SwapCBMC</b> = 16
+, <b>SwapCFCMC</b> = 17
+, <b>SwapCBCFCMC</b> = 18
+, <b>GibbsVolume</b> = 19
 , <br />
-&#160;&#160;<b>Count</b> = 20
+&#160;&#160;<b>GibbsSwapCBMC</b> = 20
+, <b>GibbsConventionalCFCMC</b> = 21
+, <b>GibbsConventionalCBCFCMC</b> = 22
+, <b>GibbsSwapCFCMC</b> = 23
+, <br />
+&#160;&#160;<b>GibbsSwapCBCFCMC</b> = 24
+, <b>GibbsIdentityChangeCBMC</b> = 25
+, <b>Widom</b> = 26
+, <b>WidomCFCMC</b> = 27
+, <br />
+&#160;&#160;<b>WidomCBCFCMC</b> = 28
+, <b>ParallelTempering</b> = 29
+, <b>HybridMC</b> = 30
+, <b>ReactionCBMC</b> = 31
+, <br />
+&#160;&#160;<b>ReactionConventionalCFCMC</b> = 32
+, <b>ReactionConventionalCBCFCMC</b> = 33
+, <b>ReactionCFCMC</b> = 34
+, <b>ReactionCBCFCMC</b> = 35
+, <br />
+&#160;&#160;<b>PairSwap</b> = 36
+, <b>PairSwapCBMC</b> = 37
+, <b>PairSwapCFCMC</b> = 38
+, <b>PairSwapCBCFCMC</b> = 39
+, <br />
+&#160;&#160;<b>GroupSwap</b> = 40
+, <b>GroupSwapCBMC</b> = 41
+, <b>GroupSwapCFCMC</b> = 42
+, <b>GroupSwapCBCFCMC</b> = 43
+, <br />
+&#160;&#160;<b>TetheredProtonHop</b> = 44
+, <b>Pivot</b> = 45
+, <b>Crankshaft</b> = 46
+, <b>Reptation</b> = 47
+, <br />
+&#160;&#160;<b>ConcertedRotation</b> = 48
+, <b>BeadDisplacement</b> = 49
+, <b>BeadFlip</b> = 50
+, <b>DoubleBridging</b> = 51
+, <br />
+&#160;&#160;<b>IntramolecularDoubleRebridging</b> = 52
+, <b>CrossLinkSwap</b> = 53
+, <b>CrossLinkFormationScission</b> = 54
+, <b>CrossLinkExchange</b> = 55
+, <br />
+&#160;&#160;<b>PivotCBMC</b> = 56
+, <b>SwapMultiTrialCBMC</b> = 57
+, <b>ReinsertionMultiTrialCBMC</b> = 58
+, <b>GibbsSwapMultiTrialCBMC</b> = 59
+, <br />
+&#160;&#160;<b>Count</b> = 60
 <br />
  }</td></tr>
 <tr class="separator:a689ea74dccb290c0e734250fb6c322fc"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1ec41d2fd28d45c027acf0dda9d06c73" id="r_a1ec41d2fd28d45c027acf0dda9d06c73"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMove.html#a1ec41d2fd28d45c027acf0dda9d06c73">Timing</a> : std::size_t { <br />
+&#160;&#160;<b>Total</b> = 0
+, <b>ExternalField</b>
+, <b>Framework</b>
+, <b>Molecule</b>
+, <br />
+&#160;&#160;<b>NonEwald</b>
+, <b>Ewald</b>
+, <b>Tail</b>
+, <b>ExternalFieldMolecule</b>
+, <br />
+&#160;&#160;<b>FrameworkMolecule</b>
+, <b>MoleculeMolecule</b>
+, <b>InsertionTotal</b>
+, <b>InsertionExternalField</b>
+, <br />
+&#160;&#160;<b>InsertionFramework</b>
+, <b>InsertionMolecule</b>
+, <b>InsertionNonEwald</b>
+, <b>InsertionEwald</b>
+, <br />
+&#160;&#160;<b>InsertionTail</b>
+, <b>DeletionTotal</b>
+, <b>DeletionExternalField</b>
+, <b>DeletionFramework</b>
+, <br />
+&#160;&#160;<b>DeletionMolecule</b>
+, <b>DeletionNonEwald</b>
+, <b>DeletionEwald</b>
+, <b>DeletionTail</b>
+, <br />
+&#160;&#160;<b>LambdaExternalField</b>
+, <b>LambdaFramework</b>
+, <b>LambdaMolecule</b>
+, <b>LambdaNonEwald</b>
+, <br />
+&#160;&#160;<b>LambdaEwald</b>
+, <b>LambdaTail</b>
+, <b>LambdaInterchangeNonEwald</b>
+, <b>LambdaInterchangeEwald</b>
+, <br />
+&#160;&#160;<b>LambdaInterchangeTail</b>
+, <b>LambdaChangeNonEwald</b>
+, <b>LambdaChangeEwald</b>
+, <b>LambdaChangeTail</b>
+, <br />
+&#160;&#160;<b>LambdaShuffleNonEwald</b>
+, <b>LambdaShuffleEwald</b>
+, <b>LambdaShuffleTail</b>
+, <b>Energy</b>
+, <br />
+&#160;&#160;<b>Fugacity</b>
+, <b>Integration</b>
+, <b>Count</b>
+<br />
+ }</td></tr>
+<tr class="memdesc:a1ec41d2fd28d45c027acf0dda9d06c73"><td class="mdescLeft">&#160;</td><td class="mdescRight">Sub-timing labels recorded per Monte Carlo move.  <a href="structMove.html#a1ec41d2fd28d45c027acf0dda9d06c73">More...</a><br /></td></tr>
+<tr class="separator:a1ec41d2fd28d45c027acf0dda9d06c73"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-attribs" name="pub-static-attribs"></a>
 Static Public Attributes</h2></td></tr>
 <tr class="memitem:a5138739ab48a19d2ac137e18e9d2332a" id="r_a5138739ab48a19d2ac137e18e9d2332a"><td class="memItemLeft" align="right" valign="top"><a id="a5138739ab48a19d2ac137e18e9d2332a" name="a5138739ab48a19d2ac137e18e9d2332a"></a>
 static std::array&lt; std::string, std::to_underlying(Move::Types::Count)&gt;&#160;</td><td class="memItemRight" valign="bottom"><b>moveNames</b></td></tr>
+<tr class="memdesc:a5138739ab48a19d2ac137e18e9d2332a"><td class="mdescLeft">&#160;</td><td class="mdescRight">Display names for each Timing label (index by std::to_underlying(Timing)). <br /></td></tr>
 <tr class="separator:a5138739ab48a19d2ac137e18e9d2332a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a90f67103d83ca808e0fbaccc73160350" id="r_a90f67103d83ca808e0fbaccc73160350"><td class="memItemLeft" align="right" valign="top"><a id="a90f67103d83ca808e0fbaccc73160350" name="a90f67103d83ca808e0fbaccc73160350"></a>
+static std::array&lt; std::string, std::to_underlying(Move::Timing::Count)&gt;&#160;</td><td class="memItemRight" valign="bottom"><b>timingNames</b></td></tr>
+<tr class="memdesc:a90f67103d83ca808e0fbaccc73160350"><td class="mdescLeft">&#160;</td><td class="mdescRight">Ordered list of sub-timings (excluding Total) that each move reports; drives output. <br /></td></tr>
+<tr class="separator:a90f67103d83ca808e0fbaccc73160350"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2ff9194ac430a944d54a5e5cfea50fd6" id="r_a2ff9194ac430a944d54a5e5cfea50fd6"><td class="memItemLeft" align="right" valign="top"><a id="a2ff9194ac430a944d54a5e5cfea50fd6" name="a2ff9194ac430a944d54a5e5cfea50fd6"></a>
+static std::array&lt; std::vector&lt; <a class="el" href="structMove.html#a1ec41d2fd28d45c027acf0dda9d06c73">Move::Timing</a> &gt;, std::to_underlying(Move::Types::Count)&gt;&#160;</td><td class="memItemRight" valign="bottom"><b>timingKeys</b></td></tr>
+<tr class="separator:a2ff9194ac430a944d54a5e5cfea50fd6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Enumeration Documentation</h2>
+<a id="a1ec41d2fd28d45c027acf0dda9d06c73" name="a1ec41d2fd28d45c027acf0dda9d06c73"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a1ec41d2fd28d45c027acf0dda9d06c73">&#9670;&#160;</a></span>Timing</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">enum class <a class="el" href="structMove.html#a1ec41d2fd28d45c027acf0dda9d06c73">Move::Timing</a> : std::size_t</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">strong</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Sub-timing labels recorded per Monte Carlo move. </p>
+<p>This is the union of all timing components any move can report. Each move stores a fixed-size array indexed by these labels; the subset that a given move actually uses is described by Move::timingKeys. </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/mc_moves/<b>move_types.ixx</b></li>
 </ul>

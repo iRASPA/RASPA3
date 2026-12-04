@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -111,7 +111,9 @@ $(document).ready(function(){initNavTree('module_charge__equilibration__wilmer__
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
 Classes</h2></td></tr>
-<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structChargeEquilibration_1_1ChargeEquilbrationElementData.html">ChargeEquilibration::ChargeEquilbrationElementData</a></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structChargeEquilibration_1_1ChargeEquilibrationElementData.html">ChargeEquilibration::ChargeEquilibrationElementData</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structChargeEquilibration_1_1ReferenceTableEntry.html">ChargeEquilibration::ReferenceTableEntry</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="enum-members" name="enum-members"></a>
@@ -128,6 +130,9 @@ Functions</h2></td></tr>
 <tr class="memitem:ace3d2ead52777e2d26d4d1686f67d777" id="r_ace3d2ead52777e2d26d4d1686f67d777"><td class="memItemLeft" align="right" valign="top"><a id="ace3d2ead52777e2d26d4d1686f67d777" name="ace3d2ead52777e2d26d4d1686f67d777"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>ChargeEquilibration::computeChargeEquilibration</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;box, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; frameworkAtoms, ChargeEquilibration::Type type)</td></tr>
 <tr class="separator:ace3d2ead52777e2d26d4d1686f67d777"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aeb21eb60a6a573f78c638a8f4e45916a" id="r_aeb21eb60a6a573f78c638a8f4e45916a"><td class="memItemLeft" align="right" valign="top"><a id="aeb21eb60a6a573f78c638a8f4e45916a" name="aeb21eb60a6a573f78c638a8f4e45916a"></a>
+ReferenceTableEntry&#160;</td><td class="memItemRight" valign="bottom"><b>ChargeEquilibration::referenceTableEntry</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::size_t pseudo_atom_type, std::size_t index)</td></tr>
+<tr class="separator:aeb21eb60a6a573f78c638a8f4e45916a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3b83c3b690b91396df056df416e92916" id="r_a3b83c3b690b91396df056df416e92916"><td class="memItemLeft" align="right" valign="top"><a id="a3b83c3b690b91396df056df416e92916" name="a3b83c3b690b91396df056df416e92916"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>ChargeEquilibration::referenceTableX</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::size_t pseudo_atom_type, std::size_t index)</td></tr>
 <tr class="separator:a3b83c3b690b91396df056df416e92916"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -140,23 +145,32 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>ChargeEquilibration
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="var-members" name="var-members"></a>
 Variables</h2></td></tr>
-<tr class="memitem:a8279a9459a6fc64ceb89464c11d31f0d" id="r_a8279a9459a6fc64ceb89464c11d31f0d"><td class="memItemLeft" align="right" valign="top"><a id="a8279a9459a6fc64ceb89464c11d31f0d" name="a8279a9459a6fc64ceb89464c11d31f0d"></a>
+<tr class="memitem:aaa7a6b158fafbe43df98cc3b54154bd2" id="r_aaa7a6b158fafbe43df98cc3b54154bd2"><td class="memItemLeft" align="right" valign="top"><a id="aaa7a6b158fafbe43df98cc3b54154bd2" name="aaa7a6b158fafbe43df98cc3b54154bd2"></a>
 std::string_view&#160;</td><td class="memItemRight" valign="bottom"><b>label</b></td></tr>
-<tr class="separator:a8279a9459a6fc64ceb89464c11d31f0d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aba7d9079324a12feeda19dff912de048" id="r_aba7d9079324a12feeda19dff912de048"><td class="memItemLeft" align="right" valign="top"><a id="aba7d9079324a12feeda19dff912de048" name="aba7d9079324a12feeda19dff912de048"></a>
+<tr class="separator:aaa7a6b158fafbe43df98cc3b54154bd2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad205dffa03fef6de62deb966859a47a1" id="r_ad205dffa03fef6de62deb966859a47a1"><td class="memItemLeft" align="right" valign="top"><a id="ad205dffa03fef6de62deb966859a47a1" name="ad205dffa03fef6de62deb966859a47a1"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>electronAffinity</b></td></tr>
-<tr class="separator:aba7d9079324a12feeda19dff912de048"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a0518a5beb49577ae88a5a89fc7460791" id="r_a0518a5beb49577ae88a5a89fc7460791"><td class="memItemLeft" align="right" valign="top"><a id="a0518a5beb49577ae88a5a89fc7460791" name="a0518a5beb49577ae88a5a89fc7460791"></a>
+<tr class="separator:ad205dffa03fef6de62deb966859a47a1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a161269fc361c3bc5c9e9d6dcd69e56bb" id="r_a161269fc361c3bc5c9e9d6dcd69e56bb"><td class="memItemLeft" align="right" valign="top"><a id="a161269fc361c3bc5c9e9d6dcd69e56bb" name="a161269fc361c3bc5c9e9d6dcd69e56bb"></a>
 std::array&lt; double, 10 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>ionizationEnergy</b></td></tr>
-<tr class="separator:a0518a5beb49577ae88a5a89fc7460791"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a37622d0b9087db906e2e8ca85bef4fcc" id="r_a37622d0b9087db906e2e8ca85bef4fcc"><td class="memItemLeft" align="right" valign="top"><a id="a37622d0b9087db906e2e8ca85bef4fcc" name="a37622d0b9087db906e2e8ca85bef4fcc"></a>
-constexpr std::array&lt; ChargeEquilbrationElementData, 85 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>ChargeEquilibration::chargeEquilbrationElementData</b></td></tr>
-<tr class="separator:a37622d0b9087db906e2e8ca85bef4fcc"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="separator:a161269fc361c3bc5c9e9d6dcd69e56bb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af124665e1744be11f89b83c21a8f2bee" id="r_af124665e1744be11f89b83c21a8f2bee"><td class="memItemLeft" align="right" valign="top"><a id="af124665e1744be11f89b83c21a8f2bee" name="af124665e1744be11f89b83c21a8f2bee"></a>
+constexpr std::array&lt; ChargeEquilibrationElementData, 85 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>ChargeEquilibration::chargeEquilibrationElementData</b></td></tr>
+<tr class="separator:af124665e1744be11f89b83c21a8f2bee"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9cd2a2de086afca2bf8d56fe53424023" id="r_a9cd2a2de086afca2bf8d56fe53424023"><td class="memItemLeft" align="right" valign="top"><a id="a9cd2a2de086afca2bf8d56fe53424023" name="a9cd2a2de086afca2bf8d56fe53424023"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>electronAffinity</b></td></tr>
+<tr class="separator:a9cd2a2de086afca2bf8d56fe53424023"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7d331f502bf84c8cd7d82f8bce7f5d9d" id="r_a7d331f502bf84c8cd7d82f8bce7f5d9d"><td class="memItemLeft" align="right" valign="top"><a id="a7d331f502bf84c8cd7d82f8bce7f5d9d" name="a7d331f502bf84c8cd7d82f8bce7f5d9d"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>ionizationPotential</b></td></tr>
+<tr class="separator:a7d331f502bf84c8cd7d82f8bce7f5d9d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a306a9fa25e1c229135baa966299dac72" id="r_a306a9fa25e1c229135baa966299dac72"><td class="memItemLeft" align="right" valign="top"><a id="a306a9fa25e1c229135baa966299dac72" name="a306a9fa25e1c229135baa966299dac72"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>oxidationState</b></td></tr>
+<tr class="separator:a306a9fa25e1c229135baa966299dac72"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>
 Files</h2></td></tr>
-<tr class="memitem:charge__equilibration__wilmer__snurr_8ixx" id="r_charge__equilibration__wilmer__snurr_8ixx"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom">src/raspakit/<b>charge_equilibration_wilmer_snurr.ixx</b></td></tr>
+<tr class="memitem:charge__equilibration__wilmer__snurr_8ixx" id="r_charge__equilibration__wilmer__snurr_8ixx"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom">src/raspakit/utilities/<b>charge_equilibration_wilmer_snurr.ixx</b></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 </div><!-- contents -->

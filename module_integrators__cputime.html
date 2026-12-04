@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -121,10 +121,9 @@ Functions</h2></td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="var-members" name="var-members"></a>
 Variables</h2></td></tr>
-<tr class="memitem:a0ed86513dcda0fc159df9ef3bb1e1e1e" id="r_a0ed86513dcda0fc159df9ef3bb1e1e1e"><td class="memItemLeft" align="right" valign="top"><a id="a0ed86513dcda0fc159df9ef3bb1e1e1e" name="a0ed86513dcda0fc159df9ef3bb1e1e1e"></a>
-<a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a>&#160;</td><td class="memItemRight" valign="bottom"><b>integratorsCPUTime</b></td></tr>
-<tr class="memdesc:a0ed86513dcda0fc159df9ef3bb1e1e1e"><td class="mdescLeft">&#160;</td><td class="mdescRight">NOTE: integratorsCPUTime is now defined as global and therefore defined "program-wide". In its current implementation it can not be tracked per system, which might be necessary in the future. <br /></td></tr>
-<tr class="separator:a0ed86513dcda0fc159df9ef3bb1e1e1e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a81c49ab15b058ffdf8027c90f527e40d" id="r_a81c49ab15b058ffdf8027c90f527e40d"><td class="memItemLeft" align="right" valign="top">thread_local <a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="integrators_2cputime_8ixx.html#a81c49ab15b058ffdf8027c90f527e40d">integratorsCPUTime</a></td></tr>
+<tr class="memdesc:a81c49ab15b058ffdf8027c90f527e40d"><td class="mdescLeft">&#160;</td><td class="mdescRight">NOTE: integratorsCPUTime is a global accumulator (it can not be tracked per system).  <br /></td></tr>
+<tr class="separator:a81c49ab15b058ffdf8027c90f527e40d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

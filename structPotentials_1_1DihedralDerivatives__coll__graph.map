@@ -1,0 +1,7 @@
+<map id="Potentials::DihedralDerivatives" name="Potentials::DihedralDerivatives">
+<area shape="rect" id="Node000001" title="The signed dihedral angle phi of A&#45;B&#45;C&#45;D (IUPAC sign, as AMBER, CHARMM and LAMMPS: positive when,..." alt="" coords="81,108,307,133"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,13,188,38"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="120,46,184,106,180,110,117,49"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="212,5,373,45"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="265,57,208,110,205,106,261,53"/>
+</map>

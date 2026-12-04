@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -105,7 +105,7 @@ $(document).ready(function(){initNavTree('running.html',''); initResizable(); })
 <div class="textblock"><h1>Input file</h1>
 <p>An input-file describing the type of simulation and the parameters. In the same directory as the 'run'-file, there needs to be a file called <code>simulation.json</code>. An example file is: </p><div class="fragment"><div class="line">{</div>
 <div class="line">    &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">    &quot;NumberOfCycles&quot; : 100000,</div>
+<div class="line">    &quot;NumberOfProductionCycles&quot; : 100000,</div>
 <div class="line">    &quot;NumberOfInitializationCycles&quot; : 1000,</div>
 <div class="line">    &quot;NumberOfEquilibrationCycles&quot; : 10000,</div>
 <div class="line">    &quot;PrintEvery&quot; : 1000,</div>
@@ -134,6 +134,44 @@ $(document).ready(function(){initNavTree('running.html',''); initResizable(); })
 <div class="line">}</div>
 </div><!-- fragment --><p> This tells <code>RASPA</code> to run a Monte-Carlo simulation of 100 methane molecules in a $30\times30\times30$ Å cubic box (with 90$^\circ$ angles) at 300 Kelvin. It will start with 1000 cycles to initialize the system, 10000 cycles to equilibrate the system, and will use 100000 cycle to obtain thermodynamic properties of interest. Every 1000 cycles a status-report is printed to the output. The Monte-Carlo program will use only the 'translation move' where a particle is given a random translation and the move is accepted or rejected based on the energy difference.</p>
 <p>Further settings for writing input files can be found in the <img src="docs/manual/commands.md" alt="commands" class="inline"/> section.</p>
+<hr  />
+<h1>Importing topologies from other codes</h1>
+<p><code>raspa3</code> can write a complete set of input files from the topology files of other simulation packages and exit. The converters produce <code>force_field.json</code>, one <code>&lt;component&gt;.json</code> per distinct molecule and a <code>simulation.json</code> skeleton in the directory given with <code>--output-dir</code>; edit the skeleton (number of cycles, ensemble, moves) before running. Warnings about terms that could not be converted are listed in <code>conversion_warnings.txt</code>.</p>
+<h2><a class="el" href="namespaceAMBER.html" title="AMBER -&gt; RASPA: reads a &#39;prmtop&#39; topology (plus, optionally, the matching &#39;inpcrd&#39; / &#39;rst7&#39; coordinat...">AMBER</a> (<code>prmtop</code> / <code>inpcrd</code>)</h2>
+<pre class="fragment">raspa3 --from-prmtop system.prmtop --inpcrd system.inpcrd --output-dir raspa-input
+</pre> <table class="markdownTable">
+<tr class="markdownTableHead">
+<th class="markdownTableHeadNone">Option   </th><th class="markdownTableHeadNone">Meaning    </th></tr>
+<tr class="markdownTableRowOdd">
+<td class="markdownTableBodyNone"><code>--from-prmtop FILE</code>   </td><td class="markdownTableBodyNone">AMBER7-format topology (<code>VERSION</code>, <code>FLAG</code> sections)    </td></tr>
+<tr class="markdownTableRowEven">
+<td class="markdownTableBodyNone"><code>--inpcrd FILE</code>   </td><td class="markdownTableBodyNone">ASCII coordinate file (<code>inpcrd</code> or <code>rst7</code>; NetCDF restarts must be converted with <code>cpptraj</code> first). Positions and the box are written to <code>restart.json</code>, referenced from <code>simulation.json</code> through <code>RestartFileName</code>, so the simulation starts from the <a class="el" href="namespaceAMBER.html" title="AMBER -&gt; RASPA: reads a &#39;prmtop&#39; topology (plus, optionally, the matching &#39;inpcrd&#39; / &#39;rst7&#39; coordinat...">AMBER</a> configuration    </td></tr>
+<tr class="markdownTableRowOdd">
+<td class="markdownTableBodyNone"><code>--cutoff R</code>   </td><td class="markdownTableBodyNone">van der Waals and real-space Coulomb cut-off in Å (default 10)    </td></tr>
+<tr class="markdownTableRowEven">
+<td class="markdownTableBodyNone"><code>--truncation M</code>   </td><td class="markdownTableBodyNone">van der Waals truncation written to <code>force_field.json</code>: <code>truncated</code> (default), <code>shifted</code>, <code>switched</code> (the OpenMM/GROMACS potential switch) or <code>force-switched</code> (the CHARMM <code>vfswitch</code> force switch)    </td></tr>
+<tr class="markdownTableRowOdd">
+<td class="markdownTableBodyNone"><code>--switching-distance R</code>   </td><td class="markdownTableBodyNone">where the switching of <code>switched</code>/<code>force-switched</code> starts, in Å (default: 2 Å below the cut-off)    </td></tr>
+<tr class="markdownTableRowEven">
+<td class="markdownTableBodyNone"><code>--output-dir DIR</code>   </td><td class="markdownTableBodyNone">output directory (default <code>raspa-from-prmtop</code>)   </td></tr>
+</table>
+<p>The conversion:</p>
+<ul>
+<li>One pseudo-atom per distinct <a class="el" href="namespaceAMBER.html" title="AMBER -&gt; RASPA: reads a &#39;prmtop&#39; topology (plus, optionally, the matching &#39;inpcrd&#39; / &#39;rst7&#39; coordinat...">AMBER</a> atom type (<code>AMBER_ATOM_TYPE</code>), with Lennard-Jones parameters from <code>LENNARD_JONES_ACOEF</code>/<code>BCOEF</code> ($\epsilon = B^2/4A$, $\sigma = (A/B)^{1/6}$). Pairs that deviate from Lorentz-Berthelot mixing (NBFIX-style ion parameters) are written as <code>BinaryInteractions</code>. Charges are per atom (<code>CHARGE</code> divided by 18.2223; by $\sqrt{332.0716}$ for a CHAMBER topology, which uses the CHARMM Coulomb constant). A CHAMBER topology (CHARMM force field converted with ParmEd) carries a separate Lennard-Jones table for the 1-4 pairs (<code>LENNARD_JONES_14_ACOEF</code>/<code>BCOEF</code>); it is written as <code>parameters14</code> of the self and binary interactions.</li>
+<li>Bonds and angles become <code>HARMONIC</code> terms ($p_0 = 2k$, since <a class="el" href="namespaceAMBER.html" title="AMBER -&gt; RASPA: reads a &#39;prmtop&#39; topology (plus, optionally, the matching &#39;inpcrd&#39; / &#39;rst7&#39; coordinat...">AMBER</a> writes $k(r-r_0)^2$ and RASPA $\tfrac{1}{2}p_0(r-p_1)^2$). All dihedral terms of a bonded quadruple with a phase of 0 or 180 degrees and periodicity $\leq 5$ are summed into one <code>POLYNOMIAL</code> in $\cos\phi$ (exact, including the constant); terms with other phases or higher periodicities, and the <a class="el" href="namespaceAMBER.html" title="AMBER -&gt; RASPA: reads a &#39;prmtop&#39; topology (plus, optionally, the matching &#39;inpcrd&#39; / &#39;rst7&#39; coordinat...">AMBER</a> impropers, are written as <code>CVFF</code> entries under <code>ImproperTorsions</code>. <code>SCEE</code>/<code>SCNB</code> become <code>Intra14ChargeChargeScalingValue</code> and <code>Intra14VanDerWaalsScalingValue</code>.</li>
+<li>CMAP corrections (ff19SB <code>CMAP_*</code>, CHAMBER <code>CHARMM_CMAP_*</code>): every map becomes an entry of <code>CMAPs</code> in <code>force_field.json</code> (named <code>CMAP_1</code>, <code>CMAP_2</code>, ...; grid in K) and every five-atom term an entry of <code>CMAPTorsions</code> in the component file.</li>
+<li>Molecules are the connected components of the bond graph, grouped into components by their types, charges and parametrised topology. A single-residue molecule is named after its residue (<code>WAT</code>, <code>Na_plus</code>, <code>Cl-</code>), a chain of amino acids <code>protein</code>, a chain of nucleotides <code>nucleic_acid</code>.</li>
+<li>Water (residues <code>WAT</code>, <code>HOH</code>, <code>TIP3</code>, <code>TP3</code>, <code>SOL</code>) and single atoms are rigid components. Water takes the ideal geometry from its equilibrium bond lengths (and angle, or the H-H bond of a SETTLE topology), and is integrated as a rigid body (centre of mass and quaternion); the <a class="el" href="namespaceAMBER.html" title="AMBER -&gt; RASPA: reads a &#39;prmtop&#39; topology (plus, optionally, the matching &#39;inpcrd&#39; / &#39;rst7&#39; coordinat...">AMBER</a> coordinates are fitted onto that geometry when the configuration is read.</li>
+<li>With a box (<code>inpcrd</code> box line or <code>BOX_DIMENSIONS</code>) the system is periodic with Ewald summation. Without one, a vacuum box is built around the molecules with direct Coulomb and a cut-off spanning every atom pair.</li>
+</ul>
+<p>Single-point energies of a converted ff14SB peptide (ACE-ALA-PRO-PHE-NME) agree with OpenMM to $10^{-5}$ kcal/mol per term in vacuum, and to $4\times10^{-6}$ relative (the Ewald/PME precision) for the same peptide in 437 TIP3P waters with NaCl; with <code>--truncation switched</code> the Lennard-Jones energy of the solvated system agrees with OpenMM's switching function to $10^{-7}$ relative. The CMAP energy of an ff19SB peptide (ACE-ALA-GLY-ALA-NME, three CMAP terms) agrees with OpenMM's <code>CMAPTorsionForce</code> to $2\times10^{-7}$ kcal/mol (the precision of the grid in the prmtop), and the 1-4 Lennard-Jones table of a CHAMBER topology to $10^{-6}$ kcal/mol.</p>
+<p>Not converted: 10-12 hydrogen-bond terms, polarizabilities and GB radii. The Coulomb constant differs slightly between <a class="el" href="namespaceAMBER.html" title="AMBER -&gt; RASPA: reads a &#39;prmtop&#39; topology (plus, optionally, the matching &#39;inpcrd&#39; / &#39;rst7&#39; coordinat...">AMBER</a> (332.0522 kcal Å/mol) and RASPA's CODATA value (332.0637 kcal Å/mol), a relative difference of $3.5\times10^{-5}$ in the electrostatic energies.</p>
+<h2><a class="el" href="namespaceLAMMPS.html" title="LAMMPS export: data file, companion input script, and table files.">LAMMPS</a> (<code>read_data</code>)</h2>
+<pre class="fragment">raspa3 --from-lammps data.lammps --lammps-input in.lammps --output-dir raspa-input
+</pre><p> The data file provides masses, pair coefficients, bonds, angles, dihedrals and molecules; the input script (optional) names the styles, <code>special_bonds</code> and <code>pair_modify</code> settings.</p>
+<p>The configuration of the data file is kept: the positions of all atoms are written per component to <code>initial_configuration.json</code>, each molecule in one piece, and the simulation names that file as its <code>"RestartFileName"</code>, so the converted run starts from the configuration <a class="el" href="namespaceLAMMPS.html" title="LAMMPS export: data file, companion input script, and table files.">LAMMPS</a> had (with <code>"CreateNumberOfMolecules" : 0</code>, since no molecules are created next to those read). The <code>Velocities</code> section of the data file, when it has one, is written next to the positions (as <code>"Velocities"</code>, in Å/ps), and molecular dynamics starts from those velocities instead of drawing them at the temperature of the run. A script that draws its own (<code>velocity ... create</code>) does not start from the velocities of the file, so they are left out and reported; other <code>velocity</code> commands (<code>set</code>, <code>scale</code>, <code>ramp</code>) are not applied and reported.</p>
+<p>A <code>fix shake</code> (or <code>fix rattle</code>) in the input script is read as well: the bonds it names by bond type (<code>b</code>), by atom type (<code>t</code>) or by atom mass (<code>m</code>) become <code>FIXED</code> bonds at the equilibrium length of their harmonic style (the length in the data file for other styles), and the angles it names (<code>a</code>) become <code>FIXED</code> bends when both their bonds are constrained. Its tolerance and iteration count are written as <code>"ConstraintTolerance"</code> and <code>"ConstraintMaximumIterations"</code> of the component. RASPA holds these terms with SHAKE/RATTLE in molecular dynamics and through its moves in Monte Carlo.</p>
+<p>The run the script asks for is converted as well. With a <code>fix nve</code>, <code>fix nvt</code> or <code>fix npt</code> the simulation is written as molecular dynamics in that ensemble (<code>fix npt</code> with <code>iso</code> as <code>"NPT"</code>, otherwise as <code>"NPTPR"</code>), with the temperature, the pressure, their damping times and chain lengths, the <code>timestep</code>, and the steps of the <code>run</code> commands (the last one is the production, those before it the equilibration). A <code>fix langevin</code> next to the integrating fix selects the Langevin thermostat, its <code>damp</code> time becoming the inverse of <code>"LangevinFriction"</code>. Times and pressures are converted to picoseconds and Pascal. Variables with a single value (<code>variable T equal 300.0</code>) are substituted where they are used as <code>${T}</code> or <code>v_T</code>. Not converted, and reported: temperature and pressure ramps (the final value is used), fixes on a group other than <code>all</code> (they are taken to act on all atoms), and other thermostats and barostats. Without an integrating fix the simulation stays a Monte Carlo input.</p>
 <hr  />
 <h1>RASPA_DIR</h1>
 <p>The RASPA_DIR should be linked, as many of the default .cif and force field files are given there. Make sure the the environment variable <code>RASPA_DIR</code> is set up correctly or run using the run file, which automatically includes the right path after building.</p>

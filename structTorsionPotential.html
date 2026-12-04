@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -149,9 +149,15 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a cl
 <tr class="memitem:a7cf5cb73e440e8ab2a3872d3e9dc6247" id="r_a7cf5cb73e440e8ab2a3872d3e9dc6247"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTorsionPotential.html#a7cf5cb73e440e8ab2a3872d3e9dc6247">print</a> () const</td></tr>
 <tr class="memdesc:a7cf5cb73e440e8ab2a3872d3e9dc6247"><td class="mdescLeft">&#160;</td><td class="mdescRight">Generates a string representation of the torsion potential.  <br /></td></tr>
 <tr class="separator:a7cf5cb73e440e8ab2a3872d3e9dc6247"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aef4dab03b09701e19b7c9accea3d94ec" id="r_aef4dab03b09701e19b7c9accea3d94ec"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTorsionPotential.html#aef4dab03b09701e19b7c9accea3d94ec">scaleEnergy</a> (double factor)</td></tr>
+<tr class="memdesc:aef4dab03b09701e19b7c9accea3d94ec"><td class="mdescLeft">&#160;</td><td class="mdescRight">Multiplies every parameter with units of energy by 'factor'.  <br /></td></tr>
+<tr class="separator:aef4dab03b09701e19b7c9accea3d94ec"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5e1c91649ba8774c8e1850b0bdc91351" id="r_a5e1c91649ba8774c8e1850b0bdc91351"><td class="memItemLeft" align="right" valign="top"><a id="a5e1c91649ba8774c8e1850b0bdc91351" name="a5e1c91649ba8774c8e1850b0bdc91351"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posc, const double3 &amp;posD) const</td></tr>
 <tr class="separator:a5e1c91649ba8774c8e1850b0bdc91351"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acb33291e9a2c2bd865b2551a90f073cc" id="r_acb33291e9a2c2bd865b2551a90f073cc"><td class="memItemLeft" align="right" valign="top"><a id="acb33291e9a2c2bd865b2551a90f073cc" name="acb33291e9a2c2bd865b2551a90f073cc"></a>
+std::tuple&lt; double, std::array&lt; double3, 4 &gt;, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>potentialEnergyGradientStrain</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posC, const double3 &amp;posD) const</td></tr>
+<tr class="separator:acb33291e9a2c2bd865b2551a90f073cc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -168,15 +174,15 @@ TorsionType&#160;</td><td class="memItemRight" valign="bottom"><b>type</b></td><
 <tr class="memdesc:a60f6653d96df0cdbc0b81acd09d99e1f"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of torsion potential. <br /></td></tr>
 <tr class="separator:a60f6653d96df0cdbc0b81acd09d99e1f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ad3f6122282c04c8ed4caddd97bb2b760" id="r_ad3f6122282c04c8ed4caddd97bb2b760"><td class="memItemLeft" align="right" valign="top"><a id="ad3f6122282c04c8ed4caddd97bb2b760" name="ad3f6122282c04c8ed4caddd97bb2b760"></a>
-std::array&lt; double, maximumNumberOfTorsionParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b></td></tr>
+std::array&lt; double, maximumNumberOfTorsionParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b> {}</td></tr>
 <tr class="memdesc:ad3f6122282c04c8ed4caddd97bb2b760"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parameters associated with the torsion potential. <br /></td></tr>
 <tr class="separator:ad3f6122282c04c8ed4caddd97bb2b760"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-attribs" name="pub-static-attribs"></a>
 Static Public Attributes</h2></td></tr>
-<tr class="memitem:a77e76347bf60b738ee01b5669f007c21" id="r_a77e76347bf60b738ee01b5669f007c21"><td class="memItemLeft" align="right" valign="top">static std::array&lt; std::size_t, 8 &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTorsionPotential.html#a77e76347bf60b738ee01b5669f007c21">numberOfTorsionParameters</a> {0, 2, 2, 1, 2, 2, 2, 1}</td></tr>
-<tr class="memdesc:a77e76347bf60b738ee01b5669f007c21"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of parameters required for each torsion type.  <br /></td></tr>
-<tr class="separator:a77e76347bf60b738ee01b5669f007c21"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a13a3e427fee3e54537a7a3e16efbed90" id="r_a13a3e427fee3e54537a7a3e16efbed90"><td class="memItemLeft" align="right" valign="top">static std::array&lt; std::size_t, 17 &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTorsionPotential.html#a13a3e427fee3e54537a7a3e16efbed90">numberOfTorsionParameters</a></td></tr>
+<tr class="memdesc:a13a3e427fee3e54537a7a3e16efbed90"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of parameters required for each torsion type.  <br /></td></tr>
+<tr class="separator:a13a3e427fee3e54537a7a3e16efbed90"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:abcae70b70d758f85b27bf2089d2af5e8" id="r_abcae70b70d758f85b27bf2089d2af5e8"><td class="memItemLeft" align="right" valign="top">static std::map&lt; std::string, TorsionType, caseInsensitiveComparator &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTorsionPotential.html#abcae70b70d758f85b27bf2089d2af5e8">definitionForString</a></td></tr>
 <tr class="memdesc:abcae70b70d758f85b27bf2089d2af5e8"><td class="mdescLeft">&#160;</td><td class="mdescRight">Mapping of torsion type strings to TorsionType enums.  <br /></td></tr>
 <tr class="separator:abcae70b70d758f85b27bf2089d2af5e8"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -289,6 +295,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 </div>
 </div>
+<a id="aef4dab03b09701e19b7c9accea3d94ec" name="aef4dab03b09701e19b7c9accea3d94ec"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aef4dab03b09701e19b7c9accea3d94ec">&#9670;&#160;</a></span>scaleEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void TorsionPotential::scaleEnergy </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Multiplies every parameter with units of energy by 'factor'. </p>
+<p>The potential energy is homogeneous of degree one in these parameters, so the energy, its derivatives and the CBMC sampling of the term are all scaled by the same factor (used by solute tempering, which scales the intramolecular Hamiltonian of one component). </p>
+
+</div>
+</div>
 <h2 class="groupheader">Member Data Documentation</h2>
 <a id="abcae70b70d758f85b27bf2089d2af5e8" name="abcae70b70d758f85b27bf2089d2af5e8"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#abcae70b70d758f85b27bf2089d2af5e8">&#9670;&#160;</a></span>definitionForString</h2>
@@ -315,23 +342,28 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <div class="line">      {<span class="stringliteral">&quot;HARMONIC_COSINE&quot;</span>, TorsionType::HarmonicCosine},</div>
 <div class="line">      {<span class="stringliteral">&quot;THREE_COSINE&quot;</span>, TorsionType::ThreeCosine},</div>
 <div class="line">      {<span class="stringliteral">&quot;SIX_COSINE&quot;</span>, TorsionType::RyckaertBellemans},</div>
+<div class="line">      {<span class="stringliteral">&quot;RYCKAERT_BELLEMANS&quot;</span>, TorsionType::RyckaertBellemans},</div>
 <div class="line">      {<span class="stringliteral">&quot;TRAPPE&quot;</span>, TorsionType::TraPPE},</div>
 <div class="line">      {<span class="stringliteral">&quot;TRAPPE_EXTENDED&quot;</span>, TorsionType::TraPPE_Extended},</div>
+<div class="line">      {<span class="stringliteral">&quot;MOD_TRAPPE&quot;</span>, TorsionType::ModifiedTraPPE},</div>
 <div class="line">      {<span class="stringliteral">&quot;CVFF&quot;</span>, TorsionType::CVFF},</div>
+<div class="line">      {<span class="stringliteral">&quot;CVFF_BLOCKED&quot;</span>, TorsionType::CVFFBlocked},</div>
 <div class="line">      {<span class="stringliteral">&quot;CFF&quot;</span>, TorsionType::CFF},</div>
 <div class="line">      {<span class="stringliteral">&quot;CFF2&quot;</span>, TorsionType::CFF2},</div>
 <div class="line">      {<span class="stringliteral">&quot;OPLS&quot;</span>, TorsionType::OPLS},</div>
 <div class="line">      {<span class="stringliteral">&quot;MM3&quot;</span>, TorsionType::MM3},</div>
 <div class="line">      {<span class="stringliteral">&quot;FOURIER_SERIES&quot;</span>, TorsionType::FourierSeries},</div>
-<div class="line">      {<span class="stringliteral">&quot;FOURIER_SERIES2&quot;</span>, TorsionType::FourierSeries2}}</div>
+<div class="line">      {<span class="stringliteral">&quot;FOURIER_SERIES2&quot;</span>, TorsionType::FourierSeries2},</div>
+<div class="line">      {<span class="stringliteral">&quot;POLYNOMIAL&quot;</span>, TorsionType::Polynomial},</div>
+<div class="line">      {<span class="stringliteral">&quot;NHARMONIC&quot;</span>, TorsionType::Polynomial}}</div>
 </div><!-- fragment -->
 <p>Mapping of torsion type strings to TorsionType enums. </p>
 <p>A static map that associates torsion type names with their corresponding TorsionType enumeration values. </p>
 
 </div>
 </div>
-<a id="a77e76347bf60b738ee01b5669f007c21" name="a77e76347bf60b738ee01b5669f007c21"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a77e76347bf60b738ee01b5669f007c21">&#9670;&#160;</a></span>numberOfTorsionParameters</h2>
+<a id="a13a3e427fee3e54537a7a3e16efbed90" name="a13a3e427fee3e54537a7a3e16efbed90"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a13a3e427fee3e54537a7a3e16efbed90">&#9670;&#160;</a></span>numberOfTorsionParameters</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -340,7 +372,7 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
   <td class="mlabels-left">
       <table class="memname">
         <tr>
-          <td class="memname">std::array&lt;std::size_t, 8&gt; TorsionPotential::numberOfTorsionParameters {0, 2, 2, 1, 2, 2, 2, 1}</td>
+          <td class="memname">std::array&lt;std::size_t, 17&gt; TorsionPotential::numberOfTorsionParameters</td>
         </tr>
       </table>
   </td>
@@ -349,7 +381,9 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
   </tr>
 </table>
 </div><div class="memdoc">
-
+<b>Initial value:</b><div class="fragment"><div class="line">{1, 2, 2, 3, 6, 4, 5, 5, 3, 3, 3, 4, 3, 6, 6, 5,</div>
+<div class="line">                                                                      6}</div>
+</div><!-- fragment -->
 <p>Number of parameters required for each torsion type. </p>
 <p>A static vector indicating the number of parameters needed for each torsion type. </p>
 

@@ -1,4 +1,4 @@
 var module_property__volume__evolution =
 [
-    [ "PropertyVolumeEvolution", "structPropertyVolumeEvolution.html", null ]
+    [ "PropertyVolumeEvolution", "structPropertyVolumeEvolution.html", "structPropertyVolumeEvolution" ]
 ];

@@ -1,0 +1,19 @@
+<map id="PolymerLinkTable::LinkTorsionTerm" name="PolymerLinkTable::LinkTorsionTerm">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1173,79,1424,105"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="895,44,1063,84"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1077,70,1173,78,1173,84,1076,75"/>
+<area shape="rect" id="Node000003" href="$structTorsionPotential.html" title="Represents a torsion potential between two particles." alt="" coords="915,109,1042,134"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="1056,112,1173,101,1173,106,1056,117"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="433,5,587,45"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="601,28,730,45,802,60,872,80,896,94,930,106,929,111,894,98,870,85,801,65,729,50,600,34"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="363,69,657,109"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="671,98,915,114,915,120,671,103"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="433,133,587,173"/>
+<area shape="poly" id="edge5_Node000003_Node000006" title=" " alt="" coords="600,148,728,142,870,132,915,127,915,133,871,137,729,147,601,153"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="405,198,615,253"/>
+<area shape="poly" id="edge6_Node000003_Node000007" title=" " alt="" coords="629,212,746,194,870,165,914,149,952,132,954,137,916,154,871,171,747,199,629,217"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="193,213,280,238"/>
+<area shape="poly" id="edge7_Node000007_Node000008" title=" " alt="" coords="294,223,404,223,404,228,294,228"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="5,205,144,245"/>
+<area shape="poly" id="edge8_Node000008_Node000009" title=" " alt="" coords="157,223,193,223,193,228,157,228"/>
+</map>

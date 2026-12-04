@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -110,9 +110,10 @@ $(document).ready(function(){initNavTree('structIntegratorsCPUTime.html',''); in
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
-<tr class="memitem:a4968e275a5838ba8c00d66047fc926f8" id="r_a4968e275a5838ba8c00d66047fc926f8"><td class="memItemLeft" align="right" valign="top"><a id="a4968e275a5838ba8c00d66047fc926f8" name="a4968e275a5838ba8c00d66047fc926f8"></a>
-std::chrono::duration&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>total</b> () const</td></tr>
+<tr class="memitem:a4968e275a5838ba8c00d66047fc926f8" id="r_a4968e275a5838ba8c00d66047fc926f8"><td class="memItemLeft" align="right" valign="top">std::chrono::duration&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structIntegratorsCPUTime.html#a4968e275a5838ba8c00d66047fc926f8">total</a> () const</td></tr>
 <tr class="separator:a4968e275a5838ba8c00d66047fc926f8"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9842e4685aff6a41680ce7adbf9d5ef6" id="r_a9842e4685aff6a41680ce7adbf9d5ef6"><td class="memItemLeft" align="right" valign="top">std::chrono::duration&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structIntegratorsCPUTime.html#a9842e4685aff6a41680ce7adbf9d5ef6">integration</a> () const</td></tr>
+<tr class="separator:a9842e4685aff6a41680ce7adbf9d5ef6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a873843b005e0b79572df96194d2c0f5a" id="r_a873843b005e0b79572df96194d2c0f5a"><td class="memItemLeft" align="right" valign="top"><a id="a873843b005e0b79572df96194d2c0f5a" name="a873843b005e0b79572df96194d2c0f5a"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>clearTimingStatistics</b> ()</td></tr>
 <tr class="separator:a873843b005e0b79572df96194d2c0f5a"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -120,20 +121,20 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>clearTimingStatistics
 const std::string&#160;</td><td class="memItemRight" valign="bottom"><b>writeIntegratorsCPUTimeStatistics</b> () const</td></tr>
 <tr class="separator:a6a425348433c1da08759f64eb22805d4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1696ae8aedb7e3ea341318ccb218555e" id="r_a1696ae8aedb7e3ea341318ccb218555e"><td class="memItemLeft" align="right" valign="top"><a id="a1696ae8aedb7e3ea341318ccb218555e" name="a1696ae8aedb7e3ea341318ccb218555e"></a>
-const std::string&#160;</td><td class="memItemRight" valign="bottom"><b>writeIntegratorsCPUTimeStatistics</b> (std::chrono::duration&lt; double &gt; total) const</td></tr>
+const std::string&#160;</td><td class="memItemRight" valign="bottom"><b>writeIntegratorsCPUTimeStatistics</b> (std::chrono::duration&lt; double &gt; <a class="el" href="structIntegratorsCPUTime.html#a4968e275a5838ba8c00d66047fc926f8">total</a>) const</td></tr>
 <tr class="separator:a1696ae8aedb7e3ea341318ccb218555e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac16109bcf770af93ce2fd2de6fbe9601" id="r_ac16109bcf770af93ce2fd2de6fbe9601"><td class="memItemLeft" align="right" valign="top"><a id="ac16109bcf770af93ce2fd2de6fbe9601" name="ac16109bcf770af93ce2fd2de6fbe9601"></a>
 const nlohmann::json&#160;</td><td class="memItemRight" valign="bottom"><b>jsonSystemIntegratorsCPUTimeStatistics</b> () const</td></tr>
 <tr class="separator:ac16109bcf770af93ce2fd2de6fbe9601"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac2c9567fbe78bdb6b4e7743cd49e1cac" id="r_ac2c9567fbe78bdb6b4e7743cd49e1cac"><td class="memItemLeft" align="right" valign="top"><a id="ac2c9567fbe78bdb6b4e7743cd49e1cac" name="ac2c9567fbe78bdb6b4e7743cd49e1cac"></a>
-const nlohmann::json&#160;</td><td class="memItemRight" valign="bottom"><b>jsonOverallIntegratorsCPUTimeStatistics</b> (std::chrono::duration&lt; double &gt; total) const</td></tr>
+const nlohmann::json&#160;</td><td class="memItemRight" valign="bottom"><b>jsonOverallIntegratorsCPUTimeStatistics</b> (std::chrono::duration&lt; double &gt; <a class="el" href="structIntegratorsCPUTime.html#a4968e275a5838ba8c00d66047fc926f8">total</a>) const</td></tr>
 <tr class="separator:ac2c9567fbe78bdb6b4e7743cd49e1cac"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5fd0fff470ad11411c33fbd4d516dec5" id="r_a5fd0fff470ad11411c33fbd4d516dec5"><td class="memItemLeft" align="right" valign="top"><a id="a5fd0fff470ad11411c33fbd4d516dec5" name="a5fd0fff470ad11411c33fbd4d516dec5"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>IntegratorsCPUTime</b> (const <a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a> &amp;)=default</td></tr>
 <tr class="separator:a5fd0fff470ad11411c33fbd4d516dec5"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a25b9692d5b2beb98b2250289937fa654" id="r_a25b9692d5b2beb98b2250289937fa654"><td class="memItemLeft" align="right" valign="top"><a id="a25b9692d5b2beb98b2250289937fa654" name="a25b9692d5b2beb98b2250289937fa654"></a>
-<a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator=</b> (const <a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a> &amp;b)</td></tr>
-<tr class="separator:a25b9692d5b2beb98b2250289937fa654"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a0eb67a474a033cb8607c178edf8ccbdd" id="r_a0eb67a474a033cb8607c178edf8ccbdd"><td class="memItemLeft" align="right" valign="top"><a id="a0eb67a474a033cb8607c178edf8ccbdd" name="a0eb67a474a033cb8607c178edf8ccbdd"></a>
+<a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator=</b> (const <a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a> &amp;)=default</td></tr>
+<tr class="separator:a0eb67a474a033cb8607c178edf8ccbdd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3c2a1e66e3cab508a3fa82548279afee" id="r_a3c2a1e66e3cab508a3fa82548279afee"><td class="memItemLeft" align="right" valign="top"><a id="a3c2a1e66e3cab508a3fa82548279afee" name="a3c2a1e66e3cab508a3fa82548279afee"></a>
 <a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator+=</b> (const <a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a> &amp;b)</td></tr>
 <tr class="separator:a3c2a1e66e3cab508a3fa82548279afee"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -201,6 +202,79 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structIntegratorsCPUTime.html">IntegratorsCPUTime</a> &amp;t)</td></tr>
 <tr class="separator:a731ec0aa2a4bc73901517b1ff3edebfe"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Function Documentation</h2>
+<a id="a9842e4685aff6a41680ce7adbf9d5ef6" name="a9842e4685aff6a41680ce7adbf9d5ef6"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a9842e4685aff6a41680ce7adbf9d5ef6">&#9670;&#160;</a></span>integration()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::chrono::duration&lt; double &gt; IntegratorsCPUTime::integration </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The time spent integrating, for the overhead of a run: the larger of the envelope of the steps and the sum of the timed routines. Neither is kept by every integrator. A step on the device charges the envelope alone, and the sum of its routines is zero; the host steps at constant pressure charge their routines and no envelope. The JSON took the sum and the text report the envelope, and each reported no integration at all, the whole run as overhead, for the integrator that keeps the other. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structIntegratorsCPUTime_a9842e4685aff6a41680ce7adbf9d5ef6_cgraph.png" border="0" usemap="#astructIntegratorsCPUTime_a9842e4685aff6a41680ce7adbf9d5ef6_cgraph" alt=""/></div>
+<map name="astructIntegratorsCPUTime_a9842e4685aff6a41680ce7adbf9d5ef6_cgraph" id="astructIntegratorsCPUTime_a9842e4685aff6a41680ce7adbf9d5ef6_cgraph">
+<area shape="rect" title=" " alt="" coords="5,5,159,45"/>
+<area shape="rect" href="structIntegratorsCPUTime.html#a4968e275a5838ba8c00d66047fc926f8" title=" " alt="" coords="207,5,360,45"/>
+<area shape="poly" title=" " alt="" coords="159,23,193,23,193,28,159,28"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a4968e275a5838ba8c00d66047fc926f8" name="a4968e275a5838ba8c00d66047fc926f8"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a4968e275a5838ba8c00d66047fc926f8">&#9670;&#160;</a></span>total()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::chrono::duration&lt; double &gt; IntegratorsCPUTime::total </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The time spent in the timed routines. 'velocityVerlet' is an envelope around the routines of a step and is left out, or the step would be counted twice; so is 'noSquishRotate', the rotations inside the free rotor that 'noSquishFreeRotorOrderTwo' already holds. </p>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structIntegratorsCPUTime_a4968e275a5838ba8c00d66047fc926f8_icgraph.png" border="0" usemap="#astructIntegratorsCPUTime_a4968e275a5838ba8c00d66047fc926f8_icgraph" alt=""/></div>
+<map name="astructIntegratorsCPUTime_a4968e275a5838ba8c00d66047fc926f8_icgraph" id="astructIntegratorsCPUTime_a4968e275a5838ba8c00d66047fc926f8_icgraph">
+<area shape="rect" title=" " alt="" coords="207,5,360,45"/>
+<area shape="rect" href="structIntegratorsCPUTime.html#a9842e4685aff6a41680ce7adbf9d5ef6" title=" " alt="" coords="5,5,159,45"/>
+<area shape="poly" title=" " alt="" coords="193,28,159,28,159,23,193,23"/>
+</map>
+</div>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/integrators/<b>cputime.ixx</b></li>
 </ul>

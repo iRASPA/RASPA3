@@ -1,0 +1,18 @@
+<map id="MC_Moves::ReactionCommon::MoleculeGroupGrowData" name="MC_Moves::ReactionCommon::MoleculeGroupGrowData">
+<area shape="rect" id="Node000001" title=" " alt="" coords="180,416,397,456"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="152,313,305,353"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="247,364,262,391,277,414,273,417,257,393,242,367"/>
+<area shape="rect" id="Node000003" href="$structCBMC_1_1GrowResult.html" title="Result of growing a molecule (or the remainder of a molecule) with CBMC or recoil growth." alt="" coords="129,225,273,251"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="211,263,226,312,220,314,206,265"/>
+<area shape="rect" id="Node000004" href="$structMolecule.html" title=" " alt="" coords="5,137,87,163"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="74,169,122,199,173,223,170,228,119,204,71,173"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="111,137,267,163"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="193,176,195,201,200,224,195,226,190,202,187,177"/>
+<area shape="rect" id="Node000006" href="$structAtom.html" title="Represents an atom in the simulation system." alt="" coords="140,13,197,38"/>
+<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="175,51,189,137,184,138,170,52"/>
+<area shape="rect" id="Node000007" href="$structRunningEnergy.html" title="Accumulates energy components during simulation." alt="" coords="291,137,411,163"/>
+<area shape="poly" id="edge8_Node000001_Node000007" title=" " alt="" coords="357,176,360,219,360,274,352,335,334,393,315,417,311,414,329,391,347,334,355,274,355,219,352,177"/>
+<area shape="poly" id="edge6_Node000003_Node000007" title=" " alt="" coords="309,170,271,189,216,227,213,223,269,184,307,166"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="221,5,521,45"/>
+<area shape="poly" id="edge7_Node000007_Node000008" title=" " alt="" coords="369,59,356,138,351,137,363,59"/>
+</map>

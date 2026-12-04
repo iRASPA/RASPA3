@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -100,6 +100,7 @@ $(document).ready(function(){initNavTree('structVDWParameters.html',''); initRes
 
 <div class="header">
   <div class="summary">
+<a href="#nested-classes">Classes</a> &#124;
 <a href="#pub-types">Public Types</a> &#124;
 <a href="#pub-methods">Public Member Functions</a> &#124;
 <a href="#pub-static-methods">Static Public Member Functions</a> &#124;
@@ -113,9 +114,15 @@ $(document).ready(function(){initNavTree('structVDWParameters.html',''); initRes
 <p>Represents the van der Waals parameters for particle interactions.  
  <a href="structVDWParameters.html#details">More...</a></p>
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
+Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters_1_1ParameterMetadata.html">ParameterMetadata</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Metadata for the input parameters of a potential type.  <a href="structVDWParameters_1_1ParameterMetadata.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-types" name="pub-types"></a>
 Public Types</h2></td></tr>
-<tr class="memitem:adb45a82e364ea19bfa4bd465c46b27f2" id="r_adb45a82e364ea19bfa4bd465c46b27f2"><td class="memItemLeft" align="right" valign="top"><a id="adb45a82e364ea19bfa4bd465c46b27f2" name="adb45a82e364ea19bfa4bd465c46b27f2"></a>enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a> : std::size_t { <br />
+<tr class="memitem:adb45a82e364ea19bfa4bd465c46b27f2" id="r_adb45a82e364ea19bfa4bd465c46b27f2"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a> : std::size_t { <br />
 &#160;&#160;<b>None</b> = 0
 , <b>LennardJones</b> = 1
 , <b>BuckingHam</b> = 2
@@ -124,10 +131,28 @@ Public Types</h2></td></tr>
 &#160;&#160;<b>FeynmannHibbs</b> = 4
 , <b>MM3</b> = 5
 , <b>BornHugginsMeyer</b> = 6
+, <b>LennardJonesShiftedForce</b> = 7
+, <br />
+&#160;&#160;<b>Potential12_6</b> = 8
+, <b>Potential12_6_2_0</b> = 9
+, <b>CFF9_6</b> = 10
+, <b>CFFEpsilonSigma</b> = 11
+, <br />
+&#160;&#160;<b>MatsuokaClementiYoshimine</b> = 12
+, <b>Generic</b> = 13
+, <b>PellenqNicholson</b> = 14
+, <b>HydratedIonWater</b> = 15
+, <br />
+&#160;&#160;<b>Mie</b> = 16
+, <b>WeeksChandlerAndersen</b> = 17
+, <b>LennardJonesSecondOrderTaylorShifted</b> = 18
+, <a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2a9f2e548bb61ff099fb1aee6702b86041">LennardJonesSwitched</a> = 19
+, <br />
+&#160;&#160;<a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2a47d5398e67e8caceb9a0c57b35bb68b9">LennardJonesForceSwitched</a> = 20
 , <b>RepulsiveHarmonic</b> = 100
 <br />
  }</td></tr>
-<tr class="memdesc:adb45a82e364ea19bfa4bd465c46b27f2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Enumeration of van der Waals potential types. <br /></td></tr>
+<tr class="memdesc:adb45a82e364ea19bfa4bd465c46b27f2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Enumeration of van der Waals potential types.  <a href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">More...</a><br /></td></tr>
 <tr class="separator:adb45a82e364ea19bfa4bd465c46b27f2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
@@ -144,12 +169,32 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a52a9443709acdcab1cb1b2b6650db3ea" id="r_a52a9443709acdcab1cb1b2b6650db3ea"><td class="memItemLeft" align="right" valign="top"><a id="a52a9443709acdcab1cb1b2b6650db3ea" name="a52a9443709acdcab1cb1b2b6650db3ea"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>VDWParameters</b> (double epsilon, double sigma, <a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a> <a class="el" href="structVDWParameters.html#a167050a393d859b40ff3e14aaa929c57">type</a>)</td></tr>
 <tr class="separator:a52a9443709acdcab1cb1b2b6650db3ea"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8c52b738cfdf7ed7a344690cb8edb18c" id="r_a8c52b738cfdf7ed7a344690cb8edb18c"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#a8c52b738cfdf7ed7a344690cb8edb18c">VDWParameters</a> (<a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a> <a class="el" href="structVDWParameters.html#a167050a393d859b40ff3e14aaa929c57">type</a>, const std::vector&lt; double &gt; &amp;values)</td></tr>
+<tr class="memdesc:a8c52b738cfdf7ed7a344690cb8edb18c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constructs a <a class="el" href="structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions.">VDWParameters</a> structure from a list of raw input parameters.  <br /></td></tr>
+<tr class="separator:a8c52b738cfdf7ed7a344690cb8edb18c"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aefc65003aadd9e9256199cb4ec79daf9" id="r_aefc65003aadd9e9256199cb4ec79daf9"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#aefc65003aadd9e9256199cb4ec79daf9">scaleEnergy</a> (double factor)</td></tr>
+<tr class="memdesc:aefc65003aadd9e9256199cb4ec79daf9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Multiplies every parameter with units of energy by 'factor' (solute tempering).  <br /></td></tr>
+<tr class="separator:aefc65003aadd9e9256199cb4ec79daf9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae71adee23ee30ba83e548f53ef407309" id="r_ae71adee23ee30ba83e548f53ef407309"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#ae71adee23ee30ba83e548f53ef407309">potentialEnergyAtFullCoupling</a> (double rr) const</td></tr>
+<tr class="memdesc:ae71adee23ee30ba83e548f53ef407309"><td class="mdescLeft">&#160;</td><td class="mdescRight">The unshifted potential energy at full coupling (lambda = 1).  <br /></td></tr>
+<tr class="separator:ae71adee23ee30ba83e548f53ef407309"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9f272ae402d2d034b38a80653b68f0a5" id="r_a9f272ae402d2d034b38a80653b68f0a5"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#a9f272ae402d2d034b38a80653b68f0a5">computeDerivedParameters</a> (double cutOff, double temperature, double switchingDistance=0.0)</td></tr>
+<tr class="memdesc:a9f272ae402d2d034b38a80653b68f0a5"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes derived constants for the potential.  <br /></td></tr>
+<tr class="separator:a9f272ae402d2d034b38a80653b68f0a5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8168b5082ec11581f71edd1f2f2a6a2e" id="r_a8168b5082ec11581f71edd1f2f2a6a2e"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#a8168b5082ec11581f71edd1f2f2a6a2e">radialDerivativeAtFullCoupling</a> (double r) const</td></tr>
+<tr class="separator:a8168b5082ec11581f71edd1f2f2a6a2e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3e4b91b0d9d455d45c9c594747f2f48e" id="r_a3e4b91b0d9d455d45c9c594747f2f48e"><td class="memItemLeft" align="right" valign="top"><a id="a3e4b91b0d9d455d45c9c594747f2f48e" name="a3e4b91b0d9d455d45c9c594747f2f48e"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>lennardJonesEnergy</b> (double rr) const</td></tr>
+<tr class="memdesc:a3e4b91b0d9d455d45c9c594747f2f48e"><td class="mdescLeft">&#160;</td><td class="mdescRight">The plain Lennard-Jones energy (without switching) at full coupling for the Lennard-Jones forms. <br /></td></tr>
+<tr class="separator:a3e4b91b0d9d455d45c9c594747f2f48e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a51c2fdd5337469f900c68283ff80b0db" id="r_a51c2fdd5337469f900c68283ff80b0db"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#a51c2fdd5337469f900c68283ff80b0db">computeShiftAtCutOff</a> (double cutOff)</td></tr>
 <tr class="memdesc:a51c2fdd5337469f900c68283ff80b0db"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the potential energy shift at the cutoff distance.  <br /></td></tr>
 <tr class="separator:a51c2fdd5337469f900c68283ff80b0db"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae8de32cdf41d77afe0670ede42195aee" id="r_ae8de32cdf41d77afe0670ede42195aee"><td class="memItemLeft" align="right" valign="top"><a id="ae8de32cdf41d77afe0670ede42195aee" name="ae8de32cdf41d77afe0670ede42195aee"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>strengthParameter</b> () const</td></tr>
 <tr class="separator:ae8de32cdf41d77afe0670ede42195aee"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6b00c2784153fb8c720feca33b73c17a" id="r_a6b00c2784153fb8c720feca33b73c17a"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#a6b00c2784153fb8c720feca33b73c17a">isLennardJonesTwelveSix</a> () const</td></tr>
+<tr class="separator:a6b00c2784153fb8c720feca33b73c17a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ad5563a6176551d3ab55a4312f38b2d5f" id="r_ad5563a6176551d3ab55a4312f38b2d5f"><td class="memItemLeft" align="right" valign="top"><a id="ad5563a6176551d3ab55a4312f38b2d5f" name="ad5563a6176551d3ab55a4312f38b2d5f"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>sizeParameter</b> () const</td></tr>
 <tr class="separator:ad5563a6176551d3ab55a4312f38b2d5f"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -159,32 +204,46 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (const
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
 Static Public Member Functions</h2></td></tr>
+<tr class="memitem:aa2e8d49c88215210333ae8ff08b4bf85" id="r_aa2e8d49c88215210333ae8ff08b4bf85"><td class="memItemLeft" align="right" valign="top"><a id="aa2e8d49c88215210333ae8ff08b4bf85" name="aa2e8d49c88215210333ae8ff08b4bf85"></a>
+static constexpr bool&#160;</td><td class="memItemRight" valign="bottom"><b>isLennardJonesForm</b> (<a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a> <a class="el" href="structVDWParameters.html#a167050a393d859b40ff3e14aaa929c57">type</a>)</td></tr>
+<tr class="memdesc:aa2e8d49c88215210333ae8ff08b4bf85"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns whether the type is a Lennard-Jones form (epsilon, sigma) with a cutoff-dependent modification. <br /></td></tr>
+<tr class="separator:aa2e8d49c88215210333ae8ff08b4bf85"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a603f7d139f5856459cb1797ea18df345" id="r_a603f7d139f5856459cb1797ea18df345"><td class="memItemLeft" align="right" valign="top">static <a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#a603f7d139f5856459cb1797ea18df345">stringToEnum</a> (std::string interactionType)</td></tr>
 <tr class="memdesc:a603f7d139f5856459cb1797ea18df345"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns interaction type from given string.  <br /></td></tr>
 <tr class="separator:a603f7d139f5856459cb1797ea18df345"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1b150da42bbe25e0af97fa7115de6bb5" id="r_a1b150da42bbe25e0af97fa7115de6bb5"><td class="memItemLeft" align="right" valign="top"><a id="a1b150da42bbe25e0af97fa7115de6bb5" name="a1b150da42bbe25e0af97fa7115de6bb5"></a>
+static std::string&#160;</td><td class="memItemRight" valign="bottom"><b>nameOfType</b> (<a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a> <a class="el" href="structVDWParameters.html#a167050a393d859b40ff3e14aaa929c57">type</a>)</td></tr>
+<tr class="memdesc:a1b150da42bbe25e0af97fa7115de6bb5"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns a human-readable name for the given potential type. <br /></td></tr>
+<tr class="separator:a1b150da42bbe25e0af97fa7115de6bb5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adc6df5650819797d75e9382e7cc57f5e" id="r_adc6df5650819797d75e9382e7cc57f5e"><td class="memItemLeft" align="right" valign="top"><a id="adc6df5650819797d75e9382e7cc57f5e" name="adc6df5650819797d75e9382e7cc57f5e"></a>
+static <a class="el" href="structVDWParameters_1_1ParameterMetadata.html">ParameterMetadata</a>&#160;</td><td class="memItemRight" valign="bottom"><b>parameterMetadata</b> (<a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a> <a class="el" href="structVDWParameters.html#a167050a393d859b40ff3e14aaa929c57">type</a>)</td></tr>
+<tr class="memdesc:adc6df5650819797d75e9382e7cc57f5e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the parameter metadata (count and unit conversion mask) for a potential type. <br /></td></tr>
+<tr class="separator:adc6df5650819797d75e9382e7cc57f5e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:a05e3e11308300108efba38e3f4253cca" id="r_a05e3e11308300108efba38e3f4253cca"><td class="memItemLeft" align="right" valign="top"><a id="a05e3e11308300108efba38e3f4253cca" name="a05e3e11308300108efba38e3f4253cca"></a>
 double4&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b></td></tr>
-<tr class="memdesc:a05e3e11308300108efba38e3f4253cca"><td class="mdescLeft">&#160;</td><td class="mdescRight">The potential parameters. For LJ: epsilon, sigma; for Buckingham: 3 parameters. <br /></td></tr>
+<tr class="memdesc:a05e3e11308300108efba38e3f4253cca"><td class="mdescLeft">&#160;</td><td class="mdescRight">The primary potential parameters (p0..p3, RASPA2 ordering, without shift). <br /></td></tr>
 <tr class="separator:a05e3e11308300108efba38e3f4253cca"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a81e69d7fa0202408c0a6f4b7b0eb14e1" id="r_a81e69d7fa0202408c0a6f4b7b0eb14e1"><td class="memItemLeft" align="right" valign="top"><a id="a81e69d7fa0202408c0a6f4b7b0eb14e1" name="a81e69d7fa0202408c0a6f4b7b0eb14e1"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>shift</b></td></tr>
 <tr class="memdesc:a81e69d7fa0202408c0a6f4b7b0eb14e1"><td class="mdescLeft">&#160;</td><td class="mdescRight">The potential energy shift calculated at the cutoff distance. <br /></td></tr>
 <tr class="separator:a81e69d7fa0202408c0a6f4b7b0eb14e1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a167050a393d859b40ff3e14aaa929c57" id="r_a167050a393d859b40ff3e14aaa929c57"><td class="memItemLeft" align="right" valign="top"><a id="a167050a393d859b40ff3e14aaa929c57" name="a167050a393d859b40ff3e14aaa929c57"></a>
+<a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a>&#160;</td><td class="memItemRight" valign="bottom"><b>type</b> {0}</td></tr>
+<tr class="memdesc:a167050a393d859b40ff3e14aaa929c57"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of van der Waals potential. <br /></td></tr>
+<tr class="separator:a167050a393d859b40ff3e14aaa929c57"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa7cae2823cadf48a8d1e41a35ca3865c" id="r_aa7cae2823cadf48a8d1e41a35ca3865c"><td class="memItemLeft" align="right" valign="top">double4&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html#aa7cae2823cadf48a8d1e41a35ca3865c">parameters2</a></td></tr>
+<tr class="separator:aa7cae2823cadf48a8d1e41a35ca3865c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a34d08cbdb5374a58575ed614b87b8959" id="r_a34d08cbdb5374a58575ed614b87b8959"><td class="memItemLeft" align="right" valign="top"><a id="a34d08cbdb5374a58575ed614b87b8959" name="a34d08cbdb5374a58575ed614b87b8959"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>tailCorrectionEnergy</b></td></tr>
 <tr class="memdesc:a34d08cbdb5374a58575ed614b87b8959"><td class="mdescLeft">&#160;</td><td class="mdescRight">The tail correction energy for the potential. <br /></td></tr>
 <tr class="separator:a34d08cbdb5374a58575ed614b87b8959"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae74e71db7b1edee79e9aeb72538b6fb3" id="r_ae74e71db7b1edee79e9aeb72538b6fb3"><td class="memItemLeft" align="right" valign="top"><a id="ae74e71db7b1edee79e9aeb72538b6fb3" name="ae74e71db7b1edee79e9aeb72538b6fb3"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>tailCorrectionPressure</b></td></tr>
-<tr class="memdesc:ae74e71db7b1edee79e9aeb72538b6fb3"><td class="mdescLeft">&#160;</td><td class="mdescRight">The tail correction energy for the potential. <br /></td></tr>
+<tr class="memdesc:ae74e71db7b1edee79e9aeb72538b6fb3"><td class="mdescLeft">&#160;</td><td class="mdescRight">The tail correction pressure for the potential. <br /></td></tr>
 <tr class="separator:ae74e71db7b1edee79e9aeb72538b6fb3"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a167050a393d859b40ff3e14aaa929c57" id="r_a167050a393d859b40ff3e14aaa929c57"><td class="memItemLeft" align="right" valign="top"><a id="a167050a393d859b40ff3e14aaa929c57" name="a167050a393d859b40ff3e14aaa929c57"></a>
-<a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a>&#160;</td><td class="memItemRight" valign="bottom"><b>type</b> {0}</td></tr>
-<tr class="memdesc:a167050a393d859b40ff3e14aaa929c57"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of van der Waals potential. <br /></td></tr>
-<tr class="separator:a167050a393d859b40ff3e14aaa929c57"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -197,10 +256,42 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock"><p>Represents the van der Waals parameters for particle interactions. </p>
-<p>The <a class="el" href="structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions.">VDWParameters</a> struct encapsulates parameters for different types of van der Waals potentials, including Lennard-Jones, Buckingham, Morse, Feynmann-Hibbs, MM3, and Born-Huggins-Meyer potentials. It includes the potential parameters, a shift value calculated at the cutoff distance, tail correction energy, and the type of potential. </p>
-</div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
+<p>The <a class="el" href="structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions.">VDWParameters</a> struct encapsulates parameters for different types of van der Waals potentials, including Lennard-Jones, Buckingham, Morse, Feynmann-Hibbs, MM3, Born-Huggins-Meyer, and many potentials ported from RASPA2 (shifted-force Lennard-Jones, 12-6, 12-6-2-0, CFF, Matsuoka-Clementi- Yoshimine, generic, Pellenq-Nicholson, hydrated-ion-water, Mie, and Weeks-Chandler-Andersen). It includes the potential parameters, a shift value calculated at the cutoff distance, tail correction energy, and the type of potential.</p>
+<p>All potentials support the continuous-fractional (CFCMC) lambda-scaling used for the Lennard-Jones potential: the potential is evaluated at the softened distance r_soft^6 = r^6 + 0.5 (1 - lambda)^2 w^6 and multiplied by lambda. Here 'w' is the soft-core reference diameter of the potential (the distance where the fully-coupled potential crosses zero, i.e. sigma for Lennard-Jones). At lambda = 1 the original potential is recovered exactly; for lambda &lt; 1 the energy remains finite (and repulsive) in the limit r -&gt; 0. </p>
+</div><h2 class="groupheader">Member Enumeration Documentation</h2>
+<a id="adb45a82e364ea19bfa4bd465c46b27f2" name="adb45a82e364ea19bfa4bd465c46b27f2"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#adb45a82e364ea19bfa4bd465c46b27f2">&#9670;&#160;</a></span>Type</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">enum class <a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">VDWParameters::Type</a> : std::size_t</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">strong</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Enumeration of van der Waals potential types. </p>
+<table class="fieldtable">
+<tr><th colspan="2">Enumerator</th></tr><tr><td class="fieldname"><a id="adb45a82e364ea19bfa4bd465c46b27f2a9f2e548bb61ff099fb1aee6702b86041" name="adb45a82e364ea19bfa4bd465c46b27f2a9f2e548bb61ff099fb1aee6702b86041"></a>LennardJonesSwitched&#160;</td><td class="fielddoc"><p>Lennard-Jones times the quintic switch S(r) of OpenMM/GROMACS on [r_s, r_c]. </p>
+</td></tr>
+<tr><td class="fieldname"><a id="adb45a82e364ea19bfa4bd465c46b27f2a47d5398e67e8caceb9a0c57b35bb68b9" name="adb45a82e364ea19bfa4bd465c46b27f2a47d5398e67e8caceb9a0c57b35bb68b9"></a>LennardJonesForceSwitched&#160;</td><td class="fielddoc"><p>CHARMM force-switched Lennard-Jones (Steinbach and Brooks 1994). </p>
+</td></tr>
+</table>
+
+</div>
+</div>
+<h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
 <a id="aa1083faddfaf32d3fd6162558559dee4" name="aa1083faddfaf32d3fd6162558559dee4"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#aa1083faddfaf32d3fd6162558559dee4">&#9670;&#160;</a></span>VDWParameters() <span class="overload">[1/2]</span></h2>
+<h2 class="memtitle"><span class="permalink"><a href="#aa1083faddfaf32d3fd6162558559dee4">&#9670;&#160;</a></span>VDWParameters() <span class="overload">[1/3]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -228,7 +319,7 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </div>
 </div>
 <a id="a79da6a5e4487589e697a4365a68d7bba" name="a79da6a5e4487589e697a4365a68d7bba"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a79da6a5e4487589e697a4365a68d7bba">&#9670;&#160;</a></span>VDWParameters() <span class="overload">[2/2]</span></h2>
+<h2 class="memtitle"><span class="permalink"><a href="#a79da6a5e4487589e697a4365a68d7bba">&#9670;&#160;</a></span>VDWParameters() <span class="overload">[2/3]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -273,7 +364,90 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 </div>
 </div>
+<a id="a8c52b738cfdf7ed7a344690cb8edb18c" name="a8c52b738cfdf7ed7a344690cb8edb18c"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8c52b738cfdf7ed7a344690cb8edb18c">&#9670;&#160;</a></span>VDWParameters() <span class="overload">[3/3]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">VDWParameters::VDWParameters </td>
+          <td>(</td>
+          <td class="paramtype"><a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a>&#160;</td>
+          <td class="paramname"><em>type</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::vector&lt; double &gt; &amp;&#160;</td>
+          <td class="paramname"><em>values</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Constructs a <a class="el" href="structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions.">VDWParameters</a> structure from a list of raw input parameters. </p>
+<p>The parameters follow the RASPA2 conventions per potential type (without the trailing shift parameter, which is handled by the 'shift' member). Parameters carrying units of energy are converted from Kelvin to internal energy units; lengths, inverse lengths, exponents, and masses are taken as-is.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">type</td><td>The type of van der Waals potential. </td></tr>
+    <tr><td class="paramname">values</td><td>The raw parameter values as given in the force field file. </td></tr>
+  </table>
+  </dd>
+</dl>
+
+</div>
+</div>
 <h2 class="groupheader">Member Function Documentation</h2>
+<a id="a9f272ae402d2d034b38a80653b68f0a5" name="a9f272ae402d2d034b38a80653b68f0a5"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a9f272ae402d2d034b38a80653b68f0a5">&#9670;&#160;</a></span>computeDerivedParameters()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void VDWParameters::computeDerivedParameters </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>cutOff</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>temperature</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>switchingDistance</em> = <code>0.0</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Computes derived constants for the potential. </p>
+<p>Fills in the derived slots of 'parameters2': the Feynmann-Hibbs temperature pre-factor, the shifted-force cutoff constants, and the soft-core reference diameter w^6 used in the continuous-fractional lambda-scaling. The soft-core diameter is sigma for sigma-based potentials, derived analytically for inverse-power potentials, and located numerically (as the zero-crossing of the fully-coupled potential) for the remaining forms.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">cutOff</td><td>The cutoff distance. </td></tr>
+    <tr><td class="paramname">temperature</td><td>The external temperature (used for the Feynmann-Hibbs potential). </td></tr>
+    <tr><td class="paramname">switchingDistance</td><td>The distance where the switching function of the switched Lennard-Jones forms starts; 0 or negative selects the default of cutOff - 2 Angstrom (at least half the cutoff). Must be below the cutoff. </td></tr>
+  </table>
+  </dd>
+</dl>
+
+</div>
+</div>
 <a id="a51c2fdd5337469f900c68283ff80b0db" name="a51c2fdd5337469f900c68283ff80b0db"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a51c2fdd5337469f900c68283ff80b0db">&#9670;&#160;</a></span>computeShiftAtCutOff()</h2>
 
@@ -299,13 +473,165 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </div><div class="memdoc">
 
 <p>Computes the potential energy shift at the cutoff distance. </p>
-<p>Calculates the shift in potential energy at the specified cutoff distance to ensure continuity of the potential.</p>
+<p>Calculates the shift in potential energy at the specified cutoff distance to ensure continuity of the potential. Requires <a class="el" href="structVDWParameters.html#a9f272ae402d2d034b38a80653b68f0a5" title="Computes derived constants for the potential.">computeDerivedParameters()</a> to have been called first.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">cutOff</td><td>The cutoff distance at which to compute the shift. </td></tr>
   </table>
   </dd>
 </dl>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structVDWParameters_a51c2fdd5337469f900c68283ff80b0db_cgraph.png" border="0" usemap="#astructVDWParameters_a51c2fdd5337469f900c68283ff80b0db_cgraph" alt=""/></div>
+<map name="astructVDWParameters_a51c2fdd5337469f900c68283ff80b0db_cgraph" id="astructVDWParameters_a51c2fdd5337469f900c68283ff80b0db_cgraph">
+<area shape="rect" title="Computes the potential energy shift at the cutoff distance." alt="" coords="5,5,228,45"/>
+<area shape="rect" href="structVDWParameters.html#ae71adee23ee30ba83e548f53ef407309" title="The unshifted potential energy at full coupling (lambda = 1)." alt="" coords="276,5,471,45"/>
+<area shape="poly" title=" " alt="" coords="228,23,262,23,262,28,228,28"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a6b00c2784153fb8c720feca33b73c17a" name="a6b00c2784153fb8c720feca33b73c17a"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a6b00c2784153fb8c720feca33b73c17a">&#9670;&#160;</a></span>isLennardJonesTwelveSix()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool VDWParameters::isLennardJonesTwelveSix </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Whether the pair is the Lennard-Jones 12-6 pair of 'strengthParameter' and 'sizeParameter' (up to how it is brought to zero at the cut-off), which is the form the energy grids of the structural analyses evaluate. The 9-6 and exp-6 forms have a size and a strength as well, the zero crossing and the well depth, which is what a geometric analysis reads; their energy at any other distance is not that of the 12-6 pair with those two. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structVDWParameters_a6b00c2784153fb8c720feca33b73c17a_cgraph.png" border="0" usemap="#astructVDWParameters_a6b00c2784153fb8c720feca33b73c17a_cgraph" alt=""/></div>
+<map name="astructVDWParameters_a6b00c2784153fb8c720feca33b73c17a_cgraph" id="astructVDWParameters_a6b00c2784153fb8c720feca33b73c17a_cgraph">
+<area shape="rect" title=" " alt="" coords="5,5,204,45"/>
+<area shape="rect" href="structVDWParameters.html#aa2e8d49c88215210333ae8ff08b4bf85" title="Returns whether the type is a Lennard&#45;Jones form (epsilon, sigma) with a cutoff&#45;dependent modificatio..." alt="" coords="252,5,451,45"/>
+<area shape="poly" title=" " alt="" coords="204,23,238,23,238,28,204,28"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="ae71adee23ee30ba83e548f53ef407309" name="ae71adee23ee30ba83e548f53ef407309"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ae71adee23ee30ba83e548f53ef407309">&#9670;&#160;</a></span>potentialEnergyAtFullCoupling()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double VDWParameters::potentialEnergyAtFullCoupling </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>rr</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>The unshifted potential energy at full coupling (lambda = 1). </p>
+<p>Evaluates the plain potential (no shift applied) at squared distance rr. Derived constants (Feynmann-Hibbs pre-factor, shifted-force cutoff constants) must have been computed via <a class="el" href="structVDWParameters.html#a9f272ae402d2d034b38a80653b68f0a5" title="Computes derived constants for the potential.">computeDerivedParameters()</a> before calling this function.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">rr</td><td>The squared distance. </td></tr>
+  </table>
+  </dd>
+</dl>
+<dl class="section return"><dt>Returns</dt><dd>The unshifted potential energy. </dd></dl>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structVDWParameters_ae71adee23ee30ba83e548f53ef407309_icgraph.png" border="0" usemap="#astructVDWParameters_ae71adee23ee30ba83e548f53ef407309_icgraph" alt=""/></div>
+<map name="astructVDWParameters_ae71adee23ee30ba83e548f53ef407309_icgraph" id="astructVDWParameters_ae71adee23ee30ba83e548f53ef407309_icgraph">
+<area shape="rect" title="The unshifted potential energy at full coupling (lambda = 1)." alt="" coords="276,5,471,45"/>
+<area shape="rect" href="structVDWParameters.html#a51c2fdd5337469f900c68283ff80b0db" title="Computes the potential energy shift at the cutoff distance." alt="" coords="5,5,228,45"/>
+<area shape="poly" title=" " alt="" coords="262,28,228,28,228,23,262,23"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a8168b5082ec11581f71edd1f2f2a6a2e" name="a8168b5082ec11581f71edd1f2f2a6a2e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8168b5082ec11581f71edd1f2f2a6a2e">&#9670;&#160;</a></span>radialDerivativeAtFullCoupling()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double VDWParameters::radialDerivativeAtFullCoupling </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>r</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The radial derivative dU/dr of the unshifted potential at full coupling (switched Lennard-Jones forms only; used for the tail corrections in the switching region). </p>
+
+</div>
+</div>
+<a id="aefc65003aadd9e9256199cb4ec79daf9" name="aefc65003aadd9e9256199cb4ec79daf9"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aefc65003aadd9e9256199cb4ec79daf9">&#9670;&#160;</a></span>scaleEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void VDWParameters::scaleEnergy </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Multiplies every parameter with units of energy by 'factor' (solute tempering). </p>
+<p>All supported forms are homogeneous of degree one in their energy parameters, so the pair energy is scaled by 'factor'. The derived constants, shift and tail corrections are not updated here: call <a class="el" href="structVDWParameters.html#a9f272ae402d2d034b38a80653b68f0a5" title="Computes derived constants for the potential.">computeDerivedParameters()</a>, <a class="el" href="structVDWParameters.html#a51c2fdd5337469f900c68283ff80b0db" title="Computes the potential energy shift at the cutoff distance.">computeShiftAtCutOff()</a> and the force-field tail correction afterwards. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structVDWParameters_aefc65003aadd9e9256199cb4ec79daf9_cgraph.png" border="0" usemap="#astructVDWParameters_aefc65003aadd9e9256199cb4ec79daf9_cgraph" alt=""/></div>
+<map name="astructVDWParameters_aefc65003aadd9e9256199cb4ec79daf9_cgraph" id="astructVDWParameters_aefc65003aadd9e9256199cb4ec79daf9_cgraph">
+<area shape="rect" title="Multiplies every parameter with units of energy by &#39;factor&#39; (solute tempering)." alt="" coords="5,13,220,38"/>
+<area shape="rect" href="structVDWParameters.html#adc6df5650819797d75e9382e7cc57f5e" title="Returns the parameter metadata (count and unit conversion mask) for a potential type." alt="" coords="268,5,472,45"/>
+<area shape="poly" title=" " alt="" coords="220,23,255,23,255,28,220,28"/>
+</map>
+</div>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structVDWParameters_aefc65003aadd9e9256199cb4ec79daf9_icgraph.png" border="0" usemap="#astructVDWParameters_aefc65003aadd9e9256199cb4ec79daf9_icgraph" alt=""/></div>
+<map name="astructVDWParameters_aefc65003aadd9e9256199cb4ec79daf9_icgraph" id="astructVDWParameters_aefc65003aadd9e9256199cb4ec79daf9_icgraph">
+<area shape="rect" title="Multiplies every parameter with units of energy by &#39;factor&#39; (solute tempering)." alt="" coords="220,13,435,38"/>
+<area shape="rect" href="structVanDerWaalsPotential.html#afa9ef6e1149356de3d54fa6eaef344ee" title="Multiplies the energy parameters of the pair potential by &#39;factor&#39; (solute tempering)." alt="" coords="5,5,172,45"/>
+<area shape="poly" title=" " alt="" coords="206,28,172,28,172,23,206,23"/>
+</map>
+</div>
 
 </div>
 </div>
@@ -340,6 +666,22 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
   </table>
   </dd>
 </dl>
+
+</div>
+</div>
+<h2 class="groupheader">Member Data Documentation</h2>
+<a id="aa7cae2823cadf48a8d1e41a35ca3865c" name="aa7cae2823cadf48a8d1e41a35ca3865c"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aa7cae2823cadf48a8d1e41a35ca3865c">&#9670;&#160;</a></span>parameters2</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double4 VDWParameters::parameters2</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Additional parameters (p4, p5) and derived constants. Layout: x,y hold overflow input parameters or precomputed constants FeynmannHibbs: x = FeynmannHibbs pre-factor hbar^2/(24 mu kB T) [A^2] LennardJonesShiftedForce and LennardJonesSecondOrderTaylorShifted: x = (sigma/rc)^6, y = rc LennardJonesSwitched: x = rc, y = r_switch, z = 1 / (rc - r_switch) LennardJonesForceSwitched: x = rc, y = r_switch, z = (r_switch / rc)^3 Generic: x = p4, y = p5 PellenqNicholson: x = p4 (C10) HydratedIonWater: x = p4 (C12) BornHugginsMeyer: x = p4 (C8) w always holds the soft-core reference diameter to the sixth power (w^6) used in the continuous-fractional lambda-scaling. </p>
 
 </div>
 </div>

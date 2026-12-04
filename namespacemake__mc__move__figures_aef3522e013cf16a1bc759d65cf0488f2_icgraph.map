@@ -1,0 +1,14 @@
+<map id="make_mc_move_figures.arc_arrow" name="make_mc_move_figures.arc_arrow">
+<area shape="rect" id="Node000001" title=" " alt="" coords="908,87,1112,127"/>
+<area shape="rect" id="Node000002" href="$namespacemake__mc__move__figures.html#a62340b1875941168aabfa6166f5ff407" title=" " alt="" coords="599,94,860,119"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="894,109,860,109,860,104,894,104"/>
+<area shape="rect" id="Node000003" href="$namespacemake__mc__move__figures.html#a1c49f3eb7a50b3dda10ab0b8203a6ab3" title=" " alt="" coords="313,29,529,69"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="646,94,528,72,529,67,647,89"/>
+<area shape="rect" id="Node000004" href="$namespacemake__mc__move__figures.html#a49b94d896d0e91427bb2dbd20e2cef98" title=" " alt="" coords="291,94,551,119"/>
+<area shape="poly" id="edge4_Node000002_Node000004" title=" " alt="" coords="585,109,551,109,551,104,585,104"/>
+<area shape="rect" id="Node000005" href="$namespacemake__mc__move__figures.html#ac3583d7ca41744512a3f5bb35828e283" title=" " alt="" coords="5,119,243,145"/>
+<area shape="poly" id="edge7_Node000002_Node000005" title=" " alt="" coords="638,124,551,133,390,139,243,138,243,133,390,134,550,128,637,119"/>
+<area shape="poly" id="edge3_Node000003_Node000003" title=" " alt="" coords="472,18,454,11,421,8,392,10,374,15,368,21,371,28,366,30,363,20,372,10,391,5,421,3,455,5,473,13"/>
+<area shape="poly" id="edge5_Node000004_Node000005" title=" " alt="" coords="277,122,243,125,243,119,277,116"/>
+<area shape="poly" id="edge6_Node000005_Node000005" title=" " alt="" coords="177,111,175,106,166,102,124,98,92,100,75,105,71,110,80,117,77,121,66,111,71,101,91,95,124,93,168,97,179,103,182,109"/>
+</map>

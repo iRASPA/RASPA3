@@ -1,0 +1,7 @@
+<map id="MassMetric" name="MassMetric">
+<area shape="rect" id="Node000001" title=" " alt="" coords="344,37,441,63"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="9,5,175,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="189,26,344,42,344,48,188,31"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,55,179,109"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="193,73,320,61,343,57,344,62,320,66,193,79"/>
+</map>

@@ -1,0 +1,5 @@
+<map id="ScalarRelaxation" name="ScalarRelaxation">
+<area shape="rect" id="Node000001" title="Relaxation of a rotation&#45;invariant scalar x (R^2 or Rg^2) from the autocorrelation of its fluctuation..." alt="" coords="35,93,167,119"/>
+<area shape="rect" id="Node000002" href="$structRelaxationTimeEstimates.html" title="Relaxation&#45;time estimates derived from a normalized autocorrelation function C(t) / C(0)." alt="" coords="5,5,196,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="103,45,103,93,98,93,98,45"/>
+</map>

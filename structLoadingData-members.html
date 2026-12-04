@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -117,12 +117,13 @@ $(document).ready(function(){initNavTree('structLoadingData.html',''); initResiz
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator==</b>(LoadingData const &amp;) const =default (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>printStatus</b>(std::size_t componentId, const std::string &amp;componentName, double componentTotalMass, double componentAmountOfExcessMolecules, std::optional&lt; double &gt; frameworkMass, std::optional&lt; int3 &gt; numberOfUnitCells) const (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"></td></tr>
-  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>printStatus</b>(std::size_t componentId, const std::string &amp;componentName, double componentTotalMass, double componentAmountOfExcessMolecules, const LoadingData &amp;average, const LoadingData &amp;error, std::optional&lt; double &gt; frameworkMass, std::optional&lt; int3 &gt; numberOfUnitCells) const (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>printStatus</b>(std::size_t componentId, const std::string &amp;componentName, double componentTotalMass, double componentAmountOfExcessMolecules, const LoadingData &amp;average, const LoadingData &amp;error, std::optional&lt; double &gt; frameworkMass, std::optional&lt; int3 &gt; numberOfUnitCells, std::optional&lt; std::pair&lt; double, double &gt; &gt; moleFraction=std::nullopt, std::optional&lt; double &gt; instantaneousExcessMolecules=std::nullopt, std::optional&lt; std::pair&lt; double, double &gt; &gt; excessLoading=std::nullopt) const (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>resize</b>(std::size_t numberOfComponents) (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>size</b> (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>totalDensity</b> (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>totalNumberOfMolecules</b> (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>versionNumber</b> (defined in <a class="el" href="structLoadingData.html">LoadingData</a>)</td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structLoadingData.html#adef9bab67bfac5b5dee5bd180c4cfb67">volume</a></td><td class="entry"><a class="el" href="structLoadingData.html">LoadingData</a></td><td class="entry"></td></tr>
 </table></div><!-- contents -->
 </div><!-- doc-content -->
 <!-- start footer part -->

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -113,9 +113,9 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a0f539cd969dd91dd2c0f4b18d04b3339" id="r_a0f539cd969dd91dd2c0f4b18d04b3339"><td class="memItemLeft" align="right" valign="top"><a id="a0f539cd969dd91dd2c0f4b18d04b3339" name="a0f539cd969dd91dd2c0f4b18d04b3339"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a class="el" href="structEnergyIntra.html">EnergyIntra</a> const &amp;) const =default</td></tr>
 <tr class="separator:a0f539cd969dd91dd2c0f4b18d04b3339"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a759f993ad1f60dd38a866e93a18dbf6b" id="r_a759f993ad1f60dd38a866e93a18dbf6b"><td class="memItemLeft" align="right" valign="top"><a id="a759f993ad1f60dd38a866e93a18dbf6b" name="a759f993ad1f60dd38a866e93a18dbf6b"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>total</b> () const</td></tr>
-<tr class="separator:a759f993ad1f60dd38a866e93a18dbf6b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae4a32218d7dfe2448eb23e956a0cce47" id="r_ae4a32218d7dfe2448eb23e956a0cce47"><td class="memItemLeft" align="right" valign="top"><a id="ae4a32218d7dfe2448eb23e956a0cce47" name="ae4a32218d7dfe2448eb23e956a0cce47"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>total</b> () const</td></tr>
+<tr class="separator:ae4a32218d7dfe2448eb23e956a0cce47"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa968952948fdb25580761e131371c946" id="r_aa968952948fdb25580761e131371c946"><td class="memItemLeft" align="right" valign="top"><a id="aa968952948fdb25580761e131371c946" name="aa968952948fdb25580761e131371c946"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>zero</b> ()</td></tr>
 <tr class="separator:aa968952948fdb25580761e131371c946"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -173,6 +173,9 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>bendBend</b></td></
 <tr class="memitem:aba38470b2ece503461119b998f2804e8" id="r_aba38470b2ece503461119b998f2804e8"><td class="memItemLeft" align="right" valign="top"><a id="aba38470b2ece503461119b998f2804e8" name="aba38470b2ece503461119b998f2804e8"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>bendTorsion</b></td></tr>
 <tr class="separator:aba38470b2ece503461119b998f2804e8"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a617434d1285930a82848183c25e69137" id="r_a617434d1285930a82848183c25e69137"><td class="memItemLeft" align="right" valign="top"><a id="a617434d1285930a82848183c25e69137" name="a617434d1285930a82848183c25e69137"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>cmap</b></td></tr>
+<tr class="separator:a617434d1285930a82848183c25e69137"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aec8606c69379fece4fe8a18012c94e05" id="r_aec8606c69379fece4fe8a18012c94e05"><td class="memItemLeft" align="right" valign="top"><a id="aec8606c69379fece4fe8a18012c94e05" name="aec8606c69379fece4fe8a18012c94e05"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>vanDerWaals</b></td></tr>
 <tr class="separator:aec8606c69379fece4fe8a18012c94e05"><td class="memSeparator" colspan="2">&#160;</td></tr>

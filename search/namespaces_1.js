@@ -1,4 +1,5 @@
 var searchData=
 [
-  ['mc_5fmoves_0',['MC_Moves',['../namespaceMC__Moves.html',1,'']]]
+  ['bridging_0',['Bridging',['../namespaceBridging.html',1,'']]],
+  ['buildinfo_1',['BuildInfo',['../namespaceBuildInfo.html',1,'']]]
 ];

@@ -1,0 +1,8 @@
+<map id="ReactionRule::ResolvedStereo" name="ReactionRule::ResolvedStereo">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,181,224,207"/>
+<area shape="rect" id="Node000002" href="$structRoleIndex.html" title="A resolved RoleRef: the reactant (0 or 1) and the index of the role in the role list of its group typ..." alt="" coords="71,5,158,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="113,45,109,80,108,119,115,181,110,181,103,119,103,79,107,44"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="163,93,357,119"/>
+<area shape="poly" id="edge3_Node000003_Node000002" title=" " alt="" coords="147,35,242,91,239,95,145,40"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="230,128,136,183,133,179,227,123"/>
+</map>

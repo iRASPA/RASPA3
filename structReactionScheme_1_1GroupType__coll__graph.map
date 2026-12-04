@@ -1,0 +1,12 @@
+<map id="ReactionScheme::GroupType" name="ReactionScheme::GroupType">
+<area shape="rect" id="Node000001" title=" " alt="" coords="108,285,316,311"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="31,95,118,120"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="67,134,60,170,61,189,68,207,89,234,116,255,146,271,174,283,172,288,143,276,113,259,85,237,63,209,56,190,55,170,62,133"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="119,183,305,208"/>
+<area shape="poly" id="edge4_Node000004_Node000002" title=" " alt="" coords="106,125,195,180,192,185,103,130"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,5,144,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="77,59,77,94,72,94,72,59"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="215,222,215,285,209,285,209,222"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="329,183,524,208"/>
+<area shape="poly" id="edge5_Node000001_Node000005" title=" " alt="" coords="391,216,237,288,235,283,389,211"/>
+</map>

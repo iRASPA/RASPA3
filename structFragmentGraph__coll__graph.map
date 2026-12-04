@@ -1,0 +1,25 @@
+<map id="FragmentGraph" name="FragmentGraph">
+<area shape="rect" id="Node000001" title="The fragment decomposition of a molecule plus the deterministic growth structure over it." alt="" coords="1149,162,1272,187"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="747,134,930,159"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="944,152,1149,167,1149,173,944,157"/>
+<area shape="rect" id="Node000003" href="$structFragment.html" title="A maximal rigid body inside a molecule." alt="" coords="404,157,488,182"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="502,163,747,149,747,155,502,169"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="5,83,192,109"/>
+<area shape="poly" id="edge6_Node000001_Node000004" title=" " alt="" coords="206,95,530,103,932,119,1030,120,1072,123,1126,133,1159,145,1188,159,1186,164,1157,150,1125,139,1072,128,1030,125,932,124,530,108,206,100"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="154,110,217,127,318,147,404,161,403,166,317,152,215,132,153,115"/>
+<area shape="rect" id="Node000011" title=" " alt="" coords="547,17,721,57"/>
+<area shape="poly" id="edge12_Node000011_Node000004" title=" " alt="" coords="188,79,216,75,392,55,546,41,547,47,392,60,216,80,189,84"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="16,163,181,189"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="196,174,345,172,403,169,404,175,345,177,196,179"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="12,213,185,238"/>
+<area shape="poly" id="edge5_Node000003_Node000006" title=" " alt="" coords="199,215,271,207,345,195,404,180,406,185,346,200,272,212,200,220"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="745,184,932,224"/>
+<area shape="poly" id="edge7_Node000001_Node000007" title=" " alt="" coords="946,209,1034,209,1125,200,1178,185,1180,190,1126,205,1034,214,946,214"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="745,249,932,303"/>
+<area shape="poly" id="edge8_Node000001_Node000008" title=" " alt="" coords="945,269,1034,257,1080,246,1124,231,1163,209,1193,186,1197,190,1166,214,1126,236,1082,251,1035,262,946,274"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="755,328,923,368"/>
+<area shape="poly" id="edge9_Node000001_Node000009" title=" " alt="" coords="936,343,982,337,1031,326,1079,310,1124,287,1151,264,1173,236,1202,186,1206,189,1178,239,1155,268,1127,292,1081,315,1032,331,983,342,937,348"/>
+<area shape="rect" id="Node000010" title=" " alt="" coords="369,328,523,368"/>
+<area shape="poly" id="edge10_Node000009_Node000010" title=" " alt="" coords="537,345,754,345,754,351,537,351"/>
+<area shape="poly" id="edge11_Node000001_Node000011" title=" " alt="" coords="735,22,822,17,923,21,975,28,1028,39,1078,54,1127,75,1153,93,1176,117,1205,160,1200,163,1171,120,1150,98,1124,80,1077,59,1026,44,975,33,923,27,822,23,735,27"/>
+</map>

@@ -1,7 +1,16 @@
 <map id="PropertyGibbsWidom" name="PropertyGibbsWidom">
-<area shape="rect" id="Node000001" title=" " alt="" coords="456,45,616,70"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="22,5,185,45"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="199,30,456,49,456,54,198,35"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="5,69,201,109"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="215,82,432,68,455,66,456,71,432,73,215,88"/>
+<area shape="rect" id="Node000001" title="Gibbs&#45;ensemble Widom&#45;insertion statistics." alt="" coords="809,103,969,129"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html" title=" " alt="" coords="391,58,577,83"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="590,80,810,104,809,110,590,85"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="22,5,185,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="199,34,392,57,391,62,198,39"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="10,85,197,110"/>
+<area shape="poly" id="edge3_Node000002_Node000004" title=" " alt="" coords="210,87,391,74,391,80,211,93"/>
+<area shape="rect" id="Node000005" href="$structBlockAverage.html" title=" " alt="" coords="375,127,593,153"/>
+<area shape="poly" id="edge7_Node000005_Node000004" title=" " alt="" coords="211,107,375,125,374,130,210,112"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="607,141,695,139,785,133,832,126,833,131,786,139,695,145,607,146"/>
+<area shape="rect" id="Node000006" href="$structWidomData.html" title=" " alt="" coords="54,149,153,174"/>
+<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="166,161,254,161,350,157,411,150,412,155,351,163,254,167,166,166"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="5,199,201,239"/>
+<area shape="poly" id="edge6_Node000005_Node000007" title=" " alt="" coords="215,206,282,196,350,183,403,167,450,150,452,155,405,172,351,188,283,201,216,211"/>
 </map>

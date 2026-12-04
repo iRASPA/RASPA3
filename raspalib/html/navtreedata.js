@@ -25,13 +25,11 @@
 var NAVTREE =
 [
   [ "RASPALIB", "index.html", [
-    [ "Classes", "annotated.html", [
-      [ "Class List", "annotated.html", "annotated_dup" ],
-      [ "Class Index", "classes.html", null ],
-      [ "Class Hierarchy", "hierarchy.html", "hierarchy" ],
-      [ "Class Members", "functions.html", [
-        [ "All", "functions.html", null ],
-        [ "Functions", "functions_func.html", null ]
+    [ "Packages", "namespaces.html", [
+      [ "Package List", "namespaces.html", null ],
+      [ "Package Members", "namespacemembers.html", [
+        [ "All", "namespacemembers.html", null ],
+        [ "Functions", "namespacemembers_func.html", null ]
       ] ]
     ] ],
     [ "User Manual", "md_raspa_2manual.html", [

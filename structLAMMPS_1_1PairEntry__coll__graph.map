@@ -1,0 +1,10 @@
+<map id="LAMMPS::PairEntry" name="LAMMPS::PairEntry">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,300,151,325"/>
+<area shape="rect" id="Node000002" href="$structLAMMPS_1_1PairTerm.html" title=" " alt="" coords="175,212,317,237"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="212,246,102,302,100,297,210,241"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="35,95,121,120"/>
+<area shape="poly" id="edge4_Node000001_Node000003" title=" " alt="" coords="77,134,73,182,73,237,79,300,74,300,67,237,68,182,72,133"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="108,126,231,210,228,214,105,130"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="9,5,147,45"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="81,59,81,94,75,94,75,59"/>
+</map>

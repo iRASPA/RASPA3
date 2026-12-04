@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -116,9 +116,12 @@ $(document).ready(function(){initNavTree('structBendTorsionPotential.html',''); 
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator==</b>(BendTorsionPotential const &amp;) const =default (defined in <a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a>)</td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a>)</td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structBendTorsionPotential.html#af5f6316bd7fdf61fb30e28293575d48b">parameters</a></td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structBendTorsionPotential.html#ad8f6ef42b35a6173adc06a492629e4a7">print</a>() const</td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structBendTorsionPotential.html#a1deac5b553c63940bf662144b6da14a3">type</a></td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structBendTorsionPotential.html#a45076e85ced62c371d243b7d4e05ac29">versionNumber</a></td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>potentialEnergyGradientStrain</b>(const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posC, const double3 &amp;posD) const (defined in <a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a>)</td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structBendTorsionPotential.html#ad8f6ef42b35a6173adc06a492629e4a7">print</a>() const</td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structBendTorsionPotential.html#acb09d427e5e03cb4eb286f59044bcc77">scaleEnergy</a>(double factor)</td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structBendTorsionPotential.html#a0920159e49c781e9bdc2b482a1df54ea">smoothingVanishes</a>(BendTorsionType type, double theta1, double theta2)</td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"><span class="mlabel">static</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structBendTorsionPotential.html#a1deac5b553c63940bf662144b6da14a3">type</a></td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structBendTorsionPotential.html#a45076e85ced62c371d243b7d4e05ac29">versionNumber</a></td><td class="entry"><a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a></td><td class="entry"></td></tr>
 </table></div><!-- contents -->
 </div><!-- doc-content -->
 <!-- start footer part -->

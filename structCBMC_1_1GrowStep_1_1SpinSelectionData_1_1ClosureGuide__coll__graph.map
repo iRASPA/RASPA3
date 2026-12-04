@@ -1,0 +1,21 @@
+<map id="CBMC::GrowStep::SpinSelectionData::ClosureGuide" name="CBMC::GrowStep::SpinSelectionData::ClosureGuide">
+<area shape="rect" id="Node000001" title=" " alt="" coords="900,197,1128,237"/>
+<area shape="rect" id="Node000002" href="$structCBMC_1_1ClosureGuidePath.html" title="The bonded terms along the shortest path from a grown bead to its closure target: m bonds,..." alt="" coords="590,109,774,134"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="741,135,944,195,943,200,739,140"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="283,5,470,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="455,47,641,106,640,111,453,52"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="283,69,470,109"/>
+<area shape="poly" id="edge3_Node000002_Node000004" title=" " alt="" coords="484,98,590,109,589,114,483,103"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="283,133,470,173"/>
+<area shape="poly" id="edge4_Node000002_Node000005" title=" " alt="" coords="483,140,589,128,590,134,484,145"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="639,205,725,230"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="739,215,900,215,900,220,739,220"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="307,197,446,237"/>
+<area shape="poly" id="edge6_Node000006_Node000007" title=" " alt="" coords="460,215,638,215,638,220,460,220"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="577,255,787,295"/>
+<area shape="poly" id="edge7_Node000001_Node000008" title=" " alt="" coords="800,252,899,234,900,240,801,257"/>
+<area shape="rect" id="Node000009" href="$structCBMC_1_1ClosureGuideTable.html" title="The tabulated guide log g(D) on a uniform grid of the bead&#45;target distance D, with linear interpolati..." alt="" coords="281,262,472,287"/>
+<area shape="poly" id="edge8_Node000008_Node000009" title=" " alt="" coords="486,272,577,272,577,277,486,277"/>
+<area shape="rect" id="Node000010" title=" " alt="" coords="5,262,171,287"/>
+<area shape="poly" id="edge9_Node000009_Node000010" title=" " alt="" coords="184,272,281,272,281,277,184,277"/>
+</map>

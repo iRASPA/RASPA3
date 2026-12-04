@@ -7,7 +7,8 @@ var structEquationOfState =
       [ "SuperCriticalFluid", "structEquationOfState.html#ad24dde64769d920de844de46c3426af5a2c3a64d87d74b9a159d4c3bc925d42e8", null ],
       [ "Vapor", "structEquationOfState.html#ad24dde64769d920de844de46c3426af5a8f5c726a79d28111b32b6a4e3bc56dc5", null ],
       [ "Liquid", "structEquationOfState.html#ad24dde64769d920de844de46c3426af5a5635bf596d97c1c2e7afe481ed060774", null ],
-      [ "VaporLiquid", "structEquationOfState.html#ad24dde64769d920de844de46c3426af5aa95e2f236392a0f6cd01846e6461c105", null ]
+      [ "VaporLiquid", "structEquationOfState.html#ad24dde64769d920de844de46c3426af5aa95e2f236392a0f6cd01846e6461c105", null ],
+      [ "Gas", "structEquationOfState.html#ad24dde64769d920de844de46c3426af5a635459702f9817de29e608fa3395637c", null ]
     ] ],
     [ "MixingRules", "structEquationOfState.html#a2919126391b59bd044f6266ea42fb704", [
       [ "VanDerWaals", "structEquationOfState.html#a2919126391b59bd044f6266ea42fb704ac046eb74b3a7039a3814e202f3de33ed", null ]

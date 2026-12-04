@@ -1,0 +1,7 @@
+<map id="RoleRef" name="RoleRef">
+<area shape="rect" id="Node000001" title="A reference to an atom of a reactant of a reaction rule by its role: &#39;label.role&#39; in the input." alt="" coords="38,197,111,223"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="31,95,118,120"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="77,134,77,197,72,197,72,134"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,5,144,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="77,59,77,94,72,94,72,59"/>
+</map>

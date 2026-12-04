@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -112,20 +112,20 @@ Collaboration diagram for EnergyStatus:</div>
 <div class="dyncontent">
 <div class="center"><img src="structEnergyStatus__coll__graph.png" border="0" usemap="#aEnergyStatus_coll__map" alt="Collaboration graph"/></div>
 <map name="aEnergyStatus_coll__map" id="aEnergyStatus_coll__map">
-<area shape="rect" title=" " alt="" coords="1145,173,1253,198"/>
-<area shape="rect" href="structPotentials_1_1EnergyFactor.html" title="Represents an energy factor with energy and its derivative with respect to lambda." alt="" coords="5,74,184,99"/>
-<area shape="poly" title=" " alt="" coords="149,68,208,56,395,37,542,32,689,39,876,56,1004,63,1058,75,1123,103,1145,118,1164,136,1191,170,1187,174,1160,140,1141,122,1120,108,1057,80,1003,69,876,61,688,44,542,37,395,42,208,61,150,73"/>
-<area shape="rect" href="structEnergyInter.html" title=" " alt="" coords="408,121,505,146"/>
-<area shape="poly" title=" " alt="" coords="134,103,169,118,209,129,261,137,315,139,408,136,408,141,315,144,261,142,207,135,168,123,131,108"/>
-<area shape="rect" href="structEnergyIntra.html" title=" " alt="" coords="408,246,505,271"/>
-<area shape="poly" title=" " alt="" coords="519,251,876,219,1145,189,1145,194,876,224,519,256"/>
-<area shape="rect" title=" " alt="" coords="680,283,876,309"/>
-<area shape="poly" title=" " alt="" coords="519,264,530,265,680,283,679,288,529,271,519,269"/>
-<area shape="poly" title=" " alt="" coords="518,121,633,108,784,100,868,101,954,107,1039,119,1122,137,1156,152,1184,170,1181,175,1154,157,1121,143,1038,124,953,112,867,107,784,106,633,113,519,126"/>
-<area shape="rect" title=" " alt="" coords="680,170,876,195"/>
-<area shape="poly" title=" " alt="" coords="509,147,530,152,606,165,680,173,679,178,605,170,529,157,508,152"/>
-<area shape="poly" title=" " alt="" coords="890,304,945,304,1004,299,1064,286,1120,266,1142,251,1161,233,1188,197,1193,200,1165,236,1146,255,1123,270,1065,292,1005,304,945,309,890,309"/>
-<area shape="poly" title=" " alt="" coords="890,181,900,181,1145,183,1145,188,900,187,890,187"/>
+<area shape="rect" title=" " alt="" coords="1107,203,1215,229"/>
+<area shape="rect" href="structEnergyDuDlambda.html" title="Stores an energy term together with its thermodynamic&#45;integration derivative dU/dlambda." alt="" coords="5,105,149,130"/>
+<area shape="poly" title=" " alt="" coords="125,98,173,87,359,65,505,60,651,69,838,87,965,94,1020,105,1084,134,1106,149,1125,167,1153,201,1149,204,1121,171,1103,153,1081,138,1018,110,965,99,837,92,651,74,505,66,359,70,174,92,126,103"/>
+<area shape="rect" href="structEnergyInter.html" title=" " alt="" coords="373,151,471,177"/>
+<area shape="poly" title=" " alt="" coords="112,135,141,149,174,160,226,168,280,171,373,167,373,173,280,177,226,174,173,165,139,154,110,139"/>
+<area shape="rect" href="structEnergyIntra.html" title=" " alt="" coords="373,277,471,302"/>
+<area shape="poly" title=" " alt="" coords="484,282,837,249,1106,220,1107,225,838,255,485,287"/>
+<area shape="rect" title=" " alt="" coords="641,314,837,339"/>
+<area shape="poly" title=" " alt="" coords="485,295,495,296,641,313,641,318,494,301,484,300"/>
+<area shape="poly" title=" " alt="" coords="484,152,597,139,748,131,831,132,916,138,1001,150,1083,168,1117,183,1145,201,1142,205,1115,188,1082,173,1000,155,916,143,831,138,748,137,598,144,484,157"/>
+<area shape="rect" title=" " alt="" coords="641,201,837,226"/>
+<area shape="poly" title=" " alt="" coords="475,178,495,183,569,195,641,203,641,209,568,200,494,188,474,183"/>
+<area shape="poly" title=" " alt="" coords="851,335,906,335,966,329,1025,317,1081,296,1104,282,1123,263,1150,227,1154,230,1127,267,1107,286,1084,301,1027,322,966,335,907,340,851,340"/>
+<area shape="poly" title=" " alt="" coords="851,212,861,212,1107,213,1107,219,861,217,851,217"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -143,9 +143,9 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a85e876e46bd1b5193f9cb0893f6269bb" id="r_a85e876e46bd1b5193f9cb0893f6269bb"><td class="memItemLeft" align="right" valign="top"><a id="a85e876e46bd1b5193f9cb0893f6269bb" name="a85e876e46bd1b5193f9cb0893f6269bb"></a>
 <a class="el" href="structEnergyInter.html">EnergyInter</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>componentEnergy</b> (std::size_t compA, std::size_t compB)</td></tr>
 <tr class="separator:a85e876e46bd1b5193f9cb0893f6269bb"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a9a657558233f2e38645bd5fdad836d5e" id="r_a9a657558233f2e38645bd5fdad836d5e"><td class="memItemLeft" align="right" valign="top"><a id="a9a657558233f2e38645bd5fdad836d5e" name="a9a657558233f2e38645bd5fdad836d5e"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>interEnergyComponent</b> (std::size_t compA)</td></tr>
-<tr class="separator:a9a657558233f2e38645bd5fdad836d5e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afebcc4b02c0538bede92c018fa04c354" id="r_afebcc4b02c0538bede92c018fa04c354"><td class="memItemLeft" align="right" valign="top"><a id="afebcc4b02c0538bede92c018fa04c354" name="afebcc4b02c0538bede92c018fa04c354"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>interEnergyComponent</b> (std::size_t compA)</td></tr>
+<tr class="separator:afebcc4b02c0538bede92c018fa04c354"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:afc4482cefa575cccf0429beae59bdc46" id="r_afc4482cefa575cccf0429beae59bdc46"><td class="memItemLeft" align="right" valign="top"><a id="afc4482cefa575cccf0429beae59bdc46" name="afc4482cefa575cccf0429beae59bdc46"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>zero</b> ()</td></tr>
 <tr class="separator:afc4482cefa575cccf0429beae59bdc46"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -182,9 +182,9 @@ std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfFramew
 <tr class="memitem:ab83e938e8f8b30846b15b1f2492b5f5e" id="r_ab83e938e8f8b30846b15b1f2492b5f5e"><td class="memItemLeft" align="right" valign="top"><a id="ab83e938e8f8b30846b15b1f2492b5f5e" name="ab83e938e8f8b30846b15b1f2492b5f5e"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfComponents</b></td></tr>
 <tr class="separator:ab83e938e8f8b30846b15b1f2492b5f5e"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a335beb35f6a2610eda0f85fbe11af730" id="r_a335beb35f6a2610eda0f85fbe11af730"><td class="memItemLeft" align="right" valign="top"><a id="a335beb35f6a2610eda0f85fbe11af730" name="a335beb35f6a2610eda0f85fbe11af730"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>totalEnergy</b></td></tr>
-<tr class="separator:a335beb35f6a2610eda0f85fbe11af730"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad0dbe10222b43363935dffdc2ccf66cd" id="r_ad0dbe10222b43363935dffdc2ccf66cd"><td class="memItemLeft" align="right" valign="top"><a id="ad0dbe10222b43363935dffdc2ccf66cd" name="ad0dbe10222b43363935dffdc2ccf66cd"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>totalEnergy</b></td></tr>
+<tr class="separator:ad0dbe10222b43363935dffdc2ccf66cd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:afa599041cb8ab15aa08f6514f00ad7b2" id="r_afa599041cb8ab15aa08f6514f00ad7b2"><td class="memItemLeft" align="right" valign="top"><a id="afa599041cb8ab15aa08f6514f00ad7b2" name="afa599041cb8ab15aa08f6514f00ad7b2"></a>
 <a class="el" href="structEnergyIntra.html">EnergyIntra</a>&#160;</td><td class="memItemRight" valign="bottom"><b>intraEnergy</b></td></tr>
 <tr class="separator:afa599041cb8ab15aa08f6514f00ad7b2"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -209,9 +209,13 @@ std::vector&lt; <a class="el" href="structEnergyInter.html">EnergyInter</a> &gt;
 <tr class="memitem:a465e873293d9b4e1ccdf1e192dc0d7de" id="r_a465e873293d9b4e1ccdf1e192dc0d7de"><td class="memItemLeft" align="right" valign="top"><a id="a465e873293d9b4e1ccdf1e192dc0d7de" name="a465e873293d9b4e1ccdf1e192dc0d7de"></a>
 std::vector&lt; <a class="el" href="structEnergyInter.html">EnergyInter</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>interComponentEnergies</b></td></tr>
 <tr class="separator:a465e873293d9b4e1ccdf1e192dc0d7de"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a7c5715680676827011cfc77eb5fe3808" id="r_a7c5715680676827011cfc77eb5fe3808"><td class="memItemLeft" align="right" valign="top"><a id="a7c5715680676827011cfc77eb5fe3808" name="a7c5715680676827011cfc77eb5fe3808"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>polarizationEnergy</b></td></tr>
-<tr class="separator:a7c5715680676827011cfc77eb5fe3808"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5b48f0c21d03a21a2a6d5110f38abe63" id="r_a5b48f0c21d03a21a2a6d5110f38abe63"><td class="memItemLeft" align="right" valign="top"><a id="a5b48f0c21d03a21a2a6d5110f38abe63" name="a5b48f0c21d03a21a2a6d5110f38abe63"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>polarizationEnergy</b></td></tr>
+<tr class="separator:a5b48f0c21d03a21a2a6d5110f38abe63"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3acdd703944b4b3ba724df372ea1cf60" id="r_a3acdd703944b4b3ba724df372ea1cf60"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structEnergyStatus.html#a3acdd703944b4b3ba724df372ea1cf60">crossLinkEnergy</a></td></tr>
+<tr class="separator:a3acdd703944b4b3ba724df372ea1cf60"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac713d08c365570a9ed2540ee8b679848" id="r_ac713d08c365570a9ed2540ee8b679848"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structEnergyStatus.html#ac713d08c365570a9ed2540ee8b679848">frameworkEnergy</a></td></tr>
+<tr class="separator:ac713d08c365570a9ed2540ee8b679848"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a78e9d5085ac9b10a674014c78b646460" id="r_a78e9d5085ac9b10a674014c78b646460"><td class="memItemLeft" align="right" valign="top"><a id="a78e9d5085ac9b10a674014c78b646460" name="a78e9d5085ac9b10a674014c78b646460"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>dUdlambda</b></td></tr>
 <tr class="separator:a78e9d5085ac9b10a674014c78b646460"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -234,6 +238,37 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structEnergyStatus.html">EnergyStatus</a> &amp;e)</td></tr>
 <tr class="separator:a10957c975fd945e885c39182324d133e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Data Documentation</h2>
+<a id="a3acdd703944b4b3ba724df372ea1cf60" name="a3acdd703944b4b3ba724df372ea1cf60"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a3acdd703944b4b3ba724df372ea1cf60">&#9670;&#160;</a></span>crossLinkEnergy</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a> EnergyStatus::crossLinkEnergy</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The cross-link and polymer-link bonds between molecules: their bonded terms and the non-bonded pair exclusions and intramolecular overrides they bring (<a class="el" href="structRunningEnergy.html#ae5c63457871251c9713cad7293aea376" title="Cross-link bonded energy (inter-molecular bonds, junction bends, formation energies).">RunningEnergy::crossLink</a> with its companions). </p>
+
+</div>
+</div>
+<a id="ac713d08c365570a9ed2540ee8b679848" name="ac713d08c365570a9ed2540ee8b679848"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ac713d08c365570a9ed2540ee8b679848">&#9670;&#160;</a></span>frameworkEnergy</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a> EnergyStatus::frameworkEnergy</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The energy of a framework with mobile atoms with itself: its bonded terms and intra-framework pairs, and the Ewald terms among its own charges (zero for a rigid framework, whose own energy is a constant left out). </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>energy_status.ixx</b></li>
 </ul>

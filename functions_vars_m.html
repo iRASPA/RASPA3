@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,21 +102,63 @@ $(document).ready(function(){initNavTree('functions_vars_m.html',''); initResiza
 <div class="textblock">Here is a list of all documented variables with links to the class documentation for each member:</div>
 
 <h3><a id="index_m" name="index_m"></a>- m -</h3><ul>
-<li>mass&#160;:&#160;<a class="el" href="structFramework.html#aaa6b32d906db03b0b3484f9f3f4231dd">Framework</a>, <a class="el" href="structMolecule.html#acf57087a8d3f90845883df2264893c59">Molecule</a>, <a class="el" href="structPseudoAtom.html#a5218c7fe6e842840fb782fb3916ddffd">PseudoAtom</a></li>
-<li>MassConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a2b3500a9b716a5831bccab82d7d00f84">Units</a></li>
-<li>MassUnit&#160;:&#160;<a class="el" href="structUnits.html#a8142175418b13a684b80cdbed51ae728">Units</a></li>
+<li>mapIndex&#160;:&#160;<a class="el" href="structCMAPPotential.html#a15e882d206158a807d29b83f4ebbf510">CMAPPotential</a></li>
+<li>markovAvailable&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult_1_1Hybrid.html#a344e5f9ae692093161f126ba2d1d7a02">DynamicallyCorrectedTST::TransmissionResult::Hybrid</a></li>
+<li>markovFit&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult_1_1Hybrid.html#a83c367d42c58a3fb019b8adc25c9965e">DynamicallyCorrectedTST::TransmissionResult::Hybrid</a></li>
+<li>markovTable&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult_1_1Hybrid.html#a68cea1c481768a0d765bb8c9bb1b797d">DynamicallyCorrectedTST::TransmissionResult::Hybrid</a></li>
+<li>mass&#160;:&#160;<a class="el" href="structFragment.html#abd40198588b743bdca656f7198f6ff43">Fragment</a>, <a class="el" href="structFramework.html#aaa6b32d906db03b0b3484f9f3f4231dd">Framework</a>, <a class="el" href="structMolecule.html#acf57087a8d3f90845883df2264893c59">Molecule</a>, <a class="el" href="structPseudoAtom.html#a5218c7fe6e842840fb782fb3916ddffd">PseudoAtom</a></li>
+<li>massOfAtom&#160;:&#160;<a class="el" href="structBondedTopology.html#a5f3566b347e42453a388a1bc93f025e1">BondedTopology</a></li>
+<li>massWeighted&#160;:&#160;<a class="el" href="structMoleculeShapeSettings.html#a2c26c1af48c0dc52789155e2e30e96a2">MoleculeShapeSettings</a></li>
 <li>maxChange&#160;:&#160;<a class="el" href="structMoveStatistics.html#acfce90f91e679b874d4c063c14420b76">MoveStatistics&lt; T &gt;</a></li>
-<li>maxMacrostate&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a609ef72ea24471a65fc207ac4b6679d7">TransitionMatrix</a></li>
+<li>maximumBridgeDistance&#160;:&#160;<a class="el" href="structComponent_1_1BridgingTopology.html#ae7eb6dea9c52da5e2401d66a8250853c">Component::BridgingTopology</a></li>
+<li>maximumCollectiveShell&#160;:&#160;<a class="el" href="structDcTSTSettings.html#aa04178e72c9f23db4dad6dbf0a5e76b0">DcTSTSettings</a></li>
+<li>maximumDisplacementSquared&#160;:&#160;<a class="el" href="structCellList_1_1DomainLists.html#a692881e45190dec6193e8e94cfe0fa46">CellList::DomainLists</a></li>
+<li>maximumGroupDistance&#160;:&#160;<a class="el" href="structComponent.html#a8a50b6e8174fee11b3b0e79b04d1cbc4">Component</a></li>
+<li>maximumLambdaChange&#160;:&#160;<a class="el" href="structReaction.html#a3d604ac9f34a5e2135ea8e46917e3f96">Reaction</a></li>
+<li>maximumLambdaChangeProducts&#160;:&#160;<a class="el" href="structReaction.html#aa7c4aaea61ae5c63817ec80f46ab3f58">Reaction</a></li>
+<li>maximumPairDistance&#160;:&#160;<a class="el" href="structComponent.html#a1ddc8e869f5589e58c51aa82e9532b3b">Component</a></li>
+<li>maximumReactionsPerScan&#160;:&#160;<a class="el" href="structPolymerizationSettings.html#a339185144e9448c21510abe64875f2b9">PolymerizationSettings</a></li>
+<li>maximumSubdivision&#160;:&#160;<a class="el" href="structMCCellList.html#a4f52035562312cd0cc781087e8afe390">MCCellList</a></li>
+<li>maximumTranslationInPlane&#160;:&#160;<a class="el" href="structDcTSTSettings.html#aa49241c532f878ca2bfafdeaae172c94">DcTSTSettings</a></li>
+<li>maximumTranslationTagged&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#a252461d4c72b81f84960ddf0eb0c9c34">DcTSTFreeEnergySettings</a></li>
+<li>maxMacrostate&#160;:&#160;<a class="el" href="structNitrogenBETFillingCeiling.html#af329a3879250c26080548bd129888037">NitrogenBETFillingCeiling</a>, <a class="el" href="structParallelTMMC.html#a25a97aed5ebc451b0fb371dc20fc36ea">ParallelTMMC</a>, <a class="el" href="structTransitionMatrix.html#a609ef72ea24471a65fc207ac4b6679d7">TransitionMatrix</a></li>
+<li>maxNumberOfBlocks&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction_1_1ComponentData.html#a7d656560b718774920fc7aedbf515a3c">PropertyEndToEndAutoCorrelationFunction::ComponentData</a></li>
 <li>mc_moves_cputime&#160;:&#160;<a class="el" href="structComponent.html#a8b86c3beac1d3485c38693658410a242">Component</a></li>
 <li>mc_moves_probabilities&#160;:&#160;<a class="el" href="structComponent.html#a41c3c30590de3f35015177b0779be1d2">Component</a></li>
-<li>minimumRosenbluthFactor&#160;:&#160;<a class="el" href="structForceField.html#a05c395fa1f6618853754c8034fc49ecf">ForceField</a></li>
-<li>minMacrostate&#160;:&#160;<a class="el" href="structTransitionMatrix.html#aa950ef099b739c00afc62c361f137c0f">TransitionMatrix</a></li>
+<li>mean&#160;:&#160;<a class="el" href="structScalarRelaxation.html#a45f2c13f7138638559fbcc2e82fb2f43">ScalarRelaxation</a></li>
+<li>meanIntegratedTime&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult.html#a4ecff8e701392ff204d87c321ac2c874">DynamicallyCorrectedTST::TransmissionResult</a></li>
+<li>meanMolecules&#160;:&#160;<a class="el" href="structMacrostateScanPoint.html#a22ccc5a84225b232809033bf7372c9f0">MacrostateScanPoint</a></li>
+<li>meanOccupancy&#160;:&#160;<a class="el" href="structNitrogenBETFillingCeiling.html#ae79a8af2f8385d6d07d7f492bca85d48">NitrogenBETFillingCeiling</a>, <a class="el" href="structNitrogenBETScoutPoint.html#afeb39348fbebd358b3de074e5c12a2e8">NitrogenBETScoutPoint</a></li>
+<li>meanSquaredEndToEnd&#160;:&#160;<a class="el" href="structEndToEndRelaxationTimes.html#a2dbd1e8663229684fe7c903b3e186d77">EndToEndRelaxationTimes</a></li>
+<li>meanTerminationTime&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult_1_1EventOrder.html#a9e6ca7bef3dc2b3914ffdd1b21fb8a76">DynamicallyCorrectedTST::TransmissionResult::EventOrder</a></li>
+<li>mesh&#160;:&#160;<a class="el" href="structPhononDensityOfStates.html#afd057951a3e4a5af5c83789562a470a4">PhononDensityOfStates</a></li>
+<li>meshSpacing&#160;:&#160;<a class="el" href="structSpatialDecompositionSettings.html#a4dad3f0d50438e5930153c402a4c0805">SpatialDecompositionSettings</a></li>
+<li>mesoProbability&#160;:&#160;<a class="el" href="structPolymerizationSettings.html#a115107d92bef390a58e8460dc45c55fc">PolymerizationSettings</a></li>
+<li>millerIndices&#160;:&#160;<a class="el" href="structDcTSTBarrier.html#a4aa2b1bf5c8f3fcab03872d6c57a6100">DcTSTBarrier</a></li>
+<li>minimumAtomsPerCell&#160;:&#160;<a class="el" href="structMCCellList.html#a408bd646ef8ff7c57a450f4095f08420">MCCellList</a></li>
+<li>minimumClassMembers&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST.html#ad0175747658c289f0c34a62d6e1d6314">DynamicallyCorrectedTST</a></li>
+<li>minimumLength&#160;:&#160;<a class="el" href="structPropertyPolymerChains.html#a622e2ff57f0cc4b96b6086d64ad1125f">PropertyPolymerChains</a></li>
+<li>minimumRosenbluthFactor&#160;:&#160;<a class="el" href="structForceFieldSettings.html#a62d628d95056ac6b9debc7145ca3a17d">ForceFieldSettings</a></li>
+<li>minMacrostate&#160;:&#160;<a class="el" href="structParallelTMMC.html#a1e1f838a5ffe444967b4eaaf51a89ac2">ParallelTMMC</a>, <a class="el" href="structTransitionMatrix.html#aa950ef099b739c00afc62c361f137c0f">TransitionMatrix</a></li>
+<li>mirrorSymmetry&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#a14414c3b08197e0be59a8ef6d8a7b2bd">DcTSTFreeEnergySettings</a></li>
+<li>mixed&#160;:&#160;<a class="el" href="structFramework.html#a42d9fa08146b7b2a3d863b9186462853">Framework</a></li>
 <li>mixingRule&#160;:&#160;<a class="el" href="structForceField.html#a6ad05ae1213de8165bb3fd7872be9e24">ForceField</a></li>
-<li>MolarGasConstant&#160;:&#160;<a class="el" href="structUnits.html#abc175255273c68e70ebe84262a835161">Units</a></li>
+<li>mode&#160;:&#160;<a class="el" href="structLennardJonesSwitching.html#ac19a67fd8e9e661ea2bc26e8cb546ddf">LennardJonesSwitching</a></li>
+<li>modes&#160;:&#160;<a class="el" href="structPhononDispersionResult.html#ac6983f98a85400b9902a628ca05b0daf">PhononDispersionResult</a></li>
+<li>modifiedShiftedForceBeta&#160;:&#160;<a class="el" href="structForceField.html#a9586303f499cac67932ff68961052913">ForceField</a></li>
+<li>moleculeCellList&#160;:&#160;<a class="el" href="structSystem.html#a1ac16594eb8081267a85a95ecf5b74a9">System</a></li>
+<li>moleculeCountSum&#160;:&#160;<a class="el" href="structProductionCycleLength.html#ad32926ff6090a73693129df3907f4f92">ProductionCycleLength</a></li>
 <li>moleculeId&#160;:&#160;<a class="el" href="structAtom.html#abe579e9b9d79ce538dce9996148ae83e">Atom</a></li>
 <li>moleculeMoleculeCharge&#160;:&#160;<a class="el" href="structRunningEnergy.html#a3b56a12d949e2b5266e5e1178a33ebcf">RunningEnergy</a></li>
 <li>moleculeMoleculeVDW&#160;:&#160;<a class="el" href="structRunningEnergy.html#ad8e9dfaee91f6bce83a72a5f107f5ba1">RunningEnergy</a></li>
+<li>moleculeOfAtom&#160;:&#160;<a class="el" href="structBondedTopology.html#a984f780e4af2ab40407bc79a614f5ff1">BondedTopology</a></li>
+<li>moleculeOffsetPerComponent&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction.html#af51891207e07bf5c833177363d140a6c">PropertyEndToEndAutoCorrelationFunction</a></li>
+<li>moleculesInNetwork&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1NetworkStatistics.html#a2cee625f59d90de3c692aa10e5b0224b">PolymerLinkTable::NetworkStatistics</a></li>
+<li>moleculesPerCell&#160;:&#160;<a class="el" href="structReweightedIsothermPoint.html#a830056ec5da476fc6c0201d014b7ae58">ReweightedIsothermPoint</a>, <a class="el" href="structTMMCIsothermPoint.html#a6748232909b9fb6471de38c42b77775e">TMMCIsothermPoint</a></li>
+<li>moleculesPerCellError&#160;:&#160;<a class="el" href="structReweightedIsothermPoint.html#aa5e26199a499f7339df085d8d44001c3">ReweightedIsothermPoint</a>, <a class="el" href="structTMMCIsothermPoint.html#a6df3f771b3d41e1225471485fbff5351">TMMCIsothermPoint</a></li>
+<li>moleculesPerComponent&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#aede6d0af0661445e8fd4a6432671c3ee">PolymerLinkTable</a></li>
 <li>molFraction&#160;:&#160;<a class="el" href="structComponent.html#a4502814e5726eeb4fe02e933ef9fc559">Component</a></li>
+<li>moveNames&#160;:&#160;<a class="el" href="structMove.html#a5138739ab48a19d2ac137e18e9d2332a">Move</a></li>
 <li>multiComponentMixingRules&#160;:&#160;<a class="el" href="structEquationOfState.html#ae8cdf6084fbc9327a6db4ab211fdf9a1">EquationOfState</a></li>
 </ul>
 </div><!-- contents -->

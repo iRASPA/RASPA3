@@ -1,0 +1,10 @@
+<map id="AMBER::ReadOptions" name="AMBER::ReadOptions">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,271,165,296"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="208,183,373,208"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="252,216,114,273,112,268,250,211"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="42,95,129,120"/>
+<area shape="poly" id="edge4_Node000001_Node000003" title=" " alt="" coords="83,134,79,169,79,208,86,270,81,271,73,208,74,169,78,133"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="126,123,264,180,262,185,124,128"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="16,5,155,45"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="88,59,88,94,83,94,83,59"/>
+</map>

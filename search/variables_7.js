@@ -1,6 +1,24 @@
 var searchData=
 [
-  ['hasfractionalmolecule_0',['hasFractionalMolecule',['../structComponent.html#a32fe825d2bb33fc17242e6ddd5ae6d37',1,'Component']]],
-  ['heatcapacityconversionfactor_1',['HeatCapacityConversionFactor',['../structUnits.html#a40d6da0d05b1c200ddf6e99b1ac93aac',1,'Units']]],
-  ['histogram_2',['histogram',['../structTransitionMatrix.html#acd23f03be7ed02a1c02314ab619d15eb',1,'TransitionMatrix']]]
+  ['handoversteps_0',['handoverSteps',['../structDynamicallyCorrectedTST.html#afb92cc33a7f6f6c74a80dac331d90b71',1,'DynamicallyCorrectedTST']]],
+  ['handovertimes_1',['handoverTimes',['../structDcTSTSettings.html#a46aeecd974209565e400f6bb6efdb69f',1,'DcTSTSettings']]],
+  ['hasfractionalmolecule_2',['hasFractionalMolecule',['../structComponent.html#a32fe825d2bb33fc17242e6ddd5ae6d37',1,'Component']]],
+  ['henrycoefficientpercell_3',['henryCoefficientPerCell',['../structNitrogenBETPressurePlan.html#a63fca841d883531e912f274d8e618b58',1,'NitrogenBETPressurePlan']]],
+  ['highestpressure_4',['highestPressure',['../structNitrogenBETPressurePlan.html#a122a6eafccf582340fee5bd0b2ba0f88',1,'NitrogenBETPressurePlan']]],
+  ['hillexponenthigh_5',['hillExponentHigh',['../structNitrogenBETPreIsothermFit.html#aea15a77e83781e7d896dd05543923afa',1,'NitrogenBETPreIsothermFit']]],
+  ['hillexponentlow_6',['hillExponentLow',['../structNitrogenBETPreIsothermFit.html#a8105e7df02df9256f3e114ad9329115f',1,'NitrogenBETPreIsothermFit']]],
+  ['hillplotflat_7',['hillPlotFlat',['../structNitrogenBETPreIsothermFit.html#a44a9adb45d19ed3b70239e1ecacd38e8',1,'NitrogenBETPreIsothermFit']]],
+  ['histogram_8',['histogram',['../structDcTSTWindowAccumulator.html#a43cf9f56e5b21133bba6dbbacef8d74e',1,'DcTSTWindowAccumulator::histogram'],['../structDcTSTPilotAccumulator.html#a823168e1dd6bde00cc476cb78e8509f1',1,'DcTSTPilotAccumulator::histogram'],['../structTransitionMatrix.html#acd23f03be7ed02a1c02314ab619d15eb',1,'TransitionMatrix::histogram']]],
+  ['hybrid_9',['hybrid',['../structDynamicallyCorrectedTST_1_1TransmissionResult_1_1Hybrid.html#adce1d741e78a439a70f989369d268ed3',1,'DynamicallyCorrectedTST::TransmissionResult::Hybrid']]],
+  ['hybrideventbefore_10',['hybridEventBefore',['../structDcTSTTransmissionAccumulator.html#a671563036ec1721c48708fd44448c6b2',1,'DcTSTTransmissionAccumulator']]],
+  ['hybridfit_11',['hybridFit',['../structDynamicallyCorrectedTST_1_1TransmissionResult_1_1Hybrid.html#a3a6ef354a6d2590d8bc1c90a489a808a',1,'DynamicallyCorrectedTST::TransmissionResult::Hybrid']]],
+  ['hybridmcforceengine_12',['hybridMCForceEngine',['../structSystem.html#a4eef064c976d1974ce401d0de20a0e34',1,'System']]],
+  ['hybridmcuseforceengine_13',['hybridMCUseForceEngine',['../structSystem.html#a8ac45af7632cd15d512189c8e4387a4f',1,'System']]],
+  ['hybridneighbourhood_14',['hybridNeighbourhood',['../structDcTSTTransmissionAccumulator.html#ae82e23420f3c8dd04233d90d32f09bb2',1,'DcTSTTransmissionAccumulator']]],
+  ['hybridneighbourhoodsigned_15',['hybridNeighbourhoodSigned',['../structDcTSTTransmissionAccumulator.html#a1a290a7709d09f1ba71ac3be65dd6158',1,'DcTSTTransmissionAccumulator']]],
+  ['hybridoccupancy_16',['hybridOccupancy',['../structDcTSTTransmissionAccumulator.html#a79d5566f88a06ed14846483263b5c5c7',1,'DcTSTTransmissionAccumulator']]],
+  ['hybridoccupancysigned_17',['hybridOccupancySigned',['../structDcTSTTransmissionAccumulator.html#aebcf2729f29a60c547faa91592e9befe',1,'DcTSTTransmissionAccumulator']]],
+  ['hybridothers_18',['hybridOthers',['../structDcTSTTransmissionAccumulator.html#ab4de5313c73457061614906c58fd5c8f',1,'DcTSTTransmissionAccumulator']]],
+  ['hybridtagged_19',['hybridTagged',['../structDcTSTTransmissionAccumulator.html#ac04454118e1064768bd81f74d4fdc3c3',1,'DcTSTTransmissionAccumulator']]],
+  ['hybridtruncated_20',['hybridTruncated',['../structDcTSTTransmissionAccumulator.html#ad1e2176b7f05f65b5606ed5b7e52373f',1,'DcTSTTransmissionAccumulator']]]
 ];

@@ -1,0 +1,5 @@
+<map id="PolymerLinkTable::NetworkStatistics" name="PolymerLinkTable::NetworkStatistics">
+<area shape="rect" id="Node000001" title="Cluster and cycle analysis of the molecule graph (nodes: molecules, edges: polymer bonds)." alt="" coords="5,93,205,133"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="26,5,185,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="108,44,108,93,103,93,103,44"/>
+</map>

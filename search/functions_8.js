@@ -1,11 +1,12 @@
 var searchData=
 [
-  ['jsoncomponentmcmovecputimestatistics_0',['jsonComponentMCMoveCPUTimeStatistics',['../structMCMoveCpuTime.html#ab0dde75a54eed645bdd547cb1482a00e',1,'MCMoveCpuTime']]],
-  ['jsonforcefieldstatus_1',['jsonForceFieldStatus',['../structForceField.html#adb501d2e5648589aca8d3ff046479552',1,'ForceField']]],
-  ['jsonmc_2',['jsonMC',['../structRunningEnergy.html#a72cda46f52be0795fe083d181ca4ea41',1,'RunningEnergy']]],
-  ['jsonmd_3',['jsonMD',['../structRunningEnergy.html#a1e46d5db532a67063ea5fc5e579d8aa2',1,'RunningEnergy']]],
-  ['jsonoverallmcmovecputimestatistics_4',['jsonOverallMCMoveCPUTimeStatistics',['../structMCMoveCpuTime.html#a5fe593548d3b8db2f767ef0462ecdfb5',1,'MCMoveCpuTime']]],
-  ['jsonpseudoatomstatus_5',['jsonPseudoAtomStatus',['../structForceField.html#a0651c97f845e566888c8df277a183336',1,'ForceField']]],
-  ['jsonstatus_6',['jsonstatus',['../structComponent.html#a1f397ff72c70880b66625e93114e464a',1,'Component::jsonStatus()'],['../structFramework.html#a9010afb68992da3d1af28c9d001f3b86',1,'Framework::jsonStatus()'],['../structReaction.html#a6b8a151c6db325b520f7fa320f0324d3',1,'Reaction::jsonStatus()'],['../structReactions.html#a55628fd3514e9fde97fa31d49b7258c3',1,'Reactions::jsonStatus()'],['../structSimulationBox.html#a2ccfa6e959d5444c851083417c3baa26',1,'SimulationBox::jsonStatus()'],['../structUnits.html#a722127e012f59780a9f0bd3cb3f099ed',1,'Units::jsonStatus()']]],
-  ['jsonsystemmcmovecputimestatistics_7',['jsonSystemMCMoveCPUTimeStatistics',['../structMCMoveCpuTime.html#a1d4a2d9fb860c2cf93a0fe106aa3e71b',1,'MCMoveCpuTime']]]
+  ['hasbreaking_0',['hasBreaking',['../structReactionScheme.html#a1e7d9cb3e00d513fbfb13cb8ef45bce0',1,'ReactionScheme']]],
+  ['hascriticalconstants_1',['hasCriticalConstants',['../structEquationOfState.html#ad41ce57c8f3739f8734be54fd463f0f4',1,'EquationOfState']]],
+  ['hasdata_2',['hasData',['../structPropertyEndToEndAutoCorrelationFunction.html#a54e7a1d2fb05a7d56c8d2fb6a866bd31',1,'PropertyEndToEndAutoCorrelationFunction']]],
+  ['hasnumberofblocks_3',['hasNumberOfBlocks',['../structSystem.html#a33a524eb15f94f0f91e313efadf53941',1,'System']]],
+  ['haspair14parameters_4',['hasPair14Parameters',['../structForceField.html#a689c9abfe8ca8879d9c5d289a6cc633e',1,'ForceField']]],
+  ['hasreplicatednonbondedpairs_5',['hasReplicatedNonBondedPairs',['../structFramework.html#a40f49c79beac4165083a837cd80b110c',1,'Framework']]],
+  ['hasstereo_6',['hasStereo',['../structReactionScheme.html#a049199919b514b5cca7f1fc449f711be',1,'ReactionScheme']]],
+  ['henryvolumeweight_7',['henryvolumeweight',['../structPropertyGibbsWidom.html#aab3f27d2759115803b6e7b4eb10589fb',1,'PropertyGibbsWidom::henryVolumeWeight()'],['../structPropertyWidom.html#a8316ff065ed1b16438ce3da3bd697230',1,'PropertyWidom::henryVolumeWeight()']]],
+  ['hyperparalleltempering_8',['HyperParallelTempering',['../structHyperParallelTempering.html#ac2efe278a4ad81722af1b60933db6ab5',1,'HyperParallelTempering']]]
 ];

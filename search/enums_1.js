@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['fluidstate_0',['FluidState',['../structEquationOfState.html#ad24dde64769d920de844de46c3426af5',1,'EquationOfState']]]
+  ['direction_0',['Direction',['../structReplicaRoundTrips.html#aa704e804fd1750a583a80f7f8dc52b76',1,'ReplicaRoundTrips']]]
 ];

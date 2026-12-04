@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -100,6 +100,7 @@ $(document).ready(function(){initNavTree('structInterpolationEnergyGrid.html',''
 
 <div class="header">
   <div class="summary">
+<a href="#nested-classes">Classes</a> &#124;
 <a href="#pub-methods">Public Member Functions</a> &#124;
 <a href="#pub-static-methods">Static Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
@@ -122,17 +123,33 @@ Collaboration diagram for InterpolationEnergyGrid:</div>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
+Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInterpolationEnergyGrid_1_1Cell.html">Cell</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">The cell of a position: the lower-corner node indices and the position inside the cell (each in [0, 1)).  <a href="structInterpolationEnergyGrid_1_1Cell.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
-<tr class="memitem:a6eedf9707576ec88edd1be31e798c79b" id="r_a6eedf9707576ec88edd1be31e798c79b"><td class="memItemLeft" align="right" valign="top"><a id="a6eedf9707576ec88edd1be31e798c79b" name="a6eedf9707576ec88edd1be31e798c79b"></a>
-&#160;</td><td class="memItemRight" valign="bottom"><b>InterpolationEnergyGrid</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> unitCellBox, double3 origin, uint3 numberOfGridPoints, ForceField::InterpolationScheme order)</td></tr>
-<tr class="separator:a6eedf9707576ec88edd1be31e798c79b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1e4125b4e90774681d9b9e2c9e45ef82" id="r_a1e4125b4e90774681d9b9e2c9e45ef82"><td class="memItemLeft" align="right" valign="top"><a id="a1e4125b4e90774681d9b9e2c9e45ef82" name="a1e4125b4e90774681d9b9e2c9e45ef82"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>InterpolationEnergyGrid</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> unitCellBox, double3 origin, uint3 numberOfGridPoints, ForceFieldSettings::InterpolationScheme order)</td></tr>
+<tr class="separator:a1e4125b4e90774681d9b9e2c9e45ef82"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a73d6e95d41ed0aa59e97511b6595e788" id="r_a73d6e95d41ed0aa59e97511b6595e788"><td class="memItemLeft" align="right" valign="top"><a id="a73d6e95d41ed0aa59e97511b6595e788" name="a73d6e95d41ed0aa59e97511b6595e788"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>makeExternalFieldInterpolationGrid</b> (std::ostream &amp;stream, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox)</td></tr>
 <tr class="separator:a73d6e95d41ed0aa59e97511b6595e788"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a1808154adbb8541e1e23834ada2f24de" id="r_a1808154adbb8541e1e23834ada2f24de"><td class="memItemLeft" align="right" valign="top"><a id="a1808154adbb8541e1e23834ada2f24de" name="a1808154adbb8541e1e23834ada2f24de"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>makeFrameworkInterpolationGrid</b> (std::ostream &amp;stream, ForceField::InterpolationGridType interpolationGridType, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structFramework.html">Framework</a> &amp;framework, double cutOff, std::size_t pseudo_atom_index)</td></tr>
-<tr class="separator:a1808154adbb8541e1e23834ada2f24de"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7d266114ae07f58412080a6288af6b8e" id="r_a7d266114ae07f58412080a6288af6b8e"><td class="memItemLeft" align="right" valign="top"><a id="a7d266114ae07f58412080a6288af6b8e" name="a7d266114ae07f58412080a6288af6b8e"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>makeFrameworkInterpolationGrid</b> (std::ostream &amp;stream, ForceFieldSettings::InterpolationGridType interpolationGridType, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structFramework.html">Framework</a> &amp;framework, double cutOff, std::size_t pseudo_atom_index)</td></tr>
+<tr class="separator:a7d266114ae07f58412080a6288af6b8e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8f291c0633b25a1a31c3a0af1694e756" id="r_a8f291c0633b25a1a31c3a0af1694e756"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInterpolationEnergyGrid.html#a8f291c0633b25a1a31c3a0af1694e756">scaleEnergy</a> (double factor, double overlapCriteria)</td></tr>
+<tr class="separator:a8f291c0633b25a1a31c3a0af1694e756"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8cbe8d36f4a9624ff8b99a6c060fe894" id="r_a8cbe8d36f4a9624ff8b99a6c060fe894"><td class="memItemLeft" align="right" valign="top"><a id="a8cbe8d36f4a9624ff8b99a6c060fe894" name="a8cbe8d36f4a9624ff8b99a6c060fe894"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>sharesLatticeWith</b> (const <a class="el" href="structInterpolationEnergyGrid.html">InterpolationEnergyGrid</a> &amp;other) const</td></tr>
+<tr class="memdesc:a8cbe8d36f4a9624ff8b99a6c060fe894"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether a position falls in the same cell, with the same basis functions, on both grids. <br /></td></tr>
+<tr class="separator:a8cbe8d36f4a9624ff8b99a6c060fe894"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a0c94be846b4b97d788ee0dac7f2f7e92" id="r_a0c94be846b4b97d788ee0dac7f2f7e92"><td class="memItemLeft" align="right" valign="top"><a id="a0c94be846b4b97d788ee0dac7f2f7e92" name="a0c94be846b4b97d788ee0dac7f2f7e92"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>covers</b> (double3 pos) const</td></tr>
+<tr class="memdesc:a0c94be846b4b97d788ee0dac7f2f7e92"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether the grid holds the field at 'pos': everywhere for a periodic grid, else within the cell. <br /></td></tr>
+<tr class="separator:a0c94be846b4b97d788ee0dac7f2f7e92"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa0c06b46c8d3a8487be1319ef96f18bb" id="r_aa0c06b46c8d3a8487be1319ef96f18bb"><td class="memItemLeft" align="right" valign="top"><a id="aa0c06b46c8d3a8487be1319ef96f18bb" name="aa0c06b46c8d3a8487be1319ef96f18bb"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>interpolate</b> (double3 pos) const</td></tr>
 <tr class="separator:aa0c06b46c8d3a8487be1319ef96f18bb"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -142,6 +159,23 @@ std::pair&lt; double, double3 &gt;&#160;</td><td class="memItemRight" valign="bo
 <tr class="memitem:aa74ef94ff8381b4b1de9b8dccda5cdc1" id="r_aa74ef94ff8381b4b1de9b8dccda5cdc1"><td class="memItemLeft" align="right" valign="top"><a id="aa74ef94ff8381b4b1de9b8dccda5cdc1" name="aa74ef94ff8381b4b1de9b8dccda5cdc1"></a>
 std::tuple&lt; double, double3, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>interpolateHessian</b> (double3 pos) const</td></tr>
 <tr class="separator:aa74ef94ff8381b4b1de9b8dccda5cdc1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5cf1922aff9d064d231f2e74b7abb894" id="r_a5cf1922aff9d064d231f2e74b7abb894"><td class="memItemLeft" align="right" valign="top">std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInterpolationEnergyGrid.html#a5cf1922aff9d064d231f2e74b7abb894">interpolate</a> (const <a class="el" href="structInterpolationEnergyGrid.html">InterpolationEnergyGrid</a> &amp;other, double3 pos) const</td></tr>
+<tr class="separator:a5cf1922aff9d064d231f2e74b7abb894"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4d29a075b9124c1976cfa000547b3bf4" id="r_a4d29a075b9124c1976cfa000547b3bf4"><td class="memItemLeft" align="right" valign="top"><a id="a4d29a075b9124c1976cfa000547b3bf4" name="a4d29a075b9124c1976cfa000547b3bf4"></a>
+std::pair&lt; std::pair&lt; double, double3 &gt;, std::pair&lt; double, double3 &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>interpolateGradient</b> (const <a class="el" href="structInterpolationEnergyGrid.html">InterpolationEnergyGrid</a> &amp;other, double3 pos) const</td></tr>
+<tr class="separator:a4d29a075b9124c1976cfa000547b3bf4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a19e1749e0ca27b64d484e9ce02db4581" id="r_a19e1749e0ca27b64d484e9ce02db4581"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInterpolationEnergyGrid.html#a19e1749e0ca27b64d484e9ce02db4581">prefetch</a> (double3 pos) const</td></tr>
+<tr class="separator:a19e1749e0ca27b64d484e9ce02db4581"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5390e63d6b711fb11563243ba00870e2" id="r_a5390e63d6b711fb11563243ba00870e2"><td class="memItemLeft" align="right" valign="top"><a id="a5390e63d6b711fb11563243ba00870e2" name="a5390e63d6b711fb11563243ba00870e2"></a>
+<a class="el" href="structInterpolationEnergyGrid_1_1Cell.html">Cell</a>&#160;</td><td class="memItemRight" valign="bottom"><b>locateCell</b> (double3 pos) const</td></tr>
+<tr class="separator:a5390e63d6b711fb11563243ba00870e2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8a825e73e8f7f2cdec18535bf3d275b1" id="r_a8a825e73e8f7f2cdec18535bf3d275b1"><td class="memItemLeft" align="right" valign="top"><a id="a8a825e73e8f7f2cdec18535bf3d275b1" name="a8a825e73e8f7f2cdec18535bf3d275b1"></a>
+double3&#160;</td><td class="memItemRight" valign="bottom"><b>cartesianGradient</b> (const double3 &amp;cellGradient) const</td></tr>
+<tr class="memdesc:a8a825e73e8f7f2cdec18535bf3d275b1"><td class="mdescLeft">&#160;</td><td class="mdescRight">Derivatives with respect to the cell coordinate converted to Cartesian space. <br /></td></tr>
+<tr class="separator:a8a825e73e8f7f2cdec18535bf3d275b1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a216eaef07048cfbfe009395e822708df" id="r_a216eaef07048cfbfe009395e822708df"><td class="memItemLeft" align="right" valign="top"><a id="a216eaef07048cfbfe009395e822708df" name="a216eaef07048cfbfe009395e822708df"></a>
+double3x3&#160;</td><td class="memItemRight" valign="bottom"><b>cartesianHessian</b> (const double3x3 &amp;cellHessian) const</td></tr>
+<tr class="separator:a216eaef07048cfbfe009395e822708df"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2dd26539ad6c294688c8bb7b1c8a847b" id="r_a2dd26539ad6c294688c8bb7b1c8a847b"><td class="memItemLeft" align="right" valign="top"><a id="a2dd26539ad6c294688c8bb7b1c8a847b" name="a2dd26539ad6c294688c8bb7b1c8a847b"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (std::size_t systemId, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField)</td></tr>
 <tr class="separator:a2dd26539ad6c294688c8bb7b1c8a847b"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -150,10 +184,19 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (std:
 Static Public Member Functions</h2></td></tr>
 <tr class="memitem:ac63b84e2bade152a90bc2200c62236f7" id="r_ac63b84e2bade152a90bc2200c62236f7"><td class="memItemLeft" align="right" valign="top"><a id="ac63b84e2bade152a90bc2200c62236f7" name="ac63b84e2bade152a90bc2200c62236f7"></a>
 static const uint3&#160;</td><td class="memItemRight" valign="bottom"><b>parseExternalFieldGridDimensions</b> (const std::string &amp;filename)</td></tr>
+<tr class="memdesc:ac63b84e2bade152a90bc2200c62236f7"><td class="mdescLeft">&#160;</td><td class="mdescRight">The voxel counts in the header of a CUBE file. <br /></td></tr>
 <tr class="separator:ac63b84e2bade152a90bc2200c62236f7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a33172a2b013877f0e2e1e93ed13034a8" id="r_a33172a2b013877f0e2e1e93ed13034a8"><td class="memItemLeft" align="right" valign="top"><a id="a33172a2b013877f0e2e1e93ed13034a8" name="a33172a2b013877f0e2e1e93ed13034a8"></a>
+static double3&#160;</td><td class="memItemRight" valign="bottom"><b>parseExternalFieldGridOrigin</b> (const std::string &amp;filename)</td></tr>
+<tr class="memdesc:a33172a2b013877f0e2e1e93ed13034a8"><td class="mdescLeft">&#160;</td><td class="mdescRight">The position of the first voxel in the header of a CUBE file, in Angstrom. <br /></td></tr>
+<tr class="separator:a33172a2b013877f0e2e1e93ed13034a8"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac39abfbe0d9cb70fefc5b941926809f9" id="r_ac39abfbe0d9cb70fefc5b941926809f9"><td class="memItemLeft" align="right" valign="top">static uint3&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInterpolationEnergyGrid.html#ac39abfbe0d9cb70fefc5b941926809f9">externalFieldGridDimensions</a> (const std::string &amp;filename, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;box)</td></tr>
+<tr class="separator:ac39abfbe0d9cb70fefc5b941926809f9"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:abcefdd923928f1e86e134b2b35de3da0" id="r_abcefdd923928f1e86e134b2b35de3da0"><td class="memItemLeft" align="right" valign="top">static const std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInterpolationEnergyGrid.html#abcefdd923928f1e86e134b2b35de3da0">parseExternalFieldGridCube</a> (const std::string &amp;filename)</td></tr>
 <tr class="memdesc:abcefdd923928f1e86e134b2b35de3da0"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parses external field grid based on the provided CUBE file.  <br /></td></tr>
 <tr class="separator:abcefdd923928f1e86e134b2b35de3da0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a80bea3a2d61e20e3d850a894231cd428" id="r_a80bea3a2d61e20e3d850a894231cd428"><td class="memItemLeft" align="right" valign="top">static const std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInterpolationEnergyGrid.html#a80bea3a2d61e20e3d850a894231cd428">parseExternalFieldGridCube</a> (const std::string &amp;filename, uint3 numberOfGridPoints)</td></tr>
+<tr class="separator:a80bea3a2d61e20e3d850a894231cd428"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -172,12 +215,16 @@ uint3&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfGridPoints</
 <tr class="memitem:a9e44cec688a30a2c3270f81fab87b0be" id="r_a9e44cec688a30a2c3270f81fab87b0be"><td class="memItemLeft" align="right" valign="top"><a id="a9e44cec688a30a2c3270f81fab87b0be" name="a9e44cec688a30a2c3270f81fab87b0be"></a>
 uint3&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfCells</b></td></tr>
 <tr class="separator:a9e44cec688a30a2c3270f81fab87b0be"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ae21c237ddb317449a87e91f50e280000" id="r_ae21c237ddb317449a87e91f50e280000"><td class="memItemLeft" align="right" valign="top"><a id="ae21c237ddb317449a87e91f50e280000" name="ae21c237ddb317449a87e91f50e280000"></a>
-ForceField::InterpolationScheme&#160;</td><td class="memItemRight" valign="bottom"><b>order</b></td></tr>
-<tr class="separator:ae21c237ddb317449a87e91f50e280000"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a40e3e3ea063a5dd51b70bfc67b5ef599" id="r_a40e3e3ea063a5dd51b70bfc67b5ef599"><td class="memItemLeft" align="right" valign="top"><a id="a40e3e3ea063a5dd51b70bfc67b5ef599" name="a40e3e3ea063a5dd51b70bfc67b5ef599"></a>
+ForceFieldSettings::InterpolationScheme&#160;</td><td class="memItemRight" valign="bottom"><b>order</b></td></tr>
+<tr class="separator:a40e3e3ea063a5dd51b70bfc67b5ef599"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a57a22d42dd548649ca1107fca952cf2b" id="r_a57a22d42dd548649ca1107fca952cf2b"><td class="memItemLeft" align="right" valign="top"><a id="a57a22d42dd548649ca1107fca952cf2b" name="a57a22d42dd548649ca1107fca952cf2b"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>data</b></td></tr>
 <tr class="separator:a57a22d42dd548649ca1107fca952cf2b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab04474e13f5b1cbe5636d5366432bce8" id="r_ab04474e13f5b1cbe5636d5366432bce8"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInterpolationEnergyGrid.html#ab04474e13f5b1cbe5636d5366432bce8">periodic</a> {true}</td></tr>
+<tr class="separator:ab04474e13f5b1cbe5636d5366432bce8"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af8512a702f87ed5b0c905d1cbaadf0aa" id="r_af8512a702f87ed5b0c905d1cbaadf0aa"><td class="memItemLeft" align="right" valign="top">double3&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInterpolationEnergyGrid.html#af8512a702f87ed5b0c905d1cbaadf0aa">shift</a> {}</td></tr>
+<tr class="separator:af8512a702f87ed5b0c905d1cbaadf0aa"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-attribs" name="pub-static-attribs"></a>
 Static Public Attributes</h2></td></tr>
@@ -195,8 +242,74 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <tr class="separator:aa5343a0bbd89767c2099aab31c3666fb"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <h2 class="groupheader">Member Function Documentation</h2>
+<a id="ac39abfbe0d9cb70fefc5b941926809f9" name="ac39abfbe0d9cb70fefc5b941926809f9"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ac39abfbe0d9cb70fefc5b941926809f9">&#9670;&#160;</a></span>externalFieldGridDimensions()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static uint3 InterpolationEnergyGrid::externalFieldGridDimensions </td>
+          <td>(</td>
+          <td class="paramtype">const std::string &amp;&#160;</td>
+          <td class="paramname"><em>filename</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;&#160;</td>
+          <td class="paramname"><em>box</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The grid dimensions of a CUBE file over 'box': along an axis whose N voxels a step apart span the cell (a periodic file, as CP2K writes it: voxel i at s = i/N) one more plane, the copy of s = 0 at s = 1; along an axis whose N points span it end to end (both s = 0 and s = 1 stored, as RASPA writes it) the count itself. </p>
+
+</div>
+</div>
+<a id="a5cf1922aff9d064d231f2e74b7abb894" name="a5cf1922aff9d064d231f2e74b7abb894"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a5cf1922aff9d064d231f2e74b7abb894">&#9670;&#160;</a></span>interpolate()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::pair&lt; double, double &gt; InterpolationEnergyGrid::interpolate </td>
+          <td>(</td>
+          <td class="paramtype">const <a class="el" href="structInterpolationEnergyGrid.html">InterpolationEnergyGrid</a> &amp;&#160;</td>
+          <td class="paramname"><em>other</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double3&#160;</td>
+          <td class="paramname"><em>pos</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The energies of this grid and of 'other' (typically the Van der Waals and the Coulomb grid of the same framework) at 'pos'. The position is located once and the corner data of both grids are fetched together, so the two memory stalls overlap; equivalent to calling 'interpolate' on each grid. </p>
+
+</div>
+</div>
 <a id="abcefdd923928f1e86e134b2b35de3da0" name="abcefdd923928f1e86e134b2b35de3da0"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#abcefdd923928f1e86e134b2b35de3da0">&#9670;&#160;</a></span>parseExternalFieldGridCube()</h2>
+<h2 class="memtitle"><span class="permalink"><a href="#abcefdd923928f1e86e134b2b35de3da0">&#9670;&#160;</a></span>parseExternalFieldGridCube() <span class="overload">[1/2]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -228,6 +341,122 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>A pair containing the 3D grid of external field values and the grid dimensions. </dd></dl>
+
+</div>
+</div>
+<a id="a80bea3a2d61e20e3d850a894231cd428" name="a80bea3a2d61e20e3d850a894231cd428"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a80bea3a2d61e20e3d850a894231cd428">&#9670;&#160;</a></span>parseExternalFieldGridCube() <span class="overload">[2/2]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static const std::vector&lt; double &gt; InterpolationEnergyGrid::parseExternalFieldGridCube </td>
+          <td>(</td>
+          <td class="paramtype">const std::string &amp;&#160;</td>
+          <td class="paramname"><em>filename</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">uint3&#160;</td>
+          <td class="paramname"><em>numberOfGridPoints</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The same, filled into 'numberOfGridPoints' (see externalFieldGridDimensions): a plane the file leaves out is the periodic copy of the first one. </p>
+
+</div>
+</div>
+<a id="a19e1749e0ca27b64d484e9ce02db4581" name="a19e1749e0ca27b64d484e9ce02db4581"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a19e1749e0ca27b64d484e9ce02db4581">&#9670;&#160;</a></span>prefetch()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void InterpolationEnergyGrid::prefetch </td>
+          <td>(</td>
+          <td class="paramtype">double3&#160;</td>
+          <td class="paramname"><em>pos</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Starts fetching the corner data of the cell that contains 'pos' into the cache. The grid is far larger than the caches and a probe position is effectively random, so an evaluation otherwise waits for memory; issuing the prefetches for a batch of positions (the trial positions of a CBMC step, the atoms of a molecule) before evaluating them overlaps those waits. </p>
+
+</div>
+</div>
+<a id="a8f291c0633b25a1a31c3a0af1694e756" name="a8f291c0633b25a1a31c3a0af1694e756"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8f291c0633b25a1a31c3a0af1694e756">&#9670;&#160;</a></span>scaleEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void InterpolationEnergyGrid::scaleEnergy </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>overlapCriteria</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Multiplies the tabulated energy (and its tabulated derivatives) by 'factor'. The interpolants are linear in the data, so the grid then interpolates 'factor' times the original energy: the grid of a pair potential whose energy parameters were scaled by 'factor' (solute tempering: <a class="el" href="structForceField.html#aa994d1caf6d67b5ec0e7a750a5f1d11d" title="Scales the interactions of a set of pseudo-atom types (solute tempering, REST2).">ForceField::scaleSoluteInteractions</a>). The overlap sentinel of the vertices inside a framework atom (the entries above 'overlapCriteria') is kept. </p>
+
+</div>
+</div>
+<h2 class="groupheader">Member Data Documentation</h2>
+<a id="ab04474e13f5b1cbe5636d5366432bce8" name="ab04474e13f5b1cbe5636d5366432bce8"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab04474e13f5b1cbe5636d5366432bce8">&#9670;&#160;</a></span>periodic</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool InterpolationEnergyGrid::periodic {true}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>False for the grid of an analytic external field: the surface is no periodic function, and the grid holds it over the cell only ('covers'). </p>
+
+</div>
+</div>
+<a id="af8512a702f87ed5b0c905d1cbaadf0aa" name="af8512a702f87ed5b0c905d1cbaadf0aa"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#af8512a702f87ed5b0c905d1cbaadf0aa">&#9670;&#160;</a></span>shift</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double3 InterpolationEnergyGrid::shift {}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Added to a position before it is located on the grid: for a field read from file, the surface origin less the origin of the file (see makeExternalFieldInterpolationGrid). </p>
 
 </div>
 </div>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -107,12 +107,18 @@ $(document).ready(function(){initNavTree('structThermostat.html',''); initResiza
 <table class="directory">
   <tr class="even"><td class="entry"><a class="el" href="structThermostat.html#a37e05fbe868be237f4c7716314fa7554">getEnergy</a>()</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#a5911a729d2c24011148809df03e87f1b">initialize</a>(RandomNumber &amp;random)</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>isLangevin</b>() const (defined in <a class="el" href="structThermostat.html">Thermostat</a>)</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#a97dc0fce3325ad34b0e21e0869e9b2aa">langevinFriction</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structThermostat.html#ad90587d9a846ec482aa1dc7e14d55cf2">langevinHeat</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#a874821a5a01b9dfc4b8ab727ea02172a">langevinRandom</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structThermostat.html#af9491d6875c72853601f4b1596130414">NoseHooverNVT</a>(double UKineticTranslation, double UKineticRotation)</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#a875ad835d2f8dae8e0ce5da569e6dbae">numberOfRespaSteps</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structThermostat.html#a05deed2e57f723cca81d5bb5d607ac14">numberOfYoshidaSuzukiSteps</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&lt;&lt;</b> (defined in <a class="el" href="structThermostat.html">Thermostat</a>)</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structThermostat.html">Thermostat</a>)</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#ad3b103c978abfdfb6604e238412228a3">rotationalDegreesOfFreedom</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>refreshDegreesOfFreedom</b>(std::size_t translationalDegreesOfFreedom, std::size_t rotationalDegreesOfFreedom, std::size_t translationalCenterOfMassConstraint) (defined in <a class="el" href="structThermostat.html">Thermostat</a>)</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structThermostat.html#ad3b103c978abfdfb6604e238412228a3">rotationalDegreesOfFreedom</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#abfe705b10196ccdb02d997130386fc84">setYoshidaSuzukiWeights</a>()</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structThermostat.html#a564b06899d415e5eccff754baf90befb">temperature</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#a67cfc54f1cff43f4cd92c58e3be01919">Thermostat</a>()</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>Thermostat</b>(std::size_t thermostatChainLength, std::size_t numberOfYoshidaSuzukiSteps, double timeScaleParameterThermostat) (defined in <a class="el" href="structThermostat.html">Thermostat</a>)</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
@@ -132,6 +138,8 @@ $(document).ready(function(){initNavTree('structThermostat.html',''); initResiza
   <tr class="even"><td class="entry"><a class="el" href="structThermostat.html#a0682d33b3e098c1c5466a54729a7e376">timeStep</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#a1cae9505e7ac3c8850e3f27e0e1d97a1">translationalCenterOfMassConstraint</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structThermostat.html#ac0df6b6f29ff06d36ff49f8dd484b5b4">translationalDegreesOfFreedom</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#a72b009821b15e294f0c058e9faba6239">Type</a> enum name</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>type</b> (defined in <a class="el" href="structThermostat.html">Thermostat</a>)</td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structThermostat.html#a658d3f898503d86e1eea0b0b8b6d860f">versionNumber</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structThermostat.html#a221afa2d6bb540e2c53731cb66cfae8a">w</a></td><td class="entry"><a class="el" href="structThermostat.html">Thermostat</a></td><td class="entry"></td></tr>
 </table></div><!-- contents -->

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -149,9 +149,15 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a cl
 <tr class="memitem:a06b3eccbde0be9b83403db2c42bdc7ab" id="r_a06b3eccbde0be9b83403db2c42bdc7ab"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInversionBendPotential.html#a06b3eccbde0be9b83403db2c42bdc7ab">print</a> () const</td></tr>
 <tr class="memdesc:a06b3eccbde0be9b83403db2c42bdc7ab"><td class="mdescLeft">&#160;</td><td class="mdescRight">Generates a string representation of the inversion_bend potential.  <br /></td></tr>
 <tr class="separator:a06b3eccbde0be9b83403db2c42bdc7ab"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab9381a2f934d34a4dde85856fbf3d2bf" id="r_ab9381a2f934d34a4dde85856fbf3d2bf"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structInversionBendPotential.html#ab9381a2f934d34a4dde85856fbf3d2bf">scaleEnergy</a> (double factor)</td></tr>
+<tr class="memdesc:ab9381a2f934d34a4dde85856fbf3d2bf"><td class="mdescLeft">&#160;</td><td class="mdescRight">Multiplies every parameter with units of energy by 'factor'.  <br /></td></tr>
+<tr class="separator:ab9381a2f934d34a4dde85856fbf3d2bf"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a647f36cdea52022d3226ce33b1b51587" id="r_a647f36cdea52022d3226ce33b1b51587"><td class="memItemLeft" align="right" valign="top"><a id="a647f36cdea52022d3226ce33b1b51587" name="a647f36cdea52022d3226ce33b1b51587"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posc, const double3 &amp;posD) const</td></tr>
 <tr class="separator:a647f36cdea52022d3226ce33b1b51587"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a50c94c87ffeb6baf907958fc1f7ff27b" id="r_a50c94c87ffeb6baf907958fc1f7ff27b"><td class="memItemLeft" align="right" valign="top"><a id="a50c94c87ffeb6baf907958fc1f7ff27b" name="a50c94c87ffeb6baf907958fc1f7ff27b"></a>
+std::tuple&lt; double, std::array&lt; double3, 4 &gt;, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>potentialEnergyGradientStrain</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posC, const double3 &amp;posD) const</td></tr>
+<tr class="separator:a50c94c87ffeb6baf907958fc1f7ff27b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -168,7 +174,7 @@ InversionBendType&#160;</td><td class="memItemRight" valign="bottom"><b>type</b>
 <tr class="memdesc:a8810ac4fa8816784c7bcb7355906a310"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of inversion_bend potential. <br /></td></tr>
 <tr class="separator:a8810ac4fa8816784c7bcb7355906a310"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ada06c3a97fa854767425afde0623cf84" id="r_ada06c3a97fa854767425afde0623cf84"><td class="memItemLeft" align="right" valign="top"><a id="ada06c3a97fa854767425afde0623cf84" name="ada06c3a97fa854767425afde0623cf84"></a>
-std::array&lt; double, maximumNumberOfInversionBendParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b></td></tr>
+std::array&lt; double, maximumNumberOfInversionBendParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b> {}</td></tr>
 <tr class="memdesc:ada06c3a97fa854767425afde0623cf84"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parameters associated with the inversion_bend potential. <br /></td></tr>
 <tr class="separator:ada06c3a97fa854767425afde0623cf84"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
@@ -286,6 +292,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <p>Generates a string representation of the inversion_bend potential. </p>
 <p>Provides a formatted string containing inversion_bend type, particle IDs, and parameters.</p>
 <dl class="section return"><dt>Returns</dt><dd>A string describing the inversion_bend potential. </dd></dl>
+
+</div>
+</div>
+<a id="ab9381a2f934d34a4dde85856fbf3d2bf" name="ab9381a2f934d34a4dde85856fbf3d2bf"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab9381a2f934d34a4dde85856fbf3d2bf">&#9670;&#160;</a></span>scaleEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void InversionBendPotential::scaleEnergy </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Multiplies every parameter with units of energy by 'factor'. </p>
+<p>The potential energy is homogeneous of degree one in these parameters, so the energy, its derivatives and the CBMC sampling of the term are all scaled by the same factor (used by solute tempering, which scales the intramolecular Hamiltonian of one component). </p>
 
 </div>
 </div>

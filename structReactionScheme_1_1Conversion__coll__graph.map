@@ -1,0 +1,12 @@
+<map id="ReactionScheme::Conversion" name="ReactionScheme::Conversion">
+<area shape="rect" id="Node000001" title=" " alt="" coords="98,271,310,296"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="31,95,118,120"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="67,134,60,170,61,189,68,207,85,228,108,245,158,268,156,273,105,250,82,232,63,209,56,190,55,170,62,133"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="111,183,297,208"/>
+<area shape="poly" id="edge4_Node000004_Node000002" title=" " alt="" coords="105,125,188,180,185,185,102,130"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,5,144,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="77,59,77,94,72,94,72,59"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="207,222,207,270,201,270,201,222"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="321,183,516,208"/>
+<area shape="poly" id="edge5_Node000001_Node000005" title=" " alt="" coords="378,216,234,273,232,268,376,211"/>
+</map>

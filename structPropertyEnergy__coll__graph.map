@@ -1,5 +1,24 @@
 <map id="PropertyEnergy" name="PropertyEnergy">
-<area shape="rect" id="Node000001" title=" " alt="" coords="47,108,169,133"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,211,45"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="111,59,111,108,105,108,105,59"/>
+<area shape="rect" id="Node000001" title=" " alt="" coords="1761,245,1884,270"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html" title=" " alt="" coords="1485,245,1712,270"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1726,255,1761,255,1761,260,1726,260"/>
+<area shape="rect" id="Node000003" href="$structEnergyStatus.html" title=" " alt="" coords="1155,187,1263,213"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="1277,207,1512,242,1511,247,1277,212"/>
+<area shape="rect" id="Node000004" href="$structEnergyDuDlambda.html" title="Stores an energy term together with its thermodynamic&#45;integration derivative dU/dlambda." alt="" coords="5,89,149,114"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="125,82,173,71,222,66,261,66,349,71,462,69,559,64,724,55,802,57,885,67,977,88,1084,123,1145,154,1193,185,1190,189,1143,158,1082,128,976,93,884,72,802,62,724,60,559,69,462,74,349,76,261,72,223,71,174,76,126,87"/>
+<area shape="rect" id="Node000006" href="$structEnergyInter.html" title=" " alt="" coords="373,135,471,161"/>
+<area shape="poly" id="edge6_Node000006_Node000004" title=" " alt="" coords="112,119,141,133,174,144,226,152,280,155,373,151,373,157,280,161,226,158,173,149,139,138,110,123"/>
+<area shape="rect" id="Node000005" href="$structEnergyIntra.html" title=" " alt="" coords="373,261,471,286"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="484,265,837,233,1155,203,1155,208,838,239,485,271"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="641,298,837,323"/>
+<area shape="poly" id="edge8_Node000007_Node000005" title=" " alt="" coords="485,279,495,280,641,297,641,302,494,285,484,284"/>
+<area shape="poly" id="edge5_Node000003_Node000006" title=" " alt="" coords="484,139,597,131,746,127,914,132,1000,140,1083,152,1136,167,1182,185,1180,190,1135,172,1082,157,999,145,914,137,746,132,597,137,485,144"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="641,185,837,210"/>
+<area shape="poly" id="edge10_Node000008_Node000006" title=" " alt="" coords="475,162,495,167,569,179,641,187,641,193,568,184,494,172,474,167"/>
+<area shape="poly" id="edge7_Node000003_Node000007" title=" " alt="" coords="816,323,878,328,948,326,983,321,1018,312,1051,299,1081,281,1090,268,1093,254,1095,239,1105,223,1129,209,1154,201,1156,206,1131,214,1109,227,1100,241,1098,255,1095,270,1084,285,1053,303,1020,317,984,326,948,332,878,334,815,328"/>
+<area shape="poly" id="edge9_Node000003_Node000008" title=" " alt="" coords="851,196,861,196,1155,197,1155,203,861,201,851,201"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="1107,237,1312,277"/>
+<area shape="poly" id="edge11_Node000002_Node000009" title=" " alt="" coords="1326,255,1485,255,1485,260,1326,260"/>
+<area shape="rect" id="Node000010" title=" " alt="" coords="1116,302,1303,327"/>
+<area shape="poly" id="edge12_Node000002_Node000010" title=" " alt="" coords="1310,297,1511,267,1512,273,1310,303"/>
 </map>

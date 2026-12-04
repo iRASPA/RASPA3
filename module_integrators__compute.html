@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -108,12 +108,12 @@ $(document).ready(function(){initNavTree('module_integrators__compute.html','');
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
-<tr class="memitem:a18f703259f678d6845d016852ba98e42" id="r_a18f703259f678d6845d016852ba98e42"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="compute_8ixx.html#a18f703259f678d6845d016852ba98e42">Integrators::computeTranslationalKineticEnergy</a> (std::span&lt; const <a class="el" href="structMolecule.html">Molecule</a> &gt; moleculeData)</td></tr>
-<tr class="memdesc:a18f703259f678d6845d016852ba98e42"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the total translational kinetic energy of molecules.  <br /></td></tr>
-<tr class="separator:a18f703259f678d6845d016852ba98e42"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ad131a75999e51f8b6453e911919ac648" id="r_ad131a75999e51f8b6453e911919ac648"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="compute_8ixx.html#ad131a75999e51f8b6453e911919ac648">Integrators::computeRotationalKineticEnergy</a> (std::span&lt; const <a class="el" href="structMolecule.html">Molecule</a> &gt; moleculeData, const std::vector&lt; <a class="el" href="structComponent.html">Component</a> &gt; components)</td></tr>
-<tr class="memdesc:ad131a75999e51f8b6453e911919ac648"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the total rotational kinetic energy of molecules.  <br /></td></tr>
-<tr class="separator:ad131a75999e51f8b6453e911919ac648"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af8c549e93beeaad3ddb19c4e79c7b553" id="r_af8c549e93beeaad3ddb19c4e79c7b553"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="compute_8ixx.html#af8c549e93beeaad3ddb19c4e79c7b553">Integrators::computeTranslationalKineticEnergy</a> (std::span&lt; const <a class="el" href="structMolecule.html">Molecule</a> &gt; moleculeData, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtomPositions, std::span&lt; const <a class="el" href="structAtomDynamics.html">AtomDynamics</a> &gt; moleculeDynamics, const std::vector&lt; <a class="el" href="structComponent.html">Component</a> &gt; &amp;components, const std::optional&lt; <a class="el" href="structFramework.html">Framework</a> &gt; &amp;framework=std::nullopt, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; frameworkAtomPositions={}, std::span&lt; const <a class="el" href="structAtomDynamics.html">AtomDynamics</a> &gt; frameworkDynamics={}, const <a class="el" href="structForceField.html">ForceField</a> *forceField=nullptr, std::span&lt; const <a class="el" href="structGroupState.html">GroupState</a> &gt; groupData={}, std::span&lt; const <a class="el" href="structGroupState.html">GroupState</a> &gt; frameworkGroupData={})</td></tr>
+<tr class="memdesc:af8c549e93beeaad3ddb19c4e79c7b553"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the total translational kinetic energy of molecules.  <br /></td></tr>
+<tr class="separator:af8c549e93beeaad3ddb19c4e79c7b553"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a79b0f1454c1f7bf64ab6a2d7848bd7a5" id="r_a79b0f1454c1f7bf64ab6a2d7848bd7a5"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="compute_8ixx.html#a79b0f1454c1f7bf64ab6a2d7848bd7a5">Integrators::computeRotationalKineticEnergy</a> (std::span&lt; const <a class="el" href="structMolecule.html">Molecule</a> &gt; moleculeData, const std::vector&lt; <a class="el" href="structComponent.html">Component</a> &gt; &amp;components, std::span&lt; const <a class="el" href="structGroupState.html">GroupState</a> &gt; groupData={}, const std::optional&lt; <a class="el" href="structFramework.html">Framework</a> &gt; &amp;framework=std::nullopt, std::span&lt; const <a class="el" href="structGroupState.html">GroupState</a> &gt; frameworkGroupData={})</td></tr>
+<tr class="memdesc:a79b0f1454c1f7bf64ab6a2d7848bd7a5"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the total rotational kinetic energy of molecules.  <br /></td></tr>
+<tr class="separator:a79b0f1454c1f7bf64ab6a2d7848bd7a5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6ce3f02a608c3eb1ffdcf7befde480bb" id="r_a6ce3f02a608c3eb1ffdcf7befde480bb"><td class="memItemLeft" align="right" valign="top">double3&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="compute_8ixx.html#a6ce3f02a608c3eb1ffdcf7befde480bb">Integrators::computeCenterOfMass</a> (std::span&lt; const <a class="el" href="structMolecule.html">Molecule</a> &gt; moleculeData)</td></tr>
 <tr class="memdesc:a6ce3f02a608c3eb1ffdcf7befde480bb"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the center of mass position of the system.  <br /></td></tr>
 <tr class="separator:a6ce3f02a608c3eb1ffdcf7befde480bb"><td class="memSeparator" colspan="2">&#160;</td></tr>

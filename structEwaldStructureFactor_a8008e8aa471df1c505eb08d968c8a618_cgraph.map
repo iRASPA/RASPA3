@@ -1,0 +1,8 @@
+<map id="EwaldStructureFactor::beginFill" name="EwaldStructureFactor::beginFill">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,35,164,75"/>
+<area shape="rect" id="Node000002" href="$structEwaldStructureFactor.html#adf9c5d3a33b0f2637cfb642bd1349e0a" title=" " alt="" coords="212,5,371,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="164,41,198,36,199,41,165,46"/>
+<area shape="rect" id="Node000003" href="$structEwaldStructureFactor.html#a76dc1fc8ee3600aa22afe3036e9b4fc4" title="Room for at least &#39;numberOfWaveVectors&#39; entries (the contents are kept)." alt="" coords="419,35,581,75"/>
+<area shape="poly" id="edge3_Node000001_Node000003" title=" " alt="" coords="164,54,212,55,371,55,405,54,405,60,371,60,212,60,164,59"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="372,34,406,39,405,44,371,39"/>
+</map>

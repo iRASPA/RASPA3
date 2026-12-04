@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -108,7 +108,7 @@ $(document).ready(function(){initNavTree('structWriteLammpsData.html',''); initR
 </div><!--header-->
 <div class="contents">
 
-<p>A property writer class for writing LAMMPS data files.  
+<p>A property writer class for writing <a class="el" href="namespaceLAMMPS.html" title="LAMMPS export: data file, companion input script, and table files.">LAMMPS</a> data files.  
  <a href="structWriteLammpsData.html#details">More...</a></p>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
@@ -116,10 +116,9 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a1c75509f19920a18fa01552be5cf905b" id="r_a1c75509f19920a18fa01552be5cf905b"><td class="memItemLeft" align="right" valign="top"><a id="a1c75509f19920a18fa01552be5cf905b" name="a1c75509f19920a18fa01552be5cf905b"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>WriteLammpsData</b> (std::size_t <a class="el" href="structWriteLammpsData.html#a925d53c25dbfcc9df151c22f2d55c695">systemId</a>, std::size_t <a class="el" href="structWriteLammpsData.html#a3adf79be87628ede09d5fe976d43576e">sampleEvery</a>)</td></tr>
 <tr class="separator:a1c75509f19920a18fa01552be5cf905b"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a238cb9efccc471c86f0fcbe2eb309542" id="r_a238cb9efccc471c86f0fcbe2eb309542"><td class="memItemLeft" align="right" valign="top"><a id="a238cb9efccc471c86f0fcbe2eb309542" name="a238cb9efccc471c86f0fcbe2eb309542"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>update</b> (std::size_t currentCycle, std::span&lt; const <a class="el" href="structComponent.html">Component</a> &gt; components, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atomData, std::span&lt; const <a class="el" href="structMolecule.html">Molecule</a> &gt; moleculeData, const <a class="el" href="structSimulationBox.html">SimulationBox</a> simulationBox, const <a class="el" href="structForceField.html">ForceField</a> forceField, std::vector&lt; std::size_t &gt; numberOfIntegerMoleculesPerComponent, std::optional&lt; <a class="el" href="structFramework.html">Framework</a> &gt; framework)</td></tr>
-<tr class="memdesc:a238cb9efccc471c86f0fcbe2eb309542"><td class="mdescLeft">&#160;</td><td class="mdescRight">Write data to LAMMPS file. <br /></td></tr>
-<tr class="separator:a238cb9efccc471c86f0fcbe2eb309542"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a59acd6ddcc8f6479daf58a27d4846703" id="r_a59acd6ddcc8f6479daf58a27d4846703"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structWriteLammpsData.html#a59acd6ddcc8f6479daf58a27d4846703">update</a> (std::size_t <a class="el" href="structWriteLammpsData.html#a925d53c25dbfcc9df151c22f2d55c695">systemId</a>, std::size_t currentCycle, std::span&lt; const <a class="el" href="structComponent.html">Component</a> &gt; components, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atomData, std::span&lt; const std::uint32_t &gt; atomTags, std::span&lt; const <a class="el" href="structAtomDynamics.html">AtomDynamics</a> &gt; atomDynamics, std::span&lt; const <a class="el" href="structMolecule.html">Molecule</a> &gt; moleculeData, std::span&lt; const <a class="el" href="structGroupState.html">GroupState</a> &gt; groupData, std::span&lt; const <a class="el" href="structGroupState.html">GroupState</a> &gt; frameworkGroupData, const <a class="el" href="structSimulationBox.html">SimulationBox</a> simulationBox, const <a class="el" href="structForceField.html">ForceField</a> forceField, std::vector&lt; std::size_t &gt; numberOfIntegerMoleculesPerComponent, std::optional&lt; <a class="el" href="structFramework.html">Framework</a> &gt; framework, const <a class="el" href="structPolymerLinkTable.html">PolymerLinkTable</a> *polymerLinks=nullptr)</td></tr>
+<tr class="memdesc:a59acd6ddcc8f6479daf58a27d4846703"><td class="mdescLeft">&#160;</td><td class="mdescRight">Write data to <a class="el" href="namespaceLAMMPS.html" title="LAMMPS export: data file, companion input script, and table files.">LAMMPS</a> file.  <br /></td></tr>
+<tr class="separator:a59acd6ddcc8f6479daf58a27d4846703"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -131,8 +130,8 @@ std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b
 <tr class="memdesc:a3adf79be87628ede09d5fe976d43576e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Writing frequency. <br /></td></tr>
 <tr class="separator:a3adf79be87628ede09d5fe976d43576e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a925d53c25dbfcc9df151c22f2d55c695" id="r_a925d53c25dbfcc9df151c22f2d55c695"><td class="memItemLeft" align="right" valign="top"><a id="a925d53c25dbfcc9df151c22f2d55c695" name="a925d53c25dbfcc9df151c22f2d55c695"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>systemId</b></td></tr>
-<tr class="memdesc:a925d53c25dbfcc9df151c22f2d55c695"><td class="mdescLeft">&#160;</td><td class="mdescRight">Necessary for determining filename. <br /></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>systemId</b> {0}</td></tr>
+<tr class="memdesc:a925d53c25dbfcc9df151c22f2d55c695"><td class="mdescLeft">&#160;</td><td class="mdescRight">The system the writer was made for. <br /></td></tr>
 <tr class="separator:a925d53c25dbfcc9df151c22f2d55c695"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0d782906396dd08554dfe436dd9eddca" id="r_a0d782906396dd08554dfe436dd9eddca"><td class="memItemLeft" align="right" valign="top"><a id="a0d782906396dd08554dfe436dd9eddca" name="a0d782906396dd08554dfe436dd9eddca"></a>
 int&#160;</td><td class="memItemRight" valign="bottom"><b>modelNumber</b> {1}</td></tr>
@@ -148,9 +147,113 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <tr class="separator:a9664fe66b2af6d4a923b1a4d6978cdb4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
-<div class="textblock"><p>A property writer class for writing LAMMPS data files. </p>
+<div class="textblock"><p>A property writer class for writing <a class="el" href="namespaceLAMMPS.html" title="LAMMPS export: data file, companion input script, and table files.">LAMMPS</a> data files. </p>
 <p>Needs IO::WriteLAMMPSDataFile, which does the actual writing, this class itself is just a property holding class managing file names and writing frequency. </p>
-</div><hr/>The documentation for this struct was generated from the following file:<ul>
+</div><h2 class="groupheader">Member Function Documentation</h2>
+<a id="a59acd6ddcc8f6479daf58a27d4846703" name="a59acd6ddcc8f6479daf58a27d4846703"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a59acd6ddcc8f6479daf58a27d4846703">&#9670;&#160;</a></span>update()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void WriteLammpsData::update </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>systemId</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>currentCycle</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::span&lt; const <a class="el" href="structComponent.html">Component</a> &gt;&#160;</td>
+          <td class="paramname"><em>components</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt;&#160;</td>
+          <td class="paramname"><em>atomData</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::span&lt; const std::uint32_t &gt;&#160;</td>
+          <td class="paramname"><em>atomTags</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::span&lt; const <a class="el" href="structAtomDynamics.html">AtomDynamics</a> &gt;&#160;</td>
+          <td class="paramname"><em>atomDynamics</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::span&lt; const <a class="el" href="structMolecule.html">Molecule</a> &gt;&#160;</td>
+          <td class="paramname"><em>moleculeData</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::span&lt; const <a class="el" href="structGroupState.html">GroupState</a> &gt;&#160;</td>
+          <td class="paramname"><em>groupData</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::span&lt; const <a class="el" href="structGroupState.html">GroupState</a> &gt;&#160;</td>
+          <td class="paramname"><em>frameworkGroupData</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="structSimulationBox.html">SimulationBox</a>&#160;</td>
+          <td class="paramname"><em>simulationBox</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="structForceField.html">ForceField</a>&#160;</td>
+          <td class="paramname"><em>forceField</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::vector&lt; std::size_t &gt;&#160;</td>
+          <td class="paramname"><em>numberOfIntegerMoleculesPerComponent</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::optional&lt; <a class="el" href="structFramework.html">Framework</a> &gt;&#160;</td>
+          <td class="paramname"><em>framework</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="structPolymerLinkTable.html">PolymerLinkTable</a> *&#160;</td>
+          <td class="paramname"><em>polymerLinks</em> = <code>nullptr</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Write data to <a class="el" href="namespaceLAMMPS.html" title="LAMMPS export: data file, companion input script, and table files.">LAMMPS</a> file. </p>
+<p>The files are named after 'systemId', the index of the system that writes (and not the 'systemId' the writer was made for: the replicas of a parallel-tempering, TMMC or thermodynamic-integration driver are copies of one system, and wrote to one set of files from as many threads). </p>
+
+</div>
+</div>
+<hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>lammps_data.ixx</b></li>
 </ul>
 </div><!-- contents -->

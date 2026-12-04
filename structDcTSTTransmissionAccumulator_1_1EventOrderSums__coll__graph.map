@@ -1,0 +1,12 @@
+<map id="DcTSTTransmissionAccumulator::EventOrderSums" name="DcTSTTransmissionAccumulator::EventOrderSums">
+<area shape="rect" id="Node000001" title="The event&#45;terminated sums at one event order k = 1..n (&#39;TerminationEvents&#39; = n)." alt="" coords="773,159,1004,199"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="338,69,503,94"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="517,84,629,97,750,120,801,137,847,156,845,161,799,142,749,125,629,102,516,89"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="317,118,524,173"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="538,151,773,168,773,173,538,156"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="5,219,184,288"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="197,241,773,187,773,192,198,246"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="297,260,544,329"/>
+<area shape="poly" id="edge5_Node000005_Node000004" title=" " alt="" coords="198,264,297,276,297,282,197,269"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="557,291,653,280,701,271,748,257,810,229,860,197,862,201,812,234,750,263,703,276,654,285,558,296"/>
+</map>

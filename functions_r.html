@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,32 +102,177 @@ $(document).ready(function(){initNavTree('functions_r.html',''); initResizable()
 <div class="textblock">Here is a list of all documented class members with links to the class documentation for each member:</div>
 
 <h3><a id="index_r" name="index_r"></a>- r -</h3><ul>
+<li>radialDerivativeAtFullCoupling()&#160;:&#160;<a class="el" href="structVDWParameters.html#a8168b5082ec11581f71edd1f2f2a6a2e">VDWParameters</a></li>
 <li>radialDistributionFunctionHistogramSize&#160;:&#160;<a class="el" href="structInputDataSystem.html#a0360c61f5efbddaf9823bab52c40797c">InputDataSystem</a></li>
 <li>radialDistributionFunctionRange&#160;:&#160;<a class="el" href="structInputDataSystem.html#acd8d5a5ed7f2098ae496a85930f1c9f4">InputDataSystem</a></li>
-<li>random&#160;:&#160;<a class="el" href="structMolecularDynamics.html#a94261bdd9dd2dce87467d23d3d768c10">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#ae3c5f824fb3e58d5834c91d06acffb88">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#ab472634b46600b9f65828379310127ec">MonteCarloTransitionMatrix</a></li>
+<li>radicalAfter&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1ApplyResult.html#affa905615974e262901c793dd7952a24">PolymerLinkTable::ApplyResult</a></li>
+<li>radicalBefore&#160;:&#160;<a class="el" href="structPolymerization_1_1ReactionEvent.html#a9553a72f943786aca07f8252b2d9c3ad">Polymerization::ReactionEvent</a>, <a class="el" href="structPolymerLinkTable_1_1ApplyResult.html#a71b2d8aa56662c2358b8a620c9f45c45">PolymerLinkTable::ApplyResult</a></li>
+<li>radicalOf()&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a29c4e024c4d13ec9074d4f54f396ce2e">PolymerLinkTable</a></li>
+<li>radicals&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a6360ec09068c0cdabcfaa88755766144">PolymerLinkTable</a></li>
+<li>RadiusOfGyration&#160;:&#160;<a class="el" href="structPropertyMoleculeShape.html#ac2bde830fbd0752e4c8f1392a513274aa479ae15592cf08400d29c195ddd3498b">PropertyMoleculeShape</a>, <a class="el" href="structPropertyPolymerChains.html#a8a22ada53ec33b5821fe4d40883eb4c6ae98fa0760a4433b7384f66b6c4bf8f77">PropertyPolymerChains</a></li>
+<li>radiusOfGyrationBinWidth&#160;:&#160;<a class="el" href="structMoleculeShapeSettings.html#a9bb2fcefd5000610bb540587d18bda2d">MoleculeShapeSettings</a></li>
+<li>RadiusOfGyrationFourth&#160;:&#160;<a class="el" href="structPropertyMoleculeShape.html#ac2bde830fbd0752e4c8f1392a513274aa37106f612dc51b8b83a82216751e3367">PropertyMoleculeShape</a></li>
+<li>radiusOfGyrationRange&#160;:&#160;<a class="el" href="structMoleculeShapeSettings.html#a306ec2a0e138a398f21ffc54f0827cca">MoleculeShapeSettings</a></li>
+<li>radiusOfGyrationRangePerComponent&#160;:&#160;<a class="el" href="structPropertyMoleculeShape.html#aa4a2e3daa44d748893c6fc8f50b5f829">PropertyMoleculeShape</a></li>
+<li>radiusOfGyrationSquared()&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction.html#a1617775650b7ba055ed16c5dfe43766b">PropertyEndToEndAutoCorrelationFunction</a></li>
+<li>RadiusOfGyrationSquared&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction.html#abafab6fe9819a8b2904d5fc9d83f8941ac799ba93dc98b1783bafa994b6b988ec">PropertyEndToEndAutoCorrelationFunction</a>, <a class="el" href="structPropertyMoleculeBackbone.html#aa80205d11cf4d2448c82ec4f0097c209a177e96a816dc3d9906b504015229d96e">PropertyMoleculeBackbone</a>, <a class="el" href="structPropertyMoleculeShape.html#ac2bde830fbd0752e4c8f1392a513274aaa8d8c6a731f11907a938dc45374adbe1">PropertyMoleculeShape</a>, <a class="el" href="structPropertyPolymerChains.html#a8a22ada53ec33b5821fe4d40883eb4c6aad0621c650ee78a3a13a083c09c9da6a">PropertyPolymerChains</a></li>
+<li>rampFactor()&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#af564f0a25500bf2d621d500b8b4bf014">PolymerLinkTable</a></li>
+<li>rampsActive()&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#acba711d18154fbf4590347e7d266e5c1">PolymerLinkTable</a></li>
+<li>rampSteps&#160;:&#160;<a class="el" href="structPolymerOverlayTopology.html#ab696fd033b768610e16cc0c5b1b26b24">PolymerOverlayTopology</a></li>
+<li>random&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#ae6a46d1f662e1d52f350cb0cba8ac434">HyperParallelTempering</a>, <a class="el" href="structMolecularDynamics.html#a94261bdd9dd2dce87467d23d3d768c10">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#ae3c5f824fb3e58d5834c91d06acffb88">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#ab472634b46600b9f65828379310127ec">MonteCarloTransitionMatrix</a>, <a class="el" href="structParallelTempering.html#abc832dd430ea122fc3e9f4777f5ed405">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#aa4980ce239e38154aa0c9c0f218c3e2a">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a7d238b07826b0a9f74fabb36e39705c6">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#aae12a10856acd4ff86a3ee8422ca0235">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#ad674f24238dd207541ae1b74aaf79e51">ReweightedHistogram</a>, <a class="el" href="structThermodynamicIntegration.html#a33c5536a458a36673d0fb92d8784f248">ThermodynamicIntegration</a></li>
+<li>randomComponent()&#160;:&#160;<a class="el" href="structSystem.html#a678aa87eec37214d645532b635b83f30">System</a></li>
+<li>randomPointInCage()&#160;:&#160;<a class="el" href="structDcTSTCageLattice.html#a5e976a05315fdc8f01c7af010eaf57f9">DcTSTCageLattice</a></li>
+<li>randomPointOnPlane()&#160;:&#160;<a class="el" href="structDcTSTBarrier.html#a13ee2b57182931f6b38aecbba48e5256">DcTSTBarrier</a></li>
 <li>randomPosition()&#160;:&#160;<a class="el" href="structSimulationBox.html#a74e8020fcf96b3caaeee7e1ff4c8cfd3">SimulationBox</a></li>
+<li>randoms&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#abd820406f8d73176f6e7dada748ead63">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#ab601b799a49bf792ab24cf555ac014d0">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#a46cf2bbb786ebea2641a42a3b3a7d8e6">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#ad9dc1c326977cf2b388a621d6bf775c8">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#a5ad66f16e3cd2f7f8b36ceaecea58381">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a9092339425ac033533fb52b4b82a82fb">ReweightedHistogram</a></li>
 <li>randomSeed&#160;:&#160;<a class="el" href="structInputReader.html#a8ada6d0ec11b5267071401463cdd789b">InputReader</a></li>
 <li>randomSystem()&#160;:&#160;<a class="el" href="structMolecularDynamics.html#a280e303db75aa4e154e9e80ecb7c37a1">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#ab75cd19b07050a3bd2ed5f70962614c6">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a1d7781ca6e4c13d578dacb938b26b214">MonteCarloTransitionMatrix</a></li>
+<li>rangeCapped&#160;:&#160;<a class="el" href="structEwaldRealSpaceTable.html#aa394f2bd6d9974e953d854f78af53681">EwaldRealSpaceTable</a></li>
+<li>rank&#160;:&#160;<a class="el" href="structClusterPairKernel_1_1Domain.html#aeebfe7d7585cea42d7e76cfc489e9dc4">ClusterPairKernel&lt; Real &gt;::Domain</a></li>
+<li>rate()&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1OccupancyRates.html#ae1f28034acc08fa6be394eed0dbe0885">DynamicallyCorrectedTST::OccupancyRates</a></li>
+<li>rateConstant&#160;:&#160;<a class="el" href="structReactionRule.html#ac09829f21e1add90493143f98a7e8a59">ReactionRule</a></li>
+<li>rates&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult.html#a16b97bf2cf6791190d1f8873f8d20d29">DynamicallyCorrectedTST::TransmissionResult</a></li>
+<li>react()&#160;:&#160;<a class="el" href="structPolymerization.html#affd7cd8c19ad93f27267d22c2af86689">Polymerization</a></li>
+<li>reactantFractionalMoleculeIds&#160;:&#160;<a class="el" href="structReaction.html#a6672fd2d96419a719c08a005c5404643">Reaction</a></li>
+<li>reactantOf()&#160;:&#160;<a class="el" href="structReactionRule.html#a1d243e8caae384f4dd658d3a6b3f7c81">ReactionRule</a></li>
+<li>reactants&#160;:&#160;<a class="el" href="structReactionRule.html#a978a3036137df3fb903830c06cca238d">ReactionRule</a></li>
 <li>reactantStoichiometry&#160;:&#160;<a class="el" href="structReaction.html#aab12e9d917b2eeeda1c8ca25a77c998e">Reaction</a></li>
-<li>Reaction()&#160;:&#160;<a class="el" href="structReaction.html#a20be6287ddb75026e072856b4f1c6766">Reaction</a></li>
+<li>reacted()&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a361d9f896b62d8c5cc0f5693a202e355">PolymerLinkTable</a></li>
+<li>reaction&#160;:&#160;<a class="el" href="structBrokenBond.html#a1d63212212e4d734083f57fd0bdbf5a5">BrokenBond</a>, <a class="el" href="structPolymerBond.html#a73ebaceb716edee350839cd3f08f47fb">PolymerBond</a></li>
+<li>Reaction()&#160;:&#160;<a class="el" href="structReaction.html#a4ab37bd87bb5c9672de9120ada0f833f">Reaction</a></li>
+<li>reactionCounts&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a6441754fba116e953b8f514ed8757dfa">PolymerLinkTable</a></li>
+<li>reactionMove&#160;:&#160;<a class="el" href="structReaction.html#a1a8369a649e538630ec7a10576917b64">Reaction</a></li>
+<li>reactionOptions&#160;:&#160;<a class="el" href="structInputReader.html#ace62054067cd251ced10bdc7d1a794eb">InputReader</a></li>
+<li>reactionsFinished&#160;:&#160;<a class="el" href="structPolymerization.html#a7c50e332629df8a7ce0720cc58a2197f">Polymerization</a></li>
+<li>reactionsStoppedStep&#160;:&#160;<a class="el" href="structPolymerization.html#a2546ca51a44e113c3177871c17ad9112">Polymerization</a></li>
+<li>reactiveGroups&#160;:&#160;<a class="el" href="structComponent.html#a9f1fb90f7387ceb7ef3c7b4ac1d57098">Component</a></li>
+<li>reactiveSites&#160;:&#160;<a class="el" href="structComponent.html#a8503da4922ad817dfd7d2ede7399093b">Component</a></li>
+<li>read()&#160;:&#160;<a class="el" href="structPolymerTemplates.html#ac54095d898ae2b932c99d33cb151ceec">PolymerTemplates</a></li>
+<li>readback()&#160;:&#160;<a class="el" href="classDeviceContext.html#adba62a4422da5b83b4847933a624f8d7">DeviceContext</a></li>
+<li>readChiralCenters()&#160;:&#160;<a class="el" href="structComponent.html#ab906e1e20887c937542b7dbe3879c8ee">Component</a></li>
+<li>readCMAPPotentials()&#160;:&#160;<a class="el" href="structComponent.html#af326abc92f85ca065503780086cb5293">Component</a></li>
 <li>readComponent()&#160;:&#160;<a class="el" href="structComponent.html#ab28c350592b57212f97e9a0149db0e92">Component</a></li>
 <li>readForceField()&#160;:&#160;<a class="el" href="structForceField.html#adfc39841ad37316c4665023d44180ce6">ForceField</a></li>
+<li>readFrameworkDefinition()&#160;:&#160;<a class="el" href="structFramework.html#a680a7dae91faf61b78f23d2aad8d46b8">Framework</a></li>
+<li>readFromJSON()&#160;:&#160;<a class="el" href="structForceFieldSettings.html#a83245a6e821313853c96b144da323976">ForceFieldSettings</a></li>
+<li>readGroups()&#160;:&#160;<a class="el" href="structFramework.html#aae3b7f27c2cbd7355892791a65bcd1ce">Framework</a></li>
+<li>readIntra14Scaling()&#160;:&#160;<a class="el" href="structComponent.html#a81be69d7a6ed7f0fa1cbbde26aa34de0">Component</a></li>
+<li>readReactiveGroups()&#160;:&#160;<a class="el" href="structComponent.html#a802391c11d3620ebfff8462c9c52bb68">Component</a></li>
+<li>readReactiveSites()&#160;:&#160;<a class="el" href="structComponent.html#a189e85308bcafbd95aed2dc741240d1b">Component</a></li>
+<li>readRepeatUnits()&#160;:&#160;<a class="el" href="structComponent.html#aabf0ff4a0e37053c66f80b6d58c70ea2">Component</a></li>
+<li>readRigidBodies()&#160;:&#160;<a class="el" href="structComponent.html#ae97775b34053167cb7d821a3b1b82ac1">Component</a></li>
+<li>rebuild()&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#ad0e34b8161928a90d29a156745971ce9">PolymerLinkTable</a></li>
+<li>rebuildAtomIndexOfTag()&#160;:&#160;<a class="el" href="structSystem.html#a71c7303793cdce60e8089b3f8c6e2326">System</a></li>
+<li>rebuildConfigurationDerivedState()&#160;:&#160;<a class="el" href="structSystem.html#adc6a6441ae85dc22acbe910e09df1048">System</a></li>
+<li>rebuildForFramework()&#160;:&#160;<a class="el" href="structSystem.html#a892fee833b0ed394a64fa1515ac08c60">System</a></li>
+<li>rebuiltCellList()&#160;:&#160;<a class="el" href="structSystem.html#aba7b729efcc457d0866a759edb4b0fe6">System</a></li>
 <li>reciprocalCutOffSquared&#160;:&#160;<a class="el" href="structForceField.html#ae3fbad7d30fb83e67871d2289b152aa1">ForceField</a></li>
 <li>reciprocalIntegerCutOffSquared&#160;:&#160;<a class="el" href="structForceField.html#a40d3d045bc2d53dc0a54b3e15fd45906">ForceField</a></li>
-<li>rejectOutofBound&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a8386a4b54930d1648490e1a380460bfe">TransitionMatrix</a></li>
-<li>repr()&#160;:&#160;<a class="el" href="structAtom.html#a8a9844a3ebd954c379f280af41a0ec6d">Atom</a>, <a class="el" href="structComponent.html#aeeda438752491b095b04b162f1d539ff">Component</a>, <a class="el" href="structForceField.html#a494c9f7585ee695ab581694e9a148da9">ForceField</a>, <a class="el" href="structFramework.html#a2607e53083250ade6622ac4486b3110e">Framework</a>, <a class="el" href="structMonteCarlo.html#a75ffe3d9c51f4c9522eaa3da3969df45">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#ab3fee2788e9314ab47fbc3338445674f">MonteCarloTransitionMatrix</a>, <a class="el" href="structPropertyLoading.html#a14aa84a5bc96dd0001f8c6ac92def504">PropertyLoading</a>, <a class="el" href="structRunningEnergy.html#a63b2b16a0448e43dc96abb1a72749dce">RunningEnergy</a></li>
-<li>rescaleWangLandauEvery&#160;:&#160;<a class="el" href="structInputReader.html#ad9070e5cdca89894bdda204cc7bdaf1a">InputReader</a>, <a class="el" href="structMolecularDynamics.html#a578a489e9d81c5088e5f61026caf5ec3">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#aeba53b20c72cd85d94fae50e8850680b">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#af99320f4ccb6a08e931a52f856b08747">MonteCarloTransitionMatrix</a></li>
+<li>reciprocalStrainTensor()&#160;:&#160;<a class="el" href="classPPPM.html#abfc2333a49e2080e6e0a8ebde56010ab">PPPM</a></li>
+<li>recoilGrowthMaximumRecoilLength&#160;:&#160;<a class="el" href="structForceFieldSettings.html#a74158ebffdf1b754175acb001e9dcd80">ForceFieldSettings</a></li>
+<li>recoilGrowthNumberOfTrialDirections&#160;:&#160;<a class="el" href="structForceFieldSettings.html#a448dc81f7ad09103671d887cfd1e9402">ForceFieldSettings</a></li>
+<li>recoilReferenceStepEnergies()&#160;:&#160;<a class="el" href="structComponent.html#aa22e7ef750a50c30d25e49d33f03c1cc">Component</a></li>
+<li>recomputeGradients()&#160;:&#160;<a class="el" href="structMolecularDynamicsSpatialDecomposition.html#a8c69bcb56800834a90849106902abbd5">MolecularDynamicsSpatialDecomposition</a></li>
+<li>recomputeLnPiAndBias()&#160;:&#160;<a class="el" href="structTransitionMatrix.html#aabf05118ab89dbb5b9352dbf4fd1b5fd">TransitionMatrix</a></li>
+<li>reconcileDegreesOfFreedom()&#160;:&#160;<a class="el" href="structSystem.html#ae019b822121e1d88d5a1ffc4c386f74e">System</a></li>
+<li>record()&#160;:&#160;<a class="el" href="structMCCellList.html#a2759dfc7cc581713ba432eead7d16ba1">MCCellList</a></li>
+<li>recordAcceptedSwap()&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#a1ff3592db74d8da56b8b9884b4e5bc30">ReplicaRoundTrips</a></li>
+<li>reducedCoordinate()&#160;:&#160;<a class="el" href="structDcTSTBarrier.html#a9a81f92890c66da39ea4f3d36f020ed9">DcTSTBarrier</a></li>
+<li>reduceMeshes()&#160;:&#160;<a class="el" href="classPPPM.html#a65f4c5336af293a3fc13c8b950e7e44c">PPPM</a></li>
+<li>ref()&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1Layout.html#a5f8c3e5d37fe277048cbde7661fa6ef0">PolymerLinkTable::Layout</a></li>
+<li>referenceEnergy&#160;:&#160;<a class="el" href="structSystem.html#a856b057a792e22e86ec487abf8497800">System</a></li>
+<li>referencePressure&#160;:&#160;<a class="el" href="structParallelTMMC.html#acfde976d682c098c3e2d71e425442562">ParallelTMMC</a></li>
+<li>referenceSeconds&#160;:&#160;<a class="el" href="structSpatialDecompositionForceEngine_1_1Validation.html#afe9f316f4ecb5580f7457d38e592a5f9">SpatialDecompositionForceEngine::Validation</a></li>
+<li>refLinkEnd&#160;:&#160;<a class="el" href="structPolymerOverlayTopology.html#a9ba5f69ffcd14c00d14b2904fd3f558c">PolymerOverlayTopology</a></li>
+<li>refreshHostState()&#160;:&#160;<a class="el" href="structMolecularDynamicsSpatialDecomposition.html#a388f4f50c461b33b05bff2d332b419a9">MolecularDynamicsSpatialDecomposition</a></li>
+<li>refreshPositions()&#160;:&#160;<a class="el" href="classClusterPairKernel.html#a8d1df6a85ceaeb26a814d4f8259ac4ef">ClusterPairKernel&lt; Real &gt;</a></li>
+<li>refreshPositionsAndCheck()&#160;:&#160;<a class="el" href="structCellList.html#afea3e8aa34b22dbddb84a27b6d1a4b25">CellList</a></li>
+<li>refreshStoredEwaldStructureFactors()&#160;:&#160;<a class="el" href="structSystem.html#ad3065e5765496db197e4bdd4f9ddc54e">System</a></li>
+<li>refs&#160;:&#160;<a class="el" href="structPolymerOverlayTopology.html#a76327e552d7a3d767fddfeb7234cfee3">PolymerOverlayTopology</a></li>
+<li>refStart&#160;:&#160;<a class="el" href="structPolymerOverlayTopology.html#af42bbf8496a54c71b8162cfb0aa57655">PolymerOverlayTopology</a></li>
+<li>refusePolarizationWithMobileFramework()&#160;:&#160;<a class="el" href="structSystem.html#a817411d404b3dbe8900dd4ea12aa5fac">System</a></li>
+<li>refZ&#160;:&#160;<a class="el" href="structCellList.html#a3e13091967c5810860bc438550d35263">CellList</a></li>
+<li>regenerateAtoms()&#160;:&#160;<a class="el" href="structFragment.html#a8d9468a3c2807e1784a2e34647877216">Fragment</a></li>
+<li>regenerateFragmentAtoms()&#160;:&#160;<a class="el" href="structComponent.html#afb6669845cc190aed9058c6e17be75fb">Component</a></li>
+<li>regenerateVanDerWaalsImageList()&#160;:&#160;<a class="el" href="structFramework.html#a295151e361decd03d6ae7642f521c361">Framework</a></li>
+<li>reinsertionInPlaneMove()&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST.html#a66343edef391aac0eb7859b35465e5fb">DynamicallyCorrectedTST</a></li>
+<li>reinsertionInPlaneProbability&#160;:&#160;<a class="el" href="structDcTSTSettings.html#abd9d75e940e1e7bab45f3e1cdf48edd3">DcTSTSettings</a></li>
+<li>reinsertionTaggedProbability&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#acd48d911275513f95bec3df37e57316b">DcTSTFreeEnergySettings</a></li>
+<li>rejectedByOccupancy&#160;:&#160;<a class="el" href="structDcTSTWindowAccumulator.html#a97beda3f198074cba069f79f58e28a26">DcTSTWindowAccumulator</a></li>
+<li>rejectedByRange&#160;:&#160;<a class="el" href="structDcTSTWindowAccumulator.html#a8eea01f182d8d86fa8c97d1bf495db62">DcTSTWindowAccumulator</a></li>
+<li>rejectedMoves&#160;:&#160;<a class="el" href="structDcTSTOccupancyState.html#aaa5dc82d2c5c87650dd6dcf807beddcb">DcTSTOccupancyState</a></li>
+<li>rejectedTaggedMoves&#160;:&#160;<a class="el" href="structDcTSTOccupancyState.html#a17068756ea57fd615fc037a1cfa9c289">DcTSTOccupancyState</a></li>
+<li>rejectOutOfBound&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a2f54f8d9a8305cef015a734111ecd15b">TransitionMatrix</a></li>
+<li>relativeError&#160;:&#160;<a class="el" href="structComponent_1_1IdealGasRosenbluthWeightEstimate.html#a5ed9fafa9587f9f225824264aa22c5b2">Component::IdealGasRosenbluthWeightEstimate</a></li>
+<li>relativePrecision&#160;:&#160;<a class="el" href="structNLDFTParameters.html#a6c26e289ca16c72908ef30982fc89d7e">NLDFTParameters</a></li>
+<li>relaxationSteps&#160;:&#160;<a class="el" href="structPolymerizationSettings.html#a5cfa8e200e22314137f4439ab71c5c78">PolymerizationSettings</a>, <a class="el" href="structPolymerLinkTable.html#a7d26fd0609de1a48ee19c5008dd864d5">PolymerLinkTable</a></li>
+<li>relaxationTimes()&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction.html#ab57e3003671ad100a6d86bfe7757800a">PropertyEndToEndAutoCorrelationFunction</a></li>
+<li>removeAtomFromTailCorrectionCounts()&#160;:&#160;<a class="el" href="structSystem.html#a473ec5713e9ec613fd13cacc7b80dc35">System</a></li>
+<li>removeLink()&#160;:&#160;<a class="el" href="structCrossLinkTable.html#a7f3e296c85aa0112e04e027722c9887a">CrossLinkTable</a></li>
+<li>replica&#160;:&#160;<a class="el" href="structDcTSTWindow.html#ae1efea6a10e5447898f64f0efb53afbb">DcTSTWindow</a></li>
+<li>replicaIndex()&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#af1c4006e8a07e34df6f81fd4a7b07782">HyperParallelTempering</a>, <a class="el" href="structReweightedHistogram.html#a3f9133caeb6770d8d64fff32173455ab">ReweightedHistogram</a></li>
+<li>replicaJsonFileNames&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#a854343627a554101a7e3232df99b231b">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#a0aa172c17db7503c1284e4ba37090f99">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#adb8b96f85d9e1a7caac5ccdf15d9db62">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#ad982e7c24ce725c3bb11c89101223963">ParallelThermodynamicIntegration</a>, <a class="el" href="structReweightedHistogram.html#a9edb156add520d9a4b6e50ce7af9eec1">ReweightedHistogram</a></li>
+<li>replicaJsons&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#a2cc26a3be180a7901ac3eacbd60f6cb8">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#a047c602b118272b57c6f25b3f09bf8a2">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#a1038978fdd47f4cc80ee23e616187e0e">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a497a3238f032221829dccbaa7e920e36">ParallelThermodynamicIntegration</a>, <a class="el" href="structReweightedHistogram.html#abcb4a7d1d2bb4f30e5f28ef24b8f0fc6">ReweightedHistogram</a></li>
+<li>replicaStreams&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#a680fb331210041d7770301dbc132e69c">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#a29af5568762d4acd9b19f93a61801580">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#ae98504695f8858e8d4e5845c8f3d4baf">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a7c0726e3dfb57e5c757fc6790a17675f">ParallelThermodynamicIntegration</a>, <a class="el" href="structReweightedHistogram.html#afd973d3af856a58d370b51352a191d1f">ReweightedHistogram</a></li>
+<li>reportedAccepted&#160;:&#160;<a class="el" href="structMoveStatistics.html#ac6a35996f5e1f2bc23da6af37f777ec0">MoveStatistics&lt; T &gt;</a></li>
+<li>reportedConstructed&#160;:&#160;<a class="el" href="structMoveStatistics.html#a6e33336cf7f26eb0fe9f5f84f5d3cef5">MoveStatistics&lt; T &gt;</a></li>
+<li>reportedCounts&#160;:&#160;<a class="el" href="structMoveStatistics.html#a4affdcf112dd0abcffd8c0f501a0f2da">MoveStatistics&lt; T &gt;</a></li>
+<li>repr()&#160;:&#160;<a class="el" href="structAtom.html#a8a9844a3ebd954c379f280af41a0ec6d">Atom</a>, <a class="el" href="structForceField.html#a494c9f7585ee695ab581694e9a148da9">ForceField</a>, <a class="el" href="structFramework.html#a2607e53083250ade6622ac4486b3110e">Framework</a>, <a class="el" href="structMonteCarlo.html#a75ffe3d9c51f4c9522eaa3da3969df45">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#ab3fee2788e9314ab47fbc3338445674f">MonteCarloTransitionMatrix</a>, <a class="el" href="structPropertyLoading.html#a14aa84a5bc96dd0001f8c6ac92def504">PropertyLoading</a>, <a class="el" href="structRunningEnergy.html#a63b2b16a0448e43dc96abb1a72749dce">RunningEnergy</a></li>
+<li>requireSupportedDynamicsConstraints()&#160;:&#160;<a class="el" href="structComponent.html#ab8f34236c8c564fb578cec698e2d808e">Component</a>, <a class="el" href="structSystem.html#ae163ab6c4c4c23f88a5fbc8c51ca7bb3">System</a></li>
+<li>requireSupportedFrameworkDynamicsConstraints()&#160;:&#160;<a class="el" href="structSystem.html#ab3db83a64cdd867bd97d2f3c66f44a62">System</a></li>
+<li>rescaleSoluteCharges()&#160;:&#160;<a class="el" href="structSystem.html#a13866354e678ebbf27720b48b8135772">System</a></li>
+<li>rescaleWangLandauEvery&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#a708a1bec0883059c29742d42acf9b2ad">HyperParallelTempering</a>, <a class="el" href="structInputReader.html#ad9070e5cdca89894bdda204cc7bdaf1a">InputReader</a>, <a class="el" href="structMolecularDynamics.html#a578a489e9d81c5088e5f61026caf5ec3">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#aeba53b20c72cd85d94fae50e8850680b">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#af99320f4ccb6a08e931a52f856b08747">MonteCarloTransitionMatrix</a>, <a class="el" href="structParallelTempering.html#af2d466eb0c87a595e4a1cf3bfe289032">ParallelTempering</a>, <a class="el" href="structParallelTMMC.html#ae956efce10189be2bba72d3d202cd386">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a5254d9f92566279244b14744581deb18">ReweightedHistogram</a>, <a class="el" href="structSimulationSchedule.html#a8c1301b8409538dd9ca15cfde61b4cb2">SimulationSchedule</a></li>
+<li>reserveWaveVectors()&#160;:&#160;<a class="el" href="structEwaldStructureFactor.html#a76dc1fc8ee3600aa22afe3036e9b4fc4">EwaldStructureFactor</a></li>
+<li>resetAtomTags()&#160;:&#160;<a class="el" href="structSystem.html#a7da8aa814c8ff50b7403d64082bf746a">System</a></li>
+<li>resetBlock()&#160;:&#160;<a class="el" href="structCIFReader.html#ac1e0c8ed359b0ae2ff94943b8432338b">CIFReader</a></li>
+<li>resetConservedEnergyBookkeeping()&#160;:&#160;<a class="el" href="structSystem.html#af97b0de49e092326ac0929e2e31d2614">System</a></li>
+<li>resetWork()&#160;:&#160;<a class="el" href="classWorkerTeam.html#a8fb5dbbb360ae90229789739dd2bc9db">WorkerTeam</a></li>
+<li>resident&#160;:&#160;<a class="el" href="structSpatialDecompositionSettings.html#a324027c67e8b8bb59648a055e7421717">SpatialDecompositionSettings</a></li>
+<li>residentVelocityVerlet()&#160;:&#160;<a class="el" href="classForceEngine.html#a14678e900fe7ccf8a7ecd6867e43081b">ForceEngine</a>, <a class="el" href="classSpatialDecompositionForceEngine.html#a9a87e0b803612ddee7fba76d75124a54">SpatialDecompositionForceEngine</a></li>
+<li>resize()&#160;:&#160;<a class="el" href="structBlockAverage.html#a7152685bef397ff79a479a52580165ce">BlockAverage&lt; Sample &gt;</a></li>
+<li>resolve()&#160;:&#160;<a class="el" href="structPolymerTemplates.html#a1fe3d780dcbb06103481fd1db289ef0e">PolymerTemplates</a>, <a class="el" href="structReactionScheme.html#a8ccb52ad4078a894c8fc9f5c4fd1d72a">ReactionScheme</a></li>
 <li>restartFromBinary&#160;:&#160;<a class="el" href="structInputReader.html#a54f00f8196189df3d6d521ec170dbdbd">InputReader</a></li>
 <li>restartFromBinaryFileName&#160;:&#160;<a class="el" href="structInputReader.html#a122bf608cfc062bb076bf6adb6d4daed">InputReader</a></li>
+<li>restrained&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1StereoStatistics.html#ab28267361b8419db79a90b49fc538c3d">PolymerLinkTable::StereoStatistics</a></li>
+<li>result()&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction.html#a6760abcda36649563507bf0c4afefeaa">PropertyEndToEndAutoCorrelationFunction</a>, <a class="el" href="structPropertyEnergyHistogram.html#a49a77259dc7e3f51f81813ec4d46c734">PropertyEnergyHistogram</a>, <a class="el" href="structPropertyEnthalpy.html#aed0489d2a45c2445a669892fc487c5a5">PropertyEnthalpy</a>, <a class="el" href="structPropertyRadialDistributionFunction.html#a8acd30d26d049ca29adb787833d4c22b">PropertyRadialDistributionFunction</a></li>
+<li>retype&#160;:&#160;<a class="el" href="structReactionRule_1_1Product.html#aeea972492affce5918e66334d3e8c0c0">ReactionRule::Product</a>, <a class="el" href="structReactionRule.html#ac666332590fd1567156aad054d329ce9">ReactionRule</a></li>
+<li>retyped&#160;:&#160;<a class="el" href="structPolymerization_1_1ReactionEvent.html#a760bd42f467a5746049ae58d57cc9cd5">Polymerization::ReactionEvent</a></li>
+<li>retypings&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a4254c34833e2dcde1321c7153519b3dc">PolymerLinkTable</a></li>
 <li>reverse_lnpi&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a5fc3239b0df1dc3818c7d4754e1c6c77">TransitionMatrix</a></li>
+<li>revokeAccepted()&#160;:&#160;<a class="el" href="structMCMoveStatistics.html#add1edf83918f5d133ae98a47fb905176">MCMoveStatistics</a></li>
+<li>ReweightedHistogram()&#160;:&#160;<a class="el" href="structReweightedHistogram.html#abf86fa24309e1e2a676e9f7a1d48433f">ReweightedHistogram</a></li>
+<li>reweightedIsotherms&#160;:&#160;<a class="el" href="structParallelTMMC.html#a7e96ff979a927962eef2616601504881">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a04396bac3c3ed0368baa7d449b0c3a42">ReweightedHistogram</a></li>
+<li>reweightedMoleculeCountMeanAndVariance()&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a9befe4f5d911bb78a24bceb58b9405b4">TransitionMatrix</a></li>
+<li>reweightingLogNormalization&#160;:&#160;<a class="el" href="structReweightedHistogram.html#aafa18d85b92c578b381edf28eff33923">ReweightedHistogram</a></li>
+<li>reweightingNumberOfPressures&#160;:&#160;<a class="el" href="structInputReader.html#abea91ea84c1a4ac65030c2ed1b76c00b">InputReader</a>, <a class="el" href="structParallelTMMC.html#a7381a029266067f09c57b95a36ff46e3">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a32ff77c3d0ad5cda78ed09dede121de6">ReweightedHistogram</a></li>
+<li>reweightingNumberOfPressuresSpecified&#160;:&#160;<a class="el" href="structInputReader.html#aaae139a93cf786231ce9a193a38132e1">InputReader</a></li>
+<li>reweightingPressureRange&#160;:&#160;<a class="el" href="structInputReader.html#a335b7ba309e0238428b5a417fba1bb46">InputReader</a>, <a class="el" href="structParallelTMMC.html#a3b80e68ea6dade1b440e54209205a9f2">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a0bdbf39b6448c7b155802c20d7b04efd">ReweightedHistogram</a></li>
+<li>reweightingSamples&#160;:&#160;<a class="el" href="structReweightedHistogram.html#a81fc68becfb0fc8a2665237f012c155b">ReweightedHistogram</a></li>
+<li>reweightingTemperatures&#160;:&#160;<a class="el" href="structInputReader.html#abcc293b3a478c9f0ea1a39d583f19bb2">InputReader</a>, <a class="el" href="structReweightedHistogram.html#ad49f1e7be542ba147e0d185d8cd250da">ReweightedHistogram</a></li>
 <li>rezeroAfterInitialization&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a22fb6652938f1ca85b2eea68b251fcb3">TransitionMatrix</a></li>
 <li>rigid&#160;:&#160;<a class="el" href="structComponent.html#a205d5610646701fbcb47d58cee3848be">Component</a>, <a class="el" href="structFramework.html#ac6a05f3fff8f8d164856ccb55e15a3eb">Framework</a></li>
+<li>rigidBodies()&#160;:&#160;<a class="el" href="classMinimizationDofLayout.html#a98d993e8d276328b6a1b61114ea2fbed">MinimizationDofLayout</a></li>
+<li>rigidFragmentContaining()&#160;:&#160;<a class="el" href="structComponent.html#a867c39873803dd48eaf2a868c68c619d">Component</a></li>
+<li>rigidFragmentCount&#160;:&#160;<a class="el" href="structFragmentGraph.html#afa78a14fc856a1c07dd8e33aa31e73ec">FragmentGraph</a></li>
+<li>rigidFragmentIndices()&#160;:&#160;<a class="el" href="structFragmentGraph.html#a8482b525bd932b9001da1d9792fc001e">FragmentGraph</a></li>
+<li>roles()&#160;:&#160;<a class="el" href="structReactiveGroup.html#a9c22f39de8b31152ab8d0fdc753c68b0">ReactiveGroup</a></li>
+<li>rootFragment&#160;:&#160;<a class="el" href="structFragmentGraph.html#ac004dae920b4602a8f1f04662bdd384e">FragmentGraph</a></li>
 <li>rotate()&#160;:&#160;<a class="el" href="structComponent.html#ab80dadfd183a4b54c7d63a4309169c1f">Component</a></li>
+<li>rotated()&#160;:&#160;<a class="el" href="structSimulationBox.html#a57be22d167e63b451c857456cd9a5958">SimulationBox</a></li>
+<li>rotatedAtoms&#160;:&#160;<a class="el" href="structComponent_1_1CrankshaftUnit.html#ac11c5635906b03ee000c42035597f903">Component::CrankshaftUnit</a>, <a class="el" href="structComponent_1_1PivotBond.html#aae00baac95b1c06b64f53e2954e484e3">Component::PivotBond</a></li>
 <li>rotatePositions()&#160;:&#160;<a class="el" href="structComponent.html#a4844eea9d6cb81693bf406896cb4b212">Component</a></li>
-<li>rotationalDegreesOfFreedom&#160;:&#160;<a class="el" href="structComponent.html#a79e47df34566ee1922e4f542ef80ad3d">Component</a>, <a class="el" href="structThermostat.html#ad3b103c978abfdfb6604e238412228a3">Thermostat</a></li>
+<li>rotationalDegreesOfFreedom&#160;:&#160;<a class="el" href="structComponent.html#a79e47df34566ee1922e4f542ef80ad3d">Component</a>, <a class="el" href="structFragment.html#a465671aca324e94fbd94dfd40e8a083b">Fragment</a>, <a class="el" href="structThermostat.html#ad3b103c978abfdfb6604e238412228a3">Thermostat</a></li>
 <li>rotationalKineticEnergy&#160;:&#160;<a class="el" href="structRunningEnergy.html#a52e9488faa6805d564a6969f4f575162">RunningEnergy</a></li>
-<li>run()&#160;:&#160;<a class="el" href="structMolecularDynamics.html#ab7ded600796e05067ce5f7ef8b5cad12">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#ab35b1dd4d6273a1eaf09057585b83f34">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#ad81b926eb0b0271c7226e4679127c34f">MonteCarloTransitionMatrix</a></li>
+<li>roundTrips&#160;:&#160;<a class="el" href="structParallelTempering.html#a2f95f8e02f9b7c9683f08a787fe00d8c">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#aa2a5d0e436c14e42dd8c3946df2354fa">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structReplicaRoundTrips.html#a919de6286dafed3650b440b81fe451a3">ReplicaRoundTrips</a></li>
+<li>roundTripsPerWalker&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#aac209526b0192bc3866bde917437428b">ReplicaRoundTrips</a></li>
+<li>roundTripSweepsTotal&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#a57f4cc67605f5806eab099fca2164e7a">ReplicaRoundTrips</a></li>
+<li>rSquared&#160;:&#160;<a class="el" href="structNitrogenBETPreIsothermFit.html#a25decb98f8cfa931b67dd5c33089270f">NitrogenBETPreIsothermFit</a></li>
+<li>rule&#160;:&#160;<a class="el" href="structPolymerization_1_1ReactionEvent.html#aa965c662648b60b911704e07c51836c0">Polymerization::ReactionEvent</a></li>
+<li>run()&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#ab95b8aa05aefe9392d5a21da7b9a73ca">HyperParallelTempering</a>, <a class="el" href="structMolecularDynamics.html#ab7ded600796e05067ce5f7ef8b5cad12">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#ab35b1dd4d6273a1eaf09057585b83f34">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#ad81b926eb0b0271c7226e4679127c34f">MonteCarloTransitionMatrix</a>, <a class="el" href="structParallelTempering.html#a8f9df8d367d0addc9e0e277d519dac9c">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#aab44dcd7e0ecea4ce7a0789605b41165">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#acb06799947c4aa445c8aa1a4734fa9a9">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#ada8efa617f975203fd5aa3609b320082">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#ac375257931f1dd57991df79627cbea44">ReweightedHistogram</a>, <a class="el" href="structThermodynamicIntegration.html#a670f2a9c185bfd21b5ed97807bff3fc7">ThermodynamicIntegration</a>, <a class="el" href="classWorkerTeam.html#a9256eb266bc4b53d2d7522e8682242ac">WorkerTeam</a></li>
 <li>RunningEnergy()&#160;:&#160;<a class="el" href="structRunningEnergy.html#af1c7c23a728c65fa03e6e7c3cb902a15">RunningEnergy</a></li>
+<li>runOnTeam()&#160;:&#160;<a class="el" href="classForceEngine.html#a87d51ca53645d44b092799c1b853dbcc">ForceEngine</a>, <a class="el" href="classSpatialDecompositionForceEngine.html#a38e6932cd48fa4136e519bb5fee4ce9b">SpatialDecompositionForceEngine</a></li>
+<li>runStage()&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#a713835a6ea7af2e2163d72e39921bd29">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#af4d848a589d97e8c271d71643b8a0316">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#aa9e26bcff034432fb1ba5ee1f4c980f4">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a9d98a9844d9daef23aeb19fdcb4617b4">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#adef98e8d9cc6eb4ab40ede701f30be98">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a27192dc9914061d16550a58dce53e9e1">ReweightedHistogram</a></li>
+<li>runSystemIndex&#160;:&#160;<a class="el" href="structMinimization.html#a354e1cab76accf66fe48dc32c8917a30">Minimization</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

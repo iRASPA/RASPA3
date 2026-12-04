@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -105,23 +105,34 @@ $(document).ready(function(){initNavTree('structVDWParameters.html',''); initRes
 
 <p>This is the complete list of members for <a class="el" href="structVDWParameters.html">VDWParameters</a>, including all inherited members.</p>
 <table class="directory">
-  <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#a51c2fdd5337469f900c68283ff80b0db">computeShiftAtCutOff</a>(double cutOff)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
-  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&lt;&lt;</b> (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
-  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator==</b>(const VDWParameters &amp;other) const (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
-  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#a9f272ae402d2d034b38a80653b68f0a5">computeDerivedParameters</a>(double cutOff, double temperature, double switchingDistance=0.0)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#a51c2fdd5337469f900c68283ff80b0db">computeShiftAtCutOff</a>(double cutOff)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#aa2e8d49c88215210333ae8ff08b4bf85">isLennardJonesForm</a>(Type type)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span><span class="mlabel">static</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#a6b00c2784153fb8c720feca33b73c17a">isLennardJonesTwelveSix</a>() const</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#a3e4b91b0d9d455d45c9c594747f2f48e">lennardJonesEnergy</a>(double rr) const</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#a1b150da42bbe25e0af97fa7115de6bb5">nameOfType</a>(Type type)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">static</span></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&lt;&lt;</b> (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
+  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator==</b>(const VDWParameters &amp;other) const (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#adc6df5650819797d75e9382e7cc57f5e">parameterMetadata</a>(Type type)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">static</span></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#a05e3e11308300108efba38e3f4253cca">parameters</a></td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#aa7cae2823cadf48a8d1e41a35ca3865c">parameters2</a></td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#ae71adee23ee30ba83e548f53ef407309">potentialEnergyAtFullCoupling</a>(double rr) const</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#a8168b5082ec11581f71edd1f2f2a6a2e">radialDerivativeAtFullCoupling</a>(double r) const</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#aefc65003aadd9e9256199cb4ec79daf9">scaleEnergy</a>(double factor)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#a81e69d7fa0202408c0a6f4b7b0eb14e1">shift</a></td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>sizeParameter</b>() const (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>strengthParameter</b>() const (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#a603f7d139f5856459cb1797ea18df345">stringToEnum</a>(std::string interactionType)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">static</span></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#a34d08cbdb5374a58575ed614b87b8959">tailCorrectionEnergy</a></td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#ae74e71db7b1edee79e9aeb72538b6fb3">tailCorrectionPressure</a></td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a> enum name</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#a167050a393d859b40ff3e14aaa929c57">type</a></td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#a167050a393d859b40ff3e14aaa929c57">type</a></td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">Type</a> enum name</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#aa1083faddfaf32d3fd6162558559dee4">VDWParameters</a>()</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>VDWParameters</b>(double4 parameters, double shift, double tailCorrectionEnergy, double tailCorrectionPressure, Type type) (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#a79da6a5e4487589e697a4365a68d7bba">VDWParameters</a>(double epsilon, double sigma)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>VDWParameters</b>(double epsilon, double sigma, Type type) (defined in <a class="el" href="structVDWParameters.html">VDWParameters</a>)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structVDWParameters.html#a8c52b738cfdf7ed7a344690cb8edb18c">VDWParameters</a>(Type type, const std::vector&lt; double &gt; &amp;values)</td><td class="entry"><a class="el" href="structVDWParameters.html">VDWParameters</a></td><td class="entry"></td></tr>
 </table></div><!-- contents -->
 </div><!-- doc-content -->
 <!-- start footer part -->

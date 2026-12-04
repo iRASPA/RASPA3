@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,8 +101,6 @@ $(document).ready(function(){initNavTree('module_van__der__waals__potential.html
 <div class="header">
   <div class="summary">
 <a href="#classes">Classes</a> &#124;
-<a href="#enum-members">Enumerations</a> &#124;
-<a href="#var-members">Variables</a> &#124;
 <a href="#files">Files</a>  </div>
   <div class="headertitle"><div class="title">van_der_waals_potential Module Reference</div></div>
 </div><!--header-->
@@ -111,21 +109,8 @@ $(document).ready(function(){initNavTree('module_van__der__waals__potential.html
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
 Classes</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVanDerWaalsPotential.html">VanDerWaalsPotential</a></td></tr>
-<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Represents a vanDerWaals potential between two particles.  <a href="structVanDerWaalsPotential.html#details">More...</a><br /></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">An explicit intramolecular van der Waals pair term.  <a href="structVanDerWaalsPotential.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
-</table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="enum-members" name="enum-members"></a>
-Enumerations</h2></td></tr>
-<tr class="memitem:ab431d081042a1e1f3d14fe12f036b53b" id="r_ab431d081042a1e1f3d14fe12f036b53b"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><b>VanDerWaalsType</b> : std::size_t { <b>LennardJones</b> = 0
- }</td></tr>
-<tr class="memdesc:ab431d081042a1e1f3d14fe12f036b53b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Enumeration of different vanDerWaals types.  <a href="van__der__waals__potential_8ixx.html#ab431d081042a1e1f3d14fe12f036b53b">More...</a><br /></td></tr>
-<tr class="separator:ab431d081042a1e1f3d14fe12f036b53b"><td class="memSeparator" colspan="2">&#160;</td></tr>
-</table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="var-members" name="var-members"></a>
-Variables</h2></td></tr>
-<tr class="memitem:a16bdaea6dded2a2360891d4bab989ebc" id="r_a16bdaea6dded2a2360891d4bab989ebc"><td class="memItemLeft" align="right" valign="top">const std::size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="van__der__waals__potential_8ixx.html#a16bdaea6dded2a2360891d4bab989ebc">maximumNumberOfVanDerWaalsParameters</a> {4}</td></tr>
-<tr class="memdesc:a16bdaea6dded2a2360891d4bab989ebc"><td class="mdescLeft">&#160;</td><td class="mdescRight">Maximum number of parameters allowed for vanDerWaals potentials.  <br /></td></tr>
-<tr class="separator:a16bdaea6dded2a2360891d4bab989ebc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

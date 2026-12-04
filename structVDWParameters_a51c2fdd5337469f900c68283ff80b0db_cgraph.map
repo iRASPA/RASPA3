@@ -1,0 +1,5 @@
+<map id="VDWParameters::computeShiftAtCutOff" name="VDWParameters::computeShiftAtCutOff">
+<area shape="rect" id="Node000001" title="Computes the potential energy shift at the cutoff distance." alt="" coords="5,5,228,45"/>
+<area shape="rect" id="Node000002" href="$structVDWParameters.html#ae71adee23ee30ba83e548f53ef407309" title="The unshifted potential energy at full coupling (lambda = 1)." alt="" coords="276,5,471,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="228,23,262,23,262,28,228,28"/>
+</map>

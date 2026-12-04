@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,22 +101,35 @@ $(document).ready(function(){initNavTree('structPropertyGibbsWidom.html',''); in
 <div class="header">
   <div class="summary">
 <a href="#pub-methods">Public Member Functions</a> &#124;
+<a href="#pub-static-methods">Static Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
 <a href="structPropertyGibbsWidom-members.html">List of all members</a>  </div>
   <div class="headertitle"><div class="title">PropertyGibbsWidom Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_property__gibbs__widom.html">property_gibbs_widom</a></div></div></div>
 </div><!--header-->
 <div class="contents">
+
+<p>Gibbs-ensemble Widom-insertion statistics.  
+ <a href="structPropertyGibbsWidom.html#details">More...</a></p>
 <div class="dynheader">
 Collaboration diagram for PropertyGibbsWidom:</div>
 <div class="dyncontent">
 <div class="center"><img src="structPropertyGibbsWidom__coll__graph.png" border="0" usemap="#aPropertyGibbsWidom_coll__map" alt="Collaboration graph"/></div>
 <map name="aPropertyGibbsWidom_coll__map" id="aPropertyGibbsWidom_coll__map">
-<area shape="rect" title=" " alt="" coords="456,45,616,70"/>
+<area shape="rect" title="Gibbs&#45;ensemble Widom&#45;insertion statistics." alt="" coords="809,103,969,129"/>
+<area shape="rect" href="structBlockAverage.html" title=" " alt="" coords="391,58,577,83"/>
+<area shape="poly" title=" " alt="" coords="590,80,810,104,809,110,590,85"/>
 <area shape="rect" title=" " alt="" coords="22,5,185,45"/>
-<area shape="poly" title=" " alt="" coords="199,30,456,49,456,54,198,35"/>
-<area shape="rect" title=" " alt="" coords="5,69,201,109"/>
-<area shape="poly" title=" " alt="" coords="215,82,432,68,455,66,456,71,432,73,215,88"/>
+<area shape="poly" title=" " alt="" coords="199,34,392,57,391,62,198,39"/>
+<area shape="rect" title=" " alt="" coords="10,85,197,110"/>
+<area shape="poly" title=" " alt="" coords="210,87,391,74,391,80,211,93"/>
+<area shape="rect" href="structBlockAverage.html" title=" " alt="" coords="375,127,593,153"/>
+<area shape="poly" title=" " alt="" coords="211,107,375,125,374,130,210,112"/>
+<area shape="poly" title=" " alt="" coords="607,141,695,139,785,133,832,126,833,131,786,139,695,145,607,146"/>
+<area shape="rect" href="structWidomData.html" title=" " alt="" coords="54,149,153,174"/>
+<area shape="poly" title=" " alt="" coords="166,161,254,161,350,157,411,150,412,155,351,163,254,167,166,166"/>
+<area shape="rect" title=" " alt="" coords="5,199,201,239"/>
+<area shape="poly" title=" " alt="" coords="215,206,282,196,350,183,403,167,450,150,452,155,405,172,351,188,283,201,216,211"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -143,6 +156,14 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedRosenbluthW
 <tr class="memitem:a3da9efbc1a1b9066218f71b16eec4026" id="r_a3da9efbc1a1b9066218f71b16eec4026"><td class="memItemLeft" align="right" valign="top"><a id="a3da9efbc1a1b9066218f71b16eec4026" name="a3da9efbc1a1b9066218f71b16eec4026"></a>
 std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>result</b> () const</td></tr>
 <tr class="separator:a3da9efbc1a1b9066218f71b16eec4026"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aab3f27d2759115803b6e7b4eb10589fb" id="r_aab3f27d2759115803b6e7b4eb10589fb"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyGibbsWidom.html#aab3f27d2759115803b6e7b4eb10589fb">henryVolumeWeight</a> (std::size_t blockIndex, double volume) const</td></tr>
+<tr class="separator:aab3f27d2759115803b6e7b4eb10589fb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5a2ff148cb8438cbb6cd4b7b1b170d3a" id="r_a5a2ff148cb8438cbb6cd4b7b1b170d3a"><td class="memItemLeft" align="right" valign="top"><a id="a5a2ff148cb8438cbb6cd4b7b1b170d3a" name="a5a2ff148cb8438cbb6cd4b7b1b170d3a"></a>
+std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>henryVolumeWeightResult</b> (double volume) const</td></tr>
+<tr class="separator:a5a2ff148cb8438cbb6cd4b7b1b170d3a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae12db7f3698f3b7f96147a2fef34fc76" id="r_ae12db7f3698f3b7f96147a2fef34fc76"><td class="memItemLeft" align="right" valign="top"><a id="ae12db7f3698f3b7f96147a2fef34fc76" name="ae12db7f3698f3b7f96147a2fef34fc76"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>hasVolumeWeights</b> () const</td></tr>
+<tr class="separator:ae12db7f3698f3b7f96147a2fef34fc76"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa2c6428df0c20dd9bebdceab7ca9c58f" id="r_aa2c6428df0c20dd9bebdceab7ca9c58f"><td class="memItemLeft" align="right" valign="top"><a id="aa2c6428df0c20dd9bebdceab7ca9c58f" name="aa2c6428df0c20dd9bebdceab7ca9c58f"></a>
 <a class="el" href="structWidomData.html">WidomData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>averagedChemicalPotential</b> (double beta) const</td></tr>
 <tr class="separator:aa2c6428df0c20dd9bebdceab7ca9c58f"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -151,6 +172,7 @@ std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bot
 <tr class="separator:a0ac3e3ae6f79c464717156823478ccea"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af25397111ea0e6ab1cc0a088811a8764" id="r_af25397111ea0e6ab1cc0a088811a8764"><td class="memItemLeft" align="right" valign="top"><a id="af25397111ea0e6ab1cc0a088811a8764" name="af25397111ea0e6ab1cc0a088811a8764"></a>
 std::pair&lt; <a class="el" href="structWidomData.html">WidomData</a>, <a class="el" href="structWidomData.html">WidomData</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>chemicalPotentialResult</b> (double beta) const</td></tr>
+<tr class="memdesc:af25397111ea0e6ab1cc0a088811a8764"><td class="mdescLeft">&#160;</td><td class="mdescRight">Each term from the blocks where it is defined (their zero stand-in was mixed into the error). <br /></td></tr>
 <tr class="separator:af25397111ea0e6ab1cc0a088811a8764"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0ba21fb8760468c64edc613533c00e65" id="r_a0ba21fb8760468c64edc613533c00e65"><td class="memItemLeft" align="right" valign="top"><a id="a0ba21fb8760468c64edc613533c00e65" name="a0ba21fb8760468c64edc613533c00e65"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedFugacity</b> (double beta) const</td></tr>
@@ -162,20 +184,33 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedFugacity</b
 std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>fugacityResult</b> (double beta) const</td></tr>
 <tr class="separator:a4ce63936f3660751f6188aa25c0e325e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
+Static Public Member Functions</h2></td></tr>
+<tr class="memitem:a2e3da34762bffd1047374ccdeab3990a" id="r_a2e3da34762bffd1047374ccdeab3990a"><td class="memItemLeft" align="right" valign="top"><a id="a2e3da34762bffd1047374ccdeab3990a" name="a2e3da34762bffd1047374ccdeab3990a"></a>
+static <a class="el" href="structWidomData.html">WidomData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>chemicalPotentialTransform</b> (const <a class="el" href="structWidomData.html">WidomData</a> &amp;terms, double beta)</td></tr>
+<tr class="separator:a2e3da34762bffd1047374ccdeab3990a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a966ccaf9a2c106f5a0986ba031f5d73e" id="r_a966ccaf9a2c106f5a0986ba031f5d73e"><td class="memItemLeft" align="right" valign="top"><a id="a966ccaf9a2c106f5a0986ba031f5d73e" name="a966ccaf9a2c106f5a0986ba031f5d73e"></a>
+static double&#160;</td><td class="memItemRight" valign="bottom"><b>fugacityTransform</b> (const <a class="el" href="structWidomData.html">WidomData</a> &amp;terms, double beta)</td></tr>
+<tr class="separator:a966ccaf9a2c106f5a0986ba031f5d73e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:a6d2896c4d170b41d1176f381bf39bb12" id="r_a6d2896c4d170b41d1176f381bf39bb12"><td class="memItemLeft" align="right" valign="top"><a id="a6d2896c4d170b41d1176f381bf39bb12" name="a6d2896c4d170b41d1176f381bf39bb12"></a>
-std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {3}</td></tr>
 <tr class="separator:a6d2896c4d170b41d1176f381bf39bb12"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3673a0deb4bcd5153a61df8fe4cc6d09" id="r_a3673a0deb4bcd5153a61df8fe4cc6d09"><td class="memItemLeft" align="right" valign="top"><a id="a3673a0deb4bcd5153a61df8fe4cc6d09" name="a3673a0deb4bcd5153a61df8fe4cc6d09"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBlocks</b></td></tr>
 <tr class="separator:a3673a0deb4bcd5153a61df8fe4cc6d09"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a5a22886303881c899b8a8d162df362f0" id="r_a5a22886303881c899b8a8d162df362f0"><td class="memItemLeft" align="right" valign="top"><a id="a5a22886303881c899b8a8d162df362f0" name="a5a22886303881c899b8a8d162df362f0"></a>
-std::vector&lt; std::pair&lt; double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingRosenbluthWeight</b></td></tr>
-<tr class="separator:a5a22886303881c899b8a8d162df362f0"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aef093aed4b197d872c4f2c160296d36b" id="r_aef093aed4b197d872c4f2c160296d36b"><td class="memItemLeft" align="right" valign="top"><a id="aef093aed4b197d872c4f2c160296d36b" name="aef093aed4b197d872c4f2c160296d36b"></a>
-std::vector&lt; std::pair&lt; <a class="el" href="structWidomData.html">WidomData</a>, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingFugacity</b></td></tr>
-<tr class="separator:aef093aed4b197d872c4f2c160296d36b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a75bfb3411784b7b38e3af2a89e01367d" id="r_a75bfb3411784b7b38e3af2a89e01367d"><td class="memItemLeft" align="right" valign="top"><a id="a75bfb3411784b7b38e3af2a89e01367d" name="a75bfb3411784b7b38e3af2a89e01367d"></a>
+<a class="el" href="structBlockAverage.html">BlockAverage</a>&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>rosenbluthWeight</b></td></tr>
+<tr class="separator:a75bfb3411784b7b38e3af2a89e01367d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7c3d7d3678228062e73e65f74b838cd0" id="r_a7c3d7d3678228062e73e65f74b838cd0"><td class="memItemLeft" align="right" valign="top"><a id="a7c3d7d3678228062e73e65f74b838cd0" name="a7c3d7d3678228062e73e65f74b838cd0"></a>
+<a class="el" href="structBlockAverage.html">BlockAverage</a>&lt; <a class="el" href="structWidomData.html">WidomData</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>chemicalPotentialTerms</b></td></tr>
+<tr class="separator:a7c3d7d3678228062e73e65f74b838cd0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afb965e1c370becd97b3cfc3ed61609fe" id="r_afb965e1c370becd97b3cfc3ed61609fe"><td class="memItemLeft" align="right" valign="top"><a id="afb965e1c370becd97b3cfc3ed61609fe" name="afb965e1c370becd97b3cfc3ed61609fe"></a>
+<a class="el" href="structBlockAverage.html">BlockAverage</a>&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>volumeRosenbluthWeight</b></td></tr>
+<tr class="memdesc:afb965e1c370becd97b3cfc3ed61609fe"><td class="mdescLeft">&#160;</td><td class="mdescRight">V W, for the Henry coefficient of a fluctuating box. <br /></td></tr>
+<tr class="separator:afb965e1c370becd97b3cfc3ed61609fe"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -186,6 +221,59 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyGibbsWidom.html">PropertyGibbsWidom</a> &amp;w)</td></tr>
 <tr class="separator:adccd6072e838a0aad6fa264d035f8019"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
+<div class="textblock"><p>Gibbs-ensemble Widom-insertion statistics. </p>
+<p>Mirrors <a class="el" href="structPropertyWidom.html" title="Widom-insertion statistics: Rosenbluth weight, chemical potential and fugacity.">PropertyWidom</a>: the raw terms are the insertion weight and the density N / V of the fluctuating box, and the chemical potential and fugacity are non-linear functions of the averaged terms, propagated through <a class="el" href="structBlockAverage.html#a457bc83ad93f0a22ddd607cc15118dbe">BlockAverage::statistics()</a>. </p>
+</div><h2 class="groupheader">Member Function Documentation</h2>
+<a id="aab3f27d2759115803b6e7b4eb10589fb" name="aab3f27d2759115803b6e7b4eb10589fb"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aab3f27d2759115803b6e7b4eb10589fb">&#9670;&#160;</a></span>henryVolumeWeight()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">double PropertyGibbsWidom::henryVolumeWeight </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>blockIndex</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>volume</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>&lt;V W&gt; of a block: what the Henry coefficient of a box of fluctuating volume goes by. Without samples of it (a restart of an earlier version) the given volume times &lt;W&gt;. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyGibbsWidom_aab3f27d2759115803b6e7b4eb10589fb_cgraph.png" border="0" usemap="#astructPropertyGibbsWidom_aab3f27d2759115803b6e7b4eb10589fb_cgraph" alt=""/></div>
+<map name="astructPropertyGibbsWidom_aab3f27d2759115803b6e7b4eb10589fb_cgraph" id="astructPropertyGibbsWidom_aab3f27d2759115803b6e7b4eb10589fb_cgraph">
+<area shape="rect" title=" " alt="" coords="5,5,167,45"/>
+<area shape="rect" href="structBlockAverage.html#a00b8e1c74ebe78d7a8c5866982809d4e" title="Average of a single block." alt="" coords="215,13,395,38"/>
+<area shape="poly" title=" " alt="" coords="167,23,201,23,201,28,167,28"/>
+<area shape="rect" href="structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3" title=" " alt="" coords="443,13,605,38"/>
+<area shape="poly" title=" " alt="" coords="395,23,429,23,429,28,395,28"/>
+</map>
+</div>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>gibbs_widom.ixx</b></li>
 </ul>

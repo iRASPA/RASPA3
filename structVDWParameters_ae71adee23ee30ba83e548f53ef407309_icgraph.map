@@ -1,0 +1,5 @@
+<map id="VDWParameters::potentialEnergyAtFullCoupling" name="VDWParameters::potentialEnergyAtFullCoupling">
+<area shape="rect" id="Node000001" title="The unshifted potential energy at full coupling (lambda = 1)." alt="" coords="276,5,471,45"/>
+<area shape="rect" id="Node000002" href="$structVDWParameters.html#a51c2fdd5337469f900c68283ff80b0db" title="Computes the potential energy shift at the cutoff distance." alt="" coords="5,5,228,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="262,28,228,28,228,23,262,23"/>
+</map>

@@ -1,9 +1,15 @@
 <map id="PropertyConventionalRadialDistributionFunction" name="PropertyConventionalRadialDistributionFunction">
-<area shape="rect" id="Node000001" title=" " alt="" coords="93,211,297,251"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,93,180,133"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="121,142,180,209,176,212,117,146"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="10,5,175,31"/>
-<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="95,44,95,93,90,93,90,44"/>
-<area shape="rect" id="Node000004" title=" " alt="" coords="205,101,391,126"/>
-<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="287,139,252,188,225,213,221,209,248,185,283,136"/>
+<area shape="rect" id="Node000001" title=" " alt="" coords="751,113,955,153"/>
+<area shape="rect" id="Node000002" href="$structBlockHistogram.html" title=" " alt="" coords="371,50,571,75"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="585,71,727,93,792,111,791,116,726,99,584,76"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,5,208,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="222,34,370,50,370,55,222,40"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="24,102,189,127"/>
+<area shape="poly" id="edge5_Node000001_Node000004" title=" " alt="" coords="203,114,751,128,751,133,203,120"/>
+<area shape="poly" id="edge3_Node000002_Node000004" title=" " alt="" coords="203,98,381,73,382,78,203,104"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="383,163,558,203"/>
+<area shape="poly" id="edge7_Node000006_Node000004" title=" " alt="" coords="165,129,233,145,384,170,383,175,231,151,163,134"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="377,227,564,253"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="570,222,647,207,726,185,810,151,812,156,728,191,648,212,571,228"/>
+<area shape="poly" id="edge6_Node000001_Node000006" title=" " alt="" coords="571,167,750,144,751,149,572,172"/>
 </map>

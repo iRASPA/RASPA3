@@ -1,0 +1,19 @@
+<map id="SpatialDecompositionIntegrator::RangeViews" name="SpatialDecompositionIntegrator::RangeViews">
+<area shape="rect" id="Node000001" title="The spans of a range (the rigid&#45;group span is empty when the system keeps no group state)." alt="" coords="572,75,801,115"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="261,7,432,33"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="429,33,549,57,609,72,608,77,547,63,428,38"/>
+<area shape="rect" id="Node000003" href="$structMolecule.html" title=" " alt="" coords="26,7,107,33"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="122,17,261,17,261,23,122,23"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="273,57,420,82"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="434,73,572,83,572,89,434,78"/>
+<area shape="rect" id="Node000005" href="$structAtom.html" title="Represents an atom in the simulation system." alt="" coords="38,57,95,82"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="109,67,273,67,273,72,109,72"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="241,106,452,131"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="466,116,548,112,572,110,572,115,548,117,466,121"/>
+<area shape="rect" id="Node000007" href="$structAtomDynamics.html" title="Cold per&#45;atom molecular&#45;dynamics fields, stored parallel to Atom." alt="" coords="5,106,128,131"/>
+<area shape="poly" id="edge6_Node000006_Node000007" title=" " alt="" coords="142,116,241,116,241,121,142,121"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="255,155,439,181"/>
+<area shape="poly" id="edge7_Node000001_Node000008" title=" " alt="" coords="452,153,547,136,629,112,631,117,549,141,453,159"/>
+<area shape="rect" id="Node000009" href="$structGroupState.html" title="Authoritative rigid&#45;body state of one rigid group inside a semi&#45;flexible molecule." alt="" coords="19,155,114,181"/>
+<area shape="poly" id="edge8_Node000008_Node000009" title=" " alt="" coords="128,165,254,165,254,171,128,171"/>
+</map>

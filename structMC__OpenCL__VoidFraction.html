@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -120,6 +120,12 @@ Collaboration diagram for MC_OpenCL_VoidFraction:</div>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
+<tr class="memitem:ab547b37a6fc4f49450e3bbfb946e67e5" id="r_ab547b37a6fc4f49450e3bbfb946e67e5"><td class="memItemLeft" align="right" valign="top"><a id="ab547b37a6fc4f49450e3bbfb946e67e5" name="ab547b37a6fc4f49450e3bbfb946e67e5"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>MC_OpenCL_VoidFraction</b> (const <a class="el" href="structMC__OpenCL__VoidFraction.html">MC_OpenCL_VoidFraction</a> &amp;)=delete</td></tr>
+<tr class="separator:ab547b37a6fc4f49450e3bbfb946e67e5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acbe191396f2a33e19052cb5809ef7256" id="r_acbe191396f2a33e19052cb5809ef7256"><td class="memItemLeft" align="right" valign="top"><a id="acbe191396f2a33e19052cb5809ef7256" name="acbe191396f2a33e19052cb5809ef7256"></a>
+<a class="el" href="structMC__OpenCL__VoidFraction.html">MC_OpenCL_VoidFraction</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator=</b> (const <a class="el" href="structMC__OpenCL__VoidFraction.html">MC_OpenCL_VoidFraction</a> &amp;)=delete</td></tr>
+<tr class="separator:acbe191396f2a33e19052cb5809ef7256"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae0b1c6f44b54ff1ff19f499d1c1b356d" id="r_ae0b1c6f44b54ff1ff19f499d1c1b356d"><td class="memItemLeft" align="right" valign="top"><a id="ae0b1c6f44b54ff1ff19f499d1c1b356d" name="ae0b1c6f44b54ff1ff19f499d1c1b356d"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>run</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structFramework.html">Framework</a> &amp;framework, std::size_t number_of_iterations)</td></tr>
 <tr class="separator:ae0b1c6f44b54ff1ff19f499d1c1b356d"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -127,13 +133,13 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>run</b> (const <a cla
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:ab907dcae0e52d1c93c233c3594db418d" id="r_ab907dcae0e52d1c93c233c3594db418d"><td class="memItemLeft" align="right" valign="top"><a id="ab907dcae0e52d1c93c233c3594db418d" name="ab907dcae0e52d1c93c233c3594db418d"></a>
-cl_program&#160;</td><td class="memItemRight" valign="bottom"><b>voidFractionProgram</b></td></tr>
+cl_program&#160;</td><td class="memItemRight" valign="bottom"><b>voidFractionProgram</b> {nullptr}</td></tr>
 <tr class="separator:ab907dcae0e52d1c93c233c3594db418d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5ec4e315596ceedc08e0d6cd49d10e2a" id="r_a5ec4e315596ceedc08e0d6cd49d10e2a"><td class="memItemLeft" align="right" valign="top"><a id="a5ec4e315596ceedc08e0d6cd49d10e2a" name="a5ec4e315596ceedc08e0d6cd49d10e2a"></a>
-cl_kernel&#160;</td><td class="memItemRight" valign="bottom"><b>voidFractionKernel</b></td></tr>
+cl_kernel&#160;</td><td class="memItemRight" valign="bottom"><b>voidFractionKernel</b> {nullptr}</td></tr>
 <tr class="separator:a5ec4e315596ceedc08e0d6cd49d10e2a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a9d25e751a787d9cb78747e778434320e" id="r_a9d25e751a787d9cb78747e778434320e"><td class="memItemLeft" align="right" valign="top"><a id="a9d25e751a787d9cb78747e778434320e" name="a9d25e751a787d9cb78747e778434320e"></a>
-size_t&#160;</td><td class="memItemRight" valign="bottom"><b>voidFractionWorkGroupSize</b></td></tr>
+size_t&#160;</td><td class="memItemRight" valign="bottom"><b>voidFractionWorkGroupSize</b> {0}</td></tr>
 <tr class="separator:a9d25e751a787d9cb78747e778434320e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa15d41c1af502c3511cb3c24e488c60c" id="r_aa15d41c1af502c3511cb3c24e488c60c"><td class="memItemLeft" align="right" valign="top"><a id="aa15d41c1af502c3511cb3c24e488c60c" name="aa15d41c1af502c3511cb3c24e488c60c"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>data</b></td></tr>
@@ -146,7 +152,7 @@ static const char *&#160;</td><td class="memItemRight" valign="bottom"><b>voidFr
 <tr class="separator:aae34dcb8edd87e3bc872778eb2542b6b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <hr/>The documentation for this struct was generated from the following file:<ul>
-<li>src/raspakit/structure_properties/monte_carlo_opencl/<b>void_fraction.ixx</b></li>
+<li>src/raspakit/properties/<b>mc_opencl_void_fraction.ixx</b></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

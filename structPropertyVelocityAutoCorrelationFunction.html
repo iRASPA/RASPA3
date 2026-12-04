@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -160,22 +160,22 @@ std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumbe
 std::vector&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfMoleculesPerComponent</b></td></tr>
 <tr class="separator:a88422d3046edfebc35a8e0a2dee4b625"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a23543ec13cfe34ea6bc4883231aa3c62" id="r_a23543ec13cfe34ea6bc4883231aa3c62"><td class="memItemLeft" align="right" valign="top"><a id="a23543ec13cfe34ea6bc4883231aa3c62" name="a23543ec13cfe34ea6bc4883231aa3c62"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfComponents</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfComponents</b> {0uz}</td></tr>
 <tr class="separator:a23543ec13cfe34ea6bc4883231aa3c62"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:abb4ef934b911cdb7527c271474f24819" id="r_abb4ef934b911cdb7527c271474f24819"><td class="memItemLeft" align="right" valign="top"><a id="abb4ef934b911cdb7527c271474f24819" name="abb4ef934b911cdb7527c271474f24819"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfParticles</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfParticles</b> {0uz}</td></tr>
 <tr class="separator:abb4ef934b911cdb7527c271474f24819"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a103f8dc1229d9d43bdd8adbb01541112" id="r_a103f8dc1229d9d43bdd8adbb01541112"><td class="memItemLeft" align="right" valign="top"><a id="a103f8dc1229d9d43bdd8adbb01541112" name="a103f8dc1229d9d43bdd8adbb01541112"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>timeStep</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>timeStep</b> {0.0}</td></tr>
 <tr class="separator:a103f8dc1229d9d43bdd8adbb01541112"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae230acb168c032888e4afa81bd4b00b5" id="r_ae230acb168c032888e4afa81bd4b00b5"><td class="memItemLeft" align="right" valign="top"><a id="ae230acb168c032888e4afa81bd4b00b5" name="ae230acb168c032888e4afa81bd4b00b5"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBuffersVACF</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBuffersVACF</b> {20uz}</td></tr>
 <tr class="separator:ae230acb168c032888e4afa81bd4b00b5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aae9f7467372f615d48930349db381bff" id="r_aae9f7467372f615d48930349db381bff"><td class="memItemLeft" align="right" valign="top"><a id="aae9f7467372f615d48930349db381bff" name="aae9f7467372f615d48930349db381bff"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>bufferLengthVACF</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>bufferLengthVACF</b> {1000uz}</td></tr>
 <tr class="separator:aae9f7467372f615d48930349db381bff"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a42da01b3bece6f85e9ea8f4b299060cd" id="r_a42da01b3bece6f85e9ea8f4b299060cd"><td class="memItemLeft" align="right" valign="top"><a id="a42da01b3bece6f85e9ea8f4b299060cd" name="a42da01b3bece6f85e9ea8f4b299060cd"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b> {1uz}</td></tr>
 <tr class="separator:a42da01b3bece6f85e9ea8f4b299060cd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a237f9ead1f43cdd98a628385f9ff517b" id="r_a237f9ead1f43cdd98a628385f9ff517b"><td class="memItemLeft" align="right" valign="top"><a id="a237f9ead1f43cdd98a628385f9ff517b" name="a237f9ead1f43cdd98a628385f9ff517b"></a>
 std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>writeEvery</b></td></tr>
@@ -202,7 +202,7 @@ std::vector&lt; std::vector&lt; std::vector&lt; double4 &gt; &gt; &gt;&#160;</td
 std::vector&lt; std::int64_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>countVACF</b></td></tr>
 <tr class="separator:ad196a57d53146f1ba7be9b2b5503b556"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a45f8e9ef11f4d3ab5ed75d3b6cf7e7e8" id="r_a45f8e9ef11f4d3ab5ed75d3b6cf7e7e8"><td class="memItemLeft" align="right" valign="top"><a id="a45f8e9ef11f4d3ab5ed75d3b6cf7e7e8" name="a45f8e9ef11f4d3ab5ed75d3b6cf7e7e8"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>countAccumulatedVACF</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>countAccumulatedVACF</b> {0uz}</td></tr>
 <tr class="separator:a45f8e9ef11f4d3ab5ed75d3b6cf7e7e8"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0abfea9a443f0ef61264f8635dbc086a" id="r_a0abfea9a443f0ef61264f8635dbc086a"><td class="memItemLeft" align="right" valign="top"><a id="a0abfea9a443f0ef61264f8635dbc086a" name="a0abfea9a443f0ef61264f8635dbc086a"></a>
 std::vector&lt; double3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>sumVel</b></td></tr>
@@ -210,13 +210,53 @@ std::vector&lt; double3 &gt;&#160;</td><td class="memItemRight" valign="bottom">
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
-<tr class="memitem:aeade2ec3ce3ab5542ac4ba22219640c6" id="r_aeade2ec3ce3ab5542ac4ba22219640c6"><td class="memItemLeft" align="right" valign="top"><a id="aeade2ec3ce3ab5542ac4ba22219640c6" name="aeade2ec3ce3ab5542ac4ba22219640c6"></a>
-Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&lt;&lt;</b> (Archive&lt; std::ofstream &gt; &amp;archive, const <a class="el" href="structPropertyVelocityAutoCorrelationFunction.html">PropertyVelocityAutoCorrelationFunction</a> &amp;msd)</td></tr>
-<tr class="separator:aeade2ec3ce3ab5542ac4ba22219640c6"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aae324f50cfc3e577a1d97c9ac0994767" id="r_aae324f50cfc3e577a1d97c9ac0994767"><td class="memItemLeft" align="right" valign="top"><a id="aae324f50cfc3e577a1d97c9ac0994767" name="aae324f50cfc3e577a1d97c9ac0994767"></a>
-Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyVelocityAutoCorrelationFunction.html">PropertyVelocityAutoCorrelationFunction</a> &amp;msd)</td></tr>
-<tr class="separator:aae324f50cfc3e577a1d97c9ac0994767"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5b3f7684b443ed5dcc552dbed41ea47a" id="r_a5b3f7684b443ed5dcc552dbed41ea47a"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyVelocityAutoCorrelationFunction.html#a5b3f7684b443ed5dcc552dbed41ea47a">swap</a> (<a class="el" href="structPropertyVelocityAutoCorrelationFunction.html">PropertyVelocityAutoCorrelationFunction</a> &amp;a, <a class="el" href="structPropertyVelocityAutoCorrelationFunction.html">PropertyVelocityAutoCorrelationFunction</a> &amp;b) noexcept</td></tr>
+<tr class="separator:a5b3f7684b443ed5dcc552dbed41ea47a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5add65143ff2dfd8e7f6b8ba3274bd4c" id="r_a5add65143ff2dfd8e7f6b8ba3274bd4c"><td class="memItemLeft" align="right" valign="top"><a id="a5add65143ff2dfd8e7f6b8ba3274bd4c" name="a5add65143ff2dfd8e7f6b8ba3274bd4c"></a>
+Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&lt;&lt;</b> (Archive&lt; std::ofstream &gt; &amp;archive, const <a class="el" href="structPropertyVelocityAutoCorrelationFunction.html">PropertyVelocityAutoCorrelationFunction</a> &amp;vacf)</td></tr>
+<tr class="separator:a5add65143ff2dfd8e7f6b8ba3274bd4c"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2437960e07eb758ed57868092b69fe78" id="r_a2437960e07eb758ed57868092b69fe78"><td class="memItemLeft" align="right" valign="top"><a id="a2437960e07eb758ed57868092b69fe78" name="a2437960e07eb758ed57868092b69fe78"></a>
+Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyVelocityAutoCorrelationFunction.html">PropertyVelocityAutoCorrelationFunction</a> &amp;vacf)</td></tr>
+<tr class="separator:a2437960e07eb758ed57868092b69fe78"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Friends And Related Symbol Documentation</h2>
+<a id="a5b3f7684b443ed5dcc552dbed41ea47a" name="a5b3f7684b443ed5dcc552dbed41ea47a"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a5b3f7684b443ed5dcc552dbed41ea47a">&#9670;&#160;</a></span>swap</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void swap </td>
+          <td>(</td>
+          <td class="paramtype"><a class="el" href="structPropertyVelocityAutoCorrelationFunction.html">PropertyVelocityAutoCorrelationFunction</a> &amp;&#160;</td>
+          <td class="paramname"><em>a</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype"><a class="el" href="structPropertyVelocityAutoCorrelationFunction.html">PropertyVelocityAutoCorrelationFunction</a> &amp;&#160;</td>
+          <td class="paramname"><em>b</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">friend</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The whole bookkeeping (time origins, block buffers and accumulated sums) belongs to the trajectory it was sampled from: a replica-exchange swap exchanges it together with the configurations (see <a class="el" href="structSystem.html#aa18958da25c92770b0d9bd18e1e0522b" title="Exchanges the configuration with &#39;other&#39; (replica exchange).">System::exchangeConfiguration</a>), so that every correlation follows one continuous walker. </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>velocity_autocorrelation_function.ixx</b></li>
 </ul>

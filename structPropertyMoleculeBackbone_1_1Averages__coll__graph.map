@@ -1,0 +1,7 @@
+<map id="PropertyMoleculeBackbone::Averages" name="PropertyMoleculeBackbone::Averages">
+<area shape="rect" id="Node000001" title=" " alt="" coords="84,137,284,177"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,13,171,38"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="84,52,83,83,85,98,92,112,103,125,118,135,115,139,100,129,87,115,80,99,77,83,79,52"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="195,5,365,45"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="277,60,268,88,253,115,225,139,221,135,249,112,263,86,272,58"/>
+</map>

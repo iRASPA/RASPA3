@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,28 +102,36 @@ $(document).ready(function(){initNavTree('structPropertyLambdaProbabilityHistogr
   <div class="summary">
 <a href="#pub-types">Public Types</a> &#124;
 <a href="#pub-methods">Public Member Functions</a> &#124;
+<a href="#pub-static-methods">Static Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
 <a href="structPropertyLambdaProbabilityHistogram-members.html">List of all members</a>  </div>
   <div class="headertitle"><div class="title">PropertyLambdaProbabilityHistogram Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_property__lambda__probability__histogram.html">property_lambda_probability_histogram</a></div></div></div>
 </div><!--header-->
 <div class="contents">
+
+<p>CFCMC lambda statistics: probability histogram, dU/dlambda and fluid density.  
+ <a href="structPropertyLambdaProbabilityHistogram.html#details">More...</a></p>
 <div class="dynheader">
 Collaboration diagram for PropertyLambdaProbabilityHistogram:</div>
 <div class="dyncontent">
 <div class="center"><img src="structPropertyLambdaProbabilityHistogram__coll__graph.png" border="0" usemap="#aPropertyLambdaProbabilityHistogram_coll__map" alt="Collaboration graph"/></div>
 <map name="aPropertyLambdaProbabilityHistogram_coll__map" id="aPropertyLambdaProbabilityHistogram_coll__map">
-<area shape="rect" title=" " alt="" coords="744,96,943,136"/>
-<area shape="rect" title=" " alt="" coords="5,21,171,46"/>
-<area shape="poly" title=" " alt="" coords="184,30,260,31,492,37,593,47,721,72,791,93,790,99,719,77,592,52,492,42,260,36,184,35"/>
-<area shape="rect" title=" " alt="" coords="320,63,495,103"/>
-<area shape="poly" title=" " alt="" coords="185,46,320,67,319,72,184,51"/>
-<area shape="poly" title=" " alt="" coords="508,88,744,106,744,111,508,93"/>
-<area shape="rect" title=" " alt="" coords="7,139,169,179"/>
-<area shape="poly" title=" " alt="" coords="183,151,743,119,744,124,183,156"/>
-<area shape="rect" title=" " alt="" coords="284,189,531,229"/>
-<area shape="poly" title=" " alt="" coords="183,171,284,187,283,192,183,176"/>
-<area shape="poly" title=" " alt="" coords="544,202,631,191,719,172,766,155,807,134,809,139,768,159,721,177,632,196,545,207"/>
+<area shape="rect" title="CFCMC lambda statistics: probability histogram, dU/dlambda and fluid density." alt="" coords="825,97,1024,137"/>
+<area shape="rect" title=" " alt="" coords="16,57,181,82"/>
+<area shape="poly" title=" " alt="" coords="196,73,365,84,825,110,825,115,365,89,196,78"/>
+<area shape="rect" title=" " alt="" coords="401,5,576,45"/>
+<area shape="poly" title=" " alt="" coords="195,56,401,32,401,38,196,61"/>
+<area shape="poly" title=" " alt="" coords="590,37,693,54,802,77,864,95,862,100,801,83,692,60,589,42"/>
+<area shape="rect" href="structBlockAverage.html" title=" " alt="" coords="396,211,581,237"/>
+<area shape="poly" title=" " alt="" coords="595,210,695,193,801,168,844,153,883,135,885,140,846,158,802,173,696,199,596,215"/>
+<area shape="rect" title=" " alt="" coords="17,163,180,203"/>
+<area shape="poly" title=" " alt="" coords="194,193,216,196,396,214,395,219,216,201,194,199"/>
+<area shape="rect" title=" " alt="" coords="365,147,612,187"/>
+<area shape="poly" title=" " alt="" coords="194,176,365,169,365,174,194,181"/>
+<area shape="rect" title=" " alt="" coords="5,245,192,270"/>
+<area shape="poly" title=" " alt="" coords="206,259,273,258,341,253,393,245,440,234,442,239,394,250,342,259,273,263,206,264"/>
+<area shape="poly" title=" " alt="" coords="625,149,801,129,824,127,825,132,802,135,626,155"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -144,12 +152,16 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:ab78001b635e201aa90afab15f03e5cc7" id="r_ab78001b635e201aa90afab15f03e5cc7"><td class="memItemLeft" align="right" valign="top"><a id="ab78001b635e201aa90afab15f03e5cc7" name="ab78001b635e201aa90afab15f03e5cc7"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a class="el" href="structPropertyLambdaProbabilityHistogram.html">PropertyLambdaProbabilityHistogram</a> const &amp;) const =default</td></tr>
 <tr class="separator:ab78001b635e201aa90afab15f03e5cc7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa2dd1887996dfa6a6e6b4085247fd676" id="r_aa2dd1887996dfa6a6e6b4085247fd676"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#aa2dd1887996dfa6a6e6b4085247fd676">setNumberOfBlocks</a> (std::size_t blocks)</td></tr>
+<tr class="separator:aa2dd1887996dfa6a6e6b4085247fd676"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a4f232425f617034ef083155da5ae48d8" id="r_a4f232425f617034ef083155da5ae48d8"><td class="memItemLeft" align="right" valign="top"><a id="a4f232425f617034ef083155da5ae48d8" name="a4f232425f617034ef083155da5ae48d8"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>clear</b> ()</td></tr>
 <tr class="separator:a4f232425f617034ef083155da5ae48d8"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:adf5182a8986bbee7dd361730f14ee53d" id="r_adf5182a8986bbee7dd361730f14ee53d"><td class="memItemLeft" align="right" valign="top"><a id="adf5182a8986bbee7dd361730f14ee53d" name="adf5182a8986bbee7dd361730f14ee53d"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>lambdaValue</b> () const</td></tr>
 <tr class="separator:adf5182a8986bbee7dd361730f14ee53d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5326aa3033996fc54d55ce6dfaaa715e" id="r_a5326aa3033996fc54d55ce6dfaaa715e"><td class="memItemLeft" align="right" valign="top">std::size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#a5326aa3033996fc54d55ce6dfaaa715e">binOfLambda</a> (double lambda) const</td></tr>
+<tr class="separator:a5326aa3033996fc54d55ce6dfaaa715e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7bab0aba794b7937de7128940237d405" id="r_a7bab0aba794b7937de7128940237d405"><td class="memItemLeft" align="right" valign="top"><a id="a7bab0aba794b7937de7128940237d405" name="a7bab0aba794b7937de7128940237d405"></a>
 int&#160;</td><td class="memItemRight" valign="bottom"><b>selectNewBin</b> (RandomNumber &amp;random, double scale) const</td></tr>
 <tr class="separator:a7bab0aba794b7937de7128940237d405"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -168,15 +180,16 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>occupancy</b> () co
 <tr class="memitem:af5e0272dfe0b37bcc6974d48db537ebb" id="r_af5e0272dfe0b37bcc6974d48db537ebb"><td class="memItemLeft" align="right" valign="top"><a id="af5e0272dfe0b37bcc6974d48db537ebb" name="af5e0272dfe0b37bcc6974d48db537ebb"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>normalize</b> (double normalizationFactor)</td></tr>
 <tr class="separator:af5e0272dfe0b37bcc6974d48db537ebb"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a1460b461a5e1aff2a740497eadaebe47" id="r_a1460b461a5e1aff2a740497eadaebe47"><td class="memItemLeft" align="right" valign="top"><a id="a1460b461a5e1aff2a740497eadaebe47" name="a1460b461a5e1aff2a740497eadaebe47"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>sampleHistogram</b> (std::size_t blockIndex, double density, double dUdlambda, bool containsTheFractionalMolecule, double w)</td></tr>
-<tr class="separator:a1460b461a5e1aff2a740497eadaebe47"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab2c3588fb538136c907c3ee2f092f595" id="r_ab2c3588fb538136c907c3ee2f092f595"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#ab2c3588fb538136c907c3ee2f092f595">normalizeToMinimum</a> ()</td></tr>
+<tr class="separator:ab2c3588fb538136c907c3ee2f092f595"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae8dfa0690ffaa684b228e9c055cdacaf" id="r_ae8dfa0690ffaa684b228e9c055cdacaf"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#ae8dfa0690ffaa684b228e9c055cdacaf">sampleHistogram</a> (std::size_t blockIndex, double fluidDensity, double dUdlambda, bool containsTheFractionalMolecule, double weightOfTheOthers, double densityWeight)</td></tr>
+<tr class="separator:ae8dfa0690ffaa684b228e9c055cdacaf"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a223486603a6e2aa2c1550b0f81ef020a" id="r_a223486603a6e2aa2c1550b0f81ef020a"><td class="memItemLeft" align="right" valign="top"><a id="a223486603a6e2aa2c1550b0f81ef020a" name="a223486603a6e2aa2c1550b0f81ef020a"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>weight</b> () const</td></tr>
 <tr class="separator:a223486603a6e2aa2c1550b0f81ef020a"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ab0cfba76e6d45dd681c8c7fad6f01ecb" id="r_ab0cfba76e6d45dd681c8c7fad6f01ecb"><td class="memItemLeft" align="right" valign="top"><a id="ab0cfba76e6d45dd681c8c7fad6f01ecb" name="ab0cfba76e6d45dd681c8c7fad6f01ecb"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>WangLandauIteration</b> (PropertyLambdaProbabilityHistogram::WangLandauPhase phase, bool containsTheFractionalMolecule, double value=1.0)</td></tr>
-<tr class="separator:ab0cfba76e6d45dd681c8c7fad6f01ecb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6c82676d213fcd8cf896a2c5e12a31a5" id="r_a6c82676d213fcd8cf896a2c5e12a31a5"><td class="memItemLeft" align="right" valign="top"><a id="a6c82676d213fcd8cf896a2c5e12a31a5" name="a6c82676d213fcd8cf896a2c5e12a31a5"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>WangLandauIteration</b> (PropertyLambdaProbabilityHistogram::WangLandauPhase phase, bool containsTheFractionalMolecule=true, double value=1.0)</td></tr>
+<tr class="separator:a6c82676d213fcd8cf896a2c5e12a31a5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa6f378e02696df3ccc4433ed49c3f0ef" id="r_aa6f378e02696df3ccc4433ed49c3f0ef"><td class="memItemLeft" align="right" valign="top"><a id="aa6f378e02696df3ccc4433ed49c3f0ef" name="aa6f378e02696df3ccc4433ed49c3f0ef"></a>
 std::pair&lt; std::vector&lt; double &gt;, std::vector&lt; double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>result</b> ()</td></tr>
 <tr class="separator:aa6f378e02696df3ccc4433ed49c3f0ef"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -210,15 +223,31 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedIdealGasChe
 <tr class="memitem:aca944e23decb72496fe16a2ecabdc43a" id="r_aca944e23decb72496fe16a2ecabdc43a"><td class="memItemLeft" align="right" valign="top"><a id="aca944e23decb72496fe16a2ecabdc43a" name="aca944e23decb72496fe16a2ecabdc43a"></a>
 std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averageIdealGasChemicalPotential</b> (double beta) const</td></tr>
 <tr class="separator:aca944e23decb72496fe16a2ecabdc43a"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a884da28c4b62ec370e81fb1d59a2194a" id="r_a884da28c4b62ec370e81fb1d59a2194a"><td class="memItemLeft" align="right" valign="top"><a id="a884da28c4b62ec370e81fb1d59a2194a" name="a884da28c4b62ec370e81fb1d59a2194a"></a>
-std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averagedProbabilityHistogram</b> (std::size_t blockIndex) const</td></tr>
+<tr class="memitem:a3f81d6106e7643d37e1e66f9a991189f" id="r_a3f81d6106e7643d37e1e66f9a991189f"><td class="memItemLeft" align="right" valign="top"><a id="a3f81d6106e7643d37e1e66f9a991189f" name="a3f81d6106e7643d37e1e66f9a991189f"></a>
+std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>summedLambdaBins</b> () const</td></tr>
+<tr class="memdesc:a3f81d6106e7643d37e1e66f9a991189f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Visit counts pooled over all blocks. <br /></td></tr>
+<tr class="separator:a3f81d6106e7643d37e1e66f9a991189f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a884da28c4b62ec370e81fb1d59a2194a" id="r_a884da28c4b62ec370e81fb1d59a2194a"><td class="memItemLeft" align="right" valign="top">std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#a884da28c4b62ec370e81fb1d59a2194a">averagedProbabilityHistogram</a> (std::size_t blockIndex) const</td></tr>
 <tr class="separator:a884da28c4b62ec370e81fb1d59a2194a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae9f4d488a05eccd0ed03858199db1a7f" id="r_ae9f4d488a05eccd0ed03858199db1a7f"><td class="memItemLeft" align="right" valign="top"><a id="ae9f4d488a05eccd0ed03858199db1a7f" name="ae9f4d488a05eccd0ed03858199db1a7f"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averagedProbabilityHistogram</b> () const</td></tr>
+<tr class="memdesc:ae9f4d488a05eccd0ed03858199db1a7f"><td class="mdescLeft">&#160;</td><td class="mdescRight">The probability histogram pooled over all blocks. <br /></td></tr>
 <tr class="separator:ae9f4d488a05eccd0ed03858199db1a7f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae5c74501bdab1277d95ee8333e45561f" id="r_ae5c74501bdab1277d95ee8333e45561f"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#ae5c74501bdab1277d95ee8333e45561f">blockSampled</a> (std::size_t blockIndex) const</td></tr>
+<tr class="separator:ae5c74501bdab1277d95ee8333e45561f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9370c000bd326a8d858a887fcaa9dbe7" id="r_a9370c000bd326a8d858a887fcaa9dbe7"><td class="memItemLeft" align="right" valign="top"><a id="a9370c000bd326a8d858a887fcaa9dbe7" name="a9370c000bd326a8d858a887fcaa9dbe7"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>blockSampledAtBothEnds</b> (std::size_t blockIndex) const</td></tr>
+<tr class="separator:a9370c000bd326a8d858a887fcaa9dbe7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af870503a0a6fbf7cf5cacf23233aa04f" id="r_af870503a0a6fbf7cf5cacf23233aa04f"><td class="memItemLeft" align="right" valign="top"><a id="af870503a0a6fbf7cf5cacf23233aa04f" name="af870503a0a6fbf7cf5cacf23233aa04f"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>sampledAtBothEnds</b> () const</td></tr>
+<tr class="memdesc:af870503a0a6fbf7cf5cacf23233aa04f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether the run as a whole has samples at both ends of the lambda path. <br /></td></tr>
+<tr class="separator:af870503a0a6fbf7cf5cacf23233aa04f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a844205e3f4e41fff28bf185040b8d3ed" id="r_a844205e3f4e41fff28bf185040b8d3ed"><td class="memItemLeft" align="right" valign="top"><a id="a844205e3f4e41fff28bf185040b8d3ed" name="a844205e3f4e41fff28bf185040b8d3ed"></a>
 std::pair&lt; std::vector&lt; double &gt;, std::vector&lt; double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averageProbabilityHistogram</b> () const</td></tr>
 <tr class="separator:a844205e3f4e41fff28bf185040b8d3ed"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a49fee15f0e1bafeb86d428a1fc23cb7d" id="r_a49fee15f0e1bafeb86d428a1fc23cb7d"><td class="memTemplParams" colspan="2">template&lt;typename BlockValues , typename Sampled &gt; </td></tr>
+<tr class="memitem:a49fee15f0e1bafeb86d428a1fc23cb7d"><td class="memTemplItemLeft" align="right" valign="top">std::vector&lt; double &gt;&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#a49fee15f0e1bafeb86d428a1fc23cb7d">binErrorEstimate</a> (const std::vector&lt; double &gt; &amp;average, BlockValues &amp;&amp;blockValues, Sampled &amp;&amp;sampled) const</td></tr>
+<tr class="separator:a49fee15f0e1bafeb86d428a1fc23cb7d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af5f701ca64d0607ffaecf955b714ed59" id="r_af5f701ca64d0607ffaecf955b714ed59"><td class="memItemLeft" align="right" valign="top"><a id="af5f701ca64d0607ffaecf955b714ed59" name="af5f701ca64d0607ffaecf955b714ed59"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averagedLandauFreeEnergyHistogram</b> (std::size_t blockIndex, double beta) const</td></tr>
 <tr class="separator:af5f701ca64d0607ffaecf955b714ed59"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -237,12 +266,21 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedExcessChemi
 <tr class="memitem:abeda50456d3492ac4ac702d6c4ac4926" id="r_abeda50456d3492ac4ac702d6c4ac4926"><td class="memItemLeft" align="right" valign="top"><a id="abeda50456d3492ac4ac702d6c4ac4926" name="abeda50456d3492ac4ac702d6c4ac4926"></a>
 std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averageExcessChemicalPotential</b> (double beta) const</td></tr>
 <tr class="separator:abeda50456d3492ac4ac702d6c4ac4926"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a91c7a5445b4c1b6f69b69e70298c0f79" id="r_a91c7a5445b4c1b6f69b69e70298c0f79"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#a91c7a5445b4c1b6f69b69e70298c0f79">chemicalPotentialEstimated</a> () const</td></tr>
+<tr class="separator:a91c7a5445b4c1b6f69b69e70298c0f79"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af6318d97c8ac58bcad8c07316943e306" id="r_af6318d97c8ac58bcad8c07316943e306"><td class="memItemLeft" align="right" valign="top"><a id="af6318d97c8ac58bcad8c07316943e306" name="af6318d97c8ac58bcad8c07316943e306"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>blockChemicalPotentialEstimated</b> (std::size_t blockIndex) const</td></tr>
+<tr class="separator:af6318d97c8ac58bcad8c07316943e306"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae65c87d516d2ae8e64ee08db902d0731" id="r_ae65c87d516d2ae8e64ee08db902d0731"><td class="memItemLeft" align="right" valign="top"><a id="ae65c87d516d2ae8e64ee08db902d0731" name="ae65c87d516d2ae8e64ee08db902d0731"></a>
 std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averageTotalChemicalPotential</b> (double beta, double bias) const</td></tr>
 <tr class="separator:ae65c87d516d2ae8e64ee08db902d0731"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a83957e205ed9ee08de55a1012236e5de" id="r_a83957e205ed9ee08de55a1012236e5de"><td class="memItemLeft" align="right" valign="top"><a id="a83957e205ed9ee08de55a1012236e5de" name="a83957e205ed9ee08de55a1012236e5de"></a>
 std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averageFugacity</b> (double beta, double bias) const</td></tr>
 <tr class="separator:a83957e205ed9ee08de55a1012236e5de"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abec3c4dab6c5c981ccaf76e55b381d70" id="r_abec3c4dab6c5c981ccaf76e55b381d70"><td class="memItemLeft" align="right" valign="top"><a id="abec3c4dab6c5c981ccaf76e55b381d70" name="abec3c4dab6c5c981ccaf76e55b381d70"></a>
+std::vector&lt; std::pair&lt; double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>summedDUdlambdaBins</b> () const</td></tr>
+<tr class="memdesc:abec3c4dab6c5c981ccaf76e55b381d70"><td class="mdescLeft">&#160;</td><td class="mdescRight">dU/dlambda accumulators pooled over all blocks. <br /></td></tr>
+<tr class="separator:abec3c4dab6c5c981ccaf76e55b381d70"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0b6c99a42a532ce5d862ef9a9aef15c8" id="r_a0b6c99a42a532ce5d862ef9a9aef15c8"><td class="memItemLeft" align="right" valign="top"><a id="a0b6c99a42a532ce5d862ef9a9aef15c8" name="a0b6c99a42a532ce5d862ef9a9aef15c8"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averagedDUdlambda</b> (std::size_t blockIndex) const</td></tr>
 <tr class="separator:a0b6c99a42a532ce5d862ef9a9aef15c8"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -252,8 +290,19 @@ std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><
 <tr class="memitem:afa9862799e5a589a84492a709b809a16" id="r_afa9862799e5a589a84492a709b809a16"><td class="memItemLeft" align="right" valign="top"><a id="afa9862799e5a589a84492a709b809a16" name="afa9862799e5a589a84492a709b809a16"></a>
 std::pair&lt; std::vector&lt; double &gt;, std::vector&lt; double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averageDuDlambda</b> () const</td></tr>
 <tr class="separator:afa9862799e5a589a84492a709b809a16"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a46d639e74be0e75b51549b8fda58fbf0" id="r_a46d639e74be0e75b51549b8fda58fbf0"><td class="memItemLeft" align="right" valign="top"><a id="a46d639e74be0e75b51549b8fda58fbf0" name="a46d639e74be0e75b51549b8fda58fbf0"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedExcessChemicalPotentialDUdlambda</b> (std::size_t blockIndex) const</td></tr>
+<tr class="memitem:a83c1319a79be7f5949a28bff2c2c9f21" id="r_a83c1319a79be7f5949a28bff2c2c9f21"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#a83c1319a79be7f5949a28bff2c2c9f21">simpsonIntegral</a> (const std::vector&lt; double &gt; &amp;data) const</td></tr>
+<tr class="separator:a83c1319a79be7f5949a28bff2c2c9f21"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6d54466a876b4bb28645b46542d454a0" id="r_a6d54466a876b4bb28645b46542d454a0"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#a6d54466a876b4bb28645b46542d454a0">blockSampledAtEveryLambda</a> (std::size_t blockIndex) const</td></tr>
+<tr class="separator:a6d54466a876b4bb28645b46542d454a0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab5c14fddc1f2b154c54d477e1746b28f" id="r_ab5c14fddc1f2b154c54d477e1746b28f"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#ab5c14fddc1f2b154c54d477e1746b28f">sampledAtEveryLambda</a> () const</td></tr>
+<tr class="separator:ab5c14fddc1f2b154c54d477e1746b28f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af0113799bd0b1e243f0dd0f16c05047e" id="r_af0113799bd0b1e243f0dd0f16c05047e"><td class="memItemLeft" align="right" valign="top"><a id="af0113799bd0b1e243f0dd0f16c05047e" name="af0113799bd0b1e243f0dd0f16c05047e"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>integratedChemicalPotentialEstimated</b> () const</td></tr>
+<tr class="separator:af0113799bd0b1e243f0dd0f16c05047e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6cd0ce0ae9537e43b63d6efd9f022acb" id="r_a6cd0ce0ae9537e43b63d6efd9f022acb"><td class="memItemLeft" align="right" valign="top"><a id="a6cd0ce0ae9537e43b63d6efd9f022acb" name="a6cd0ce0ae9537e43b63d6efd9f022acb"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>blockIntegratedChemicalPotentialEstimated</b> (std::size_t blockIndex) const</td></tr>
+<tr class="separator:a6cd0ce0ae9537e43b63d6efd9f022acb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a46d639e74be0e75b51549b8fda58fbf0" id="r_a46d639e74be0e75b51549b8fda58fbf0"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#a46d639e74be0e75b51549b8fda58fbf0">averagedExcessChemicalPotentialDUdlambda</a> (std::size_t blockIndex) const</td></tr>
 <tr class="separator:a46d639e74be0e75b51549b8fda58fbf0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a63eb6943d9c7a7aceafe5e108d87c150" id="r_a63eb6943d9c7a7aceafe5e108d87c150"><td class="memItemLeft" align="right" valign="top"><a id="a63eb6943d9c7a7aceafe5e108d87c150" name="a63eb6943d9c7a7aceafe5e108d87c150"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedExcessChemicalPotentialDUdlambda</b> () const</td></tr>
@@ -274,25 +323,44 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>readBiasingFile</b> (
 void&#160;</td><td class="memItemRight" valign="bottom"><b>writeBiasingFile</b> (std::filesystem::path path)</td></tr>
 <tr class="separator:a80e86a6e80b2bc44a17f8793615ec1bb"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
+Static Public Member Functions</h2></td></tr>
+<tr class="memitem:a91a5b7fc15aac44b26f45b7b9604f887" id="r_a91a5b7fc15aac44b26f45b7b9604f887"><td class="memItemLeft" align="right" valign="top"><a id="a91a5b7fc15aac44b26f45b7b9604f887" name="a91a5b7fc15aac44b26f45b7b9604f887"></a>
+static double&#160;</td><td class="memItemRight" valign="bottom"><b>idealGasChemicalPotentialTransform</b> (double fluidDensity, double beta)</td></tr>
+<tr class="separator:a91a5b7fc15aac44b26f45b7b9604f887"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a74f5d3b80fdd15a248fe588b901be363" id="r_a74f5d3b80fdd15a248fe588b901be363"><td class="memItemLeft" align="right" valign="top"><a id="a74f5d3b80fdd15a248fe588b901be363" name="a74f5d3b80fdd15a248fe588b901be363"></a>
+static std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>normalizedHistogram</b> (std::vector&lt; double &gt; counts)</td></tr>
+<tr class="memdesc:a74f5d3b80fdd15a248fe588b901be363"><td class="mdescLeft">&#160;</td><td class="mdescRight">The visit counts normalised to a probability (unit sum); zero when nothing was sampled. <br /></td></tr>
+<tr class="separator:a74f5d3b80fdd15a248fe588b901be363"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9a5ad5e60ef1c5579d90a650bb9f9d1e" id="r_a9a5ad5e60ef1c5579d90a650bb9f9d1e"><td class="memItemLeft" align="right" valign="top"><a id="a9a5ad5e60ef1c5579d90a650bb9f9d1e" name="a9a5ad5e60ef1c5579d90a650bb9f9d1e"></a>
+static std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>landauFreeEnergyTransform</b> (const std::vector&lt; double &gt; &amp;bins, const std::vector&lt; double &gt; &amp;bias, double beta)</td></tr>
+<tr class="separator:a9a5ad5e60ef1c5579d90a650bb9f9d1e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa23f429681f5429b4ab4aa94edaad34a" id="r_aa23f429681f5429b4ab4aa94edaad34a"><td class="memItemLeft" align="right" valign="top"><a id="aa23f429681f5429b4ab4aa94edaad34a" name="aa23f429681f5429b4ab4aa94edaad34a"></a>
+static double&#160;</td><td class="memItemRight" valign="bottom"><b>excessChemicalPotentialTransform</b> (const std::vector&lt; double &gt; &amp;bins, double beta)</td></tr>
+<tr class="separator:aa23f429681f5429b4ab4aa94edaad34a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a43c684e419bdf99ff4394d31b455ff06" id="r_a43c684e419bdf99ff4394d31b455ff06"><td class="memItemLeft" align="right" valign="top">static double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyLambdaProbabilityHistogram.html#a43c684e419bdf99ff4394d31b455ff06">fugacityOfChemicalPotential</a> (double fluidDensity, double totalChemicalPotential, double beta)</td></tr>
+<tr class="separator:a43c684e419bdf99ff4394d31b455ff06"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab978cb8d96ab184e77789d70500ec7ec" id="r_ab978cb8d96ab184e77789d70500ec7ec"><td class="memItemLeft" align="right" valign="top"><a id="ab978cb8d96ab184e77789d70500ec7ec" name="ab978cb8d96ab184e77789d70500ec7ec"></a>
+static std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>binAverages</b> (const std::vector&lt; std::pair&lt; double, double &gt; &gt; &amp;bins)</td></tr>
+<tr class="memdesc:ab978cb8d96ab184e77789d70500ec7ec"><td class="mdescLeft">&#160;</td><td class="mdescRight">Per-bin average of (sum, count) accumulators. <br /></td></tr>
+<tr class="separator:ab978cb8d96ab184e77789d70500ec7ec"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:acbb71da446cdd0e9826056086e2b49dc" id="r_acbb71da446cdd0e9826056086e2b49dc"><td class="memItemLeft" align="right" valign="top"><a id="acbb71da446cdd0e9826056086e2b49dc" name="acbb71da446cdd0e9826056086e2b49dc"></a>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="separator:acbb71da446cdd0e9826056086e2b49dc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a15e278c80ead211bf412cab5f9970534" id="r_a15e278c80ead211bf412cab5f9970534"><td class="memItemLeft" align="right" valign="top"><a id="a15e278c80ead211bf412cab5f9970534" name="a15e278c80ead211bf412cab5f9970534"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBlocks</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBlocks</b> {0}</td></tr>
 <tr class="separator:a15e278c80ead211bf412cab5f9970534"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3cbd7189f944aa60930c321a19e0cc65" id="r_a3cbd7189f944aa60930c321a19e0cc65"><td class="memItemLeft" align="right" valign="top"><a id="a3cbd7189f944aa60930c321a19e0cc65" name="a3cbd7189f944aa60930c321a19e0cc65"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfSamplePoints</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfSamplePoints</b> {0}</td></tr>
 <tr class="separator:a3cbd7189f944aa60930c321a19e0cc65"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a37e7548281997cf9f2f449ed3c195de1" id="r_a37e7548281997cf9f2f449ed3c195de1"><td class="memItemLeft" align="right" valign="top"><a id="a37e7548281997cf9f2f449ed3c195de1" name="a37e7548281997cf9f2f449ed3c195de1"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>jump_bins</b></td></tr>
-<tr class="separator:a37e7548281997cf9f2f449ed3c195de1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a190b5739460c9986d8808ee9fb500899" id="r_a190b5739460c9986d8808ee9fb500899"><td class="memItemLeft" align="right" valign="top"><a id="a190b5739460c9986d8808ee9fb500899" name="a190b5739460c9986d8808ee9fb500899"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>currentBin</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>currentBin</b> {0}</td></tr>
 <tr class="separator:a190b5739460c9986d8808ee9fb500899"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a77c7f97da107050fd9ca6a4fab76de48" id="r_a77c7f97da107050fd9ca6a4fab76de48"><td class="memItemLeft" align="right" valign="top"><a id="a77c7f97da107050fd9ca6a4fab76de48" name="a77c7f97da107050fd9ca6a4fab76de48"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>delta</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>delta</b> {0.0}</td></tr>
 <tr class="separator:a77c7f97da107050fd9ca6a4fab76de48"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae80f0e896494ea60a391616296f3bcba" id="r_ae80f0e896494ea60a391616296f3bcba"><td class="memItemLeft" align="right" valign="top"><a id="ae80f0e896494ea60a391616296f3bcba" name="ae80f0e896494ea60a391616296f3bcba"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>WangLandauScalingFactor</b> {1.0}</td></tr>
@@ -306,15 +374,21 @@ std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><
 <tr class="memitem:a8208eddd17653f0ccd7e67f18c8987aa" id="r_a8208eddd17653f0ccd7e67f18c8987aa"><td class="memItemLeft" align="right" valign="top"><a id="a8208eddd17653f0ccd7e67f18c8987aa" name="a8208eddd17653f0ccd7e67f18c8987aa"></a>
 std::vector&lt; std::vector&lt; double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingLambda</b></td></tr>
 <tr class="separator:a8208eddd17653f0ccd7e67f18c8987aa"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a3afcab10c3994d7ea766bfeae326084b" id="r_a3afcab10c3994d7ea766bfeae326084b"><td class="memItemLeft" align="right" valign="top"><a id="a3afcab10c3994d7ea766bfeae326084b" name="a3afcab10c3994d7ea766bfeae326084b"></a>
-std::vector&lt; std::pair&lt; double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingDensity</b></td></tr>
-<tr class="separator:a3afcab10c3994d7ea766bfeae326084b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aae52f0b4224e80995ddc3c8f0c3a184a" id="r_aae52f0b4224e80995ddc3c8f0c3a184a"><td class="memItemLeft" align="right" valign="top"><a id="aae52f0b4224e80995ddc3c8f0c3a184a" name="aae52f0b4224e80995ddc3c8f0c3a184a"></a>
+<a class="el" href="structBlockAverage.html">BlockAverage</a>&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>density</b></td></tr>
+<tr class="separator:aae52f0b4224e80995ddc3c8f0c3a184a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:add91a128e4df991a44f304fff04f8c71" id="r_add91a128e4df991a44f304fff04f8c71"><td class="memItemLeft" align="right" valign="top"><a id="add91a128e4df991a44f304fff04f8c71" name="add91a128e4df991a44f304fff04f8c71"></a>
-bool&#160;</td><td class="memItemRight" valign="bottom"><b>computeDUdlambda</b></td></tr>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>computeDUdlambda</b> {false}</td></tr>
 <tr class="separator:add91a128e4df991a44f304fff04f8c71"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:addf7b1f3f31247ca99adf043ddd2e5e3" id="r_addf7b1f3f31247ca99adf043ddd2e5e3"><td class="memItemLeft" align="right" valign="top"><a id="addf7b1f3f31247ca99adf043ddd2e5e3" name="addf7b1f3f31247ca99adf043ddd2e5e3"></a>
+std::uint8_t&#160;</td><td class="memItemRight" valign="bottom"><b>dUdlambdaGroupId</b> {0}</td></tr>
+<tr class="separator:addf7b1f3f31247ca99adf043ddd2e5e3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:adad1c9d4e7ae0aeb553f562c2684dbd9" id="r_adad1c9d4e7ae0aeb553f562c2684dbd9"><td class="memItemLeft" align="right" valign="top"><a id="adad1c9d4e7ae0aeb553f562c2684dbd9" name="adad1c9d4e7ae0aeb553f562c2684dbd9"></a>
 std::vector&lt; std::vector&lt; std::pair&lt; double, double &gt; &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingDUdlambda</b></td></tr>
 <tr class="separator:adad1c9d4e7ae0aeb553f562c2684dbd9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4bcc17e748805e57c0f300c0521035bb" id="r_a4bcc17e748805e57c0f300c0521035bb"><td class="memItemLeft" align="right" valign="top"><a id="a4bcc17e748805e57c0f300c0521035bb" name="a4bcc17e748805e57c0f300c0521035bb"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>isolatedMoleculeEnergy</b> {0.0}</td></tr>
+<tr class="separator:a4bcc17e748805e57c0f300c0521035bb"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:adc7bc49109725f7cc05623d46ee636b5" id="r_adc7bc49109725f7cc05623d46ee636b5"><td class="memItemLeft" align="right" valign="top"><a id="adc7bc49109725f7cc05623d46ee636b5" name="adc7bc49109725f7cc05623d46ee636b5"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>occupancyCount</b> {0}</td></tr>
 <tr class="separator:adc7bc49109725f7cc05623d46ee636b5"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -331,6 +405,520 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyLambdaProbabilityHistogram.html">PropertyLambdaProbabilityHistogram</a> &amp;p)</td></tr>
 <tr class="separator:a4a6b62e0bb0aa832f5c0d150325ef381"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
+<div class="textblock"><p>CFCMC lambda statistics: probability histogram, dU/dlambda and fluid density. </p>
+<p>Three statistical channels are sampled per block:</p><ul>
+<li>the lambda visit counts (per-bin histogram), from which the Landau free-energy profile and the excess chemical potential (-ln(P(1)/P(0))/beta) follow;</li>
+<li>the thermodynamic-integration terms dU/dlambda (per-bin weighted averages), integrated with Simpson's rule to an alternative excess chemical potential;</li>
+<li>the weighted fluid density, a scalar <a class="el" href="structBlockAverage.html" title="Generic block-averaging accumulator for simulation properties.">BlockAverage</a> whose non-linear transform ln(rho)/beta yields the ideal-gas chemical potential.</li>
+</ul>
+<p>The Wang-Landau biasing state (bias factors, scaling factor, visit histogram) is kept alongside. </p>
+</div><h2 class="groupheader">Member Function Documentation</h2>
+<a id="a46d639e74be0e75b51549b8fda58fbf0" name="a46d639e74be0e75b51549b8fda58fbf0"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a46d639e74be0e75b51549b8fda58fbf0">&#9670;&#160;</a></span>averagedExcessChemicalPotentialDUdlambda()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">double PropertyLambdaProbabilityHistogram::averagedExcessChemicalPotentialDUdlambda </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>blockIndex</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The integral over lambda (zero, no estimate, unless every bin has a dU/dlambda sample: an unvisited bin entered the integral as zero). </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyLambdaProbabilityHistogram_a46d639e74be0e75b51549b8fda58fbf0_cgraph.png" border="0" usemap="#astructPropertyLambdaProbabilityHistogram_a46d639e74be0e75b51549b8fda58fbf0_cgraph" alt=""/></div>
+<map name="astructPropertyLambdaProbabilityHistogram_a46d639e74be0e75b51549b8fda58fbf0_cgraph" id="astructPropertyLambdaProbabilityHistogram_a46d639e74be0e75b51549b8fda58fbf0_cgraph">
+<area shape="rect" title=" " alt="" coords="5,41,271,96"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#a6d54466a876b4bb28645b46542d454a0" title=" " alt="" coords="319,5,560,60"/>
+<area shape="poly" title=" " alt="" coords="270,50,305,46,305,51,271,55"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#a83c1319a79be7f5949a28bff2c2c9f21" title=" " alt="" coords="338,85,541,125"/>
+<area shape="poly" title=" " alt="" coords="271,82,325,88,324,94,270,87"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a884da28c4b62ec370e81fb1d59a2194a" name="a884da28c4b62ec370e81fb1d59a2194a"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a884da28c4b62ec370e81fb1d59a2194a">&#9670;&#160;</a></span>averagedProbabilityHistogram()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt; double &gt; PropertyLambdaProbabilityHistogram::averagedProbabilityHistogram </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>blockIndex</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The probability histogram of one block: its own counts normalised, so blocks of different size compare bin by bin (unnormalised counts shifted every block's free-energy profile by the logarithm of its size). </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyLambdaProbabilityHistogram_a884da28c4b62ec370e81fb1d59a2194a_cgraph.png" border="0" usemap="#astructPropertyLambdaProbabilityHistogram_a884da28c4b62ec370e81fb1d59a2194a_cgraph" alt=""/></div>
+<map name="astructPropertyLambdaProbabilityHistogram_a884da28c4b62ec370e81fb1d59a2194a_cgraph" id="astructPropertyLambdaProbabilityHistogram_a884da28c4b62ec370e81fb1d59a2194a_cgraph">
+<area shape="rect" title=" " alt="" coords="5,5,235,60"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#a74f5d3b80fdd15a248fe588b901be363" title="The visit counts normalised to a probability (unit sum); zero when nothing was sampled." alt="" coords="283,13,521,53"/>
+<area shape="poly" title=" " alt="" coords="235,30,269,30,269,35,235,35"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a49fee15f0e1bafeb86d428a1fc23cb7d" name="a49fee15f0e1bafeb86d428a1fc23cb7d"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a49fee15f0e1bafeb86d428a1fc23cb7d">&#9670;&#160;</a></span>binErrorEstimate()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<div class="memtemplate">
+template&lt;typename BlockValues , typename Sampled &gt; </div>
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt; double &gt; PropertyLambdaProbabilityHistogram::binErrorEstimate </td>
+          <td>(</td>
+          <td class="paramtype">const std::vector&lt; double &gt; &amp;&#160;</td>
+          <td class="paramname"><em>average</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">BlockValues &amp;&amp;&#160;</td>
+          <td class="paramname"><em>blockValues</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">Sampled &amp;&amp;&#160;</td>
+          <td class="paramname"><em>sampled</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The confidence-interval error of each bin over the blocks that sampled that bin ('sampled(block, bin)'), from the per-block values 'blockValues(block)'. A block that did not visit a bin has no estimate of it; the zero that stands in for it in the block's values entered the spread of the bin as if it were one. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyLambdaProbabilityHistogram_a49fee15f0e1bafeb86d428a1fc23cb7d_cgraph.png" border="0" usemap="#astructPropertyLambdaProbabilityHistogram_a49fee15f0e1bafeb86d428a1fc23cb7d_cgraph" alt=""/></div>
+<map name="astructPropertyLambdaProbabilityHistogram_a49fee15f0e1bafeb86d428a1fc23cb7d_cgraph" id="astructPropertyLambdaProbabilityHistogram_a49fee15f0e1bafeb86d428a1fc23cb7d_cgraph">
+<area shape="rect" title=" " alt="" coords="5,5,212,45"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#ae5c74501bdab1277d95ee8333e45561f" title=" " alt="" coords="260,5,459,45"/>
+<area shape="poly" title=" " alt="" coords="212,23,246,23,246,28,212,28"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a5326aa3033996fc54d55ce6dfaaa715e" name="a5326aa3033996fc54d55ce6dfaaa715e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a5326aa3033996fc54d55ce6dfaaa715e">&#9670;&#160;</a></span>binOfLambda()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::size_t PropertyLambdaProbabilityHistogram::binOfLambda </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>lambda</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The grid point nearest to 'lambda': the inverse of 'lambdaValue' (exact for a lambda on the grid). The CFCMC moves step along the grid, so the lambda of a fractional molecule is always that of a bin. </p>
+
+</div>
+</div>
+<a id="ae5c74501bdab1277d95ee8333e45561f" name="ae5c74501bdab1277d95ee8333e45561f"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ae5c74501bdab1277d95ee8333e45561f">&#9670;&#160;</a></span>blockSampled()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool PropertyLambdaProbabilityHistogram::blockSampled </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>blockIndex</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The blocks that hold samples (and, for the chemical potentials, samples at both ends of the lambda path): a block that was never reached has no estimate, and taking it as zero pulled the averages and errors towards it. </p>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyLambdaProbabilityHistogram_ae5c74501bdab1277d95ee8333e45561f_icgraph.png" border="0" usemap="#astructPropertyLambdaProbabilityHistogram_ae5c74501bdab1277d95ee8333e45561f_icgraph" alt=""/></div>
+<map name="astructPropertyLambdaProbabilityHistogram_ae5c74501bdab1277d95ee8333e45561f_icgraph" id="astructPropertyLambdaProbabilityHistogram_ae5c74501bdab1277d95ee8333e45561f_icgraph">
+<area shape="rect" title=" " alt="" coords="260,5,459,45"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#a49fee15f0e1bafeb86d428a1fc23cb7d" title=" " alt="" coords="5,5,212,45"/>
+<area shape="poly" title=" " alt="" coords="247,28,212,28,212,23,247,23"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a6d54466a876b4bb28645b46542d454a0" name="a6d54466a876b4bb28645b46542d454a0"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a6d54466a876b4bb28645b46542d454a0">&#9670;&#160;</a></span>blockSampledAtEveryLambda()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool PropertyLambdaProbabilityHistogram::blockSampledAtEveryLambda </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>blockIndex</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The blocks whose integral over lambda is an estimate: those with a dU/dlambda sample in every bin. A bin without one enters the integral as zero, so a block that visited part of the lambda path gave part of the integral (the blocks were taken when any bin was visited, or, for the total chemical potential and the fugacity, when the density was sampled). </p>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyLambdaProbabilityHistogram_a6d54466a876b4bb28645b46542d454a0_icgraph.png" border="0" usemap="#astructPropertyLambdaProbabilityHistogram_a6d54466a876b4bb28645b46542d454a0_icgraph" alt=""/></div>
+<map name="astructPropertyLambdaProbabilityHistogram_a6d54466a876b4bb28645b46542d454a0_icgraph" id="astructPropertyLambdaProbabilityHistogram_a6d54466a876b4bb28645b46542d454a0_icgraph">
+<area shape="rect" title=" " alt="" coords="319,5,560,60"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#a46d639e74be0e75b51549b8fda58fbf0" title=" " alt="" coords="5,5,271,60"/>
+<area shape="poly" title=" " alt="" coords="305,35,271,35,271,30,305,30"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a91c7a5445b4c1b6f69b69e70298c0f79" name="a91c7a5445b4c1b6f69b69e70298c0f79"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a91c7a5445b4c1b6f69b69e70298c0f79">&#9670;&#160;</a></span>chemicalPotentialEstimated()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool PropertyLambdaProbabilityHistogram::chemicalPotentialEstimated </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Whether the total chemical potential and the fugacity have an estimate: samples at both ends of the lambda path and molecules. Without either, one of the terms is missing (the excess term, or the ideal-gas term, minus infinity), and the sum of the other terms alone was reported. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyLambdaProbabilityHistogram_a91c7a5445b4c1b6f69b69e70298c0f79_cgraph.png" border="0" usemap="#astructPropertyLambdaProbabilityHistogram_a91c7a5445b4c1b6f69b69e70298c0f79_cgraph" alt=""/></div>
+<map name="astructPropertyLambdaProbabilityHistogram_a91c7a5445b4c1b6f69b69e70298c0f79_cgraph" id="astructPropertyLambdaProbabilityHistogram_a91c7a5445b4c1b6f69b69e70298c0f79_cgraph">
+<area shape="rect" title=" " alt="" coords="5,27,287,67"/>
+<area shape="rect" href="structBlockAverage.html#a00b8e1c74ebe78d7a8c5866982809d4e" title="Average of a single block." alt="" coords="359,5,539,31"/>
+<area shape="poly" title=" " alt="" coords="287,31,345,25,346,31,287,36"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#af870503a0a6fbf7cf5cacf23233aa04f" title="Whether the run as a whole has samples at both ends of the lambda path." alt="" coords="335,55,564,95"/>
+<area shape="poly" title=" " alt="" coords="287,58,321,61,321,66,287,63"/>
+<area shape="rect" href="structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3" title=" " alt="" coords="648,5,811,31"/>
+<area shape="poly" title=" " alt="" coords="540,15,634,15,634,21,540,21"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#a3f81d6106e7643d37e1e66f9a991189f" title="Visit counts pooled over all blocks." alt="" coords="612,55,847,95"/>
+<area shape="poly" title=" " alt="" coords="564,73,599,73,599,78,564,78"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a43c684e419bdf99ff4394d31b455ff06" name="a43c684e419bdf99ff4394d31b455ff06"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a43c684e419bdf99ff4394d31b455ff06">&#9670;&#160;</a></span>fugacityOfChemicalPotential()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static double PropertyLambdaProbabilityHistogram::fugacityOfChemicalPotential </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>fluidDensity</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>totalChemicalPotential</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>beta</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The fugacity of a total chemical potential. Without molecules (no density) there is none: the ideal-gas chemical potential of an empty box is minus infinity, and with that term left at zero the excess term alone made an empty box report a fugacity of exp(beta mu_ex) / beta (as PropertyWidom::fugacityTransform did). </p>
+
+</div>
+</div>
+<a id="ab2c3588fb538136c907c3ee2f092f595" name="ab2c3588fb538136c907c3ee2f092f595"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab2c3588fb538136c907c3ee2f092f595">&#9670;&#160;</a></span>normalizeToMinimum()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void PropertyLambdaProbabilityHistogram::normalizeToMinimum </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Shifts the bias so that its smallest value is zero. The weight exp(-bias) of every bin is then at most one: Wang-Landau only ever lowers the bias, and exp(-bias) of the raw values overflows after a few thousand cycles, turning every weighted average into inf / inf. </p>
+
+</div>
+</div>
+<a id="ab5c14fddc1f2b154c54d477e1746b28f" name="ab5c14fddc1f2b154c54d477e1746b28f"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab5c14fddc1f2b154c54d477e1746b28f">&#9670;&#160;</a></span>sampledAtEveryLambda()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool PropertyLambdaProbabilityHistogram::sampledAtEveryLambda </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The same for the run, and with molecules, for the total chemical potential and the fugacity: a bin never sampled entered the integral as zero, and without molecules only the excess term was left. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyLambdaProbabilityHistogram_ab5c14fddc1f2b154c54d477e1746b28f_cgraph.png" border="0" usemap="#astructPropertyLambdaProbabilityHistogram_ab5c14fddc1f2b154c54d477e1746b28f_cgraph" alt=""/></div>
+<map name="astructPropertyLambdaProbabilityHistogram_ab5c14fddc1f2b154c54d477e1746b28f_cgraph" id="astructPropertyLambdaProbabilityHistogram_ab5c14fddc1f2b154c54d477e1746b28f_cgraph">
+<area shape="rect" title=" " alt="" coords="5,5,263,45"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#abec3c4dab6c5c981ccaf76e55b381d70" title="dU/dlambda accumulators pooled over all blocks." alt="" coords="311,5,571,45"/>
+<area shape="poly" title=" " alt="" coords="263,23,297,23,297,28,263,28"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="ae8dfa0690ffaa684b228e9c055cdacaf" name="ae8dfa0690ffaa684b228e9c055cdacaf"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ae8dfa0690ffaa684b228e9c055cdacaf">&#9670;&#160;</a></span>sampleHistogram()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void PropertyLambdaProbabilityHistogram::sampleHistogram </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>blockIndex</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>fluidDensity</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>dUdlambda</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">bool&#160;</td>
+          <td class="paramname"><em>containsTheFractionalMolecule</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>weightOfTheOthers</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>densityWeight</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>'weightOfTheOthers' is the weight of the configuration as far as the other fractional molecules go (one where they are all decoupled, '<a class="el" href="structSystem.html#a48f863c47111d3e6d926c099e0537c64">System::decoupledWeight</a>'): the histogram and dU/dlambda are sampled at every lambda of this histogram itself, under its own bias (the results take it out: the free-energy profile and the excess chemical potential add the bias back, and dU/dlambda at one lambda does not feel it), in the configurations in which no other fractional molecule interacts.</p>
+<p>'densityWeight' is the weight of the density sample, that of the configurations in which every fractional molecule is decoupled, this one included. The fugacity identity beta f = &lt;rho&gt;_(lambda = 0) P(0) / P(1) takes the density there: sampled at every lambda, weighted by exp(-bias), it was the density next to a fractional molecule that is nearly whole wherever the excess chemical potential is well below zero. </p>
+
+</div>
+</div>
+<a id="aa2dd1887996dfa6a6e6b4085247fd676" name="aa2dd1887996dfa6a6e6b4085247fd676"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aa2dd1887996dfa6a6e6b4085247fd676">&#9670;&#160;</a></span>setNumberOfBlocks()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void PropertyLambdaProbabilityHistogram::setNumberOfBlocks </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>blocks</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Sizes the statistics for another number of blocks: the samples taken so far are dropped, the settings, the biasing factors and the visits of the Wang-Landau scheme are kept. </p>
+
+</div>
+</div>
+<a id="a83c1319a79be7f5949a28bff2c2c9f21" name="a83c1319a79be7f5949a28bff2c2c9f21"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a83c1319a79be7f5949a28bff2c2c9f21">&#9670;&#160;</a></span>simpsonIntegral()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">double PropertyLambdaProbabilityHistogram::simpsonIntegral </td>
+          <td>(</td>
+          <td class="paramtype">const std::vector&lt; double &gt; &amp;&#160;</td>
+          <td class="paramname"><em>data</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Composite Simpson's rule over the lambda grid (spacing delta). The 1/3 rule requires an even number of intervals; for an odd number of intervals the last three are integrated with the 3/8 rule (same fourth-order accuracy), so any grid size is handled exactly. </p>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyLambdaProbabilityHistogram_a83c1319a79be7f5949a28bff2c2c9f21_icgraph.png" border="0" usemap="#astructPropertyLambdaProbabilityHistogram_a83c1319a79be7f5949a28bff2c2c9f21_icgraph" alt=""/></div>
+<map name="astructPropertyLambdaProbabilityHistogram_a83c1319a79be7f5949a28bff2c2c9f21_icgraph" id="astructPropertyLambdaProbabilityHistogram_a83c1319a79be7f5949a28bff2c2c9f21_icgraph">
+<area shape="rect" title=" " alt="" coords="319,13,521,53"/>
+<area shape="rect" href="structPropertyLambdaProbabilityHistogram.html#a46d639e74be0e75b51549b8fda58fbf0" title=" " alt="" coords="5,5,271,60"/>
+<area shape="poly" title=" " alt="" coords="305,35,271,35,271,30,305,30"/>
+</map>
+</div>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>lambda_probability_histogram.ixx</b></li>
 </ul>

@@ -1,0 +1,8 @@
+<map id="src/raspakit/cbmc/device/environment.ixx" name="src/raspakit/cbmc/device/environment.ixx">
+<area shape="rect" id="Node000001" title="The device side of the multiple&#45;try CBMC grower: the background of a move and the batch evaluation of..." alt="" coords="59,5,243,45"/>
+<area shape="rect" id="Node000002" href="$device_2context_8ixx.html" title="The device API behind the spatial&#45;decomposition device code: buffers, kernels, launches,..." alt="" coords="5,93,175,133"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="140,47,114,84,109,81,136,44"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="130,181,173,207"/>
+<area shape="poly" id="edge3_Node000001_Node000003" title=" " alt="" coords="167,44,180,67,190,93,193,113,190,134,171,171,167,169,185,133,188,113,185,94,175,69,162,47"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="107,132,136,169,132,172,103,135"/>
+</map>

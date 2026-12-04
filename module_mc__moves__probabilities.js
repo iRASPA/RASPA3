@@ -1,4 +1,4 @@
 var module_mc__moves__probabilities =
 [
-    [ "MCMoveProbabilities", "structMCMoveProbabilities.html", null ]
+    [ "MCMoveProbabilities", "structMCMoveProbabilities.html", "structMCMoveProbabilities" ]
 ];

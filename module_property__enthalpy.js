@@ -1,4 +1,6 @@
 var module_property__enthalpy =
 [
-    [ "PropertyEnthalpy", "structPropertyEnthalpy.html", null ]
+    [ "EnthalpyOfAdsorptionData", "structEnthalpyOfAdsorptionData.html", "structEnthalpyOfAdsorptionData" ],
+    [ "EnthalpyOfAdsorptionTerms", "structEnthalpyOfAdsorptionTerms.html", "structEnthalpyOfAdsorptionTerms" ],
+    [ "PropertyEnthalpy", "structPropertyEnthalpy.html", "structPropertyEnthalpy" ]
 ];

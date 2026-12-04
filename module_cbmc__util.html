@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -100,28 +100,68 @@ $(document).ready(function(){initNavTree('module_cbmc__util.html',''); initResiz
 
 <div class="header">
   <div class="summary">
+<a href="#classes">Classes</a> &#124;
 <a href="#func-members">Functions</a> &#124;
+<a href="#var-members">Variables</a> &#124;
 <a href="#files">Files</a>  </div>
   <div class="headertitle"><div class="title">cbmc_util Module Reference</div></div>
 </div><!--header-->
 <div class="contents">
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
+Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structCBMC_1_1TrialSelection.html">CBMC::TrialSelection</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="classCBMC_1_1ScratchBeads.html">CBMC::ScratchBeads</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Scoped scratch use of a few beads of a chain.  <a href="classCBMC_1_1ScratchBeads.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
-<tr class="memitem:a02267b49e6d406d4a4029a0ff715be86" id="r_a02267b49e6d406d4a4029a0ff715be86"><td class="memItemLeft" align="right" valign="top"><a id="a02267b49e6d406d4a4029a0ff715be86" name="a02267b49e6d406d4a4029a0ff715be86"></a>
-std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>CBMC::rotateRandomlyAround</b> (RandomNumber &amp;random, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; atoms, std::size_t startingBead)</td></tr>
-<tr class="separator:a02267b49e6d406d4a4029a0ff715be86"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a12200ab49cc0cec0d7a78225d338a1e2" id="r_a12200ab49cc0cec0d7a78225d338a1e2"><td class="memItemLeft" align="right" valign="top"><a id="a12200ab49cc0cec0d7a78225d338a1e2" name="a12200ab49cc0cec0d7a78225d338a1e2"></a>
-std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>CBMC::rotateRandomlyAround</b> (simd_quatd &amp;q, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; atoms, std::size_t startingBead)</td></tr>
-<tr class="separator:a12200ab49cc0cec0d7a78225d338a1e2"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a0f8c71feb3fb737b0d8f180823668444" id="r_a0f8c71feb3fb737b0d8f180823668444"><td class="memItemLeft" align="right" valign="top"><a id="a0f8c71feb3fb737b0d8f180823668444" name="a0f8c71feb3fb737b0d8f180823668444"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>CBMC::selectTrialPosition</b> (RandomNumber &amp;random, std::vector&lt; double &gt; LogBoltzmannFactors)</td></tr>
-<tr class="separator:a0f8c71feb3fb737b0d8f180823668444"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a673395222f8103607806e5fbff52a9ee" id="r_a673395222f8103607806e5fbff52a9ee"><td class="memItemLeft" align="right" valign="top">TrialSelection&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="util_8ixx.html#a673395222f8103607806e5fbff52a9ee">CBMC::selectTrialPosition</a> (RandomNumber &amp;random, std::span&lt; const double &gt; logBoltzmannFactors)</td></tr>
+<tr class="separator:a673395222f8103607806e5fbff52a9ee"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acfe4c194f0f9d6fc9cadd5a6f3627949" id="r_acfe4c194f0f9d6fc9cadd5a6f3627949"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="util_8ixx.html#acfe4c194f0f9d6fc9cadd5a6f3627949">CBMC::chiralSignedVolume</a> (const std::array&lt; std::size_t, 4 &gt; &amp;ids, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms)</td></tr>
+<tr class="separator:acfe4c194f0f9d6fc9cadd5a6f3627949"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a15ad475f4d842bcb2a4e62d39dfeb0cf" id="r_a15ad475f4d842bcb2a4e62d39dfeb0cf"><td class="memItemLeft" align="right" valign="top"><a id="a15ad475f4d842bcb2a4e62d39dfeb0cf" name="a15ad475f4d842bcb2a4e62d39dfeb0cf"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>CBMC::placeStepBeads</b> (std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt; &amp;chainAtoms, const GrowStep &amp;step, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; positions)</td></tr>
+<tr class="memdesc:a15ad475f4d842bcb2a4e62d39dfeb0cf"><td class="mdescLeft">&#160;</td><td class="mdescRight">Writes 'positions' (in 'step.nextBeads' order) into the step's next-beads of the chain. <br /></td></tr>
+<tr class="separator:a15ad475f4d842bcb2a4e62d39dfeb0cf"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9dd92b2b92e48e9c6422628b9a120927" id="r_a9dd92b2b92e48e9c6422628b9a120927"><td class="memItemLeft" align="right" valign="top">std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="util_8ixx.html#a9dd92b2b92e48e9c6422628b9a120927">CBMC::stepBeadPositions</a> (std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; chainAtoms, const GrowStep &amp;step)</td></tr>
+<tr class="separator:a9dd92b2b92e48e9c6422628b9a120927"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a30991154cb4b32d3915da5f8a11b9dde" id="r_a30991154cb4b32d3915da5f8a11b9dde"><td class="memItemLeft" align="right" valign="top"><a id="a30991154cb4b32d3915da5f8a11b9dde" name="a30991154cb4b32d3915da5f8a11b9dde"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>ScratchBeads</b> (std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt; &amp;chain, std::span&lt; const std::size_t &gt; beads)</td></tr>
+<tr class="separator:a30991154cb4b32d3915da5f8a11b9dde"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4bcb35d4464691dd293188d3a8284020" id="r_a4bcb35d4464691dd293188d3a8284020"><td class="memItemLeft" align="right" valign="top"><a id="a4bcb35d4464691dd293188d3a8284020" name="a4bcb35d4464691dd293188d3a8284020"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>ScratchBeads</b> (std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt; &amp;chain, const GrowStep &amp;step)</td></tr>
+<tr class="separator:a4bcb35d4464691dd293188d3a8284020"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a65baf95982081cf2f6b555eeeb2af7cd" id="r_a65baf95982081cf2f6b555eeeb2af7cd"><td class="memItemLeft" align="right" valign="top"><a id="a65baf95982081cf2f6b555eeeb2af7cd" name="a65baf95982081cf2f6b555eeeb2af7cd"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>ScratchBeads</b> (const ScratchBeads &amp;)=delete</td></tr>
+<tr class="separator:a65baf95982081cf2f6b555eeeb2af7cd"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a307f52ea971beb85736d6542d05b024a" id="r_a307f52ea971beb85736d6542d05b024a"><td class="memItemLeft" align="right" valign="top"><a id="a307f52ea971beb85736d6542d05b024a" name="a307f52ea971beb85736d6542d05b024a"></a>
+ScratchBeads &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator=</b> (const ScratchBeads &amp;)=delete</td></tr>
+<tr class="separator:a307f52ea971beb85736d6542d05b024a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa77d3947c6fee439aab16aab2deb375a" id="r_aa77d3947c6fee439aab16aab2deb375a"><td class="memItemLeft" align="right" valign="top"><a id="aa77d3947c6fee439aab16aab2deb375a" name="aa77d3947c6fee439aab16aab2deb375a"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>restore</b> () const</td></tr>
+<tr class="memdesc:aa77d3947c6fee439aab16aab2deb375a"><td class="mdescLeft">&#160;</td><td class="mdescRight">Puts the saved beads back (also done by the destructor unless kept). <br /></td></tr>
+<tr class="separator:aa77d3947c6fee439aab16aab2deb375a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a0f533d562d910f181220212835a86108" id="r_a0f533d562d910f181220212835a86108"><td class="memItemLeft" align="right" valign="top"><a id="a0f533d562d910f181220212835a86108" name="a0f533d562d910f181220212835a86108"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>keep</b> () noexcept</td></tr>
+<tr class="memdesc:a0f533d562d910f181220212835a86108"><td class="mdescLeft">&#160;</td><td class="mdescRight">Leaves the beads as they are now on destruction. <br /></td></tr>
+<tr class="separator:a0f533d562d910f181220212835a86108"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="var-members" name="var-members"></a>
+Variables</h2></td></tr>
+<tr class="memitem:afbb965d962349ce2fa59a1abda678747" id="r_afbb965d962349ce2fa59a1abda678747"><td class="memItemLeft" align="right" valign="top"><a id="afbb965d962349ce2fa59a1abda678747" name="afbb965d962349ce2fa59a1abda678747"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>index</b> {}</td></tr>
+<tr class="separator:afbb965d962349ce2fa59a1abda678747"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad2e5eee40e76228258cd743ccd64d2ee" id="r_ad2e5eee40e76228258cd743ccd64d2ee"><td class="memItemLeft" align="right" valign="top"><a id="ad2e5eee40e76228258cd743ccd64d2ee" name="ad2e5eee40e76228258cd743ccd64d2ee"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>logSum</b> {}</td></tr>
+<tr class="separator:ad2e5eee40e76228258cd743ccd64d2ee"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>
 Files</h2></td></tr>
-<tr class="memitem:util_8ixx" id="r_util_8ixx"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom">src/raspakit/cbmc/<b>util.ixx</b></td></tr>
+<tr class="memitem:util_8ixx" id="r_util_8ixx"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom">src/raspakit/cbmc/engine/<b>util.ixx</b></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 </div><!-- contents -->

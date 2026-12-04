@@ -1,0 +1,16 @@
+<map id="MCCellList::forEachRecordWithin" name="MCCellList::forEachRecordWithin">
+<area shape="rect" id="Node000001" title="Visits every record whose nearest periodic image to &#39;centre&#39; lies within &#39;radius&#39; exactly once (or,..." alt="" coords="5,120,199,160"/>
+<area shape="rect" id="Node000002" href="$structSimulationBox.html#a08dbd19c4b6c104165dd8551063d9729" title="Applies periodic boundary conditions to a displacement vector." alt="" coords="247,5,461,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="132,118,184,86,246,55,265,47,267,52,248,60,187,91,135,122"/>
+<area shape="rect" id="Node000003" href="$structMCCellList.html#a55775dbf929a3a0178760fa7e0bc7b37" title="Visits every non&#45;empty cell that can hold a record within &#39;radius&#39; of &#39;centre&#39;: the cells of the sten..." alt="" coords="247,70,461,95"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="190,117,284,96,285,101,191,123"/>
+<area shape="rect" id="Node000005" href="$structMCCellList.html#a100d622067e85994c67a2be0b87ba04d" title="Visits the periodic images of a point that lie within &#39;radius&#39; of a centre, given the displacement &#39;d..." alt="" coords="259,120,449,160"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="199,137,246,137,246,143,199,143"/>
+<area shape="rect" id="Node000006" href="$structMCCellList.html#a2759dfc7cc581713ba432eead7d16ba1" title="The position, atom index and molecule id of a slot as a record." alt="" coords="284,185,424,210"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="191,157,285,179,284,184,190,163"/>
+<area shape="rect" id="Node000007" href="$structMCCellList.html#ae16248da430ec47b519e7f2787cc6ceb" title=" " alt="" coords="269,234,439,259"/>
+<area shape="poly" id="edge6_Node000001_Node000007" title=" " alt="" coords="134,158,186,189,248,219,274,228,273,233,246,224,183,194,131,162"/>
+<area shape="rect" id="Node000004" href="$structMCCellList.html#a3c105247d360a7b6eb6cec61cc6b97c9" title="Number of cells on either side of a cell that cover &#39;radius&#39; along axis &#39;axis&#39;." alt="" coords="509,153,692,178"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="416,93,462,105,561,144,559,149,460,111,415,98"/>
+<area shape="poly" id="edge7_Node000007_Node000004" title=" " alt="" coords="415,231,460,219,558,181,560,186,462,224,416,236"/>
+</map>

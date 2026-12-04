@@ -1,10 +1,18 @@
 var structThermostat =
 [
+    [ "Type", "structThermostat.html#a72b009821b15e294f0c058e9faba6239", [
+      [ "NoseHoover", "structThermostat.html#a72b009821b15e294f0c058e9faba6239a5b05c3b3bb2703049950857072546735", null ],
+      [ "Langevin", "structThermostat.html#a72b009821b15e294f0c058e9faba6239a566671e4afd38d0875d161f050d7d76d", null ]
+    ] ],
     [ "Thermostat", "structThermostat.html#a67cfc54f1cff43f4cd92c58e3be01919", null ],
     [ "Thermostat", "structThermostat.html#a6f6bc8e1671018196f91b3a97d331445", null ],
     [ "getEnergy", "structThermostat.html#a37e05fbe868be237f4c7716314fa7554", null ],
     [ "initialize", "structThermostat.html#a5911a729d2c24011148809df03e87f1b", null ],
     [ "NoseHooverNVT", "structThermostat.html#af9491d6875c72853601f4b1596130414", null ],
+    [ "setYoshidaSuzukiWeights", "structThermostat.html#abfe705b10196ccdb02d997130386fc84", null ],
+    [ "langevinFriction", "structThermostat.html#a97dc0fce3325ad34b0e21e0869e9b2aa", null ],
+    [ "langevinHeat", "structThermostat.html#ad90587d9a846ec482aa1dc7e14d55cf2", null ],
+    [ "langevinRandom", "structThermostat.html#a874821a5a01b9dfc4b8ab727ea02172a", null ],
     [ "numberOfRespaSteps", "structThermostat.html#a875ad835d2f8dae8e0ce5da569e6dbae", null ],
     [ "numberOfYoshidaSuzukiSteps", "structThermostat.html#a05deed2e57f723cca81d5bb5d607ac14", null ],
     [ "rotationalDegreesOfFreedom", "structThermostat.html#ad3b103c978abfdfb6604e238412228a3", null ],

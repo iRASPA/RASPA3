@@ -1,0 +1,9 @@
+<map id="DynamicallyCorrectedTSTFreeEnergy::ProfileResult" name="DynamicallyCorrectedTSTFreeEnergy::ProfileResult">
+<area shape="rect" id="Node000001" title=" " alt="" coords="160,240,379,280"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,171,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="89,44,90,82,96,127,111,174,122,195,137,214,152,227,170,238,168,242,149,232,133,218,118,198,106,176,91,128,85,82,84,45"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="195,5,344,31"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="272,44,272,240,267,240,267,44"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="368,5,517,31"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="440,45,429,82,413,128,389,175,357,218,323,242,319,238,353,214,384,172,408,126,424,81,435,44"/>
+</map>

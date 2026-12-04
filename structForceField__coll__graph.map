@@ -1,23 +1,42 @@
 <map id="ForceField" name="ForceField">
-<area shape="rect" id="Node000001" title="Represents the force field used in simulations." alt="" coords="1225,141,1313,166"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="793,17,1020,42"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1034,17,1076,19,1120,26,1163,38,1203,56,1225,75,1243,97,1266,139,1261,142,1239,100,1222,78,1200,61,1161,43,1119,31,1076,24,1034,22"/>
-<area shape="rect" id="Node000003" href="$structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions." alt="" coords="372,17,500,42"/>
-<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="514,27,793,27,793,32,514,32"/>
-<area shape="rect" id="Node000004" title=" " alt="" coords="832,73,981,98"/>
-<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="996,84,1096,94,1150,103,1202,116,1249,138,1247,143,1200,121,1149,108,1095,99,995,90"/>
-<area shape="rect" id="Node000005" title=" " alt="" coords="805,174,1008,199"/>
-<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="1022,182,1110,177,1201,167,1225,162,1226,167,1202,172,1110,182,1022,187"/>
-<area shape="rect" id="Node000006" href="$structPseudoAtom.html" title="Represents a pseudo&#45;atom in the simulation system." alt="" coords="384,174,488,199"/>
-<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="502,184,805,184,805,189,502,189"/>
-<area shape="rect" id="Node000007" title=" " alt="" coords="193,174,280,199"/>
-<area shape="poly" id="edge9_Node000001_Node000007" title=" " alt="" coords="269,165,303,152,437,128,575,114,712,109,843,111,965,117,1072,126,1225,144,1225,149,1072,131,965,122,843,116,712,114,575,120,438,133,305,157,271,170"/>
-<area shape="poly" id="edge6_Node000006_Node000007" title=" " alt="" coords="294,184,384,184,384,189,294,189"/>
-<area shape="rect" id="Node000010" title=" " alt="" coords="524,219,769,259"/>
-<area shape="poly" id="edge11_Node000010_Node000007" title=" " alt="" coords="289,200,304,204,417,221,524,231,523,236,416,226,304,209,288,206"/>
-<area shape="rect" id="Node000008" title=" " alt="" coords="5,167,144,207"/>
-<area shape="poly" id="edge7_Node000007_Node000008" title=" " alt="" coords="157,184,193,184,193,189,157,189"/>
-<area shape="rect" id="Node000009" title=" " alt="" coords="813,287,1000,313"/>
-<area shape="poly" id="edge8_Node000001_Node000009" title=" " alt="" coords="1014,310,1060,310,1109,304,1156,291,1200,270,1225,247,1243,218,1263,165,1268,167,1248,220,1229,250,1203,274,1158,296,1110,309,1061,315,1014,315"/>
-<area shape="poly" id="edge10_Node000001_Node000010" title=" " alt="" coords="783,243,877,242,984,234,1094,216,1148,203,1200,187,1247,164,1249,168,1202,192,1150,208,1095,222,984,239,877,247,783,248"/>
+<area shape="rect" id="Node000001" title="Represents the force field used in simulations." alt="" coords="1413,203,1501,229"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="1041,26,1268,51"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1283,29,1339,40,1366,51,1391,66,1420,98,1440,136,1451,174,1457,203,1452,204,1446,175,1435,138,1416,101,1388,70,1364,56,1338,45,1282,34"/>
+<area shape="rect" id="Node000003" href="$structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions." alt="" coords="591,26,719,51"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="733,36,1041,36,1041,41,733,41"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="1080,75,1229,101"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="1243,90,1317,105,1355,118,1391,135,1410,150,1427,168,1451,202,1447,205,1423,171,1407,154,1388,140,1353,123,1316,110,1242,95"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="1061,350,1248,375"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="1262,367,1327,357,1359,347,1388,331,1412,308,1430,280,1450,228,1455,230,1435,282,1416,312,1391,335,1361,351,1329,362,1263,372"/>
+<area shape="rect" id="Node000006" href="$structCMAPMap.html" title="A CMAP correction map: a periodic two&#45;dimensional grid of energies over two dihedral angles,..." alt="" coords="611,359,699,385"/>
+<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="712,368,1061,362,1061,367,712,374"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="306,231,393,257"/>
+<area shape="poly" id="edge16_Node000001_Node000007" title=" " alt="" coords="407,249,571,269,772,285,946,290,1082,281,1217,260,1389,228,1413,223,1414,228,1390,233,1218,266,1083,286,947,295,772,291,570,274,406,254"/>
+<area shape="poly" id="edge6_Node000006_Node000007" title=" " alt="" coords="375,265,412,297,459,326,497,341,538,352,611,365,610,371,537,357,496,346,456,330,409,301,371,269"/>
+<area shape="rect" id="Node000013" href="$structPseudoAtom.html" title="Represents a pseudo&#45;atom in the simulation system." alt="" coords="603,178,707,203"/>
+<area shape="poly" id="edge13_Node000013_Node000007" title=" " alt="" coords="406,232,602,197,603,202,406,237"/>
+<area shape="rect" id="Node000017" title=" " alt="" coords="572,126,737,151"/>
+<area shape="poly" id="edge20_Node000017_Node000007" title=" " alt="" coords="377,221,414,197,456,176,514,158,571,146,572,151,515,163,458,181,416,202,380,225"/>
+<area shape="rect" id="Node000018" title=" " alt="" coords="772,221,1017,261"/>
+<area shape="poly" id="edge22_Node000018_Node000007" title=" " alt="" coords="406,241,537,241,772,240,772,245,537,247,406,247"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="9,224,148,264"/>
+<area shape="poly" id="edge7_Node000007_Node000008" title=" " alt="" coords="162,241,306,241,306,247,162,247"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="267,450,432,475"/>
+<area shape="poly" id="edge8_Node000006_Node000009" title=" " alt="" coords="405,443,610,382,612,387,407,449"/>
+<area shape="rect" id="Node000014" href="$structEwaldRealSpaceTable.html" title="Tabulated Ewald real&#45;space Coulomb term u(r^2) = erfc(alpha r) / r." alt="" coords="813,445,976,470"/>
+<area shape="poly" id="edge15_Node000014_Node000009" title=" " alt="" coords="446,474,457,475,553,478,649,476,813,464,814,469,649,481,553,483,457,480,445,479"/>
+<area shape="rect" id="Node000010" title=" " alt="" coords="265,355,433,395"/>
+<area shape="poly" id="edge9_Node000006_Node000010" title=" " alt="" coords="447,371,537,371,610,370,610,375,537,376,447,377"/>
+<area shape="rect" id="Node000011" title=" " alt="" coords="5,355,152,395"/>
+<area shape="poly" id="edge10_Node000010_Node000011" title=" " alt="" coords="166,372,265,372,265,377,166,377"/>
+<area shape="rect" id="Node000012" title=" " alt="" coords="1053,174,1256,199"/>
+<area shape="poly" id="edge11_Node000001_Node000012" title=" " alt="" coords="1270,195,1413,209,1413,214,1269,200"/>
+<area shape="poly" id="edge12_Node000012_Node000013" title=" " alt="" coords="720,187,1053,185,1053,190,720,193"/>
+<area shape="poly" id="edge14_Node000001_Node000014" title=" " alt="" coords="990,465,1083,466,1135,463,1188,455,1242,443,1294,426,1343,401,1388,370,1416,336,1435,296,1446,258,1452,228,1457,229,1451,259,1440,298,1420,339,1391,374,1346,406,1296,431,1243,448,1189,461,1135,468,1083,471,990,470"/>
+<area shape="rect" id="Node000015" href="$structForceFieldSettings.html" title="The sampling and numerical settings read from the force&#45;field file, as opposed to the force&#45;field par..." alt="" coords="1084,125,1225,150"/>
+<area shape="poly" id="edge17_Node000001_Node000015" title=" " alt="" coords="1240,144,1314,158,1390,179,1436,201,1434,206,1388,184,1313,163,1239,150"/>
+<area shape="rect" id="Node000016" title=" " alt="" coords="561,77,748,102"/>
+<area shape="poly" id="edge18_Node000015_Node000016" title=" " alt="" coords="762,94,1018,116,1084,124,1084,130,1017,121,762,99"/>
+<area shape="poly" id="edge19_Node000015_Node000017" title=" " alt="" coords="751,136,1084,135,1084,140,751,141"/>
+<area shape="poly" id="edge21_Node000001_Node000018" title=" " alt="" coords="1031,233,1268,223,1413,216,1413,221,1268,228,1031,238"/>
 </map>

@@ -1,4 +1,5 @@
 var module_property__pressure =
 [
-    [ "PropertyPressure", "structPropertyPressure.html", null ]
+    [ "PressureData", "structPressureData.html", null ],
+    [ "PropertyPressure", "structPropertyPressure.html", "structPropertyPressure" ]
 ];

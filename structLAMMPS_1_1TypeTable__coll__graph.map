@@ -1,0 +1,19 @@
+<map id="LAMMPS::TypeTable" name="LAMMPS::TypeTable">
+<area shape="rect" id="Node000001" title="Distinct LAMMPS types of one bonded class, in order of first appearance." alt="" coords="375,535,526,560"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="287,432,449,472"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="396,481,442,533,438,536,392,484"/>
+<area shape="rect" id="Node000003" href="$structLAMMPS_1_1Term.html" title="One LAMMPS coefficient line: the style it belongs to and its arguments, already formatted in real uni..." alt="" coords="169,344,287,369"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="258,375,341,430,338,434,255,379"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="173,95,259,120"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="220,134,230,343,225,344,215,134"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="5,207,168,247"/>
+<area shape="poly" id="edge6_Node000006_Node000004" title=" " alt="" coords="163,128,134,146,110,176,95,208,91,205,106,173,130,142,160,123"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="440,280,603,320"/>
+<area shape="poly" id="edge9_Node000008_Node000004" title=" " alt="" coords="273,108,327,115,387,130,447,156,474,174,498,196,511,215,519,238,524,279,519,280,514,239,506,218,494,199,471,178,444,161,386,136,326,121,273,114"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="147,5,285,45"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="219,59,219,94,213,94,213,59"/>
+<area shape="poly" id="edge5_Node000003_Node000006" title=" " alt="" coords="107,257,131,288,160,318,200,342,198,346,157,322,127,292,103,260"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="330,207,483,247"/>
+<area shape="poly" id="edge7_Node000003_Node000007" title=" " alt="" coords="371,257,246,346,243,342,367,253"/>
+<area shape="poly" id="edge8_Node000001_Node000008" title=" " alt="" coords="515,334,465,511,457,535,452,533,460,510,510,333"/>
+</map>

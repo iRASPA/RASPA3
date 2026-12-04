@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -116,14 +116,22 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <li><a class="el" href="examples_basic.html#Example_basic_10">Monte Carlo: adsorption of CO₂ in MFI</a></li>
 <li><a class="el" href="examples_basic.html#Example_basic_11">Monte Carlo: adsorption of CO₂ in Cu-BTC</a></li>
 <li><a class="el" href="examples_basic.html#Example_basic_12">Monte Carlo: Henry coefficient of methane, CO₂ and N₂ in MFI</a></li>
-<li><a class="el" href="examples_basic.html#Example_basic_13">Monte Carlo: radial distribution function of water</a></li>
-<li><a class="el" href="examples_basic.html#Example_basic_14">Molecular Dynamics: radial distribution function of water</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_13">Molecular Dynamics: radial distribution function of water</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_14">Monte Carlo: radial distribution function of water</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_15">Molecular Dynamics: butane and isobutane in FAU</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_16">Monte Carlo: molecule properties of semi-flexible diethyl-biphenyl in box</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_17">Molecular Dynamics: molecule properties of semi-flexible diethyl-biphenyl in box</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_18">Monte Carlo: Gibbs CO₂</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_19">Minimization: CO₂ in IRMOF-1</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_20">Monte Carlo: flexible cyclohexane in box (ring-closure CBMC)</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_21">Molecular Dynamics: flexible cyclohexane in box</a></li>
+<li><a class="el" href="examples_basic.html#Example_basic_22">Molecular Dynamics: mixed fixed/flexible framework</a></li>
 </ol>
 <h3>Monte Carlo: methane in box <a class="anchor" id="Example_basic_1"></a></h3>
 <p>A Monte Carlo run of 100 methane molecules in a \(30 \times 30 \times 30\) &Aring; box at 300K. After 1000 cycles of initialization the production run is started. A movie is written and every 10th configuration is appended to the movie. The movie is stored in &lsquo;movies/&rsquo;, and can be viewed with iRASPA or VMD.</p>
 <p>The inputs for the simulation are specified in a json-file called <code>simulation.json</code>: </p><div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 10000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 10000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 1000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -149,7 +157,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">    }</div>
 <div class="line">  ]</div>
 <div class="line">}</div>
-</div><!-- fragment --><p> There are global settings, but also settings for <code>Systems</code> and <code>Components</code>. The latter are arrays of sections with options. In this example, we specify one system of type <code>Box</code> with box-lengths \(30 \times 30 \times 30\) &Aring;. We also set the option to make movies to <code>true</code> and sample the movie-snapshots every 10 cycles.</p>
+</div><!-- fragment --><p>There are global settings, but also settings for <code>Systems</code> and <code>Components</code>. The latter are arrays of sections with options. In this example, we specify one system of type <code>Box</code> with box-lengths \(30 \times 30 \times 30\) &Aring;. We also set the option to make movies to <code>true</code> and sample the movie-snapshots every 10 cycles.</p>
 <p>In RASPA, the cycle is define as max(20, \(N\)) steps, where \(N\) is the number of molecules in the system. In every cycle, each of the molecules has on average been used for a Monte Carlo move (accepted or rejected). There is a minimum of 20 steps to avoid that low-density systems or not sampled well. The definition of a cycle is less dependent on the system size. The number of Monte Carlo steps is roughly the number of cycles times the average number of molecules.</p>
 <p>The forcefield is defined in <code>force_field.json</code> </p><div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;MixingRule&quot; : &quot;Lorentz-Berthelot&quot;,</div>
@@ -184,7 +192,6 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">  &quot;CriticalTemperature&quot; : 190.564,</div>
 <div class="line">  &quot;CriticalPressure&quot; : 4599200.0,</div>
 <div class="line">  &quot;AcentricFactor&quot; : 0.01142,</div>
-<div class="line">  &quot;Type&quot; : &quot;rigid&quot;,</div>
 <div class="line">  &quot;pseudoAtoms&quot; :</div>
 <div class="line">    [</div>
 <div class="line">      [&quot;CH4&quot;,[0.0, 0.0, 0.0]]</div>
@@ -219,7 +226,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <p>RASPA has a build-in structure of being able to simulate several systems at the same time. This has applications in Gibbs-ensembles and (hyper) parallel tempering for example. However, this capability can also be used for independent systems. The first box is \(25 \times 25 \times 25\) &Aring; with 90 \(^\circ\) angles, containing 100 N₂ and 0 CO₂ and molecules and moved around by translation, rotation and reinsertion. The second box is monoclinic and of size \(30 \times 30 \times 30\) with \(\beta = 120^\circ, \alpha = \gamma = 90^\circ\) containing 0 N₂ and 100 CO₂ molecules. The first system is at 300K, the second at 500K.</p>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 10000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 10000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 1000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -268,7 +275,6 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">  &quot;CriticalTemperature&quot;: 126.192,</div>
 <div class="line">  &quot;CriticalPressure&quot;: 3395800.0,</div>
 <div class="line">  &quot;AcentricFactor&quot;: 0.0372,</div>
-<div class="line">  &quot;Type&quot;: &quot;rigid&quot;,</div>
 <div class="line">  &quot;pseudoAtoms&quot;: [</div>
 <div class="line">    [&quot;N_n2&quot;, [0.0, 0.0, 0.55]],</div>
 <div class="line">    [&quot;N_com&quot;, [0.0, 0.0, 0.0]],</div>
@@ -279,7 +285,6 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">  &quot;CriticalTemperature&quot;: 304.1282,</div>
 <div class="line">  &quot;CriticalPressure&quot;: 7377300.0,</div>
 <div class="line">  &quot;AcentricFactor&quot;: 0.22394,</div>
-<div class="line">  &quot;Type&quot;: &quot;rigid&quot;,</div>
 <div class="line">  &quot;pseudoAtoms&quot;: [</div>
 <div class="line">    [&quot;O_co2&quot;, [0.0, 0.0, 1.149]],</div>
 <div class="line">    [&quot;C_co2&quot;, [0.0, 0.0, 0.0]],</div>
@@ -393,7 +398,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <h3>Monte Carlo: binary mixture CO₂ and N₂ in box<a class="anchor" id="Example_basic_3"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 10000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 10000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 1000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -437,7 +442,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <p>A Monte Carlo run of 50 propane and 50 butane molecules in a \(30\times30\times30\) &Aring; box. The MC moves are translation, rotation, full reinsertion, and partial reinsertion. After 1000 steps of initialization the production run is started. We run for 20,000 cycles to get some decent statistics.</p>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 20000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 20000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 5000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -475,7 +480,6 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">  &quot;CriticalTemperature&quot; : 369.825,</div>
 <div class="line">  &quot;CriticalPressure&quot; : 4247660.0,</div>
 <div class="line">  &quot;AcentricFactor&quot; : 0.1524,</div>
-<div class="line">  &quot;Type&quot; : &quot;flexible&quot;,</div>
 <div class="line">  &quot;pseudoAtoms&quot; :</div>
 <div class="line">    [</div>
 <div class="line">      [&quot;CH3&quot;, [0.0, 0.0, 0.0]],</div>
@@ -503,7 +507,6 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">  &quot;CriticalTemperature&quot; : 425.125,</div>
 <div class="line">  &quot;CriticalPressure&quot; : 3796000.0,</div>
 <div class="line">  &quot;AcentricFactor&quot; : 0.201,</div>
-<div class="line">  &quot;Type&quot; : &quot;flexible&quot;,</div>
 <div class="line">  &quot;pseudoAtoms&quot; :</div>
 <div class="line">    [</div>
 <div class="line">      [&quot;CH3&quot;, [0.0, 0.0, 0.0]],</div>
@@ -714,7 +717,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <p>A molecular dynamics run of a methane fluid at 300K and a density of 98.7 kg / m3. As no <code>TimeStep</code> is specified in the <code>simulation.json</code> the default value of <code>timeStep = 5e-4</code> is used. We measure the MSD by setting ComputeMSD to true</p>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MolecularDynamics&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 1000000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 1000000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 1000,</div>
 <div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 10000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 10000,</div>
@@ -880,7 +883,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
  <h3>Monte Carlo: enthalpy of adsorption of methane in MFI at zero loading<a class="anchor" id="Example_basic_6"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 5000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 5000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 5000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -979,7 +982,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 </div><!-- fragment --><h3>Monte Carlo: Henry coefficient of methane in MFI<a class="anchor" id="Example_basic_7"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 20000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 20000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 0,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -1029,7 +1032,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 </div><!-- fragment --><h3>Monte Carlo: adsorption of methane in MFI<a class="anchor" id="Example_basic_8"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 50000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 50000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 5000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -1143,7 +1146,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
  <h3>Monte Carlo: adsorption of butane in MFI<a class="anchor" id="Example_basic_9"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 20000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 20000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 5000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -1172,7 +1175,8 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">    }</div>
 <div class="line">  ]</div>
 <div class="line">}</div>
-</div><!-- fragment --><div class="fragment"><div class="line">Component 0 (butane)</div>
+</div><!-- fragment --><p>Butane is flexible: the imposed fugacity belongs to the chemical potential only when the acceptance of its insertions and deletions is divided by the ideal-gas Rosenbluth weight of the chain. Here it is given as <code>"IdealGasRosenbluthWeight"</code> (from the auxiliary run of a single chain in an empty box). The key can be left out: the weight is then computed at the start of the run and reported in the component section of the output.</p>
+<div class="fragment"><div class="line">Component 0 (butane)</div>
 <div class="line">    Block[  0]  4.897422e+01</div>
 <div class="line">    Block[  1]  4.911684e+01</div>
 <div class="line">    Block[  2]  4.854518e+01</div>
@@ -1208,7 +1212,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 </div><!-- fragment --><h3>Monte Carlo: adsorption of CO₂ in MFI<a class="anchor" id="Example_basic_10"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 100000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 100000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 50000,</div>
 <div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 50000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 5000,</div>
@@ -1266,7 +1270,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 </div><!-- fragment --><h3>Monte Carlo: adsorption of CO₂ in Cu-BTC<a class="anchor" id="Example_basic_11"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 100000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 100000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 20000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 5000,</div>
 <div class="line"> </div>
@@ -1458,7 +1462,7 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 </div><!-- fragment --><h3>Monte Carlo: Henry coefficient of methane, CO₂ and N₂ in MFI<a class="anchor" id="Example_basic_12"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 20000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 20000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 0,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -1493,10 +1497,10 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">    }</div>
 <div class="line">  ]</div>
 <div class="line">}</div>
-</div><!-- fragment --><h3>Monte Carlo: radial distribution function of water<a class="anchor" id="Example_basic_13"></a></h3>
+</div><!-- fragment --><h3>Molecular Dynamics: radial distribution function of water<a class="anchor" id="Example_basic_13"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MolecularDynamics&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 10000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 10000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 5000,</div>
 <div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 20000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 5000,</div>
@@ -1529,10 +1533,10 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">    }</div>
 <div class="line">  ]</div>
 <div class="line">}</div>
-</div><!-- fragment --><h3>Molecular Dynamics: radial distribution function of water<a class="anchor" id="Example_basic_14"></a></h3>
+</div><!-- fragment --><h3>Monte Carlo: radial distribution function of water<a class="anchor" id="Example_basic_14"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 10000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 10000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 10000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 100,</div>
 <div class="line"> </div>
@@ -1561,6 +1565,288 @@ $(document).ready(function(){initNavTree('examples_basic.html',''); initResizabl
 <div class="line">      &quot;ReinsertionProbability&quot; : 1.0,</div>
 <div class="line">      &quot;CreateNumberOfMolecules&quot; : 512</div>
 <div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><h3>Molecular Dynamics: butane and isobutane in FAU <a class="anchor" id="Example_basic_15"></a></h3>
+<p>NVT molecular dynamics of 12 butane and 12 isobutane molecules in siliceous FAU at 300 K. The two isomers are fully flexible TraPPE chains and explore the supercage network of a \(1 \times 1 \times 1\) FAU cell.</p>
+<p>Run from <code>examples/basic/15_md_butane_isobutane_in_fau</code>:</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot; : &quot;MolecularDynamics&quot;,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 100000,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot; : 1000,</div>
+<div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 5000,</div>
+<div class="line">  &quot;PrintEvery&quot; : 5000,</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot; : [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Framework&quot;,</div>
+<div class="line">      &quot;Name&quot; : &quot;FAU_SI&quot;,</div>
+<div class="line">      &quot;NumberOfUnitCells&quot; : [1, 1, 1],</div>
+<div class="line">      &quot;ExternalTemperature&quot; : 300.0,</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;None&quot;,</div>
+<div class="line">      &quot;Ensemble&quot; : &quot;NVT&quot;,</div>
+<div class="line">      &quot;TimeStep&quot; : 0.0005</div>
+<div class="line">    }</div>
+<div class="line">  ],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Components&quot; : [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;butane&quot;,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;RotationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;ReinsertionProbability&quot; : 0.5,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 12</div>
+<div class="line">    },</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;isobutane&quot;,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;RotationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;ReinsertionProbability&quot; : 0.5,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 12</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><h3>Monte Carlo: molecule properties of semi-flexible diethyl-biphenyl in box<a class="anchor" id="Example_basic_16"></a></h3>
+<p>This example computes probability histograms of the intra-molecular geometry (bond lengths, bend angles, and torsion angles) for 32 united-atom 4,4'-diethyl-biphenyl molecules in a \(30 \times 30 \times 30\) &Aring; box at 298 K. The histograms are written to the <code>molecule_properties</code> directory.</p>
+<p>The molecule is semi-flexible: the two aromatic 6-rings are declared as rigid bodies (<code>"RigidBodies"</code> in the molecule file), connected to each other by a flexible biphenyl bond that carries a twist torsion, and to the flexible ethyl tails by flexible junction bonds. <a class="el" href="namespaceInteractions.html">Interactions</a> entirely inside a rigid body are omitted (the geometry of a rigid body is fixed); only the junction bonds, bends, and torsions crossing a rigid-body boundary are defined and sampled during the CBMC growth. The rigid rings are grown as single rigid bodies hinged on their connecting atoms, with the junction bends sampled by an internal Monte-Carlo scheme and the spin about the junction bond biased by the crossing torsions.</p>
+<p>The partial-reinsertion move regrows either an ethyl tail or a whole ring plus the far tail; the fixed-atom sets must always contain each rigid body either entirely or not at all.</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 1000000,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot; : 10000,</div>
+<div class="line">  &quot;PrintEvery&quot; : 50000,</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Box&quot;,</div>
+<div class="line">      &quot;BoxLengths&quot; : [30.0, 30.0, 30.0],</div>
+<div class="line">      &quot;ExternalTemperature&quot; : 298.0,</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;None&quot;</div>
+<div class="line">    }</div>
+<div class="line">  ],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Components&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;diethyl-biphenyl&quot;,</div>
+<div class="line">      &quot;ComputeMoleculeProperties&quot; : true,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;RotationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;ReinsertionProbability&quot; : 1.0,</div>
+<div class="line">      &quot;PartialReinsertionProbability&quot; : 1.0,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 32</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><p>The rigid sub-units are declared in the molecule file <code>diethyl-biphenyl.json</code>; every atom not listed in a rigid body is flexible:</p>
+<div class="fragment"><div class="line">&quot;RigidBodies&quot; : [</div>
+<div class="line">  [2, 3, 4, 5, 6, 7],</div>
+<div class="line">  [8, 9, 10, 11, 12, 13]</div>
+<div class="line">]</div>
+</div><!-- fragment --><h3>Molecular Dynamics: molecule properties of semi-flexible diethyl-biphenyl in box<a class="anchor" id="Example_basic_17"></a></h3>
+<p>This example is the molecular-dynamics counterpart of example 16. It computes the same intra-molecular geometry histograms (bond lengths, bend angles, and torsion angles) using an NVT molecular dynamics simulation of 32 semi-flexible united-atom 4,4'-diethyl-biphenyl molecules in a \(30 \times 30 \times 30\) &Aring; box at 298 K.</p>
+<p>The molecule definition is identical to example 16: the two aromatic 6-rings are rigid bodies, propagated in MD as rigid bodies (center-of-mass translation plus quaternion rotation), while the ethyl tails and the biphenyl bond are flexible and are integrated as Cartesian atoms. Only the junction bonds, bends, and torsions crossing a rigid-body boundary contribute to the intra-molecular forces; interactions entirely inside a rigid body are omitted. Comparing the histograms in <code>molecule_properties</code> against those of example 16 verifies that the CBMC sampling and the MD integration produce the same conformational distributions.</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot; : &quot;MolecularDynamics&quot;,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 1000000,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot; : 5000,</div>
+<div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 10000,</div>
+<div class="line">  &quot;PrintEvery&quot; : 10000,</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Box&quot;,</div>
+<div class="line">      &quot;BoxLengths&quot; : [30.0, 30.0, 30.0],</div>
+<div class="line">      &quot;ExternalTemperature&quot; : 298.0,</div>
+<div class="line">      &quot;Ensemble&quot; : &quot;NVT&quot;,</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;None&quot;</div>
+<div class="line">    }</div>
+<div class="line">  ],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Components&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;diethyl-biphenyl&quot;,</div>
+<div class="line">      &quot;ComputeMoleculeProperties&quot; : true,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;RotationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;ReinsertionProbability&quot; : 1.0,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 32</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><h3>Monte Carlo: Gibbs CO₂ <a class="anchor" id="Example_basic_18"></a></h3>
+<p>Vapour–liquid equilibrium of CO₂ in the Gibbs ensemble at 240 K. Two boxes start at \(30 \times 30 \times 30\) &Aring; with 256 molecules each. Volume moves and CBMC Gibbs swaps let the boxes phase-separate into a vapour and a liquid.</p>
+<p>Run from <code>examples/basic/18_mc_gibbs_co2</code>:</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 500000,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot; : 100000,</div>
+<div class="line">  &quot;PrintEvery&quot; : 5000,</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Box&quot;,</div>
+<div class="line">      &quot;BoxLengths&quot; : [30.0, 30.0, 30.0],</div>
+<div class="line">      &quot;ExternalTemperature&quot; : 240.0,</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;Ewald&quot;,</div>
+<div class="line">      &quot;GibbsVolumeMoveProbability&quot; : 0.01</div>
+<div class="line">    },</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Box&quot;,</div>
+<div class="line">      &quot;BoxLengths&quot; : [30.0, 30.0, 30.0],</div>
+<div class="line">      &quot;ExternalTemperature&quot; : 240.0,</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;Ewald&quot;,</div>
+<div class="line">      &quot;GibbsVolumeMoveProbability&quot; : 0.01</div>
+<div class="line">    }</div>
+<div class="line">  ],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Components&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;CO2&quot;,</div>
+<div class="line">      &quot;MoleculeDefinition&quot; : &quot;ExampleDefinitions&quot;,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;RotationProbability&quot; : 0.5,</div>
+<div class="line">      &quot;ReinsertionProbability&quot; : 0.5,</div>
+<div class="line">      &quot;GibbsSwapCBMCProbability&quot; : 1.0,</div>
+<div class="line">      &quot;WidomProbability&quot; : 1.0,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : [256, 256]</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><h3><a class="el" href="structMinimization.html">Minimization</a>: CO₂ in IRMOF-1 <a class="anchor" id="Example_basic_19"></a></h3>
+<p>This fixed-cell example minimizes one rigid CO₂ molecule in IRMOF-1 with Ewald electrostatics and the Baker eigenvector-following driver. Molecular positions are initialized deterministically by <code>CreateNumberOfMolecules</code> and <code>RandomSeed</code>; rigid translations and quaternion-tangent rotations are optimized.</p>
+<p>Run from <code>examples/basic/19_minimization_co2_in_irmof_1</code>:</p>
+<div class="fragment"><div class="line">raspa3</div>
+</div><!-- fragment --><p>Progress is written to <code>output/minimization.s0.txt</code>, and the final energy, convergence diagnostics, and atomic coordinates are written to <code>output/minimization.s0.json</code>. A successful run ends with <code>Final minimization status: converged=true</code>.</p>
+<h3>Monte Carlo: flexible cyclohexane in box (ring-closure CBMC)<a class="anchor" id="Example_basic_20"></a></h3>
+<p>This example samples 30 fully flexible united-atom cyclohexane molecules in a \(30 \times 30 \times 30\) &Aring; box at 300 K. It demonstrates growing a flexible ring with ring-closure configurational-bias Monte Carlo.</p>
+<p>Rings need no declaration in the molecule file: they are inferred from cycles in the <code>"Connectivity"</code> bond graph. The internal bonds, bends, and torsions of a flexible ring are kept and sampled during growth. During CBMC insertion, deletion, and reinsertion the whole ring is grown as a single ring-closure step: the internal ring conformation is sampled from its Boltzmann distribution by an internal Metropolis Monte-Carlo (which keeps the ring closed through the closure bond and carries no Rosenbluth weight, exactly like the flexible bond/bend Monte-Carlo), and the ring is then placed with the same coupled-decoupled orientational bias used for a rigid fragment. When a ring carries flexible tails, they are grown off the closed ring with the existing coupled-decoupled scheme.</p>
+<div class="fragment"><div class="line">&quot;Connectivity&quot; : [</div>
+<div class="line">  [0, 1],</div>
+<div class="line">  [1, 2],</div>
+<div class="line">  [2, 3],</div>
+<div class="line">  [3, 4],</div>
+<div class="line">  [4, 5],</div>
+<div class="line">  [5, 0]</div>
+<div class="line">],</div>
+<div class="line">&quot;Bonds&quot; : [</div>
+<div class="line">  [[&quot;CH2_c&quot;, &quot;CH2_c&quot;], &quot;HARMONIC&quot;, [96500.0, 1.54]]</div>
+<div class="line">],</div>
+<div class="line">&quot;Bends&quot; : [</div>
+<div class="line">  [[&quot;CH2_c&quot;, &quot;CH2_c&quot;, &quot;CH2_c&quot;], &quot;HARMONIC&quot;, [62500.0, 114.0]]</div>
+<div class="line">],</div>
+<div class="line">&quot;Torsions&quot; : [</div>
+<div class="line">  [[&quot;CH2_c&quot;, &quot;CH2_c&quot;, &quot;CH2_c&quot;, &quot;CH2_c&quot;], &quot;TRAPPE&quot;, [0.0, 355.03, -68.19, 791.32]]</div>
+<div class="line">]</div>
+</div><!-- fragment --><p>Fused and bridged polycyclic systems are supported: all rings of a fused or bridged cluster are grown together as one unit, with every closure bond maintained during the internal Monte-Carlo sampling. Because ring bonds and bends are sampled during growth, use flexible (harmonic) bond and bend potentials rather than fixed lengths.</p>
+<p>Run from <code>examples/basic/20_mc_flexible_cyclohexane_in_box</code>:</p>
+<div class="fragment"><div class="line">raspa3</div>
+</div><!-- fragment --><div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 10000,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot; : 1000,</div>
+<div class="line">  &quot;PrintEvery&quot; : 1000,</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Box&quot;,</div>
+<div class="line">      &quot;BoxLengths&quot; : [30.0, 30.0, 30.0],</div>
+<div class="line">      &quot;ExternalTemperature&quot; : 300.0,</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;None&quot;,</div>
+<div class="line">      &quot;OutputPDBMovie&quot; : true,</div>
+<div class="line">      &quot;SampleMovieEvery&quot; : 10</div>
+<div class="line">    }</div>
+<div class="line">  ],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Components&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;cyclohexane&quot;,</div>
+<div class="line">      &quot;ComputeMoleculeProperties&quot; : true,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;RotationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;ReinsertionProbability&quot; : 1.0,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 30</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><h3>Molecular Dynamics: flexible cyclohexane in box<a class="anchor" id="Example_basic_21"></a></h3>
+<p>This example is the molecular-dynamics counterpart of example 20: 30 fully flexible cyclohexane molecules in a \(30 \times 30 \times 30\) &Aring; box at 300 K, integrated with NVT dynamics. Because the molecule has no rigid body, every ring atom is integrated as a Cartesian atom under the ring bond, bend, and torsion potentials. Comparing the intra-molecular geometry histograms in <code>molecule_properties</code> against those of example 20 verifies that the ring-closure CBMC sampling and the MD integration produce the same ring conformational distributions.</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot; : &quot;MolecularDynamics&quot;,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 100000,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot; : 5000,</div>
+<div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 10000,</div>
+<div class="line">  &quot;PrintEvery&quot; : 5000,</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot; : &quot;Box&quot;,</div>
+<div class="line">      &quot;BoxLengths&quot; : [30.0, 30.0, 30.0],</div>
+<div class="line">      &quot;ExternalTemperature&quot; : 300.0,</div>
+<div class="line">      &quot;Ensemble&quot; : &quot;NVT&quot;,</div>
+<div class="line">      &quot;ChargeMethod&quot; : &quot;None&quot;</div>
+<div class="line">    }</div>
+<div class="line">  ],</div>
+<div class="line"> </div>
+<div class="line">  &quot;Components&quot; :</div>
+<div class="line">  [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Name&quot; : &quot;cyclohexane&quot;,</div>
+<div class="line">      &quot;ComputeMoleculeProperties&quot; : true,</div>
+<div class="line">      &quot;TranslationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;RotationProbability&quot; : 1.0,</div>
+<div class="line">      &quot;ReinsertionProbability&quot; : 1.0,</div>
+<div class="line">      &quot;CreateNumberOfMolecules&quot; : 30</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><h3>Molecular Dynamics: mixed fixed/flexible framework <a class="anchor" id="Example_basic_22"></a></h3>
+<p>NVT molecular dynamics of a short chain framework in which one atom is held fixed and the other two are flexible. The grouping is declared in <code>framework.json</code>: atom 0 is a <code>"Fixed"</code> group, atoms 1 and 2 are a <code>"Flexible"</code> group, with harmonic bonds and a 180&deg; bend. Intra-molecular 1–2 and 1–3 interactions are excluded.</p>
+<p>Run from <code>examples/basic/22_md_mixed_framework_fixed_flexible</code>:</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;SimulationType&quot;: &quot;MolecularDynamics&quot;,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot;: 1000,</div>
+<div class="line">  &quot;NumberOfInitializationCycles&quot;: 0,</div>
+<div class="line">  &quot;NumberOfEquilibrationCycles&quot;: 200,</div>
+<div class="line">  &quot;PrintEvery&quot;: 100,</div>
+<div class="line"> </div>
+<div class="line">  &quot;Systems&quot;: [</div>
+<div class="line">    {</div>
+<div class="line">      &quot;Type&quot;: &quot;Framework&quot;,</div>
+<div class="line">      &quot;Name&quot;: &quot;chain&quot;,</div>
+<div class="line">      &quot;FrameworkDefinition&quot;: &quot;framework&quot;,</div>
+<div class="line">      &quot;FrameworkType&quot;: &quot;Flexible&quot;,</div>
+<div class="line">      &quot;NumberOfUnitCells&quot;: [1, 1, 1],</div>
+<div class="line">      &quot;ChargeMethod&quot;: &quot;None&quot;,</div>
+<div class="line">      &quot;Ensemble&quot;: &quot;NVT&quot;,</div>
+<div class="line">      &quot;TimeStep&quot;: 0.0005,</div>
+<div class="line">      &quot;ExternalTemperature&quot;: 300.0</div>
+<div class="line">    }</div>
+<div class="line">  ]</div>
+<div class="line">}</div>
+</div><!-- fragment --><p><code>framework.json</code>:</p>
+<div class="fragment"><div class="line">{</div>
+<div class="line">  &quot;Type&quot;: &quot;Flexible&quot;,</div>
+<div class="line">  &quot;Groups&quot;: [</div>
+<div class="line">    { &quot;Type&quot;: &quot;Fixed&quot;, &quot;Atoms&quot;: [0] },</div>
+<div class="line">    { &quot;Type&quot;: &quot;Flexible&quot;, &quot;Atoms&quot;: [1, 2] }</div>
+<div class="line">  ],</div>
+<div class="line">  &quot;ExcludeIntra12Interactions&quot;: true,</div>
+<div class="line">  &quot;ExcludeIntra13Interactions&quot;: true,</div>
+<div class="line">  &quot;Bonds&quot;: [</div>
+<div class="line">    [[&quot;C1&quot;, &quot;C2&quot;], &quot;HARMONIC&quot;, [50000.0, 1.5]],</div>
+<div class="line">    [[&quot;C2&quot;, &quot;C3&quot;], &quot;HARMONIC&quot;, [50000.0, 1.5]]</div>
+<div class="line">  ],</div>
+<div class="line">  &quot;Bends&quot;: [</div>
+<div class="line">    [[&quot;C1&quot;, &quot;C2&quot;, &quot;C3&quot;], &quot;HARMONIC&quot;, [20000.0, 180.0]]</div>
 <div class="line">  ]</div>
 <div class="line">}</div>
 </div><!-- fragment --> </div></div><!-- contents -->

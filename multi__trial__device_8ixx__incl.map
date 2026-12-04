@@ -1,0 +1,13 @@
+<map id="src/raspakit/cbmc/device/multi_trial_device.ixx" name="src/raspakit/cbmc/device/multi_trial_device.ixx">
+<area shape="rect" id="Node000001" title="The device implementation of the multiple&#45;try grower for rigid molecules." alt="" coords="171,5,355,45"/>
+<area shape="rect" id="Node000002" href="$environment_8ixx.html" title="The device side of the multiple&#45;try CBMC grower: the background of a move and the batch evaluation of..." alt="" coords="29,93,226,119"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="232,48,161,89,158,84,229,43"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="191,255,234,280"/>
+<area shape="poly" id="edge6_Node000001_Node000004" title=" " alt="" coords="262,46,221,242,215,240,257,45"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="301,93,431,119"/>
+<area shape="poly" id="edge5_Node000001_Node000005" title=" " alt="" coords="290,43,342,83,338,87,287,48"/>
+<area shape="rect" id="Node000003" href="$device_2context_8ixx.html" title="The device API behind the spatial&#45;decomposition device code: buffers, kernels, launches,..." alt="" coords="5,167,175,207"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="124,120,107,155,103,153,119,118"/>
+<area shape="poly" id="edge4_Node000002_Node000004" title=" " alt="" coords="144,117,167,138,188,165,204,204,212,240,207,241,199,205,184,168,163,141,141,121"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="121,205,184,245,182,249,118,209"/>
+</map>

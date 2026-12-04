@@ -1,0 +1,7 @@
+<map id="ElasticFluctuationData" name="ElasticFluctuationData">
+<area shape="rect" id="Node000001" title=" " alt="" coords="100,181,269,207"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,13,180,38"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="91,51,91,103,97,131,109,156,124,169,141,179,139,184,120,174,105,159,92,133,86,104,86,51"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="205,5,351,45"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="281,60,273,109,264,135,251,159,236,173,219,184,216,179,233,169,247,156,260,133,268,108,275,59"/>
+</map>

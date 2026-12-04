@@ -1,0 +1,5 @@
+<map id="DeviceArg" name="DeviceArg">
+<area shape="rect" id="Node000001" title="One kernel argument of a launch." alt="" coords="14,93,103,119"/>
+<area shape="rect" id="Node000002" href="$structDeviceBuffer.html" title=" " alt="" coords="5,5,112,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="61,45,61,93,56,93,56,45"/>
+</map>

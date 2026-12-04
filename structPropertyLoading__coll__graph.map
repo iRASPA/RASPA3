@@ -1,5 +1,13 @@
 <map id="PropertyLoading" name="PropertyLoading">
-<area shape="rect" id="Node000001" title=" " alt="" coords="42,108,170,133"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,207,45"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="109,59,109,108,103,108,103,59"/>
+<area shape="rect" id="Node000001" title=" " alt="" coords="1031,94,1159,119"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html" title=" " alt="" coords="759,94,981,119"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="995,104,1030,104,1030,109,995,109"/>
+<area shape="rect" id="Node000003" href="$structLoadingData.html" title=" " alt="" coords="433,37,537,62"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="551,56,784,91,783,97,550,62"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="5,37,171,62"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="185,47,432,47,432,52,185,52"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="384,87,585,127"/>
+<area shape="poly" id="edge4_Node000002_Node000005" title=" " alt="" coords="599,104,759,104,759,109,599,109"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="391,151,578,177"/>
+<area shape="poly" id="edge5_Node000002_Node000006" title=" " alt="" coords="584,147,784,117,784,122,585,152"/>
 </map>

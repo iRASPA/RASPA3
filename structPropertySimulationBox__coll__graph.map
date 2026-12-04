@@ -1,5 +1,11 @@
 <map id="PropertySimulationBox" name="PropertySimulationBox">
-<area shape="rect" id="Node000001" title=" " alt="" coords="27,108,199,133"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,220,45"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="115,59,115,108,110,108,110,59"/>
+<area shape="rect" id="Node000001" title=" " alt="" coords="639,63,811,88"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html" title=" " alt="" coords="393,55,589,95"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="603,73,638,73,638,78,603,78"/>
+<area shape="rect" id="Node000003" href="$structSimulationBox.html" title="Represents a simulation box used in simulations." alt="" coords="54,5,171,31"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="185,25,370,53,394,56,393,62,369,58,184,31"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="5,55,220,95"/>
+<area shape="poly" id="edge3_Node000002_Node000004" title=" " alt="" coords="234,73,393,73,393,78,234,78"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="19,120,206,145"/>
+<area shape="poly" id="edge4_Node000002_Node000005" title=" " alt="" coords="217,115,369,93,393,89,394,94,370,98,218,121"/>
 </map>

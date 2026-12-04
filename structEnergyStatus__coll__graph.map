@@ -1,16 +1,16 @@
 <map id="EnergyStatus" name="EnergyStatus">
-<area shape="rect" id="Node000001" title=" " alt="" coords="1145,173,1253,198"/>
-<area shape="rect" id="Node000002" href="$structPotentials_1_1EnergyFactor.html" title="Represents an energy factor with energy and its derivative with respect to lambda." alt="" coords="5,74,184,99"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="149,68,208,56,395,37,542,32,689,39,876,56,1004,63,1058,75,1123,103,1145,118,1164,136,1191,170,1187,174,1160,140,1141,122,1120,108,1057,80,1003,69,876,61,688,44,542,37,395,42,208,61,150,73"/>
-<area shape="rect" id="Node000004" href="$structEnergyInter.html" title=" " alt="" coords="408,121,505,146"/>
-<area shape="poly" id="edge4_Node000004_Node000002" title=" " alt="" coords="134,103,169,118,209,129,261,137,315,139,408,136,408,141,315,144,261,142,207,135,168,123,131,108"/>
-<area shape="rect" id="Node000003" href="$structEnergyIntra.html" title=" " alt="" coords="408,246,505,271"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="519,251,876,219,1145,189,1145,194,876,224,519,256"/>
-<area shape="rect" id="Node000005" title=" " alt="" coords="680,283,876,309"/>
-<area shape="poly" id="edge6_Node000005_Node000003" title=" " alt="" coords="519,264,530,265,680,283,679,288,529,271,519,269"/>
-<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="518,121,633,108,784,100,868,101,954,107,1039,119,1122,137,1156,152,1184,170,1181,175,1154,157,1121,143,1038,124,953,112,867,107,784,106,633,113,519,126"/>
-<area shape="rect" id="Node000006" title=" " alt="" coords="680,170,876,195"/>
-<area shape="poly" id="edge8_Node000006_Node000004" title=" " alt="" coords="509,147,530,152,606,165,680,173,679,178,605,170,529,157,508,152"/>
-<area shape="poly" id="edge5_Node000001_Node000005" title=" " alt="" coords="890,304,945,304,1004,299,1064,286,1120,266,1142,251,1161,233,1188,197,1193,200,1165,236,1146,255,1123,270,1065,292,1005,304,945,309,890,309"/>
-<area shape="poly" id="edge7_Node000001_Node000006" title=" " alt="" coords="890,181,900,181,1145,183,1145,188,900,187,890,187"/>
+<area shape="rect" id="Node000001" title=" " alt="" coords="1107,203,1215,229"/>
+<area shape="rect" id="Node000002" href="$structEnergyDuDlambda.html" title="Stores an energy term together with its thermodynamic&#45;integration derivative dU/dlambda." alt="" coords="5,105,149,130"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="125,98,173,87,359,65,505,60,651,69,838,87,965,94,1020,105,1084,134,1106,149,1125,167,1153,201,1149,204,1121,171,1103,153,1081,138,1018,110,965,99,837,92,651,74,505,66,359,70,174,92,126,103"/>
+<area shape="rect" id="Node000004" href="$structEnergyInter.html" title=" " alt="" coords="373,151,471,177"/>
+<area shape="poly" id="edge4_Node000004_Node000002" title=" " alt="" coords="112,135,141,149,174,160,226,168,280,171,373,167,373,173,280,177,226,174,173,165,139,154,110,139"/>
+<area shape="rect" id="Node000003" href="$structEnergyIntra.html" title=" " alt="" coords="373,277,471,302"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="484,282,837,249,1106,220,1107,225,838,255,485,287"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="641,314,837,339"/>
+<area shape="poly" id="edge6_Node000005_Node000003" title=" " alt="" coords="485,295,495,296,641,313,641,318,494,301,484,300"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="484,152,597,139,748,131,831,132,916,138,1001,150,1083,168,1117,183,1145,201,1142,205,1115,188,1082,173,1000,155,916,143,831,138,748,137,598,144,484,157"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="641,201,837,226"/>
+<area shape="poly" id="edge8_Node000006_Node000004" title=" " alt="" coords="475,178,495,183,569,195,641,203,641,209,568,200,494,188,474,183"/>
+<area shape="poly" id="edge5_Node000001_Node000005" title=" " alt="" coords="851,335,906,335,966,329,1025,317,1081,296,1104,282,1123,263,1150,227,1154,230,1127,267,1107,286,1084,301,1027,322,966,335,907,340,851,340"/>
+<area shape="poly" id="edge7_Node000001_Node000006" title=" " alt="" coords="851,212,861,212,1107,213,1107,219,861,217,851,217"/>
 </map>

@@ -1,0 +1,19 @@
+<map id="LAMMPS::ReadResult" name="LAMMPS::ReadResult">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1124,110,1285,135"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="825,5,988,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1002,36,1052,48,1101,63,1148,85,1186,108,1183,112,1145,89,1099,68,1050,53,1001,42"/>
+<area shape="rect" id="Node000003" href="$structLAMMPS_1_1ReadComponent.html" title=" " alt="" coords="393,18,588,43"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="602,27,825,24,825,29,602,32"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="193,47,280,73"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="293,51,393,39,394,45,294,56"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="612,71,799,97"/>
+<area shape="poly" id="edge9_Node000008_Node000004" title=" " alt="" coords="294,69,304,71,467,82,612,83,612,89,467,87,304,76,293,75"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="5,40,144,80"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="157,57,193,57,193,63,157,63"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="403,174,578,199"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="591,175,1124,127,1124,132,592,180"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="823,209,991,249"/>
+<area shape="poly" id="edge7_Node000007_Node000006" title=" " alt="" coords="592,194,823,218,822,223,591,200"/>
+<area shape="poly" id="edge6_Node000001_Node000007" title=" " alt="" coords="1004,218,1052,208,1099,192,1149,164,1187,134,1191,138,1152,168,1101,197,1053,213,1005,223"/>
+<area shape="poly" id="edge8_Node000001_Node000008" title=" " alt="" coords="813,90,1124,114,1124,119,812,95"/>
+</map>

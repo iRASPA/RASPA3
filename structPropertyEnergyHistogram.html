@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,6 +101,7 @@ $(document).ready(function(){initNavTree('structPropertyEnergyHistogram.html',''
 <div class="header">
   <div class="summary">
 <a href="#pub-methods">Public Member Functions</a> &#124;
+<a href="#pub-static-methods">Static Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
 <a href="structPropertyEnergyHistogram-members.html">List of all members</a>  </div>
@@ -112,19 +113,21 @@ Collaboration diagram for PropertyEnergyHistogram:</div>
 <div class="dyncontent">
 <div class="center"><img src="structPropertyEnergyHistogram__coll__graph.png" border="0" usemap="#aPropertyEnergyHistogram_coll__map" alt="Collaboration graph"/></div>
 <map name="aPropertyEnergyHistogram_coll__map" id="aPropertyEnergyHistogram_coll__map">
-<area shape="rect" title=" " alt="" coords="123,108,314,133"/>
-<area shape="rect" title=" " alt="" coords="5,5,200,45"/>
-<area shape="poly" title=" " alt="" coords="99,59,101,71,106,82,120,96,138,106,135,110,117,100,102,86,96,73,94,59"/>
-<area shape="rect" title=" " alt="" coords="252,13,417,38"/>
-<area shape="poly" title=" " alt="" coords="329,52,320,70,307,86,287,100,265,110,262,105,284,96,304,82,316,67,324,50"/>
+<area shape="rect" title=" " alt="" coords="115,211,306,236"/>
+<area shape="rect" href="structBlockHistogram.html" title=" " alt="" coords="91,108,330,148"/>
+<area shape="poly" title=" " alt="" coords="213,162,213,210,208,210,208,162"/>
+<area shape="rect" title=" " alt="" coords="5,5,208,45"/>
+<area shape="poly" title=" " alt="" coords="138,53,193,106,189,110,134,57"/>
+<area shape="rect" title=" " alt="" coords="232,13,397,38"/>
+<area shape="poly" title=" " alt="" coords="297,50,262,86,235,110,231,106,258,82,293,47"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
-<tr class="memitem:ae0eee5f516347e5720d69011b1b317f0" id="r_ae0eee5f516347e5720d69011b1b317f0"><td class="memItemLeft" align="right" valign="top"><a id="ae0eee5f516347e5720d69011b1b317f0" name="ae0eee5f516347e5720d69011b1b317f0"></a>
-&#160;</td><td class="memItemRight" valign="bottom"><b>PropertyEnergyHistogram</b> (std::size_t numberOfBlocks, std::size_t numberOfBins, std::pair&lt; double, double &gt; valueRange, std::size_t sampleEvery, std::size_t writeEvery)</td></tr>
-<tr class="separator:ae0eee5f516347e5720d69011b1b317f0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2f1cdc79946d0618922716a2aef19868" id="r_a2f1cdc79946d0618922716a2aef19868"><td class="memItemLeft" align="right" valign="top"><a id="a2f1cdc79946d0618922716a2aef19868" name="a2f1cdc79946d0618922716a2aef19868"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>PropertyEnergyHistogram</b> (std::size_t numberOfBlocks, std::size_t numberOfBins, std::pair&lt; double, double &gt; valueRange, std::size_t sampleEvery, std::optional&lt; std::size_t &gt; writeEvery)</td></tr>
+<tr class="separator:a2f1cdc79946d0618922716a2aef19868"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7f89fed907343693f63e76b5af374e56" id="r_a7f89fed907343693f63e76b5af374e56"><td class="memItemLeft" align="right" valign="top"><a id="a7f89fed907343693f63e76b5af374e56" name="a7f89fed907343693f63e76b5af374e56"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>addSample</b> (std::size_t blockIndex, std::size_t currentCycle, <a class="el" href="structAverageEnergyType.html">AverageEnergyType</a> energy, const double &amp;weight)</td></tr>
 <tr class="separator:a7f89fed907343693f63e76b5af374e56"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -136,9 +139,11 @@ std::vector&lt; <a class="el" href="structAverageEnergyType.html">AverageEnergyT
 <tr class="separator:a708daf8b64274e47fd9eaf0ec6dfc12a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a49a77259dc7e3f51f81813ec4d46c734" id="r_a49a77259dc7e3f51f81813ec4d46c734"><td class="memItemLeft" align="right" valign="top"><a id="a49a77259dc7e3f51f81813ec4d46c734" name="a49a77259dc7e3f51f81813ec4d46c734"></a>
 std::tuple&lt; std::vector&lt; double &gt;, std::vector&lt; <a class="el" href="structAverageEnergyType.html">AverageEnergyType</a> &gt;, std::vector&lt; <a class="el" href="structAverageEnergyType.html">AverageEnergyType</a> &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>result</b> () const</td></tr>
+<tr class="memdesc:a49a77259dc7e3f51f81813ec4d46c734"><td class="mdescLeft">&#160;</td><td class="mdescRight">The lower edges of the bins in the unit the range was given in [K], with the averaged histogram and its error. <br /></td></tr>
 <tr class="separator:a49a77259dc7e3f51f81813ec4d46c734"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a592e42538f9554aad7bc288564269ac2" id="r_a592e42538f9554aad7bc288564269ac2"><td class="memItemLeft" align="right" valign="top"><a id="a592e42538f9554aad7bc288564269ac2" name="a592e42538f9554aad7bc288564269ac2"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bins</b> () const</td></tr>
+<tr class="memdesc:a592e42538f9554aad7bc288564269ac2"><td class="mdescLeft">&#160;</td><td class="mdescRight">The lower edges of the bins in the unit the range was given in [K]. <br /></td></tr>
 <tr class="separator:a592e42538f9554aad7bc288564269ac2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5dbd46f28ae7700cba0837defa759567" id="r_a5dbd46f28ae7700cba0837defa759567"><td class="memItemLeft" align="right" valign="top"><a id="a5dbd46f28ae7700cba0837defa759567" name="a5dbd46f28ae7700cba0837defa759567"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (std::size_t systemId, std::size_t currentCycle)</td></tr>
@@ -147,14 +152,19 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (std:
 std::string&#160;</td><td class="memItemRight" valign="bottom"><b>printSettings</b> () const</td></tr>
 <tr class="separator:a9ce017b80b6007814bb9b60c460807ea"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
+Static Public Member Functions</h2></td></tr>
+<tr class="memitem:a7fa35a3d96f280f9467355e8542014e0" id="r_a7fa35a3d96f280f9467355e8542014e0"><td class="memItemLeft" align="right" valign="top">static std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyEnergyHistogram.html#a7fa35a3d96f280f9467355e8542014e0">checkedValueRange</a> (std::pair&lt; double, double &gt; range)</td></tr>
+<tr class="separator:a7fa35a3d96f280f9467355e8542014e0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a0b32222c7e4df9f04c507e8b9fff7282" id="r_a0b32222c7e4df9f04c507e8b9fff7282"><td class="memItemLeft" align="right" valign="top"><a id="a0b32222c7e4df9f04c507e8b9fff7282" name="a0b32222c7e4df9f04c507e8b9fff7282"></a>
+static std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>checkedNumberOfBins</b> (std::size_t numberOfBins)</td></tr>
+<tr class="separator:a0b32222c7e4df9f04c507e8b9fff7282"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:a0e9c93e1a9f1e03114fd1ecb2aceb803" id="r_a0e9c93e1a9f1e03114fd1ecb2aceb803"><td class="memItemLeft" align="right" valign="top"><a id="a0e9c93e1a9f1e03114fd1ecb2aceb803" name="a0e9c93e1a9f1e03114fd1ecb2aceb803"></a>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="separator:a0e9c93e1a9f1e03114fd1ecb2aceb803"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aa73ae4cf44da72a5b8d59e9f6f8df7b2" id="r_aa73ae4cf44da72a5b8d59e9f6f8df7b2"><td class="memItemLeft" align="right" valign="top"><a id="aa73ae4cf44da72a5b8d59e9f6f8df7b2" name="aa73ae4cf44da72a5b8d59e9f6f8df7b2"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBlocks</b></td></tr>
-<tr class="separator:aa73ae4cf44da72a5b8d59e9f6f8df7b2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2cad439dee8594b28168cfd8d8d8fd67" id="r_a2cad439dee8594b28168cfd8d8d8fd67"><td class="memItemLeft" align="right" valign="top"><a id="a2cad439dee8594b28168cfd8d8d8fd67" name="a2cad439dee8594b28168cfd8d8d8fd67"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBins</b></td></tr>
 <tr class="separator:a2cad439dee8594b28168cfd8d8d8fd67"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -164,18 +174,12 @@ std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bot
 <tr class="memitem:aff5d32428b13a33260b0a65d319b3578" id="r_aff5d32428b13a33260b0a65d319b3578"><td class="memItemLeft" align="right" valign="top"><a id="aff5d32428b13a33260b0a65d319b3578" name="aff5d32428b13a33260b0a65d319b3578"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b></td></tr>
 <tr class="separator:aff5d32428b13a33260b0a65d319b3578"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a7486b50f1810100c66d5506aacbc953d" id="r_a7486b50f1810100c66d5506aacbc953d"><td class="memItemLeft" align="right" valign="top"><a id="a7486b50f1810100c66d5506aacbc953d" name="a7486b50f1810100c66d5506aacbc953d"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>writeEvery</b></td></tr>
-<tr class="separator:a7486b50f1810100c66d5506aacbc953d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ab1aa56d365a5ded339c1865fe5f6cf87" id="r_ab1aa56d365a5ded339c1865fe5f6cf87"><td class="memItemLeft" align="right" valign="top"><a id="ab1aa56d365a5ded339c1865fe5f6cf87" name="ab1aa56d365a5ded339c1865fe5f6cf87"></a>
-std::vector&lt; std::vector&lt; <a class="el" href="structAverageEnergyType.html">AverageEnergyType</a> &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingEnergyHistogram</b></td></tr>
-<tr class="separator:ab1aa56d365a5ded339c1865fe5f6cf87"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a2c0c848e11d0829b67a0fd7384c66ea0" id="r_a2c0c848e11d0829b67a0fd7384c66ea0"><td class="memItemLeft" align="right" valign="top"><a id="a2c0c848e11d0829b67a0fd7384c66ea0" name="a2c0c848e11d0829b67a0fd7384c66ea0"></a>
-std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfCounts</b></td></tr>
-<tr class="separator:a2c0c848e11d0829b67a0fd7384c66ea0"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aa90a980907d3589a5b53d1a73f1f5a61" id="r_aa90a980907d3589a5b53d1a73f1f5a61"><td class="memItemLeft" align="right" valign="top"><a id="aa90a980907d3589a5b53d1a73f1f5a61" name="aa90a980907d3589a5b53d1a73f1f5a61"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>totalNumberOfCounts</b> {0.0}</td></tr>
-<tr class="separator:aa90a980907d3589a5b53d1a73f1f5a61"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:accd0e99c9fb05d984df86abb4a839f6e" id="r_accd0e99c9fb05d984df86abb4a839f6e"><td class="memItemLeft" align="right" valign="top"><a id="accd0e99c9fb05d984df86abb4a839f6e" name="accd0e99c9fb05d984df86abb4a839f6e"></a>
+std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>writeEvery</b></td></tr>
+<tr class="separator:accd0e99c9fb05d984df86abb4a839f6e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa822f810f4f1d6d98621da66d3ccf88a" id="r_aa822f810f4f1d6d98621da66d3ccf88a"><td class="memItemLeft" align="right" valign="top"><a id="aa822f810f4f1d6d98621da66d3ccf88a" name="aa822f810f4f1d6d98621da66d3ccf88a"></a>
+<a class="el" href="structBlockHistogram.html">BlockHistogram</a>&lt; <a class="el" href="structAverageEnergyType.html">AverageEnergyType</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>histogram</b></td></tr>
+<tr class="separator:aa822f810f4f1d6d98621da66d3ccf88a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -186,6 +190,34 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyEnergyHistogram.html">PropertyEnergyHistogram</a> &amp;hist)</td></tr>
 <tr class="separator:aea0dffb7a3c902b701825377c1b692cb"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Function Documentation</h2>
+<a id="a7fa35a3d96f280f9467355e8542014e0" name="a7fa35a3d96f280f9467355e8542014e0"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a7fa35a3d96f280f9467355e8542014e0">&#9670;&#160;</a></span>checkedValueRange()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static std::pair&lt; double, double &gt; PropertyEnergyHistogram::checkedValueRange </td>
+          <td>(</td>
+          <td class="paramtype">std::pair&lt; double, double &gt;&#160;</td>
+          <td class="paramname"><em>range</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The range [first, second) in Kelvin: a reversed or empty range is refused (the bins were laid out from 'first' over |second - first|, so a reversed range binned the interval above 'first' instead of the one below it). </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>energy_histogram.ixx</b></li>
 </ul>

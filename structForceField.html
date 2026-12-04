@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -119,27 +119,46 @@ Collaboration diagram for ForceField:</div>
 <div class="dyncontent">
 <div class="center"><img src="structForceField__coll__graph.png" border="0" usemap="#aForceField_coll__map" alt="Collaboration graph"/></div>
 <map name="aForceField_coll__map" id="aForceField_coll__map">
-<area shape="rect" title="Represents the force field used in simulations." alt="" coords="1225,141,1313,166"/>
-<area shape="rect" title=" " alt="" coords="793,17,1020,42"/>
-<area shape="poly" title=" " alt="" coords="1034,17,1076,19,1120,26,1163,38,1203,56,1225,75,1243,97,1266,139,1261,142,1239,100,1222,78,1200,61,1161,43,1119,31,1076,24,1034,22"/>
-<area shape="rect" href="structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions." alt="" coords="372,17,500,42"/>
-<area shape="poly" title=" " alt="" coords="514,27,793,27,793,32,514,32"/>
-<area shape="rect" title=" " alt="" coords="832,73,981,98"/>
-<area shape="poly" title=" " alt="" coords="996,84,1096,94,1150,103,1202,116,1249,138,1247,143,1200,121,1149,108,1095,99,995,90"/>
-<area shape="rect" title=" " alt="" coords="805,174,1008,199"/>
-<area shape="poly" title=" " alt="" coords="1022,182,1110,177,1201,167,1225,162,1226,167,1202,172,1110,182,1022,187"/>
-<area shape="rect" href="structPseudoAtom.html" title="Represents a pseudo&#45;atom in the simulation system." alt="" coords="384,174,488,199"/>
-<area shape="poly" title=" " alt="" coords="502,184,805,184,805,189,502,189"/>
-<area shape="rect" title=" " alt="" coords="193,174,280,199"/>
-<area shape="poly" title=" " alt="" coords="269,165,303,152,437,128,575,114,712,109,843,111,965,117,1072,126,1225,144,1225,149,1072,131,965,122,843,116,712,114,575,120,438,133,305,157,271,170"/>
-<area shape="poly" title=" " alt="" coords="294,184,384,184,384,189,294,189"/>
-<area shape="rect" title=" " alt="" coords="524,219,769,259"/>
-<area shape="poly" title=" " alt="" coords="289,200,304,204,417,221,524,231,523,236,416,226,304,209,288,206"/>
-<area shape="rect" title=" " alt="" coords="5,167,144,207"/>
-<area shape="poly" title=" " alt="" coords="157,184,193,184,193,189,157,189"/>
-<area shape="rect" title=" " alt="" coords="813,287,1000,313"/>
-<area shape="poly" title=" " alt="" coords="1014,310,1060,310,1109,304,1156,291,1200,270,1225,247,1243,218,1263,165,1268,167,1248,220,1229,250,1203,274,1158,296,1110,309,1061,315,1014,315"/>
-<area shape="poly" title=" " alt="" coords="783,243,877,242,984,234,1094,216,1148,203,1200,187,1247,164,1249,168,1202,192,1150,208,1095,222,984,239,877,247,783,248"/>
+<area shape="rect" title="Represents the force field used in simulations." alt="" coords="1413,203,1501,229"/>
+<area shape="rect" title=" " alt="" coords="1041,26,1268,51"/>
+<area shape="poly" title=" " alt="" coords="1283,29,1339,40,1366,51,1391,66,1420,98,1440,136,1451,174,1457,203,1452,204,1446,175,1435,138,1416,101,1388,70,1364,56,1338,45,1282,34"/>
+<area shape="rect" href="structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions." alt="" coords="591,26,719,51"/>
+<area shape="poly" title=" " alt="" coords="733,36,1041,36,1041,41,733,41"/>
+<area shape="rect" title=" " alt="" coords="1080,75,1229,101"/>
+<area shape="poly" title=" " alt="" coords="1243,90,1317,105,1355,118,1391,135,1410,150,1427,168,1451,202,1447,205,1423,171,1407,154,1388,140,1353,123,1316,110,1242,95"/>
+<area shape="rect" title=" " alt="" coords="1061,350,1248,375"/>
+<area shape="poly" title=" " alt="" coords="1262,367,1327,357,1359,347,1388,331,1412,308,1430,280,1450,228,1455,230,1435,282,1416,312,1391,335,1361,351,1329,362,1263,372"/>
+<area shape="rect" href="structCMAPMap.html" title="A CMAP correction map: a periodic two&#45;dimensional grid of energies over two dihedral angles,..." alt="" coords="611,359,699,385"/>
+<area shape="poly" title=" " alt="" coords="712,368,1061,362,1061,367,712,374"/>
+<area shape="rect" title=" " alt="" coords="306,231,393,257"/>
+<area shape="poly" title=" " alt="" coords="407,249,571,269,772,285,946,290,1082,281,1217,260,1389,228,1413,223,1414,228,1390,233,1218,266,1083,286,947,295,772,291,570,274,406,254"/>
+<area shape="poly" title=" " alt="" coords="375,265,412,297,459,326,497,341,538,352,611,365,610,371,537,357,496,346,456,330,409,301,371,269"/>
+<area shape="rect" href="structPseudoAtom.html" title="Represents a pseudo&#45;atom in the simulation system." alt="" coords="603,178,707,203"/>
+<area shape="poly" title=" " alt="" coords="406,232,602,197,603,202,406,237"/>
+<area shape="rect" title=" " alt="" coords="572,126,737,151"/>
+<area shape="poly" title=" " alt="" coords="377,221,414,197,456,176,514,158,571,146,572,151,515,163,458,181,416,202,380,225"/>
+<area shape="rect" title=" " alt="" coords="772,221,1017,261"/>
+<area shape="poly" title=" " alt="" coords="406,241,537,241,772,240,772,245,537,247,406,247"/>
+<area shape="rect" title=" " alt="" coords="9,224,148,264"/>
+<area shape="poly" title=" " alt="" coords="162,241,306,241,306,247,162,247"/>
+<area shape="rect" title=" " alt="" coords="267,450,432,475"/>
+<area shape="poly" title=" " alt="" coords="405,443,610,382,612,387,407,449"/>
+<area shape="rect" href="structEwaldRealSpaceTable.html" title="Tabulated Ewald real&#45;space Coulomb term u(r^2) = erfc(alpha r) / r." alt="" coords="813,445,976,470"/>
+<area shape="poly" title=" " alt="" coords="446,474,457,475,553,478,649,476,813,464,814,469,649,481,553,483,457,480,445,479"/>
+<area shape="rect" title=" " alt="" coords="265,355,433,395"/>
+<area shape="poly" title=" " alt="" coords="447,371,537,371,610,370,610,375,537,376,447,377"/>
+<area shape="rect" title=" " alt="" coords="5,355,152,395"/>
+<area shape="poly" title=" " alt="" coords="166,372,265,372,265,377,166,377"/>
+<area shape="rect" title=" " alt="" coords="1053,174,1256,199"/>
+<area shape="poly" title=" " alt="" coords="1270,195,1413,209,1413,214,1269,200"/>
+<area shape="poly" title=" " alt="" coords="720,187,1053,185,1053,190,720,193"/>
+<area shape="poly" title=" " alt="" coords="990,465,1083,466,1135,463,1188,455,1242,443,1294,426,1343,401,1388,370,1416,336,1435,296,1446,258,1452,228,1457,229,1451,259,1440,298,1420,339,1391,374,1346,406,1296,431,1243,448,1189,461,1135,468,1083,471,990,470"/>
+<area shape="rect" href="structForceFieldSettings.html" title="The sampling and numerical settings read from the force&#45;field file, as opposed to the force&#45;field par..." alt="" coords="1084,125,1225,150"/>
+<area shape="poly" title=" " alt="" coords="1240,144,1314,158,1390,179,1436,201,1434,206,1388,184,1313,163,1239,150"/>
+<area shape="rect" title=" " alt="" coords="561,77,748,102"/>
+<area shape="poly" title=" " alt="" coords="762,94,1018,116,1084,124,1084,130,1017,121,762,99"/>
+<area shape="poly" title=" " alt="" coords="751,136,1084,135,1084,140,751,141"/>
+<area shape="poly" title=" " alt="" coords="1031,233,1268,223,1413,216,1413,221,1268,228,1031,238"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -151,18 +170,31 @@ Classes</h2></td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-types" name="pub-types"></a>
 Public Types</h2></td></tr>
-<tr class="memitem:a0d9be9acf8dcb0e4e8c8d674bf006983" id="r_a0d9be9acf8dcb0e4e8c8d674bf006983"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983">ChargeMethod</a> : int { <a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983a4ca32cf75df1f52742531e3a08c470e4">Ewald</a> = 0
+<tr class="memitem:a0d9be9acf8dcb0e4e8c8d674bf006983" id="r_a0d9be9acf8dcb0e4e8c8d674bf006983"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983">ChargeMethod</a> : int { <br />
+&#160;&#160;<a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983a4ca32cf75df1f52742531e3a08c470e4">Ewald</a> = 0
 , <a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983a3ebf69400847360a2fce3bed2e99f8d7">Coulomb</a> = 1
 , <a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983a279ede0c6bdbd7d26309becd159053d8">Wolf</a> = 2
-, <a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983af454383d798c4f438d7da4ae9226a9b2">ModifiedWolf</a> = 3
+, <a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983a1e9d89f89c798ebf0bf89766756b5227">DampedShiftedForce</a> = 3
+, <br />
+&#160;&#160;<a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983ad71ddd05d6a58c95575a53acccf67a46">ModifiedShiftedForce</a> = 4
+, <a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983ac4aad10bd62fbd5be8fc5ed9408e02b2">ZeroDipole</a> = 5
+<br />
  }</td></tr>
 <tr class="memdesc:a0d9be9acf8dcb0e4e8c8d674bf006983"><td class="mdescLeft">&#160;</td><td class="mdescRight">Enumeration of methods used for electrostatic interactions.  <a href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983">More...</a><br /></td></tr>
 <tr class="separator:a0d9be9acf8dcb0e4e8c8d674bf006983"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3414738e7f6343c7b8993b7af19fe878" id="r_a3414738e7f6343c7b8993b7af19fe878"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a3414738e7f6343c7b8993b7af19fe878">MixingRule</a> : int { <a class="el" href="structForceField.html#a3414738e7f6343c7b8993b7af19fe878a9a64296881083d284df9f5bdb6638aaa">Lorentz_Berthelot</a> = 0
-, <b>Jorgensen</b> = 1
+, <a class="el" href="structForceField.html#a3414738e7f6343c7b8993b7af19fe878af29115cb2a2411b2d00dcc23d310abd5">Jorgensen</a> = 1
+, <a class="el" href="structForceField.html#a3414738e7f6343c7b8993b7af19fe878a1047f48b13f4dff9a8654e241150e67c">SixthPower</a> = 2
  }</td></tr>
 <tr class="memdesc:a3414738e7f6343c7b8993b7af19fe878"><td class="mdescLeft">&#160;</td><td class="mdescRight">Enumeration of mixing rules for cross interactions.  <a href="structForceField.html#a3414738e7f6343c7b8993b7af19fe878">More...</a><br /></td></tr>
 <tr class="separator:a3414738e7f6343c7b8993b7af19fe878"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a24ef287a68ccef00048e06a2e58041fc" id="r_a24ef287a68ccef00048e06a2e58041fc"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a24ef287a68ccef00048e06a2e58041fc">TruncationMethod</a> : int { <b>Truncated</b> = 0
+, <b>Shifted</b> = 1
+, <b>Switched</b> = 2
+, <b>ForceSwitched</b> = 3
+ }</td></tr>
+<tr class="memdesc:a24ef287a68ccef00048e06a2e58041fc"><td class="mdescLeft">&#160;</td><td class="mdescRight">The global van der Waals truncation scheme of the force-field file ("TruncationMethod").  <a href="structForceField.html#a24ef287a68ccef00048e06a2e58041fc">More...</a><br /></td></tr>
+<tr class="separator:a24ef287a68ccef00048e06a2e58041fc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5769c5da4bd71f318edc7a1cbb9d10d3" id="r_a5769c5da4bd71f318edc7a1cbb9d10d3"><td class="memItemLeft" align="right" valign="top"><a id="a5769c5da4bd71f318edc7a1cbb9d10d3" name="a5769c5da4bd71f318edc7a1cbb9d10d3"></a>enum class &#160;</td><td class="memItemRight" valign="bottom"><b>PotentialEnergySurfaceType</b> : std::size_t { <br />
 &#160;&#160;<b>None</b> = 0
 , <b>GridFile</b> = 1
@@ -188,20 +220,14 @@ Public Types</h2></td></tr>
 <br />
  }</td></tr>
 <tr class="separator:a5769c5da4bd71f318edc7a1cbb9d10d3"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ae3cb180245ed90eb0e62518225fd8e1a" id="r_ae3cb180245ed90eb0e62518225fd8e1a"><td class="memItemLeft" align="right" valign="top"><a id="ae3cb180245ed90eb0e62518225fd8e1a" name="ae3cb180245ed90eb0e62518225fd8e1a"></a>enum class &#160;</td><td class="memItemRight" valign="bottom"><b>InterpolationGridType</b> : std::size_t { <b>LennardJones</b> = 0
-, <b>LennardJonesRepulsion</b> = 1
-, <b>LennardJonesAttraction</b> = 2
-, <b>EwaldReal</b> = 3
- }</td></tr>
-<tr class="separator:ae3cb180245ed90eb0e62518225fd8e1a"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:abbeb11a6c81b154f1937a88a88dd2d57" id="r_abbeb11a6c81b154f1937a88a88dd2d57"><td class="memItemLeft" align="right" valign="top"><a id="abbeb11a6c81b154f1937a88a88dd2d57" name="abbeb11a6c81b154f1937a88a88dd2d57"></a>enum class &#160;</td><td class="memItemRight" valign="bottom"><b>InterpolationScheme</b> : std::size_t { <b>Polynomial</b> = 1
-, <b>Tricubic</b> = 8
-, <b>Triquintic</b> = 27
- }</td></tr>
-<tr class="separator:abbeb11a6c81b154f1937a88a88dd2d57"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
+<tr class="memitem:a243d46fb2f532747b5c43e0abcbe1dbc" id="r_a243d46fb2f532747b5c43e0abcbe1dbc"><td class="memItemLeft" align="right" valign="top"><a id="a243d46fb2f532747b5c43e0abcbe1dbc" name="a243d46fb2f532747b5c43e0abcbe1dbc"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>usesEwaldFourier</b> () const</td></tr>
+<tr class="separator:a243d46fb2f532747b5c43e0abcbe1dbc"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab02e8a3da32c36dc175658b136ef322e" id="r_ab02e8a3da32c36dc175658b136ef322e"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#ab02e8a3da32c36dc175658b136ef322e">usesRealSpaceChargeCorrections</a> () const</td></tr>
+<tr class="separator:ab02e8a3da32c36dc175658b136ef322e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ad2f42cb741107586dcb112da944bf077" id="r_ad2f42cb741107586dcb112da944bf077"><td class="memItemLeft" align="right" valign="top"><a id="ad2f42cb741107586dcb112da944bf077" name="ad2f42cb741107586dcb112da944bf077"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>ForceField</b> () noexcept=default</td></tr>
 <tr class="memdesc:ad2f42cb741107586dcb112da944bf077"><td class="mdescLeft">&#160;</td><td class="mdescRight">Default constructor for the <a class="el" href="structForceField.html" title="Represents the force field used in simulations.">ForceField</a> struct. <br /></td></tr>
@@ -224,18 +250,49 @@ const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp;&#160
 <tr class="memitem:a9f39da61c9ce2d9540ecb1fce446919e" id="r_a9f39da61c9ce2d9540ecb1fce446919e"><td class="memItemLeft" align="right" valign="top"><a id="a9f39da61c9ce2d9540ecb1fce446919e" name="a9f39da61c9ce2d9540ecb1fce446919e"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;other) const</td></tr>
 <tr class="separator:a9f39da61c9ce2d9540ecb1fce446919e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a689c9abfe8ca8879d9c5d289a6cc633e" id="r_a689c9abfe8ca8879d9c5d289a6cc633e"><td class="memItemLeft" align="right" valign="top"><a id="a689c9abfe8ca8879d9c5d289a6cc633e" name="a689c9abfe8ca8879d9c5d289a6cc633e"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>hasPair14Parameters</b> () const</td></tr>
+<tr class="memdesc:a689c9abfe8ca8879d9c5d289a6cc633e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether the 1-4 pairs have their own pair parameters ('data14'). <br /></td></tr>
+<tr class="separator:a689c9abfe8ca8879d9c5d289a6cc633e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aab4ae144958656f61988e110fe527ce8" id="r_aab4ae144958656f61988e110fe527ce8"><td class="memItemLeft" align="right" valign="top">const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#aab4ae144958656f61988e110fe527ce8">pair14</a> (std::size_t row, std::size_t col) const</td></tr>
+<tr class="separator:aab4ae144958656f61988e110fe527ce8"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac1f4373bad07bb7ebcd561a635f15bef" id="r_ac1f4373bad07bb7ebcd561a635f15bef"><td class="memItemLeft" align="right" valign="top">const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#ac1f4373bad07bb7ebcd561a635f15bef">pair</a> (std::size_t row, std::size_t col, bool is14) const</td></tr>
+<tr class="separator:ac1f4373bad07bb7ebcd561a635f15bef"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a21d5b7d4c866d5023538ede09551fe27" id="r_a21d5b7d4c866d5023538ede09551fe27"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a21d5b7d4c866d5023538ede09551fe27">ensurePair14Table</a> ()</td></tr>
+<tr class="separator:a21d5b7d4c866d5023538ede09551fe27"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a114e9e2049b79d3e4255ad68d78b6a1c" id="r_a114e9e2049b79d3e4255ad68d78b6a1c"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a114e9e2049b79d3e4255ad68d78b6a1c">setPair14SelfInteraction</a> (std::size_t type, const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp;parameters)</td></tr>
+<tr class="separator:a114e9e2049b79d3e4255ad68d78b6a1c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa0af00d9d8d608f71348e014c15d6f05" id="r_aa0af00d9d8d608f71348e014c15d6f05"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#aa0af00d9d8d608f71348e014c15d6f05">applyMixingRule</a> ()</td></tr>
 <tr class="memdesc:aa0af00d9d8d608f71348e014c15d6f05"><td class="mdescLeft">&#160;</td><td class="mdescRight">Applies the mixing rule to compute cross-interaction parameters.  <br /></td></tr>
 <tr class="separator:aa0af00d9d8d608f71348e014c15d6f05"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af030eebc78acb7f5acaaa586b6c55fb6" id="r_af030eebc78acb7f5acaaa586b6c55fb6"><td class="memItemLeft" align="right" valign="top"><a id="af030eebc78acb7f5acaaa586b6c55fb6" name="af030eebc78acb7f5acaaa586b6c55fb6"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>mixTable</b> (std::vector&lt; <a class="el" href="structVDWParameters.html">VDWParameters</a> &gt; &amp;table) const</td></tr>
+<tr class="memdesc:af030eebc78acb7f5acaaa586b6c55fb6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Applies the mixing rule to the cross terms of one pair table (the regular table or the 1-4 table). <br /></td></tr>
+<tr class="separator:af030eebc78acb7f5acaaa586b6c55fb6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3520847dd7599035fc7f8f69f315fd72" id="r_a3520847dd7599035fc7f8f69f315fd72"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a3520847dd7599035fc7f8f69f315fd72">applySwitching</a> ()</td></tr>
+<tr class="separator:a3520847dd7599035fc7f8f69f315fd72"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af89bcb52ff7a8cc7506a07060bd2c991" id="r_af89bcb52ff7a8cc7506a07060bd2c991"><td class="memItemLeft" align="right" valign="top"><a id="af89bcb52ff7a8cc7506a07060bd2c991" name="af89bcb52ff7a8cc7506a07060bd2c991"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>setTruncationMethod</b> (<a class="el" href="structForceField.html#a24ef287a68ccef00048e06a2e58041fc">TruncationMethod</a> method, double switchingDistanceVDW=0.0)</td></tr>
+<tr class="memdesc:af89bcb52ff7a8cc7506a07060bd2c991"><td class="mdescLeft">&#160;</td><td class="mdescRight">Sets the truncation method and the switching distance (0: default) and redoes the pre-computations. <br /></td></tr>
+<tr class="separator:af89bcb52ff7a8cc7506a07060bd2c991"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a64aabc979995aee1d904cc9d98e59c8f" id="r_a64aabc979995aee1d904cc9d98e59c8f"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a64aabc979995aee1d904cc9d98e59c8f">cutOffVDW</a> (std::size_t i, std::size_t j) const</td></tr>
 <tr class="memdesc:a64aabc979995aee1d904cc9d98e59c8f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns the cut-off distance for van der Waals interactions between two pseudo-atoms.  <br /></td></tr>
 <tr class="separator:a64aabc979995aee1d904cc9d98e59c8f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a42b3939aaf7e94c64cc4bb258e005e97" id="r_a42b3939aaf7e94c64cc4bb258e005e97"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a42b3939aaf7e94c64cc4bb258e005e97">preComputeDerivedParameters</a> ()</td></tr>
+<tr class="memdesc:a42b3939aaf7e94c64cc4bb258e005e97"><td class="mdescLeft">&#160;</td><td class="mdescRight">Pre-computes derived constants for each pair interaction.  <br /></td></tr>
+<tr class="separator:a42b3939aaf7e94c64cc4bb258e005e97"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a025b3e42cf2c696c438b4d04aa302614" id="r_a025b3e42cf2c696c438b4d04aa302614"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a025b3e42cf2c696c438b4d04aa302614">preComputePotentialShift</a> ()</td></tr>
 <tr class="memdesc:a025b3e42cf2c696c438b4d04aa302614"><td class="mdescLeft">&#160;</td><td class="mdescRight">Pre-computes the potential shift for interactions.  <br /></td></tr>
 <tr class="separator:a025b3e42cf2c696c438b4d04aa302614"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1594f72f94ec78545b93580bd1dbefa3" id="r_a1594f72f94ec78545b93580bd1dbefa3"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a1594f72f94ec78545b93580bd1dbefa3">preComputeTailCorrection</a> ()</td></tr>
 <tr class="memdesc:a1594f72f94ec78545b93580bd1dbefa3"><td class="mdescLeft">&#160;</td><td class="mdescRight">Pre-computes the tail corrections for interactions.  <br /></td></tr>
 <tr class="separator:a1594f72f94ec78545b93580bd1dbefa3"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aab6a4a0ac0ca4365b981ee7a1b7530ac" id="r_aab6a4a0ac0ca4365b981ee7a1b7530ac"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#aab6a4a0ac0ca4365b981ee7a1b7530ac">preComputeCutOffDependentParameters</a> ()</td></tr>
+<tr class="memdesc:aab6a4a0ac0ca4365b981ee7a1b7530ac"><td class="mdescLeft">&#160;</td><td class="mdescRight">Recomputes everything that depends on the VDW cut-offs.  <br /></td></tr>
+<tr class="separator:aab6a4a0ac0ca4365b981ee7a1b7530ac"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa994d1caf6d67b5ec0e7a750a5f1d11d" id="r_aa994d1caf6d67b5ec0e7a750a5f1d11d"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#aa994d1caf6d67b5ec0e7a750a5f1d11d">scaleSoluteInteractions</a> (const std::vector&lt; bool &gt; &amp;soluteType, double lambda)</td></tr>
+<tr class="memdesc:aa994d1caf6d67b5ec0e7a750a5f1d11d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Scales the interactions of a set of pseudo-atom types (solute tempering, REST2).  <br /></td></tr>
+<tr class="separator:aa994d1caf6d67b5ec0e7a750a5f1d11d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a851b30d13f101f4cea99c5da6ed732a9" id="r_a851b30d13f101f4cea99c5da6ed732a9"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a851b30d13f101f4cea99c5da6ed732a9">printPseudoAtomStatus</a> () const</td></tr>
 <tr class="memdesc:a851b30d13f101f4cea99c5da6ed732a9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns a string representation of the pseudo-atom status.  <br /></td></tr>
 <tr class="separator:a851b30d13f101f4cea99c5da6ed732a9"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -257,9 +314,16 @@ std::string&#160;</td><td class="memItemRight" valign="bottom"><b>printCutOffAut
 <tr class="memitem:af431507e3f22b5e17a16fef89425e1af" id="r_af431507e3f22b5e17a16fef89425e1af"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#af431507e3f22b5e17a16fef89425e1af">initializeEwaldParameters</a> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox)</td></tr>
 <tr class="memdesc:af431507e3f22b5e17a16fef89425e1af"><td class="mdescLeft">&#160;</td><td class="mdescRight">Initializes the Ewald parameters based on the simulation box.  <br /></td></tr>
 <tr class="separator:af431507e3f22b5e17a16fef89425e1af"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aaaae38b985b372ead176c181bfb09bbf" id="r_aaaae38b985b372ead176c181bfb09bbf"><td class="memItemLeft" align="right" valign="top"><a id="aaaae38b985b372ead176c181bfb09bbf" name="aaaae38b985b372ead176c181bfb09bbf"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>initializeAutomaticCutOff</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox)</td></tr>
+<tr class="memitem:ab6ba2eb64e85da8dce56e1d274b25fc1" id="r_ab6ba2eb64e85da8dce56e1d274b25fc1"><td class="memItemLeft" align="right" valign="top"><a id="ab6ba2eb64e85da8dce56e1d274b25fc1" name="ab6ba2eb64e85da8dce56e1d274b25fc1"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>setAutomaticEwaldWaveVectors</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, double tol1)</td></tr>
+<tr class="memdesc:ab6ba2eb64e85da8dce56e1d274b25fc1"><td class="mdescLeft">&#160;</td><td class="mdescRight">Sets the wave vectors of the automatic Ewald sum: every wave vector inside the sphere |k| &lt;= 2 alpha tol1, the index ranges from the lengths of the lattice vectors. <br /></td></tr>
+<tr class="separator:ab6ba2eb64e85da8dce56e1d274b25fc1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aaaae38b985b372ead176c181bfb09bbf" id="r_aaaae38b985b372ead176c181bfb09bbf"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#aaaae38b985b372ead176c181bfb09bbf">initializeAutomaticCutOff</a> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox)</td></tr>
+<tr class="memdesc:aaaae38b985b372ead176c181bfb09bbf"><td class="mdescLeft">&#160;</td><td class="mdescRight">Sets the automatic cut-offs to half the smallest perpendicular width of the box.  <br /></td></tr>
 <tr class="separator:aaaae38b985b372ead176c181bfb09bbf"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acf2318a5fd3c3180b2431ea5ecf0aa99" id="r_acf2318a5fd3c3180b2431ea5ecf0aa99"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#acf2318a5fd3c3180b2431ea5ecf0aa99">updateEwaldRealSpaceTable</a> ()</td></tr>
+<tr class="memdesc:acf2318a5fd3c3180b2431ea5ecf0aa99"><td class="mdescLeft">&#160;</td><td class="mdescRight">Rebuilds 'ewaldRealSpaceTable' for the current 'EwaldAlpha' and 'cutOffCoulomb' when it is out of date.  <br /></td></tr>
+<tr class="separator:acf2318a5fd3c3180b2431ea5ecf0aa99"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a494c9f7585ee695ab581694e9a148da9" id="r_a494c9f7585ee695ab581694e9a148da9"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a494c9f7585ee695ab581694e9a148da9">repr</a> () const</td></tr>
 <tr class="memdesc:a494c9f7585ee695ab581694e9a148da9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns a string representation of the <a class="el" href="structForceField.html" title="Represents the force field used in simulations.">ForceField</a>.  <br /></td></tr>
 <tr class="separator:a494c9f7585ee695ab581694e9a148da9"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -269,15 +333,26 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>validateInput</b> (co
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
 Static Public Member Functions</h2></td></tr>
+<tr class="memitem:a22807aec6e4dd96ae2b1eab052b37200" id="r_a22807aec6e4dd96ae2b1eab052b37200"><td class="memItemLeft" align="right" valign="top"><a id="a22807aec6e4dd96ae2b1eab052b37200" name="a22807aec6e4dd96ae2b1eab052b37200"></a>
+static std::string&#160;</td><td class="memItemRight" valign="bottom"><b>truncationMethodName</b> (<a class="el" href="structForceField.html#a24ef287a68ccef00048e06a2e58041fc">TruncationMethod</a> method)</td></tr>
+<tr class="separator:a22807aec6e4dd96ae2b1eab052b37200"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:adfc39841ad37316c4665023d44180ce6" id="r_adfc39841ad37316c4665023d44180ce6"><td class="memItemLeft" align="right" valign="top">static std::optional&lt; <a class="el" href="structForceField.html">ForceField</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#adfc39841ad37316c4665023d44180ce6">readForceField</a> (std::optional&lt; std::string &gt; directoryName, std::string forceFieldFileName) noexcept(false)</td></tr>
 <tr class="memdesc:adfc39841ad37316c4665023d44180ce6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Reads a <a class="el" href="structForceField.html" title="Represents the force field used in simulations.">ForceField</a> from a file.  <br /></td></tr>
 <tr class="separator:adfc39841ad37316c4665023d44180ce6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac21ee3abedbcf19043b71662487aee64" id="r_ac21ee3abedbcf19043b71662487aee64"><td class="memItemLeft" align="right" valign="top">static std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#ac21ee3abedbcf19043b71662487aee64">findPseudoAtom</a> (const std::vector&lt; <a class="el" href="structPseudoAtom.html">PseudoAtom</a> &gt; <a class="el" href="structForceField.html#aba31b1a2878451120cd0812ae8e8642f">pseudoAtoms</a>, const std::string &amp;name)</td></tr>
 <tr class="memdesc:ac21ee3abedbcf19043b71662487aee64"><td class="mdescLeft">&#160;</td><td class="mdescRight">Finds the index of a pseudo-atom by name in a given list.  <br /></td></tr>
 <tr class="separator:ac21ee3abedbcf19043b71662487aee64"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1a9c969980286537a4c420550cdd4d18" id="r_a1a9c969980286537a4c420550cdd4d18"><td class="memItemLeft" align="right" valign="top"><a id="a1a9c969980286537a4c420550cdd4d18" name="a1a9c969980286537a4c420550cdd4d18"></a>
+static <a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983">ChargeMethod</a>&#160;</td><td class="memItemRight" valign="bottom"><b>chargeMethodFromString</b> (const std::string &amp;value)</td></tr>
+<tr class="separator:a1a9c969980286537a4c420550cdd4d18"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a010fe80e2cbc65d2199416963e15cacc" id="r_a010fe80e2cbc65d2199416963e15cacc"><td class="memItemLeft" align="right" valign="top"><a id="a010fe80e2cbc65d2199416963e15cacc" name="a010fe80e2cbc65d2199416963e15cacc"></a>
+static std::string_view&#160;</td><td class="memItemRight" valign="bottom"><b>chargeMethodName</b> (<a class="el" href="structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983">ChargeMethod</a> method)</td></tr>
+<tr class="separator:a010fe80e2cbc65d2199416963e15cacc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5be6599eab7c00bc2199e2e8c611c38b" id="r_a5be6599eab7c00bc2199e2e8c611c38b"><td class="memItemLeft" align="right" valign="top"><a id="a5be6599eab7c00bc2199e2e8c611c38b" name="a5be6599eab7c00bc2199e2e8c611c38b"></a>
 static <a class="el" href="structForceField.html">ForceField</a>&#160;</td><td class="memItemRight" valign="bottom"><b>makeZeoliteForceField</b> (double rc=12.0, bool shifted=true, bool <a class="el" href="structForceField.html#a2ffc7f07b5a3ec9130049ed5eb978129">tailCorrections</a>=false, bool useEwald=false)</td></tr>
 <tr class="separator:a5be6599eab7c00bc2199e2e8c611c38b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a351e4fad9bcac113b1d859479f8d9776" id="r_a351e4fad9bcac113b1d859479f8d9776"><td class="memItemLeft" align="right" valign="top">static std::int64_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a351e4fad9bcac113b1d859479f8d9776">defaultOxidationState</a> (const std::string &amp;element)</td></tr>
+<tr class="separator:a351e4fad9bcac113b1d859479f8d9776"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a97a0eaf1327a045ea9d425893afcb75f" id="r_a97a0eaf1327a045ea9d425893afcb75f"><td class="memItemLeft" align="right" valign="top"><a id="a97a0eaf1327a045ea9d425893afcb75f" name="a97a0eaf1327a045ea9d425893afcb75f"></a>
 static <a class="el" href="structForceField.html">ForceField</a>&#160;</td><td class="memItemRight" valign="bottom"><b>makeMetalOrganicFrameworkForceField</b> (double rc=12.0, bool shifted=true, bool <a class="el" href="structForceField.html#a2ffc7f07b5a3ec9130049ed5eb978129">tailCorrections</a>=false, bool useEwald=false)</td></tr>
 <tr class="separator:a97a0eaf1327a045ea9d425893afcb75f"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -291,10 +366,10 @@ Public Attributes</h2></td></tr>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="memdesc:a0d40c7190dcc5a5fe363e243e835d7cb"><td class="mdescLeft">&#160;</td><td class="mdescRight">Version number of the force field format. <br /></td></tr>
 <tr class="separator:a0d40c7190dcc5a5fe363e243e835d7cb"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a1b0fa756c561c38d8f5e4cf978117893" id="r_a1b0fa756c561c38d8f5e4cf978117893"><td class="memItemLeft" align="right" valign="top"><a id="a1b0fa756c561c38d8f5e4cf978117893" name="a1b0fa756c561c38d8f5e4cf978117893"></a>
-std::vector&lt; <a class="el" href="structVDWParameters.html">VDWParameters</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>data</b> {}</td></tr>
-<tr class="memdesc:a1b0fa756c561c38d8f5e4cf978117893"><td class="mdescLeft">&#160;</td><td class="mdescRight">Interaction parameters between pseudo-atoms; size is numberOfPseudoAtoms squared. <br /></td></tr>
+<tr class="memitem:a1b0fa756c561c38d8f5e4cf978117893" id="r_a1b0fa756c561c38d8f5e4cf978117893"><td class="memItemLeft" align="right" valign="top">std::vector&lt; <a class="el" href="structVDWParameters.html">VDWParameters</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a1b0fa756c561c38d8f5e4cf978117893">data</a> {}</td></tr>
 <tr class="separator:a1b0fa756c561c38d8f5e4cf978117893"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6e14727343a83bd6a55d6bb5a5bf9f0d" id="r_a6e14727343a83bd6a55d6bb5a5bf9f0d"><td class="memItemLeft" align="right" valign="top">std::vector&lt; <a class="el" href="structVDWParameters.html">VDWParameters</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a6e14727343a83bd6a55d6bb5a5bf9f0d">data14</a> {}</td></tr>
+<tr class="separator:a6e14727343a83bd6a55d6bb5a5bf9f0d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a4c94875f31812ab53c4173530da4d626" id="r_a4c94875f31812ab53c4173530da4d626"><td class="memItemLeft" align="right" valign="top"><a id="a4c94875f31812ab53c4173530da4d626" name="a4c94875f31812ab53c4173530da4d626"></a>
 std::vector&lt; bool &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>shiftPotentials</b> {}</td></tr>
 <tr class="memdesc:a4c94875f31812ab53c4173530da4d626"><td class="mdescLeft">&#160;</td><td class="mdescRight">Indicates if potential shift is applied between pairs of atoms. <br /></td></tr>
@@ -307,6 +382,14 @@ std::vector&lt; bool &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>
 <a class="el" href="structForceField.html#a3414738e7f6343c7b8993b7af19fe878">MixingRule</a>&#160;</td><td class="memItemRight" valign="bottom"><b>mixingRule</b> {<a class="el" href="structForceField.html#a3414738e7f6343c7b8993b7af19fe878a9a64296881083d284df9f5bdb6638aaa">MixingRule::Lorentz_Berthelot</a>}</td></tr>
 <tr class="memdesc:a6ad05ae1213de8165bb3fd7872be9e24"><td class="mdescLeft">&#160;</td><td class="mdescRight">Mixing rule used for cross interactions. <br /></td></tr>
 <tr class="separator:a6ad05ae1213de8165bb3fd7872be9e24"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af1e1ef62412d72f7329115205789f214" id="r_af1e1ef62412d72f7329115205789f214"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structForceField.html#a24ef287a68ccef00048e06a2e58041fc">TruncationMethod</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#af1e1ef62412d72f7329115205789f214">truncationMethod</a> {TruncationMethod::Truncated}</td></tr>
+<tr class="separator:af1e1ef62412d72f7329115205789f214"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa05eedc3a0afdcbc013bb9dadbd64023" id="r_aa05eedc3a0afdcbc013bb9dadbd64023"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#aa05eedc3a0afdcbc013bb9dadbd64023">switchingDistance</a> {0.0}</td></tr>
+<tr class="separator:aa05eedc3a0afdcbc013bb9dadbd64023"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae0a13055699dc890cabfc8c093f253fc" id="r_ae0a13055699dc890cabfc8c093f253fc"><td class="memItemLeft" align="right" valign="top"><a id="ae0a13055699dc890cabfc8c093f253fc" name="ae0a13055699dc890cabfc8c093f253fc"></a>
+std::vector&lt; <a class="el" href="structCMAPMap.html">CMAPMap</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>cmapMaps</b> {}</td></tr>
+<tr class="memdesc:ae0a13055699dc890cabfc8c093f253fc"><td class="mdescLeft">&#160;</td><td class="mdescRight">The CMAP correction maps defined in the force field ('CMAPs'); components refer to them by name. <br /></td></tr>
+<tr class="separator:ae0a13055699dc890cabfc8c093f253fc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2611c9a1f259dec6daaddb5b11cd11da" id="r_a2611c9a1f259dec6daaddb5b11cd11da"><td class="memItemLeft" align="right" valign="top"><a id="a2611c9a1f259dec6daaddb5b11cd11da" name="a2611c9a1f259dec6daaddb5b11cd11da"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>cutOffFrameworkVDWAutomatic</b> {false}</td></tr>
 <tr class="separator:a2611c9a1f259dec6daaddb5b11cd11da"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -328,10 +411,10 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>cutOffCoulombAutomati
 double&#160;</td><td class="memItemRight" valign="bottom"><b>cutOffCoulomb</b> {12.0}</td></tr>
 <tr class="memdesc:a701368570fa91c70a5f1835b5a5baf4d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Cut-off distance for Coulomb interactions. <br /></td></tr>
 <tr class="separator:a701368570fa91c70a5f1835b5a5baf4d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a4ffd894dc7449212b86e896da7420e5e" id="r_a4ffd894dc7449212b86e896da7420e5e"><td class="memItemLeft" align="right" valign="top"><a id="a4ffd894dc7449212b86e896da7420e5e" name="a4ffd894dc7449212b86e896da7420e5e"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>dualCutOff</b> {6.0}</td></tr>
-<tr class="memdesc:a4ffd894dc7449212b86e896da7420e5e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Inner cut-off distance when using dual cut-off scheme. <br /></td></tr>
-<tr class="separator:a4ffd894dc7449212b86e896da7420e5e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2592501e8881d319636dc4457e36df89" id="r_a2592501e8881d319636dc4457e36df89"><td class="memItemLeft" align="right" valign="top"><a id="a2592501e8881d319636dc4457e36df89" name="a2592501e8881d319636dc4457e36df89"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>temperature</b> {300.0}</td></tr>
+<tr class="memdesc:a2592501e8881d319636dc4457e36df89"><td class="mdescLeft">&#160;</td><td class="mdescRight">External temperature, used by temperature-dependent potentials (Feynman-Hibbs). <br /></td></tr>
+<tr class="separator:a2592501e8881d319636dc4457e36df89"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a8317673d0c48fe9250792b7a46d3f0b7" id="r_a8317673d0c48fe9250792b7a46d3f0b7"><td class="memItemLeft" align="right" valign="top"><a id="a8317673d0c48fe9250792b7a46d3f0b7" name="a8317673d0c48fe9250792b7a46d3f0b7"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfPseudoAtoms</b> {0}</td></tr>
 <tr class="memdesc:a8317673d0c48fe9250792b7a46d3f0b7"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of pseudo-atoms defined in the force field. <br /></td></tr>
@@ -352,6 +435,10 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>EwaldPrecision</b> 
 double&#160;</td><td class="memItemRight" valign="bottom"><b>EwaldAlpha</b> {0.265058}</td></tr>
 <tr class="memdesc:a61deecd944a3183174fca841b751128f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Ewald convergence parameter alpha. <br /></td></tr>
 <tr class="separator:a61deecd944a3183174fca841b751128f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9586303f499cac67932ff68961052913" id="r_a9586303f499cac67932ff68961052913"><td class="memItemLeft" align="right" valign="top"><a id="a9586303f499cac67932ff68961052913" name="a9586303f499cac67932ff68961052913"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>modifiedShiftedForceBeta</b> {0.3}</td></tr>
+<tr class="memdesc:a9586303f499cac67932ff68961052913"><td class="mdescLeft">&#160;</td><td class="mdescRight">Exponential switching parameter beta (inverse length). <br /></td></tr>
+<tr class="separator:a9586303f499cac67932ff68961052913"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a66a7125303a6c5153c93622b3c6bbe90" id="r_a66a7125303a6c5153c93622b3c6bbe90"><td class="memItemLeft" align="right" valign="top"><a id="a66a7125303a6c5153c93622b3c6bbe90" name="a66a7125303a6c5153c93622b3c6bbe90"></a>
 int3&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfWaveVectors</b> {8, 8, 8}</td></tr>
 <tr class="memdesc:a66a7125303a6c5153c93622b3c6bbe90"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of wave vectors in each direction for Ewald summation. <br /></td></tr>
@@ -366,6 +453,10 @@ int3&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfWaveVectors</
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>automaticEwald</b> {true}</td></tr>
 <tr class="memdesc:abf5cc2af0745da32eaa15935ac71c65e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Indicates if Ewald parameters are computed automatically. <br /></td></tr>
 <tr class="separator:abf5cc2af0745da32eaa15935ac71c65e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8b20d01222ab46a1127b34851ae8aff9" id="r_a8b20d01222ab46a1127b34851ae8aff9"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structEwaldRealSpaceTable.html">EwaldRealSpaceTable</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a8b20d01222ab46a1127b34851ae8aff9">ewaldRealSpaceTable</a> {}</td></tr>
+<tr class="separator:a8b20d01222ab46a1127b34851ae8aff9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a800e82f582693ec749ca566d06f379e1" id="r_a800e82f582693ec749ca566d06f379e1"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a800e82f582693ec749ca566d06f379e1">useEwaldRealSpaceTable</a> {true}</td></tr>
+<tr class="separator:a800e82f582693ec749ca566d06f379e1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a63b2c41cefb46290c44876bb2f86c886" id="r_a63b2c41cefb46290c44876bb2f86c886"><td class="memItemLeft" align="right" valign="top"><a id="a63b2c41cefb46290c44876bb2f86c886" name="a63b2c41cefb46290c44876bb2f86c886"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>useCharge</b> {true}</td></tr>
 <tr class="memdesc:a63b2c41cefb46290c44876bb2f86c886"><td class="mdescLeft">&#160;</td><td class="mdescRight">Indicates if charges are used in calculations. <br /></td></tr>
@@ -378,26 +469,6 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>omitEwaldFourier</b> 
 double&#160;</td><td class="memItemRight" valign="bottom"><b>energyOverlapCriteria</b> {1e6}</td></tr>
 <tr class="memdesc:a1de969f26e26bbafc6ce6711bef75bb9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Energy criteria for considering overlaps. <br /></td></tr>
 <tr class="separator:a1de969f26e26bbafc6ce6711bef75bb9"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a05190f08a0818d061e5a1afc1d3a11dc" id="r_a05190f08a0818d061e5a1afc1d3a11dc"><td class="memItemLeft" align="right" valign="top"><a id="a05190f08a0818d061e5a1afc1d3a11dc" name="a05190f08a0818d061e5a1afc1d3a11dc"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfTrialDirections</b> { 10 }</td></tr>
-<tr class="separator:a05190f08a0818d061e5a1afc1d3a11dc"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a140321ba27b8f6430742ad48355473a1" id="r_a140321ba27b8f6430742ad48355473a1"><td class="memItemLeft" align="right" valign="top"><a id="a140321ba27b8f6430742ad48355473a1" name="a140321ba27b8f6430742ad48355473a1"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfTorsionTrialDirections</b> { 100 }</td></tr>
-<tr class="separator:a140321ba27b8f6430742ad48355473a1"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a23d91eea1ea41bbcb4a563414be0146c" id="r_a23d91eea1ea41bbcb4a563414be0146c"><td class="memItemLeft" align="right" valign="top"><a id="a23d91eea1ea41bbcb4a563414be0146c" name="a23d91eea1ea41bbcb4a563414be0146c"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfFirstBeadPositions</b> { 10 }</td></tr>
-<tr class="separator:a23d91eea1ea41bbcb4a563414be0146c"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a5bc0454254ea591b6eff71ef364444fb" id="r_a5bc0454254ea591b6eff71ef364444fb"><td class="memItemLeft" align="right" valign="top"><a id="a5bc0454254ea591b6eff71ef364444fb" name="a5bc0454254ea591b6eff71ef364444fb"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfTrialMovesPerOpenBead</b> { 150 }</td></tr>
-<tr class="separator:a5bc0454254ea591b6eff71ef364444fb"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a05c395fa1f6618853754c8034fc49ecf" id="r_a05c395fa1f6618853754c8034fc49ecf"><td class="memItemLeft" align="right" valign="top"><a id="a05c395fa1f6618853754c8034fc49ecf" name="a05c395fa1f6618853754c8034fc49ecf"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>minimumRosenbluthFactor</b> { 1e-150 }</td></tr>
-<tr class="memdesc:a05c395fa1f6618853754c8034fc49ecf"><td class="mdescLeft">&#160;</td><td class="mdescRight">Minimum allowed Rosenbluth factor. <br /></td></tr>
-<tr class="separator:a05c395fa1f6618853754c8034fc49ecf"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ae229fc635a810876e07dd1910911dbf1" id="r_ae229fc635a810876e07dd1910911dbf1"><td class="memItemLeft" align="right" valign="top"><a id="ae229fc635a810876e07dd1910911dbf1" name="ae229fc635a810876e07dd1910911dbf1"></a>
-bool&#160;</td><td class="memItemRight" valign="bottom"><b>useDualCutOff</b> {false}</td></tr>
-<tr class="memdesc:ae229fc635a810876e07dd1910911dbf1"><td class="mdescLeft">&#160;</td><td class="mdescRight">Indicates if dual cut-off scheme is used. <br /></td></tr>
-<tr class="separator:ae229fc635a810876e07dd1910911dbf1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af63e6ecb8544061747929b9388bd0258" id="r_af63e6ecb8544061747929b9388bd0258"><td class="memItemLeft" align="right" valign="top"><a id="af63e6ecb8544061747929b9388bd0258" name="af63e6ecb8544061747929b9388bd0258"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>omitInterInteractions</b> {false}</td></tr>
 <tr class="memdesc:af63e6ecb8544061747929b9388bd0258"><td class="mdescLeft">&#160;</td><td class="mdescRight">If true, omits interactions between molecules. <br /></td></tr>
@@ -410,54 +481,20 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>computePolarization</
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>omitInterPolarization</b> {true}</td></tr>
 <tr class="memdesc:a1c4b5e8c34a59973511e75f31e5964fa"><td class="mdescLeft">&#160;</td><td class="mdescRight">If true, omits polarization between molecules. <br /></td></tr>
 <tr class="separator:a1c4b5e8c34a59973511e75f31e5964fa"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ad810e87869d725c3e6296c096d69cea5" id="r_ad810e87869d725c3e6296c096d69cea5"><td class="memItemLeft" align="right" valign="top"><a id="ad810e87869d725c3e6296c096d69cea5" name="ad810e87869d725c3e6296c096d69cea5"></a>
-std::vector&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>gridPseudoAtomIndices</b></td></tr>
-<tr class="separator:ad810e87869d725c3e6296c096d69cea5"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aafe4d924405f6b367c854afc9b73313d" id="r_aafe4d924405f6b367c854afc9b73313d"><td class="memItemLeft" align="right" valign="top"><a id="aafe4d924405f6b367c854afc9b73313d" name="aafe4d924405f6b367c854afc9b73313d"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>spacingVDWGrid</b> {0.15}</td></tr>
-<tr class="separator:aafe4d924405f6b367c854afc9b73313d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af7f2fc906ed4e12fa84c621e7a7f3bf3" id="r_af7f2fc906ed4e12fa84c621e7a7f3bf3"><td class="memItemLeft" align="right" valign="top"><a id="af7f2fc906ed4e12fa84c621e7a7f3bf3" name="af7f2fc906ed4e12fa84c621e7a7f3bf3"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>spacingCoulombGrid</b> {0.15}</td></tr>
-<tr class="separator:af7f2fc906ed4e12fa84c621e7a7f3bf3"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a3d346abee666b9bbeb5365da4ebf8e2a" id="r_a3d346abee666b9bbeb5365da4ebf8e2a"><td class="memItemLeft" align="right" valign="top"><a id="a3d346abee666b9bbeb5365da4ebf8e2a" name="a3d346abee666b9bbeb5365da4ebf8e2a"></a>
-std::optional&lt; uint3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfVDWGridPoints</b> {}</td></tr>
-<tr class="separator:a3d346abee666b9bbeb5365da4ebf8e2a"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a25c7ef112bf09c78f09c8209eb1d897c" id="r_a25c7ef112bf09c78f09c8209eb1d897c"><td class="memItemLeft" align="right" valign="top"><a id="a25c7ef112bf09c78f09c8209eb1d897c" name="a25c7ef112bf09c78f09c8209eb1d897c"></a>
-std::optional&lt; uint3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfCoulombGridPoints</b> {}</td></tr>
-<tr class="separator:a25c7ef112bf09c78f09c8209eb1d897c"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a1dfea6541ec30d4e8eb2648af91d20e7" id="r_a1dfea6541ec30d4e8eb2648af91d20e7"><td class="memItemLeft" align="right" valign="top"><a id="a1dfea6541ec30d4e8eb2648af91d20e7" name="a1dfea6541ec30d4e8eb2648af91d20e7"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfGridTestPoints</b> {100000}</td></tr>
-<tr class="separator:a1dfea6541ec30d4e8eb2648af91d20e7"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a3d7a85b363965a509fb5f1a0a96b4f28" id="r_a3d7a85b363965a509fb5f1a0a96b4f28"><td class="memItemLeft" align="right" valign="top"><a id="a3d7a85b363965a509fb5f1a0a96b4f28" name="a3d7a85b363965a509fb5f1a0a96b4f28"></a>
-bool&#160;</td><td class="memItemRight" valign="bottom"><b>interpolationSchemeAuto</b> {true}</td></tr>
-<tr class="separator:a3d7a85b363965a509fb5f1a0a96b4f28"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ab88a485e5a48c4d6c0a8f615017e8cc3" id="r_ab88a485e5a48c4d6c0a8f615017e8cc3"><td class="memItemLeft" align="right" valign="top"><a id="ab88a485e5a48c4d6c0a8f615017e8cc3" name="ab88a485e5a48c4d6c0a8f615017e8cc3"></a>
-InterpolationScheme&#160;</td><td class="memItemRight" valign="bottom"><b>interpolationScheme</b> {InterpolationScheme::Polynomial}</td></tr>
-<tr class="separator:ab88a485e5a48c4d6c0a8f615017e8cc3"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ab308a54d76f173f8a6374713bca47959" id="r_ab308a54d76f173f8a6374713bca47959"><td class="memItemLeft" align="right" valign="top"><a id="ab308a54d76f173f8a6374713bca47959" name="ab308a54d76f173f8a6374713bca47959"></a>
-bool&#160;</td><td class="memItemRight" valign="bottom"><b>writeFrameworkInterpolationGrids</b> { false }</td></tr>
-<tr class="separator:ab308a54d76f173f8a6374713bca47959"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab9607b8148c07bc32fa29659c8b202ed" id="r_ab9607b8148c07bc32fa29659c8b202ed"><td class="memItemLeft" align="right" valign="top"><a id="ab9607b8148c07bc32fa29659c8b202ed" name="ab9607b8148c07bc32fa29659c8b202ed"></a>
 PotentialEnergySurfaceType&#160;</td><td class="memItemRight" valign="bottom"><b>potentialEnergySurfaceType</b> {PotentialEnergySurfaceType::ExponentialNonPolynomialTestFunction}</td></tr>
 <tr class="separator:ab9607b8148c07bc32fa29659c8b202ed"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a586c87a00e9ca7b2adc26ceb27c5c0e4" id="r_a586c87a00e9ca7b2adc26ceb27c5c0e4"><td class="memItemLeft" align="right" valign="top"><a id="a586c87a00e9ca7b2adc26ceb27c5c0e4" name="a586c87a00e9ca7b2adc26ceb27c5c0e4"></a>
 double3&#160;</td><td class="memItemRight" valign="bottom"><b>potentialEnergySurfaceOrigin</b> {0.0, 0.0, 0.0}</td></tr>
 <tr class="separator:a586c87a00e9ca7b2adc26ceb27c5c0e4"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aef962ff444bcc4e87e4715159986e1b0" id="r_aef962ff444bcc4e87e4715159986e1b0"><td class="memItemLeft" align="right" valign="top"><a id="aef962ff444bcc4e87e4715159986e1b0" name="aef962ff444bcc4e87e4715159986e1b0"></a>
-bool&#160;</td><td class="memItemRight" valign="bottom"><b>useExternalFieldGrid</b> { true }</td></tr>
-<tr class="separator:aef962ff444bcc4e87e4715159986e1b0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a998882c3d6287d98c591d235e83f8e55" id="r_a998882c3d6287d98c591d235e83f8e55"><td class="memItemLeft" align="right" valign="top"><a id="a998882c3d6287d98c591d235e83f8e55" name="a998882c3d6287d98c591d235e83f8e55"></a>
 std::string&#160;</td><td class="memItemRight" valign="bottom"><b>externalFieldGridFileName</b> { &quot;external_field.cube&quot; }</td></tr>
 <tr class="separator:a998882c3d6287d98c591d235e83f8e55"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a75011c7133286c5c60c46765ac850f7e" id="r_a75011c7133286c5c60c46765ac850f7e"><td class="memItemLeft" align="right" valign="top"><a id="a75011c7133286c5c60c46765ac850f7e" name="a75011c7133286c5c60c46765ac850f7e"></a>
-uint3&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfExternalFieldGridPoints</b> {8, 8, 8}</td></tr>
-<tr class="separator:a75011c7133286c5c60c46765ac850f7e"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a86ea5df86de0886ca72b5e677e38fc14" id="r_a86ea5df86de0886ca72b5e677e38fc14"><td class="memItemLeft" align="right" valign="top"><a id="a86ea5df86de0886ca72b5e677e38fc14" name="a86ea5df86de0886ca72b5e677e38fc14"></a>
-bool&#160;</td><td class="memItemRight" valign="bottom"><b>writeExternalFieldInterpolationGrid</b> { false }</td></tr>
-<tr class="separator:a86ea5df86de0886ca72b5e677e38fc14"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ad62e306a7a083087d381aae294581b4d" id="r_ad62e306a7a083087d381aae294581b4d"><td class="memItemLeft" align="right" valign="top"><a id="ad62e306a7a083087d381aae294581b4d" name="ad62e306a7a083087d381aae294581b4d"></a>
 double4&#160;</td><td class="memItemRight" valign="bottom"><b>externalFieldGeometryParameters</b> {5.0, 5.0, 0.0, 0.0}</td></tr>
 <tr class="separator:ad62e306a7a083087d381aae294581b4d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a561b55930370ecb9045b8cbb1e0e2c7c" id="r_a561b55930370ecb9045b8cbb1e0e2c7c"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structForceFieldSettings.html">ForceFieldSettings</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structForceField.html#a561b55930370ecb9045b8cbb1e0e2c7c">settings</a> {}</td></tr>
+<tr class="separator:a561b55930370ecb9045b8cbb1e0e2c7c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-attribs" name="pub-static-attribs"></a>
 Static Public Attributes</h2></td></tr>
@@ -476,7 +513,7 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock"><p>Represents the force field used in simulations. </p>
-<p>The <a class="el" href="structForceField.html" title="Represents the force field used in simulations.">ForceField</a> struct contains all parameters and methods related to force field calculations, including van der Waals interactions, electrostatics, Ewald summation parameters, mixing rules, and methods to initialize and compute these parameters. </p>
+<p>The <a class="el" href="structForceField.html" title="Represents the force field used in simulations.">ForceField</a> struct holds the parameters that define the Hamiltonian: the pseudo-atoms, the pair potentials between them (with mixing rule, truncation and tail corrections), the cut-offs, the charge method with its Ewald parameters, and the external field. These are the only fields the energy, gradient and Hessian kernels read. Everything that only steers how a simulation samples or evaluates this Hamiltonian (the CBMC sampling parameters, the dual cut-off scheme, the interpolation grids) is kept apart in 'settings' (<a class="el" href="structForceFieldSettings.html" title="The sampling and numerical settings read from the force-field file, as opposed to the force-field par...">ForceFieldSettings</a>) and is read from the same force-field file. </p>
 </div><h2 class="groupheader">Member Enumeration Documentation</h2>
 <a id="a0d9be9acf8dcb0e4e8c8d674bf006983" name="a0d9be9acf8dcb0e4e8c8d674bf006983"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a0d9be9acf8dcb0e4e8c8d674bf006983">&#9670;&#160;</a></span>ChargeMethod</h2>
@@ -504,9 +541,13 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </td></tr>
 <tr><td class="fieldname"><a id="a0d9be9acf8dcb0e4e8c8d674bf006983a3ebf69400847360a2fce3bed2e99f8d7" name="a0d9be9acf8dcb0e4e8c8d674bf006983a3ebf69400847360a2fce3bed2e99f8d7"></a>Coulomb&#160;</td><td class="fielddoc"><p>Direct Coulomb interactions. </p>
 </td></tr>
-<tr><td class="fieldname"><a id="a0d9be9acf8dcb0e4e8c8d674bf006983a279ede0c6bdbd7d26309becd159053d8" name="a0d9be9acf8dcb0e4e8c8d674bf006983a279ede0c6bdbd7d26309becd159053d8"></a>Wolf&#160;</td><td class="fielddoc"><p>Wolf summation method. </p>
+<tr><td class="fieldname"><a id="a0d9be9acf8dcb0e4e8c8d674bf006983a279ede0c6bdbd7d26309becd159053d8" name="a0d9be9acf8dcb0e4e8c8d674bf006983a279ede0c6bdbd7d26309becd159053d8"></a>Wolf&#160;</td><td class="fielddoc"><p>Original damped shifted-potential Wolf summation. </p>
 </td></tr>
-<tr><td class="fieldname"><a id="a0d9be9acf8dcb0e4e8c8d674bf006983af454383d798c4f438d7da4ae9226a9b2" name="a0d9be9acf8dcb0e4e8c8d674bf006983af454383d798c4f438d7da4ae9226a9b2"></a>ModifiedWolf&#160;</td><td class="fielddoc"><p>Modified Wolf method. </p>
+<tr><td class="fieldname"><a id="a0d9be9acf8dcb0e4e8c8d674bf006983a1e9d89f89c798ebf0bf89766756b5227" name="a0d9be9acf8dcb0e4e8c8d674bf006983a1e9d89f89c798ebf0bf89766756b5227"></a>DampedShiftedForce&#160;</td><td class="fielddoc"><p>Fennell-Gezelter damped shifted-force method. </p>
+</td></tr>
+<tr><td class="fieldname"><a id="a0d9be9acf8dcb0e4e8c8d674bf006983ad71ddd05d6a58c95575a53acccf67a46" name="a0d9be9acf8dcb0e4e8c8d674bf006983ad71ddd05d6a58c95575a53acccf67a46"></a>ModifiedShiftedForce&#160;</td><td class="fielddoc"><p>Waibel-Feinler-Gross modified shifted-force method. </p>
+</td></tr>
+<tr><td class="fieldname"><a id="a0d9be9acf8dcb0e4e8c8d674bf006983ac4aad10bd62fbd5be8fc5ed9408e02b2" name="a0d9be9acf8dcb0e4e8c8d674bf006983ac4aad10bd62fbd5be8fc5ed9408e02b2"></a>ZeroDipole&#160;</td><td class="fielddoc"><p>Fukuda zero-dipole summation method. </p>
 </td></tr>
 </table>
 
@@ -536,7 +577,36 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <table class="fieldtable">
 <tr><th colspan="2">Enumerator</th></tr><tr><td class="fieldname"><a id="a3414738e7f6343c7b8993b7af19fe878a9a64296881083d284df9f5bdb6638aaa" name="a3414738e7f6343c7b8993b7af19fe878a9a64296881083d284df9f5bdb6638aaa"></a>Lorentz_Berthelot&#160;</td><td class="fielddoc"><p>Lorentz-Berthelot mixing rule. </p>
 </td></tr>
+<tr><td class="fieldname"><a id="a3414738e7f6343c7b8993b7af19fe878af29115cb2a2411b2d00dcc23d310abd5" name="a3414738e7f6343c7b8993b7af19fe878af29115cb2a2411b2d00dcc23d310abd5"></a>Jorgensen&#160;</td><td class="fielddoc"><p>Jorgensen mixing rule. </p>
+</td></tr>
+<tr><td class="fieldname"><a id="a3414738e7f6343c7b8993b7af19fe878a1047f48b13f4dff9a8654e241150e67c" name="a3414738e7f6343c7b8993b7af19fe878a1047f48b13f4dff9a8654e241150e67c"></a>SixthPower&#160;</td><td class="fielddoc"><p>Sixth-power (Waldman-Hagler) mixing rule for Class-II/CFF. </p>
+</td></tr>
 </table>
+
+</div>
+</div>
+<a id="a24ef287a68ccef00048e06a2e58041fc" name="a24ef287a68ccef00048e06a2e58041fc"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a24ef287a68ccef00048e06a2e58041fc">&#9670;&#160;</a></span>TruncationMethod</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">enum class <a class="el" href="structForceField.html#a24ef287a68ccef00048e06a2e58041fc">ForceField::TruncationMethod</a> : int</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">strong</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>The global van der Waals truncation scheme of the force-field file ("TruncationMethod"). </p>
+<p>'Shifted' sets the per-pair 'shiftPotentials' flags; 'Switched' and 'ForceSwitched' convert every Lennard-Jones pair of the tables to <a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2a9f2e548bb61ff099fb1aee6702b86041" title="Lennard-Jones times the quintic switch S(r) of OpenMM/GROMACS on [r_s, r_c].">VDWParameters::Type::LennardJonesSwitched</a> (the quintic potential switch of OpenMM and GROMACS) or LennardJonesForceSwitched (the CHARMM force switch) in <a class="el" href="structForceField.html#a3520847dd7599035fc7f8f69f315fd72">applySwitching()</a>. The switching starts at 'switchingDistance' ("SwitchingDistance", default: 2 Angstrom below the cutoff). </p>
 
 </div>
 </div>
@@ -676,6 +746,24 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 </div>
 </div>
+<a id="a3520847dd7599035fc7f8f69f315fd72" name="a3520847dd7599035fc7f8f69f315fd72"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a3520847dd7599035fc7f8f69f315fd72">&#9670;&#160;</a></span>applySwitching()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void ForceField::applySwitching </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Converts the Lennard-Jones pairs of both tables to the switched form of 'truncationMethod' (Switched, ForceSwitched) and clears their potential shift; the other truncation methods convert the switched forms back to plain Lennard-Jones. Called after mixing; the pre-computations must follow. </p>
+
+</div>
+</div>
 <a id="a64aabc979995aee1d904cc9d98e59c8f" name="a64aabc979995aee1d904cc9d98e59c8f"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a64aabc979995aee1d904cc9d98e59c8f">&#9670;&#160;</a></span>cutOffVDW()</h2>
 
@@ -711,6 +799,51 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>The cut-off distance for VDW interactions. </dd></dl>
+
+</div>
+</div>
+<a id="a351e4fad9bcac113b1d859479f8d9776" name="a351e4fad9bcac113b1d859479f8d9776"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a351e4fad9bcac113b1d859479f8d9776">&#9670;&#160;</a></span>defaultOxidationState()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static std::int64_t ForceField::defaultOxidationState </td>
+          <td>(</td>
+          <td class="paramtype">const std::string &amp;&#160;</td>
+          <td class="paramname"><em>element</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The oxidation state the charge equilibration starts an element from: Wilmer and Snurr's default charge centres (chargecenters.dat), zero for elements they do not list. </p>
+
+</div>
+</div>
+<a id="a21d5b7d4c866d5023538ede09551fe27" name="a21d5b7d4c866d5023538ede09551fe27"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a21d5b7d4c866d5023538ede09551fe27">&#9670;&#160;</a></span>ensurePair14Table()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void ForceField::ensurePair14Table </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Creates the 1-4 table as a copy of the regular table when there is none yet (the entries are then overwritten by the 1-4 self interactions, and mixed by applyMixingRule). </p>
 
 </div>
 </div>
@@ -789,6 +922,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 </div>
 </div>
+<a id="aaaae38b985b372ead176c181bfb09bbf" name="aaaae38b985b372ead176c181bfb09bbf"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aaaae38b985b372ead176c181bfb09bbf">&#9670;&#160;</a></span>initializeAutomaticCutOff()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void ForceField::initializeAutomaticCutOff </td>
+          <td>(</td>
+          <td class="paramtype">const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;&#160;</td>
+          <td class="paramname"><em>simulationBox</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Sets the automatic cut-offs to half the smallest perpendicular width of the box. </p>
+<p>Only the cut-offs flagged automatic ("auto" in the force-field file) are replaced. A changed VDW cut-off re-evaluates the potential shifts, tail corrections and switching constants at the new cut-off; an automatic Coulomb cut-off also re-derives the Ewald parameters. </p>
+
+</div>
+</div>
 <a id="af431507e3f22b5e17a16fef89425e1af" name="af431507e3f22b5e17a16fef89425e1af"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#af431507e3f22b5e17a16fef89425e1af">&#9670;&#160;</a></span>initializeEwaldParameters()</h2>
 
@@ -855,6 +1009,146 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <p>Returns a JSON representation of the pseudo-atom status. </p>
 <p>Generates a JSON array containing information about the pseudo-atoms.</p>
 <dl class="section return"><dt>Returns</dt><dd>A vector of JSON objects representing the pseudo-atoms. </dd></dl>
+
+</div>
+</div>
+<a id="ac1f4373bad07bb7ebcd561a635f15bef" name="ac1f4373bad07bb7ebcd561a635f15bef"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ac1f4373bad07bb7ebcd561a635f15bef">&#9670;&#160;</a></span>pair()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp; ForceField::pair </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>row</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>col</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">bool&#160;</td>
+          <td class="paramname"><em>is14</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The pair parameters of the pair of types (row, col): the 1-4 table for a 1-4 pair, the regular table otherwise. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structForceField_ac1f4373bad07bb7ebcd561a635f15bef_cgraph.png" border="0" usemap="#astructForceField_ac1f4373bad07bb7ebcd561a635f15bef_cgraph" alt=""/></div>
+<map name="astructForceField_ac1f4373bad07bb7ebcd561a635f15bef_cgraph" id="astructForceField_ac1f4373bad07bb7ebcd561a635f15bef_cgraph">
+<area shape="rect" title=" " alt="" coords="5,5,127,31"/>
+<area shape="rect" href="structForceField.html#aab4ae144958656f61988e110fe527ce8" title=" " alt="" coords="175,5,312,31"/>
+<area shape="poly" title=" " alt="" coords="127,15,161,15,161,21,127,21"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="aab4ae144958656f61988e110fe527ce8" name="aab4ae144958656f61988e110fe527ce8"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aab4ae144958656f61988e110fe527ce8">&#9670;&#160;</a></span>pair14()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp; ForceField::pair14 </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>row</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>col</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The pair parameters of a 1-4 pair of the pseudo-atom types 'row' and 'col': the 1-4 table when the force field has one, the regular table otherwise. </p>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structForceField_aab4ae144958656f61988e110fe527ce8_icgraph.png" border="0" usemap="#astructForceField_aab4ae144958656f61988e110fe527ce8_icgraph" alt=""/></div>
+<map name="astructForceField_aab4ae144958656f61988e110fe527ce8_icgraph" id="astructForceField_aab4ae144958656f61988e110fe527ce8_icgraph">
+<area shape="rect" title=" " alt="" coords="175,5,312,31"/>
+<area shape="rect" href="structForceField.html#ac1f4373bad07bb7ebcd561a635f15bef" title=" " alt="" coords="5,5,127,31"/>
+<area shape="poly" title=" " alt="" coords="161,21,127,21,127,15,161,15"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="aab6a4a0ac0ca4365b981ee7a1b7530ac" name="aab6a4a0ac0ca4365b981ee7a1b7530ac"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aab6a4a0ac0ca4365b981ee7a1b7530ac">&#9670;&#160;</a></span>preComputeCutOffDependentParameters()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void ForceField::preComputeCutOffDependentParameters </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Recomputes everything that depends on the VDW cut-offs. </p>
+<p>The derived constants (switching and shifted-force coefficients), the potential shifts, and the tail corrections are all evaluated at 'cutOffFrameworkVDW' / 'cutOffMoleculeVDW'. Called whenever those change after construction: by 'initializeAutomaticCutOff' for an automatic cut-off, and after a volume move restores the cut-offs of the old box. </p>
+
+</div>
+</div>
+<a id="a42b3939aaf7e94c64cc4bb258e005e97" name="a42b3939aaf7e94c64cc4bb258e005e97"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a42b3939aaf7e94c64cc4bb258e005e97">&#9670;&#160;</a></span>preComputeDerivedParameters()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void ForceField::preComputeDerivedParameters </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Pre-computes derived constants for each pair interaction. </p>
+<p>Computes per-pair derived constants: the Feynman-Hibbs temperature pre-factor, the shifted-force cutoff constants, and the soft-core reference diameter used in the continuous-fractional lambda-scaling. Must be called before <a class="el" href="structForceField.html#a025b3e42cf2c696c438b4d04aa302614" title="Pre-computes the potential shift for interactions.">preComputePotentialShift()</a> and <a class="el" href="structForceField.html#a1594f72f94ec78545b93580bd1dbefa3" title="Pre-computes the tail corrections for interactions.">preComputeTailCorrection()</a>, and re-called when the temperature changes. </p>
 
 </div>
 </div>
@@ -1048,7 +1342,158 @@ Here is the call graph for this function:</div>
 
 </div>
 </div>
+<a id="aa994d1caf6d67b5ec0e7a750a5f1d11d" name="aa994d1caf6d67b5ec0e7a750a5f1d11d"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aa994d1caf6d67b5ec0e7a750a5f1d11d">&#9670;&#160;</a></span>scaleSoluteInteractions()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void ForceField::scaleSoluteInteractions </td>
+          <td>(</td>
+          <td class="paramtype">const std::vector&lt; bool &gt; &amp;&#160;</td>
+          <td class="paramname"><em>soluteType</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>lambda</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Scales the interactions of a set of pseudo-atom types (solute tempering, REST2). </p>
+<p>Pair interactions between two solute types are scaled by lambda, between a solute type and any other type by sqrt(lambda); the partial charges of the solute types by sqrt(lambda), so that the Coulomb interactions follow the same pattern. The derived constants, potential shifts and tail corrections are recomputed. 'soluteType' has one entry per pseudo-atom. </p>
+
+</div>
+</div>
+<a id="a114e9e2049b79d3e4255ad68d78b6a1c" name="a114e9e2049b79d3e4255ad68d78b6a1c"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a114e9e2049b79d3e4255ad68d78b6a1c">&#9670;&#160;</a></span>setPair14SelfInteraction()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void ForceField::setPair14SelfInteraction </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>type</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp;&#160;</td>
+          <td class="paramname"><em>parameters</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Sets the 1-4 self interaction of pseudo-atom 'type' (creating the 1-4 table when needed). The cross terms follow from the mixing rule: call applyMixingRule (and the pre-computations) afterwards. </p>
+
+</div>
+</div>
+<a id="acf2318a5fd3c3180b2431ea5ecf0aa99" name="acf2318a5fd3c3180b2431ea5ecf0aa99"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#acf2318a5fd3c3180b2431ea5ecf0aa99">&#9670;&#160;</a></span>updateEwaldRealSpaceTable()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void ForceField::updateEwaldRealSpaceTable </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Rebuilds 'ewaldRealSpaceTable' for the current 'EwaldAlpha' and 'cutOffCoulomb' when it is out of date. </p>
+<p>Must be called after any direct assignment to 'EwaldAlpha' or 'cutOffCoulomb' (the initialize routines and the JSON reader do so themselves). Cheap when the table already matches. </p>
+
+</div>
+</div>
+<a id="ab02e8a3da32c36dc175658b136ef322e" name="ab02e8a3da32c36dc175658b136ef322e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab02e8a3da32c36dc175658b136ef322e">&#9670;&#160;</a></span>usesRealSpaceChargeCorrections()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool ForceField::usesRealSpaceChargeCorrections </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Finite-cutoff shifted-potential charge methods (Wolf, damped-shifted-force, modified-shifted-force, zero-dipole) require the real-space per-atom self-energy and the intra-molecular exclusion / completion of the shifted pair sum. Plain Coulomb and the Ewald method (including the real-space-only debugging mode with omitted Fourier part) must NOT receive these corrections. </p>
+
+</div>
+</div>
 <h2 class="groupheader">Member Data Documentation</h2>
+<a id="a1b0fa756c561c38d8f5e4cf978117893" name="a1b0fa756c561c38d8f5e4cf978117893"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a1b0fa756c561c38d8f5e4cf978117893">&#9670;&#160;</a></span>data</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt;<a class="el" href="structVDWParameters.html">VDWParameters</a>&gt; ForceField::data {}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Interaction parameters between pseudo-atoms; size is numberOfPseudoAtoms squared. </p>
+
+</div>
+</div>
+<a id="a6e14727343a83bd6a55d6bb5a5bf9f0d" name="a6e14727343a83bd6a55d6bb5a5bf9f0d"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a6e14727343a83bd6a55d6bb5a5bf9f0d">&#9670;&#160;</a></span>data14</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt;<a class="el" href="structVDWParameters.html">VDWParameters</a>&gt; ForceField::data14 {}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The pair parameters of the intramolecular 1-4 pairs (CHARMM-style force fields give a pseudo-atom separate Lennard-Jones parameters for its 1-4 interactions). Empty when the 1-4 pairs use the regular table 'data'; otherwise a full table of numberOfPseudoAtoms squared, mixed, shifted and solute-scaled like 'data' (no tail corrections: the 1-4 pairs are counted explicitly). Read from "parameters14" of the self and binary interactions of the force-field file. </p>
+
+</div>
+</div>
+<a id="a8b20d01222ab46a1127b34851ae8aff9" name="a8b20d01222ab46a1127b34851ae8aff9"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8b20d01222ab46a1127b34851ae8aff9">&#9670;&#160;</a></span>ewaldRealSpaceTable</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="structEwaldRealSpaceTable.html">EwaldRealSpaceTable</a> ForceField::ewaldRealSpaceTable {}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Tabulated erfc(alpha r)/r for the Ewald real-space energy and gradient of fully coupled pairs (see Potentials::potentialCoulomb). Derived from 'EwaldAlpha' and 'cutOffCoulomb': rebuilt by updateEwaldRealSpaceTable, which every routine that changes either of them calls. Not serialized and not part of operator==. A stale table (alpha differs) is never used; the pair potential then falls back to the exact library functions. </p>
+
+</div>
+</div>
 <a id="a6561a601c79b0ca30d6085de530b4767" name="a6561a601c79b0ca30d6085de530b4767"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a6561a601c79b0ca30d6085de530b4767">&#9670;&#160;</a></span>options</h2>
 
@@ -1070,7 +1515,7 @@ Here is the call graph for this function:</div>
 </div><div class="memdoc">
 
 <p>Set of general option keys accepted in the input data. </p>
-<p>This set contains all the general configuration keys that are recognized at the top level of the input JSON. It is used to validate the presence of only known keys. </p>
+<p>This set contains the parameter keys that are recognized at the top level of the force-field JSON; the keys of the sampling and numerical settings are listed in '<a class="el" href="structForceFieldSettings.html#a6a8edae1cf902f00160e2831f6b4034e" title="The keys of the force-field file read by this struct.">ForceFieldSettings::options</a>'. 'validateInput' accepts the union of both. </p>
 
 </div>
 </div>
@@ -1107,6 +1552,66 @@ Here is the call graph for this function:</div>
 <div class="line">      std::numeric_limits&lt;std::size_t&gt;::max()}</div>
 </div><!-- fragment -->
 <p>Squared integer cut-off in reciprocal space. </p>
+
+</div>
+</div>
+<a id="a561b55930370ecb9045b8cbb1e0e2c7c" name="a561b55930370ecb9045b8cbb1e0e2c7c"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a561b55930370ecb9045b8cbb1e0e2c7c">&#9670;&#160;</a></span>settings</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="structForceFieldSettings.html">ForceFieldSettings</a> ForceField::settings {}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The sampling and numerical settings read from the force-field file (CBMC trial counts, recoil growth, dual cut-off, interpolation grids). No energy kernel reads these; see <a class="el" href="structForceFieldSettings.html" title="The sampling and numerical settings read from the force-field file, as opposed to the force-field par...">ForceFieldSettings</a>. </p>
+
+</div>
+</div>
+<a id="aa05eedc3a0afdcbc013bb9dadbd64023" name="aa05eedc3a0afdcbc013bb9dadbd64023"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aa05eedc3a0afdcbc013bb9dadbd64023">&#9670;&#160;</a></span>switchingDistance</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double ForceField::switchingDistance {0.0}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Where the switching function of the switched truncation methods starts [Angstrom]; 0 selects the default of 2 Angstrom below the (pair) cutoff. </p>
+
+</div>
+</div>
+<a id="af1e1ef62412d72f7329115205789f214" name="af1e1ef62412d72f7329115205789f214"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#af1e1ef62412d72f7329115205789f214">&#9670;&#160;</a></span>truncationMethod</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="structForceField.html#a24ef287a68ccef00048e06a2e58041fc">TruncationMethod</a> ForceField::truncationMethod {TruncationMethod::Truncated}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The global truncation scheme. </p>
+
+</div>
+</div>
+<a id="a800e82f582693ec749ca566d06f379e1" name="a800e82f582693ec749ca566d06f379e1"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a800e82f582693ec749ca566d06f379e1">&#9670;&#160;</a></span>useEwaldRealSpaceTable</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool ForceField::useEwaldRealSpaceTable {true}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Set to false (before the table is (re)built) to evaluate the Ewald real-space term with the library erfc everywhere. The tabulated energy and gradient are accurate to 1e-9 relative, but their second derivative is only accurate to about 1e-6, so tests that finite-difference the energy against a closed-form Hessian through heavy cancellation need the exact evaluation. Not serialized. </p>
 
 </div>
 </div>

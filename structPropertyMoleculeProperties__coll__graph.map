@@ -1,0 +1,19 @@
+<map id="PropertyMoleculeProperties" name="PropertyMoleculeProperties">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1525,185,1728,210"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="980,16,1225,56"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1239,24,1303,26,1370,34,1438,49,1503,72,1541,97,1575,127,1619,183,1615,186,1571,131,1538,101,1500,77,1437,54,1369,39,1302,32,1239,30"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,113,171,138"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="174,108,268,96,370,91,1104,91,1217,94,1305,104,1392,122,1502,149,1553,165,1597,182,1595,187,1551,170,1501,155,1391,127,1304,109,1217,99,1104,96,370,96,269,101,175,113"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="284,137,459,177"/>
+<area shape="poly" id="edge8_Node000008_Node000003" title=" " alt="" coords="185,134,284,145,284,150,184,139"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="1009,313,1196,338"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="1201,337,1270,341,1346,339,1425,329,1500,307,1537,286,1570,259,1614,208,1618,212,1573,263,1540,291,1502,312,1426,334,1346,345,1269,346,1201,342"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="1009,362,1196,417"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="1210,403,1278,406,1353,402,1429,388,1466,376,1500,360,1523,345,1543,327,1578,284,1603,242,1618,209,1623,211,1607,244,1582,287,1547,330,1526,349,1503,365,1468,381,1431,393,1354,408,1278,411,1210,408"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="1007,206,1198,261"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="1212,240,1350,243,1426,240,1501,232,1549,221,1591,208,1593,213,1550,227,1502,237,1427,245,1350,248,1212,245"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="572,200,783,240"/>
+<area shape="poly" id="edge6_Node000006_Node000007" title=" " alt="" coords="797,221,1007,228,1007,233,797,226"/>
+<area shape="poly" id="edge9_Node000001_Node000008" title=" " alt="" coords="472,154,1001,157,1290,162,1502,173,1563,182,1562,187,1501,179,1290,168,1001,162,472,160"/>
+<area shape="poly" id="edge7_Node000007_Node000008" title=" " alt="" coords="447,179,483,188,572,204,571,210,482,193,446,184"/>
+</map>

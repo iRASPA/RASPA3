@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,6 +101,7 @@ $(document).ready(function(){initNavTree('module_molecular__dynamics.html',''); 
 <div class="header">
   <div class="summary">
 <a href="#classes">Classes</a> &#124;
+<a href="#func-members">Functions</a> &#124;
 <a href="#files">Files</a>  </div>
   <div class="headertitle"><div class="title">molecular_dynamics Module Reference</div></div>
 </div><!--header-->
@@ -111,11 +112,20 @@ Classes</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMolecularDynamics.html">MolecularDynamics</a></td></tr>
 <tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Represents a molecular dynamics simulation.  <a href="structMolecularDynamics.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
+Functions</h2></td></tr>
+<tr class="memitem:ac74da9456b845820066653eb4b40f6ac" id="r_ac74da9456b845820066653eb4b40f6ac"><td class="memItemLeft" align="right" valign="top"><a id="ac74da9456b845820066653eb4b40f6ac" name="ac74da9456b845820066653eb4b40f6ac"></a>
+<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>molecularDynamicsStep</b> (<a class="el" href="structSystem.html">System</a> &amp;system)</td></tr>
+<tr class="separator:ac74da9456b845820066653eb4b40f6ac"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a44ed35eef57427695b8cb3ebc58722e0" id="r_a44ed35eef57427695b8cb3ebc58722e0"><td class="memItemLeft" align="right" valign="top"><a id="a44ed35eef57427695b8cb3ebc58722e0" name="a44ed35eef57427695b8cb3ebc58722e0"></a>
+MC_Moves::ParticleExchangeResult&#160;</td><td class="memItemRight" valign="bottom"><b>attemptParticleExchange</b> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;system)</td></tr>
+<tr class="separator:a44ed35eef57427695b8cb3ebc58722e0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>
 Files</h2></td></tr>
-<tr class="memitem:molecular__dynamics_8ixx" id="r_molecular__dynamics_8ixx"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom">src/raspakit/<b>molecular_dynamics.ixx</b></td></tr>
+<tr class="memitem:molecular__dynamics_8ixx" id="r_molecular__dynamics_8ixx"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom">src/raspakit/drivers/<b>molecular_dynamics.ixx</b></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 </div><!-- contents -->

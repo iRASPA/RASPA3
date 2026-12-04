@@ -1,4 +1,4 @@
 var module_property__rdf =
 [
-    [ "PropertyRadialDistributionFunction", "structPropertyRadialDistributionFunction.html", null ]
+    [ "PropertyRadialDistributionFunction", "structPropertyRadialDistributionFunction.html", "structPropertyRadialDistributionFunction" ]
 ];

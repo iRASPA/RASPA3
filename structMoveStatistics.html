@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -119,6 +119,22 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a cl
 <tr class="memitem:a064af0c06c2e743f37b0af66e30f63dc" id="r_a064af0c06c2e743f37b0af66e30f63dc"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMoveStatistics.html#a064af0c06c2e743f37b0af66e30f63dc">clear</a> ()</td></tr>
 <tr class="memdesc:a064af0c06c2e743f37b0af66e30f63dc"><td class="mdescLeft">&#160;</td><td class="mdescRight">Resets the statistical counters.  <br /></td></tr>
 <tr class="separator:a064af0c06c2e743f37b0af66e30f63dc"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aec26855ee0598ec0d610189f2f514a2f" id="r_aec26855ee0598ec0d610189f2f514a2f"><td class="memItemLeft" align="right" valign="top"><a id="aec26855ee0598ec0d610189f2f514a2f" name="aec26855ee0598ec0d610189f2f514a2f"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>markReported</b> () const</td></tr>
+<tr class="memdesc:aec26855ee0598ec0d610189f2f514a2f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Records the current cumulative counters as the reference of the next 'since last report' window. <br /></td></tr>
+<tr class="separator:aec26855ee0598ec0d610189f2f514a2f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a818a54bfe5b9e0b9abfec5afb047f587" id="r_a818a54bfe5b9e0b9abfec5afb047f587"><td class="memItemLeft" align="right" valign="top"><a id="a818a54bfe5b9e0b9abfec5afb047f587" name="a818a54bfe5b9e0b9abfec5afb047f587"></a>
+T&#160;</td><td class="memItemRight" valign="bottom"><b>windowCounts</b> () const</td></tr>
+<tr class="memdesc:a818a54bfe5b9e0b9abfec5afb047f587"><td class="mdescLeft">&#160;</td><td class="mdescRight"><a class="el" href="structMove.html">Move</a> attempts since the previous status report. <br /></td></tr>
+<tr class="separator:a818a54bfe5b9e0b9abfec5afb047f587"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac7376590f80a093cdc612ce962f76588" id="r_ac7376590f80a093cdc612ce962f76588"><td class="memItemLeft" align="right" valign="top"><a id="ac7376590f80a093cdc612ce962f76588" name="ac7376590f80a093cdc612ce962f76588"></a>
+T&#160;</td><td class="memItemRight" valign="bottom"><b>windowConstructed</b> () const</td></tr>
+<tr class="memdesc:ac7376590f80a093cdc612ce962f76588"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constructed moves since the previous status report. <br /></td></tr>
+<tr class="separator:ac7376590f80a093cdc612ce962f76588"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4bd9b7f4e7a550896ef26a35fc86c0cd" id="r_a4bd9b7f4e7a550896ef26a35fc86c0cd"><td class="memItemLeft" align="right" valign="top"><a id="a4bd9b7f4e7a550896ef26a35fc86c0cd" name="a4bd9b7f4e7a550896ef26a35fc86c0cd"></a>
+T&#160;</td><td class="memItemRight" valign="bottom"><b>windowAccepted</b> () const</td></tr>
+<tr class="memdesc:a4bd9b7f4e7a550896ef26a35fc86c0cd"><td class="mdescLeft">&#160;</td><td class="mdescRight">Accepted moves since the previous status report. <br /></td></tr>
+<tr class="separator:a4bd9b7f4e7a550896ef26a35fc86c0cd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7f51d67d7658df6bf32cec152391bb2e" id="r_a7f51d67d7658df6bf32cec152391bb2e"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMoveStatistics.html#a7f51d67d7658df6bf32cec152391bb2e">optimizeAcceptance</a> ()</td></tr>
 <tr class="memdesc:a7f51d67d7658df6bf32cec152391bb2e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Optimizes the acceptance rate of moves.  <br /></td></tr>
 <tr class="separator:a7f51d67d7658df6bf32cec152391bb2e"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -130,7 +146,7 @@ template&lt;class U &gt; </td></tr>
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:a4fcacdad160e41bb8839b42b251f91d2" id="r_a4fcacdad160e41bb8839b42b251f91d2"><td class="memItemLeft" align="right" valign="top"><a id="a4fcacdad160e41bb8839b42b251f91d2" name="a4fcacdad160e41bb8839b42b251f91d2"></a>
-std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {2}</td></tr>
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="memdesc:a4fcacdad160e41bb8839b42b251f91d2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Version number for serialization purposes. <br /></td></tr>
 <tr class="separator:a4fcacdad160e41bb8839b42b251f91d2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6fdd601d8355e04b8615bfb67a1bb975" id="r_a6fdd601d8355e04b8615bfb67a1bb975"><td class="memItemLeft" align="right" valign="top"><a id="a6fdd601d8355e04b8615bfb67a1bb975" name="a6fdd601d8355e04b8615bfb67a1bb975"></a>
@@ -178,6 +194,18 @@ T&#160;</td><td class="memItemRight" valign="bottom"><b>upperLimit</b> {}</td></
 <tr class="memitem:aa7ec4c09ff73255dece91f1983e8e92c" id="r_aa7ec4c09ff73255dece91f1983e8e92c"><td class="memItemLeft" align="right" valign="top"><a id="aa7ec4c09ff73255dece91f1983e8e92c" name="aa7ec4c09ff73255dece91f1983e8e92c"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>optimize</b> {true}</td></tr>
 <tr class="separator:aa7ec4c09ff73255dece91f1983e8e92c"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4affdcf112dd0abcffd8c0f501a0f2da" id="r_a4affdcf112dd0abcffd8c0f501a0f2da"><td class="memItemLeft" align="right" valign="top"><a id="a4affdcf112dd0abcffd8c0f501a0f2da" name="a4affdcf112dd0abcffd8c0f501a0f2da"></a>
+T&#160;</td><td class="memItemRight" valign="bottom"><b>reportedCounts</b> {}</td></tr>
+<tr class="memdesc:a4affdcf112dd0abcffd8c0f501a0f2da"><td class="mdescLeft">&#160;</td><td class="mdescRight">totalCounts at the previous status report. <br /></td></tr>
+<tr class="separator:a4affdcf112dd0abcffd8c0f501a0f2da"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6e33336cf7f26eb0fe9f5f84f5d3cef5" id="r_a6e33336cf7f26eb0fe9f5f84f5d3cef5"><td class="memItemLeft" align="right" valign="top"><a id="a6e33336cf7f26eb0fe9f5f84f5d3cef5" name="a6e33336cf7f26eb0fe9f5f84f5d3cef5"></a>
+T&#160;</td><td class="memItemRight" valign="bottom"><b>reportedConstructed</b> {}</td></tr>
+<tr class="memdesc:a6e33336cf7f26eb0fe9f5f84f5d3cef5"><td class="mdescLeft">&#160;</td><td class="mdescRight">totalConstructed at the previous status report. <br /></td></tr>
+<tr class="separator:a6e33336cf7f26eb0fe9f5f84f5d3cef5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac6a35996f5e1f2bc23da6af37f777ec0" id="r_ac6a35996f5e1f2bc23da6af37f777ec0"><td class="memItemLeft" align="right" valign="top"><a id="ac6a35996f5e1f2bc23da6af37f777ec0" name="ac6a35996f5e1f2bc23da6af37f777ec0"></a>
+T&#160;</td><td class="memItemRight" valign="bottom"><b>reportedAccepted</b> {}</td></tr>
+<tr class="memdesc:ac6a35996f5e1f2bc23da6af37f777ec0"><td class="mdescLeft">&#160;</td><td class="mdescRight">totalAccepted at the previous status report. <br /></td></tr>
+<tr class="separator:ac6a35996f5e1f2bc23da6af37f777ec0"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>

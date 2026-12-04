@@ -1,0 +1,16 @@
+<map id="make_mc_move_figures.gibbs_swap" name="make_mc_move_figures.gibbs_swap">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,56,265,81"/>
+<area shape="rect" id="Node000002" href="$namespacemake__mc__move__figures.html#a62f23f6441a472e1524f7d7699718795" title=" " alt="" coords="623,5,879,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="251,53,313,47,609,25,609,30,314,53,252,59"/>
+<area shape="rect" id="Node000003" href="$namespacemake__mc__move__figures.html#af8342133608a631574fd756e4d10473d" title=" " alt="" coords="643,55,859,80"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="265,66,629,65,629,70,265,71"/>
+<area shape="rect" id="Node000004" href="$namespacemake__mc__move__figures.html#a62340b1875941168aabfa6166f5ff407" title=" " alt="" coords="313,107,575,132"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="214,79,353,102,352,107,213,84"/>
+<area shape="poly" id="edge5_Node000004_Node000002" title=" " alt="" coords="469,104,537,72,622,39,654,31,655,36,623,45,539,77,471,109"/>
+<area shape="poly" id="edge8_Node000004_Node000003" title=" " alt="" coords="519,104,661,80,662,85,520,109"/>
+<area shape="rect" id="Node000005" href="$namespacemake__mc__move__figures.html#aef3522e013cf16a1bc759d65cf0488f2" title=" " alt="" coords="649,105,853,145"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="575,119,635,120,635,125,575,124"/>
+<area shape="rect" id="Node000006" href="$namespacemake__mc__move__figures.html#af63c4960a7f43e06ee050f4cd063c7fe" title=" " alt="" coords="641,193,860,219"/>
+<area shape="poly" id="edge6_Node000004_Node000006" title=" " alt="" coords="491,130,692,187,691,192,489,135"/>
+<area shape="poly" id="edge7_Node000006_Node000006" title=" " alt="" coords="702,195,691,185,696,175,717,169,751,167,796,171,807,176,810,183,806,185,804,180,794,176,751,172,718,174,700,179,696,184,705,191"/>
+</map>

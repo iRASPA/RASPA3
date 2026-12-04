@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,20 +101,32 @@ $(document).ready(function(){initNavTree('structPropertyTemperature.html',''); i
 <div class="header">
   <div class="summary">
 <a href="#pub-methods">Public Member Functions</a> &#124;
-<a href="#pub-attribs">Public Attributes</a> &#124;
-<a href="#friends">Friends</a> &#124;
 <a href="structPropertyTemperature-members.html">List of all members</a>  </div>
   <div class="headertitle"><div class="title">PropertyTemperature Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_property__temperature.html">property_temperature</a></div></div></div>
 </div><!--header-->
 <div class="contents">
 <div class="dynheader">
+Inheritance diagram for PropertyTemperature:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyTemperature__inherit__graph.png" border="0" usemap="#aPropertyTemperature_inherit__map" alt="Inheritance graph"/></div>
+<map name="aPropertyTemperature_inherit__map" id="aPropertyTemperature_inherit__map">
+<area shape="rect" title=" " alt="" coords="19,79,177,104"/>
+<area shape="rect" href="structBlockAverage.html" title=" " alt="" coords="5,5,191,31"/>
+<area shape="poly" title=" " alt="" coords="101,44,101,79,95,79,95,44"/>
+</map>
+<center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
+<div class="dynheader">
 Collaboration diagram for PropertyTemperature:</div>
 <div class="dyncontent">
 <div class="center"><img src="structPropertyTemperature__coll__graph.png" border="0" usemap="#aPropertyTemperature_coll__map" alt="Collaboration graph"/></div>
 <map name="aPropertyTemperature_coll__map" id="aPropertyTemperature_coll__map">
-<area shape="rect" title=" " alt="" coords="7,108,166,133"/>
+<area shape="rect" title=" " alt="" coords="106,183,265,208"/>
+<area shape="rect" href="structBlockAverage.html" title=" " alt="" coords="93,108,278,133"/>
+<area shape="poly" title=" " alt="" coords="188,148,188,182,183,182,183,148"/>
 <area shape="rect" title=" " alt="" coords="5,5,168,45"/>
-<area shape="poly" title=" " alt="" coords="89,59,89,108,84,108,84,59"/>
+<area shape="poly" title=" " alt="" coords="118,53,175,106,171,110,115,57"/>
+<area shape="rect" title=" " alt="" coords="192,13,379,38"/>
+<area shape="poly" title=" " alt="" coords="272,51,242,86,208,110,205,106,238,82,268,47"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -126,39 +138,65 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a36e5d28aea070f4cad25a4c0db9ea436" id="r_a36e5d28aea070f4cad25a4c0db9ea436"><td class="memItemLeft" align="right" valign="top"><a id="a36e5d28aea070f4cad25a4c0db9ea436" name="a36e5d28aea070f4cad25a4c0db9ea436"></a>
 std::string&#160;</td><td class="memItemRight" valign="bottom"><b>writeAveragesStatistics</b> (const std::string tag)</td></tr>
 <tr class="separator:a36e5d28aea070f4cad25a4c0db9ea436"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a69fa05314c4767e69b851c0ac931b0bf" id="r_a69fa05314c4767e69b851c0ac931b0bf"><td class="memItemLeft" align="right" valign="top"><a id="a69fa05314c4767e69b851c0ac931b0bf" name="a69fa05314c4767e69b851c0ac931b0bf"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>addSample</b> (std::size_t blockIndex, const double &amp;temperature, const double &amp;weight)</td></tr>
-<tr class="separator:a69fa05314c4767e69b851c0ac931b0bf"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a91559443722f87b787a63cd8d602b87d" id="r_a91559443722f87b787a63cd8d602b87d"><td class="memItemLeft" align="right" valign="top"><a id="a91559443722f87b787a63cd8d602b87d" name="a91559443722f87b787a63cd8d602b87d"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedTemperature</b> (std::size_t blockIndex) const</td></tr>
-<tr class="separator:a91559443722f87b787a63cd8d602b87d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a4c226f7c855dbfedbc1f8e71020aa20d" id="r_a4c226f7c855dbfedbc1f8e71020aa20d"><td class="memItemLeft" align="right" valign="top"><a id="a4c226f7c855dbfedbc1f8e71020aa20d" name="a4c226f7c855dbfedbc1f8e71020aa20d"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedTemperature</b> () const</td></tr>
-<tr class="separator:a4c226f7c855dbfedbc1f8e71020aa20d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aa5a48e97fc3b8d208529cdfe0870e6e6" id="r_aa5a48e97fc3b8d208529cdfe0870e6e6"><td class="memItemLeft" align="right" valign="top"><a id="aa5a48e97fc3b8d208529cdfe0870e6e6" name="aa5a48e97fc3b8d208529cdfe0870e6e6"></a>
-std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>averageTemperature</b> () const</td></tr>
-<tr class="separator:aa5a48e97fc3b8d208529cdfe0870e6e6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="inherit_header pub_methods_structBlockAverage"><td colspan="2" onclick="javascript:toggleInherit('pub_methods_structBlockAverage')"><img src="closed.png" alt="-"/>&#160;Public Member Functions inherited from <a class="el" href="structBlockAverage.html">BlockAverage&lt; double &gt;</a></td></tr>
+<tr class="memitem:a7571694be793d698ac9b9e16308d643e inherit pub_methods_structBlockAverage" id="r_a7571694be793d698ac9b9e16308d643e"><td class="memItemLeft" align="right" valign="top">
+&#160;</td><td class="memItemRight" valign="bottom"><b>BlockAverage</b> (std::size_t numberOfBlocks, double zero=double {})</td></tr>
+<tr class="separator:a7571694be793d698ac9b9e16308d643e inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7a67398b7e2b3a9b3d2066681233e8fe inherit pub_methods_structBlockAverage" id="r_a7a67398b7e2b3a9b3d2066681233e8fe"><td class="memItemLeft" align="right" valign="top">
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a class="el" href="structBlockAverage.html">BlockAverage</a> const &amp;) const=default</td></tr>
+<tr class="separator:a7a67398b7e2b3a9b3d2066681233e8fe inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7152685bef397ff79a479a52580165ce inherit pub_methods_structBlockAverage" id="r_a7152685bef397ff79a479a52580165ce"><td class="memItemLeft" align="right" valign="top">
+void&#160;</td><td class="memItemRight" valign="bottom"><b>resize</b> (double zero)</td></tr>
+<tr class="memdesc:a7152685bef397ff79a479a52580165ce inherit pub_methods_structBlockAverage"><td class="mdescLeft">&#160;</td><td class="mdescRight">Rebuild the book-keeping for a new correctly-shaped zero sample. <br /></td></tr>
+<tr class="separator:a7152685bef397ff79a479a52580165ce inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acb2e8efcf3fd1fac611f129ed321f17f inherit pub_methods_structBlockAverage" id="r_acb2e8efcf3fd1fac611f129ed321f17f"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#acb2e8efcf3fd1fac611f129ed321f17f">filled</a> (std::size_t blockIndex) const</td></tr>
+<tr class="separator:acb2e8efcf3fd1fac611f129ed321f17f inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4e8122e769d7d571d2512086c0ec3478 inherit pub_methods_structBlockAverage" id="r_a4e8122e769d7d571d2512086c0ec3478"><td class="memItemLeft" align="right" valign="top">
+void&#160;</td><td class="memItemRight" valign="bottom"><b>addSample</b> (std::size_t blockIndex, const double &amp;sample, const double &amp;weight)</td></tr>
+<tr class="separator:a4e8122e769d7d571d2512086c0ec3478 inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a00b8e1c74ebe78d7a8c5866982809d4e inherit pub_methods_structBlockAverage" id="r_a00b8e1c74ebe78d7a8c5866982809d4e"><td class="memItemLeft" align="right" valign="top">
+<a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a>&#160;</td><td class="memItemRight" valign="bottom"><b>averaged</b> (std::size_t blockIndex) const</td></tr>
+<tr class="memdesc:a00b8e1c74ebe78d7a8c5866982809d4e inherit pub_methods_structBlockAverage"><td class="mdescLeft">&#160;</td><td class="mdescRight">Average of a single block. <br /></td></tr>
+<tr class="separator:a00b8e1c74ebe78d7a8c5866982809d4e inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a31c31d210333226d0ef402f8a77bfaf9 inherit pub_methods_structBlockAverage" id="r_a31c31d210333226d0ef402f8a77bfaf9"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#a31c31d210333226d0ef402f8a77bfaf9">averaged</a> () const</td></tr>
+<tr class="separator:a31c31d210333226d0ef402f8a77bfaf9 inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a457bc83ad93f0a22ddd607cc15118dbe inherit pub_methods_structBlockAverage" id="r_a457bc83ad93f0a22ddd607cc15118dbe"><td class="memItemLeft" align="right" valign="top">auto&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#a457bc83ad93f0a22ddd607cc15118dbe">statistics</a> (Transform transform) const</td></tr>
+<tr class="separator:a457bc83ad93f0a22ddd607cc15118dbe inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9572f99bc9081b804661631876bd56e4 inherit pub_methods_structBlockAverage" id="r_a9572f99bc9081b804661631876bd56e4"><td class="memItemLeft" align="right" valign="top">
+std::pair&lt; <a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a>, <a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>average</b> () const</td></tr>
+<tr class="memdesc:a9572f99bc9081b804661631876bd56e4 inherit pub_methods_structBlockAverage"><td class="mdescLeft">&#160;</td><td class="mdescRight">Overall average together with its confidence-interval error. <br /></td></tr>
+<tr class="separator:a9572f99bc9081b804661631876bd56e4 inherit pub_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
-Public Attributes</h2></td></tr>
-<tr class="memitem:abac04f7f3383bc4939d662741167e3a9" id="r_abac04f7f3383bc4939d662741167e3a9"><td class="memItemLeft" align="right" valign="top"><a id="abac04f7f3383bc4939d662741167e3a9" name="abac04f7f3383bc4939d662741167e3a9"></a>
-std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
-<tr class="separator:abac04f7f3383bc4939d662741167e3a9"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a98985495015e6e3a4e5caa289f99bf69" id="r_a98985495015e6e3a4e5caa289f99bf69"><td class="memItemLeft" align="right" valign="top"><a id="a98985495015e6e3a4e5caa289f99bf69" name="a98985495015e6e3a4e5caa289f99bf69"></a>
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="inherited" name="inherited"></a>
+Additional Inherited Members</h2></td></tr>
+<tr class="inherit_header pub_types_structBlockAverage"><td colspan="2" onclick="javascript:toggleInherit('pub_types_structBlockAverage')"><img src="closed.png" alt="-"/>&#160;Public Types inherited from <a class="el" href="structBlockAverage.html">BlockAverage&lt; double &gt;</a></td></tr>
+<tr class="memitem:a17ff2655538e365784658606b58e5e6f inherit pub_types_structBlockAverage" id="r_a17ff2655538e365784658606b58e5e6f"><td class="memItemLeft" align="right" valign="top">
+using&#160;</td><td class="memItemRight" valign="bottom"><b>sample_type</b> = double</td></tr>
+<tr class="separator:a17ff2655538e365784658606b58e5e6f inherit pub_types_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a444f4c0f7c645700922d99e5175cd301 inherit pub_types_structBlockAverage" id="r_a444f4c0f7c645700922d99e5175cd301"><td class="memItemLeft" align="right" valign="top">using&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#a444f4c0f7c645700922d99e5175cd301">Data</a> = typename <a class="el" href="structBlockAverageDataType.html">BlockAverageDataType</a>&lt; double &gt;::type</td></tr>
+<tr class="separator:a444f4c0f7c645700922d99e5175cd301 inherit pub_types_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="inherit_header pub_static_methods_structBlockAverage"><td colspan="2" onclick="javascript:toggleInherit('pub_static_methods_structBlockAverage')"><img src="closed.png" alt="-"/>&#160;Static Public Member Functions inherited from <a class="el" href="structBlockAverage.html">BlockAverage&lt; double &gt;</a></td></tr>
+<tr class="memitem:ab1fcfc8baf227b8f8fe178aea87cd1b3 inherit pub_static_methods_structBlockAverage" id="r_ab1fcfc8baf227b8f8fe178aea87cd1b3"><td class="memItemLeft" align="right" valign="top">static double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3">divisor</a> (double weight)</td></tr>
+<tr class="separator:ab1fcfc8baf227b8f8fe178aea87cd1b3 inherit pub_static_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa36f07f472cb9533104a141e2683afd8 inherit pub_static_methods_structBlockAverage" id="r_aa36f07f472cb9533104a141e2683afd8"><td class="memItemLeft" align="right" valign="top">static bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBlockAverage.html#aa36f07f472cb9533104a141e2683afd8">usable</a> (const Value &amp;value)</td></tr>
+<tr class="separator:aa36f07f472cb9533104a141e2683afd8 inherit pub_static_methods_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="inherit_header pub_attribs_structBlockAverage"><td colspan="2" onclick="javascript:toggleInherit('pub_attribs_structBlockAverage')"><img src="closed.png" alt="-"/>&#160;Public Attributes inherited from <a class="el" href="structBlockAverage.html">BlockAverage&lt; double &gt;</a></td></tr>
+<tr class="memitem:a1d6143f3e8735440a41e614bd2ced4ba inherit pub_attribs_structBlockAverage" id="r_a1d6143f3e8735440a41e614bd2ced4ba"><td class="memItemLeft" align="right" valign="top">
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b></td></tr>
+<tr class="separator:a1d6143f3e8735440a41e614bd2ced4ba inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7a6919a7351d00895282e63478a30b09 inherit pub_attribs_structBlockAverage" id="r_a7a6919a7351d00895282e63478a30b09"><td class="memItemLeft" align="right" valign="top">
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBlocks</b></td></tr>
-<tr class="separator:a98985495015e6e3a4e5caa289f99bf69"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af6d9470286d599bb3502c61243e4bfb1" id="r_af6d9470286d599bb3502c61243e4bfb1"><td class="memItemLeft" align="right" valign="top"><a id="af6d9470286d599bb3502c61243e4bfb1" name="af6d9470286d599bb3502c61243e4bfb1"></a>
-std::vector&lt; std::pair&lt; double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingTemperature</b></td></tr>
-<tr class="separator:af6d9470286d599bb3502c61243e4bfb1"><td class="memSeparator" colspan="2">&#160;</td></tr>
-</table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
-Friends</h2></td></tr>
-<tr class="memitem:a6998e89590daee5ca2346e8db1bcf8c1" id="r_a6998e89590daee5ca2346e8db1bcf8c1"><td class="memItemLeft" align="right" valign="top"><a id="a6998e89590daee5ca2346e8db1bcf8c1" name="a6998e89590daee5ca2346e8db1bcf8c1"></a>
-Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&lt;&lt;</b> (Archive&lt; std::ofstream &gt; &amp;archive, const <a class="el" href="structPropertyTemperature.html">PropertyTemperature</a> &amp;temp)</td></tr>
-<tr class="separator:a6998e89590daee5ca2346e8db1bcf8c1"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a41aa0bc48dc6c4bb045e95825e7857cb" id="r_a41aa0bc48dc6c4bb045e95825e7857cb"><td class="memItemLeft" align="right" valign="top"><a id="a41aa0bc48dc6c4bb045e95825e7857cb" name="a41aa0bc48dc6c4bb045e95825e7857cb"></a>
-Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyTemperature.html">PropertyTemperature</a> &amp;temp)</td></tr>
-<tr class="separator:a41aa0bc48dc6c4bb045e95825e7857cb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="separator:a7a6919a7351d00895282e63478a30b09 inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3c75c007a06b41ea606bd9c8ec60e0d9 inherit pub_attribs_structBlockAverage" id="r_a3c75c007a06b41ea606bd9c8ec60e0d9"><td class="memItemLeft" align="right" valign="top">
+double&#160;</td><td class="memItemRight" valign="bottom"><b>zeroSample</b></td></tr>
+<tr class="separator:a3c75c007a06b41ea606bd9c8ec60e0d9 inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a82c7628913e0df48248d253727bd82c5 inherit pub_attribs_structBlockAverage" id="r_a82c7628913e0df48248d253727bd82c5"><td class="memItemLeft" align="right" valign="top">
+std::vector&lt; std::pair&lt; double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeeping</b></td></tr>
+<tr class="separator:a82c7628913e0df48248d253727bd82c5 inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae265f7f798e1705a7735f7c2cfdceca4 inherit pub_attribs_structBlockAverage" id="r_ae265f7f798e1705a7735f7c2cfdceca4"><td class="memItemLeft" align="right" valign="top">
+std::vector&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfSamples</b></td></tr>
+<tr class="memdesc:ae265f7f798e1705a7735f7c2cfdceca4 inherit pub_attribs_structBlockAverage"><td class="mdescLeft">&#160;</td><td class="mdescRight">The number of samples of each block: what 'filled' goes by. Without counts the blocks go by their weights. <br /></td></tr>
+<tr class="separator:ae265f7f798e1705a7735f7c2cfdceca4 inherit pub_attribs_structBlockAverage"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>temperature.ixx</b></li>

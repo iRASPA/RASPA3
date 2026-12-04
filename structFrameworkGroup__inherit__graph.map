@@ -1,0 +1,5 @@
+<map id="FrameworkGroup" name="FrameworkGroup">
+<area shape="rect" id="Node000001" title="A subset of framework atoms that is Fixed, Rigid, or Flexible." alt="" coords="5,79,140,104"/>
+<area shape="rect" id="Node000002" href="$structFragment.html" title="A maximal rigid body inside a molecule." alt="" coords="31,5,115,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="75,44,75,79,70,79,70,44"/>
+</map>

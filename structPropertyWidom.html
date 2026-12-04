@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,22 +101,35 @@ $(document).ready(function(){initNavTree('structPropertyWidom.html',''); initRes
 <div class="header">
   <div class="summary">
 <a href="#pub-methods">Public Member Functions</a> &#124;
+<a href="#pub-static-methods">Static Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
 <a href="structPropertyWidom-members.html">List of all members</a>  </div>
   <div class="headertitle"><div class="title">PropertyWidom Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_property__widom.html">property_widom</a></div></div></div>
 </div><!--header-->
 <div class="contents">
+
+<p>Widom-insertion statistics: Rosenbluth weight, chemical potential and fugacity.  
+ <a href="structPropertyWidom.html#details">More...</a></p>
 <div class="dynheader">
 Collaboration diagram for PropertyWidom:</div>
 <div class="dyncontent">
 <div class="center"><img src="structPropertyWidom__coll__graph.png" border="0" usemap="#aPropertyWidom_coll__map" alt="Collaboration graph"/></div>
 <map name="aPropertyWidom_coll__map" id="aPropertyWidom_coll__map">
-<area shape="rect" title=" " alt="" coords="456,45,579,70"/>
+<area shape="rect" title="Widom&#45;insertion statistics: Rosenbluth weight, chemical potential and fugacity." alt="" coords="809,103,932,129"/>
+<area shape="rect" href="structBlockAverage.html" title=" " alt="" coords="391,58,577,83"/>
+<area shape="poly" title=" " alt="" coords="590,80,809,106,809,112,590,86"/>
 <area shape="rect" title=" " alt="" coords="22,5,185,45"/>
-<area shape="poly" title=" " alt="" coords="199,30,456,50,456,55,198,35"/>
-<area shape="rect" title=" " alt="" coords="5,69,201,109"/>
-<area shape="poly" title=" " alt="" coords="215,83,320,77,432,68,456,65,456,70,432,73,321,83,215,88"/>
+<area shape="poly" title=" " alt="" coords="199,34,392,57,391,62,198,39"/>
+<area shape="rect" title=" " alt="" coords="10,85,197,110"/>
+<area shape="poly" title=" " alt="" coords="210,87,391,74,391,80,211,93"/>
+<area shape="rect" href="structBlockAverage.html" title=" " alt="" coords="375,127,593,153"/>
+<area shape="poly" title=" " alt="" coords="211,107,375,125,374,130,210,112"/>
+<area shape="poly" title=" " alt="" coords="607,142,695,140,785,133,823,126,824,131,786,139,695,146,607,147"/>
+<area shape="rect" href="structWidomData.html" title=" " alt="" coords="54,149,153,174"/>
+<area shape="poly" title=" " alt="" coords="166,161,254,161,350,157,411,150,412,155,351,163,254,167,166,166"/>
+<area shape="rect" title=" " alt="" coords="5,199,201,239"/>
+<area shape="poly" title=" " alt="" coords="215,206,282,196,350,183,403,167,450,150,452,155,405,172,351,188,283,201,216,211"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -131,9 +144,17 @@ std::string&#160;</td><td class="memItemRight" valign="bottom"><b>writeAveragesR
 <tr class="memitem:a734ea94d7be9c20a714cc3550d015cfc" id="r_a734ea94d7be9c20a714cc3550d015cfc"><td class="memItemLeft" align="right" valign="top"><a id="a734ea94d7be9c20a714cc3550d015cfc" name="a734ea94d7be9c20a714cc3550d015cfc"></a>
 std::string&#160;</td><td class="memItemRight" valign="bottom"><b>writeAveragesChemicalPotentialStatistics</b> (double beta, std::optional&lt; double &gt; imposedChemicalPotential, std::optional&lt; double &gt; imposedFugacity) const</td></tr>
 <tr class="separator:a734ea94d7be9c20a714cc3550d015cfc"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:abb7a9ebbcf74681f05f24d334892b3a4" id="r_abb7a9ebbcf74681f05f24d334892b3a4"><td class="memItemLeft" align="right" valign="top"><a id="abb7a9ebbcf74681f05f24d334892b3a4" name="abb7a9ebbcf74681f05f24d334892b3a4"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>addWidomSample</b> (std::size_t blockIndex, double RosenbluthValue, std::size_t N, double V, double weight)</td></tr>
-<tr class="separator:abb7a9ebbcf74681f05f24d334892b3a4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3c58446cec44a003393575c15c99db61" id="r_a3c58446cec44a003393575c15c99db61"><td class="memItemLeft" align="right" valign="top"><a id="a3c58446cec44a003393575c15c99db61" name="a3c58446cec44a003393575c15c99db61"></a>
+nlohmann::json&#160;</td><td class="memItemRight" valign="bottom"><b>jsonAveragesRosenbluthWeightStatistics</b> (double temperature, double volume, std::optional&lt; double &gt; frameworkMass, std::optional&lt; int3 &gt; number_of_unit_cells) const</td></tr>
+<tr class="memdesc:a3c58446cec44a003393575c15c99db61"><td class="mdescLeft">&#160;</td><td class="mdescRight">JSON counterparts of the two text writers above (same quantities and units). <br /></td></tr>
+<tr class="separator:a3c58446cec44a003393575c15c99db61"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aacd4600821a9d28356296b6061e71975" id="r_aacd4600821a9d28356296b6061e71975"><td class="memItemLeft" align="right" valign="top"><a id="aacd4600821a9d28356296b6061e71975" name="aacd4600821a9d28356296b6061e71975"></a>
+nlohmann::json&#160;</td><td class="memItemRight" valign="bottom"><b>jsonAveragesChemicalPotentialStatistics</b> (double beta, std::optional&lt; double &gt; imposedChemicalPotential, std::optional&lt; double &gt; imposedFugacity) const</td></tr>
+<tr class="separator:aacd4600821a9d28356296b6061e71975"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a60e2f9fa5eaec0b32353c0bfdfeca2cc" id="r_a60e2f9fa5eaec0b32353c0bfdfeca2cc"><td class="memItemLeft" align="right" valign="top"><a id="a60e2f9fa5eaec0b32353c0bfdfeca2cc" name="a60e2f9fa5eaec0b32353c0bfdfeca2cc"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>addWidomSample</b> (std::size_t blockIndex, double RosenbluthValue, std::size_t N, double V, double weight, bool numberOfMoleculesIsFixed=false)</td></tr>
+<tr class="memdesc:a60e2f9fa5eaec0b32353c0bfdfeca2cc"><td class="mdescLeft">&#160;</td><td class="mdescRight">'numberOfMoleculesIsFixed': no move exchanges the component (a closed ensemble, NVT or NPT). <br /></td></tr>
+<tr class="separator:a60e2f9fa5eaec0b32353c0bfdfeca2cc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:afb3817c029f174bf946dd3340795e0a2" id="r_afb3817c029f174bf946dd3340795e0a2"><td class="memItemLeft" align="right" valign="top"><a id="afb3817c029f174bf946dd3340795e0a2" name="afb3817c029f174bf946dd3340795e0a2"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedRosenbluthWeight</b> () const</td></tr>
 <tr class="separator:afb3817c029f174bf946dd3340795e0a2"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -143,14 +164,21 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedRosenbluthW
 <tr class="memitem:adade08dea95aa3c33c147d508b6507fd" id="r_adade08dea95aa3c33c147d508b6507fd"><td class="memItemLeft" align="right" valign="top"><a id="adade08dea95aa3c33c147d508b6507fd" name="adade08dea95aa3c33c147d508b6507fd"></a>
 std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>result</b> () const</td></tr>
 <tr class="separator:adade08dea95aa3c33c147d508b6507fd"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8316ff065ed1b16438ce3da3bd697230" id="r_a8316ff065ed1b16438ce3da3bd697230"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyWidom.html#a8316ff065ed1b16438ce3da3bd697230">henryVolumeWeight</a> (std::size_t blockIndex, double volume) const</td></tr>
+<tr class="separator:a8316ff065ed1b16438ce3da3bd697230"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a03a2db45fc9aa5624c500790c878be67" id="r_a03a2db45fc9aa5624c500790c878be67"><td class="memItemLeft" align="right" valign="top"><a id="a03a2db45fc9aa5624c500790c878be67" name="a03a2db45fc9aa5624c500790c878be67"></a>
+std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>henryVolumeWeightResult</b> (double volume) const</td></tr>
+<tr class="separator:a03a2db45fc9aa5624c500790c878be67"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad48145cb76a16994add8e224e0432b12" id="r_ad48145cb76a16994add8e224e0432b12"><td class="memItemLeft" align="right" valign="top"><a id="ad48145cb76a16994add8e224e0432b12" name="ad48145cb76a16994add8e224e0432b12"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>hasVolumeWeights</b> () const</td></tr>
+<tr class="separator:ad48145cb76a16994add8e224e0432b12"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a066bad3efda2c0186d319a6c640f8974" id="r_a066bad3efda2c0186d319a6c640f8974"><td class="memItemLeft" align="right" valign="top"><a id="a066bad3efda2c0186d319a6c640f8974" name="a066bad3efda2c0186d319a6c640f8974"></a>
 <a class="el" href="structWidomData.html">WidomData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>averagedChemicalPotential</b> (double beta) const</td></tr>
 <tr class="separator:a066bad3efda2c0186d319a6c640f8974"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5a86cf45b1c20cdf60e553412616b8ab" id="r_a5a86cf45b1c20cdf60e553412616b8ab"><td class="memItemLeft" align="right" valign="top"><a id="a5a86cf45b1c20cdf60e553412616b8ab" name="a5a86cf45b1c20cdf60e553412616b8ab"></a>
 <a class="el" href="structWidomData.html">WidomData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>averagedChemicalPotential</b> (std::size_t blockIndex, double beta) const</td></tr>
 <tr class="separator:a5a86cf45b1c20cdf60e553412616b8ab"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ab568680b2c3592c98861972024e1a166" id="r_ab568680b2c3592c98861972024e1a166"><td class="memItemLeft" align="right" valign="top"><a id="ab568680b2c3592c98861972024e1a166" name="ab568680b2c3592c98861972024e1a166"></a>
-std::pair&lt; <a class="el" href="structWidomData.html">WidomData</a>, <a class="el" href="structWidomData.html">WidomData</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>chemicalPotentialResult</b> (double beta) const</td></tr>
+<tr class="memitem:ab568680b2c3592c98861972024e1a166" id="r_ab568680b2c3592c98861972024e1a166"><td class="memItemLeft" align="right" valign="top">std::pair&lt; <a class="el" href="structWidomData.html">WidomData</a>, <a class="el" href="structWidomData.html">WidomData</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyWidom.html#ab568680b2c3592c98861972024e1a166">chemicalPotentialResult</a> (double beta) const</td></tr>
 <tr class="separator:ab568680b2c3592c98861972024e1a166"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a861e29692576917d8d4cd319334ca441" id="r_a861e29692576917d8d4cd319334ca441"><td class="memItemLeft" align="right" valign="top"><a id="a861e29692576917d8d4cd319334ca441" name="a861e29692576917d8d4cd319334ca441"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedFugacity</b> (double beta) const</td></tr>
@@ -162,20 +190,34 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>averagedFugacity</b
 std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>fugacityResult</b> (double beta) const</td></tr>
 <tr class="separator:ad77e7bef9d8a148b85d15df9964dc72c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
+Static Public Member Functions</h2></td></tr>
+<tr class="memitem:ab24ff459acddc53adbb2b2c7186b64dc" id="r_ab24ff459acddc53adbb2b2c7186b64dc"><td class="memItemLeft" align="right" valign="top"><a id="ab24ff459acddc53adbb2b2c7186b64dc" name="ab24ff459acddc53adbb2b2c7186b64dc"></a>
+static <a class="el" href="structWidomData.html">WidomData</a>&#160;</td><td class="memItemRight" valign="bottom"><b>chemicalPotentialTransform</b> (const <a class="el" href="structWidomData.html">WidomData</a> &amp;terms, double beta)</td></tr>
+<tr class="memdesc:ab24ff459acddc53adbb2b2c7186b64dc"><td class="mdescLeft">&#160;</td><td class="mdescRight">Chemical potential as a non-linear function of the averaged raw terms. <br /></td></tr>
+<tr class="separator:ab24ff459acddc53adbb2b2c7186b64dc"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a18811abe830e1f00d0df8001c7e75b85" id="r_a18811abe830e1f00d0df8001c7e75b85"><td class="memItemLeft" align="right" valign="top"><a id="a18811abe830e1f00d0df8001c7e75b85" name="a18811abe830e1f00d0df8001c7e75b85"></a>
+static double&#160;</td><td class="memItemRight" valign="bottom"><b>fugacityTransform</b> (const <a class="el" href="structWidomData.html">WidomData</a> &amp;terms, double beta)</td></tr>
+<tr class="separator:a18811abe830e1f00d0df8001c7e75b85"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:a0cfdc7da3767c8f681dfe97f7b439a97" id="r_a0cfdc7da3767c8f681dfe97f7b439a97"><td class="memItemLeft" align="right" valign="top"><a id="a0cfdc7da3767c8f681dfe97f7b439a97" name="a0cfdc7da3767c8f681dfe97f7b439a97"></a>
-std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {2}</td></tr>
 <tr class="separator:a0cfdc7da3767c8f681dfe97f7b439a97"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5570694ed11d50369f0d49187ac2c2a3" id="r_a5570694ed11d50369f0d49187ac2c2a3"><td class="memItemLeft" align="right" valign="top"><a id="a5570694ed11d50369f0d49187ac2c2a3" name="a5570694ed11d50369f0d49187ac2c2a3"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBlocks</b></td></tr>
 <tr class="separator:a5570694ed11d50369f0d49187ac2c2a3"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ac418ae85ff715477de0262835a6eaa3b" id="r_ac418ae85ff715477de0262835a6eaa3b"><td class="memItemLeft" align="right" valign="top"><a id="ac418ae85ff715477de0262835a6eaa3b" name="ac418ae85ff715477de0262835a6eaa3b"></a>
-std::vector&lt; std::pair&lt; double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingRosenbluthWeight</b></td></tr>
-<tr class="separator:ac418ae85ff715477de0262835a6eaa3b"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:af4478d888473ea317d23ad287bc36d8a" id="r_af4478d888473ea317d23ad287bc36d8a"><td class="memItemLeft" align="right" valign="top"><a id="af4478d888473ea317d23ad287bc36d8a" name="af4478d888473ea317d23ad287bc36d8a"></a>
-std::vector&lt; std::pair&lt; <a class="el" href="structWidomData.html">WidomData</a>, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bookKeepingFugacity</b></td></tr>
-<tr class="separator:af4478d888473ea317d23ad287bc36d8a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9a47005948440158cb37e8e0e20ae0e2" id="r_a9a47005948440158cb37e8e0e20ae0e2"><td class="memItemLeft" align="right" valign="top"><a id="a9a47005948440158cb37e8e0e20ae0e2" name="a9a47005948440158cb37e8e0e20ae0e2"></a>
+<a class="el" href="structBlockAverage.html">BlockAverage</a>&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>rosenbluthWeight</b></td></tr>
+<tr class="separator:a9a47005948440158cb37e8e0e20ae0e2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adf8d5492a168788c776c8f3ac8dd963a" id="r_adf8d5492a168788c776c8f3ac8dd963a"><td class="memItemLeft" align="right" valign="top"><a id="adf8d5492a168788c776c8f3ac8dd963a" name="adf8d5492a168788c776c8f3ac8dd963a"></a>
+<a class="el" href="structBlockAverage.html">BlockAverage</a>&lt; <a class="el" href="structWidomData.html">WidomData</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>chemicalPotentialTerms</b></td></tr>
+<tr class="separator:adf8d5492a168788c776c8f3ac8dd963a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abacf4575eb8b7d6d35300853cc50c861" id="r_abacf4575eb8b7d6d35300853cc50c861"><td class="memItemLeft" align="right" valign="top"><a id="abacf4575eb8b7d6d35300853cc50c861" name="abacf4575eb8b7d6d35300853cc50c861"></a>
+<a class="el" href="structBlockAverage.html">BlockAverage</a>&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>volumeRosenbluthWeight</b></td></tr>
+<tr class="memdesc:abacf4575eb8b7d6d35300853cc50c861"><td class="mdescLeft">&#160;</td><td class="mdescRight">V W, for the Henry coefficient of a fluctuating box. <br /></td></tr>
+<tr class="separator:abacf4575eb8b7d6d35300853cc50c861"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -186,6 +228,109 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyWidom.html">PropertyWidom</a> &amp;w)</td></tr>
 <tr class="separator:af93e7f195672247fd809e971e1bf327b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
+<div class="textblock"><p>Widom-insertion statistics: Rosenbluth weight, chemical potential and fugacity. </p>
+<p>Two block-averaged channels are sampled: the bare Rosenbluth weight and the raw chemical potential terms (excess Rosenbluth weight and ideal-gas density). The chemical potential and fugacity are non-linear functions of those averages, propagated through <a class="el" href="structBlockAverage.html#a457bc83ad93f0a22ddd607cc15118dbe">BlockAverage::statistics()</a>. </p>
+</div><h2 class="groupheader">Member Function Documentation</h2>
+<a id="ab568680b2c3592c98861972024e1a166" name="ab568680b2c3592c98861972024e1a166"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab568680b2c3592c98861972024e1a166">&#9670;&#160;</a></span>chemicalPotentialResult()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::pair&lt; <a class="el" href="structWidomData.html">WidomData</a>, <a class="el" href="structWidomData.html">WidomData</a> &gt; PropertyWidom::chemicalPotentialResult </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>beta</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Each term from the blocks where it is defined: a block where every insertion overlapped has no excess term, one without molecules no ideal-gas term, and their zero stand-in was mixed into the error. (The excess term of an infinite-dilution run, whose blocks have no molecules at all, stands on its own.) </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyWidom_ab568680b2c3592c98861972024e1a166_cgraph.png" border="0" usemap="#astructPropertyWidom_ab568680b2c3592c98861972024e1a166_cgraph" alt=""/></div>
+<map name="astructPropertyWidom_ab568680b2c3592c98861972024e1a166_cgraph" id="astructPropertyWidom_ab568680b2c3592c98861972024e1a166_cgraph">
+<area shape="rect" title=" " alt="" coords="5,35,253,75"/>
+<area shape="rect" href="structPropertyWidom.html#ab24ff459acddc53adbb2b2c7186b64dc" title="Chemical potential as a non&#45;linear function of the averaged raw terms." alt="" coords="301,5,549,45"/>
+<area shape="poly" title=" " alt="" coords="253,40,288,36,288,42,254,45"/>
+<area shape="rect" href="structBlockAverage.html#a457bc83ad93f0a22ddd607cc15118dbe" title=" " alt="" coords="336,70,515,95"/>
+<area shape="poly" title=" " alt="" coords="254,64,322,70,322,76,253,69"/>
+<area shape="rect" href="structBlockAverage.html#a31c31d210333226d0ef402f8a77bfaf9" title=" " alt="" coords="597,70,777,95"/>
+<area shape="poly" title=" " alt="" coords="515,80,583,80,583,85,515,85"/>
+<area shape="rect" href="structBlockAverage.html#acb2e8efcf3fd1fac611f129ed321f17f" title=" " alt="" coords="831,9,982,34"/>
+<area shape="poly" title=" " alt="" coords="503,67,548,55,572,42,597,31,653,20,711,14,818,12,818,18,712,19,654,25,598,36,574,47,550,60,505,72"/>
+<area shape="rect" href="structBlockAverage.html#aa36f07f472cb9533104a141e2683afd8" title=" " alt="" coords="825,119,988,145"/>
+<area shape="poly" title=" " alt="" coords="505,93,598,105,812,124,811,129,597,111,504,98"/>
+<area shape="poly" title=" " alt="" coords="652,72,644,62,648,52,663,46,687,43,718,47,730,56,727,60,716,52,687,49,664,51,652,56,649,61,656,68"/>
+<area shape="rect" href="structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3" title=" " alt="" coords="825,70,988,95"/>
+<area shape="poly" title=" " alt="" coords="777,80,811,80,811,85,777,85"/>
+<area shape="poly" title=" " alt="" coords="733,67,847,35,848,40,734,73"/>
+<area shape="poly" title=" " alt="" coords="745,93,837,114,836,119,744,98"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a8316ff065ed1b16438ce3da3bd697230" name="a8316ff065ed1b16438ce3da3bd697230"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8316ff065ed1b16438ce3da3bd697230">&#9670;&#160;</a></span>henryVolumeWeight()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">double PropertyWidom::henryVolumeWeight </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>blockIndex</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>volume</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>&lt;V W&gt; of a block: what the Henry coefficient of a box of fluctuating volume goes by. Without samples of it (a restart of an earlier version) the given volume times &lt;W&gt;. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structPropertyWidom_a8316ff065ed1b16438ce3da3bd697230_cgraph.png" border="0" usemap="#astructPropertyWidom_a8316ff065ed1b16438ce3da3bd697230_cgraph" alt=""/></div>
+<map name="astructPropertyWidom_a8316ff065ed1b16438ce3da3bd697230_cgraph" id="astructPropertyWidom_a8316ff065ed1b16438ce3da3bd697230_cgraph">
+<area shape="rect" title=" " alt="" coords="5,5,223,45"/>
+<area shape="rect" href="structBlockAverage.html#a00b8e1c74ebe78d7a8c5866982809d4e" title="Average of a single block." alt="" coords="271,13,451,38"/>
+<area shape="poly" title=" " alt="" coords="223,23,257,23,257,28,223,28"/>
+<area shape="rect" href="structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3" title=" " alt="" coords="499,13,661,38"/>
+<area shape="poly" title=" " alt="" coords="451,23,485,23,485,28,451,28"/>
+</map>
+</div>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties/<b>widom.ixx</b></li>
 </ul>

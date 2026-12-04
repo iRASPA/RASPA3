@@ -1,0 +1,9 @@
+<map id="Fragment" name="Fragment">
+<area shape="rect" id="Node000001" title="A maximal rigid body inside a molecule." alt="" coords="257,93,341,119"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,192,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="139,34,273,91,270,96,137,39"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="216,5,381,31"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="301,45,301,93,296,93,296,45"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="405,5,579,31"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="460,40,393,72,332,96,330,91,391,67,457,35"/>
+</map>

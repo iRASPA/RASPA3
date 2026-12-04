@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -123,9 +123,9 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a18f6a421a0cc1027b7e32be2eeb4b309" id="r_a18f6a421a0cc1027b7e32be2eeb4b309"><td class="memItemLeft" align="right" valign="top"><a id="a18f6a421a0cc1027b7e32be2eeb4b309" name="a18f6a421a0cc1027b7e32be2eeb4b309"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a class="el" href="structMCMoveProbabilities.html">MCMoveProbabilities</a> const &amp;) const =default</td></tr>
 <tr class="separator:a18f6a421a0cc1027b7e32be2eeb4b309"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a96e4cb703719d4a79d56049cd73091b6" id="r_a96e4cb703719d4a79d56049cd73091b6"><td class="memItemLeft" align="right" valign="top"><a id="a96e4cb703719d4a79d56049cd73091b6" name="a96e4cb703719d4a79d56049cd73091b6"></a>
-&#160;</td><td class="memItemRight" valign="bottom"><b>MCMoveProbabilities</b> (double translationProbability=0.0, double randomTranslationProbability=0.0, double rotationProbability=0.0, double randomRotationProbability=0.0, double volumeChangeProbability=0.0, double reinsertionCBMCProbability=0.0, double partialReinsertionCBMCProbability=0.0, double identityChangeCBMCProbability=0.0, double swapProbability=0.0, double swapCBMCProbability=0.0, double swapCFCMCProbability=0.0, double swapCBCFCMCProbability=0.0, double gibbsVolumeChangeProbability=0.0, double gibbsSwapCBMCProbability=0.0, double gibbsSwapCFCMCProbability=0.0, double widomProbability=0.0, double widomCFCMCProbability=0.0, double widomCBCFCMCProbability=0.0, double parallelTemperingProbability=0.0, double hybridMCProbability=0.0)</td></tr>
-<tr class="separator:a96e4cb703719d4a79d56049cd73091b6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad84f6766c0176ff77d467352399cb5db" id="r_ad84f6766c0176ff77d467352399cb5db"><td class="memItemLeft" align="right" valign="top"><a id="ad84f6766c0176ff77d467352399cb5db" name="ad84f6766c0176ff77d467352399cb5db"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>MCMoveProbabilities</b> (double translationProbability=0.0, double randomTranslationProbability=0.0, double rotationProbability=0.0, double randomRotationProbability=0.0, double volumeChangeProbability=0.0, double reinsertionCBMCProbability=0.0, double partialReinsertionCBMCProbability=0.0, double identityChangeCBMCProbability=0.0, double swapProbability=0.0, double swapCBMCProbability=0.0, double swapCFCMCProbability=0.0, double swapCBCFCMCProbability=0.0, double gibbsVolumeChangeProbability=0.0, double gibbsSwapCBMCProbability=0.0, double gibbsSwapCFCMCProbability=0.0, double gibbsIdentityChangeCBMCProbability=0.0, double widomProbability=0.0, double widomCFCMCProbability=0.0, double widomCBCFCMCProbability=0.0, double parallelTemperingProbability=0.0, double hybridMCProbability=0.0, double reactionCBMCProbability=0.0, double reactionConventionalCFCMCProbability=0.0, double reactionConventionalCBCFCMCProbability=0.0)</td></tr>
+<tr class="separator:ad84f6766c0176ff77d467352399cb5db"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0fc39b27365bf07ea180a3e3012a0a34" id="r_a0fc39b27365bf07ea180a3e3012a0a34"><td class="memItemLeft" align="right" valign="top"><a id="a0fc39b27365bf07ea180a3e3012a0a34" name="a0fc39b27365bf07ea180a3e3012a0a34"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>getProbability</b> (const Move::Types &amp;move) const</td></tr>
 <tr class="separator:a0fc39b27365bf07ea180a3e3012a0a34"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -140,6 +140,7 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>removeRedundantMoves<
 <tr class="separator:ad371911d771519ae0bb89be50e9174e7"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a4f8b68b680befa6f3b6c75bf1aa14eb1" id="r_a4f8b68b680befa6f3b6c75bf1aa14eb1"><td class="memItemLeft" align="right" valign="top"><a id="a4f8b68b680befa6f3b6c75bf1aa14eb1" name="a4f8b68b680befa6f3b6c75bf1aa14eb1"></a>
 Move::Types&#160;</td><td class="memItemRight" valign="bottom"><b>sample</b> (RandomNumber &amp;random)</td></tr>
+<tr class="memdesc:a4f8b68b680befa6f3b6c75bf1aa14eb1"><td class="mdescLeft">&#160;</td><td class="mdescRight">Draws a move type with probability proportional to its weight; 'Move::Types::Count' when no move has a weight. <br /></td></tr>
 <tr class="separator:a4f8b68b680befa6f3b6c75bf1aa14eb1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2229572e3ebe13cf199bbf8af2157192" id="r_a2229572e3ebe13cf199bbf8af2157192"><td class="memItemLeft" align="right" valign="top"><a id="a2229572e3ebe13cf199bbf8af2157192" name="a2229572e3ebe13cf199bbf8af2157192"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>join</b> (const <a class="el" href="structMCMoveProbabilities.html">MCMoveProbabilities</a> &amp;other)</td></tr>
@@ -151,7 +152,7 @@ std::string&#160;</td><td class="memItemRight" valign="bottom"><b>repr</b> ()</t
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:a133a03355773c94fa6ba44ccfdb1d928" id="r_a133a03355773c94fa6ba44ccfdb1d928"><td class="memItemLeft" align="right" valign="top"><a id="a133a03355773c94fa6ba44ccfdb1d928" name="a133a03355773c94fa6ba44ccfdb1d928"></a>
-std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {2}</td></tr>
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="separator:a133a03355773c94fa6ba44ccfdb1d928"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a54783a445db0b853153d5a94e4b6ba42" id="r_a54783a445db0b853153d5a94e4b6ba42"><td class="memItemLeft" align="right" valign="top"><a id="a54783a445db0b853153d5a94e4b6ba42" name="a54783a445db0b853153d5a94e4b6ba42"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>probabilities</b> {}</td></tr>

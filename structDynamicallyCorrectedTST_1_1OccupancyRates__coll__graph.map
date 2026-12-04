@@ -1,0 +1,11 @@
+<map id="DynamicallyCorrectedTST::OccupancyRates" name="DynamicallyCorrectedTST::OccupancyRates">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1025,20,1216,60"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="680,5,908,75"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="922,37,1025,37,1025,43,922,43"/>
+<area shape="rect" id="Node000003" href="$structDynamicallyCorrectedTST_1_1OccupancyRates_1_1Entry.html" title=" " alt="" coords="376,20,567,60"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="580,37,680,37,680,43,580,43"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="193,27,280,53"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="294,37,376,37,376,43,294,43"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="5,20,144,60"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="157,37,193,37,193,43,157,43"/>
+</map>

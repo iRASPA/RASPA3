@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -110,11 +110,56 @@ $(document).ready(function(){initNavTree('module_intra__molecular__potentials.ht
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
 Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPotentials_1_1ImplicitPairParameters.html">Potentials::ImplicitPairParameters</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">The data to materialise an implicit non-bonded pair of a molecule as an explicit pair term.  <a href="structPotentials_1_1ImplicitPairParameters.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html">Potentials::IntraMolecularPotentials</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">The intramolecular potentials of a component (or of one growth step, or of a flexible framework).  <a href="structPotentials_1_1IntraMolecularPotentials.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
+<tr class="memitem:ad6fd8f039c72af085eb0e9c65968724b" id="r_ad6fd8f039c72af085eb0e9c65968724b"><td class="memItemLeft" align="right" valign="top"><a id="ad6fd8f039c72af085eb0e9c65968724b" name="ad6fd8f039c72af085eb0e9c65968724b"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (const ImplicitPairParameters &amp;) const =default</td></tr>
+<tr class="separator:ad6fd8f039c72af085eb0e9c65968724b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2163aacf2cdd468532c32c9b62e55f26" id="r_a2163aacf2cdd468532c32c9b62e55f26"><td class="memItemLeft" align="right" valign="top"><a id="a2163aacf2cdd468532c32c9b62e55f26" name="a2163aacf2cdd468532c32c9b62e55f26"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>empty</b> () const</td></tr>
+<tr class="separator:a2163aacf2cdd468532c32c9b62e55f26"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a45f1faa37a6b0bf606d891d5d4ffd78d" id="r_a45f1faa37a6b0bf606d891d5d4ffd78d"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structVanDerWaalsPotential.html">VanDerWaalsPotential</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPotentials_1_1ImplicitPairParameters.html#a45f1faa37a6b0bf606d891d5d4ffd78d">vanDerWaalsTerm</a> (std::size_t A, std::size_t B, double scaling, bool pair14) const</td></tr>
+<tr class="separator:a45f1faa37a6b0bf606d891d5d4ffd78d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a30e9fa6260515bd309c177dbef1d94a9" id="r_a30e9fa6260515bd309c177dbef1d94a9"><td class="memItemLeft" align="right" valign="top"><a id="a30e9fa6260515bd309c177dbef1d94a9" name="a30e9fa6260515bd309c177dbef1d94a9"></a>
+<a class="el" href="structCoulombPotential.html">CoulombPotential</a>&#160;</td><td class="memItemRight" valign="bottom"><b>coulombTerm</b> (std::size_t A, std::size_t B, double scaling) const</td></tr>
+<tr class="memdesc:a30e9fa6260515bd309c177dbef1d94a9"><td class="mdescLeft">&#160;</td><td class="mdescRight">The explicit Coulomb term of the pair (A, B) with the given scaling. <br /></td></tr>
+<tr class="separator:a30e9fa6260515bd309c177dbef1d94a9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aecd466a441301915468514a8426c6942" id="r_aecd466a441301915468514a8426c6942"><td class="memItemLeft" align="right" valign="top"><a id="aecd466a441301915468514a8426c6942" name="aecd466a441301915468514a8426c6942"></a>
+Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>Potentials::operator&lt;&lt;</b> (Archive&lt; std::ofstream &gt; &amp;archive, const ImplicitPairParameters &amp;p)</td></tr>
+<tr class="separator:aecd466a441301915468514a8426c6942"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aeeea9555224200c9a047402594ea5c8b" id="r_aeeea9555224200c9a047402594ea5c8b"><td class="memItemLeft" align="right" valign="top"><a id="aeeea9555224200c9a047402594ea5c8b" name="aeeea9555224200c9a047402594ea5c8b"></a>
+Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>Potentials::operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, ImplicitPairParameters &amp;p)</td></tr>
+<tr class="separator:aeeea9555224200c9a047402594ea5c8b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae79327a40113275fbd7a2d28074955e9" id="r_ae79327a40113275fbd7a2d28074955e9"><td class="memTemplParams" colspan="2">template&lt;typename Function &gt; </td></tr>
+<tr class="memitem:ae79327a40113275fbd7a2d28074955e9"><td class="memTemplItemLeft" align="right" valign="top">void&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html#ae79327a40113275fbd7a2d28074955e9">forEachVanDerWaalsPair</a> (Function &amp;&amp;function) const</td></tr>
+<tr class="separator:ae79327a40113275fbd7a2d28074955e9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1038d879381db7596d71de2a93ab9a77" id="r_a1038d879381db7596d71de2a93ab9a77"><td class="memTemplParams" colspan="2">template&lt;typename Function &gt; </td></tr>
+<tr class="memitem:a1038d879381db7596d71de2a93ab9a77"><td class="memTemplItemLeft" align="right" valign="top">void&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html#a1038d879381db7596d71de2a93ab9a77">forEachCoulombPair</a> (Function &amp;&amp;function) const</td></tr>
+<tr class="separator:a1038d879381db7596d71de2a93ab9a77"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aba80b48b7862462423afbe73acbf985f" id="r_aba80b48b7862462423afbe73acbf985f"><td class="memTemplParams" colspan="2">template&lt;typename Function &gt; </td></tr>
+<tr class="memitem:aba80b48b7862462423afbe73acbf985f"><td class="memTemplItemLeft" align="right" valign="top">void&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html#aba80b48b7862462423afbe73acbf985f">forEachVanDerWaalsTerm</a> (Function &amp;&amp;function) const</td></tr>
+<tr class="separator:aba80b48b7862462423afbe73acbf985f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a09123720bb71603298d03dc3644caa17" id="r_a09123720bb71603298d03dc3644caa17"><td class="memTemplParams" colspan="2"><a id="a09123720bb71603298d03dc3644caa17" name="a09123720bb71603298d03dc3644caa17"></a>
+template&lt;typename Function &gt; </td></tr>
+<tr class="memitem:a09123720bb71603298d03dc3644caa17"><td class="memTemplItemLeft" align="right" valign="top">void&#160;</td><td class="memTemplItemRight" valign="bottom"><b>forEachCoulombTerm</b> (Function &amp;&amp;function) const</td></tr>
+<tr class="memdesc:a09123720bb71603298d03dc3644caa17"><td class="mdescLeft">&#160;</td><td class="mdescRight">Visits every non-bonded Coulomb pair as an explicit term, 'function(const CoulombPotential &amp;)'. <br /></td></tr>
+<tr class="separator:a09123720bb71603298d03dc3644caa17"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a796cdb214b6a4cb9e20466936017c104" id="r_a796cdb214b6a4cb9e20466936017c104"><td class="memItemLeft" align="right" valign="top"><a id="a796cdb214b6a4cb9e20466936017c104" name="a796cdb214b6a4cb9e20466936017c104"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfVanDerWaalsPairs</b> () const</td></tr>
+<tr class="separator:a796cdb214b6a4cb9e20466936017c104"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9fc9e241b9b9ab341b58baa91d33ab55" id="r_a9fc9e241b9b9ab341b58baa91d33ab55"><td class="memItemLeft" align="right" valign="top"><a id="a9fc9e241b9b9ab341b58baa91d33ab55" name="a9fc9e241b9b9ab341b58baa91d33ab55"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfCoulombPairs</b> () const</td></tr>
+<tr class="separator:a9fc9e241b9b9ab341b58baa91d33ab55"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a10fe24fe1e86fd84fde9a514d87c0b48" id="r_a10fe24fe1e86fd84fde9a514d87c0b48"><td class="memItemLeft" align="right" valign="top"><a id="a10fe24fe1e86fd84fde9a514d87c0b48" name="a10fe24fe1e86fd84fde9a514d87c0b48"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>hasNonBondedPairs</b> () const</td></tr>
+<tr class="separator:a10fe24fe1e86fd84fde9a514d87c0b48"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:afdd54f76d62acb8154ec8fda802fd9ef" id="r_afdd54f76d62acb8154ec8fda802fd9ef"><td class="memItemLeft" align="right" valign="top"><a id="afdd54f76d62acb8154ec8fda802fd9ef" name="afdd54f76d62acb8154ec8fda802fd9ef"></a>
 std::optional&lt; <a class="el" href="structBondPotential.html">BondPotential</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>findBondPotential</b> (std::size_t A, std::size_t B) const</td></tr>
 <tr class="separator:afdd54f76d62acb8154ec8fda802fd9ef"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -127,12 +172,18 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateBendSmallM
 <tr class="memitem:abf4fd3841db9a5b8d1c3bf9b603a31fb" id="r_abf4fd3841db9a5b8d1c3bf9b603a31fb"><td class="memItemLeft" align="right" valign="top"><a id="abf4fd3841db9a5b8d1c3bf9b603a31fb" name="abf4fd3841db9a5b8d1c3bf9b603a31fb"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateTorsionEnergies</b> (const std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
 <tr class="separator:abf4fd3841db9a5b8d1c3bf9b603a31fb"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aa31bd1a426915d1c753d734be7d1e4d7" id="r_aa31bd1a426915d1c753d734be7d1e4d7"><td class="memItemLeft" align="right" valign="top"><a id="aa31bd1a426915d1c753d734be7d1e4d7" name="aa31bd1a426915d1c753d734be7d1e4d7"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateVanDerWaalsEnergies</b> (const std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
-<tr class="separator:aa31bd1a426915d1c753d734be7d1e4d7"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a0668f3cfbf68c98697c5e8079befce8d" id="r_a0668f3cfbf68c98697c5e8079befce8d"><td class="memItemLeft" align="right" valign="top"><a id="a0668f3cfbf68c98697c5e8079befce8d" name="a0668f3cfbf68c98697c5e8079befce8d"></a>
-<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalEnergies</b> (const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
-<tr class="separator:a0668f3cfbf68c98697c5e8079befce8d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac88c7ef66658f67e202202b6e03e4932" id="r_ac88c7ef66658f67e202202b6e03e4932"><td class="memItemLeft" align="right" valign="top"><a id="ac88c7ef66658f67e202202b6e03e4932" name="ac88c7ef66658f67e202202b6e03e4932"></a>
+<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalEnergies</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
+<tr class="separator:ac88c7ef66658f67e202202b6e03e4932"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae7dd76ad93264fc63dc4dcceb6518499" id="r_ae7dd76ad93264fc63dc4dcceb6518499"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html#ae7dd76ad93264fc63dc4dcceb6518499">preservesChiralCenters</a> (const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
+<tr class="memdesc:ae7dd76ad93264fc63dc4dcceb6518499"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether every declared chiral centre has its declared handedness in 'atoms'.  <br /></td></tr>
+<tr class="separator:ae7dd76ad93264fc63dc4dcceb6518499"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa697dc276308a761287e2ebe51859bbf" id="r_aa697dc276308a761287e2ebe51859bbf"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html#aa697dc276308a761287e2ebe51859bbf">computeInternalEnergiesNotSampledDuringGrowth</a> (const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
+<tr class="memdesc:aa697dc276308a761287e2ebe51859bbf"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the internal interactions that are not sampled during CBMC / recoil-growth.  <br /></td></tr>
+<tr class="separator:aa697dc276308a761287e2ebe51859bbf"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab37983bf172b8e26cc44ee9c5e761697" id="r_ab37983bf172b8e26cc44ee9c5e761697"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html#ab37983bf172b8e26cc44ee9c5e761697">scaleEnergy</a> (double lambda)</td></tr>
+<tr class="memdesc:ab37983bf172b8e26cc44ee9c5e761697"><td class="mdescLeft">&#160;</td><td class="mdescRight">Scales the bonded intramolecular Hamiltonian by 'lambda' (solute tempering).  <br /></td></tr>
+<tr class="separator:ab37983bf172b8e26cc44ee9c5e761697"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a40620f88b0485da8c5ca90423658b0af" id="r_a40620f88b0485da8c5ca90423658b0af"><td class="memItemLeft" align="right" valign="top"><a id="a40620f88b0485da8c5ca90423658b0af" name="a40620f88b0485da8c5ca90423658b0af"></a>
 <a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalBondEnergies</b> (const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
 <tr class="separator:a40620f88b0485da8c5ca90423658b0af"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -169,17 +220,40 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateVanDerWaal
 <tr class="memitem:a0ad8782dafab10d6f3ec98e09e8f5fee" id="r_a0ad8782dafab10d6f3ec98e09e8f5fee"><td class="memItemLeft" align="right" valign="top"><a id="a0ad8782dafab10d6f3ec98e09e8f5fee" name="a0ad8782dafab10d6f3ec98e09e8f5fee"></a>
 <a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalBendTorsionEnergies</b> (const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
 <tr class="separator:a0ad8782dafab10d6f3ec98e09e8f5fee"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a3f382b61851adfcf22fa7965159fc93c" id="r_a3f382b61851adfcf22fa7965159fc93c"><td class="memItemLeft" align="right" valign="top"><a id="a3f382b61851adfcf22fa7965159fc93c" name="a3f382b61851adfcf22fa7965159fc93c"></a>
-<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalIntraVanDerWaalsEnergies</b> (const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
-<tr class="separator:a3f382b61851adfcf22fa7965159fc93c"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:acccdb64b7f3364666a6a5941ac7970c2" id="r_acccdb64b7f3364666a6a5941ac7970c2"><td class="memItemLeft" align="right" valign="top"><a id="acccdb64b7f3364666a6a5941ac7970c2" name="acccdb64b7f3364666a6a5941ac7970c2"></a>
-<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalIntraCoulombEnergies</b> (const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
-<tr class="separator:acccdb64b7f3364666a6a5941ac7970c2"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a8bc7a37e0c09245eead5ada42b4dabc6" id="r_a8bc7a37e0c09245eead5ada42b4dabc6"><td class="memItemLeft" align="right" valign="top"><a id="a8bc7a37e0c09245eead5ada42b4dabc6" name="a8bc7a37e0c09245eead5ada42b4dabc6"></a>
-<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalGradient</b> (const std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
-<tr class="separator:a8bc7a37e0c09245eead5ada42b4dabc6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a188530436113f15b869944ce4b7c7787" id="r_a188530436113f15b869944ce4b7c7787"><td class="memItemLeft" align="right" valign="top"><a id="a188530436113f15b869944ce4b7c7787" name="a188530436113f15b869944ce4b7c7787"></a>
+<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalCMAPEnergies</b> (const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
+<tr class="separator:a188530436113f15b869944ce4b7c7787"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2930228a8203672ee54861c5411ebbbd" id="r_a2930228a8203672ee54861c5411ebbbd"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html#a2930228a8203672ee54861c5411ebbbd">addCMAP</a> (const std::array&lt; std::size_t, 5 &gt; &amp;identifiers, const std::string &amp;mapName)</td></tr>
+<tr class="separator:a2930228a8203672ee54861c5411ebbbd"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a618186f6bb1b970425f4040e419475c4" id="r_a618186f6bb1b970425f4040e419475c4"><td class="memItemLeft" align="right" valign="top"><a id="a618186f6bb1b970425f4040e419475c4" name="a618186f6bb1b970425f4040e419475c4"></a>
+<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalIntraVanDerWaalsEnergies</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
+<tr class="memdesc:a618186f6bb1b970425f4040e419475c4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Intramolecular van der Waals energy of the listed pairs: the regular force-field pair potential (with its cutoff and shift) under the minimum-image convention, times the pair scaling. <br /></td></tr>
+<tr class="separator:a618186f6bb1b970425f4040e419475c4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1a7c175a85fc9a39207427226de3d69a" id="r_a1a7c175a85fc9a39207427226de3d69a"><td class="memItemLeft" align="right" valign="top"><a id="a1a7c175a85fc9a39207427226de3d69a" name="a1a7c175a85fc9a39207427226de3d69a"></a>
+<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalIntraCoulombEnergies</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
+<tr class="memdesc:a1a7c175a85fc9a39207427226de3d69a"><td class="mdescLeft">&#160;</td><td class="mdescRight">Intramolecular Coulomb energy of the listed pairs (see Potentials::intraMolecularCoulomb): the bare Coulomb interaction scaled by the pair scaling plus the exclusion kernel of the charge method, inside the Coulomb cutoff, under the minimum-image convention. The lambda derivative of the kernel term goes to 'dudlambdaEwald'. <br /></td></tr>
+<tr class="separator:a1a7c175a85fc9a39207427226de3d69a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a03098240cb73a603de3e5b58aa1b2702" id="r_a03098240cb73a603de3e5b58aa1b2702"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html#a03098240cb73a603de3e5b58aa1b2702">computeInternalIntraVanDerWaalsAndCoulombEnergies</a> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, const std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms) const</td></tr>
+<tr class="memdesc:a03098240cb73a603de3e5b58aa1b2702"><td class="mdescLeft">&#160;</td><td class="mdescRight">Intramolecular van der Waals and Coulomb energy of the beads.  <br /></td></tr>
+<tr class="separator:a03098240cb73a603de3e5b58aa1b2702"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a10ae7b602dc12017bbf49e27ef8d95c4" id="r_a10ae7b602dc12017bbf49e27ef8d95c4"><td class="memItemLeft" align="right" valign="top"><a id="a10ae7b602dc12017bbf49e27ef8d95c4" name="a10ae7b602dc12017bbf49e27ef8d95c4"></a>
+<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalGradient</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms, std::span&lt; <a class="el" href="structAtomDynamics.html">AtomDynamics</a> &gt; dynamics) const</td></tr>
+<tr class="separator:a10ae7b602dc12017bbf49e27ef8d95c4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a446baebd2cfc036f621cf2c35a554f3a" id="r_a446baebd2cfc036f621cf2c35a554f3a"><td class="memItemLeft" align="right" valign="top"><a id="a446baebd2cfc036f621cf2c35a554f3a" name="a446baebd2cfc036f621cf2c35a554f3a"></a>
+std::pair&lt; <a class="el" href="structRunningEnergy.html">RunningEnergy</a>, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalStrainDerivative</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms, std::span&lt; <a class="el" href="structAtomDynamics.html">AtomDynamics</a> &gt; dynamics) const</td></tr>
+<tr class="separator:a446baebd2cfc036f621cf2c35a554f3a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a69f20319ce7ffe993cca217e69938a33" id="r_a69f20319ce7ffe993cca217e69938a33"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPotentials_1_1IntraMolecularPotentials.html#a69f20319ce7ffe993cca217e69938a33">computeInternalBondedGradient</a> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms, std::span&lt; <a class="el" href="structAtomDynamics.html">AtomDynamics</a> &gt; dynamics) const</td></tr>
+<tr class="separator:a69f20319ce7ffe993cca217e69938a33"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2aee139e2c711ced7a1e9640ca33de8b" id="r_a2aee139e2c711ced7a1e9640ca33de8b"><td class="memItemLeft" align="right" valign="top"><a id="a2aee139e2c711ced7a1e9640ca33de8b" name="a2aee139e2c711ced7a1e9640ca33de8b"></a>
+std::pair&lt; <a class="el" href="structRunningEnergy.html">RunningEnergy</a>, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalBondedStrainDerivative</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms, std::span&lt; <a class="el" href="structAtomDynamics.html">AtomDynamics</a> &gt; dynamics) const</td></tr>
+<tr class="separator:a2aee139e2c711ced7a1e9640ca33de8b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2c0f3b4759bcf11c2fcc890d20f066d1" id="r_a2c0f3b4759bcf11c2fcc890d20f066d1"><td class="memItemLeft" align="right" valign="top"><a id="a2c0f3b4759bcf11c2fcc890d20f066d1" name="a2c0f3b4759bcf11c2fcc890d20f066d1"></a>
+std::pair&lt; <a class="el" href="structRunningEnergy.html">RunningEnergy</a>, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>computeInternalNonBondedStrainDerivative</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; atoms, std::span&lt; <a class="el" href="structAtomDynamics.html">AtomDynamics</a> &gt; dynamics) const</td></tr>
+<tr class="memdesc:a2c0f3b4759bcf11c2fcc890d20f066d1"><td class="mdescLeft">&#160;</td><td class="mdescRight">The van der Waals / Coulomb pairs only ('vanDerWaals', 'coulombs'). <br /></td></tr>
+<tr class="separator:a2c0f3b4759bcf11c2fcc890d20f066d1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:afd46b5bef7f284652a79e81614eb0aa4" id="r_afd46b5bef7f284652a79e81614eb0aa4"><td class="memItemLeft" align="right" valign="top"><a id="afd46b5bef7f284652a79e81614eb0aa4" name="afd46b5bef7f284652a79e81614eb0aa4"></a>
 <a class="el" href="structPotentials_1_1IntraMolecularPotentials.html">Potentials::IntraMolecularPotentials</a>&#160;</td><td class="memItemRight" valign="bottom"><b>filteredInteractions</b> (std::size_t numberOfBeads, const std::span&lt; std::size_t &gt; beadsAlreadyPlaced, const std::span&lt; std::size_t &gt; beadsToBePlaced) const</td></tr>
+<tr class="memdesc:afd46b5bef7f284652a79e81614eb0aa4"><td class="mdescLeft">&#160;</td><td class="mdescRight">The terms of one growth step: every term whose atoms are all placed or to be placed, with at least one to be placed. The non-bonded pairs of the step are explicit terms (the implicit pairs of the molecule are materialised through 'implicitParameters'); the result has no implicit pairs of its own. <br /></td></tr>
 <tr class="separator:afd46b5bef7f284652a79e81614eb0aa4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a72b301ebef54a74e396fb1c2be8fff2d" id="r_a72b301ebef54a74e396fb1c2be8fff2d"><td class="memItemLeft" align="right" valign="top"><a id="a72b301ebef54a74e396fb1c2be8fff2d" name="a72b301ebef54a74e396fb1c2be8fff2d"></a>
 std::string&#160;</td><td class="memItemRight" valign="bottom"><b>printStatus</b> () const</td></tr>
@@ -193,10 +267,46 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="var-members" name="var-members"></a>
 Variables</h2></td></tr>
+<tr class="memitem:aefb8634ea9ec6b24735dc2eebf2649c9" id="r_aefb8634ea9ec6b24735dc2eebf2649c9"><td class="memItemLeft" align="right" valign="top"><a id="aefb8634ea9ec6b24735dc2eebf2649c9" name="aefb8634ea9ec6b24735dc2eebf2649c9"></a>
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
+<tr class="memdesc:aefb8634ea9ec6b24735dc2eebf2649c9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Version number for serialization. <br /></td></tr>
+<tr class="separator:aefb8634ea9ec6b24735dc2eebf2649c9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afa2608428651f16d1987ff3d97596bf6" id="r_afa2608428651f16d1987ff3d97596bf6"><td class="memItemLeft" align="right" valign="top"><a id="afa2608428651f16d1987ff3d97596bf6" name="afa2608428651f16d1987ff3d97596bf6"></a>
+std::vector&lt; std::uint32_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>typeIndex</b> {}</td></tr>
+<tr class="memdesc:afa2608428651f16d1987ff3d97596bf6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Per atom: the index of its type in 'parameters'. <br /></td></tr>
+<tr class="separator:afa2608428651f16d1987ff3d97596bf6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3b807d1d8d3f859f9d5c525b8c9241d0" id="r_a3b807d1d8d3f859f9d5c525b8c9241d0"><td class="memItemLeft" align="right" valign="top"><a id="a3b807d1d8d3f859f9d5c525b8c9241d0" name="a3b807d1d8d3f859f9d5c525b8c9241d0"></a>
+std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>charge</b> {}</td></tr>
+<tr class="memdesc:a3b807d1d8d3f859f9d5c525b8c9241d0"><td class="mdescLeft">&#160;</td><td class="mdescRight">Per atom: the charge. <br /></td></tr>
+<tr class="separator:a3b807d1d8d3f859f9d5c525b8c9241d0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a84d76b3eb6ba03bae31ae3e8c7057ea2" id="r_a84d76b3eb6ba03bae31ae3e8c7057ea2"><td class="memItemLeft" align="right" valign="top"><a id="a84d76b3eb6ba03bae31ae3e8c7057ea2" name="a84d76b3eb6ba03bae31ae3e8c7057ea2"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfTypes</b> {0}</td></tr>
+<tr class="memdesc:a84d76b3eb6ba03bae31ae3e8c7057ea2"><td class="mdescLeft">&#160;</td><td class="mdescRight">The number of distinct atom types of the molecule. <br /></td></tr>
+<tr class="separator:a84d76b3eb6ba03bae31ae3e8c7057ea2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afcef34c56d04db80fd534f7dfd4f369e" id="r_afcef34c56d04db80fd534f7dfd4f369e"><td class="memItemLeft" align="right" valign="top"><a id="afcef34c56d04db80fd534f7dfd4f369e" name="afcef34c56d04db80fd534f7dfd4f369e"></a>
+std::vector&lt; <a class="el" href="structVDWParameters.html">VDWParameters</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b> {}</td></tr>
+<tr class="memdesc:afcef34c56d04db80fd534f7dfd4f369e"><td class="mdescLeft">&#160;</td><td class="mdescRight">[a * numberOfTypes + b]: the force-field pair potential. <br /></td></tr>
+<tr class="separator:afcef34c56d04db80fd534f7dfd4f369e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab85b2411762c5b0b6efd6e9bed792b7e" id="r_ab85b2411762c5b0b6efd6e9bed792b7e"><td class="memItemLeft" align="right" valign="top"><a id="ab85b2411762c5b0b6efd6e9bed792b7e" name="ab85b2411762c5b0b6efd6e9bed792b7e"></a>
+std::vector&lt; <a class="el" href="structVDWParameters.html">VDWParameters</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters14</b> {}</td></tr>
+<tr class="memdesc:ab85b2411762c5b0b6efd6e9bed792b7e"><td class="mdescLeft">&#160;</td><td class="mdescRight">[a * numberOfTypes + b]: the pair potential of the 1-4 pairs. <br /></td></tr>
+<tr class="separator:ab85b2411762c5b0b6efd6e9bed792b7e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af9f3c9763fa61ac97fa18c7d14743ea8" id="r_af9f3c9763fa61ac97fa18c7d14743ea8"><td class="memItemLeft" align="right" valign="top"><a id="af9f3c9763fa61ac97fa18c7d14743ea8" name="af9f3c9763fa61ac97fa18c7d14743ea8"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>useCharge</b> {false}</td></tr>
+<tr class="memdesc:af9f3c9763fa61ac97fa18c7d14743ea8"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether the force field uses charges (Coulomb terms exist). <br /></td></tr>
+<tr class="separator:af9f3c9763fa61ac97fa18c7d14743ea8"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac359e6d6a8e6b9e1bea4fef8a7a04dd2" id="r_ac359e6d6a8e6b9e1bea4fef8a7a04dd2"><td class="memItemLeft" align="right" valign="top"><a id="ac359e6d6a8e6b9e1bea4fef8a7a04dd2" name="ac359e6d6a8e6b9e1bea4fef8a7a04dd2"></a>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="memdesc:ac359e6d6a8e6b9e1bea4fef8a7a04dd2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Version number for serialization. <br /></td></tr>
 <tr class="separator:ac359e6d6a8e6b9e1bea4fef8a7a04dd2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acadd872e798734838a05d70445a1ad21" id="r_acadd872e798734838a05d70445a1ad21"><td class="memItemLeft" align="right" valign="top"><a id="acadd872e798734838a05d70445a1ad21" name="acadd872e798734838a05d70445a1ad21"></a>
+<a class="el" href="structIntraMolecularExclusions.html">IntraMolecularExclusions</a>&#160;</td><td class="memItemRight" valign="bottom"><b>exclusions</b> {}</td></tr>
+<tr class="memdesc:acadd872e798734838a05d70445a1ad21"><td class="mdescLeft">&#160;</td><td class="mdescRight">The exclusion topology defining the implicit non-bonded pairs. <br /></td></tr>
+<tr class="separator:acadd872e798734838a05d70445a1ad21"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6ccb0214715a29886f3bb2c8d6656df8" id="r_a6ccb0214715a29886f3bb2c8d6656df8"><td class="memItemLeft" align="right" valign="top"><a id="a6ccb0214715a29886f3bb2c8d6656df8" name="a6ccb0214715a29886f3bb2c8d6656df8"></a>
+ImplicitPairParameters&#160;</td><td class="memItemRight" valign="bottom"><b>implicitParameters</b> {}</td></tr>
+<tr class="memdesc:a6ccb0214715a29886f3bb2c8d6656df8"><td class="mdescLeft">&#160;</td><td class="mdescRight">The parameters to materialise the implicit pairs. <br /></td></tr>
+<tr class="separator:a6ccb0214715a29886f3bb2c8d6656df8"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a9a8603fda6fa8d35a62e619d5a96d6c3" id="r_a9a8603fda6fa8d35a62e619d5a96d6c3"><td class="memItemLeft" align="right" valign="top"><a id="a9a8603fda6fa8d35a62e619d5a96d6c3" name="a9a8603fda6fa8d35a62e619d5a96d6c3"></a>
 std::vector&lt; <a class="el" href="structChiralCenter.html">ChiralCenter</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>chiralCenters</b> {}</td></tr>
 <tr class="memdesc:a9a8603fda6fa8d35a62e619d5a96d6c3"><td class="mdescLeft">&#160;</td><td class="mdescRight">List of chiral centers in the component. <br /></td></tr>
@@ -249,13 +359,21 @@ std::vector&lt; <a class="el" href="structBendBendPotential.html">BendBendPotent
 std::vector&lt; <a class="el" href="structBendTorsionPotential.html">BendTorsionPotential</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>bendTorsions</b> {}</td></tr>
 <tr class="memdesc:a20d3c11645952004dfa62d72644cf1bb"><td class="mdescLeft">&#160;</td><td class="mdescRight">List of bend-torsion potentials. <br /></td></tr>
 <tr class="separator:a20d3c11645952004dfa62d72644cf1bb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ace6397f7cc114da8a2f7691aa50c7424" id="r_ace6397f7cc114da8a2f7691aa50c7424"><td class="memItemLeft" align="right" valign="top"><a id="ace6397f7cc114da8a2f7691aa50c7424" name="ace6397f7cc114da8a2f7691aa50c7424"></a>
+std::vector&lt; <a class="el" href="structCMAPMap.html">CMAPMap</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>cmapMaps</b> {}</td></tr>
+<tr class="memdesc:ace6397f7cc114da8a2f7691aa50c7424"><td class="mdescLeft">&#160;</td><td class="mdescRight">The CMAP correction maps the 'cmaps' terms refer to. <br /></td></tr>
+<tr class="separator:ace6397f7cc114da8a2f7691aa50c7424"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a945f00354a1b3933b470abe372d3d55c" id="r_a945f00354a1b3933b470abe372d3d55c"><td class="memItemLeft" align="right" valign="top"><a id="a945f00354a1b3933b470abe372d3d55c" name="a945f00354a1b3933b470abe372d3d55c"></a>
+std::vector&lt; <a class="el" href="structCMAPPotential.html">CMAPPotential</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>cmaps</b> {}</td></tr>
+<tr class="memdesc:a945f00354a1b3933b470abe372d3d55c"><td class="mdescLeft">&#160;</td><td class="mdescRight">List of CMAP (phi, psi) correction terms. <br /></td></tr>
+<tr class="separator:a945f00354a1b3933b470abe372d3d55c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:abebb3e3b2aa975eeca0e179bae64a8e5" id="r_abebb3e3b2aa975eeca0e179bae64a8e5"><td class="memItemLeft" align="right" valign="top"><a id="abebb3e3b2aa975eeca0e179bae64a8e5" name="abebb3e3b2aa975eeca0e179bae64a8e5"></a>
 std::vector&lt; <a class="el" href="structVanDerWaalsPotential.html">VanDerWaalsPotential</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>vanDerWaals</b> {}</td></tr>
-<tr class="memdesc:abebb3e3b2aa975eeca0e179bae64a8e5"><td class="mdescLeft">&#160;</td><td class="mdescRight">List of vanDerWaals potentials. <br /></td></tr>
+<tr class="memdesc:abebb3e3b2aa975eeca0e179bae64a8e5"><td class="mdescLeft">&#160;</td><td class="mdescRight">The explicit van der Waals pair terms. <br /></td></tr>
 <tr class="separator:abebb3e3b2aa975eeca0e179bae64a8e5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7ea2fc4d98d327b5c359a0f419de0078" id="r_a7ea2fc4d98d327b5c359a0f419de0078"><td class="memItemLeft" align="right" valign="top"><a id="a7ea2fc4d98d327b5c359a0f419de0078" name="a7ea2fc4d98d327b5c359a0f419de0078"></a>
 std::vector&lt; <a class="el" href="structCoulombPotential.html">CoulombPotential</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>coulombs</b> {}</td></tr>
-<tr class="memdesc:a7ea2fc4d98d327b5c359a0f419de0078"><td class="mdescLeft">&#160;</td><td class="mdescRight">List of Coulomb potentials. <br /></td></tr>
+<tr class="memdesc:a7ea2fc4d98d327b5c359a0f419de0078"><td class="mdescLeft">&#160;</td><td class="mdescRight">The explicit Coulomb pair terms. <br /></td></tr>
 <tr class="separator:a7ea2fc4d98d327b5c359a0f419de0078"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">

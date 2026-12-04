@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,14 +102,47 @@ $(document).ready(function(){initNavTree('functions_vars_l.html',''); initResiza
 <div class="textblock">Here is a list of all documented variables with links to the class documentation for each member:</div>
 
 <h3><a id="index_l" name="index_l"></a>- l -</h3><ul>
-<li>lambda&#160;:&#160;<a class="el" href="structReaction.html#a727b053fd8f9e6674d3125ad9b4c3c1c">Reaction</a></li>
+<li>lagSteps&#160;:&#160;<a class="el" href="structPropertyPolymerChains.html#a16fbb3c5be541945d778b6a406919dfd">PropertyPolymerChains</a></li>
+<li>lambda&#160;:&#160;<a class="el" href="structDcTSTBarrier.html#a10de03330373cb2179ad78f8b97d3dc8">DcTSTBarrier</a>, <a class="el" href="structReaction.html#a727b053fd8f9e6674d3125ad9b4c3c1c">Reaction</a></li>
+<li>lambdaExchangeEvery&#160;:&#160;<a class="el" href="structInputReader.html#a5eb279368096649e63e28ac3b8b7b40d">InputReader</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a859c342a6934b35b99de101f0f94ee23">ParallelThermodynamicIntegration</a></li>
 <li>lambdaGC&#160;:&#160;<a class="el" href="structComponent.html#a87d07f60122d516125088573d89ec511">Component</a></li>
 <li>lambdaGibbs&#160;:&#160;<a class="el" href="structComponent.html#a66b253ffc96d0e71f8bbf7af1c120722">Component</a></li>
+<li>lambdaGroupSwap&#160;:&#160;<a class="el" href="structComponent.html#a18c3db78cdd2c9291512afbb710ac565">Component</a></li>
+<li>lambdaGroupSwapCB&#160;:&#160;<a class="el" href="structComponent.html#a06e0aa7c32570ba852c438c501531c3e">Component</a></li>
+<li>lambdaPairSwap&#160;:&#160;<a class="el" href="structComponent.html#a6a1eee2506cf7d23c41867e27a8706d2">Component</a></li>
+<li>lambdaPairSwapCB&#160;:&#160;<a class="el" href="structComponent.html#a6f27f028db9de4e9fb1e51593fe2e459">Component</a></li>
+<li>lambdaProductSide&#160;:&#160;<a class="el" href="structReaction.html#a11ef63ac0bfe5ab7a00f67e39c45301e">Reaction</a></li>
+<li>lambdaSwitchPoint&#160;:&#160;<a class="el" href="structReaction.html#a754c3e067f75d59c0b749dcbce87db4a">Reaction</a></li>
+<li>langevinFriction&#160;:&#160;<a class="el" href="structThermostat.html#a97dc0fce3325ad34b0e21e0869e9b2aa">Thermostat</a></li>
+<li>langevinHeat&#160;:&#160;<a class="el" href="structThermostat.html#ad90587d9a846ec482aa1dc7e14d55cf2">Thermostat</a></li>
+<li>langevinRandom&#160;:&#160;<a class="el" href="structThermostat.html#a874821a5a01b9dfc4b8ab727ea02172a">Thermostat</a></li>
+<li>langmuirRejected&#160;:&#160;<a class="el" href="structNitrogenBETPreIsothermFit.html#ac139c34133527e74cb9414438a4ed564">NitrogenBETPreIsothermFit</a></li>
+<li>langmuirRSquared&#160;:&#160;<a class="el" href="structNitrogenBETPreIsothermFit.html#ab903b232726e89a01b5f712acd1ffdd1">NitrogenBETPreIsothermFit</a></li>
 <li>largestCharge&#160;:&#160;<a class="el" href="structFramework.html#ab463f616cd4c3b81e29dd3b826de2c94">Framework</a></li>
-<li>LengthConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a170b0afd1a21b1c6a8c852e58d584a4b">Units</a></li>
-<li>LengthUnit&#160;:&#160;<a class="el" href="structUnits.html#ab45137ed8e70d17a235c28e54b9fae8a">Units</a></li>
+<li>largestCluster&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1NetworkStatistics.html#a75bbe42d551b6926e984aa071548e168">PolymerLinkTable::NetworkStatistics</a></li>
+<li>largestSpanningCluster&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1NetworkStatistics.html#a0d93319226a3161b2e47f2b2d0b59a3c">PolymerLinkTable::NetworkStatistics</a></li>
+<li>lastChange&#160;:&#160;<a class="el" href="structPropertyPolymerChains_1_1Chain.html#a7f9f23aeaf7d1dd71cadacefa31f0aba">PropertyPolymerChains::Chain</a></li>
+<li>lastEntryOfCluster&#160;:&#160;<a class="el" href="structClusterPairKernel_1_1Domain.html#a9cb866aa55a267f473449f8076f9d00a">ClusterPairKernel&lt; Real &gt;::Domain</a></li>
+<li>lastGroup&#160;:&#160;<a class="el" href="structRadicalRecord.html#ad8bbbab4ff70151c753a837a0e75ae6a">RadicalRecord</a></li>
+<li>lastSnapshotTime&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST.html#ac9f6683d244c25fc9c38fcf41391a5cd">DynamicallyCorrectedTST</a></li>
+<li>latticeDistance&#160;:&#160;<a class="el" href="structDcTSTSettings.html#aaf108612cffa5f4830b23111c848fa3a">DcTSTSettings</a></li>
+<li>launchTrajectoryEvery&#160;:&#160;<a class="el" href="structDcTSTSettings.html#a375290a31cf7f4290c9bf4adc08538b1">DcTSTSettings</a></li>
+<li>leftBottomSweep&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#a7045fd9f91974f99ef02f1d84403a9af">ReplicaRoundTrips</a></li>
+<li>length&#160;:&#160;<a class="el" href="structPropertyPolymerChains_1_1Chain.html#ac157639b3fbdd6d98f537195a7c5a8cd">PropertyPolymerChains::Chain</a></li>
+<li>linkBend&#160;:&#160;<a class="el" href="structReactiveSite.html#aa2cdeea29dedebbb0d977f92577b8e5d">ReactiveSite</a></li>
+<li>linkNeighbours&#160;:&#160;<a class="el" href="structPolymerLinkTable.html#a6449ccbcec9ab48671bc2808eb800cd8">PolymerLinkTable</a></li>
+<li>liquidVolume&#160;:&#160;<a class="el" href="structBETProbeProperties.html#a7325a838f455b5f16ef96e6492fbcf30">BETProbeProperties</a>, <a class="el" href="structComponent.html#a780156a3567c50cb8264017f92b3fdb7">Component</a></li>
+<li>listCutoff&#160;:&#160;<a class="el" href="structCellList.html#a94ddf007710a779cbea9645bc5b2a210">CellList</a></li>
 <li>lnPartitionFunction&#160;:&#160;<a class="el" href="structComponent.html#a7fe47bf4a440c2c8bd04bd20c04ba686">Component</a></li>
 <li>lnpi&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a9d052c97d0963b37ffdc3a0f4605405e">TransitionMatrix</a></li>
+<li>logDensity&#160;:&#160;<a class="el" href="structDcTSTWham_1_1Result.html#aaa77cf8de9bd55a28e7729bdd7c52707">DcTSTWham::Result</a></li>
+<li>logInsertionNormalization&#160;:&#160;<a class="el" href="structComponent.html#a1a9a1e06b114f792cd330cd79eec87d0">Component</a></li>
+<li>logRosenbluthWeight&#160;:&#160;<a class="el" href="structComponent_1_1IdealGasRosenbluthWeightEstimate.html#a01f584ecc36ca073e5a266ab699a1ed2">Component::IdealGasRosenbluthWeightEstimate</a></li>
+<li>logZero&#160;:&#160;<a class="el" href="structDcTSTWham.html#a65a9105584671140818d45b4ea2e74dd">DcTSTWham</a></li>
+<li>longestLag&#160;:&#160;<a class="el" href="structEndToEndRelaxationTimes.html#abd225f529a52848c5119c88627d8f1ae">EndToEndRelaxationTimes</a></li>
+<li>longJumpFraction&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult.html#ac0818fa1b0a1bed1e56122691fc32e03">DynamicallyCorrectedTST::TransmissionResult</a></li>
+<li>lowestFreeTagBound&#160;:&#160;<a class="el" href="structSystem.html#a4ce9c41c0ef130acc30470b8449e4b57">System</a></li>
+<li>lowestPressure&#160;:&#160;<a class="el" href="structNitrogenBETPressurePlan.html#a2b6a87970d9f6df6f8d7f604e23424d5">NitrogenBETPressurePlan</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

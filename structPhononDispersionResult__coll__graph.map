@@ -1,0 +1,17 @@
+<map id="PhononDispersionResult" name="PhononDispersionResult">
+<area shape="rect" id="Node000001" title=" " alt="" coords="138,359,318,384"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,271,216,296"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="139,302,214,356,210,361,136,306"/>
+<area shape="rect" id="Node000003" href="$structPhononKPoint.html" title=" " alt="" coords="55,183,167,208"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="113,222,113,270,108,270,108,222"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="67,95,154,120"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="113,134,113,182,108,182,108,134"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="41,5,180,45"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="113,59,113,94,108,94,108,59"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="239,271,451,296"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="320,306,246,361,242,356,317,302"/>
+<area shape="rect" id="Node000007" href="$structPhononModes.html" title=" " alt="" coords="289,183,402,208"/>
+<area shape="poly" id="edge6_Node000006_Node000007" title=" " alt="" coords="348,222,348,270,343,270,343,222"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="263,95,428,120"/>
+<area shape="poly" id="edge7_Node000007_Node000008" title=" " alt="" coords="348,134,348,182,343,182,343,134"/>
+</map>

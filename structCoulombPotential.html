@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -150,6 +150,9 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a cl
 <tr class="memitem:abb1b83df35fbd27b688a1f3018eadb2e" id="r_abb1b83df35fbd27b688a1f3018eadb2e"><td class="memItemLeft" align="right" valign="top"><a id="abb1b83df35fbd27b688a1f3018eadb2e" name="abb1b83df35fbd27b688a1f3018eadb2e"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB) const</td></tr>
 <tr class="separator:abb1b83df35fbd27b688a1f3018eadb2e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adf6c78a93410730e6c31d96fac0ec16a" id="r_adf6c78a93410730e6c31d96fac0ec16a"><td class="memItemLeft" align="right" valign="top"><a id="adf6c78a93410730e6c31d96fac0ec16a" name="adf6c78a93410730e6c31d96fac0ec16a"></a>
+std::tuple&lt; double, std::array&lt; double3, 2 &gt;, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>potentialEnergyGradientStrain</b> (const double3 &amp;posA, const double3 &amp;posB) const</td></tr>
+<tr class="separator:adf6c78a93410730e6c31d96fac0ec16a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>

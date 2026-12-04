@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,6 +102,7 @@ $(document).ready(function(){initNavTree('structPropertyDensityGrid.html',''); i
   <div class="summary">
 <a href="#pub-types">Public Types</a> &#124;
 <a href="#pub-methods">Public Member Functions</a> &#124;
+<a href="#pub-static-methods">Static Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
 <a href="structPropertyDensityGrid-members.html">List of all members</a>  </div>
@@ -137,17 +138,23 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:af3a8be3012786d2925eb9a25e5a4e29b" id="r_af3a8be3012786d2925eb9a25e5a4e29b"><td class="memItemLeft" align="right" valign="top"><a id="af3a8be3012786d2925eb9a25e5a4e29b" name="af3a8be3012786d2925eb9a25e5a4e29b"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>PropertyDensityGrid</b> (std::size_t numberOfFrameworks, std::size_t numberOfComponents, int3 numberOfGridPoints, std::size_t sampleEvery, std::size_t writeEvery, std::vector&lt; std::size_t &gt; densityGridPseudoAtomsList, Normalization normType, Binning binningMode)</td></tr>
 <tr class="separator:af3a8be3012786d2925eb9a25e5a4e29b"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:abc34f0323180c055a95cc12100620f47" id="r_abc34f0323180c055a95cc12100620f47"><td class="memItemLeft" align="right" valign="top"><a id="abc34f0323180c055a95cc12100620f47" name="abc34f0323180c055a95cc12100620f47"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>sample</b> (const std::optional&lt; <a class="el" href="structFramework.html">Framework</a> &gt; &amp;frameworks, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtoms, std::size_t currrentCycle)</td></tr>
-<tr class="separator:abc34f0323180c055a95cc12100620f47"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:acf7a40f835355a04a1cde2f4e3f9e30c" id="r_acf7a40f835355a04a1cde2f4e3f9e30c"><td class="memItemLeft" align="right" valign="top"><a id="acf7a40f835355a04a1cde2f4e3f9e30c" name="acf7a40f835355a04a1cde2f4e3f9e30c"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (std::size_t systemId, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const std::optional&lt; <a class="el" href="structFramework.html">Framework</a> &gt; &amp;frameworkComponents, const std::vector&lt; <a class="el" href="structComponent.html">Component</a> &gt; &amp;components, std::size_t currentCycle)</td></tr>
-<tr class="separator:acf7a40f835355a04a1cde2f4e3f9e30c"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abdbcd452fa89221fe351b3293b8c0930" id="r_abdbcd452fa89221fe351b3293b8c0930"><td class="memItemLeft" align="right" valign="top"><a id="abdbcd452fa89221fe351b3293b8c0930" name="abdbcd452fa89221fe351b3293b8c0930"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>sample</b> (const std::optional&lt; <a class="el" href="structFramework.html">Framework</a> &gt; &amp;frameworks, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtoms, std::size_t currentCycle, double weight=1.0)</td></tr>
+<tr class="separator:abdbcd452fa89221fe351b3293b8c0930"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a12ee7af6796a754f6651462c33ad6935" id="r_a12ee7af6796a754f6651462c33ad6935"><td class="memItemLeft" align="right" valign="top"><a id="a12ee7af6796a754f6651462c33ad6935" name="a12ee7af6796a754f6651462c33ad6935"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (std::size_t systemId, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const std::optional&lt; <a class="el" href="structFramework.html">Framework</a> &gt; &amp;frameworkComponents, const std::vector&lt; <a class="el" href="structComponent.html">Component</a> &gt; &amp;components, std::size_t currentCycle, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; currentFrameworkAtoms={})</td></tr>
+<tr class="separator:a12ee7af6796a754f6651462c33ad6935"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
+Static Public Member Functions</h2></td></tr>
+<tr class="memitem:aa5e78b5b699b0c9733f308a1a7b63a1c" id="r_aa5e78b5b699b0c9733f308a1a7b63a1c"><td class="memItemLeft" align="right" valign="top"><a id="aa5e78b5b699b0c9733f308a1a7b63a1c" name="aa5e78b5b699b0c9733f308a1a7b63a1c"></a>
+static std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>checkedGridSize</b> (int3 numberOfGridPoints)</td></tr>
+<tr class="separator:aa5e78b5b699b0c9733f308a1a7b63a1c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:a298aad278534519cd85f8e8212acd033" id="r_a298aad278534519cd85f8e8212acd033"><td class="memItemLeft" align="right" valign="top"><a id="a298aad278534519cd85f8e8212acd033" name="a298aad278534519cd85f8e8212acd033"></a>
-std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {4}</td></tr>
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="separator:a298aad278534519cd85f8e8212acd033"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a03725ea84e8fb07b01a8fb9a0296c0ba" id="r_a03725ea84e8fb07b01a8fb9a0296c0ba"><td class="memItemLeft" align="right" valign="top"><a id="a03725ea84e8fb07b01a8fb9a0296c0ba" name="a03725ea84e8fb07b01a8fb9a0296c0ba"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfFrameworks</b></td></tr>
@@ -191,6 +198,14 @@ Binning&#160;</td><td class="memItemRight" valign="bottom"><b>binningMode</b> {B
 <tr class="memitem:a1940838593795b4f6c2210e33dc78022" id="r_a1940838593795b4f6c2210e33dc78022"><td class="memItemLeft" align="right" valign="top"><a id="a1940838593795b4f6c2210e33dc78022" name="a1940838593795b4f6c2210e33dc78022"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfSamples</b> {0}</td></tr>
 <tr class="separator:a1940838593795b4f6c2210e33dc78022"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab545e8ded8c09e18c0379d778888ee48" id="r_ab545e8ded8c09e18c0379d778888ee48"><td class="memItemLeft" align="right" valign="top"><a id="ab545e8ded8c09e18c0379d778888ee48" name="ab545e8ded8c09e18c0379d778888ee48"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>weightSum</b> {0.0}</td></tr>
+<tr class="memdesc:ab545e8ded8c09e18c0379d778888ee48"><td class="mdescLeft">&#160;</td><td class="mdescRight">Sum of the weights of the samples. <br /></td></tr>
+<tr class="separator:ab545e8ded8c09e18c0379d778888ee48"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a0245d9762b91576a1b5400a315228c80" id="r_a0245d9762b91576a1b5400a315228c80"><td class="memItemLeft" align="right" valign="top"><a id="a0245d9762b91576a1b5400a315228c80" name="a0245d9762b91576a1b5400a315228c80"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>volumeSum</b> {0.0}</td></tr>
+<tr class="memdesc:a0245d9762b91576a1b5400a315228c80"><td class="mdescLeft">&#160;</td><td class="mdescRight">Sum of the box volumes of the samples (the number density uses their average). <br /></td></tr>
+<tr class="separator:a0245d9762b91576a1b5400a315228c80"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>

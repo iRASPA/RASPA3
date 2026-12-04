@@ -1,0 +1,5 @@
+<map id="Thermobarostat" name="Thermobarostat">
+<area shape="rect" id="Node000001" title=" " alt="" coords="25,167,151,192"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,171,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="91,44,91,166,85,166,85,44"/>
+</map>

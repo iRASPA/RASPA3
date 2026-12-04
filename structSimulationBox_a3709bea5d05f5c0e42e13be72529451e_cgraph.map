@@ -1,6 +1,12 @@
 <map id="SimulationBox::scale" name="SimulationBox::scale">
-<area shape="rect" id="Node000001" title="Scales the simulation box by integer factors along each axis." alt="" coords="5,29,164,55"/>
-<area shape="rect" id="Node000002" href="$structSimulationBox.html#a3e3a7571cf6512a3e0efb325c0283fa9" title="Scales the simulation box by a scalar factor." alt="" coords="212,29,371,55"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="164,39,198,39,198,45,164,45"/>
-<area shape="poly" id="edge2_Node000002_Node000002" title=" " alt="" coords="258,31,250,21,254,11,268,5,291,3,320,6,331,15,328,20,318,11,291,8,269,10,258,15,256,20,262,28"/>
+<area shape="rect" id="Node000001" title="Scales the simulation box by integer factors along each axis." alt="" coords="5,31,164,56"/>
+<area shape="rect" id="Node000002" href="$structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e" title="Scales the simulation box by a scalar factor." alt="" coords="212,5,371,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="164,31,198,27,199,32,165,36"/>
+<area shape="rect" id="Node000003" href="$structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b" title=" " alt="" coords="419,31,629,56"/>
+<area shape="poly" id="edge5_Node000001_Node000003" title=" " alt="" coords="164,41,405,41,405,46,164,46"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="371,24,405,28,405,33,371,29"/>
+<area shape="rect" id="Node000004" href="$structSimulationBox.html#a409146ead8f6933a48c5a073ed4c6517" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="677,5,900,31"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="629,31,663,27,664,33,630,36"/>
+<area shape="rect" id="Node000005" href="$structSimulationBox.html#a57be22d167e63b451c857456cd9a5958" title=" " alt="" coords="703,55,875,80"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="630,50,689,56,688,61,629,56"/>
 </map>

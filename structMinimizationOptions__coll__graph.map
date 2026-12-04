@@ -1,0 +1,11 @@
+<map id="MinimizationOptions" name="MinimizationOptions">
+<area shape="rect" id="Node000001" title=" " alt="" coords="42,359,199,384"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,271,236,296"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="123,310,123,358,118,358,118,310"/>
+<area shape="rect" id="Node000003" href="$structPhononPathNode.html" title=" " alt="" coords="55,183,187,208"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="123,222,123,270,118,270,118,222"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="77,95,164,120"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="123,134,123,182,118,182,118,134"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="51,5,190,45"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="123,59,123,94,118,94,118,59"/>
+</map>

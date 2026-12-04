@@ -1,0 +1,5 @@
+<map id="CMAPPotential" name="CMAPPotential">
+<area shape="rect" id="Node000001" title="A CMAP correction term over five consecutive atoms A&#45;B&#45;C&#45;D&#45;E: the map energy at the dihedral angles p..." alt="" coords="23,108,141,133"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,159,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="85,59,85,108,79,108,79,59"/>
+</map>

@@ -1,0 +1,7 @@
+<map id="SimulationBox::scaleLengths" name="SimulationBox::scaleLengths">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,31,216,56"/>
+<area shape="rect" id="Node000002" href="$structSimulationBox.html#a409146ead8f6933a48c5a073ed4c6517" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="264,5,487,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="216,31,250,27,251,33,217,36"/>
+<area shape="rect" id="Node000003" href="$structSimulationBox.html#a57be22d167e63b451c857456cd9a5958" title=" " alt="" coords="289,55,461,80"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="217,50,275,56,275,61,216,56"/>
+</map>

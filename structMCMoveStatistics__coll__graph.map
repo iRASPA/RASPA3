@@ -1,5 +1,11 @@
 <map id="MCMoveStatistics" name="MCMoveStatistics">
-<area shape="rect" id="Node000001" title=" " alt="" coords="309,35,448,60"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,224,89"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="238,45,309,45,309,50,238,50"/>
+<area shape="rect" id="Node000001" title=" " alt="" coords="931,81,1069,107"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="591,5,810,89"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="824,64,931,81,930,86,823,69"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="589,113,812,168"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="825,119,930,102,931,107,826,124"/>
+<area shape="rect" id="Node000004" href="$structSubMoveStatistics.html" title="Trial/constructed/accepted counters resolved to the discrete sub&#45;choices of a move." alt="" coords="333,128,476,153"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="490,138,589,138,589,143,490,143"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="5,128,208,153"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="222,138,333,138,333,143,222,143"/>
 </map>

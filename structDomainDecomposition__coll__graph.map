@@ -1,0 +1,11 @@
+<map id="DomainDecomposition" name="DomainDecomposition">
+<area shape="rect" id="Node000001" title="Partition of the box into rectangular sub&#45;domains (in fractional coordinates), one per worker thread." alt="" coords="888,39,1059,65"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,15,171,41"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="184,18,195,17,260,17,562,17,695,20,864,32,902,37,901,42,864,37,694,25,562,22,260,23,195,23,185,23"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="284,37,459,77"/>
+<area shape="poly" id="edge3_Node000003_Node000002" title=" " alt="" coords="185,35,284,46,284,51,184,41"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="473,54,888,50,888,55,473,59"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="572,100,783,140"/>
+<area shape="poly" id="edge5_Node000004_Node000003" title=" " alt="" coords="463,78,483,83,572,100,571,105,482,88,462,83"/>
+<area shape="poly" id="edge4_Node000001_Node000004" title=" " alt="" coords="796,98,863,83,934,62,935,67,865,88,797,103"/>
+</map>

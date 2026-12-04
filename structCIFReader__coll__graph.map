@@ -1,7 +1,19 @@
 <map id="CIFReader" name="CIFReader">
-<area shape="rect" id="Node000001" title="Handles the parsing of CIF (Crystallographic Information File) data." alt="" coords="39,181,128,207"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,93,161,119"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="86,133,86,181,81,181,81,133"/>
-<area shape="rect" id="Node000003" href="$structAtom.html" title="Represents an atom in the simulation system." alt="" coords="55,5,112,31"/>
-<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="86,45,86,93,81,93,81,45"/>
+<area shape="rect" id="Node000001" title="Handles the parsing of CIF (Crystallographic Information File) data." alt="" coords="825,127,915,153"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="409,14,565,39"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="578,16,631,17,689,23,748,35,803,58,823,72,841,91,864,126,860,129,837,94,820,76,800,62,746,41,688,28,631,22,578,22"/>
+<area shape="rect" id="Node000003" href="$structAtom.html" title="Represents an atom in the simulation system." alt="" coords="208,14,265,39"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="279,24,408,24,408,29,279,29"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="193,127,280,153"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="287,121,304,117,348,113,393,112,508,101,599,88,642,84,689,85,741,90,802,103,828,112,851,125,848,129,826,117,801,108,740,96,689,90,643,90,599,93,509,106,393,117,349,118,304,123,288,126"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="393,127,580,153"/>
+<area shape="poly" id="edge6_Node000006_Node000004" title=" " alt="" coords="294,137,393,137,393,143,294,143"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="405,177,568,217"/>
+<area shape="poly" id="edge8_Node000007_Node000004" title=" " alt="" coords="292,154,305,157,406,180,405,185,303,163,290,159"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="5,120,144,160"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="157,137,193,137,193,143,157,143"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="594,137,825,137,825,143,594,143"/>
+<area shape="poly" id="edge7_Node000001_Node000007" title=" " alt="" coords="582,188,687,176,801,157,829,150,831,155,802,163,688,181,582,193"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="412,242,561,267"/>
+<area shape="poly" id="edge9_Node000001_Node000008" title=" " alt="" coords="575,254,628,250,686,242,745,228,800,206,834,180,858,151,862,155,838,184,803,210,746,233,687,247,628,255,575,259"/>
 </map>

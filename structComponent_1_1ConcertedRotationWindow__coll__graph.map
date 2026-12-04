@@ -1,0 +1,9 @@
+<map id="Component::ConcertedRotationWindow" name="Component::ConcertedRotationWindow">
+<area shape="rect" id="Node000001" title=" " alt="" coords="18,196,245,236"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,93,159,133"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="100,145,124,195,120,197,95,147"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="183,93,351,133"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="232,144,158,198,155,194,229,139"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="174,5,361,31"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="270,44,270,93,265,93,265,44"/>
+</map>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -111,19 +111,26 @@ $(document).ready(function(){initNavTree('structMoveStatistics.html',''); initRe
   <tr class="odd"><td class="entry"><a class="el" href="structMoveStatistics.html#a7c8d02d513d97aae62f00ddbf99ae816">constructed</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#a6fdd601d8355e04b8615bfb67a1bb975">counts</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>lowerLimit</b> (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#acfce90f91e679b874d4c063c14420b76">maxChange</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
-  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator+=</b>(const MoveStatistics&lt; U &gt; &amp;b) (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
-  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&lt;&lt;</b> (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
-  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator==</b>(MoveStatistics&lt; T &gt; const &amp;) const =default (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
-  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
-  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>optimize</b> (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#a7f51d67d7658df6bf32cec152391bb2e">optimizeAcceptance</a>()</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#aec26855ee0598ec0d610189f2f514a2f">markReported</a>() const</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structMoveStatistics.html#acfce90f91e679b874d4c063c14420b76">maxChange</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator+=</b>(const MoveStatistics&lt; U &gt; &amp;b) (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&lt;&lt;</b> (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator==</b>(MoveStatistics&lt; T &gt; const &amp;) const =default (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>optimize</b> (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structMoveStatistics.html#a7f51d67d7658df6bf32cec152391bb2e">optimizeAcceptance</a>()</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#ac6a35996f5e1f2bc23da6af37f777ec0">reportedAccepted</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">mutable</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structMoveStatistics.html#a6e33336cf7f26eb0fe9f5f84f5d3cef5">reportedConstructed</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">mutable</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#a4affdcf112dd0abcffd8c0f501a0f2da">reportedCounts</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">mutable</span></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structMoveStatistics.html#a00de5a8a9c6ff5cf4bea3f8248fd07ea">targetAcceptance</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#a1d546cab5fff2095667239d800003b54">totalAccepted</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structMoveStatistics.html#a414e98d30a2468ced9b383b86a1f6825">totalConstructed</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#a281604fa5eca42ea9ae0912dbf2d121f">totalCounts</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>upperLimit</b> (defined in <a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a>)</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#a4fcacdad160e41bb8839b42b251f91d2">versionNumber</a></td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structMoveStatistics.html#a4bd9b7f4e7a550896ef26a35fc86c0cd">windowAccepted</a>() const</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structMoveStatistics.html#ac7376590f80a093cdc612ce962f76588">windowConstructed</a>() const</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structMoveStatistics.html#a818a54bfe5b9e0b9abfec5afb047f587">windowCounts</a>() const</td><td class="entry"><a class="el" href="structMoveStatistics.html">MoveStatistics&lt; T &gt;</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
 </table></div><!-- contents -->
 </div><!-- doc-content -->
 <!-- start footer part -->

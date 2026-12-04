@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,6 +101,7 @@ $(document).ready(function(){initNavTree('structBendTorsionPotential.html',''); 
 <div class="header">
   <div class="summary">
 <a href="#pub-methods">Public Member Functions</a> &#124;
+<a href="#pub-static-methods">Static Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#pub-static-attribs">Static Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
@@ -149,9 +150,22 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a cl
 <tr class="memitem:ad8f6ef42b35a6173adc06a492629e4a7" id="r_ad8f6ef42b35a6173adc06a492629e4a7"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBendTorsionPotential.html#ad8f6ef42b35a6173adc06a492629e4a7">print</a> () const</td></tr>
 <tr class="memdesc:ad8f6ef42b35a6173adc06a492629e4a7"><td class="mdescLeft">&#160;</td><td class="mdescRight">Generates a string representation of the bend_torsion potential.  <br /></td></tr>
 <tr class="separator:ad8f6ef42b35a6173adc06a492629e4a7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acb09d427e5e03cb4eb286f59044bcc77" id="r_acb09d427e5e03cb4eb286f59044bcc77"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBendTorsionPotential.html#acb09d427e5e03cb4eb286f59044bcc77">scaleEnergy</a> (double factor)</td></tr>
+<tr class="memdesc:acb09d427e5e03cb4eb286f59044bcc77"><td class="mdescLeft">&#160;</td><td class="mdescRight">Multiplies every parameter with units of energy by 'factor'.  <br /></td></tr>
+<tr class="separator:acb09d427e5e03cb4eb286f59044bcc77"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a86ea87fb7362c91581e27ebf2567a3c8" id="r_a86ea87fb7362c91581e27ebf2567a3c8"><td class="memItemLeft" align="right" valign="top"><a id="a86ea87fb7362c91581e27ebf2567a3c8" name="a86ea87fb7362c91581e27ebf2567a3c8"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posc, const double3 &amp;posD) const</td></tr>
 <tr class="separator:a86ea87fb7362c91581e27ebf2567a3c8"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5dfd8863b6e6464d66f8a6157481e377" id="r_a5dfd8863b6e6464d66f8a6157481e377"><td class="memItemLeft" align="right" valign="top"><a id="a5dfd8863b6e6464d66f8a6157481e377" name="a5dfd8863b6e6464d66f8a6157481e377"></a>
+std::tuple&lt; double, std::array&lt; double3, 4 &gt;, double3x3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>potentialEnergyGradientStrain</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posC, const double3 &amp;posD) const</td></tr>
+<tr class="separator:a5dfd8863b6e6464d66f8a6157481e377"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
+Static Public Member Functions</h2></td></tr>
+<tr class="memitem:a0920159e49c781e9bdc2b482a1df54ea" id="r_a0920159e49c781e9bdc2b482a1df54ea"><td class="memItemLeft" align="right" valign="top"><a id="a0920159e49c781e9bdc2b482a1df54ea" name="a0920159e49c781e9bdc2b482a1df54ea"></a>
+static bool&#160;</td><td class="memItemRight" valign="bottom"><b>smoothingVanishes</b> (BendTorsionType <a class="el" href="structBendTorsionPotential.html#a1deac5b553c63940bf662144b6da14a3">type</a>, double theta1, double theta2)</td></tr>
+<tr class="memdesc:a0920159e49c781e9bdc2b482a1df54ea"><td class="mdescLeft">&#160;</td><td class="mdescRight">True when a smoothed term vanishes with its derivatives (a bend at 180 degrees), where the dihedral is undefined. <br /></td></tr>
+<tr class="separator:a0920159e49c781e9bdc2b482a1df54ea"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -168,7 +182,7 @@ BendTorsionType&#160;</td><td class="memItemRight" valign="bottom"><b>type</b></
 <tr class="memdesc:a1deac5b553c63940bf662144b6da14a3"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of bend_torsion potential. <br /></td></tr>
 <tr class="separator:a1deac5b553c63940bf662144b6da14a3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af5f6316bd7fdf61fb30e28293575d48b" id="r_af5f6316bd7fdf61fb30e28293575d48b"><td class="memItemLeft" align="right" valign="top"><a id="af5f6316bd7fdf61fb30e28293575d48b" name="af5f6316bd7fdf61fb30e28293575d48b"></a>
-std::array&lt; double, maximumNumberOfBendTorsionParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b></td></tr>
+std::array&lt; double, maximumNumberOfBendTorsionParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b> {}</td></tr>
 <tr class="memdesc:af5f6316bd7fdf61fb30e28293575d48b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parameters associated with the bend_torsion potential. <br /></td></tr>
 <tr class="separator:af5f6316bd7fdf61fb30e28293575d48b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
@@ -289,6 +303,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 </div>
 </div>
+<a id="acb09d427e5e03cb4eb286f59044bcc77" name="acb09d427e5e03cb4eb286f59044bcc77"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#acb09d427e5e03cb4eb286f59044bcc77">&#9670;&#160;</a></span>scaleEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void BendTorsionPotential::scaleEnergy </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Multiplies every parameter with units of energy by 'factor'. </p>
+<p>The potential energy is homogeneous of degree one in these parameters, so the energy, its derivatives and the CBMC sampling of the term are all scaled by the same factor (used by solute tempering, which scales the intramolecular Hamiltonian of one component). </p>
+
+</div>
+</div>
 <h2 class="groupheader">Member Data Documentation</h2>
 <a id="a104c6e1b03d96d26294b090bbbef1350" name="a104c6e1b03d96d26294b090bbbef1350"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a104c6e1b03d96d26294b090bbbef1350">&#9670;&#160;</a></span>definitionForString</h2>
@@ -310,10 +345,15 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </table>
 </div><div class="memdoc">
 <b>Initial value:</b><div class="fragment"><div class="line">{</div>
-<div class="line">      {<span class="stringliteral">&quot;SMOOTHED&quot;</span>, BendTorsionType::Smoothed},          {<span class="stringliteral">&quot;SMOOTHED_THREE_COSINE&quot;</span>, BendTorsionType::SmoothedThreeCosine},</div>
-<div class="line">      {<span class="stringliteral">&quot;NICHOLAS&quot;</span>, BendTorsionType::Nicholas},          {<span class="stringliteral">&quot;CFF&quot;</span>, BendTorsionType::CFF},</div>
-<div class="line">      {<span class="stringliteral">&quot;SMOOTHED_CFF&quot;</span>, BendTorsionType::SmoothedCFF},   {<span class="stringliteral">&quot;SMOOTHED_CFF2&quot;</span>, BendTorsionType::SmoothedCFF2},</div>
-<div class="line">      {<span class="stringliteral">&quot;SMOOTHED_CFF2&quot;</span>, BendTorsionType::SmoothedCFF3}, {<span class="stringliteral">&quot;CVFF&quot;</span>, BendTorsionType::CVFF}}</div>
+<div class="line">      {<span class="stringliteral">&quot;SMOOTHED&quot;</span>, BendTorsionType::Smoothed},</div>
+<div class="line">      {<span class="stringliteral">&quot;SMOOTHED_THREE_COSINE&quot;</span>, BendTorsionType::SmoothedThreeCosine},</div>
+<div class="line">      {<span class="stringliteral">&quot;NICHOLAS&quot;</span>, BendTorsionType::Nicholas},</div>
+<div class="line">      {<span class="stringliteral">&quot;CFF&quot;</span>, BendTorsionType::CFF},</div>
+<div class="line">      {<span class="stringliteral">&quot;SMOOTHED_CFF&quot;</span>, BendTorsionType::SmoothedCFF},</div>
+<div class="line">      {<span class="stringliteral">&quot;SMOOTHED_CFF2&quot;</span>, BendTorsionType::SmoothedCFF2},</div>
+<div class="line">      {<span class="stringliteral">&quot;SMOOTHED_CFF3&quot;</span>, BendTorsionType::SmoothedCFF3},</div>
+<div class="line">      {<span class="stringliteral">&quot;SMOOTHED_CFF_BEND_TORSION_CROSS&quot;</span>, BendTorsionType::SmoothedCFF3},</div>
+<div class="line">      {<span class="stringliteral">&quot;CVFF&quot;</span>, BendTorsionType::CVFF}}</div>
 </div><!-- fragment -->
 <p>Mapping of bend_torsion type strings to BendTorsionType enums. </p>
 <p>A static map that associates bend_torsion type names with their corresponding BendTorsionType enumeration values. </p>

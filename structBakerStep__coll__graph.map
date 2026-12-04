@@ -1,0 +1,9 @@
+<map id="BakerStep" name="BakerStep">
+<area shape="rect" id="Node000001" title=" " alt="" coords="105,212,193,237"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,95,171,120"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="91,133,95,160,105,187,116,199,129,210,126,214,112,203,100,189,89,162,85,134"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="195,95,282,120"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="231,134,217,162,198,190,170,214,166,210,194,186,213,159,227,132"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="169,5,308,45"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="241,59,241,94,236,94,236,59"/>
+</map>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,6 +102,7 @@ $(document).ready(function(){initNavTree('module_bond__potential.html',''); init
   <div class="summary">
 <a href="#classes">Classes</a> &#124;
 <a href="#enum-members">Enumerations</a> &#124;
+<a href="#func-members">Functions</a> &#124;
 <a href="#var-members">Variables</a> &#124;
 <a href="#files">Files</a>  </div>
   <div class="headertitle"><div class="title">bond_potential Module Reference</div></div>
@@ -135,6 +136,17 @@ Enumerations</h2></td></tr>
  }</td></tr>
 <tr class="memdesc:ae0165a0784896edc91a11c2e82ccd8e4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Enumeration of different bond types.  <a href="bond__potential_8ixx.html#ae0165a0784896edc91a11c2e82ccd8e4">More...</a><br /></td></tr>
 <tr class="separator:ae0165a0784896edc91a11c2e82ccd8e4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
+Functions</h2></td></tr>
+<tr class="memitem:ac93dba6eb0ae98bb372d3618d6aaefc1" id="r_ac93dba6eb0ae98bb372d3618d6aaefc1"><td class="memTemplParams" colspan="2"><a id="ac93dba6eb0ae98bb372d3618d6aaefc1" name="ac93dba6eb0ae98bb372d3618d6aaefc1"></a>
+template&lt;typename EnergyFunction &gt; </td></tr>
+<tr class="memitem:ac93dba6eb0ae98bb372d3618d6aaefc1"><td class="memTemplItemLeft" align="right" valign="top">double&#160;</td><td class="memTemplItemRight" valign="bottom"><b>sampleBondLengthRejection</b> (const <a class="el" href="structPotentials_1_1PotentialTag.html">Potentials::PotentialTag</a> &amp;tag, RandomNumber &amp;random, double lo, double hi, double beta, EnergyFunction energy)</td></tr>
+<tr class="separator:ac93dba6eb0ae98bb372d3618d6aaefc1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a99dc5edf5db2641e0300201ea76e2cd5" id="r_a99dc5edf5db2641e0300201ea76e2cd5"><td class="memTemplParams" colspan="2"><a id="a99dc5edf5db2641e0300201ea76e2cd5" name="a99dc5edf5db2641e0300201ea76e2cd5"></a>
+template&lt;typename Type , typename Parameters &gt; </td></tr>
+<tr class="memitem:a99dc5edf5db2641e0300201ea76e2cd5"><td class="memTemplItemLeft" align="right" valign="top">double&#160;</td><td class="memTemplItemRight" valign="bottom"><b>anharmonicUpperLength</b> (Type type, const Parameters &amp;parameters)</td></tr>
+<tr class="separator:a99dc5edf5db2641e0300201ea76e2cd5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="var-members" name="var-members"></a>
 Variables</h2></td></tr>

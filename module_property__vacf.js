@@ -1,4 +1,4 @@
 var module_property__vacf =
 [
-    [ "PropertyVelocityAutoCorrelationFunction", "structPropertyVelocityAutoCorrelationFunction.html", null ]
+    [ "PropertyVelocityAutoCorrelationFunction", "structPropertyVelocityAutoCorrelationFunction.html", "structPropertyVelocityAutoCorrelationFunction" ]
 ];

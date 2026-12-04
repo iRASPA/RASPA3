@@ -1,0 +1,19 @@
+<map id="SimulationBox::formCellMatrix" name="SimulationBox::formCellMatrix">
+<area shape="rect" id="Node000001" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="685,93,908,119"/>
+<area shape="rect" id="Node000002" href="$structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b" title=" " alt="" coords="427,93,637,119"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="671,109,638,109,638,103,671,103"/>
+<area shape="rect" id="Node000003" href="$structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e" title="Scales the simulation box by a scalar factor." alt="" coords="220,93,379,119"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="413,109,379,109,379,103,413,103"/>
+<area shape="rect" id="Node000004" href="$structSimulationBox.html#a3709bea5d05f5c0e42e13be72529451e" title="Scales the simulation box by integer factors along each axis." alt="" coords="9,5,168,31"/>
+<area shape="poly" id="edge7_Node000002_Node000004" title=" " alt="" coords="480,92,378,63,269,43,168,29,169,24,269,38,379,58,481,87"/>
+<area shape="rect" id="Node000005" href="$structSimulationBox.html#ad0f9c0ec316c0e1a89748d299140d1b2" title="Returns a new SimulationBox scaled by a scalar factor." alt="" coords="5,80,172,105"/>
+<area shape="poly" id="edge8_Node000002_Node000005" title=" " alt="" coords="455,94,378,83,299,80,220,83,172,87,172,81,220,78,299,75,379,78,456,88"/>
+<area shape="rect" id="Node000006" href="$structSimulationBox.html#ad090ba6f8de72cdec5428c920cf93947" title="Returns a new SimulationBox scaled by factors along each lattice vector length." alt="" coords="5,137,172,163"/>
+<area shape="poly" id="edge9_Node000002_Node000006" title=" " alt="" coords="446,123,379,133,173,149,172,144,378,127,445,118"/>
+<area shape="rect" id="Node000007" href="$structSimulationBox.html#a3e48588008dd6b112164cb4e44da2439" title="Returns a new SimulationBox scaled by integer factors along each axis." alt="" coords="5,187,172,212"/>
+<area shape="poly" id="edge10_Node000002_Node000007" title=" " alt="" coords="477,125,379,151,272,173,173,190,172,184,271,168,378,146,476,120"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="254,90,119,33,121,28,256,86"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="206,103,172,101,172,95,206,97"/>
+<area shape="poly" id="edge5_Node000003_Node000006" title=" " alt="" coords="225,124,151,140,149,135,224,119"/>
+<area shape="poly" id="edge6_Node000003_Node000007" title=" " alt="" coords="268,128,224,153,173,178,141,189,139,184,171,173,221,149,265,124"/>
+</map>

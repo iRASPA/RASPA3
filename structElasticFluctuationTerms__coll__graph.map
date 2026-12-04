@@ -1,0 +1,7 @@
+<map id="ElasticFluctuationTerms" name="ElasticFluctuationTerms">
+<area shape="rect" id="Node000001" title=" " alt="" coords="96,123,273,148"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,13,180,38"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="95,51,99,75,109,97,124,110,143,120,140,125,121,115,105,100,94,77,90,52"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="205,5,351,45"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="273,59,264,81,251,100,234,114,216,125,214,120,231,110,247,97,259,78,268,57"/>
+</map>

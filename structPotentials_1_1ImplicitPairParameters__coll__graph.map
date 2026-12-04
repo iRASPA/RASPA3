@@ -1,0 +1,11 @@
+<map id="Potentials::ImplicitPairParameters" name="Potentials::ImplicitPairParameters">
+<area shape="rect" id="Node000001" title="The data to materialise an implicit non&#45;bonded pair of a molecule as an explicit pair term." alt="" coords="231,196,399,236"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,93,208,119"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="142,123,280,194,277,198,140,127"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="232,93,397,119"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="317,133,317,196,312,196,312,133"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="421,93,648,119"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="500,127,354,198,352,194,498,122"/>
+<area shape="rect" id="Node000005" href="$structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions." alt="" coords="471,5,599,31"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="537,45,537,93,532,93,532,45"/>
+</map>

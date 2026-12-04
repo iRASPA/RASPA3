@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -115,6 +115,17 @@ Classes</h2></td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
+<tr class="memitem:a3a21fdabfb25af713c0a335170411c2c" id="r_a3a21fdabfb25af713c0a335170411c2c"><td class="memTemplParams" colspan="2">template&lt;typename First , typename Second , typename Callable &gt; <br />
+requires requires(First&amp; f, Second&amp; s) { { f.mc_moves_cputime } -&gt; std::convertible_to&lt;<a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a>&amp;&gt;; { s.mc_moves_cputime } -&gt; std::convertible_to&lt;<a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a>&amp;&gt;; }</td></tr>
+<tr class="memitem:a3a21fdabfb25af713c0a335170411c2c"><td class="memTemplItemLeft" align="right" valign="top">decltype(auto)&#160;</td><td class="memTemplItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#a3a21fdabfb25af713c0a335170411c2c">MC_Moves::timed</a> (First &amp;first, Second &amp;second, Move::Types move, <a class="el" href="structMove.html#a1ec41d2fd28d45c027acf0dda9d06c73">Move::Timing</a> timing, Callable &amp;&amp;callable)</td></tr>
+<tr class="memdesc:a3a21fdabfb25af713c0a335170411c2c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Runs 'callable' and adds its wall-clock duration to the 'timing' entry of 'move' in the CPU-time tables of 'first' and 'second' (a system and a component, in either order); returns the callable's result. Replaces the begin/end/accumulate boilerplate around every timed stage of a move:  <br /></td></tr>
+<tr class="separator:a3a21fdabfb25af713c0a335170411c2c"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abb82d66a9dcb3fb439a122e7f0264f65" id="r_abb82d66a9dcb3fb439a122e7f0264f65"><td class="memTemplParams" colspan="2"><a id="abb82d66a9dcb3fb439a122e7f0264f65" name="abb82d66a9dcb3fb439a122e7f0264f65"></a>
+template&lt;typename Owner , typename Callable &gt; <br />
+requires requires(Owner&amp; o) { { o.mc_moves_cputime } -&gt; std::convertible_to&lt;<a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a>&amp;&gt;; }</td></tr>
+<tr class="memitem:abb82d66a9dcb3fb439a122e7f0264f65"><td class="memTemplItemLeft" align="right" valign="top">decltype(auto)&#160;</td><td class="memTemplItemRight" valign="bottom"><b>MC_Moves::timed</b> (Owner &amp;owner, Move::Types move, <a class="el" href="structMove.html#a1ec41d2fd28d45c027acf0dda9d06c73">Move::Timing</a> timing, Callable &amp;&amp;callable)</td></tr>
+<tr class="memdesc:abb82d66a9dcb3fb439a122e7f0264f65"><td class="mdescLeft">&#160;</td><td class="mdescRight">The same for a stage charged to one table only (system-level moves). <br /></td></tr>
+<tr class="separator:abb82d66a9dcb3fb439a122e7f0264f65"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7a60b752d6e95cbc2b85fb3875c936c1" id="r_a7a60b752d6e95cbc2b85fb3875c936c1"><td class="memItemLeft" align="right" valign="top"><a id="a7a60b752d6e95cbc2b85fb3875c936c1" name="a7a60b752d6e95cbc2b85fb3875c936c1"></a>
 <a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator+</b> (const <a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a> &amp;a, const <a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a> &amp;b)</td></tr>
 <tr class="separator:a7a60b752d6e95cbc2b85fb3875c936c1"><td class="memSeparator" colspan="2">&#160;</td></tr>

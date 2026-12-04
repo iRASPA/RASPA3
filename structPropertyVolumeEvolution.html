@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -120,15 +120,14 @@ Collaboration diagram for PropertyVolumeEvolution:</div>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
-<tr class="memitem:a4a12f103fd5b0ef0b64d23c6aae293cc" id="r_a4a12f103fd5b0ef0b64d23c6aae293cc"><td class="memItemLeft" align="right" valign="top"><a id="a4a12f103fd5b0ef0b64d23c6aae293cc" name="a4a12f103fd5b0ef0b64d23c6aae293cc"></a>
-&#160;</td><td class="memItemRight" valign="bottom"><b>PropertyVolumeEvolution</b> (std::size_t numberOfCycles, std::size_t sampleEvery, std::optional&lt; std::size_t &gt; writeEvery)</td></tr>
-<tr class="separator:a4a12f103fd5b0ef0b64d23c6aae293cc"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af79281ae62b5d4eb26b44dd294c88495" id="r_af79281ae62b5d4eb26b44dd294c88495"><td class="memItemLeft" align="right" valign="top"><a id="af79281ae62b5d4eb26b44dd294c88495" name="af79281ae62b5d4eb26b44dd294c88495"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>PropertyVolumeEvolution</b> (std::size_t numberOfProductionCycles, std::size_t sampleEvery, std::optional&lt; std::size_t &gt; writeEvery)</td></tr>
+<tr class="separator:af79281ae62b5d4eb26b44dd294c88495"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac54f7e1ea8c023f2743f42358e57045d" id="r_ac54f7e1ea8c023f2743f42358e57045d"><td class="memItemLeft" align="right" valign="top"><a id="ac54f7e1ea8c023f2743f42358e57045d" name="ac54f7e1ea8c023f2743f42358e57045d"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>addSample</b> (std::size_t absoluteCurrentCycle, double currentVolume)</td></tr>
 <tr class="separator:ac54f7e1ea8c023f2743f42358e57045d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ab42b17bca5f2d85d4bc9525518a12fe2" id="r_ab42b17bca5f2d85d4bc9525518a12fe2"><td class="memItemLeft" align="right" valign="top"><a id="ab42b17bca5f2d85d4bc9525518a12fe2" name="ab42b17bca5f2d85d4bc9525518a12fe2"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (std::size_t systemId, std::size_t absoluteCurrentCycle)</td></tr>
-<tr class="separator:ab42b17bca5f2d85d4bc9525518a12fe2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a97154e1c42834fb17cdf5d5b2c017ee7" id="r_a97154e1c42834fb17cdf5d5b2c017ee7"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyVolumeEvolution.html#a97154e1c42834fb17cdf5d5b2c017ee7">writeOutput</a> (std::size_t systemId, std::size_t absoluteCurrentCycle, bool lastWrite=false)</td></tr>
+<tr class="separator:a97154e1c42834fb17cdf5d5b2c017ee7"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -142,7 +141,7 @@ std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b
 std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>writeEvery</b></td></tr>
 <tr class="separator:a776df6de8ae7ad3bd188bcee9dcaebab"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:afbb68649fa7d2be98566b1e3da0bb44d" id="r_afbb68649fa7d2be98566b1e3da0bb44d"><td class="memItemLeft" align="right" valign="top"><a id="afbb68649fa7d2be98566b1e3da0bb44d" name="afbb68649fa7d2be98566b1e3da0bb44d"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>totalSamples</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>totalSamples</b> {0}</td></tr>
 <tr class="separator:afbb68649fa7d2be98566b1e3da0bb44d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:add0adaa399fdca64acd025371996d618" id="r_add0adaa399fdca64acd025371996d618"><td class="memItemLeft" align="right" valign="top"><a id="add0adaa399fdca64acd025371996d618" name="add0adaa399fdca64acd025371996d618"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>result</b></td></tr>
@@ -157,6 +156,42 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyVolumeEvolution.html">PropertyVolumeEvolution</a> &amp;hist)</td></tr>
 <tr class="separator:a612a8d2ae0f0c13a29e872513fe4c01e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Function Documentation</h2>
+<a id="a97154e1c42834fb17cdf5d5b2c017ee7" name="a97154e1c42834fb17cdf5d5b2c017ee7"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a97154e1c42834fb17cdf5d5b2c017ee7">&#9670;&#160;</a></span>writeOutput()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void PropertyVolumeEvolution::writeOutput </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>systemId</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>absoluteCurrentCycle</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">bool&#160;</td>
+          <td class="paramname"><em>lastWrite</em> = <code>false</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Writes the samples collected up to 'absoluteCurrentCycle' when it is a multiple of 'writeEvery'; the last write ('lastWrite', with the number of cycles completed) skips that check and writes every collected sample. </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties_time_evolution/<b>volume_evolution.ixx</b></li>
 </ul>

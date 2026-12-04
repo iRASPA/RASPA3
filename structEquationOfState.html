@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -140,6 +140,7 @@ Public Types</h2></td></tr>
 , <a class="el" href="structEquationOfState.html#ad24dde64769d920de844de46c3426af5a5635bf596d97c1c2e7afe481ed060774">Liquid</a> = 3
 , <br />
 &#160;&#160;<a class="el" href="structEquationOfState.html#ad24dde64769d920de844de46c3426af5aa95e2f236392a0f6cd01846e6461c105">VaporLiquid</a> = 4
+, <a class="el" href="structEquationOfState.html#ad24dde64769d920de844de46c3426af5a635459702f9817de29e608fa3395637c">Gas</a> = 5
 <br />
  }</td></tr>
 <tr class="memdesc:ad24dde64769d920de844de46c3426af5"><td class="mdescLeft">&#160;</td><td class="mdescRight">Enumeration of possible fluid states.  <a href="structEquationOfState.html#ad24dde64769d920de844de46c3426af5">More...</a><br /></td></tr>
@@ -159,6 +160,9 @@ Public Member Functions</h2></td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-methods" name="pub-static-methods"></a>
 Static Public Member Functions</h2></td></tr>
+<tr class="memitem:ad41ce57c8f3739f8734be54fd463f0f4" id="r_ad41ce57c8f3739f8734be54fd463f0f4"><td class="memItemLeft" align="right" valign="top">static bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structEquationOfState.html#ad41ce57c8f3739f8734be54fd463f0f4">hasCriticalConstants</a> (double criticalTemperature, double criticalPressure)</td></tr>
+<tr class="memdesc:ad41ce57c8f3739f8734be54fd463f0f4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether a component has the critical constants a cubic equation of state is built from.  <br /></td></tr>
+<tr class="separator:ad41ce57c8f3739f8734be54fd463f0f4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a493c2b960f696a334938d74bf8769b61" id="r_a493c2b960f696a334938d74bf8769b61"><td class="memItemLeft" align="right" valign="top"><a id="a493c2b960f696a334938d74bf8769b61" name="a493c2b960f696a334938d74bf8769b61"></a>
 static std::vector&lt; <a class="el" href="structEquationOfState_1_1FluidResult.html">EquationOfState::FluidResult</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>computeFluidProperties</b> (double temperature, double pressure, const std::vector&lt; <a class="el" href="structEquationOfState_1_1FluidInput.html">EquationOfState::FluidInput</a> &gt; &amp;equationOfStateProperties, <a class="el" href="structEquationOfState.html#a51c8277dc27fa95e25e99f5cd682156f">EquationOfState::Type</a> type, <a class="el" href="structEquationOfState.html#a2919126391b59bd044f6266ea42fb704">EquationOfState::MixingRules</a> rules)</td></tr>
 <tr class="separator:a493c2b960f696a334938d74bf8769b61"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -225,6 +229,8 @@ Friends</h2></td></tr>
 <tr><td class="fieldname"><a id="ad24dde64769d920de844de46c3426af5a5635bf596d97c1c2e7afe481ed060774" name="ad24dde64769d920de844de46c3426af5a5635bf596d97c1c2e7afe481ed060774"></a>Liquid&#160;</td><td class="fielddoc"><p>Liquid state. </p>
 </td></tr>
 <tr><td class="fieldname"><a id="ad24dde64769d920de844de46c3426af5aa95e2f236392a0f6cd01846e6461c105" name="ad24dde64769d920de844de46c3426af5aa95e2f236392a0f6cd01846e6461c105"></a>VaporLiquid&#160;</td><td class="fielddoc"><p>Vapor-liquid coexistence. </p>
+</td></tr>
+<tr><td class="fieldname"><a id="ad24dde64769d920de844de46c3426af5a635459702f9817de29e608fa3395637c" name="ad24dde64769d920de844de46c3426af5a635459702f9817de29e608fa3395637c"></a>Gas&#160;</td><td class="fielddoc"><p>Gas above the critical temperature and below the critical pressure, or an ideal gas. </p>
 </td></tr>
 </table>
 
@@ -466,6 +472,45 @@ Friends</h2></td></tr>
 
 </div>
 </div>
+<a id="ad41ce57c8f3739f8734be54fd463f0f4" name="ad41ce57c8f3739f8734be54fd463f0f4"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ad41ce57c8f3739f8734be54fd463f0f4">&#9670;&#160;</a></span>hasCriticalConstants()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">static bool EquationOfState::hasCriticalConstants </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>criticalTemperature</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>criticalPressure</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span><span class="mlabel">static</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Whether a component has the critical constants a cubic equation of state is built from. </p>
+<p>They are optional in a molecule file and zero when left out. A component without both has no equation of state of its own and is taken as an ideal gas: no attraction and no co-volume in a mixture, a compressibility of one and a fugacity coefficient of one by itself. </p>
+
+</div>
+</div>
 <h2 class="groupheader">Friends And Related Symbol Documentation</h2>
 <a id="a192dcf97782371f3a68978a82ff742b6" name="a192dcf97782371f3a68978a82ff742b6"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a192dcf97782371f3a68978a82ff742b6">&#9670;&#160;</a></span>operator&lt;&lt;</h2>
@@ -580,7 +625,7 @@ Friends</h2></td></tr>
 </div>
 </div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
-<li>src/raspakit/<b>equation_of_states.ixx</b></li>
+<li>src/raspakit/utilities/<b>equation_of_states.ixx</b></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

@@ -1,0 +1,11 @@
+<map id="PolymerOverlayTopology" name="PolymerOverlayTopology">
+<area shape="rect" id="Node000001" title="The polymer&#45;bond overlay of the Polymerization driver (PolymerLinkTable&#39;s derived term lists) in the ..." alt="" coords="637,102,823,127"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="304,5,515,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="529,33,614,52,667,75,710,100,708,104,665,80,613,57,528,38"/>
+<area shape="rect" id="Node000003" href="$structPolymerOverlayTopology_1_1Term.html" title="Mirrors the PolymerTerm struct of the kernel source." alt="" coords="5,5,191,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="204,23,304,23,304,28,204,28"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="308,102,511,127"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="524,112,637,112,637,117,524,117"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="308,151,511,177"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="515,147,613,132,657,125,658,130,614,137,516,152"/>
+</map>

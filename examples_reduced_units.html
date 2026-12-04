@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -114,7 +114,7 @@ $(document).ready(function(){initNavTree('examples_reduced_units.html',''); init
 <p>Here, we use a cutoff of 4.0 \(\sigma\) and tail-corrections and compute via Widom insertion the chemical potential.</p>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 1000000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 1000000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 100000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 5000,</div>
 <div class="line">  &quot;Units&quot; : &quot;Reduced&quot;,</div>
@@ -217,7 +217,7 @@ $(document).ready(function(){initNavTree('examples_reduced_units.html',''); init
 </div><!-- fragment --><h3>Monte Carlo: particles in a box (CFCMC)<a class="anchor" id="Example_reduced_units_2"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 1000000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 1000000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 100000,</div>
 <div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 200000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 5000,</div>
@@ -360,7 +360,7 @@ $(document).ready(function(){initNavTree('examples_reduced_units.html',''); init
 <p>Shifted potential at a cutoff of \(r_c=2.5\sigma\).</p>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 1000000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 1000000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 50000,</div>
 <div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 200000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 5000,</div>
@@ -393,14 +393,14 @@ $(document).ready(function(){initNavTree('examples_reduced_units.html',''); init
 <div class="line">      &quot;TranslationProbability&quot; : 1.0,</div>
 <div class="line">      &quot;ReinsertionProbability&quot; : 0.25,</div>
 <div class="line">      &quot;WidomProbability&quot; : 0.25,</div>
-<div class="line">      &quot;GibbsSwapProbability&quot; : 1.0,</div>
+<div class="line">      &quot;GibbsSwapCBMCProbability&quot; : 1.0,</div>
 <div class="line">      &quot;CreateNumberOfMolecules&quot; : [128, 128]</div>
 <div class="line">    }</div>
 <div class="line">  ]</div>
 <div class="line">}</div>
 </div><!-- fragment --><table class="markdownTable">
 <tr class="markdownTableHead">
-<th class="markdownTableHeadNone">Property   </th><th class="markdownTableHeadNone"><a class="el" href="structUnits.html" title="Contains fundamental constants and unit conversion factors used throughout the simulation.">Units</a>   </th><th class="markdownTableHeadNone">Vapor   </th><th class="markdownTableHeadNone">Liquid    </th></tr>
+<th class="markdownTableHeadNone">Property   </th><th class="markdownTableHeadNone">Units   </th><th class="markdownTableHeadNone">Vapor   </th><th class="markdownTableHeadNone">Liquid    </th></tr>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone">Density \(\left\langle\rho\right\rangle\)   </td><td class="markdownTableBodyNone">\(N\cdot\sigma^{-3}\)   </td><td class="markdownTableBodyNone">\(0.001928 \pm 0.000059\)   </td><td class="markdownTableBodyNone">\(0.838342 \pm 0.000317\)    </td></tr>
 <tr class="markdownTableRowEven">
@@ -431,7 +431,7 @@ $(document).ready(function(){initNavTree('examples_reduced_units.html',''); init
 </div><!-- fragment --><h3>Monte Carlo: Gibbs Vapor-Liquid Equilibrium (CFCMC)<a class="anchor" id="Example_reduced_units_4"></a></h3>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 1000000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 1000000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 50000,</div>
 <div class="line">  &quot;NumberOfEquilibrationCycles&quot; : 1000000,</div>
 <div class="line">  &quot;RescaleWangLandauEvery&quot; : 50000,</div>
@@ -465,14 +465,14 @@ $(document).ready(function(){initNavTree('examples_reduced_units.html',''); init
 <div class="line">      &quot;TranslationProbability&quot; : 1.0,</div>
 <div class="line">      &quot;ReinsertionProbability&quot; : 0.25,</div>
 <div class="line">      &quot;WidomProbability&quot; : 0.5,</div>
-<div class="line">      &quot;Gibbs_CFCMC_SwapProbability&quot; : 1.0,</div>
+<div class="line">      &quot;GibbsSwapCFCMCProbability&quot; : 1.0,</div>
 <div class="line">      &quot;CreateNumberOfMolecules&quot; : [128, 128]</div>
 <div class="line">    }</div>
 <div class="line">  ]</div>
 <div class="line">}</div>
 </div><!-- fragment --><table class="markdownTable">
 <tr class="markdownTableHead">
-<th class="markdownTableHeadNone">Property   </th><th class="markdownTableHeadNone"><a class="el" href="structUnits.html" title="Contains fundamental constants and unit conversion factors used throughout the simulation.">Units</a>   </th><th class="markdownTableHeadNone">Vapor   </th><th class="markdownTableHeadNone">Liquid    </th></tr>
+<th class="markdownTableHeadNone">Property   </th><th class="markdownTableHeadNone">Units   </th><th class="markdownTableHeadNone">Vapor   </th><th class="markdownTableHeadNone">Liquid    </th></tr>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone">Density \(\left\langle\rho\right\rangle\)   </td><td class="markdownTableBodyNone">\(N\cdot\sigma^{-3}\)   </td><td class="markdownTableBodyNone">\(0.001946 \pm  0.000058\)   </td><td class="markdownTableBodyNone">\( 0.836678 \pm 0.000218\)    </td></tr>
 <tr class="markdownTableRowEven">

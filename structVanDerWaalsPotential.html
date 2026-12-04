@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,53 +102,47 @@ $(document).ready(function(){initNavTree('structVanDerWaalsPotential.html',''); 
   <div class="summary">
 <a href="#pub-methods">Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
-<a href="#pub-static-attribs">Static Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
 <a href="structVanDerWaalsPotential-members.html">List of all members</a>  </div>
   <div class="headertitle"><div class="title">VanDerWaalsPotential Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_van__der__waals__potential.html">van_der_waals_potential</a></div></div></div>
 </div><!--header-->
 <div class="contents">
 
-<p>Represents a vanDerWaals potential between two particles.  
+<p>An explicit intramolecular van der Waals pair term.  
  <a href="structVanDerWaalsPotential.html#details">More...</a></p>
 <div class="dynheader">
 Collaboration diagram for VanDerWaalsPotential:</div>
 <div class="dyncontent">
 <div class="center"><img src="structVanDerWaalsPotential__coll__graph.png" border="0" usemap="#aVanDerWaalsPotential_coll__map" alt="Collaboration graph"/></div>
 <map name="aVanDerWaalsPotential_coll__map" id="aVanDerWaalsPotential_coll__map">
-<area shape="rect" title="Represents a vanDerWaals potential between two particles." alt="" coords="887,85,1053,110"/>
-<area shape="rect" title=" " alt="" coords="411,5,565,45"/>
-<area shape="poly" title=" " alt="" coords="579,34,863,75,904,82,903,87,862,80,578,39"/>
-<area shape="rect" title=" " alt="" coords="365,70,611,125"/>
-<area shape="poly" title=" " alt="" coords="625,95,887,95,887,100,625,100"/>
-<area shape="rect" title=" " alt="" coords="363,149,613,203"/>
-<area shape="poly" title=" " alt="" coords="627,153,862,115,903,107,904,113,863,120,627,158"/>
-<area shape="rect" title=" " alt="" coords="193,163,280,189"/>
-<area shape="poly" title=" " alt="" coords="294,173,362,173,362,179,294,179"/>
-<area shape="rect" title=" " alt="" coords="5,156,144,196"/>
-<area shape="poly" title=" " alt="" coords="157,173,193,173,193,179,157,179"/>
+<area shape="rect" title="An explicit intramolecular van der Waals pair term." alt="" coords="81,108,248,133"/>
+<area shape="rect" title=" " alt="" coords="5,5,159,45"/>
+<area shape="poly" title=" " alt="" coords="110,54,156,106,152,109,106,58"/>
+<area shape="rect" href="structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions." alt="" coords="183,13,311,38"/>
+<area shape="poly" title=" " alt="" coords="235,51,208,86,182,110,178,106,204,82,231,48"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
-<tr class="memitem:a88e647de77069177f4f6a83bb7aad385" id="r_a88e647de77069177f4f6a83bb7aad385"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVanDerWaalsPotential.html#a88e647de77069177f4f6a83bb7aad385">VanDerWaalsPotential</a> ()</td></tr>
-<tr class="memdesc:a88e647de77069177f4f6a83bb7aad385"><td class="mdescLeft">&#160;</td><td class="mdescRight">Default constructor for vanDerWaalsPotential.  <br /></td></tr>
-<tr class="separator:a88e647de77069177f4f6a83bb7aad385"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a285499b10bde1baa5882db09f5543edf" id="r_a285499b10bde1baa5882db09f5543edf"><td class="memItemLeft" align="right" valign="top"><a id="a285499b10bde1baa5882db09f5543edf" name="a285499b10bde1baa5882db09f5543edf"></a>
-&#160;</td><td class="memItemRight" valign="bottom"><b>VanDerWaalsPotential</b> (std::array&lt; std::size_t, 2 &gt; <a class="el" href="structVanDerWaalsPotential.html#a153d27b640d08053fd3d5d70b4998230">identifiers</a>, VanDerWaalsType <a class="el" href="structVanDerWaalsPotential.html#a01c1f11b4e6451ecbd09cbe7e8812180">type</a>, std::vector&lt; double &gt; vector_parameters, double scaling)</td></tr>
-<tr class="separator:a285499b10bde1baa5882db09f5543edf"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a03e23bd516930fe2fa593d35554553d6" id="r_a03e23bd516930fe2fa593d35554553d6"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVanDerWaalsPotential.html#a03e23bd516930fe2fa593d35554553d6">VanDerWaalsPotential</a> (std::array&lt; std::size_t, 2 &gt; <a class="el" href="structVanDerWaalsPotential.html#a153d27b640d08053fd3d5d70b4998230">identifiers</a>, const VanDerWaalsType <a class="el" href="structVanDerWaalsPotential.html#a01c1f11b4e6451ecbd09cbe7e8812180">type</a>)</td></tr>
-<tr class="memdesc:a03e23bd516930fe2fa593d35554553d6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constructs a vanDerWaalsPotential with specified type and vanDerWaals IDs.  <br /></td></tr>
-<tr class="separator:a03e23bd516930fe2fa593d35554553d6"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae39a802d58f00900da2d821966e4fd79" id="r_ae39a802d58f00900da2d821966e4fd79"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVanDerWaalsPotential.html#ae39a802d58f00900da2d821966e4fd79">VanDerWaalsPotential</a> (std::array&lt; std::size_t, 2 &gt; <a class="el" href="structVanDerWaalsPotential.html#a153d27b640d08053fd3d5d70b4998230">identifiers</a>, const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp;<a class="el" href="structVanDerWaalsPotential.html#a794babe3b697d4484f7c48fb91fcba14">parameters</a>, double <a class="el" href="structVanDerWaalsPotential.html#a30f003c9e22a970e09647cfcd83d8fee">scaling</a>)</td></tr>
+<tr class="memdesc:ae39a802d58f00900da2d821966e4fd79"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constructs a pair term from the force field's pair potential.  <br /></td></tr>
+<tr class="separator:ae39a802d58f00900da2d821966e4fd79"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a40bfe031c8cfb5df98dbeeabe2f74a09" id="r_a40bfe031c8cfb5df98dbeeabe2f74a09"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVanDerWaalsPotential.html#a40bfe031c8cfb5df98dbeeabe2f74a09">VanDerWaalsPotential</a> (std::array&lt; std::size_t, 2 &gt; <a class="el" href="structVanDerWaalsPotential.html#a153d27b640d08053fd3d5d70b4998230">identifiers</a>, <a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">VDWParameters::Type</a> type, const std::vector&lt; double &gt; &amp;vector_parameters, double <a class="el" href="structVanDerWaalsPotential.html#a30f003c9e22a970e09647cfcd83d8fee">scaling</a>)</td></tr>
+<tr class="memdesc:a40bfe031c8cfb5df98dbeeabe2f74a09"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constructs a pair term from raw parameters in force-field file units.  <br /></td></tr>
+<tr class="separator:a40bfe031c8cfb5df98dbeeabe2f74a09"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a06e28815203577b44a56d317cccf926e" id="r_a06e28815203577b44a56d317cccf926e"><td class="memItemLeft" align="right" valign="top"><a id="a06e28815203577b44a56d317cccf926e" name="a06e28815203577b44a56d317cccf926e"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a class="el" href="structVanDerWaalsPotential.html">VanDerWaalsPotential</a> const &amp;) const =default</td></tr>
 <tr class="separator:a06e28815203577b44a56d317cccf926e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afa9ef6e1149356de3d54fa6eaef344ee" id="r_afa9ef6e1149356de3d54fa6eaef344ee"><td class="memItemLeft" align="right" valign="top"><a id="afa9ef6e1149356de3d54fa6eaef344ee" name="afa9ef6e1149356de3d54fa6eaef344ee"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>scaleEnergy</b> (double factor)</td></tr>
+<tr class="memdesc:afa9ef6e1149356de3d54fa6eaef344ee"><td class="mdescLeft">&#160;</td><td class="mdescRight">Multiplies the energy parameters of the pair potential by 'factor' (solute tempering). <br /></td></tr>
+<tr class="separator:afa9ef6e1149356de3d54fa6eaef344ee"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2b7e077a9019f34e0ce8e89e871d445c" id="r_a2b7e077a9019f34e0ce8e89e871d445c"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVanDerWaalsPotential.html#a2b7e077a9019f34e0ce8e89e871d445c">print</a> () const</td></tr>
-<tr class="memdesc:a2b7e077a9019f34e0ce8e89e871d445c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Generates a string representation of the vanDerWaals potential.  <br /></td></tr>
+<tr class="memdesc:a2b7e077a9019f34e0ce8e89e871d445c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Generates a string representation of the pair term.  <br /></td></tr>
 <tr class="separator:a2b7e077a9019f34e0ce8e89e871d445c"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a1b64cf9410db97b60af67b8a36230b31" id="r_a1b64cf9410db97b60af67b8a36230b31"><td class="memItemLeft" align="right" valign="top"><a id="a1b64cf9410db97b60af67b8a36230b31" name="a1b64cf9410db97b60af67b8a36230b31"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB) const</td></tr>
+<tr class="memitem:a1b64cf9410db97b60af67b8a36230b31" id="r_a1b64cf9410db97b60af67b8a36230b31"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVanDerWaalsPotential.html#a1b64cf9410db97b60af67b8a36230b31">calculateEnergy</a> (const double3 &amp;posA, const double3 &amp;posB) const</td></tr>
+<tr class="memdesc:a1b64cf9410db97b60af67b8a36230b31"><td class="mdescLeft">&#160;</td><td class="mdescRight">The scaled, untruncated and unshifted pair energy at full coupling.  <br /></td></tr>
 <tr class="separator:a1b64cf9410db97b60af67b8a36230b31"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
@@ -158,29 +152,21 @@ std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumbe
 <tr class="memdesc:a44a38b5ad8d5d3f9738abe7eca283a88"><td class="mdescLeft">&#160;</td><td class="mdescRight">Version number for serialization. <br /></td></tr>
 <tr class="separator:a44a38b5ad8d5d3f9738abe7eca283a88"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a153d27b640d08053fd3d5d70b4998230" id="r_a153d27b640d08053fd3d5d70b4998230"><td class="memItemLeft" align="right" valign="top"><a id="a153d27b640d08053fd3d5d70b4998230" name="a153d27b640d08053fd3d5d70b4998230"></a>
-std::array&lt; std::size_t, 2 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>identifiers</b></td></tr>
-<tr class="memdesc:a153d27b640d08053fd3d5d70b4998230"><td class="mdescLeft">&#160;</td><td class="mdescRight">Identifiers of the two particles forming the vanDerWaals. <br /></td></tr>
+std::array&lt; std::size_t, 2 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>identifiers</b> {0, 0}</td></tr>
+<tr class="memdesc:a153d27b640d08053fd3d5d70b4998230"><td class="mdescLeft">&#160;</td><td class="mdescRight">Identifiers of the two atoms forming the pair. <br /></td></tr>
 <tr class="separator:a153d27b640d08053fd3d5d70b4998230"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a01c1f11b4e6451ecbd09cbe7e8812180" id="r_a01c1f11b4e6451ecbd09cbe7e8812180"><td class="memItemLeft" align="right" valign="top"><a id="a01c1f11b4e6451ecbd09cbe7e8812180" name="a01c1f11b4e6451ecbd09cbe7e8812180"></a>
-VanDerWaalsType&#160;</td><td class="memItemRight" valign="bottom"><b>type</b></td></tr>
-<tr class="memdesc:a01c1f11b4e6451ecbd09cbe7e8812180"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of vanDerWaals potential. <br /></td></tr>
-<tr class="separator:a01c1f11b4e6451ecbd09cbe7e8812180"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a30f003c9e22a970e09647cfcd83d8fee" id="r_a30f003c9e22a970e09647cfcd83d8fee"><td class="memItemLeft" align="right" valign="top"><a id="a30f003c9e22a970e09647cfcd83d8fee" name="a30f003c9e22a970e09647cfcd83d8fee"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>scaling</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>scaling</b> {1.0}</td></tr>
+<tr class="memdesc:a30f003c9e22a970e09647cfcd83d8fee"><td class="mdescLeft">&#160;</td><td class="mdescRight">The pair scaling (1-4 scaling, 1 for ordinary pairs). <br /></td></tr>
 <tr class="separator:a30f003c9e22a970e09647cfcd83d8fee"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a85c39fbd9fcc611c7a8c1429d8ef51e8" id="r_a85c39fbd9fcc611c7a8c1429d8ef51e8"><td class="memItemLeft" align="right" valign="top"><a id="a85c39fbd9fcc611c7a8c1429d8ef51e8" name="a85c39fbd9fcc611c7a8c1429d8ef51e8"></a>
-std::array&lt; double, maximumNumberOfVanDerWaalsParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b></td></tr>
-<tr class="memdesc:a85c39fbd9fcc611c7a8c1429d8ef51e8"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parameters associated with the vanDerWaals potential. <br /></td></tr>
-<tr class="separator:a85c39fbd9fcc611c7a8c1429d8ef51e8"><td class="memSeparator" colspan="2">&#160;</td></tr>
-</table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-attribs" name="pub-static-attribs"></a>
-Static Public Attributes</h2></td></tr>
-<tr class="memitem:a9045e676f8f99fbc91b1b04677327ccf" id="r_a9045e676f8f99fbc91b1b04677327ccf"><td class="memItemLeft" align="right" valign="top">static std::array&lt; std::size_t, 2 &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVanDerWaalsPotential.html#a9045e676f8f99fbc91b1b04677327ccf">numberOfVanDerWaalsParameters</a> {2}</td></tr>
-<tr class="memdesc:a9045e676f8f99fbc91b1b04677327ccf"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of parameters required for each vanDerWaals type.  <br /></td></tr>
-<tr class="separator:a9045e676f8f99fbc91b1b04677327ccf"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a54522b0be8614a80529ea80fffce49e0" id="r_a54522b0be8614a80529ea80fffce49e0"><td class="memItemLeft" align="right" valign="top">static std::map&lt; std::string, VanDerWaalsType, caseInsensitiveComparator &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVanDerWaalsPotential.html#a54522b0be8614a80529ea80fffce49e0">definitionForString</a></td></tr>
-<tr class="memdesc:a54522b0be8614a80529ea80fffce49e0"><td class="mdescLeft">&#160;</td><td class="mdescRight">Mapping of vanDerWaals type strings to type enums.  <br /></td></tr>
-<tr class="separator:a54522b0be8614a80529ea80fffce49e0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a794babe3b697d4484f7c48fb91fcba14" id="r_a794babe3b697d4484f7c48fb91fcba14"><td class="memItemLeft" align="right" valign="top"><a id="a794babe3b697d4484f7c48fb91fcba14" name="a794babe3b697d4484f7c48fb91fcba14"></a>
+<a class="el" href="structVDWParameters.html">VDWParameters</a>&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b> {}</td></tr>
+<tr class="memdesc:a794babe3b697d4484f7c48fb91fcba14"><td class="mdescLeft">&#160;</td><td class="mdescRight">The force-field pair potential between the two atom types. <br /></td></tr>
+<tr class="separator:a794babe3b697d4484f7c48fb91fcba14"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8dde250ab48e3eeaf3d525e01ec00d07" id="r_a8dde250ab48e3eeaf3d525e01ec00d07"><td class="memItemLeft" align="right" valign="top"><a id="a8dde250ab48e3eeaf3d525e01ec00d07" name="a8dde250ab48e3eeaf3d525e01ec00d07"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>pair14</b> {false}</td></tr>
+<tr class="memdesc:a8dde250ab48e3eeaf3d525e01ec00d07"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether the pair uses the 1-4 pair parameters (<a class="el" href="structForceField.html#aab4ae144958656f61988e110fe527ce8">ForceField::pair14</a>). <br /></td></tr>
+<tr class="separator:a8dde250ab48e3eeaf3d525e01ec00d07"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -192,39 +178,12 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <tr class="separator:a25cf6b062577d973d63313a92b8a0d53"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
-<div class="textblock"><p>Represents a vanDerWaals potential between two particles. </p>
-<p>The vanDerWaalsPotential struct encapsulates the type of vanDerWaals and associated parameters between two particles. It includes versioning for serialization, vanDerWaals type, identifiers of vanDerWaalsed particles, and vanDerWaals parameters. </p>
+<div class="textblock"><p>An explicit intramolecular van der Waals pair term. </p>
+<p>Pairs the two atoms with a copy of the force field's pair potential between their pseudo-atom types ('<a class="el" href="structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions.">VDWParameters</a>': the functional form, its parameters, the shift at the cut-off and the soft-core constants) times the pair 'scaling' (one for an ordinary pair, the 1-4 scaling for a 1-4 pair).</p>
+<p>The energy, gradient and Hessian routines evaluate these pairs through the force field itself (Potentials::intraMolecularVDW with the atom types), so for them only 'identifiers', 'scaling' and 'pair14' matter. The self-contained 'calculateEnergy' is the force-field-free evaluation used where no force field is at hand (the CBMC lookahead guide): the untruncated, unshifted potential at full coupling, dispatched on 'parameters.type' like every other evaluation. </p>
 </div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
-<a id="a88e647de77069177f4f6a83bb7aad385" name="a88e647de77069177f4f6a83bb7aad385"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a88e647de77069177f4f6a83bb7aad385">&#9670;&#160;</a></span>VanDerWaalsPotential() <span class="overload">[1/2]</span></h2>
-
-<div class="memitem">
-<div class="memproto">
-<table class="mlabels">
-  <tr>
-  <td class="mlabels-left">
-      <table class="memname">
-        <tr>
-          <td class="memname">VanDerWaalsPotential::VanDerWaalsPotential </td>
-          <td>(</td>
-          <td class="paramname"></td><td>)</td>
-          <td></td>
-        </tr>
-      </table>
-  </td>
-  <td class="mlabels-right">
-<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
-  </tr>
-</table>
-</div><div class="memdoc">
-
-<p>Default constructor for vanDerWaalsPotential. </p>
-<p>Initializes a vanDerWaalsPotential object with Undefined vanDerWaals type and zeroed vanDerWaals IDs. </p>
-
-</div>
-</div>
-<a id="a03e23bd516930fe2fa593d35554553d6" name="a03e23bd516930fe2fa593d35554553d6"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a03e23bd516930fe2fa593d35554553d6">&#9670;&#160;</a></span>VanDerWaalsPotential() <span class="overload">[2/2]</span></h2>
+<a id="ae39a802d58f00900da2d821966e4fd79" name="ae39a802d58f00900da2d821966e4fd79"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ae39a802d58f00900da2d821966e4fd79">&#9670;&#160;</a></span>VanDerWaalsPotential() <span class="overload">[1/2]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -241,8 +200,14 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
         <tr>
           <td class="paramkey"></td>
           <td></td>
-          <td class="paramtype">const VanDerWaalsType&#160;</td>
-          <td class="paramname"><em>type</em>&#160;</td>
+          <td class="paramtype">const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp;&#160;</td>
+          <td class="paramname"><em>parameters</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>scaling</em>&#160;</td>
         </tr>
         <tr>
           <td></td>
@@ -257,11 +222,71 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </table>
 </div><div class="memdoc">
 
-<p>Constructs a vanDerWaalsPotential with specified type and vanDerWaals IDs. </p>
+<p>Constructs a pair term from the force field's pair potential. </p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">type</td><td>The type of vanDerWaals potential. </td></tr>
-    <tr><td class="paramname">identifiers</td><td>A pair of particle identifiers forming the vanDerWaals. </td></tr>
+    <tr><td class="paramname">identifiers</td><td>The two atoms. </td></tr>
+    <tr><td class="paramname">parameters</td><td>The force field's pair potential between their types (ForceField::operator()). </td></tr>
+    <tr><td class="paramname">scaling</td><td>The pair scaling. </td></tr>
+  </table>
+  </dd>
+</dl>
+
+</div>
+</div>
+<a id="a40bfe031c8cfb5df98dbeeabe2f74a09" name="a40bfe031c8cfb5df98dbeeabe2f74a09"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a40bfe031c8cfb5df98dbeeabe2f74a09">&#9670;&#160;</a></span>VanDerWaalsPotential() <span class="overload">[2/2]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">VanDerWaalsPotential::VanDerWaalsPotential </td>
+          <td>(</td>
+          <td class="paramtype">std::array&lt; std::size_t, 2 &gt;&#160;</td>
+          <td class="paramname"><em>identifiers</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype"><a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">VDWParameters::Type</a>&#160;</td>
+          <td class="paramname"><em>type</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::vector&lt; double &gt; &amp;&#160;</td>
+          <td class="paramname"><em>vector_parameters</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>scaling</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Constructs a pair term from raw parameters in force-field file units. </p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">identifiers</td><td>The two atoms. </td></tr>
+    <tr><td class="paramname">type</td><td>The functional form. </td></tr>
+    <tr><td class="paramname">vector_parameters</td><td>The parameters in the force-field file conventions of 'type' (energies in Kelvin). </td></tr>
+    <tr><td class="paramname">scaling</td><td>The pair scaling. </td></tr>
   </table>
   </dd>
 </dl>
@@ -269,6 +294,37 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </div>
 </div>
 <h2 class="groupheader">Member Function Documentation</h2>
+<a id="a1b64cf9410db97b60af67b8a36230b31" name="a1b64cf9410db97b60af67b8a36230b31"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a1b64cf9410db97b60af67b8a36230b31">&#9670;&#160;</a></span>calculateEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double VanDerWaalsPotential::calculateEnergy </td>
+          <td>(</td>
+          <td class="paramtype">const double3 &amp;&#160;</td>
+          <td class="paramname"><em>posA</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const double3 &amp;&#160;</td>
+          <td class="paramname"><em>posB</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>The scaled, untruncated and unshifted pair energy at full coupling. </p>
+<p>Dispatches on the functional form of 'parameters' (<a class="el" href="structVDWParameters.html#ae71adee23ee30ba83e548f53ef407309" title="The unshifted potential energy at full coupling (lambda = 1).">VDWParameters::potentialEnergyAtFullCoupling</a>). </p>
+
+</div>
+</div>
 <a id="a2b7e077a9019f34e0ce8e89e871d445c" name="a2b7e077a9019f34e0ce8e89e871d445c"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a2b7e077a9019f34e0ce8e89e871d445c">&#9670;&#160;</a></span>print()</h2>
 
@@ -284,62 +340,8 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
       </table>
 </div><div class="memdoc">
 
-<p>Generates a string representation of the vanDerWaals potential. </p>
-<p>Provides a formatted string containing vanDerWaals type, particle IDs, and parameters.</p>
-<dl class="section return"><dt>Returns</dt><dd>A string describing the vanDerWaals potential. </dd></dl>
-
-</div>
-</div>
-<h2 class="groupheader">Member Data Documentation</h2>
-<a id="a54522b0be8614a80529ea80fffce49e0" name="a54522b0be8614a80529ea80fffce49e0"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a54522b0be8614a80529ea80fffce49e0">&#9670;&#160;</a></span>definitionForString</h2>
-
-<div class="memitem">
-<div class="memproto">
-<table class="mlabels">
-  <tr>
-  <td class="mlabels-left">
-      <table class="memname">
-        <tr>
-          <td class="memname">std::map&lt;std::string, VanDerWaalsType, caseInsensitiveComparator&gt; VanDerWaalsPotential::definitionForString</td>
-        </tr>
-      </table>
-  </td>
-  <td class="mlabels-right">
-<span class="mlabels"><span class="mlabel">inline</span><span class="mlabel">static</span></span>  </td>
-  </tr>
-</table>
-</div><div class="memdoc">
-<b>Initial value:</b><div class="fragment"><div class="line">{</div>
-<div class="line">      {<span class="stringliteral">&quot;LENNARD_JONES&quot;</span>, VanDerWaalsType::LennardJones}}</div>
-</div><!-- fragment -->
-<p>Mapping of vanDerWaals type strings to type enums. </p>
-<p>A static map that associates vanDerWaals type names with their corresponding type enumeration values. </p>
-
-</div>
-</div>
-<a id="a9045e676f8f99fbc91b1b04677327ccf" name="a9045e676f8f99fbc91b1b04677327ccf"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a9045e676f8f99fbc91b1b04677327ccf">&#9670;&#160;</a></span>numberOfVanDerWaalsParameters</h2>
-
-<div class="memitem">
-<div class="memproto">
-<table class="mlabels">
-  <tr>
-  <td class="mlabels-left">
-      <table class="memname">
-        <tr>
-          <td class="memname">std::array&lt;std::size_t, 2&gt; VanDerWaalsPotential::numberOfVanDerWaalsParameters {2}</td>
-        </tr>
-      </table>
-  </td>
-  <td class="mlabels-right">
-<span class="mlabels"><span class="mlabel">inline</span><span class="mlabel">static</span></span>  </td>
-  </tr>
-</table>
-</div><div class="memdoc">
-
-<p>Number of parameters required for each vanDerWaals type. </p>
-<p>A static vector indicating the number of parameters needed for each vanDerWaals type. </p>
+<p>Generates a string representation of the pair term. </p>
+<dl class="section return"><dt>Returns</dt><dd>"A - B : &lt;form&gt; p0: ..., scaling: ...". </dd></dl>
 
 </div>
 </div>

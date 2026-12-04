@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -112,9 +112,15 @@ Collaboration diagram for MCMoveStatistics:</div>
 <div class="dyncontent">
 <div class="center"><img src="structMCMoveStatistics__coll__graph.png" border="0" usemap="#aMCMoveStatistics_coll__map" alt="Collaboration graph"/></div>
 <map name="aMCMoveStatistics_coll__map" id="aMCMoveStatistics_coll__map">
-<area shape="rect" title=" " alt="" coords="309,35,448,60"/>
-<area shape="rect" title=" " alt="" coords="5,5,224,89"/>
-<area shape="poly" title=" " alt="" coords="238,45,309,45,309,50,238,50"/>
+<area shape="rect" title=" " alt="" coords="931,81,1069,107"/>
+<area shape="rect" title=" " alt="" coords="591,5,810,89"/>
+<area shape="poly" title=" " alt="" coords="824,64,931,81,930,86,823,69"/>
+<area shape="rect" title=" " alt="" coords="589,113,812,168"/>
+<area shape="poly" title=" " alt="" coords="825,119,930,102,931,107,826,124"/>
+<area shape="rect" href="structSubMoveStatistics.html" title="Trial/constructed/accepted counters resolved to the discrete sub&#45;choices of a move." alt="" coords="333,128,476,153"/>
+<area shape="poly" title=" " alt="" coords="490,138,589,138,589,143,490,143"/>
+<area shape="rect" title=" " alt="" coords="5,128,208,153"/>
+<area shape="poly" title=" " alt="" coords="222,138,333,138,333,143,222,143"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -135,6 +141,8 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>optimizeMCMoves</b> (
 <tr class="memitem:aabc77c85d5dada2ce025a0988bf8f7ef" id="r_aabc77c85d5dada2ce025a0988bf8f7ef"><td class="memItemLeft" align="right" valign="top"><a id="aabc77c85d5dada2ce025a0988bf8f7ef" name="aabc77c85d5dada2ce025a0988bf8f7ef"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>addAllCounts</b> (const Move::Types &amp;move)</td></tr>
 <tr class="separator:aabc77c85d5dada2ce025a0988bf8f7ef"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a85751e3b1bb562074b43c446fb1755bf" id="r_a85751e3b1bb562074b43c446fb1755bf"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMCMoveStatistics.html#a85751e3b1bb562074b43c446fb1755bf">countPairedMovesOnce</a> (std::initializer_list&lt; Move::Types &gt; moves)</td></tr>
+<tr class="separator:a85751e3b1bb562074b43c446fb1755bf"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a4a6742c7355048c8fc3c929d3c9783f4" id="r_a4a6742c7355048c8fc3c929d3c9783f4"><td class="memItemLeft" align="right" valign="top"><a id="a4a6742c7355048c8fc3c929d3c9783f4" name="a4a6742c7355048c8fc3c929d3c9783f4"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>addTrial</b> (const Move::Types &amp;move)</td></tr>
 <tr class="separator:a4a6742c7355048c8fc3c929d3c9783f4"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -153,6 +161,20 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>addAccepted</b> (cons
 <tr class="memitem:aca8078a67b31ea56b0e9c6ee2f9caba5" id="r_aca8078a67b31ea56b0e9c6ee2f9caba5"><td class="memItemLeft" align="right" valign="top"><a id="aca8078a67b31ea56b0e9c6ee2f9caba5" name="aca8078a67b31ea56b0e9c6ee2f9caba5"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>addAccepted</b> (const Move::Types &amp;move, std::size_t direction)</td></tr>
 <tr class="separator:aca8078a67b31ea56b0e9c6ee2f9caba5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aff439102919c96ac200bc44bf540eb99" id="r_aff439102919c96ac200bc44bf540eb99"><td class="memItemLeft" align="right" valign="top"><a id="aff439102919c96ac200bc44bf540eb99" name="aff439102919c96ac200bc44bf540eb99"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>addSubTrial</b> (const Move::Types &amp;move, std::size_t index, std::size_t count)</td></tr>
+<tr class="separator:aff439102919c96ac200bc44bf540eb99"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5d47178a25ca03dd011976fd052f39a5" id="r_a5d47178a25ca03dd011976fd052f39a5"><td class="memItemLeft" align="right" valign="top"><a id="a5d47178a25ca03dd011976fd052f39a5" name="a5d47178a25ca03dd011976fd052f39a5"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>addSubConstructed</b> (const Move::Types &amp;move, std::size_t index)</td></tr>
+<tr class="separator:a5d47178a25ca03dd011976fd052f39a5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6a9f5b69665dcdae3ad94441711cf82e" id="r_a6a9f5b69665dcdae3ad94441711cf82e"><td class="memItemLeft" align="right" valign="top"><a id="a6a9f5b69665dcdae3ad94441711cf82e" name="a6a9f5b69665dcdae3ad94441711cf82e"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>addSubAccepted</b> (const Move::Types &amp;move, std::size_t index)</td></tr>
+<tr class="separator:a6a9f5b69665dcdae3ad94441711cf82e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:add1edf83918f5d133ae98a47fb905176" id="r_add1edf83918f5d133ae98a47fb905176"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMCMoveStatistics.html#add1edf83918f5d133ae98a47fb905176">revokeAccepted</a> (const Move::Types &amp;move, const std::variant&lt; <a class="el" href="structMoveStatistics.html">MoveStatistics</a>&lt; double &gt;, <a class="el" href="structMoveStatistics.html">MoveStatistics</a>&lt; double3 &gt; &gt; &amp;before, const <a class="el" href="structSubMoveStatistics.html">SubMoveStatistics</a> &amp;subBefore)</td></tr>
+<tr class="separator:add1edf83918f5d133ae98a47fb905176"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac69898271b1c6972be4265ec19c280f5" id="r_ac69898271b1c6972be4265ec19c280f5"><td class="memItemLeft" align="right" valign="top"><a id="ac69898271b1c6972be4265ec19c280f5" name="ac69898271b1c6972be4265ec19c280f5"></a>
+const <a class="el" href="structSubMoveStatistics.html">SubMoveStatistics</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>subMoveStatistics</b> (const Move::Types &amp;move) const</td></tr>
+<tr class="separator:ac69898271b1c6972be4265ec19c280f5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3655d7f0fd3d329af4a363d6ce1527fb" id="r_a3655d7f0fd3d329af4a363d6ce1527fb"><td class="memItemLeft" align="right" valign="top"><a id="a3655d7f0fd3d329af4a363d6ce1527fb" name="a3655d7f0fd3d329af4a363d6ce1527fb"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>getMaxChange</b> (const Move::Types &amp;move)</td></tr>
 <tr class="separator:a3655d7f0fd3d329af4a363d6ce1527fb"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -162,6 +184,10 @@ double&#160;</td><td class="memItemRight" valign="bottom"><b>getMaxChange</b> (c
 <tr class="memitem:a227b7d704856f1bddd4665194255504b" id="r_a227b7d704856f1bddd4665194255504b"><td class="memItemLeft" align="right" valign="top"><a id="a227b7d704856f1bddd4665194255504b" name="a227b7d704856f1bddd4665194255504b"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>setMaxChange</b> (const Move::Types &amp;move, double value)</td></tr>
 <tr class="separator:a227b7d704856f1bddd4665194255504b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acc4b7f45bfd289898ba397974305d3f2" id="r_acc4b7f45bfd289898ba397974305d3f2"><td class="memItemLeft" align="right" valign="top"><a id="acc4b7f45bfd289898ba397974305d3f2" name="acc4b7f45bfd289898ba397974305d3f2"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>setMaxChange</b> (const Move::Types &amp;move, const double3 &amp;value)</td></tr>
+<tr class="memdesc:acc4b7f45bfd289898ba397974305d3f2"><td class="mdescLeft">&#160;</td><td class="mdescRight">The per-axis maximum change of a move with one per direction (translations). <br /></td></tr>
+<tr class="separator:acc4b7f45bfd289898ba397974305d3f2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7f99ec174d745afd5ed5d93881c5b37a" id="r_a7f99ec174d745afd5ed5d93881c5b37a"><td class="memItemLeft" align="right" valign="top"><a id="a7f99ec174d745afd5ed5d93881c5b37a" name="a7f99ec174d745afd5ed5d93881c5b37a"></a>
 const std::string&#160;</td><td class="memItemRight" valign="bottom"><b>writeMCMoveStatistics</b> () const</td></tr>
 <tr class="separator:a7f99ec174d745afd5ed5d93881c5b37a"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -181,11 +207,15 @@ std::string&#160;</td><td class="memItemRight" valign="bottom"><b>repr</b> () co
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:a10ce631e650a92dde4114bb314dea673" id="r_a10ce631e650a92dde4114bb314dea673"><td class="memItemLeft" align="right" valign="top"><a id="a10ce631e650a92dde4114bb314dea673" name="a10ce631e650a92dde4114bb314dea673"></a>
-std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {2}</td></tr>
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="separator:a10ce631e650a92dde4114bb314dea673"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7aef4792b91ef2b13d4eb2cc6f06322b" id="r_a7aef4792b91ef2b13d4eb2cc6f06322b"><td class="memItemLeft" align="right" valign="top"><a id="a7aef4792b91ef2b13d4eb2cc6f06322b" name="a7aef4792b91ef2b13d4eb2cc6f06322b"></a>
 std::array&lt; std::variant&lt; <a class="el" href="structMoveStatistics.html">MoveStatistics</a>&lt; double &gt;, <a class="el" href="structMoveStatistics.html">MoveStatistics</a>&lt; double3 &gt; &gt;, std::to_underlying(Move::Types::Count)&gt;&#160;</td><td class="memItemRight" valign="bottom"><b>stats</b> {}</td></tr>
 <tr class="separator:a7aef4792b91ef2b13d4eb2cc6f06322b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7dd22a6d3b7b2fbc43ae5c6ad3a926d2" id="r_a7dd22a6d3b7b2fbc43ae5c6ad3a926d2"><td class="memItemLeft" align="right" valign="top"><a id="a7dd22a6d3b7b2fbc43ae5c6ad3a926d2" name="a7dd22a6d3b7b2fbc43ae5c6ad3a926d2"></a>
+std::array&lt; <a class="el" href="structSubMoveStatistics.html">SubMoveStatistics</a>, std::to_underlying(Move::Types::Count)&gt;&#160;</td><td class="memItemRight" valign="bottom"><b>subMoves</b> {}</td></tr>
+<tr class="memdesc:a7dd22a6d3b7b2fbc43ae5c6ad3a926d2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Per-sub-choice counters of the moves that report them (see <a class="el" href="structSubMoveStatistics.html" title="Trial/constructed/accepted counters resolved to the discrete sub-choices of a move.">SubMoveStatistics</a>), indexed by move. <br /></td></tr>
+<tr class="separator:a7dd22a6d3b7b2fbc43ae5c6ad3a926d2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -196,6 +226,69 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structMCMoveStatistics.html">MCMoveStatistics</a> &amp;p)</td></tr>
 <tr class="separator:a629683e07b352ef89c409b45c07fe2f5"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Function Documentation</h2>
+<a id="a85751e3b1bb562074b43c446fb1755bf" name="a85751e3b1bb562074b43c446fb1755bf"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a85751e3b1bb562074b43c446fb1755bf">&#9670;&#160;</a></span>countPairedMovesOnce()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void MCMoveStatistics::countPairedMovesOnce </td>
+          <td>(</td>
+          <td class="paramtype">std::initializer_list&lt; Move::Types &gt;&#160;</td>
+          <td class="paramname"><em>moves</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>A move of two systems that is booked on both (the Gibbs volume move, the lambda exchange of the parallel thermodynamic integration) is in a sum over the systems twice: this halves its counts in such a sum, so that the sum lists every move once. </p>
+
+</div>
+</div>
+<a id="add1edf83918f5d133ae98a47fb905176" name="add1edf83918f5d133ae98a47fb905176"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#add1edf83918f5d133ae98a47fb905176">&#9670;&#160;</a></span>revokeAccepted()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void MCMoveStatistics::revokeAccepted </td>
+          <td>(</td>
+          <td class="paramtype">const Move::Types &amp;&#160;</td>
+          <td class="paramname"><em>move</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const std::variant&lt; <a class="el" href="structMoveStatistics.html">MoveStatistics</a>&lt; double &gt;, <a class="el" href="structMoveStatistics.html">MoveStatistics</a>&lt; double3 &gt; &gt; &amp;&#160;</td>
+          <td class="paramname"><em>before</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">const <a class="el" href="structSubMoveStatistics.html">SubMoveStatistics</a> &amp;&#160;</td>
+          <td class="paramname"><em>subBefore</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Turns an accepted move that was undone afterwards (a constraint applied after the move) into a rejected one: the accepted counters of 'move' are restored to the snapshot 'before', taken before the move, so that the step-size optimization does not count it as accepted; the trial counts are kept. </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/mc_moves/<b>statistics.ixx</b></li>
 </ul>

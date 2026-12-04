@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,6 +101,7 @@ $(document).ready(function(){initNavTree('module_vdwparameters.html',''); initRe
 <div class="header">
   <div class="summary">
 <a href="#classes">Classes</a> &#124;
+<a href="#func-members">Functions</a> &#124;
 <a href="#files">Files</a>  </div>
   <div class="headertitle"><div class="title">vdwparameters Module Reference</div></div>
 </div><!--header-->
@@ -111,6 +112,12 @@ Classes</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structVDWParameters.html">VDWParameters</a></td></tr>
 <tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Represents the van der Waals parameters for particle interactions.  <a href="structVDWParameters.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
+Functions</h2></td></tr>
+<tr class="memitem:a3881ca04d85f9eee911a3854a7d61c0e" id="r_a3881ca04d85f9eee911a3854a7d61c0e"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="vdwparameters_8ixx.html#a3881ca04d85f9eee911a3854a7d61c0e">computeTangToenniesDampingCoefficients</a> (double r, double b, double &amp;f6, double &amp;f8, double &amp;f10)</td></tr>
+<tr class="memdesc:a3881ca04d85f9eee911a3854a7d61c0e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Computes the Tang-Toennies damping coefficients for the Pellenq-Nicholson potential.  <br /></td></tr>
+<tr class="separator:a3881ca04d85f9eee911a3854a7d61c0e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

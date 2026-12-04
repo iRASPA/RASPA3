@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -152,6 +152,12 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a cl
 <tr class="memitem:a6fade2c927850e3df1c221da35d7cb1f" id="r_a6fade2c927850e3df1c221da35d7cb1f"><td class="memItemLeft" align="right" valign="top"><a id="a6fade2c927850e3df1c221da35d7cb1f" name="a6fade2c927850e3df1c221da35d7cb1f"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>generateBendAngle</b> (RandomNumber &amp;random, double beta) const</td></tr>
 <tr class="separator:a6fade2c927850e3df1c221da35d7cb1f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a74bf1896f3c09f10bd1ee80544bc2cc4" id="r_a74bf1896f3c09f10bd1ee80544bc2cc4"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBendPotential.html#a74bf1896f3c09f10bd1ee80544bc2cc4">scaleEnergy</a> (double factor)</td></tr>
+<tr class="memdesc:a74bf1896f3c09f10bd1ee80544bc2cc4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Multiplies every parameter with units of energy by 'factor'.  <br /></td></tr>
+<tr class="separator:a74bf1896f3c09f10bd1ee80544bc2cc4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8b971a48aa7c2c1f1741ae30f0001cfb" id="r_a8b971a48aa7c2c1f1741ae30f0001cfb"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBendPotential.html#a8b971a48aa7c2c1f1741ae30f0001cfb">logBoltzmannConeNormalization</a> (double beta) const</td></tr>
+<tr class="memdesc:a8b971a48aa7c2c1f1741ae30f0001cfb"><td class="mdescLeft">&#160;</td><td class="mdescRight">The log of the solid-angle normalization of the cone direction shaped by this bend.  <br /></td></tr>
+<tr class="separator:a8b971a48aa7c2c1f1741ae30f0001cfb"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6335845fd099e26b2c495a97e243a46d" id="r_a6335845fd099e26b2c495a97e243a46d"><td class="memItemLeft" align="right" valign="top"><a id="a6335845fd099e26b2c495a97e243a46d" name="a6335845fd099e26b2c495a97e243a46d"></a>
 double&#160;</td><td class="memItemRight" valign="bottom"><b>calculateEnergy</b> (const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posc, const std::optional&lt; const double3 &gt; &amp;posD) const</td></tr>
 <tr class="separator:a6335845fd099e26b2c495a97e243a46d"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -174,13 +180,13 @@ BendType&#160;</td><td class="memItemRight" valign="bottom"><b>type</b></td></tr
 <tr class="memdesc:a21c255835755dd7a5aceb684d3764685"><td class="mdescLeft">&#160;</td><td class="mdescRight">The type of bend potential. <br /></td></tr>
 <tr class="separator:a21c255835755dd7a5aceb684d3764685"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ad4cf1f1a9605e8d1b7e5c854193b2534" id="r_ad4cf1f1a9605e8d1b7e5c854193b2534"><td class="memItemLeft" align="right" valign="top"><a id="ad4cf1f1a9605e8d1b7e5c854193b2534" name="ad4cf1f1a9605e8d1b7e5c854193b2534"></a>
-std::array&lt; double, maximumNumberOfBendParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b></td></tr>
+std::array&lt; double, maximumNumberOfBendParameters &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>parameters</b> {}</td></tr>
 <tr class="memdesc:ad4cf1f1a9605e8d1b7e5c854193b2534"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parameters associated with the bend potential. <br /></td></tr>
 <tr class="separator:ad4cf1f1a9605e8d1b7e5c854193b2534"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-attribs" name="pub-static-attribs"></a>
 Static Public Attributes</h2></td></tr>
-<tr class="memitem:aeca8ab338dbddf7ecc0a5ccda2e9c399" id="r_aeca8ab338dbddf7ecc0a5ccda2e9c399"><td class="memItemLeft" align="right" valign="top">static std::array&lt; std::size_t, 11 &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBendPotential.html#aeca8ab338dbddf7ecc0a5ccda2e9c399">numberOfBendParameters</a> {1, 2, 2, 4, 4, 2, 3, 3, 1, 2, 2}</td></tr>
+<tr class="memitem:aeca8ab338dbddf7ecc0a5ccda2e9c399" id="r_aeca8ab338dbddf7ecc0a5ccda2e9c399"><td class="memItemLeft" align="right" valign="top">static std::array&lt; std::size_t, 11 &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBendPotential.html#aeca8ab338dbddf7ecc0a5ccda2e9c399">numberOfBendParameters</a> {1, 1, 2, 2, 4, 4, 2, 3, 1, 2, 2}</td></tr>
 <tr class="memdesc:aeca8ab338dbddf7ecc0a5ccda2e9c399"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of parameters required for each bend type.  <br /></td></tr>
 <tr class="separator:aeca8ab338dbddf7ecc0a5ccda2e9c399"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1ee2928a57341795b4b6728b166539df" id="r_a1ee2928a57341795b4b6728b166539df"><td class="memItemLeft" align="right" valign="top">static std::map&lt; std::string, BendType, caseInsensitiveComparator &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structBendPotential.html#a1ee2928a57341795b4b6728b166539df">definitionForString</a></td></tr>
@@ -274,6 +280,28 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </div>
 </div>
 <h2 class="groupheader">Member Function Documentation</h2>
+<a id="a8b971a48aa7c2c1f1741ae30f0001cfb" name="a8b971a48aa7c2c1f1741ae30f0001cfb"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8b971a48aa7c2c1f1741ae30f0001cfb">&#9670;&#160;</a></span>logBoltzmannConeNormalization()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double BendPotential::logBoltzmannConeNormalization </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>beta</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>The log of the solid-angle normalization of the cone direction shaped by this bend. </p>
+<p>Returns log(2 pi Int_0^pi sin(theta) exp(-beta u(theta)) dtheta), the normalization of the direction density sampled by placing a bead on a cone with the angle from generateBendAngle and a uniform azimuth; delta-distributed types (Fixed, Rigid) contribute log(2 pi sin
+theta_0). Memoized per (type, parameters, beta). Used by CBMC to normalize the base-conformation sampler density across different growth plans (reptation). </p>
+
+</div>
+</div>
 <a id="ae745d1b59a2eb578c878beda182856cb" name="ae745d1b59a2eb578c878beda182856cb"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#ae745d1b59a2eb578c878beda182856cb">&#9670;&#160;</a></span>print()</h2>
 
@@ -292,6 +320,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <p>Generates a string representation of the bend potential. </p>
 <p>Provides a formatted string containing bend type, particle IDs, and parameters.</p>
 <dl class="section return"><dt>Returns</dt><dd>A string describing the bend potential. </dd></dl>
+
+</div>
+</div>
+<a id="a74bf1896f3c09f10bd1ee80544bc2cc4" name="a74bf1896f3c09f10bd1ee80544bc2cc4"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a74bf1896f3c09f10bd1ee80544bc2cc4">&#9670;&#160;</a></span>scaleEnergy()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void BendPotential::scaleEnergy </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>factor</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Multiplies every parameter with units of energy by 'factor'. </p>
+<p>The potential energy is homogeneous of degree one in these parameters, so the energy, its derivatives and the CBMC sampling of the term are all scaled by the same factor (used by solute tempering, which scales the intramolecular Hamiltonian of one component). </p>
 
 </div>
 </div>
@@ -343,7 +392,7 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
   <td class="mlabels-left">
       <table class="memname">
         <tr>
-          <td class="memname">std::array&lt;std::size_t, 11&gt; BendPotential::numberOfBendParameters {1, 2, 2, 4, 4, 2, 3, 3, 1, 2, 2}</td>
+          <td class="memname">std::array&lt;std::size_t, 11&gt; BendPotential::numberOfBendParameters {1, 1, 2, 2, 4, 4, 2, 3, 1, 2, 2}</td>
         </tr>
       </table>
   </td>

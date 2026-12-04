@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -113,16 +113,52 @@ $(document).ready(function(){initNavTree('pages.html',''); initResizable(); });
 <tr id="row_0_2_2_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="installing_from_source.html" target="_self">Installing from Source</a></td><td class="desc"></td></tr>
 <tr id="row_0_3_" class="odd"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="running.html" target="_self">Running</a></td><td class="desc"></td></tr>
 <tr id="row_0_4_" class="even"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="commands.html" target="_self">Commands</a></td><td class="desc"></td></tr>
-<tr id="row_0_5_" class="odd"><td class="entry"><span style="width:16px;display:inline-block;">&#160;</span><span id="arr_0_5_" class="arrow" onclick="toggleFolder('0_5_')">&#9660;</span><a class="el" href="examples.html" target="_self">Examples</a></td><td class="desc"></td></tr>
-<tr id="row_0_5_0_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_basic.html" target="_self">Examples Basic</a></td><td class="desc"></td></tr>
-<tr id="row_0_5_1_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_nonbasic.html" target="_self">Examples Non-Basic</a></td><td class="desc"></td></tr>
-<tr id="row_0_5_2_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_advanced.html" target="_self">Examples Advanced</a></td><td class="desc"></td></tr>
-<tr id="row_0_5_3_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_auxillary.html" target="_self">Examples Auxillary</a></td><td class="desc"></td></tr>
-<tr id="row_0_5_4_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_reduced_units.html" target="_self">Examples Reduced Units</a></td><td class="desc"></td></tr>
-<tr id="row_0_5_5_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_density_grids.html" target="_self">Examples Density Grids</a></td><td class="desc"></td></tr>
-<tr id="row_0_6_" class="even"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="restart.html" target="_self">Restart Files</a></td><td class="desc"></td></tr>
-<tr id="row_0_7_" class="odd"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="FAQ.html" target="_self">FAQ</a></td><td class="desc"></td></tr>
-<tr id="row_0_8_" class="even"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="structure.html" target="_self">Appendix: Structure of the RASPA Code</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_" class="odd"><td class="entry"><span style="width:16px;display:inline-block;">&#160;</span><span id="arr_0_5_" class="arrow" onclick="toggleFolder('0_5_')">&#9660;</span><a class="el" href="potentials.html" target="_self">Potentials</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_0_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_dispersion.html" target="_self">Dispersion and repulsion</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_1_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_electrostatics.html" target="_self">Electrostatics</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_2_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_polarization.html" target="_self">Polarization</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_3_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_intramolecular_nonbonded.html" target="_self">Non-bonded interactions within a molecule</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_4_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_bonds.html" target="_self">Bonds</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_5_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_urey_bradley.html" target="_self">Urey-Bradley</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_6_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_bends.html" target="_self">Bends</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_7_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_inversion_bends.html" target="_self">Inversion bends</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_8_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_torsions.html" target="_self">Torsions</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_9_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_cross_terms.html" target="_self">Cross terms</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_10_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_cmap.html" target="_self">Correction maps (CMAP)</a></td><td class="desc"></td></tr>
+<tr id="row_0_5_11_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="potential_external_fields.html" target="_self">External fields</a></td><td class="desc"></td></tr>
+<tr id="row_0_6_" class="even"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="mc_moves.html" target="_self">Monte Carlo moves</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_" class="odd"><td class="entry"><span style="width:16px;display:inline-block;">&#160;</span><span id="arr_0_7_" class="arrow" onclick="toggleFolder('0_7_')">&#9660;</span><a class="el" href="drivers.html" target="_self">Drivers</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_0_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_monte_carlo.html" target="_self">Monte Carlo</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_1_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_molecular_dynamics.html" target="_self">Molecular dynamics</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_2_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_molecular_dynamics_spatial_decomposition.html" target="_self">Spatial-decomposition molecular dynamics</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_3_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_minimization.html" target="_self">Minimization</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_4_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_parallel_tempering.html" target="_self">Parallel tempering</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_5_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_parallel_tempering_molecular_dynamics.html" target="_self">Replica-exchange molecular dynamics</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_6_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_hyper_parallel_tempering.html" target="_self">Hyper-parallel tempering</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_7_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_reweighted_histogram.html" target="_self">Histogram reweighting (WHAM)</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_8_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_transition_matrix.html" target="_self">Transition-matrix Monte Carlo</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_9_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_parallel_tmmc.html" target="_self">Parallel transition-matrix Monte Carlo</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_10_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_thermodynamic_integration.html" target="_self">Thermodynamic integration</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_11_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_parallel_thermodynamic_integration.html" target="_self">Parallel thermodynamic integration</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_12_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_dctst_free_energy.html" target="_self">dcTST: the free-energy profile</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_13_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_dctst.html" target="_self">dcTST: the transmission coefficient</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_14_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_nldft.html" target="_self">Nonlocal density functional theory</a></td><td class="desc"></td></tr>
+<tr id="row_0_7_15_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="driver_polymerization.html" target="_self">Polymerization</a></td><td class="desc"></td></tr>
+<tr id="row_0_8_" class="even"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="properties.html" target="_self">Properties</a></td><td class="desc"></td></tr>
+<tr id="row_0_9_" class="odd"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="polymers.html" target="_self">Polymers</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_" class="even"><td class="entry"><span style="width:16px;display:inline-block;">&#160;</span><span id="arr_0_10_" class="arrow" onclick="toggleFolder('0_10_')">&#9660;</span><a class="el" href="examples.html" target="_self">Examples</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_0_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_basic.html" target="_self">Examples Basic</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_1_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_nonbasic.html" target="_self">Examples Non-Basic</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_2_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_advanced.html" target="_self">Examples Advanced</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_3_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_parallel.html" target="_self">Examples Parallel</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_4_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_auxillary.html" target="_self">Examples Auxillary</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_5_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_reduced_units.html" target="_self">Examples Reduced Units</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_6_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_density_grids.html" target="_self">Examples Density Grids</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_7_" class="even"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_external_fields.html" target="_self">Examples External Fields</a></td><td class="desc"></td></tr>
+<tr id="row_0_10_8_" class="odd"><td class="entry"><span style="width:48px;display:inline-block;">&#160;</span><a class="el" href="examples_polymers.html" target="_self">Examples Polymers</a></td><td class="desc"></td></tr>
+<tr id="row_0_11_" class="even"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="restart.html" target="_self">Restart Files</a></td><td class="desc"></td></tr>
+<tr id="row_0_12_" class="odd"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="FAQ.html" target="_self">FAQ</a></td><td class="desc"></td></tr>
+<tr id="row_0_13_" class="even"><td class="entry"><span style="width:32px;display:inline-block;">&#160;</span><a class="el" href="structure.html" target="_self">Appendix: Structure of the RASPA Code</a></td><td class="desc"></td></tr>
 </table>
 </div><!-- directory -->
 </div><!-- contents -->

@@ -1,0 +1,5 @@
+<map id="EwaldRealSpaceTable::matches" name="EwaldRealSpaceTable::matches">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,5,168,45"/>
+<area shape="rect" id="Node000002" href="$structEwaldRealSpaceTable.html#a73b33dccb0d99ebc75ef91563699b383" title="True when the interpolant covers every distance up to rMaxValue (no exact fallback beyond rrMin neede..." alt="" coords="216,5,379,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="168,23,202,23,202,28,168,28"/>
+</map>

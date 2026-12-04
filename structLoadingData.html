@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -104,7 +104,7 @@ $(document).ready(function(){initNavTree('structLoadingData.html',''); initResiz
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
 <a href="structLoadingData-members.html">List of all members</a>  </div>
-  <div class="headertitle"><div class="title">LoadingData Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_loading__data.html">loading_data</a></div></div></div>
+  <div class="headertitle"><div class="title">LoadingData Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_property__loading.html">property_loading</a></div></div></div>
 </div><!--header-->
 <div class="contents">
 <div class="dynheader">
@@ -138,9 +138,9 @@ double &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator()</b
 <tr class="memitem:aeee3775d1a0850327b550f91933893f5" id="r_aeee3775d1a0850327b550f91933893f5"><td class="memItemLeft" align="right" valign="top"><a id="aeee3775d1a0850327b550f91933893f5" name="aeee3775d1a0850327b550f91933893f5"></a>
 std::string&#160;</td><td class="memItemRight" valign="bottom"><b>printStatus</b> (std::size_t componentId, const std::string &amp;componentName, double componentTotalMass, double componentAmountOfExcessMolecules, std::optional&lt; double &gt; frameworkMass, std::optional&lt; int3 &gt; numberOfUnitCells) const</td></tr>
 <tr class="separator:aeee3775d1a0850327b550f91933893f5"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aacd596e40306ac2a1cc9f499c2cec75b" id="r_aacd596e40306ac2a1cc9f499c2cec75b"><td class="memItemLeft" align="right" valign="top"><a id="aacd596e40306ac2a1cc9f499c2cec75b" name="aacd596e40306ac2a1cc9f499c2cec75b"></a>
-std::string&#160;</td><td class="memItemRight" valign="bottom"><b>printStatus</b> (std::size_t componentId, const std::string &amp;componentName, double componentTotalMass, double componentAmountOfExcessMolecules, const <a class="el" href="structLoadingData.html">LoadingData</a> &amp;average, const <a class="el" href="structLoadingData.html">LoadingData</a> &amp;error, std::optional&lt; double &gt; frameworkMass, std::optional&lt; int3 &gt; numberOfUnitCells) const</td></tr>
-<tr class="separator:aacd596e40306ac2a1cc9f499c2cec75b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6b580ee55fa8f5143f1e26004e179332" id="r_a6b580ee55fa8f5143f1e26004e179332"><td class="memItemLeft" align="right" valign="top"><a id="a6b580ee55fa8f5143f1e26004e179332" name="a6b580ee55fa8f5143f1e26004e179332"></a>
+std::string&#160;</td><td class="memItemRight" valign="bottom"><b>printStatus</b> (std::size_t componentId, const std::string &amp;componentName, double componentTotalMass, double componentAmountOfExcessMolecules, const <a class="el" href="structLoadingData.html">LoadingData</a> &amp;average, const <a class="el" href="structLoadingData.html">LoadingData</a> &amp;error, std::optional&lt; double &gt; frameworkMass, std::optional&lt; int3 &gt; numberOfUnitCells, std::optional&lt; std::pair&lt; double, double &gt; &gt; moleFraction=std::nullopt, std::optional&lt; double &gt; instantaneousExcessMolecules=std::nullopt, std::optional&lt; std::pair&lt; double, double &gt; &gt; excessLoading=std::nullopt) const</td></tr>
+<tr class="separator:a6b580ee55fa8f5143f1e26004e179332"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae557abafdb07b91266d603e12de9566c" id="r_ae557abafdb07b91266d603e12de9566c"><td class="memItemLeft" align="right" valign="top"><a id="ae557abafdb07b91266d603e12de9566c" name="ae557abafdb07b91266d603e12de9566c"></a>
 <a class="el" href="structLoadingData.html">LoadingData</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator+=</b> (const <a class="el" href="structLoadingData.html">LoadingData</a> &amp;b)</td></tr>
 <tr class="separator:ae557abafdb07b91266d603e12de9566c"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -151,13 +151,17 @@ Public Attributes</h2></td></tr>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="separator:ab2aa27ae52a2702c404e7ed966574403"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7a474ffeefd4a69776f91bc416c8c3a5" id="r_a7a474ffeefd4a69776f91bc416c8c3a5"><td class="memItemLeft" align="right" valign="top"><a id="a7a474ffeefd4a69776f91bc416c8c3a5" name="a7a474ffeefd4a69776f91bc416c8c3a5"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>size</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>size</b> {}</td></tr>
 <tr class="separator:a7a474ffeefd4a69776f91bc416c8c3a5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adef9bab67bfac5b5dee5bd180c4cfb67" id="r_adef9bab67bfac5b5dee5bd180c4cfb67"><td class="memItemLeft" align="right" valign="top"><a id="adef9bab67bfac5b5dee5bd180c4cfb67" name="adef9bab67bfac5b5dee5bd180c4cfb67"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>volume</b> {0.0}</td></tr>
+<tr class="memdesc:adef9bab67bfac5b5dee5bd180c4cfb67"><td class="mdescLeft">&#160;</td><td class="mdescRight">The volume of the box: the excess molecules scale with it where it fluctuates (see '<a class="el" href="structPropertyLoading.html">PropertyLoading</a>'). <br /></td></tr>
+<tr class="separator:adef9bab67bfac5b5dee5bd180c4cfb67"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:afcaeffcd493a2f1bd7dfaea5fd3fc1b7" id="r_afcaeffcd493a2f1bd7dfaea5fd3fc1b7"><td class="memItemLeft" align="right" valign="top"><a id="afcaeffcd493a2f1bd7dfaea5fd3fc1b7" name="afcaeffcd493a2f1bd7dfaea5fd3fc1b7"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>totalNumberOfMolecules</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>totalNumberOfMolecules</b> {0.0}</td></tr>
 <tr class="separator:afcaeffcd493a2f1bd7dfaea5fd3fc1b7"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a93e67c039660653bf139bfc39d3ee6c6" id="r_a93e67c039660653bf139bfc39d3ee6c6"><td class="memItemLeft" align="right" valign="top"><a id="a93e67c039660653bf139bfc39d3ee6c6" name="a93e67c039660653bf139bfc39d3ee6c6"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>totalDensity</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>totalDensity</b> {0.0}</td></tr>
 <tr class="separator:a93e67c039660653bf139bfc39d3ee6c6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a9517f3aa8a40710e158926cc984f0e34" id="r_a9517f3aa8a40710e158926cc984f0e34"><td class="memItemLeft" align="right" valign="top"><a id="a9517f3aa8a40710e158926cc984f0e34" name="a9517f3aa8a40710e158926cc984f0e34"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfMolecules</b></td></tr>
@@ -179,7 +183,7 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <tr class="separator:a0c98ebd60cce35006c61bfa623071cf6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <hr/>The documentation for this struct was generated from the following file:<ul>
-<li>src/raspakit/properties/<b>loading_data.ixx</b></li>
+<li>src/raspakit/properties/<b>loading.ixx</b></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

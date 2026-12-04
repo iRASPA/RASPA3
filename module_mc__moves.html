@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -100,23 +100,41 @@ $(document).ready(function(){initNavTree('module_mc__moves.html',''); initResiza
 
 <div class="header">
   <div class="summary">
+<a href="#enum-members">Enumerations</a> &#124;
 <a href="#func-members">Functions</a> &#124;
 <a href="#files">Files</a>  </div>
   <div class="headertitle"><div class="title">mc_moves Module Reference</div></div>
 </div><!--header-->
 <div class="contents">
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="enum-members" name="enum-members"></a>
+Enumerations</h2></td></tr>
+<tr class="memitem:a93414c0788ed7c97c3f85a8cedd243a1" id="r_a93414c0788ed7c97c3f85a8cedd243a1"><td class="memItemLeft" align="right" valign="top"><a id="a93414c0788ed7c97c3f85a8cedd243a1" name="a93414c0788ed7c97c3f85a8cedd243a1"></a>enum class &#160;</td><td class="memItemRight" valign="bottom"><b>ParticleExchangeResult</b> : std::uint8_t { <b>Rejected</b>
+, <b>Inserted</b>
+, <b>Deleted</b>
+ }</td></tr>
+<tr class="separator:a93414c0788ed7c97c3f85a8cedd243a1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
-<tr class="memitem:aa442a7c81691b45d5d01e207fd376792" id="r_aa442a7c81691b45d5d01e207fd376792"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#aa442a7c81691b45d5d01e207fd376792">MC_Moves::performRandomMoveInitialization</a> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;selectedSystem, <a class="el" href="structSystem.html">System</a> &amp;selectedSecondSystem, std::size_t selectedComponent, std::size_t &amp;fractionalMoleculeSystem)</td></tr>
-<tr class="memdesc:aa442a7c81691b45d5d01e207fd376792"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs a random Monte Carlo move on the selected system.  <br /></td></tr>
-<tr class="separator:aa442a7c81691b45d5d01e207fd376792"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ab75d1c3dd343b4ecef7802e09a5f1ba6" id="r_ab75d1c3dd343b4ecef7802e09a5f1ba6"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#ab75d1c3dd343b4ecef7802e09a5f1ba6">MC_Moves::performRandomMoveEquilibration</a> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;selectedSystem, <a class="el" href="structSystem.html">System</a> &amp;selectedSecondSystem, std::size_t selectedComponent, std::size_t &amp;fractionalMoleculeSystem)</td></tr>
-<tr class="memdesc:ab75d1c3dd343b4ecef7802e09a5f1ba6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs a random Monte Carlo move on the selected system.  <br /></td></tr>
-<tr class="separator:ab75d1c3dd343b4ecef7802e09a5f1ba6"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:afd95ddb48f7ad7b69de89ec99e655835" id="r_afd95ddb48f7ad7b69de89ec99e655835"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#afd95ddb48f7ad7b69de89ec99e655835">MC_Moves::performRandomMoveProduction</a> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;selectedSystem, <a class="el" href="structSystem.html">System</a> &amp;selectedSecondSystem, std::size_t selectedComponent, std::size_t &amp;fractionalMoleculeSystem, std::size_t currentBlock)</td></tr>
-<tr class="memdesc:afd95ddb48f7ad7b69de89ec99e655835"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs a random Monte Carlo move during production runs, with statistics tracking.  <br /></td></tr>
-<tr class="separator:afd95ddb48f7ad7b69de89ec99e655835"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afd256ad7ab406629add5563bec4f0d46" id="r_afd256ad7ab406629add5563bec4f0d46"><td class="memItemLeft" align="right" valign="top"><a id="afd256ad7ab406629add5563bec4f0d46" name="afd256ad7ab406629add5563bec4f0d46"></a>
+ParticleExchangeResult&#160;</td><td class="memItemRight" valign="bottom"><b>MC_Moves::performMolecularDynamicsSwap</b> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;system, std::size_t selectedComponent, std::size_t &amp;exchangedMolecule)</td></tr>
+<tr class="separator:afd256ad7ab406629add5563bec4f0d46"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5ef54b321b6b7df3a2bfce5cc7aca96f" id="r_a5ef54b321b6b7df3a2bfce5cc7aca96f"><td class="memItemLeft" align="right" valign="top">Move::Types&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#a5ef54b321b6b7df3a2bfce5cc7aca96f">MC_Moves::performRandomMovePreInitialization</a> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;selectedSystem, <a class="el" href="structSystem.html">System</a> &amp;selectedSecondSystem, std::size_t selectedComponent, std::size_t &amp;fractionalMoleculeSystem)</td></tr>
+<tr class="memdesc:a5ef54b321b6b7df3a2bfce5cc7aca96f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs a random Monte Carlo move on the selected system.  <br /></td></tr>
+<tr class="separator:a5ef54b321b6b7df3a2bfce5cc7aca96f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5de501f3938ffd2060bed3a2b24cc216" id="r_a5de501f3938ffd2060bed3a2b24cc216"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#a5de501f3938ffd2060bed3a2b24cc216">MC_Moves::maintainsCellList</a> (Move::Types moveType)</td></tr>
+<tr class="memdesc:a5de501f3938ffd2060bed3a2b24cc216"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether a move type keeps the system's Monte Carlo cell list ('System::cellList') up to date itself.  <br /></td></tr>
+<tr class="separator:a5de501f3938ffd2060bed3a2b24cc216"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a32502739e1ef4aefcace585760100f3a" id="r_a32502739e1ef4aefcace585760100f3a"><td class="memItemLeft" align="right" valign="top"><a id="a32502739e1ef4aefcace585760100f3a" name="a32502739e1ef4aefcace585760100f3a"></a>
+Move::Types&#160;</td><td class="memItemRight" valign="bottom"><b>MC_Moves::performRandomMoveInitialization</b> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;selectedSystem, <a class="el" href="structSystem.html">System</a> &amp;selectedSecondSystem, std::size_t selectedComponent, std::size_t &amp;fractionalMoleculeSystem)</td></tr>
+<tr class="separator:a32502739e1ef4aefcace585760100f3a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac09b881b95f6c8e2396a1acac78e7cf5" id="r_ac09b881b95f6c8e2396a1acac78e7cf5"><td class="memItemLeft" align="right" valign="top">Move::Types&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#ac09b881b95f6c8e2396a1acac78e7cf5">MC_Moves::performRandomMoveEquilibration</a> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;selectedSystem, <a class="el" href="structSystem.html">System</a> &amp;selectedSecondSystem, std::size_t selectedComponent, std::size_t &amp;fractionalMoleculeSystem)</td></tr>
+<tr class="memdesc:ac09b881b95f6c8e2396a1acac78e7cf5"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs a random Monte Carlo move on the selected system.  <br /></td></tr>
+<tr class="separator:ac09b881b95f6c8e2396a1acac78e7cf5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1d7f71c7b6e2ccd75f5eba6e62326ebe" id="r_a1d7f71c7b6e2ccd75f5eba6e62326ebe"><td class="memItemLeft" align="right" valign="top">Move::Types&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#a1d7f71c7b6e2ccd75f5eba6e62326ebe">MC_Moves::performRandomMoveProduction</a> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;selectedSystem, <a class="el" href="structSystem.html">System</a> &amp;selectedSecondSystem, std::size_t selectedComponent, std::size_t &amp;fractionalMoleculeSystem, std::size_t currentBlock)</td></tr>
+<tr class="memdesc:a1d7f71c7b6e2ccd75f5eba6e62326ebe"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs a random Monte Carlo move during production runs, with statistics tracking.  <br /></td></tr>
+<tr class="separator:a1d7f71c7b6e2ccd75f5eba6e62326ebe"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

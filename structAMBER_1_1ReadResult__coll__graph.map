@@ -1,0 +1,21 @@
+<map id="AMBER::ReadResult" name="AMBER::ReadResult">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1221,117,1372,143"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="927,66,1081,106"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1095,97,1222,116,1221,121,1094,102"/>
+<area shape="rect" id="Node000003" href="$structAMBER_1_1ReadComponent.html" title=" " alt="" coords="500,73,685,99"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="699,83,927,83,927,89,699,89"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="243,27,330,52"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="344,48,404,59,500,73,499,78,404,65,343,54"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="709,5,896,31"/>
+<area shape="poly" id="edge10_Node000009_Node000004" title=" " alt="" coords="344,34,709,19,709,25,344,40"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="5,19,144,59"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="158,37,243,37,243,42,158,42"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="193,96,380,121"/>
+<area shape="poly" id="edge5_Node000003_Node000006" title=" " alt="" coords="394,109,476,105,533,96,534,101,476,110,394,114"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="505,172,680,197"/>
+<area shape="poly" id="edge6_Node000001_Node000007" title=" " alt="" coords="694,175,1088,145,1221,134,1221,139,1088,150,694,180"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="920,207,1088,247"/>
+<area shape="poly" id="edge8_Node000008_Node000007" title=" " alt="" coords="694,192,920,216,919,221,693,198"/>
+<area shape="poly" id="edge7_Node000001_Node000008" title=" " alt="" coords="1101,215,1149,205,1196,190,1242,166,1278,141,1281,145,1245,171,1198,195,1150,210,1102,220"/>
+<area shape="poly" id="edge9_Node000001_Node000009" title=" " alt="" coords="910,22,1049,41,1125,58,1198,81,1273,115,1271,120,1196,86,1124,63,1048,47,910,27"/>
+</map>

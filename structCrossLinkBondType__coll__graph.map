@@ -1,0 +1,18 @@
+<map id="CrossLinkBondType" name="CrossLinkBondType">
+<area shape="rect" id="Node000001" title="The interaction of one kind of cross&#45;link: which two site types it joins and what it costs." alt="" coords="1069,241,1217,266"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="193,241,280,266"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="294,251,1069,251,1069,256,294,256"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="423,5,585,45"/>
+<area shape="poly" id="edge8_Node000008_Node000002" title=" " alt="" coords="244,227,261,188,285,141,319,95,361,55,390,40,422,30,423,35,392,45,364,60,323,98,290,144,266,190,249,229"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,233,144,273"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="157,251,193,251,193,256,157,256"/>
+<area shape="rect" id="Node000004" href="$structBondPotential.html" title="Represents a bond potential between two particles." alt="" coords="871,141,984,166"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="970,170,1116,238,1114,243,967,174"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="427,69,581,109"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="595,95,715,110,847,131,880,138,879,143,846,136,714,115,594,101"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="363,133,645,173"/>
+<area shape="poly" id="edge5_Node000004_Node000006" title=" " alt="" coords="659,151,871,151,871,156,659,156"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="427,197,581,237"/>
+<area shape="poly" id="edge6_Node000004_Node000007" title=" " alt="" coords="594,206,714,192,846,171,879,163,880,169,847,176,715,197,595,211"/>
+<area shape="poly" id="edge7_Node000004_Node000008" title=" " alt="" coords="599,26,657,33,720,44,786,60,848,84,887,110,916,138,913,142,884,115,845,89,784,65,719,49,656,38,598,32"/>
+</map>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -104,28 +104,85 @@ $(document).ready(function(){initNavTree('functions_i.html',''); initResizable()
 <h3><a id="index_i" name="index_i"></a>- i -</h3><ul>
 <li>id&#160;:&#160;<a class="el" href="structReaction.html#aacb45fe6e2dfd7eff19b2607023bf2ca">Reaction</a></li>
 <li>idealGasEnergy&#160;:&#160;<a class="el" href="structComponent.html#a516b8ead93f363496dcdcc7859aac59e">Component</a></li>
+<li>idealGasEnergyLadder&#160;:&#160;<a class="el" href="structComponent.html#af93fd6d55e3a93dc7060c9f55bcba3ed">Component</a></li>
 <li>idealGasRosenbluthWeight&#160;:&#160;<a class="el" href="structComponent.html#aabb30dcbf69b0ed5ea3df3189d137039">Component</a></li>
-<li>identifiers&#160;:&#160;<a class="el" href="structBendBendPotential.html#ad4741d35fe0ffd5aa25a7fecf1558b72">BendBendPotential</a>, <a class="el" href="structBendPotential.html#a59ec70e460e5da6bf9adad054e5c29cc">BendPotential</a>, <a class="el" href="structBendTorsionPotential.html#ad12c8bb76cd373ff8f1a6c9a24e85688">BendTorsionPotential</a>, <a class="el" href="structBondBendPotential.html#a0668b639c921229935ab6fbb68775292">BondBendPotential</a>, <a class="el" href="structBondBondPotential.html#a1672a4a3d68576a96508378118d9f5de">BondBondPotential</a>, <a class="el" href="structBondPotential.html#aa99fc4c85645d89cc8f922e5f55f3f81">BondPotential</a>, <a class="el" href="structBondTorsionPotential.html#ab4d2f4761e43e2692ac2eb5aba8ce658">BondTorsionPotential</a>, <a class="el" href="structCoulombPotential.html#a9f0daebb574bd637f283d05e1eeeece1">CoulombPotential</a>, <a class="el" href="structInversionBendPotential.html#a887d46a6de951c8c51d705fd77722fd2">InversionBendPotential</a>, <a class="el" href="structOutOfPlaneBendPotential.html#aaefdf881a83b18e9aa79fe9e0e9dd0c5">OutOfPlaneBendPotential</a>, <a class="el" href="structTorsionPotential.html#a17bcf52692f6664281ea75a9b427b521">TorsionPotential</a>, <a class="el" href="structUreyBradleyPotential.html#ab3e2e14b3745239025efc0a5836b0eed">UreyBradleyPotential</a>, <a class="el" href="structVanDerWaalsPotential.html#a153d27b640d08053fd3d5d70b4998230">VanDerWaalsPotential</a></li>
-<li>ImproperTorsions&#160;:&#160;<a class="el" href="structFramework.html#adadd52be918d14011e259a06fa255011">Framework</a></li>
-<li>indexOfGCFractionalMoleculesPerComponent_CFCMC()&#160;:&#160;<a class="el" href="structSystem.html#a708d50397b58aaad250276f4f25f1308">System</a></li>
-<li>indexOfGibbsFractionalMoleculesPerComponent_CFCMC()&#160;:&#160;<a class="el" href="structSystem.html#a69d332e9badaa2cd2c677059338512a8">System</a></li>
-<li>indexOfPairGCFractionalMoleculesPerComponent_CFCMC()&#160;:&#160;<a class="el" href="structSystem.html#ae96a3dfd8514c0b5cdd416a2d126fb13">System</a></li>
-<li>inertiaVector&#160;:&#160;<a class="el" href="structComponent.html#a0203b634c556adb6f461e56b4ccc3af1">Component</a></li>
-<li>initialize()&#160;:&#160;<a class="el" href="structMolecularDynamics.html#abe2bd7b225b9efe7fa7484b67c5ec7bd">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#ad4907e8c32b16757e66040e63dd136e5">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#aea003b8124302ca410cdad1caf4962f3">MonteCarloTransitionMatrix</a>, <a class="el" href="structThermostat.html#a5911a729d2c24011148809df03e87f1b">Thermostat</a>, <a class="el" href="structTransitionMatrix.html#a9a2b98bec1b4fd7c7776a564c372f469">TransitionMatrix</a></li>
+<li>idealGasRosenbluthWeightLadder&#160;:&#160;<a class="el" href="structComponent.html#a811a45aef8b9b9aaec4c4c2a5f159b9c">Component</a></li>
+<li>idealGasRosenbluthWeightTolerance&#160;:&#160;<a class="el" href="structComponent.html#a93e817e7e4fc458e98ca8f214bf1dbb9">Component</a></li>
+<li>identifiers&#160;:&#160;<a class="el" href="structBendBendPotential.html#ad4741d35fe0ffd5aa25a7fecf1558b72">BendBendPotential</a>, <a class="el" href="structBendPotential.html#a59ec70e460e5da6bf9adad054e5c29cc">BendPotential</a>, <a class="el" href="structBendTorsionPotential.html#ad12c8bb76cd373ff8f1a6c9a24e85688">BendTorsionPotential</a>, <a class="el" href="structBondBendPotential.html#a2d285119ef3334850b5e719761ad272a">BondBendPotential</a>, <a class="el" href="structBondBondPotential.html#a1672a4a3d68576a96508378118d9f5de">BondBondPotential</a>, <a class="el" href="structBondPotential.html#aa99fc4c85645d89cc8f922e5f55f3f81">BondPotential</a>, <a class="el" href="structBondTorsionPotential.html#ab4d2f4761e43e2692ac2eb5aba8ce658">BondTorsionPotential</a>, <a class="el" href="structCMAPPotential.html#a10b541a0c94d7940e6532910385b0adf">CMAPPotential</a>, <a class="el" href="structCoulombPotential.html#a9f0daebb574bd637f283d05e1eeeece1">CoulombPotential</a>, <a class="el" href="structInversionBendPotential.html#a887d46a6de951c8c51d705fd77722fd2">InversionBendPotential</a>, <a class="el" href="structOutOfPlaneBendPotential.html#aaefdf881a83b18e9aa79fe9e0e9dd0c5">OutOfPlaneBendPotential</a>, <a class="el" href="structTorsionPotential.html#a17bcf52692f6664281ea75a9b427b521">TorsionPotential</a>, <a class="el" href="structUreyBradleyPotential.html#ab3e2e14b3745239025efc0a5836b0eed">UreyBradleyPotential</a>, <a class="el" href="structVanDerWaalsPotential.html#a153d27b640d08053fd3d5d70b4998230">VanDerWaalsPotential</a></li>
+<li>identitySwitches&#160;:&#160;<a class="el" href="structComponent.html#adec96fdec734a932ea1763a16d7e255c">Component</a></li>
+<li>imageAtom&#160;:&#160;<a class="el" href="structCellList_1_1DomainLists.html#a5d50fc436879b6ff4fabf61343fc2a3f">CellList::DomainLists</a></li>
+<li>imageOwner&#160;:&#160;<a class="el" href="structCellList_1_1DomainLists.html#a9a4fe07eafe82e09e340ab699f1d1fe4">CellList::DomainLists</a></li>
+<li>imagesByOwner&#160;:&#160;<a class="el" href="structCellList_1_1DomainLists.html#aa163d2faff5c7f8bd7a5978d8efe6853">CellList::DomainLists</a></li>
+<li>imageShift&#160;:&#160;<a class="el" href="structCellList_1_1DomainLists.html#a8e31d3baa0a4a3d84dd85c4365eead7d">CellList::DomainLists</a></li>
+<li>imposeChemicalPotentials()&#160;:&#160;<a class="el" href="structSystem.html#ab98f23efdd8625270e44703f9cd60f51">System</a></li>
+<li>imposedLogFugacities()&#160;:&#160;<a class="el" href="structSystem.html#ab92edec92002aee538d6ade37a98ddff">System</a></li>
+<li>inCageColumn()&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy.html#a568076b14ee5fdd01ff85c28a5cd928a">DynamicallyCorrectedTSTFreeEnergy</a></li>
+<li>inconsistencyWith()&#160;:&#160;<a class="el" href="structDcTSTCageLattice.html#a6be577b9815fb51f5f29cd149ba5f499">DcTSTCageLattice</a></li>
+<li>inertiaVector&#160;:&#160;<a class="el" href="structComponent.html#a0203b634c556adb6f461e56b4ccc3af1">Component</a>, <a class="el" href="structFragment.html#a3cb368c75e0dbeeced0cb57d24005f00">Fragment</a></li>
+<li>influence&#160;:&#160;<a class="el" href="structSpatialDecompositionForceEngine_1_1Timings.html#abe48d916a77fd70f9663c718b2a68d18">SpatialDecompositionForceEngine::Timings</a></li>
+<li>influenceAt()&#160;:&#160;<a class="el" href="classPPPM.html#ac968b5bacaa4b175967e5d984c5d5e39">PPPM</a></li>
+<li>influenceFunctionOutdated()&#160;:&#160;<a class="el" href="classPPPM.html#a74fec8057d9e2dda93d799e8a8497e86">PPPM</a></li>
+<li>initialize()&#160;:&#160;<a class="el" href="classDeviceMesh.html#a34f06f48abc18c9ec7abf554dc2e47d7">DeviceMesh</a>, <a class="el" href="classDeviceResident.html#ab37d5692373c3610ab79a4e6b0041049">DeviceResident</a>, <a class="el" href="classForceEngine.html#af64f366431c60b26d84e91f60eb33f7d">ForceEngine</a>, <a class="el" href="structMolecularDynamics.html#abe2bd7b225b9efe7fa7484b67c5ec7bd">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#ad4907e8c32b16757e66040e63dd136e5">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#aea003b8124302ca410cdad1caf4962f3">MonteCarloTransitionMatrix</a>, <a class="el" href="classPPPM.html#af8a72b5f6ab8d3d87cf31f56bc9a1870">PPPM</a>, <a class="el" href="structReplicaRoundTrips.html#aa6db09da8d1bccb3b6077b366abecf7f">ReplicaRoundTrips</a>, <a class="el" href="classSpatialDecompositionForceEngine.html#a42d707ecf25e94bbdb26cb0f5a550684">SpatialDecompositionForceEngine</a>, <a class="el" href="structThermostat.html#a5911a729d2c24011148809df03e87f1b">Thermostat</a>, <a class="el" href="structTransitionMatrix.html#a9a2b98bec1b4fd7c7776a564c372f469">TransitionMatrix</a></li>
+<li>initializeAutomaticCutOff()&#160;:&#160;<a class="el" href="structForceField.html#aaaae38b985b372ead176c181bfb09bbf">ForceField</a></li>
 <li>initializeEwaldParameters()&#160;:&#160;<a class="el" href="structForceField.html#af431507e3f22b5e17a16fef89425e1af">ForceField</a></li>
+<li>initializeGroupData()&#160;:&#160;<a class="el" href="structSystem.html#aa9e6570ebcfb5aed203707f9eee7a0c6">System</a></li>
+<li>initializeMoleculeProperties()&#160;:&#160;<a class="el" href="structSystem.html#ab27d9eca1d757ec2a925f52ccc50a6f1">System</a></li>
+<li>initializeReplicas()&#160;:&#160;<a class="el" href="structReweightedHistogram.html#a755898b7d516c08012718a06e5d53c3e">ReweightedHistogram</a></li>
+<li>initializeWalkers()&#160;:&#160;<a class="el" href="structParallelTMMC.html#a30959993d7e8e767129045e680f7dc3a">ParallelTMMC</a></li>
 <li>initialNumberOfMolecules&#160;:&#160;<a class="el" href="structComponent.html#a185c14114d569e02eb4b493588e93521">Component</a></li>
+<li>initialVelocities&#160;:&#160;<a class="el" href="structSystem.html#abb6627ba23d6ad040e353e648b169399">System</a></li>
+<li>inPeriodicWindow()&#160;:&#160;<a class="el" href="structDcTSTBarrier.html#a4b542aad79c14f30ba9935ca6a0a22ef">DcTSTBarrier</a></li>
+<li>inPlaneU&#160;:&#160;<a class="el" href="structDcTSTBarrier.html#a19f9fc4896737a28bc2b80c6263bbd06">DcTSTBarrier</a></li>
+<li>inPlaneV&#160;:&#160;<a class="el" href="structDcTSTBarrier.html#a87ea5ef2dc04fecd58a4986cf78eb14e">DcTSTBarrier</a></li>
 <li>InputReader()&#160;:&#160;<a class="el" href="structInputReader.html#a24b1a9b2837fe01dd9fccb2f81c50270">InputReader</a></li>
 <li>inputString&#160;:&#160;<a class="el" href="structInputReader.html#a41eda75f00d9415d2e775501ce9808af">InputReader</a></li>
+<li>insertAtomTags()&#160;:&#160;<a class="el" href="structSystem.html#a9ba6905f22376bc1c7202708907812f8">System</a></li>
+<li>instanceMolecule&#160;:&#160;<a class="el" href="structBondedTopology.html#ab282f75109af7df85b20b3c4d197e5c7">BondedTopology</a></li>
+<li>integrated&#160;:&#160;<a class="el" href="structRelaxationTimeEstimates.html#ab558eb636f7bcf6757ada791c0f9663c">RelaxationTimeEstimates</a></li>
+<li>integratedTimeSum&#160;:&#160;<a class="el" href="structDcTSTTransmissionAccumulator.html#aa06f4f2e9a8b084f2136a666f632a81d">DcTSTTransmissionAccumulator</a></li>
+<li>integration()&#160;:&#160;<a class="el" href="structIntegratorsCPUTime.html#a9842e4685aff6a41680ce7adbf9d5ef6">IntegratorsCPUTime</a></li>
+<li>integratorsCPUTimePerReplica&#160;:&#160;<a class="el" href="structParallelTemperingMolecularDynamics.html#a5512a966a94590f59ef8fa612598b438">ParallelTemperingMolecularDynamics</a></li>
+<li>internalDistanceSquared&#160;:&#160;<a class="el" href="structPropertyMoleculeBackbone_1_1Averages.html#a3ea55c0b326dbe7de48885b0b13dfb22">PropertyMoleculeBackbone::Averages</a></li>
+<li>interpolate()&#160;:&#160;<a class="el" href="structEwaldRealSpaceTable.html#ac5ec3112c1f5deb4de8e09e1bc3401bc">EwaldRealSpaceTable</a>, <a class="el" href="structInterpolationEnergyGrid.html#a5cf1922aff9d064d231f2e74b7abb894">InterpolationEnergyGrid</a>, <a class="el" href="classPPPM.html#a00ee8e600b698b18a82749b52f945125">PPPM</a></li>
+<li>interpolationOrder&#160;:&#160;<a class="el" href="structSpatialDecompositionSettings.html#a5e2fa18141eccabb1ad09e58cd9b9718">SpatialDecompositionSettings</a></li>
+<li>intra14ChargeChargeScaling&#160;:&#160;<a class="el" href="structComponent.html#ae98db36cbffd5196e55cad753b89766b">Component</a></li>
+<li>intra14VanDerWaalsScaling&#160;:&#160;<a class="el" href="structComponent.html#ae5fb50db4c13499da70220714900d6cf">Component</a></li>
 <li>intraCoul&#160;:&#160;<a class="el" href="structRunningEnergy.html#a30b1ec533ad027497b2d4d9bed936ddd">RunningEnergy</a></li>
-<li>intraCoulomb&#160;:&#160;<a class="el" href="structFramework.html#a423032cb355899ebf9f1372ecf3994c7">Framework</a></li>
-<li>intraMolecularPotentials&#160;:&#160;<a class="el" href="structComponent.html#a02900c0e4936214aabbacda286cff056">Component</a></li>
-<li>intraVDW&#160;:&#160;<a class="el" href="structFramework.html#a64784c841a5a4feba2cdb6b38e8a8a8f">Framework</a>, <a class="el" href="structRunningEnergy.html#a6e4b1176212f678c23bd5bc7f8d3d3af">RunningEnergy</a></li>
-<li>inverseInertiaVector&#160;:&#160;<a class="el" href="structComponent.html#a968417688263e19e11c6ebafb80d54c0">Component</a></li>
+<li>intraCoulombScalingEnergy()&#160;:&#160;<a class="el" href="structSystem.html#a731622a660a5cfacf36a811323a38866">System</a></li>
+<li>intramolecularBonds&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1NetworkStatistics.html#a474693ddbadfe4709f4cbd0509b8f31a">PolymerLinkTable::NetworkStatistics</a></li>
+<li>intraMolecularImageShifts&#160;:&#160;<a class="el" href="structFramework.html#a786f8ab99b70231fcc9c2ad617390fac">Framework</a></li>
+<li>intraMolecularPotentials&#160;:&#160;<a class="el" href="structComponent.html#a02900c0e4936214aabbacda286cff056">Component</a>, <a class="el" href="structFramework.html#a5f9bd170a405d47665c53977b4de057a">Framework</a></li>
+<li>intraVDW&#160;:&#160;<a class="el" href="structRunningEnergy.html#a6e4b1176212f678c23bd5bc7f8d3d3af">RunningEnergy</a></li>
+<li>invalidate()&#160;:&#160;<a class="el" href="structMCCellList.html#a55443008eebbd305bab896a446ad6440">MCCellList</a></li>
+<li>inverseCell&#160;:&#160;<a class="el" href="structDcTSTCageLattice.html#a70398a80a0333a0319bbe0acb5f7475e">DcTSTCageLattice</a></li>
+<li>inverseCellAtBuild&#160;:&#160;<a class="el" href="structCellList.html#a0596f616c2c414d5eff4ff13ce19ef0f">CellList</a></li>
+<li>inverseCutOff3&#160;:&#160;<a class="el" href="structLennardJonesSwitching.html#a6185f7412168620eecea8c495224fde1">LennardJonesSwitching</a></li>
+<li>InverseHydrodynamicRadius&#160;:&#160;<a class="el" href="structPropertyMoleculeShape.html#ac2bde830fbd0752e4c8f1392a513274aac69371f861de8875d91508ae104e6f1b">PropertyMoleculeShape</a></li>
+<li>inverseInertiaVector&#160;:&#160;<a class="el" href="structComponent.html#a968417688263e19e11c6ebafb80d54c0">Component</a>, <a class="el" href="structFragment.html#aa15992c14920cb85adffee8c7028a12f">Fragment</a></li>
+<li>inverseSigma2&#160;:&#160;<a class="el" href="structLennardJonesPair.html#a18e6881ec54049406c3bc3e71ed1b857">LennardJonesPair</a></li>
+<li>inverseWidth&#160;:&#160;<a class="el" href="structLennardJonesSwitching.html#a17b8841ef7efeb2412403871acb2ceb0">LennardJonesSwitching</a></li>
 <li>InversionBendPotential()&#160;:&#160;<a class="el" href="structInversionBendPotential.html#aef24f11723c6e56771e40d55a5fe699d">InversionBendPotential</a></li>
-<li>inversionBends&#160;:&#160;<a class="el" href="structFramework.html#ad14b767fd4cd06c6ef204eb4471d7b46">Framework</a></li>
+<li>inverted&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1StereoStatistics.html#a4077cadaeb61f32ae7a2434635b3d39d">PolymerLinkTable::StereoStatistics</a></li>
 <li>invMass&#160;:&#160;<a class="el" href="structMolecule.html#acb1704646872ce5c98ad93cddabd2b08">Molecule</a></li>
+<li>isCurrent()&#160;:&#160;<a class="el" href="structMCCellList.html#a406edf9b7ceef39d67d50abe35f902d9">MCCellList</a></li>
+<li>isEnergy&#160;:&#160;<a class="el" href="structVDWParameters_1_1ParameterMetadata.html#a455486fc6df16c5c8ff214385457aee8">VDWParameters::ParameterMetadata</a></li>
+<li>isExcluded()&#160;:&#160;<a class="el" href="structIntraMolecularExclusions.html#a1f4098a8133be9f869cf1f8913d92997">IntraMolecularExclusions</a></li>
+<li>isExcludedFromPairList()&#160;:&#160;<a class="el" href="structIntraMolecularExclusions.html#a8cdb45111c8b2444280230b9631d2f16">IntraMolecularExclusions</a></li>
 <li>isFractional&#160;:&#160;<a class="el" href="structAtom.html#a514e1bcfdb9e09531756bb77933adf6d">Atom</a></li>
-<li>IsothermalCompressibilityConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a4245d253543ae589f2ed24274c546156">Units</a></li>
+<li>isFramework&#160;:&#160;<a class="el" href="structRigidBodyDofInfo.html#a7dc09f208b8ac37b4781a48852383fcb">RigidBodyDofInfo</a></li>
+<li>isFullyCoupled()&#160;:&#160;<a class="el" href="structAtom.html#ab44553918d9155d63ef00abda5225dcc">Atom</a></li>
+<li>isInsideFixedOrRigidGroup()&#160;:&#160;<a class="el" href="structFramework.html#ae62ec390a980b0edc6672f6911e00203">Framework</a></li>
+<li>isInsideRigidFragment()&#160;:&#160;<a class="el" href="structComponent.html#a39c958f58674ca38acbbbbbe6e5abc7b">Component</a>, <a class="el" href="structFragmentGraph.html#a5f734251741f561fa1a735b22f07e8e0">FragmentGraph</a></li>
+<li>isLennardJonesForm()&#160;:&#160;<a class="el" href="structVDWParameters.html#aa2e8d49c88215210333ae8ff08b4bf85">VDWParameters</a></li>
+<li>isLennardJonesTwelveSix()&#160;:&#160;<a class="el" href="structVDWParameters.html#a6b00c2784153fb8c720feca33b73c17a">VDWParameters</a></li>
+<li>isLinked()&#160;:&#160;<a class="el" href="structCrossLinkTable.html#a3e535b1c9db96f4c7a4147a95162e011">CrossLinkTable</a></li>
+<li>isMixed()&#160;:&#160;<a class="el" href="structFramework.html#a614b80a003ddeb36bd748562b0f66014">Framework</a></li>
+<li>isolatedChargeCorrectionEnergy()&#160;:&#160;<a class="el" href="structSystem.html#aa197bce86e892be65f05b2aad04f4ae2">System</a></li>
+<li>isostericHeat&#160;:&#160;<a class="el" href="structReweightedIsothermPoint.html#af76415e1de019b7746bcc5a07d9430ab">ReweightedIsothermPoint</a></li>
+<li>isParallelRxCFC()&#160;:&#160;<a class="el" href="structReaction.html#a13160a38ca98e43fa30164b6dd2f4fba">Reaction</a></li>
+<li>isRigidBody()&#160;:&#160;<a class="el" href="structFragment.html#aa1f9419fd4d3f0800dcd6ccadab01b59">Fragment</a>, <a class="el" href="structFrameworkGroup.html#a4fc3f79c6f4b1e84e2a7896cc38c609f">FrameworkGroup</a></li>
+<li>isSemiFlexible()&#160;:&#160;<a class="el" href="structComponent.html#a7f9d512d3353be0cc2334ec94e135606">Component</a>, <a class="el" href="structFragmentGraph.html#afb510c7b61cb9947810ec657ccf4927f">FragmentGraph</a></li>
+<li>isSerialRxCFC()&#160;:&#160;<a class="el" href="structReaction.html#a55d9a07d2a7e5894a67bb8cf9198d6f1">Reaction</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

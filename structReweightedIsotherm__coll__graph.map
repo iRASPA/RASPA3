@@ -1,0 +1,7 @@
+<map id="ReweightedIsotherm" name="ReweightedIsotherm">
+<area shape="rect" id="Node000001" title=" " alt="" coords="47,196,205,221"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,93,247,133"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="129,147,129,196,123,196,123,147"/>
+<area shape="rect" id="Node000003" href="$structReweightedIsothermPoint.html" title="One point of a WHAM&#45;reweighted isotherm, after the analysis has run." alt="" coords="31,5,221,31"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="129,44,129,93,123,93,123,44"/>
+</map>

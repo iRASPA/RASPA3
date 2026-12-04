@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -122,15 +122,14 @@ Collaboration diagram for PropertyNumberOfMoleculesEvolution:</div>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
-<tr class="memitem:a58b12b8acfbef0a6b38900dfba3da8ca" id="r_a58b12b8acfbef0a6b38900dfba3da8ca"><td class="memItemLeft" align="right" valign="top"><a id="a58b12b8acfbef0a6b38900dfba3da8ca" name="a58b12b8acfbef0a6b38900dfba3da8ca"></a>
-&#160;</td><td class="memItemRight" valign="bottom"><b>PropertyNumberOfMoleculesEvolution</b> (std::size_t numberOfCycles, std::size_t numberOfComponents, std::size_t sampleEvery, std::optional&lt; std::size_t &gt; writeEvery)</td></tr>
-<tr class="separator:a58b12b8acfbef0a6b38900dfba3da8ca"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a526bfd734bbfe5541ac97c1f19b77f0c" id="r_a526bfd734bbfe5541ac97c1f19b77f0c"><td class="memItemLeft" align="right" valign="top"><a id="a526bfd734bbfe5541ac97c1f19b77f0c" name="a526bfd734bbfe5541ac97c1f19b77f0c"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>PropertyNumberOfMoleculesEvolution</b> (std::size_t numberOfProductionCycles, std::size_t numberOfComponents, std::size_t sampleEvery, std::optional&lt; std::size_t &gt; writeEvery)</td></tr>
+<tr class="separator:a526bfd734bbfe5541ac97c1f19b77f0c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:abf0bda58dd8fd64d6cccd39880ef19a5" id="r_abf0bda58dd8fd64d6cccd39880ef19a5"><td class="memItemLeft" align="right" valign="top"><a id="abf0bda58dd8fd64d6cccd39880ef19a5" name="abf0bda58dd8fd64d6cccd39880ef19a5"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>addSample</b> (std::size_t absoluteCurrentCycle, const std::vector&lt; std::size_t &gt; &amp;numberOfIntegerMoleculesPerComponent)</td></tr>
 <tr class="separator:abf0bda58dd8fd64d6cccd39880ef19a5"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a2d674a458006ad9e009640177efcd219" id="r_a2d674a458006ad9e009640177efcd219"><td class="memItemLeft" align="right" valign="top"><a id="a2d674a458006ad9e009640177efcd219" name="a2d674a458006ad9e009640177efcd219"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (std::size_t systemId, std::size_t absoluteCurrentCycle)</td></tr>
-<tr class="separator:a2d674a458006ad9e009640177efcd219"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa397175b3ad769ae3d7d78eaac4e05f7" id="r_aa397175b3ad769ae3d7d78eaac4e05f7"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyNumberOfMoleculesEvolution.html#aa397175b3ad769ae3d7d78eaac4e05f7">writeOutput</a> (std::size_t systemId, std::size_t absoluteCurrentCycle, bool lastWrite=false)</td></tr>
+<tr class="separator:aa397175b3ad769ae3d7d78eaac4e05f7"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -147,7 +146,7 @@ std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b
 std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>writeEvery</b></td></tr>
 <tr class="separator:ab1fc3817178ca241776c7a096aaf8989"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:afa9bb688802867ccdcc4c20faf461454" id="r_afa9bb688802867ccdcc4c20faf461454"><td class="memItemLeft" align="right" valign="top"><a id="afa9bb688802867ccdcc4c20faf461454" name="afa9bb688802867ccdcc4c20faf461454"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>totalSamples</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>totalSamples</b> {0}</td></tr>
 <tr class="separator:afa9bb688802867ccdcc4c20faf461454"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a161120ecb9a3f4df210aca7f132b356b" id="r_a161120ecb9a3f4df210aca7f132b356b"><td class="memItemLeft" align="right" valign="top"><a id="a161120ecb9a3f4df210aca7f132b356b" name="a161120ecb9a3f4df210aca7f132b356b"></a>
 std::vector&lt; std::vector&lt; std::size_t &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>result</b></td></tr>
@@ -162,6 +161,42 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyNumberOfMoleculesEvolution.html">PropertyNumberOfMoleculesEvolution</a> &amp;hist)</td></tr>
 <tr class="separator:af87319abe5de4ce14d717e1d15799e9b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Function Documentation</h2>
+<a id="aa397175b3ad769ae3d7d78eaac4e05f7" name="aa397175b3ad769ae3d7d78eaac4e05f7"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aa397175b3ad769ae3d7d78eaac4e05f7">&#9670;&#160;</a></span>writeOutput()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void PropertyNumberOfMoleculesEvolution::writeOutput </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>systemId</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>absoluteCurrentCycle</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">bool&#160;</td>
+          <td class="paramname"><em>lastWrite</em> = <code>false</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Writes the samples collected up to 'absoluteCurrentCycle' when it is a multiple of 'writeEvery'; the last write ('lastWrite', with the number of cycles completed) skips that check and writes every collected sample. </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties_time_evolution/<b>number_of_molecules_evolution.ixx</b></li>
 </ul>

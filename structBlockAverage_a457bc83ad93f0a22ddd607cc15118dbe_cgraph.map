@@ -1,0 +1,14 @@
+<map id="BlockAverage::statistics" name="BlockAverage::statistics">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,67,184,92"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html#a31c31d210333226d0ef402f8a77bfaf9" title=" " alt="" coords="232,67,412,92"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="184,77,218,77,218,82,184,82"/>
+<area shape="rect" id="Node000004" href="$structBlockAverage.html#acb2e8efcf3fd1fac611f129ed321f17f" title=" " alt="" coords="466,5,617,31"/>
+<area shape="poly" id="edge6_Node000001_Node000004" title=" " alt="" coords="122,64,172,44,231,27,288,19,346,14,452,12,452,17,346,19,289,24,233,33,174,49,124,69"/>
+<area shape="rect" id="Node000005" href="$structBlockAverage.html#aa36f07f472cb9533104a141e2683afd8" title=" " alt="" coords="460,116,623,141"/>
+<area shape="poly" id="edge7_Node000001_Node000005" title=" " alt="" coords="157,89,232,102,343,114,447,121,446,127,343,119,232,107,156,95"/>
+<area shape="poly" id="edge2_Node000002_Node000002" title=" " alt="" coords="286,68,279,58,283,48,297,42,322,40,352,44,364,53,361,57,350,49,322,45,299,47,286,52,284,58,290,65"/>
+<area shape="rect" id="Node000003" href="$structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3" title=" " alt="" coords="460,67,623,92"/>
+<area shape="poly" id="edge3_Node000002_Node000003" title=" " alt="" coords="412,77,446,77,446,82,412,82"/>
+<area shape="poly" id="edge4_Node000002_Node000004" title=" " alt="" coords="368,64,481,32,483,37,369,69"/>
+<area shape="poly" id="edge5_Node000002_Node000005" title=" " alt="" coords="380,89,471,110,470,116,379,95"/>
+</map>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -123,17 +123,26 @@ Public Member Functions</h2></td></tr>
 <tr class="memdesc:a339f530f5d85e1feb9eeaf8f66388503"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constructs an <a class="el" href="structAtom.html" title="Represents an atom in the simulation system.">Atom</a> with lambda-dependent scaling.  <br /></td></tr>
 <tr class="separator:a339f530f5d85e1feb9eeaf8f66388503"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a12edd9a06ce7e1de712294fe60f31c35" id="r_a12edd9a06ce7e1de712294fe60f31c35"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#a12edd9a06ce7e1de712294fe60f31c35">setScaling</a> (double lambda)</td></tr>
-<tr class="memdesc:a12edd9a06ce7e1de712294fe60f31c35"><td class="mdescLeft">&#160;</td><td class="mdescRight">Sets the scaling factors based on lambda.  <br /></td></tr>
+<tr class="memdesc:a12edd9a06ce7e1de712294fe60f31c35"><td class="mdescLeft">&#160;</td><td class="mdescRight">Sets the scaling factors based on lambda; flags are left untouched.  <br /></td></tr>
 <tr class="separator:a12edd9a06ce7e1de712294fe60f31c35"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ae330edb90a127ffe2d9da329d59f6b99" id="r_ae330edb90a127ffe2d9da329d59f6b99"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#ae330edb90a127ffe2d9da329d59f6b99">setScalingFullyOn</a> ()</td></tr>
-<tr class="memdesc:ae330edb90a127ffe2d9da329d59f6b99"><td class="mdescLeft">&#160;</td><td class="mdescRight">Fully activates scaling factors.  <br /></td></tr>
-<tr class="separator:ae330edb90a127ffe2d9da329d59f6b99"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a7b4162f6e202ba02e1b5009e826785eb" id="r_a7b4162f6e202ba02e1b5009e826785eb"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#a7b4162f6e202ba02e1b5009e826785eb">setScalingFullyOff</a> ()</td></tr>
-<tr class="memdesc:a7b4162f6e202ba02e1b5009e826785eb"><td class="mdescLeft">&#160;</td><td class="mdescRight">Fully deactivates scaling factors.  <br /></td></tr>
-<tr class="separator:a7b4162f6e202ba02e1b5009e826785eb"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab23ef53928d46f89412819865d200d77" id="r_ab23ef53928d46f89412819865d200d77"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#ab23ef53928d46f89412819865d200d77">setScalingToInteger</a> ()</td></tr>
-<tr class="memdesc:ab23ef53928d46f89412819865d200d77"><td class="mdescLeft">&#160;</td><td class="mdescRight">Sets scaling factors to integer values.  <br /></td></tr>
+<tr class="memdesc:ab23ef53928d46f89412819865d200d77"><td class="mdescLeft">&#160;</td><td class="mdescRight">Transition to the integer state.  <br /></td></tr>
 <tr class="separator:ab23ef53928d46f89412819865d200d77"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aaaad572908e3c285d268c6d046d4ccbe" id="r_aaaad572908e3c285d268c6d046d4ccbe"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#aaaad572908e3c285d268c6d046d4ccbe">setScalingToFractional</a> (double lambda, std::uint8_t dUdlambdaGroupId)</td></tr>
+<tr class="memdesc:aaaad572908e3c285d268c6d046d4ccbe"><td class="mdescLeft">&#160;</td><td class="mdescRight">Transition to the active-fractional state at the given lambda.  <br /></td></tr>
+<tr class="separator:aaaad572908e3c285d268c6d046d4ccbe"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a00416319fecc2446e5e777b046fe6427" id="r_a00416319fecc2446e5e777b046fe6427"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#a00416319fecc2446e5e777b046fe6427">setScalingToFractional</a> (double lambda)</td></tr>
+<tr class="memdesc:a00416319fecc2446e5e777b046fe6427"><td class="mdescLeft">&#160;</td><td class="mdescRight">Transition to the active-fractional state, preserving the dU/dlambda tag.  <br /></td></tr>
+<tr class="separator:a00416319fecc2446e5e777b046fe6427"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a100b6950bea2dc2efd37a5d512057a19" id="r_a100b6950bea2dc2efd37a5d512057a19"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#a100b6950bea2dc2efd37a5d512057a19">setScalingToInactiveFractional</a> ()</td></tr>
+<tr class="memdesc:a100b6950bea2dc2efd37a5d512057a19"><td class="mdescLeft">&#160;</td><td class="mdescRight">Transition to the inactive-fractional state.  <br /></td></tr>
+<tr class="separator:a100b6950bea2dc2efd37a5d512057a19"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aec135929b061456d83c5b8b7e035f321" id="r_aec135929b061456d83c5b8b7e035f321"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#aec135929b061456d83c5b8b7e035f321">setScalingOff</a> ()</td></tr>
+<tr class="memdesc:aec135929b061456d83c5b8b7e035f321"><td class="mdescLeft">&#160;</td><td class="mdescRight">Transition to the switched-off state.  <br /></td></tr>
+<tr class="separator:aec135929b061456d83c5b8b7e035f321"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab44553918d9155d63ef00abda5225dcc" id="r_ab44553918d9155d63ef00abda5225dcc"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#ab44553918d9155d63ef00abda5225dcc">isFullyCoupled</a> () const</td></tr>
+<tr class="memdesc:ab44553918d9155d63ef00abda5225dcc"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether the atom is in the integer state (fully coupled, not fractional).  <br /></td></tr>
+<tr class="separator:ab44553918d9155d63ef00abda5225dcc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a8a9844a3ebd954c379f280af41a0ec6d" id="r_a8a9844a3ebd954c379f280af41a0ec6d"><td class="memItemLeft" align="right" valign="top">std::string&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structAtom.html#a8a9844a3ebd954c379f280af41a0ec6d">repr</a> () const</td></tr>
 <tr class="memdesc:a8a9844a3ebd954c379f280af41a0ec6d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns a string representation of the <a class="el" href="structAtom.html" title="Represents an atom in the simulation system.">Atom</a>.  <br /></td></tr>
 <tr class="separator:a8a9844a3ebd954c379f280af41a0ec6d"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -144,16 +153,8 @@ Public Attributes</h2></td></tr>
 double3&#160;</td><td class="memItemRight" valign="bottom"><b>position</b></td></tr>
 <tr class="memdesc:ad2db0ee7efe8f440dbbf39b57711d32e"><td class="mdescLeft">&#160;</td><td class="mdescRight">The position of the atom in 3D space. <br /></td></tr>
 <tr class="separator:ad2db0ee7efe8f440dbbf39b57711d32e"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a9224657c3bf70b298905cd2170dbeff4" id="r_a9224657c3bf70b298905cd2170dbeff4"><td class="memItemLeft" align="right" valign="top"><a id="a9224657c3bf70b298905cd2170dbeff4" name="a9224657c3bf70b298905cd2170dbeff4"></a>
-double3&#160;</td><td class="memItemRight" valign="bottom"><b>velocity</b> {}</td></tr>
-<tr class="memdesc:a9224657c3bf70b298905cd2170dbeff4"><td class="mdescLeft">&#160;</td><td class="mdescRight">The velocity of the atom. <br /></td></tr>
-<tr class="separator:a9224657c3bf70b298905cd2170dbeff4"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aeb8d8772382196cdc4697ed58d64912f" id="r_aeb8d8772382196cdc4697ed58d64912f"><td class="memItemLeft" align="right" valign="top"><a id="aeb8d8772382196cdc4697ed58d64912f" name="aeb8d8772382196cdc4697ed58d64912f"></a>
-double3&#160;</td><td class="memItemRight" valign="bottom"><b>gradient</b> {}</td></tr>
-<tr class="memdesc:aeb8d8772382196cdc4697ed58d64912f"><td class="mdescLeft">&#160;</td><td class="mdescRight">The gradient acting on the atom. <br /></td></tr>
-<tr class="separator:aeb8d8772382196cdc4697ed58d64912f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ab7fa10034d4d2a16b5288fd58430155f" id="r_ab7fa10034d4d2a16b5288fd58430155f"><td class="memItemLeft" align="right" valign="top"><a id="ab7fa10034d4d2a16b5288fd58430155f" name="ab7fa10034d4d2a16b5288fd58430155f"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>charge</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>charge</b> {0.0}</td></tr>
 <tr class="memdesc:ab7fa10034d4d2a16b5288fd58430155f"><td class="mdescLeft">&#160;</td><td class="mdescRight">The electric charge of the atom. <br /></td></tr>
 <tr class="separator:ab7fa10034d4d2a16b5288fd58430155f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aeedceee21f5bff240a2545d8b77e8450" id="r_aeedceee21f5bff240a2545d8b77e8450"><td class="memItemLeft" align="right" valign="top"><a id="aeedceee21f5bff240a2545d8b77e8450" name="aeedceee21f5bff240a2545d8b77e8450"></a>
@@ -177,11 +178,11 @@ std::uint8_t&#160;</td><td class="memItemRight" valign="bottom"><b>componentId</
 <tr class="memdesc:a94ccc2d868f5aeed7d5fe0661e100cd6"><td class="mdescLeft">&#160;</td><td class="mdescRight"><a class="el" href="structComponent.html" title="Represents a component within the simulation system.">Component</a> identifier within the system. <br /></td></tr>
 <tr class="separator:a94ccc2d868f5aeed7d5fe0661e100cd6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac1aa11fec4079c797fa1e14b6a0573ec" id="r_ac1aa11fec4079c797fa1e14b6a0573ec"><td class="memItemLeft" align="right" valign="top"><a id="ac1aa11fec4079c797fa1e14b6a0573ec" name="ac1aa11fec4079c797fa1e14b6a0573ec"></a>
-std::uint8_t&#160;</td><td class="memItemRight" valign="bottom"><b>groupId</b>: 4</td></tr>
-<tr class="memdesc:ac1aa11fec4079c797fa1e14b6a0573ec"><td class="mdescLeft">&#160;</td><td class="mdescRight">Group identifier, defaults to false. <br /></td></tr>
+std::uint8_t&#160;</td><td class="memItemRight" valign="bottom"><b>groupId</b>: 4 {0}</td></tr>
+<tr class="memdesc:ac1aa11fec4079c797fa1e14b6a0573ec"><td class="mdescLeft">&#160;</td><td class="mdescRight">1-based dU/dlambda group id (0 = not tracked). <br /></td></tr>
 <tr class="separator:ac1aa11fec4079c797fa1e14b6a0573ec"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a514e1bcfdb9e09531756bb77933adf6d" id="r_a514e1bcfdb9e09531756bb77933adf6d"><td class="memItemLeft" align="right" valign="top"><a id="a514e1bcfdb9e09531756bb77933adf6d" name="a514e1bcfdb9e09531756bb77933adf6d"></a>
-std::uint8_t&#160;</td><td class="memItemRight" valign="bottom"><b>isFractional</b>: 4</td></tr>
+std::uint8_t&#160;</td><td class="memItemRight" valign="bottom"><b>isFractional</b>: 4 {0}</td></tr>
 <tr class="memdesc:a514e1bcfdb9e09531756bb77933adf6d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Fractional or not, defaults to false. <br /></td></tr>
 <tr class="separator:a514e1bcfdb9e09531756bb77933adf6d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
@@ -202,7 +203,8 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock"><p>Represents an atom in the simulation system. </p>
-<p>The <a class="el" href="structAtom.html" title="Represents an atom in the simulation system.">Atom</a> struct encapsulates the properties and behaviors of an individual atom within the simulation. It includes positional data, velocity, gradient, charge, scaling factors for van der Waals and Coulomb interactions, and identifiers for molecule, type, component, and group associations. The struct provides constructors for initializing atoms and methods to adjust scaling parameters dynamically. <a class="el" href="structAtom.html" title="Represents an atom in the simulation system.">Atom</a> class type should have exactly a size of 128 bytes (4 times double4). </p>
+<p>The <a class="el" href="structAtom.html" title="Represents an atom in the simulation system.">Atom</a> struct encapsulates the properties and behaviors of an individual atom within the simulation. It includes positional data, velocity, gradient, charge, scaling factors for van der Waals and Coulomb interactions, and identifiers for molecule, type, component, and group associations. The struct provides constructors for initializing atoms and methods to adjust scaling parameters dynamically.</p>
+<p>The struct holds only the "hot" per-atom fields that are read in the energy inner loops. The "cold" per-atom molecular-dynamics fields (velocity and gradient) live in the parallel <a class="el" href="structAtomDynamics.html" title="Cold per-atom molecular-dynamics fields, stored parallel to Atom.">AtomDynamics</a> array; see atom_dynamics.ixx. <a class="el" href="structAtom.html" title="Represents an atom in the simulation system.">Atom</a> is exactly 64 bytes (2 times double4) so an atom fits in a single cache line and the energy loops touch only the bytes they need. </p>
 </div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
 <a id="a08bce8e02378489d3f1d3f4bafbe5bca" name="a08bce8e02378489d3f1d3f4bafbe5bca"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a08bce8e02378489d3f1d3f4bafbe5bca">&#9670;&#160;</a></span>Atom() <span class="overload">[1/3]</span></h2>
@@ -414,6 +416,34 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 </div>
 </div>
 <h2 class="groupheader">Member Function Documentation</h2>
+<a id="ab44553918d9155d63ef00abda5225dcc" name="ab44553918d9155d63ef00abda5225dcc"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab44553918d9155d63ef00abda5225dcc">&#9670;&#160;</a></span>isFullyCoupled()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool Atom::isFullyCoupled </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Whether the atom is in the integer state (fully coupled, not fractional). </p>
+<p>The framework interpolation grids store the unscaled (lambda = 1) energies, so only atoms in this state may be read from a grid. A fractional atom at any lambda and a switched-off atom (scaling 0, not fractional) must be evaluated by pairs so that their scaling is applied. </p>
+
+</div>
+</div>
 <a id="a8a9844a3ebd954c379f280af41a0ec6d" name="a8a9844a3ebd954c379f280af41a0ec6d"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a8a9844a3ebd954c379f280af41a0ec6d">&#9670;&#160;</a></span>repr()</h2>
 
@@ -467,19 +497,31 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 </table>
 </div><div class="memdoc">
 
-<p>Sets the scaling factors based on lambda. </p>
-<p>Adjusts the scaling factors for van der Waals and Coulomb interactions linearly based on the provided lambda value. Scaling for van der Waals is active from 0 to 0.5, and Coulomb scaling is active from 0.5 to 1.0.</p>
+<p>Sets the scaling factors based on lambda; flags are left untouched. </p>
+<p>Adjusts the scaling factors for van der Waals and Coulomb interactions using the staged schedule (VDW switches on for lambda in [0, 0.5], Coulomb in [0.5, 1]). Use this for lambda-changes on atoms whose groupId/isFractional state is already correct.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">lambda</td><td>The scaling parameter. </td></tr>
   </table>
   </dd>
 </dl>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structAtom_a12edd9a06ce7e1de712294fe60f31c35_icgraph.png" border="0" usemap="#astructAtom_a12edd9a06ce7e1de712294fe60f31c35_icgraph" alt=""/></div>
+<map name="astructAtom_a12edd9a06ce7e1de712294fe60f31c35_icgraph" id="astructAtom_a12edd9a06ce7e1de712294fe60f31c35_icgraph">
+<area shape="rect" title="Sets the scaling factors based on lambda; flags are left untouched." alt="" coords="264,31,396,56"/>
+<area shape="rect" href="structAtom.html#a00416319fecc2446e5e777b046fe6427" title="Transition to the active&#45;fractional state, preserving the dU/dlambda tag." alt="" coords="5,5,216,31"/>
+<area shape="poly" title=" " alt="" coords="250,37,216,33,217,28,251,32"/>
+<area shape="rect" href="structAtom.html#aaaad572908e3c285d268c6d046d4ccbe" title="Transition to the active&#45;fractional state at the given lambda." alt="" coords="5,55,216,80"/>
+<area shape="poly" title=" " alt="" coords="251,55,217,58,216,53,250,49"/>
+</map>
+</div>
 
 </div>
 </div>
-<a id="a7b4162f6e202ba02e1b5009e826785eb" name="a7b4162f6e202ba02e1b5009e826785eb"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a7b4162f6e202ba02e1b5009e826785eb">&#9670;&#160;</a></span>setScalingFullyOff()</h2>
+<a id="aec135929b061456d83c5b8b7e035f321" name="aec135929b061456d83c5b8b7e035f321"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aec135929b061456d83c5b8b7e035f321">&#9670;&#160;</a></span>setScalingOff()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -488,7 +530,7 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
   <td class="mlabels-left">
       <table class="memname">
         <tr>
-          <td class="memname">void Atom::setScalingFullyOff </td>
+          <td class="memname">void Atom::setScalingOff </td>
           <td>(</td>
           <td class="paramname"></td><td>)</td>
           <td></td>
@@ -501,13 +543,13 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 </table>
 </div><div class="memdoc">
 
-<p>Fully deactivates scaling factors. </p>
-<p>Sets both van der Waals and Coulomb scaling factors to 0.0, fully deactivating the interactions. </p>
+<p>Transition to the switched-off state. </p>
+<p>Decouples the atom completely (scaling 0), removes the dU/dlambda tag, and clears the fractional marker. Used for molecules leaving the system (e.g. an integer molecule being transferred out of a Gibbs box, or a fractional pair being deleted). </p>
 
 </div>
 </div>
-<a id="ae330edb90a127ffe2d9da329d59f6b99" name="ae330edb90a127ffe2d9da329d59f6b99"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#ae330edb90a127ffe2d9da329d59f6b99">&#9670;&#160;</a></span>setScalingFullyOn()</h2>
+<a id="a00416319fecc2446e5e777b046fe6427" name="a00416319fecc2446e5e777b046fe6427"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a00416319fecc2446e5e777b046fe6427">&#9670;&#160;</a></span>setScalingToFractional() <span class="overload">[1/2]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -516,7 +558,108 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
   <td class="mlabels-left">
       <table class="memname">
         <tr>
-          <td class="memname">void Atom::setScalingFullyOn </td>
+          <td class="memname">void Atom::setScalingToFractional </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>lambda</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Transition to the active-fractional state, preserving the dU/dlambda tag. </p>
+<p>Applies the staged scaling schedule and marks the atom fractional. The groupId is left untouched for code that manages per-slot dU/dlambda tags separately (e.g. reaction fractional molecules).</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">lambda</td><td>The coupling parameter. </td></tr>
+  </table>
+  </dd>
+</dl>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structAtom_a00416319fecc2446e5e777b046fe6427_cgraph.png" border="0" usemap="#astructAtom_a00416319fecc2446e5e777b046fe6427_cgraph" alt=""/></div>
+<map name="astructAtom_a00416319fecc2446e5e777b046fe6427_cgraph" id="astructAtom_a00416319fecc2446e5e777b046fe6427_cgraph">
+<area shape="rect" title="Transition to the active&#45;fractional state, preserving the dU/dlambda tag." alt="" coords="5,5,216,31"/>
+<area shape="rect" href="structAtom.html#a12edd9a06ce7e1de712294fe60f31c35" title="Sets the scaling factors based on lambda; flags are left untouched." alt="" coords="264,5,396,31"/>
+<area shape="poly" title=" " alt="" coords="217,15,250,15,250,21,217,21"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="aaaad572908e3c285d268c6d046d4ccbe" name="aaaad572908e3c285d268c6d046d4ccbe"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aaaad572908e3c285d268c6d046d4ccbe">&#9670;&#160;</a></span>setScalingToFractional() <span class="overload">[2/2]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void Atom::setScalingToFractional </td>
+          <td>(</td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>lambda</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::uint8_t&#160;</td>
+          <td class="paramname"><em>dUdlambdaGroupId</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Transition to the active-fractional state at the given lambda. </p>
+<p>Applies the staged scaling schedule, tags the atom with the 1-based dU/dlambda group of its lambda coordinate (0 disables tracking), and marks it fractional.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">lambda</td><td>The coupling parameter. </td></tr>
+    <tr><td class="paramname">dUdlambdaGroupId</td><td>The 1-based dU/dlambda group id (0 means no tracking). </td></tr>
+  </table>
+  </dd>
+</dl>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structAtom_aaaad572908e3c285d268c6d046d4ccbe_cgraph.png" border="0" usemap="#astructAtom_aaaad572908e3c285d268c6d046d4ccbe_cgraph" alt=""/></div>
+<map name="astructAtom_aaaad572908e3c285d268c6d046d4ccbe_cgraph" id="astructAtom_aaaad572908e3c285d268c6d046d4ccbe_cgraph">
+<area shape="rect" title="Transition to the active&#45;fractional state at the given lambda." alt="" coords="5,5,216,31"/>
+<area shape="rect" href="structAtom.html#a12edd9a06ce7e1de712294fe60f31c35" title="Sets the scaling factors based on lambda; flags are left untouched." alt="" coords="264,5,396,31"/>
+<area shape="poly" title=" " alt="" coords="217,15,250,15,250,21,217,21"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a100b6950bea2dc2efd37a5d512057a19" name="a100b6950bea2dc2efd37a5d512057a19"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a100b6950bea2dc2efd37a5d512057a19">&#9670;&#160;</a></span>setScalingToInactiveFractional()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void Atom::setScalingToInactiveFractional </td>
           <td>(</td>
           <td class="paramname"></td><td>)</td>
           <td></td>
@@ -529,8 +672,8 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 </table>
 </div><div class="memdoc">
 
-<p>Fully activates scaling factors. </p>
-<p>Sets both van der Waals and Coulomb scaling factors to 1.0, fully activating the interactions. </p>
+<p>Transition to the inactive-fractional state. </p>
+<p>Decouples the atom completely (scaling 0) and removes the dU/dlambda tag, but keeps the fractional marker: the atom remains a (parked) fractional slot, e.g. a fractional molecule at lambda = 0 that is about to be deleted or that belongs to the inactive Gibbs box. </p>
 
 </div>
 </div>
@@ -557,8 +700,8 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 </table>
 </div><div class="memdoc">
 
-<p>Sets scaling factors to integer values. </p>
-<p>Sets both van der Waals and Coulomb scaling factors to 1.0 and resets the group ID to 0. </p>
+<p>Transition to the integer state. </p>
+<p>Fully couples the atom (scaling 1), removes the dU/dlambda tag, and clears the fractional marker. </p>
 
 </div>
 </div>

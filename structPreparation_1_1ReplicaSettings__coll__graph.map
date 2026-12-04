@@ -1,0 +1,7 @@
+<map id="Preparation::ReplicaSettings" name="Preparation::ReplicaSettings">
+<area shape="rect" id="Node000001" title="The settings of the preparation of the replicas of one system." alt="" coords="114,108,321,133"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,200,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="125,39,170,82,202,106,198,110,166,86,121,43"/>
+<area shape="rect" id="Node000003" href="$structPreparation_1_1IdealGasSettings.html" title=" " alt="" coords="225,5,439,31"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="328,45,319,66,305,86,285,100,263,110,261,105,282,96,301,82,314,64,323,43"/>
+</map>

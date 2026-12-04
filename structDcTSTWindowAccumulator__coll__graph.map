@@ -1,0 +1,8 @@
+<map id="DcTSTWindowAccumulator" name="DcTSTWindowAccumulator">
+<area shape="rect" id="Node000001" title="Per&#45;window accumulators." alt="" coords="44,229,241,255"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="241,110,415,150"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="286,159,164,231,161,227,283,155"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,5,171,31"/>
+<area shape="poly" id="edge3_Node000001_Node000003" title=" " alt="" coords="83,44,75,101,75,134,82,166,104,201,130,227,126,231,100,204,78,168,70,135,69,101,78,44"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="127,34,288,107,286,112,125,39"/>
+</map>

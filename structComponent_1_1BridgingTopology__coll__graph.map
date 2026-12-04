@@ -1,0 +1,16 @@
+<map id="Component::BridgingTopology" name="Component::BridgingTopology">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1089,97,1307,122"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="655,61,845,101"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="860,85,1089,100,1089,105,859,91"/>
+<area shape="rect" id="Node000003" href="$structComponent_1_1BridgingTopology_1_1Unit.html" title=" " alt="" coords="313,61,531,101"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="545,79,654,79,654,84,545,84"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="5,39,192,65"/>
+<area shape="poly" id="edge4_Node000001_Node000004" title=" " alt="" coords="206,42,216,41,289,41,508,37,680,30,762,30,850,35,949,47,1066,67,1117,79,1163,94,1161,99,1116,85,1065,72,949,52,850,40,762,35,680,35,509,42,289,47,216,47,206,47"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="206,59,313,69,313,74,206,64"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="666,125,834,165"/>
+<area shape="poly" id="edge5_Node000001_Node000005" title=" " alt="" coords="848,136,1065,119,1089,117,1089,122,1066,124,848,141"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="345,125,499,165"/>
+<area shape="poly" id="edge6_Node000005_Node000006" title=" " alt="" coords="513,143,666,143,666,148,513,148"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="675,190,825,215"/>
+<area shape="poly" id="edge7_Node000001_Node000007" title=" " alt="" coords="838,192,947,178,1065,155,1119,138,1166,120,1168,125,1121,143,1066,160,948,183,839,198"/>
+</map>

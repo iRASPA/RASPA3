@@ -1,4 +1,5 @@
 var searchData=
 [
-  ['dudlambda_0',['dudlambda',['../classraspalib_1_1energy__factor_1_1EnergyFactor.html#ae3572be5e0f316805cfe56f7707f268d',1,'raspalib::energy_factor::EnergyFactor']]]
+  ['raspalib_0',['RASPALIB',['../index.html',1,'']]],
+  ['raspalib_3a_3apolymer_5fchains_1',['polymer_chains',['../namespaceraspalib_1_1polymer__chains.html',1,'raspalib']]]
 ];

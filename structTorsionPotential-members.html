@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -108,12 +108,14 @@ $(document).ready(function(){initNavTree('structTorsionPotential.html',''); init
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>calculateEnergy</b>(const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posc, const double3 &amp;posD) const (defined in <a class="el" href="structTorsionPotential.html">TorsionPotential</a>)</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structTorsionPotential.html#abcae70b70d758f85b27bf2089d2af5e8">definitionForString</a></td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"><span class="mlabel">inline</span><span class="mlabel">static</span></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structTorsionPotential.html#a17bcf52692f6664281ea75a9b427b521">identifiers</a></td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structTorsionPotential.html#a77e76347bf60b738ee01b5669f007c21">numberOfTorsionParameters</a></td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"><span class="mlabel">inline</span><span class="mlabel">static</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structTorsionPotential.html#a13a3e427fee3e54537a7a3e16efbed90">numberOfTorsionParameters</a></td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"><span class="mlabel">inline</span><span class="mlabel">static</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&lt;&lt;</b> (defined in <a class="el" href="structTorsionPotential.html">TorsionPotential</a>)</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator==</b>(TorsionPotential const &amp;) const =default (defined in <a class="el" href="structTorsionPotential.html">TorsionPotential</a>)</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structTorsionPotential.html">TorsionPotential</a>)</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structTorsionPotential.html#ad3f6122282c04c8ed4caddd97bb2b760">parameters</a></td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structTorsionPotential.html#a7cf5cb73e440e8ab2a3872d3e9dc6247">print</a>() const</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>potentialEnergyGradientStrain</b>(const double3 &amp;posA, const double3 &amp;posB, const double3 &amp;posC, const double3 &amp;posD) const (defined in <a class="el" href="structTorsionPotential.html">TorsionPotential</a>)</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structTorsionPotential.html#a7cf5cb73e440e8ab2a3872d3e9dc6247">print</a>() const</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structTorsionPotential.html#aef4dab03b09701e19b7c9accea3d94ec">scaleEnergy</a>(double factor)</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structTorsionPotential.html#aea985e8aa33333acf9445abfcb8d31cb">TorsionPotential</a>()</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>TorsionPotential</b>(std::array&lt; std::size_t, 4 &gt; identifiers, TorsionType type, std::vector&lt; double &gt; vector_parameters) (defined in <a class="el" href="structTorsionPotential.html">TorsionPotential</a>)</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structTorsionPotential.html#a54c2dc66212f2180867f4b158865eb47">TorsionPotential</a>(std::array&lt; std::size_t, 4 &gt; identifiers, const TorsionType type)</td><td class="entry"><a class="el" href="structTorsionPotential.html">TorsionPotential</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>

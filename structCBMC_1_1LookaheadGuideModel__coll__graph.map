@@ -1,0 +1,115 @@
+<map id="CBMC::LookaheadGuideModel" name="CBMC::LookaheadGuideModel">
+<area shape="rect" id="Node000001" title="The ideal sub&#45;molecule of a step (see the module description). Atom identifiers are those of the comp..." alt="" coords="1688,621,1905,646"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="1361,297,1514,337"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1474,345,1783,619,1779,623,1470,349"/>
+<area shape="rect" id="Node000003" href="$structCBMC_1_1LookaheadBead.html" title="One bead of the lookahead model, placed from its positioned &#39;parent&#39;: a bond length from &#39;bond&#39; (or t..." alt="" coords="958,17,1130,42"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="1144,16,1188,18,1234,24,1279,38,1320,60,1348,86,1372,116,1391,148,1406,183,1426,247,1436,297,1431,298,1421,249,1401,184,1386,151,1367,119,1344,89,1317,65,1277,43,1233,30,1188,23,1144,22"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="553,34,765,59"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="778,39,958,31,958,36,779,44"/>
+<area shape="rect" id="Node000012" href="$structPotentials_1_1IntraMolecularPotentials.html" title="The intramolecular potentials of a component (or of one growth step, or of a flexible framework)." alt="" coords="1343,644,1532,684"/>
+<area shape="poly" id="edge28_Node000012_Node000004" title=" " alt="" coords="779,58,934,77,1103,103,1245,132,1293,147,1321,162,1330,178,1336,199,1341,253,1342,307,1345,349,1366,435,1391,520,1431,643,1426,645,1386,521,1361,437,1340,350,1337,308,1336,253,1331,200,1325,180,1317,166,1291,152,1243,137,1102,108,933,83,778,63"/>
+<area shape="rect" id="Node000005" href="$structBendPotential.html" title="Represents a bend potential between two particles." alt="" coords="90,34,203,59"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="217,44,552,44,552,49,217,49"/>
+<area shape="poly" id="edge5_Node000001_Node000012" title=" " alt="" coords="1546,663,1664,657,1743,643,1744,649,1664,663,1546,669"/>
+<area shape="rect" id="Node000013" href="$structIntraMolecularExclusions.html" title="The non&#45;bonded exclusion topology of a component." alt="" coords="951,243,1137,269"/>
+<area shape="poly" id="edge6_Node000012_Node000013" title=" " alt="" coords="1151,258,1194,266,1239,279,1282,299,1320,326,1353,363,1379,405,1399,450,1414,496,1432,582,1438,644,1433,644,1426,583,1409,498,1394,452,1374,408,1349,366,1317,330,1280,303,1238,284,1193,271,1150,263"/>
+<area shape="rect" id="Node000014" title=" " alt="" coords="575,212,743,252"/>
+<area shape="poly" id="edge7_Node000013_Node000014" title=" " alt="" coords="757,228,898,233,964,241,963,246,897,239,757,234"/>
+<area shape="rect" id="Node000015" title=" " alt="" coords="63,212,231,252"/>
+<area shape="poly" id="edge8_Node000014_Node000015" title=" " alt="" coords="245,229,574,229,574,235,245,235"/>
+<area shape="rect" id="Node000016" title=" " alt="" coords="557,395,760,421"/>
+<area shape="poly" id="edge9_Node000013_Node000016" title=" " alt="" coords="747,389,771,382,795,368,824,361,849,359,871,356,896,343,904,335,907,325,911,315,920,305,955,282,993,266,995,271,958,286,923,309,916,318,912,327,908,338,899,347,873,361,849,365,825,366,797,373,773,386,748,394"/>
+<area shape="rect" id="Node000019" href="$structPotentials_1_1ImplicitPairParameters.html" title="The data to materialise an implicit non&#45;bonded pair of a molecule as an explicit pair term." alt="" coords="960,461,1128,501"/>
+<area shape="poly" id="edge13_Node000019_Node000016" title=" " alt="" coords="740,421,960,463,959,468,739,426"/>
+<area shape="rect" id="Node000017" title=" " alt="" coords="559,148,759,188"/>
+<area shape="poly" id="edge10_Node000013_Node000017" title=" " alt="" coords="773,183,898,208,1007,241,1005,246,897,213,771,188"/>
+<area shape="rect" id="Node000018" href="$structIntraMolecularExclusions_1_1ScaledPair.html" title=" " alt="" coords="54,148,239,188"/>
+<area shape="poly" id="edge11_Node000017_Node000018" title=" " alt="" coords="253,165,559,165,559,171,253,171"/>
+<area shape="poly" id="edge12_Node000012_Node000019" title=" " alt="" coords="1142,491,1231,513,1277,529,1320,550,1351,571,1380,595,1422,642,1418,646,1376,599,1348,575,1317,554,1275,534,1229,518,1141,497"/>
+<area shape="rect" id="Node000020" title=" " alt="" coords="64,381,229,406"/>
+<area shape="poly" id="edge14_Node000019_Node000020" title=" " alt="" coords="242,405,385,426,546,445,770,464,960,475,960,480,770,469,545,451,384,431,241,411"/>
+<area shape="rect" id="Node000073" href="$structCMAPMap.html" title="A CMAP correction map: a periodic two&#45;dimensional grid of energies over two dihedral angles,..." alt="" coords="615,283,703,309"/>
+<area shape="poly" id="edge54_Node000073_Node000020" title=" " alt="" coords="227,375,614,302,615,307,228,381"/>
+<area shape="rect" id="Node000021" title=" " alt="" coords="545,509,772,534"/>
+<area shape="poly" id="edge15_Node000019_Node000021" title=" " alt="" coords="786,527,841,526,897,521,974,499,976,504,898,527,842,532,786,533"/>
+<area shape="rect" id="Node000022" href="$structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions." alt="" coords="83,497,211,522"/>
+<area shape="poly" id="edge16_Node000021_Node000022" title=" " alt="" coords="224,508,521,513,545,514,545,519,521,519,224,513"/>
+<area shape="rect" id="Node000080" href="$structVanDerWaalsPotential.html" title="An explicit intramolecular van der Waals pair term." alt="" coords="575,558,742,583"/>
+<area shape="poly" id="edge60_Node000080_Node000022" title=" " alt="" coords="225,518,312,531,576,560,575,565,312,536,224,524"/>
+<area shape="rect" id="Node000023" title=" " alt="" coords="943,873,1145,898"/>
+<area shape="poly" id="edge17_Node000012_Node000023" title=" " alt="" coords="1159,879,1240,863,1280,848,1317,828,1355,795,1386,756,1410,716,1425,683,1430,685,1415,718,1391,759,1359,799,1320,833,1282,853,1242,868,1160,884"/>
+<area shape="rect" id="Node000024" href="$structChiralCenter.html" title=" " alt="" coords="607,882,710,907"/>
+<area shape="poly" id="edge18_Node000023_Node000024" title=" " alt="" coords="723,890,942,885,942,890,723,896"/>
+<area shape="rect" id="Node000025" title=" " alt="" coords="70,1011,223,1051"/>
+<area shape="poly" id="edge19_Node000024_Node000025" title=" " alt="" coords="206,1003,257,984,311,967,370,955,417,952,463,948,521,936,544,927,613,905,614,910,546,932,522,941,463,953,417,957,371,961,313,972,258,989,207,1008"/>
+<area shape="rect" id="Node000037" href="$structInversionBendPotential.html" title="Represents a inversion_bend potential between two particles." alt="" coords="572,941,745,966"/>
+<area shape="poly" id="edge31_Node000037_Node000025" title=" " alt="" coords="236,1019,371,1004,521,981,606,963,607,969,522,987,371,1009,237,1025"/>
+<area shape="rect" id="Node000042" href="$structOutOfPlaneBendPotential.html" title="Represents a out_of_plane_bend potential between two particles." alt="" coords="565,1001,752,1026"/>
+<area shape="poly" id="edge34_Node000042_Node000025" title=" " alt="" coords="237,1031,371,1031,521,1027,565,1023,566,1028,521,1032,371,1037,237,1036"/>
+<area shape="rect" id="Node000047" href="$structTorsionPotential.html" title="Represents a torsion potential between two particles." alt="" coords="595,1055,722,1081"/>
+<area shape="poly" id="edge37_Node000047_Node000025" title=" " alt="" coords="237,1042,312,1051,465,1060,595,1064,595,1070,464,1066,312,1056,236,1047"/>
+<area shape="rect" id="Node000060" href="$structBondTorsionPotential.html" title="Represents a bond_torsion potential between two particles." alt="" coords="579,1109,738,1134"/>
+<area shape="poly" id="edge45_Node000060_Node000025" title=" " alt="" coords="214,1053,313,1081,453,1104,579,1115,579,1120,453,1109,311,1087,212,1058"/>
+<area shape="rect" id="Node000064" href="$structBendBendPotential.html" title="Represents a bend_bend potential between two particles." alt="" coords="585,1159,732,1185"/>
+<area shape="poly" id="edge48_Node000064_Node000025" title=" " alt="" coords="185,1057,243,1096,277,1115,313,1129,383,1149,456,1161,525,1168,585,1170,585,1175,525,1173,456,1166,382,1154,311,1135,275,1119,240,1101,182,1061"/>
+<area shape="rect" id="Node000068" href="$structBendTorsionPotential.html" title="Represents a bend_torsion potential between two particles." alt="" coords="579,826,738,851"/>
+<area shape="poly" id="edge51_Node000068_Node000025" title=" " alt="" coords="183,1000,241,959,311,922,368,901,414,891,461,884,521,872,610,849,611,854,522,877,462,890,415,897,369,906,313,926,244,964,186,1004"/>
+<area shape="rect" id="Node000026" title=" " alt="" coords="938,758,1150,783"/>
+<area shape="poly" id="edge20_Node000012_Node000026" title=" " alt="" coords="1163,754,1240,740,1318,719,1361,701,1400,682,1402,687,1363,706,1320,724,1241,745,1164,759"/>
+<area shape="rect" id="Node000027" href="$structBondPotential.html" title="Represents a bond potential between two particles." alt="" coords="602,773,715,798"/>
+<area shape="poly" id="edge21_Node000026_Node000027" title=" " alt="" coords="729,780,938,772,938,777,729,785"/>
+<area shape="rect" id="Node000028" title=" " alt="" coords="70,648,223,688"/>
+<area shape="poly" id="edge22_Node000027_Node000028" title=" " alt="" coords="210,690,313,724,469,757,602,776,601,782,468,762,311,729,209,695"/>
+<area shape="rect" id="Node000033" href="$structUreyBradleyPotential.html" title="Represents a ureyBradley potential between two particles." alt="" coords="578,657,739,682"/>
+<area shape="poly" id="edge27_Node000033_Node000028" title=" " alt="" coords="238,666,578,666,578,672,237,671"/>
+<area shape="rect" id="Node000052" href="$structBondBondPotential.html" title="Represents a bond_bond potential between two particles." alt="" coords="585,707,732,733"/>
+<area shape="poly" id="edge40_Node000052_Node000028" title=" " alt="" coords="237,677,312,685,585,711,585,717,312,691,236,682"/>
+<area shape="poly" id="edge59_Node000080_Node000028" title=" " alt="" coords="210,641,311,609,450,586,575,573,575,578,451,591,313,615,211,646"/>
+<area shape="rect" id="Node000082" href="$structCoulombPotential.html" title="Represents a Coulomb potential between two particles." alt="" coords="589,607,728,633"/>
+<area shape="poly" id="edge63_Node000082_Node000028" title=" " alt="" coords="237,657,312,649,589,624,589,629,312,655,237,662"/>
+<area shape="rect" id="Node000029" title=" " alt="" coords="5,839,288,879"/>
+<area shape="poly" id="edge23_Node000027_Node000029" title=" " alt="" coords="301,854,410,844,521,823,544,812,601,795,602,801,546,817,522,828,411,849,302,859"/>
+<area shape="rect" id="Node000030" title=" " alt="" coords="70,775,223,815"/>
+<area shape="poly" id="edge24_Node000027_Node000030" title=" " alt="" coords="237,798,371,803,521,800,602,791,602,797,522,805,371,808,237,803"/>
+<area shape="rect" id="Node000032" title=" " alt="" coords="951,644,1137,684"/>
+<area shape="poly" id="edge25_Node000012_Node000032" title=" " alt="" coords="1151,661,1342,661,1342,667,1151,667"/>
+<area shape="poly" id="edge26_Node000032_Node000033" title=" " alt="" coords="753,665,951,663,951,668,753,671"/>
+<area shape="rect" id="Node000036" title=" " alt="" coords="945,923,1143,963"/>
+<area shape="poly" id="edge29_Node000012_Node000036" title=" " alt="" coords="1157,926,1258,910,1297,901,1317,894,1342,871,1364,845,1397,786,1418,728,1430,683,1435,685,1423,730,1402,788,1368,848,1346,875,1320,898,1298,906,1259,915,1157,931"/>
+<area shape="poly" id="edge30_Node000036_Node000037" title=" " alt="" coords="759,948,944,943,944,948,759,953"/>
+<area shape="rect" id="Node000041" title=" " alt="" coords="937,987,1151,1027"/>
+<area shape="poly" id="edge32_Node000012_Node000041" title=" " alt="" coords="1164,981,1262,960,1298,949,1317,940,1345,912,1368,879,1387,843,1402,806,1422,736,1431,684,1436,685,1427,737,1407,807,1392,845,1373,882,1349,915,1320,945,1300,954,1263,965,1165,987"/>
+<area shape="poly" id="edge33_Node000041_Node000042" title=" " alt="" coords="765,1009,937,1006,937,1011,766,1014"/>
+<area shape="rect" id="Node000046" title=" " alt="" coords="931,1051,1157,1077"/>
+<area shape="poly" id="edge35_Node000012_Node000046" title=" " alt="" coords="1170,1063,1209,1057,1248,1047,1284,1031,1317,1009,1350,972,1377,930,1397,883,1412,836,1428,748,1433,684,1438,684,1433,748,1417,837,1402,885,1382,932,1355,975,1320,1013,1287,1036,1250,1052,1210,1063,1171,1069"/>
+<area shape="poly" id="edge36_Node000046_Node000047" title=" " alt="" coords="736,1065,931,1062,931,1068,736,1070"/>
+<area shape="rect" id="Node000051" title=" " alt="" coords="921,709,1167,734"/>
+<area shape="poly" id="edge38_Node000012_Node000051" title=" " alt="" coords="1157,704,1318,681,1342,678,1343,683,1319,687,1158,709"/>
+<area shape="poly" id="edge39_Node000051_Node000052" title=" " alt="" coords="746,718,921,718,921,724,746,723"/>
+<area shape="rect" id="Node000055" title=" " alt="" coords="921,162,1167,187"/>
+<area shape="poly" id="edge41_Node000012_Node000055" title=" " alt="" coords="1181,180,1218,189,1256,202,1290,221,1321,246,1337,271,1341,294,1341,319,1345,349,1394,519,1432,643,1427,645,1389,521,1340,350,1336,319,1336,295,1332,273,1317,250,1287,226,1253,207,1217,194,1180,185"/>
+<area shape="rect" id="Node000056" href="$structBondBendPotential.html" title="Represents a bond_bend potential between two particles." alt="" coords="585,98,732,123"/>
+<area shape="poly" id="edge42_Node000055_Node000056" title=" " alt="" coords="746,119,898,143,984,159,983,165,897,148,746,125"/>
+<area shape="rect" id="Node000059" title=" " alt="" coords="951,1101,1137,1141"/>
+<area shape="poly" id="edge43_Node000012_Node000059" title=" " alt="" coords="1150,1129,1194,1127,1238,1119,1280,1104,1317,1079,1339,1050,1359,1006,1377,951,1393,890,1417,770,1431,684,1436,685,1422,771,1398,891,1382,953,1364,1008,1343,1053,1320,1083,1282,1108,1239,1124,1194,1132,1151,1134"/>
+<area shape="poly" id="edge44_Node000059_Node000060" title=" " alt="" coords="752,1119,951,1119,951,1124,752,1124"/>
+<area shape="rect" id="Node000063" title=" " alt="" coords="921,1166,1167,1191"/>
+<area shape="poly" id="edge46_Node000012_Node000063" title=" " alt="" coords="1131,1190,1178,1191,1228,1186,1275,1172,1297,1161,1317,1146,1342,1112,1363,1060,1382,995,1398,924,1420,783,1431,684,1437,685,1425,784,1403,925,1387,996,1368,1062,1346,1115,1321,1150,1300,1165,1277,1177,1229,1191,1178,1197,1131,1195"/>
+<area shape="poly" id="edge47_Node000063_Node000064" title=" " alt="" coords="746,1171,921,1174,921,1179,746,1176"/>
+<area shape="rect" id="Node000067" title=" " alt="" coords="951,808,1137,848"/>
+<area shape="poly" id="edge49_Node000012_Node000067" title=" " alt="" coords="1150,817,1234,799,1277,786,1317,768,1348,749,1375,727,1418,683,1422,686,1379,731,1351,754,1320,773,1279,791,1235,805,1151,822"/>
+<area shape="poly" id="edge50_Node000067_Node000068" title=" " alt="" coords="752,833,951,828,951,833,752,839"/>
+<area shape="rect" id="Node000072" title=" " alt="" coords="951,318,1137,343"/>
+<area shape="poly" id="edge52_Node000012_Node000072" title=" " alt="" coords="1152,337,1195,346,1239,360,1282,379,1320,406,1347,433,1369,464,1403,531,1424,595,1435,643,1430,645,1419,597,1398,533,1365,467,1343,436,1317,410,1279,384,1237,365,1193,351,1150,342"/>
+<area shape="poly" id="edge53_Node000072_Node000073" title=" " alt="" coords="716,283,802,274,850,274,898,279,962,295,1015,315,1013,320,960,300,897,284,850,279,802,279,717,288"/>
+<area shape="rect" id="Node000076" title=" " alt="" coords="935,393,1153,418"/>
+<area shape="poly" id="edge55_Node000012_Node000076" title=" " alt="" coords="1164,418,1244,442,1284,460,1320,483,1360,521,1391,565,1415,608,1431,642,1426,645,1410,610,1387,568,1356,524,1317,487,1281,465,1242,447,1162,424"/>
+<area shape="rect" id="Node000077" href="$structCMAPPotential.html" title="A CMAP correction term over five consecutive atoms A&#45;B&#45;C&#45;D&#45;E: the map energy at the dihedral angles p..." alt="" coords="599,346,718,371"/>
+<area shape="poly" id="edge56_Node000076_Node000077" title=" " alt="" coords="731,371,796,383,935,397,935,402,796,388,730,377"/>
+<area shape="rect" id="Node000079" title=" " alt="" coords="948,529,1140,569"/>
+<area shape="poly" id="edge57_Node000012_Node000079" title=" " alt="" coords="1154,562,1236,579,1320,603,1364,621,1403,641,1400,646,1361,626,1318,608,1235,584,1153,567"/>
+<area shape="poly" id="edge58_Node000079_Node000080" title=" " alt="" coords="756,570,897,567,948,562,948,567,898,572,756,576"/>
+<area shape="rect" id="Node000081" title=" " alt="" coords="925,594,1163,619"/>
+<area shape="poly" id="edge61_Node000012_Node000081" title=" " alt="" coords="1158,619,1319,641,1343,645,1342,650,1318,647,1157,624"/>
+<area shape="poly" id="edge62_Node000081_Node000082" title=" " alt="" coords="742,616,897,612,925,611,925,616,897,617,742,621"/>
+</map>

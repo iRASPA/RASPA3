@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -103,12 +103,54 @@ $(document).ready(function(){initNavTree('functions_vars_w.html',''); initResiza
 
 <h3><a id="index_w" name="index_w"></a>- w -</h3><ul>
 <li>w&#160;:&#160;<a class="el" href="structThermostat.html#a221afa2d6bb540e2c53731cb66cfae8a">Thermostat</a></li>
-<li>writeBinaryRestartEvery&#160;:&#160;<a class="el" href="structInputReader.html#ab733e30d197b5128b149a4e0925c9f8d">InputReader</a>, <a class="el" href="structMolecularDynamics.html#a45f28882fb56c8f59c2470f5a8c862c2">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a10e0eedec851452297eb417c875df3f7">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a8fe0041d90cb265f927d5105bc3c36c3">MonteCarloTransitionMatrix</a></li>
+<li>waitingTime&#160;:&#160;<a class="el" href="structPolymerization_1_1ReactionEvent.html#a57c49843d6d1e9f32f05c43fb4570c44">Polymerization::ReactionEvent</a></li>
+<li>walkerAtReplica&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#a860e8dad3607cd2ded55224fad00a26d">ReplicaRoundTrips</a></li>
+<li>walkerJsonFileNames&#160;:&#160;<a class="el" href="structParallelTMMC.html#a79ca1f5cac97002da5c401696c1a833c">ParallelTMMC</a></li>
+<li>walkerJsons&#160;:&#160;<a class="el" href="structParallelTMMC.html#a896483ed1c0884a5d85880458be1ba80">ParallelTMMC</a></li>
+<li>walkerStreams&#160;:&#160;<a class="el" href="structParallelTMMC.html#ab6b1369f5c4506e61f2aeb5decd2960b">ParallelTMMC</a></li>
+<li>wangLandauCheckEvery&#160;:&#160;<a class="el" href="structTransitionMatrix.html#aa7787f2f7624454630f1db75aa89078b">TransitionMatrix</a></li>
+<li>wangLandauFactor&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a28a6dd98f8726603c8979b084e05b265">TransitionMatrix</a></li>
+<li>wangLandauFactorFloor&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a3548444ac13725f552543036fb89163e">TransitionMatrix</a></li>
+<li>wangLandauFlatness&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a6b5f1350b3a3cb66d9ec50402b9d9cea">TransitionMatrix</a></li>
+<li>wangLandauHistogram&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a8b78e48d7f70b01a286892991ff2cca4">TransitionMatrix</a></li>
+<li>wangLandauVisits&#160;:&#160;<a class="el" href="structTransitionMatrix.html#a0451dfef3419918b281d748e277393ba">TransitionMatrix</a></li>
+<li>waveVectorLowerLimit&#160;:&#160;<a class="el" href="structMoleculeBackboneSettings.html#a848fd7dae1e79ab24aaab663beb98556">MoleculeBackboneSettings</a></li>
+<li>waveVectorUpperLimit&#160;:&#160;<a class="el" href="structMoleculeBackboneSettings.html#a592dc18e782485e94316052bfb310af4">MoleculeBackboneSettings</a></li>
+<li>weight&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1OccupancyRates_1_1Entry.html#afaa94e5dc2532764628b5bbaf308c2dc">DynamicallyCorrectedTST::OccupancyRates::Entry</a></li>
+<li>weightDifference&#160;:&#160;<a class="el" href="structMacrostateScanPoint.html#a78824493e03ea42282eca412ffc6779d">MacrostateScanPoint</a></li>
+<li>weightFraction&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult_1_1OccupancyClass.html#aa553d0a269db83474a22e5ad1fd6c04b">DynamicallyCorrectedTST::TransmissionResult::OccupancyClass</a></li>
+<li>weightSum&#160;:&#160;<a class="el" href="structPropertyDensityGrid.html#ab545e8ded8c09e18c0379d778888ee48">PropertyDensityGrid</a></li>
+<li>whamConverged&#160;:&#160;<a class="el" href="structReweightedHistogram.html#a54c0bbe875c8d793a120d454b1b71e48">ReweightedHistogram</a></li>
+<li>whamMaximumIterations&#160;:&#160;<a class="el" href="structInputReader.html#a83214f84e56336572acc268e133274a4">InputReader</a>, <a class="el" href="structReweightedHistogram.html#ae99ea8a3aadc1f084fbb3eeb34ed2c74">ReweightedHistogram</a>, <a class="el" href="structReweightedHistogramParameters.html#a0a1f5b436258c39c672b641d180d0a4d">ReweightedHistogramParameters</a></li>
+<li>whamReweightingNumberOfPressures&#160;:&#160;<a class="el" href="structNitrogenBETPressurePlan.html#ae32074879f8556cc1fefd3e6ae248013">NitrogenBETPressurePlan</a></li>
+<li>whamTolerance&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#a57ca35624766e25fcfec1bb86e105f2d">DcTSTFreeEnergySettings</a>, <a class="el" href="structInputReader.html#a894d0b7bca1ffc14509d239cd2400d1c">InputReader</a>, <a class="el" href="structReweightedHistogram.html#a53127d785c65d0ae7097d720e2813cdf">ReweightedHistogram</a>, <a class="el" href="structReweightedHistogramParameters.html#a315a120eca5d07a78070c97aa8b2d1fc">ReweightedHistogramParameters</a></li>
+<li>wholeMolecule&#160;:&#160;<a class="el" href="structRigidBodyDofInfo.html#a713cb49d4b6b27d35e4a1c9ae8213f6a">RigidBodyDofInfo</a></li>
+<li>widomWeightSums&#160;:&#160;<a class="el" href="structParallelTMMC.html#a458bad2a4947254bbc82700dcae8a39b">ParallelTMMC</a></li>
+<li>widthsAtBuild&#160;:&#160;<a class="el" href="structCellList.html#afd7f9a5ec65131e115a5c8af76413679">CellList</a></li>
+<li>windowBoundaries&#160;:&#160;<a class="el" href="structParallelTMMC.html#ac3f63729552308a4294b4a181c2e7ab8">ParallelTMMC</a></li>
+<li>windowCenters&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#a99c3c6e391cdafd765e4cecada8b873a">DcTSTFreeEnergySettings</a></li>
+<li>windowData&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy.html#a96de3c4ac75fb2b89c79c51171a74111">DynamicallyCorrectedTSTFreeEnergy</a></li>
+<li>windowMeanBias&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy_1_1ProfileResult.html#abffd30731e3347c8932100c1a581cc62">DynamicallyCorrectedTSTFreeEnergy::ProfileResult</a></li>
+<li>windowRange&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#a348b2e0421448abaad8a3e745f9a0edf">DcTSTFreeEnergySettings</a></li>
+<li>windows&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy.html#aa536e06b230ccab94c254372591d7be1">DynamicallyCorrectedTSTFreeEnergy</a></li>
+<li>windowsClosePeriod&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy.html#aed2882e8ffef648982c5866b9e7c28a5">DynamicallyCorrectedTSTFreeEnergy</a></li>
+<li>windowSpacing&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#a15db7b1e7d66aed074cf257da8545639">DcTSTFreeEnergySettings</a></li>
+<li>windowStates&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy.html#a26a8d2379f5966268ba7f6da1319a5b7">DynamicallyCorrectedTSTFreeEnergy</a></li>
+<li>windowStiffness&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#a42aa463a9edc13bc2783ca5c84a951aa">DcTSTFreeEnergySettings</a></li>
+<li>wrap&#160;:&#160;<a class="el" href="structCellList.html#a6792e5ed3b1a72bbcf429ee506448901">CellList</a></li>
+<li>wrappedZ&#160;:&#160;<a class="el" href="structCellList.html#a08e1a345d872bcf134bf39a0b3dca736">CellList</a></li>
+<li>writeBinaryRestartEvery&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#aebc8f17e8116f5c8be61040983c65b2c">HyperParallelTempering</a>, <a class="el" href="structInputReader.html#ab733e30d197b5128b149a4e0925c9f8d">InputReader</a>, <a class="el" href="structMolecularDynamics.html#a45f28882fb56c8f59c2470f5a8c862c2">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a10e0eedec851452297eb417c875df3f7">MonteCarlo</a>, <a class="el" href="structMonteCarloTransitionMatrix.html#a8fe0041d90cb265f927d5105bc3c36c3">MonteCarloTransitionMatrix</a>, <a class="el" href="structParallelTempering.html#a4ad05babc2e0ebf2b435356f9b08e4ef">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#ac61b135fbe89effe75f1e5114e3d59db">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelThermodynamicIntegration.html#a58538b1dceda9530f17ae5ca1413f898">ParallelThermodynamicIntegration</a>, <a class="el" href="structParallelTMMC.html#ab44aa6aca87407e45adc01e2e4cb29f7">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a483205a8ad29b6871fd41403f7fe649e">ReweightedHistogram</a>, <a class="el" href="structSimulationSchedule.html#ae759f9de70f900e96574b3ba4026c000">SimulationSchedule</a></li>
+<li>writeBondLog&#160;:&#160;<a class="el" href="structPolymerizationSettings.html#a80dbec466b3c10ec63c8e2c9ea690953">PolymerizationSettings</a></li>
 <li>writeConventionalRadialDistributionFunctionEvery&#160;:&#160;<a class="el" href="structInputDataSystem.html#add3795ef795b92eef60ae3e1ee3dec79">InputDataSystem</a></li>
 <li>writeDensityGridEvery&#160;:&#160;<a class="el" href="structInputDataSystem.html#a586c715275116df58a2d151384728c6c">InputDataSystem</a></li>
-<li>writeEvery&#160;:&#160;<a class="el" href="structInputReader.html#a9ee4224450196321e6636f4beb1db8e5">InputReader</a></li>
+<li>writeEventFrames&#160;:&#160;<a class="el" href="structPolymerizationSettings.html#a355108ced503578565f98c8e0759d716">PolymerizationSettings</a></li>
+<li>writeEvery&#160;:&#160;<a class="el" href="structInputReader.html#a9ee4224450196321e6636f4beb1db8e5">InputReader</a>, <a class="el" href="structPropertyPolymerChains.html#a869dd71947a5d874c7c94141b519a54d">PropertyPolymerChains</a></li>
+<li>writePairRecords&#160;:&#160;<a class="el" href="structDcTSTSettings.html#aeb7198f34420f67f656348b1893fb4ef">DcTSTSettings</a></li>
 <li>writeRadialDistributionFunctionEvery&#160;:&#160;<a class="el" href="structInputDataSystem.html#a1400fb3980a86eecd8387ded54322fa7">InputDataSystem</a></li>
-<li>writeRestartEvery&#160;:&#160;<a class="el" href="structMolecularDynamics.html#a50f5a91d46a4b29487b7e458f38ea4e8">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a34ce1ab982737eda8041ceeace1d95b3">MonteCarlo</a></li>
+<li>writeRestartEvery&#160;:&#160;<a class="el" href="structMolecularDynamics.html#a50f5a91d46a4b29487b7e458f38ea4e8">MolecularDynamics</a>, <a class="el" href="structMonteCarlo.html#a34ce1ab982737eda8041ceeace1d95b3">MonteCarlo</a>, <a class="el" href="structThermodynamicIntegration.html#a2287faa0a46ba0e7fe3e0e20b4a60f6c">ThermodynamicIntegration</a></li>
+<li>writeTopology&#160;:&#160;<a class="el" href="structPolymerizationSettings.html#a89d3d0a28c3389c0609f777d8f39f660">PolymerizationSettings</a></li>
+<li>writeTrajectoryDiagnostics&#160;:&#160;<a class="el" href="structDcTSTSettings.html#aa9de60201576f4f22c27dad6e4887882">DcTSTSettings</a></li>
+<li>writeWindowHistograms&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#aae9bbaa5f0e9cb6228d40febaa98bc99">DcTSTFreeEnergySettings</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

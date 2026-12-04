@@ -1,7 +1,16 @@
 <map id="PropertyWidom" name="PropertyWidom">
-<area shape="rect" id="Node000001" title=" " alt="" coords="456,45,579,70"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="22,5,185,45"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="199,30,456,50,456,55,198,35"/>
-<area shape="rect" id="Node000003" title=" " alt="" coords="5,69,201,109"/>
-<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="215,83,320,77,432,68,456,65,456,70,432,73,321,83,215,88"/>
+<area shape="rect" id="Node000001" title="Widom&#45;insertion statistics: Rosenbluth weight, chemical potential and fugacity." alt="" coords="809,103,932,129"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html" title=" " alt="" coords="391,58,577,83"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="590,80,809,106,809,112,590,86"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="22,5,185,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="199,34,392,57,391,62,198,39"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="10,85,197,110"/>
+<area shape="poly" id="edge3_Node000002_Node000004" title=" " alt="" coords="210,87,391,74,391,80,211,93"/>
+<area shape="rect" id="Node000005" href="$structBlockAverage.html" title=" " alt="" coords="375,127,593,153"/>
+<area shape="poly" id="edge7_Node000005_Node000004" title=" " alt="" coords="211,107,375,125,374,130,210,112"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="607,142,695,140,785,133,823,126,824,131,786,139,695,146,607,147"/>
+<area shape="rect" id="Node000006" href="$structWidomData.html" title=" " alt="" coords="54,149,153,174"/>
+<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="166,161,254,161,350,157,411,150,412,155,351,163,254,167,166,166"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="5,199,201,239"/>
+<area shape="poly" id="edge6_Node000005_Node000007" title=" " alt="" coords="215,206,282,196,350,183,403,167,450,150,452,155,405,172,351,188,283,201,216,211"/>
 </map>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -108,9 +108,12 @@ $(document).ready(function(){initNavTree('module_potential__correction__vdw.html
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
-<tr class="memitem:a5ca83f7792f916ab59c3be5a34e8009c" id="r_a5ca83f7792f916ab59c3be5a34e8009c"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="correction__vdw_8ixx.html#a5ca83f7792f916ab59c3be5a34e8009c">Potentials::potentialCorrectionVDW</a> (<a class="el" href="structVDWParameters.html#adb45a82e364ea19bfa4bd465c46b27f2">VDWParameters::Type</a> potentialType, double4 &amp;parameters, double cutOffVDW)</td></tr>
-<tr class="memdesc:a5ca83f7792f916ab59c3be5a34e8009c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Calculates the potential correction for van der Waals (VDW) interactions.  <br /></td></tr>
-<tr class="separator:a5ca83f7792f916ab59c3be5a34e8009c"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ace985b3529289825ee18b59bc51a6e75" id="r_ace985b3529289825ee18b59bc51a6e75"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="correction__vdw_8ixx.html#ace985b3529289825ee18b59bc51a6e75">Potentials::exponentialTailTerm</a> (double strength, double decay, double integral)</td></tr>
+<tr class="memdesc:ace985b3529289825ee18b59bc51a6e75"><td class="mdescLeft">&#160;</td><td class="mdescRight">The tail integral of an exponential term: strength * integral / decay^3.  <br /></td></tr>
+<tr class="separator:ace985b3529289825ee18b59bc51a6e75"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7727a759086b5a87389a9257db810fb9" id="r_a7727a759086b5a87389a9257db810fb9"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="correction__vdw_8ixx.html#a7727a759086b5a87389a9257db810fb9">Potentials::potentialCorrectionVDW</a> (const <a class="el" href="structVDWParameters.html">VDWParameters</a> &amp;parameters, double cutOffVDW)</td></tr>
+<tr class="memdesc:a7727a759086b5a87389a9257db810fb9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Calculates the energy tail-correction integral for van der Waals (VDW) interactions.  <br /></td></tr>
+<tr class="separator:a7727a759086b5a87389a9257db810fb9"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

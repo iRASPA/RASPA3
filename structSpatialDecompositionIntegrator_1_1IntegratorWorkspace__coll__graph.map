@@ -1,0 +1,18 @@
+<map id="SpatialDecompositionIntegrator::IntegratorWorkspace" name="SpatialDecompositionIntegrator::IntegratorWorkspace">
+<area shape="rect" id="Node000001" title=" " alt="" coords="695,167,924,207"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="348,21,597,61"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="534,64,763,164,761,169,532,69"/>
+<area shape="rect" id="Node000003" href="$structSpatialDecompositionIntegrator_1_1MoleculeRange.html" title="A contiguous range of molecules with the matching ranges of atoms and rigid&#45;group states." alt="" coords="5,5,235,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="249,28,348,33,348,38,249,34"/>
+<area shape="rect" id="Node000004" href="$structSpatialDecompositionIntegrator_1_1CenterOfMassTable.html" title=" " alt="" coords="358,108,587,148"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="601,148,695,164,694,169,601,153"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="37,70,203,95"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="217,92,358,111,357,116,216,98"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="33,151,207,177"/>
+<area shape="poly" id="edge6_Node000001_Node000006" title=" " alt="" coords="221,166,348,172,695,182,694,187,348,177,220,172"/>
+<area shape="poly" id="edge5_Node000004_Node000006" title=" " alt="" coords="220,151,357,137,358,142,221,156"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="391,235,554,275"/>
+<area shape="poly" id="edge7_Node000001_Node000007" title=" " alt="" coords="567,237,670,217,728,204,730,209,671,223,568,242"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="378,299,567,325"/>
+<area shape="poly" id="edge8_Node000001_Node000008" title=" " alt="" coords="563,294,596,284,693,245,771,204,774,209,695,250,598,289,564,299"/>
+</map>

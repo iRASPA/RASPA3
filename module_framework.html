@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -101,16 +101,41 @@ $(document).ready(function(){initNavTree('module_framework.html',''); initResiza
 <div class="header">
   <div class="summary">
 <a href="#classes">Classes</a> &#124;
+<a href="#enum-members">Enumerations</a> &#124;
 <a href="#files">Files</a>  </div>
   <div class="headertitle"><div class="title">framework Module Reference</div></div>
 </div><!--header-->
 <div class="contents">
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="exports" name="exports"></a>
+Exported Modules</h2></td></tr>
+<tr class="memitem:json" id="r_json"><td class="memItemLeft" align="right" valign="top">module &#160;</td><td class="memItemRight" valign="bottom"><b>json</b></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:fragment" id="r_fragment"><td class="memItemLeft" align="right" valign="top">module &#160;</td><td class="memItemRight" valign="bottom"><b>fragment</b></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
 Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structFrameworkGroup.html">FrameworkGroup</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">A subset of framework atoms that is Fixed, Rigid, or Flexible.  <a href="structFrameworkGroup.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structFrameworkIntraMolecularImageShifts.html">FrameworkIntraMolecularImageShifts</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structFrameworkPotentialDefinition.html">FrameworkPotentialDefinition&lt; N &gt;</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">A type-based intramolecular potential definition parsed from a flexible-framework definition.  <a href="structFrameworkPotentialDefinition.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structFramework.html">Framework</a></td></tr>
 <tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Represents a framework in the simulation system.  <a href="structFramework.html#details">More...</a><br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="enum-members" name="enum-members"></a>
+Enumerations</h2></td></tr>
+<tr class="memitem:ac08b9251a6948361bcf07d7db373c1c6" id="r_ac08b9251a6948361bcf07d7db373c1c6"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><b>FrameworkGroupType</b> : std::uint8_t { <b>Fixed</b> = 0
+, <b>Rigid</b> = 1
+, <b>Flexible</b> = 2
+ }</td></tr>
+<tr class="memdesc:ac08b9251a6948361bcf07d7db373c1c6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Kind of framework group for mixed rigid/flexible frameworks.  <a href="framework_8ixx.html#ac08b9251a6948361bcf07d7db373c1c6">More...</a><br /></td></tr>
+<tr class="separator:ac08b9251a6948361bcf07d7db373c1c6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

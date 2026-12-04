@@ -1,0 +1,36 @@
+<map id="DynamicallyCorrectedTST::TransmissionResult" name="DynamicallyCorrectedTST::TransmissionResult">
+<area shape="rect" id="Node000001" title=" " alt="" coords="1768,301,1959,341"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="398,146,563,171"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="569,171,801,207,1084,241,1185,248,1270,248,1416,241,1486,240,1561,242,1646,251,1745,269,1787,282,1825,299,1823,304,1785,287,1743,275,1645,256,1561,247,1486,245,1416,247,1270,253,1184,253,1084,247,800,212,568,176"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="877,57,1052,97"/>
+<area shape="poly" id="edge3_Node000003_Node000002" title=" " alt="" coords="570,141,877,89,878,95,571,146"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="1065,54,1209,35,1296,31,1387,33,1481,42,1574,62,1663,93,1705,114,1746,139,1786,176,1818,221,1842,264,1857,300,1852,302,1837,267,1814,224,1782,180,1742,143,1703,119,1661,98,1573,67,1480,47,1387,38,1296,36,1210,41,1066,59"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="1329,112,1540,152"/>
+<area shape="poly" id="edge5_Node000004_Node000003" title=" " alt="" coords="1066,82,1290,104,1330,110,1329,115,1289,109,1065,87"/>
+<area shape="poly" id="edge4_Node000001_Node000004" title=" " alt="" coords="1554,151,1650,178,1699,197,1745,219,1802,259,1845,299,1842,303,1799,263,1743,224,1697,202,1648,183,1553,156"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="1313,398,1556,453"/>
+<area shape="poly" id="edge6_Node000001_Node000005" title=" " alt="" coords="1569,416,1656,404,1743,383,1790,363,1831,339,1834,344,1793,367,1745,388,1657,409,1570,421"/>
+<area shape="rect" id="Node000006" href="$structDynamicallyCorrectedTST_1_1TransmissionResult_1_1EventOrder.html" title=" " alt="" coords="869,430,1060,485"/>
+<area shape="poly" id="edge7_Node000005_Node000006" title=" " alt="" coords="1073,447,1313,431,1313,436,1074,453"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="349,328,612,397"/>
+<area shape="poly" id="edge12_Node000001_Node000007" title=" " alt="" coords="625,356,1289,336,1768,322,1768,327,1289,341,625,361"/>
+<area shape="poly" id="edge8_Node000006_Node000007" title=" " alt="" coords="626,392,652,397,749,413,846,428,869,433,868,438,845,433,748,418,652,403,625,397"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="5,414,220,498"/>
+<area shape="poly" id="edge13_Node000001_Node000008" title=" " alt="" coords="176,404,249,355,290,333,332,314,372,299,404,292,479,288,1436,288,1613,295,1768,308,1768,313,1612,300,1436,293,479,293,405,297,374,305,334,318,292,337,251,360,179,408"/>
+<area shape="poly" id="edge9_Node000006_Node000008" title=" " alt="" coords="234,493,334,515,406,522,480,523,626,516,760,498,869,477,870,482,760,503,626,521,480,529,406,527,333,520,233,498"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="333,421,628,491"/>
+<area shape="poly" id="edge11_Node000009_Node000008" title=" " alt="" coords="234,453,333,453,333,459,234,459"/>
+<area shape="poly" id="edge10_Node000006_Node000009" title=" " alt="" coords="642,457,652,457,845,457,869,457,869,462,845,463,652,463,642,463"/>
+<area shape="rect" id="Node000010" title=" " alt="" coords="1313,494,1556,549"/>
+<area shape="poly" id="edge14_Node000001_Node000010" title=" " alt="" coords="1569,498,1657,473,1701,456,1743,435,1774,413,1802,388,1845,340,1849,344,1806,392,1777,418,1745,440,1703,461,1659,478,1570,503"/>
+<area shape="rect" id="Node000011" href="$structDynamicallyCorrectedTST_1_1TransmissionResult_1_1Hybrid.html" title=" " alt="" coords="869,534,1060,589"/>
+<area shape="poly" id="edge15_Node000010_Node000011" title=" " alt="" coords="1073,549,1313,529,1313,534,1074,555"/>
+<area shape="rect" id="Node000012" title=" " alt="" coords="358,627,603,682"/>
+<area shape="poly" id="edge16_Node000011_Node000012" title=" " alt="" coords="617,636,729,619,845,596,882,586,883,591,846,601,729,624,618,641"/>
+<area shape="rect" id="Node000013" title=" " alt="" coords="387,578,574,603"/>
+<area shape="poly" id="edge17_Node000011_Node000013" title=" " alt="" coords="588,582,869,564,869,570,588,587"/>
+<area shape="rect" id="Node000014" title=" " alt="" coords="1313,607,1556,662"/>
+<area shape="poly" id="edge18_Node000001_Node000014" title=" " alt="" coords="1568,603,1659,569,1702,545,1742,517,1782,474,1814,425,1838,378,1853,341,1858,343,1842,380,1819,428,1786,477,1746,521,1705,550,1661,574,1570,608"/>
+<area shape="rect" id="Node000015" href="$structDynamicallyCorrectedTST_1_1TransmissionResult_1_1OccupancyClass.html" title="Occupancy classes of the trajectory members (post&#45;stratification), sorted by weight." alt="" coords="869,613,1060,667"/>
+<area shape="poly" id="edge19_Node000014_Node000015" title=" " alt="" coords="1074,636,1313,633,1313,639,1074,641"/>
+</map>

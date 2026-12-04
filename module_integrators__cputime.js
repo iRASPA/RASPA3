@@ -1,4 +1,4 @@
 var module_integrators__cputime =
 [
-    [ "IntegratorsCPUTime", "structIntegratorsCPUTime.html", null ]
+    [ "IntegratorsCPUTime", "structIntegratorsCPUTime.html", "structIntegratorsCPUTime" ]
 ];

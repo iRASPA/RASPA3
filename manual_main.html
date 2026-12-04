@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -110,7 +110,7 @@ $(document).ready(function(){initNavTree('manual_main.html',''); initResizable()
 <li>Correctness and accuracy\ For all the techniques and algorithms available in <code>RASPA3</code> we have implemented the 'best' ones available in literature. For example, <code>RASPA3</code> uses Configurational-Bias Monte-Carlo, it uses the Ewald summation for electrostatics, molecular dynamics is based on 'symplectic' integrators, all Monte-Carlo moves obey detailed balance etc. Unit tests test the smallest functional units of code and prevent developers breaking existing code when refactoring or adding new code. The unit tests in <code>RASPA3</code> are arranged hierarchically. Atoms are placed at several distances and the Lennard-Jones potentials are tested and compared with the analytically computed energy. Then molecules are placed within a zeolite framework at predetermined positions and compared to the energies computed with <code>RASPA2</code>. The various energy routines used in biased-sampling are tested by comparing to the general routines. The various routines for the gradients are tested by comparing the computed gradients to the values computed by finite difference schemes based on the energy. Likewise, the strain-derivative tensor (related to the pressure) is tested by comparing to the values computed by finite difference schemes based on the energy of a strained cell.</li>
 <li>Input made easy\ The input of <code>RASPA3</code> has been changed to <code>JSON</code> format. <code>JSON</code> stands for <code>JavaScript Object Notation</code>. It is a lightweight data-interchange format in plain text written in JavaScript object notation. It is language independent. The requirements for the input files is kept as minimal as possible. Only for more advanced options extra commands in the input file are needed. Also the format of the input is straightforward. Default settings are usually the best ones. Fugacity coefficients and excess adsorption are automatically computed.</li>
 <li>Output made easy\ Similarly, the <code>JSON</code> format is now also used for the output. Where previously all initial data (e.g. hardware info, unit conversion factors) and statistics (e.g. <code>CPU</code> timings, <code>MC</code> move statistics) were written to a text file, these are now written as a nested dictionary to a <code>JSON</code> file.</li>
-<li>Integrated simulation environment\ The <code>RASPA3</code> <code>C++</code> simulation engine is made available to <code>Python</code> via a <code>Pybind11</code> interface. For use in <code>Python</code>, <code>RASPA3</code> is built as a shared library, allowing its functions to be used by <code>Python</code> users and enabling seamless interactions with the simulation routines. Through the API, the library allows for invocation of <code>RASPA3</code>'s simulation routines from <code>Python</code> scripts, calling the same simulation routines as via the <code>JSON</code> input. This execution directly from <code>Python</code> enables the ability to prototype simulation settings and incorporate <code>RASPA3</code> into existing workflows. Extension and modification of the code is relatively straightforward.</li>
+<li>Integrated simulation environment\ The <code>RASPA3</code> <code>C++</code> simulation engine is made available to <code>Python</code> via a <code>nanobind</code> interface. For use in <code>Python</code>, <code>RASPA3</code> is built as a shared library, allowing its functions to be used by <code>Python</code> users and enabling seamless interactions with the simulation routines. Through the API, the library allows for invocation of <code>RASPA3</code>'s simulation routines from <code>Python</code> scripts, calling the same simulation routines as via the <code>JSON</code> input. This execution directly from <code>Python</code> enables the ability to prototype simulation settings and incorporate <code>RASPA3</code> into existing workflows. Extension and modification of the code is relatively straightforward.</li>
 </ul>
 <h1>Output from <code>RASPA</code></h1>
 <p><code>RASPA</code> generates output from the simulation. Some data is just information on the status, while other data are written because you specifically asked the program to compute it for you. The output is written to be used with other programs like:</p>

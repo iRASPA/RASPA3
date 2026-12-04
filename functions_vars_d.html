@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -103,23 +103,51 @@ $(document).ready(function(){initNavTree('functions_vars_d.html',''); initResiza
 
 <h3><a id="index_d" name="index_d"></a>- d -</h3><ul>
 <li>data&#160;:&#160;<a class="el" href="structForceField.html#a1b0fa756c561c38d8f5e4cf978117893">ForceField</a></li>
-<li>Debye&#160;:&#160;<a class="el" href="structUnits.html#ad0e00d95268a2681a4b35f98320e1e1f">Units</a></li>
-<li>DebyeConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a820cad75cd7156723714d5f5df181c0e">Units</a></li>
+<li>data14&#160;:&#160;<a class="el" href="structForceField.html#a6e14727343a83bd6a55d6bb5a5bf9f0d">ForceField</a></li>
+<li>dataPerComponent&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction.html#a2d38fc2cd930da848afdf9a6250df4ea">PropertyEndToEndAutoCorrelationFunction</a></li>
+<li>dctstFreeEnergySettings&#160;:&#160;<a class="el" href="structInputReader.html#af62b4944b4a56a4ecf0e6bc851c265f5">InputReader</a></li>
+<li>dctstSettings&#160;:&#160;<a class="el" href="structInputReader.html#a681f193fe79da7a63982002f56cf41b5">InputReader</a></li>
+<li>defaultMaximumIntervals&#160;:&#160;<a class="el" href="structEwaldRealSpaceTable.html#af8cdb931a5815a5b594025291e5c556d">EwaldRealSpaceTable</a></li>
+<li>defaultSpacing&#160;:&#160;<a class="el" href="structEwaldRealSpaceTable.html#a7f07369f4102ff5cecd5e3da45415799">EwaldRealSpaceTable</a></li>
+<li>defined&#160;:&#160;<a class="el" href="structEnthalpyOfAdsorptionData.html#a45a2fdfb6e6b686d2e5310524a867ac4">EnthalpyOfAdsorptionData</a>, <a class="el" href="structPartialMolarPropertiesData.html#ae633d48a8608dd9cb34f26e97f5985d5">PartialMolarPropertiesData</a></li>
 <li>definedAtoms&#160;:&#160;<a class="el" href="structComponent.html#a68598c4b3262a35fa3c4247c681a3862">Component</a>, <a class="el" href="structFramework.html#a475dae055516622ba4a8e3d473badb1f">Framework</a></li>
-<li>definitionForString&#160;:&#160;<a class="el" href="structBendBendPotential.html#a9aa43f37a80053c182ad313581702163">BendBendPotential</a>, <a class="el" href="structBendPotential.html#a1ee2928a57341795b4b6728b166539df">BendPotential</a>, <a class="el" href="structBendTorsionPotential.html#a104c6e1b03d96d26294b090bbbef1350">BendTorsionPotential</a>, <a class="el" href="structBondBendPotential.html#aeba20445a87c691fc843e16b5cc981d2">BondBendPotential</a>, <a class="el" href="structBondBondPotential.html#ae44f31ced0015b38db46f3df3ba1c8ea">BondBondPotential</a>, <a class="el" href="structBondPotential.html#aaf8502fd5fd0b94eea45a68d5e91cae2">BondPotential</a>, <a class="el" href="structBondTorsionPotential.html#a8cc7042e3805056f6fe49b5a5400cd1e">BondTorsionPotential</a>, <a class="el" href="structCoulombPotential.html#a228ad46a62166a70de5864df94ddcb64">CoulombPotential</a>, <a class="el" href="structInversionBendPotential.html#a13cba0305599b73b4c1d1a9c56098a18">InversionBendPotential</a>, <a class="el" href="structOutOfPlaneBendPotential.html#a781bf42489f946cabe896bb5e36b1c99">OutOfPlaneBendPotential</a>, <a class="el" href="structTorsionPotential.html#abcae70b70d758f85b27bf2089d2af5e8">TorsionPotential</a>, <a class="el" href="structUreyBradleyPotential.html#a3026871710a4e9f9ee5b3c8603f76128">UreyBradleyPotential</a>, <a class="el" href="structVanDerWaalsPotential.html#a54522b0be8614a80529ea80fffce49e0">VanDerWaalsPotential</a></li>
-<li>DensityConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a332f2d6959aa0f28c824c255bf5c19de">Units</a></li>
+<li>definitionForString&#160;:&#160;<a class="el" href="structBendBendPotential.html#a9aa43f37a80053c182ad313581702163">BendBendPotential</a>, <a class="el" href="structBendPotential.html#a1ee2928a57341795b4b6728b166539df">BendPotential</a>, <a class="el" href="structBendTorsionPotential.html#a104c6e1b03d96d26294b090bbbef1350">BendTorsionPotential</a>, <a class="el" href="structBondBendPotential.html#aeba20445a87c691fc843e16b5cc981d2">BondBendPotential</a>, <a class="el" href="structBondBondPotential.html#ae44f31ced0015b38db46f3df3ba1c8ea">BondBondPotential</a>, <a class="el" href="structBondPotential.html#aaf8502fd5fd0b94eea45a68d5e91cae2">BondPotential</a>, <a class="el" href="structBondTorsionPotential.html#a8cc7042e3805056f6fe49b5a5400cd1e">BondTorsionPotential</a>, <a class="el" href="structCoulombPotential.html#a228ad46a62166a70de5864df94ddcb64">CoulombPotential</a>, <a class="el" href="structInversionBendPotential.html#a13cba0305599b73b4c1d1a9c56098a18">InversionBendPotential</a>, <a class="el" href="structOutOfPlaneBendPotential.html#a781bf42489f946cabe896bb5e36b1c99">OutOfPlaneBendPotential</a>, <a class="el" href="structTorsionPotential.html#abcae70b70d758f85b27bf2089d2af5e8">TorsionPotential</a>, <a class="el" href="structUreyBradleyPotential.html#a3026871710a4e9f9ee5b3c8603f76128">UreyBradleyPotential</a></li>
+<li>deltaBendPerComponent&#160;:&#160;<a class="el" href="structPropertyMoleculeProperties.html#a36da3973977d26b95fc40e767e3f2e69">PropertyMoleculeProperties</a></li>
+<li>deltaBondPerComponent&#160;:&#160;<a class="el" href="structPropertyMoleculeProperties.html#af06b74d5e529fb9b01e90fb7a561f80b">PropertyMoleculeProperties</a></li>
+<li>deltaEndToEndPerComponent&#160;:&#160;<a class="el" href="structPropertyMoleculeProperties.html#ad49d690b069dabbf53d2c8db3569c03b">PropertyMoleculeProperties</a></li>
+<li>deltaRadiusOfGyrationPerComponent&#160;:&#160;<a class="el" href="structPropertyMoleculeShape.html#a300f9ff6331f257d544c122e671b3cbd">PropertyMoleculeShape</a></li>
+<li>deltaTorsionPerComponent&#160;:&#160;<a class="el" href="structPropertyMoleculeProperties.html#ae5f73c4c8c9bf7bad1189daa17bbff20">PropertyMoleculeProperties</a></li>
 <li>densityGridSize&#160;:&#160;<a class="el" href="structInputDataSystem.html#a2fc794e4d72eb1e0fc27a9277c44bddc">InputDataSystem</a></li>
-<li>DielectricConstantConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#adc2425a065542104bcd83d5a8c343f25">Units</a></li>
-<li>DielectricConstantVacuum&#160;:&#160;<a class="el" href="structUnits.html#af09dd7298bedea490b863cbcee496f79">Units</a></li>
-<li>DiffusionConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#abe1887d2e0bdc30ba92d0eb325559373">Units</a></li>
-<li>DipoleMomentConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#ac820ad3b6bcf87d195b1fba5530e20e5">Units</a></li>
+<li>derivative&#160;:&#160;<a class="el" href="structEwaldRealSpaceTable.html#afa37cf58e2d29adb8d1fc45f7210e06e">EwaldRealSpaceTable</a></li>
+<li>device&#160;:&#160;<a class="el" href="structSpatialDecompositionForceEngine_1_1Timings.html#a4526c3afc6a91ab25542f5482e4a6f87">SpatialDecompositionForceEngine::Timings</a></li>
+<li>deviceBonded&#160;:&#160;<a class="el" href="structSpatialDecompositionForceEngine_1_1Timings.html#aaf46dc39ddb4e10cea3dac054504b82b">SpatialDecompositionForceEngine::Timings</a>, <a class="el" href="structSpatialDecompositionSettings.html#a6b23f4f759e06206e887dd40b56a0661">SpatialDecompositionSettings</a></li>
+<li>deviceBuild&#160;:&#160;<a class="el" href="structSpatialDecompositionForceEngine_1_1Timings.html#ad2b1bb420ba0892ae00a0bb108f32a3e">SpatialDecompositionForceEngine::Timings</a></li>
+<li>deviceMesh&#160;:&#160;<a class="el" href="structSpatialDecompositionForceEngine_1_1Timings.html#a1c19af4155be86e7267d7647bab88f76">SpatialDecompositionForceEngine::Timings</a>, <a class="el" href="structSpatialDecompositionSettings.html#ab946e4ad896551d1825309ef18b30b93">SpatialDecompositionSettings</a></li>
+<li>devicePrune&#160;:&#160;<a class="el" href="structSpatialDecompositionForceEngine_1_1Timings.html#a6e2c0e4689dc764e2f0a789829c6e8da">SpatialDecompositionForceEngine::Timings</a></li>
+<li>deviceWait&#160;:&#160;<a class="el" href="structSpatialDecompositionForceEngine_1_1Timings.html#a56d2bb164593d38993a7927e91fb7eb6">SpatialDecompositionForceEngine::Timings</a></li>
+<li>died&#160;:&#160;<a class="el" href="structPolymerLinkTable_1_1ApplyResult.html#a7411b64b1bd2f506f2fb580d2651c0de">PolymerLinkTable::ApplyResult</a></li>
+<li>diedStep&#160;:&#160;<a class="el" href="structRadicalRecord.html#ac8052eaca8c1f154cbd31d6c3434390f">RadicalRecord</a></li>
+<li>direction&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#aafeb52e8049ac91e20dc305cd9bbf46f">ReplicaRoundTrips</a></li>
+<li>discardedRotationalDofs&#160;:&#160;<a class="el" href="structNormalModesResult.html#a61b227e26ec9925c256034bdcc5f96ba">NormalModesResult</a></li>
 <li>displayName&#160;:&#160;<a class="el" href="structInputReader.html#ac92f6d977ab49756c683006cc03f8939">InputReader</a></li>
+<li>distance&#160;:&#160;<a class="el" href="structLennardJonesSwitching.html#aae71457635c7c7672729c0572c07d526">LennardJonesSwitching</a>, <a class="el" href="structPolymerization_1_1ReactionEvent.html#a8b9e000638c88a5647f69ce26efc0945">Polymerization::ReactionEvent</a></li>
+<li>distanceConstraints&#160;:&#160;<a class="el" href="structComponent.html#a921b887fdbb4d496b309c176ccde2fdb">Component</a></li>
+<li>distanceSquared&#160;:&#160;<a class="el" href="structLennardJonesSwitching.html#a79bd5b61e22f5b798cd92b6b76763893">LennardJonesSwitching</a></li>
+<li>domainGrid&#160;:&#160;<a class="el" href="structSpatialDecompositionSettings.html#a533cb28d180f8f4ecd074f2d68a46729">SpatialDecompositionSettings</a></li>
+<li>dos&#160;:&#160;<a class="el" href="structPhononDensityOfStates.html#a5985da7e09bb7f1b3d0e67d33c949d20">PhononDensityOfStates</a></li>
 <li>doTMMC&#160;:&#160;<a class="el" href="structTransitionMatrix.html#abbf3e1a5222534517e235b28abada545">TransitionMatrix</a></li>
-<li>dualCutOff&#160;:&#160;<a class="el" href="structForceField.html#a4ffd894dc7449212b86e896da7420e5e">ForceField</a></li>
-<li>dudlambdaCharge&#160;:&#160;<a class="el" href="structRunningEnergy.html#a6cc715bfc56160b57c739d7e8d04d132">RunningEnergy</a></li>
-<li>dudlambdaEwald&#160;:&#160;<a class="el" href="structRunningEnergy.html#a18f7d611150882e27bbef3fed40c6bf4">RunningEnergy</a></li>
-<li>dudlambdaVDW&#160;:&#160;<a class="el" href="structRunningEnergy.html#a8813986a5dd5992e1b67fc8510deccf8">RunningEnergy</a></li>
-<li>DynamicViscosityConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#af78395bfc08efbb186cf8e9bb56b0d6a">Units</a></li>
+<li>downVisitsPerReplica&#160;:&#160;<a class="el" href="structReplicaRoundTrips.html#ac205388bee1cb0ad366c16aa96ad3def">ReplicaRoundTrips</a></li>
+<li>dPhi&#160;:&#160;<a class="el" href="structCMAPMap_1_1Evaluation.html#a6647d5c6316cc14f07f0c930e8dc4982">CMAPMap::Evaluation</a></li>
+<li>dPhiPhi&#160;:&#160;<a class="el" href="structCMAPMap_1_1Evaluation.html#ad575b035bc3a57823c3ad828d0c98d4b">CMAPMap::Evaluation</a></li>
+<li>dPhiPsi&#160;:&#160;<a class="el" href="structCMAPMap_1_1Evaluation.html#a6426d020d6143b43e7f8f0d0a1001f06">CMAPMap::Evaluation</a></li>
+<li>dPsi&#160;:&#160;<a class="el" href="structCMAPMap_1_1Evaluation.html#aa3ff3cd2d3a718b3d915cd4c89b5cd70">CMAPMap::Evaluation</a></li>
+<li>dPsiPsi&#160;:&#160;<a class="el" href="structCMAPMap_1_1Evaluation.html#abff9ae4b69a9f3f93ea0ade7771848ae">CMAPMap::Evaluation</a></li>
+<li>dualCutOff&#160;:&#160;<a class="el" href="structForceFieldSettings.html#a3d1f459bb4f12df2be338f23c52501cc">ForceFieldSettings</a></li>
+<li>dUdlambda&#160;:&#160;<a class="el" href="structEnergyDuDlambda.html#a8f78705a09359e0b21e8ff41d7d5c04b">EnergyDuDlambda</a></li>
+<li>dudlambdaCharge&#160;:&#160;<a class="el" href="structRunningEnergy.html#a15883b7761fddf43898014e39701616e">RunningEnergy</a></li>
+<li>dudlambdaEwald&#160;:&#160;<a class="el" href="structRunningEnergy.html#adf8fc15f7a1340db79d9e9eec02356a4">RunningEnergy</a></li>
+<li>dudlambdaFileName&#160;:&#160;<a class="el" href="structParallelThermodynamicIntegration.html#aaa21b591a898c2a450fc99944377de13">ParallelThermodynamicIntegration</a></li>
+<li>dudlambdaVDW&#160;:&#160;<a class="el" href="structRunningEnergy.html#a5ca76adf25a3de29ed68197d6a9ae096">RunningEnergy</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

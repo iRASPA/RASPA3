@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,20 +102,46 @@ $(document).ready(function(){initNavTree('functions_vars_f.html',''); initResiza
 <div class="textblock">Here is a list of all documented variables with links to the class documentation for each member:</div>
 
 <h3><a id="index_f" name="index_f"></a>- f -</h3><ul>
-<li>FemtoSecond&#160;:&#160;<a class="el" href="structUnits.html#a06cb7ae39140b19ffeb722d40f1bced1">Units</a></li>
-<li>FeymannHibbsConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a585e0581803886645f0125b8bf193748">Units</a></li>
 <li>filename&#160;:&#160;<a class="el" href="structComponent.html#a29a3884d280b0c88e1971e3df5788260">Component</a>, <a class="el" href="structFramework.html#af10e1803eb1c32bfa8c08a9b8b6e7fba">Framework</a></li>
 <li>filenameData&#160;:&#160;<a class="el" href="structComponent.html#a1679a72383b9109a977c11a4408e263b">Component</a></li>
+<li>fineBinWidth&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#a0174fe33821c0cdddf461959786b0893">DcTSTFreeEnergySettings</a></li>
+<li>fineFreeEnergy&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy_1_1ProfileResult.html#a39a99a4da04e1a567339d1e515f2432d">DynamicallyCorrectedTSTFreeEnergy::ProfileResult</a></li>
+<li>fitRms&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1OccupancyRates.html#ad17d8b45daa49561d30967005e99de33">DynamicallyCorrectedTST::OccupancyRates</a></li>
+<li>fixed&#160;:&#160;<a class="el" href="structProductionCycleLength.html#a695ab8467e8a0cb558dcace4959c13d5">ProductionCycleLength</a></li>
+<li>fixedLambdaBin&#160;:&#160;<a class="el" href="structComponent.html#abd753fe52476582d03b5663d6f82e97d">Component</a></li>
+<li>flattenedFixedAtomCount&#160;:&#160;<a class="el" href="structFramework.html#a9edac3bed7cd802258a44972bbea0b39">Framework</a></li>
+<li>flatteningBias&#160;:&#160;<a class="el" href="structDcTSTFreeEnergySettings.html#a3a6859d8506c0998db149a7ec9d45630">DcTSTFreeEnergySettings</a>, <a class="el" href="structDynamicallyCorrectedTSTFreeEnergy.html#af2e742dd613a0e8ca7d0a990dbb81d53">DynamicallyCorrectedTSTFreeEnergy</a></li>
 <li>fluidState&#160;:&#160;<a class="el" href="structEquationOfState.html#a947e8b1f2134610789ce6f26e7f9e5a7">EquationOfState</a></li>
-<li>ForceConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#af177de33273b16c3d368fc7fe1690230">Units</a></li>
+<li>forbiddenLogWeight&#160;:&#160;<a class="el" href="structDcTSTWham.html#ae879ecd911dae2409389fcec3c3dda68">DcTSTWham</a></li>
+<li>force&#160;:&#160;<a class="el" href="structClusterPairKernel_1_1Domain.html#a221ce7e371dd013ddc20ccce4db2590b">ClusterPairKernel&lt; Real &gt;::Domain</a></li>
 <li>forceField&#160;:&#160;<a class="el" href="structInputReader.html#adb986e5f0525d6f2eef5863f23d1a6ce">InputReader</a></li>
+<li>formationDistance&#160;:&#160;<a class="el" href="structPolymerBond.html#a8fdebfa9bd6cca8440b79b87624df705">PolymerBond</a></li>
+<li>formationEnergy&#160;:&#160;<a class="el" href="structCrossLinkBondType.html#ae0ca14c90215aefe4a662ab5d9f7a8f0">CrossLinkBondType</a></li>
+<li>formedAtStep&#160;:&#160;<a class="el" href="structPolymerBond.html#a21329ad5f6aec938e030eb3c9308f75e">PolymerBond</a></li>
+<li>formFactor&#160;:&#160;<a class="el" href="structPropertyMoleculeBackbone_1_1Averages.html#aae127c6d53ad5a8367886795890123e0">PropertyMoleculeBackbone::Averages</a></li>
 <li>forward_lnpi&#160;:&#160;<a class="el" href="structTransitionMatrix.html#ae936ea2f5161ba4735810885254876b2">TransitionMatrix</a></li>
+<li>fourier&#160;:&#160;<a class="el" href="structDevicePolymerPairSetup.html#a5b1a7f5266cc1490fce1fa821dc7429b">DevicePolymerPairSetup</a></li>
 <li>fractionalAtoms&#160;:&#160;<a class="el" href="structCIFReader.html#a3280d0e6e6c55cffa45f595fab54c51d">CIFReader</a></li>
-<li>fractionalMoleculeSystem&#160;:&#160;<a class="el" href="structMolecularDynamics.html#a88ed933d50e16998fade8791f300352b">MolecularDynamics</a></li>
+<li>fractionalAtomTypeSymbols&#160;:&#160;<a class="el" href="structCIFReader.html#a461c3c37ecf249d5735bf98e8090f26f">CIFReader</a></li>
+<li>fractionalMoleculeSystem&#160;:&#160;<a class="el" href="structMolecularDynamics.html#a88ed933d50e16998fade8791f300352b">MolecularDynamics</a>, <a class="el" href="structThermodynamicIntegration.html#a00b6281bbec56bc428e8b45bb6ffff55">ThermodynamicIntegration</a></li>
+<li>fractionalSideIsReactants&#160;:&#160;<a class="el" href="structReaction.html#a79ee195c659791bc4b7c1b5bc00ef244">Reaction</a></li>
 <li>fractionalUnitCellAtoms&#160;:&#160;<a class="el" href="structFramework.html#a66440c72e59f168d54ed065120825503">Framework</a></li>
+<li>fractionEventBefore&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult_1_1Hybrid.html#a8c9c85c2a0deb5f72419781539f06d70">DynamicallyCorrectedTST::TransmissionResult::Hybrid</a></li>
+<li>fractionTruncated&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST_1_1TransmissionResult_1_1Hybrid.html#a4052ca0e68f397a4151aecc9459468ca">DynamicallyCorrectedTST::TransmissionResult::Hybrid</a></li>
+<li>fragmentCyclicClusterIds&#160;:&#160;<a class="el" href="structFragmentGraph.html#af76bf230f0aeca47868d61c9a97565f6">FragmentGraph</a></li>
+<li>fragmentGraph&#160;:&#160;<a class="el" href="structComponent.html#a9b6b23d65989369c354a37374231dce1">Component</a></li>
+<li>fragments&#160;:&#160;<a class="el" href="structFragmentGraph.html#a9b609d475005d08719e58e8fd1a6ac7d">FragmentGraph</a></li>
 <li>framework&#160;:&#160;<a class="el" href="structPseudoAtom.html#acf4996286ed58a462d4edb3051c604b6">PseudoAtom</a></li>
+<li>frameworkDefinitionName&#160;:&#160;<a class="el" href="structFramework.html#accbdb271f484183556e39613d490e7e2">Framework</a></li>
+<li>frameworkEnergy&#160;:&#160;<a class="el" href="structEnergyStatus.html#ac713d08c365570a9ed2540ee8b679848">EnergyStatus</a></li>
+<li>frameworkMCCellList&#160;:&#160;<a class="el" href="structSystem.html#a00ee157b6204bb89024c15b37172b53a">System</a></li>
 <li>frameworkMoleculeCharge&#160;:&#160;<a class="el" href="structRunningEnergy.html#a5267c85a15991347a4c5f3353dcbfa44">RunningEnergy</a></li>
 <li>frameworkMoleculeVDW&#160;:&#160;<a class="el" href="structRunningEnergy.html#a3b6f6f7c0b10f08d3f30aa9b133826a5">RunningEnergy</a></li>
+<li>freeEnergies&#160;:&#160;<a class="el" href="structDcTSTWham_1_1Result.html#a3af9df1d2b190ad0d1f5fec91a81a8a6">DcTSTWham::Result</a></li>
+<li>freeEnergyInput&#160;:&#160;<a class="el" href="structDcTSTSettings.html#a747099442defb78f7f6cc7cde64854d0">DcTSTSettings</a></li>
+<li>frequency&#160;:&#160;<a class="el" href="structPhononDensityOfStates.html#a132e0ff65c1df2aeccdd00220a421ca4">PhononDensityOfStates</a></li>
+<li>from&#160;:&#160;<a class="el" href="structRetyping.html#a8aa7c9647113b7f4eb2b7d60892ae702">Retyping</a></li>
+<li>fugacity&#160;:&#160;<a class="el" href="structReweightedIsothermPoint.html#aef58635545a19fcf8a625b8a986f96cc">ReweightedIsothermPoint</a>, <a class="el" href="structTMMCIsothermPoint.html#a9d625f115aaeccee5aa91f41bf55d2fd">TMMCIsothermPoint</a></li>
 <li>fugacityCoefficient&#160;:&#160;<a class="el" href="structComponent.html#a8b31256ad8b46242cf8dc757b22f0dc7">Component</a></li>
 </ul>
 </div><!-- contents -->

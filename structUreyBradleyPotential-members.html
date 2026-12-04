@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -114,7 +114,9 @@ $(document).ready(function(){initNavTree('structUreyBradleyPotential.html',''); 
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator==</b>(UreyBradleyPotential const &amp;) const =default (defined in <a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a>)</td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a>)</td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structUreyBradleyPotential.html#ac1b9e7c43fb98911f3e572860f68226d">parameters</a></td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structUreyBradleyPotential.html#a2efb401865ed5e2d674583eec3989a71">print</a>() const</td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>potentialEnergyGradientStrain</b>(const double3 &amp;posA, const double3 &amp;posB) const (defined in <a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a>)</td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structUreyBradleyPotential.html#a2efb401865ed5e2d674583eec3989a71">print</a>() const</td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structUreyBradleyPotential.html#a788643098e82bd0899e626891c356dff">scaleEnergy</a>(double factor)</td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structUreyBradleyPotential.html#a96028f3964ace80f8abb3d277a8f7bdd">type</a></td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structUreyBradleyPotential.html#a2882209d1fefc285720027d12939a2f8">UreyBradleyPotential</a>()</td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>UreyBradleyPotential</b>(std::array&lt; std::size_t, 2 &gt; identifiers, UreyBradleyType type, std::vector&lt; double &gt; vector_parameters) (defined in <a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a>)</td><td class="entry"><a class="el" href="structUreyBradleyPotential.html">UreyBradleyPotential</a></td><td class="entry"></td></tr>

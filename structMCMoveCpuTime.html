@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -100,6 +100,8 @@ $(document).ready(function(){initNavTree('structMCMoveCpuTime.html',''); initRes
 
 <div class="header">
   <div class="summary">
+<a href="#nested-classes">Classes</a> &#124;
+<a href="#pub-types">Public Types</a> &#124;
 <a href="#pub-methods">Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
@@ -115,18 +117,31 @@ Collaboration diagram for MCMoveCpuTime:</div>
 <div class="dyncontent">
 <div class="center"><img src="structMCMoveCpuTime__coll__graph.png" border="0" usemap="#aMCMoveCpuTime_coll__map" alt="Collaboration graph"/></div>
 <map name="aMCMoveCpuTime_coll__map" id="aMCMoveCpuTime_coll__map">
-<area shape="rect" title="Stores CPU timing statistics for various Monte Carlo moves." alt="" coords="967,35,1104,60"/>
-<area shape="rect" title=" " alt="" coords="639,5,844,89"/>
-<area shape="poly" title=" " alt="" coords="858,45,966,45,966,50,858,50"/>
-<area shape="rect" title=" " alt="" coords="363,20,525,75"/>
-<area shape="poly" title=" " alt="" coords="539,45,638,45,638,50,539,50"/>
-<area shape="rect" title=" " alt="" coords="193,35,280,60"/>
-<area shape="poly" title=" " alt="" coords="294,45,362,45,362,50,294,50"/>
-<area shape="rect" title=" " alt="" coords="5,27,144,67"/>
-<area shape="poly" title=" " alt="" coords="157,45,193,45,193,50,157,50"/>
+<area shape="rect" title="Stores CPU timing statistics for various Monte Carlo moves." alt="" coords="29,299,166,324"/>
+<area shape="rect" title=" " alt="" coords="5,181,189,236"/>
+<area shape="poly" title=" " alt="" coords="100,250,100,298,95,298,95,250"/>
+<area shape="rect" title=" " alt="" coords="36,93,159,119"/>
+<area shape="poly" title=" " alt="" coords="100,133,100,181,95,181,95,133"/>
+<area shape="rect" title=" " alt="" coords="78,5,117,31"/>
+<area shape="poly" title=" " alt="" coords="100,45,100,93,95,93,95,45"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
+Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMCMoveCpuTime_1_1ConstTimingRowRef.html">ConstTimingRowRef</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMCMoveCpuTime_1_1TimingRowRef.html">TimingRowRef</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">Lightweight views returned by operator[] so call sites can write cputime[move][Move::Timing::X].  <a href="structMCMoveCpuTime_1_1TimingRowRef.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-types" name="pub-types"></a>
+Public Types</h2></td></tr>
+<tr class="memitem:a0db26a9987d670ed22786c223ddaee3d" id="r_a0db26a9987d670ed22786c223ddaee3d"><td class="memItemLeft" align="right" valign="top"><a id="a0db26a9987d670ed22786c223ddaee3d" name="a0db26a9987d670ed22786c223ddaee3d"></a>
+using&#160;</td><td class="memItemRight" valign="bottom"><b>TimingRow</b> = std::array&lt; std::chrono::duration&lt; double &gt;, std::to_underlying(Move::Timing::Count)&gt;</td></tr>
+<tr class="memdesc:a0db26a9987d670ed22786c223ddaee3d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Timings for a single move, indexed by <a class="el" href="structMove.html#a1ec41d2fd28d45c027acf0dda9d06c73" title="Sub-timing labels recorded per Monte Carlo move.">Move::Timing</a> (value-initialized to zero). <br /></td></tr>
+<tr class="separator:a0db26a9987d670ed22786c223ddaee3d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
 <tr class="memitem:aee1fbf32e831ccda6bf8ee1bd4bc2bdd" id="r_aee1fbf32e831ccda6bf8ee1bd4bc2bdd"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMCMoveCpuTime.html#aee1fbf32e831ccda6bf8ee1bd4bc2bdd">MCMoveCpuTime</a> ()</td></tr>
@@ -160,12 +175,17 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>clearTimingStatistics
 <tr class="memitem:afae978f6af042cf79c4f22ef65201417" id="r_afae978f6af042cf79c4f22ef65201417"><td class="memItemLeft" align="right" valign="top"><a id="afae978f6af042cf79c4f22ef65201417" name="afae978f6af042cf79c4f22ef65201417"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>MCMoveCpuTime</b> (const <a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a> &amp;)=default</td></tr>
 <tr class="separator:afae978f6af042cf79c4f22ef65201417"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ad2c0a43940b5ab0a893959ca42cf1385" id="r_ad2c0a43940b5ab0a893959ca42cf1385"><td class="memItemLeft" align="right" valign="top"><a id="ad2c0a43940b5ab0a893959ca42cf1385" name="ad2c0a43940b5ab0a893959ca42cf1385"></a>
-std::map&lt; std::string, std::chrono::duration&lt; double &gt; &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator[]</b> (const Move::Types &amp;move)</td></tr>
-<tr class="separator:ad2c0a43940b5ab0a893959ca42cf1385"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ae9ce9191dae79a22f2fbd1ecf21bb5d4" id="r_ae9ce9191dae79a22f2fbd1ecf21bb5d4"><td class="memItemLeft" align="right" valign="top"><a id="ae9ce9191dae79a22f2fbd1ecf21bb5d4" name="ae9ce9191dae79a22f2fbd1ecf21bb5d4"></a>
-<a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator=</b> (const <a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a> &amp;b)</td></tr>
-<tr class="separator:ae9ce9191dae79a22f2fbd1ecf21bb5d4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a74d315d90fe5997f11b521baa00641d2" id="r_a74d315d90fe5997f11b521baa00641d2"><td class="memItemLeft" align="right" valign="top"><a id="a74d315d90fe5997f11b521baa00641d2" name="a74d315d90fe5997f11b521baa00641d2"></a>
+<a class="el" href="structMCMoveCpuTime_1_1TimingRowRef.html">TimingRowRef</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator[]</b> (const Move::Types &amp;move)</td></tr>
+<tr class="separator:a74d315d90fe5997f11b521baa00641d2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6a5f0c6ea91b9588363b4fe5bf4d825f" id="r_a6a5f0c6ea91b9588363b4fe5bf4d825f"><td class="memItemLeft" align="right" valign="top"><a id="a6a5f0c6ea91b9588363b4fe5bf4d825f" name="a6a5f0c6ea91b9588363b4fe5bf4d825f"></a>
+<a class="el" href="structMCMoveCpuTime_1_1ConstTimingRowRef.html">ConstTimingRowRef</a>&#160;</td><td class="memItemRight" valign="bottom"><b>operator[]</b> (const Move::Types &amp;move) const</td></tr>
+<tr class="separator:a6a5f0c6ea91b9588363b4fe5bf4d825f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a618ffa48414cab5da95049c2291ff7d5" id="r_a618ffa48414cab5da95049c2291ff7d5"><td class="memItemLeft" align="right" valign="top"><a id="a618ffa48414cab5da95049c2291ff7d5" name="a618ffa48414cab5da95049c2291ff7d5"></a>
+<a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator=</b> (const <a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a> &amp;b)=default</td></tr>
+<tr class="separator:a618ffa48414cab5da95049c2291ff7d5"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a40bc6cf67da09d1d586621275699924a" id="r_a40bc6cf67da09d1d586621275699924a"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMCMoveCpuTime.html#a40bc6cf67da09d1d586621275699924a">countPairedMovesOnce</a> (std::initializer_list&lt; Move::Types &gt; moves)</td></tr>
+<tr class="separator:a40bc6cf67da09d1d586621275699924a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0d7fe685f4e016e0186d29b04086c05e" id="r_a0d7fe685f4e016e0186d29b04086c05e"><td class="memItemLeft" align="right" valign="top"><a id="a0d7fe685f4e016e0186d29b04086c05e" name="a0d7fe685f4e016e0186d29b04086c05e"></a>
 <a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator+=</b> (const <a class="el" href="structMCMoveCpuTime.html">MCMoveCpuTime</a> &amp;b)</td></tr>
 <tr class="separator:a0d7fe685f4e016e0186d29b04086c05e"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -173,12 +193,13 @@ std::map&lt; std::string, std::chrono::duration&lt; double &gt; &gt; &amp;&#160;
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
 <tr class="memitem:a0030f19522a2a164aaa19b0551a91ef9" id="r_a0030f19522a2a164aaa19b0551a91ef9"><td class="memItemLeft" align="right" valign="top"><a id="a0030f19522a2a164aaa19b0551a91ef9" name="a0030f19522a2a164aaa19b0551a91ef9"></a>
-std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {2}</td></tr>
+std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="memdesc:a0030f19522a2a164aaa19b0551a91ef9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Version number for serialization purposes. <br /></td></tr>
 <tr class="separator:a0030f19522a2a164aaa19b0551a91ef9"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ae9b6eab98af0703f352a275c560c1df0" id="r_ae9b6eab98af0703f352a275c560c1df0"><td class="memItemLeft" align="right" valign="top"><a id="ae9b6eab98af0703f352a275c560c1df0" name="ae9b6eab98af0703f352a275c560c1df0"></a>
-std::array&lt; std::map&lt; std::string, std::chrono::duration&lt; double &gt; &gt;, std::to_underlying(Move::Types::Count)&gt;&#160;</td><td class="memItemRight" valign="bottom"><b>timingMap</b></td></tr>
-<tr class="separator:ae9b6eab98af0703f352a275c560c1df0"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adbfd02b2e0208ec6540548287c8cc4ba" id="r_adbfd02b2e0208ec6540548287c8cc4ba"><td class="memItemLeft" align="right" valign="top"><a id="adbfd02b2e0208ec6540548287c8cc4ba" name="adbfd02b2e0208ec6540548287c8cc4ba"></a>
+std::array&lt; <a class="el" href="structMCMoveCpuTime.html#a0db26a9987d670ed22786c223ddaee3d">TimingRow</a>, std::to_underlying(Move::Types::Count)&gt;&#160;</td><td class="memItemRight" valign="bottom"><b>timingMap</b> {}</td></tr>
+<tr class="memdesc:adbfd02b2e0208ec6540548287c8cc4ba"><td class="mdescLeft">&#160;</td><td class="mdescRight">Per-move timings, indexed by Move::Types then <a class="el" href="structMove.html#a1ec41d2fd28d45c027acf0dda9d06c73" title="Sub-timing labels recorded per Monte Carlo move.">Move::Timing</a>. <br /></td></tr>
+<tr class="separator:adbfd02b2e0208ec6540548287c8cc4ba"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1db5bfd79186edf851b6b3f67d729b84" id="r_a1db5bfd79186edf851b6b3f67d729b84"><td class="memItemLeft" align="right" valign="top"><a id="a1db5bfd79186edf851b6b3f67d729b84" name="a1db5bfd79186edf851b6b3f67d729b84"></a>
 std::chrono::duration&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>propertySampling</b> {0.0}</td></tr>
 <tr class="memdesc:a1db5bfd79186edf851b6b3f67d729b84"><td class="mdescLeft">&#160;</td><td class="mdescRight">Time spent on property sampling. <br /></td></tr>
@@ -242,6 +263,33 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </div>
 </div>
 <h2 class="groupheader">Member Function Documentation</h2>
+<a id="a40bc6cf67da09d1d586621275699924a" name="a40bc6cf67da09d1d586621275699924a"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a40bc6cf67da09d1d586621275699924a">&#9670;&#160;</a></span>countPairedMovesOnce()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void MCMoveCpuTime::countPairedMovesOnce </td>
+          <td>(</td>
+          <td class="paramtype">std::initializer_list&lt; Move::Types &gt;&#160;</td>
+          <td class="paramname"><em>moves</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>A move of two systems whose time is booked on both (the Gibbs volume move, the lambda exchange of the parallel thermodynamic integration) is in a sum over the systems twice: this halves it in such a sum. </p>
+
+</div>
+</div>
 <a id="ab0dde75a54eed645bdd547cb1482a00e" name="ab0dde75a54eed645bdd547cb1482a00e"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#ab0dde75a54eed645bdd547cb1482a00e">&#9670;&#160;</a></span>jsonComponentMCMoveCPUTimeStatistics()</h2>
 

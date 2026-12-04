@@ -1,0 +1,91 @@
+<map id="CBMC::GrowContext" name="CBMC::GrowContext">
+<area shape="rect" id="Node000001" title="Everything a CBMC grow or retrace needs to know about its environment: the force field,..." alt="" coords="2779,773,2933,798"/>
+<area shape="rect" id="Node000002" href="$structForceField.html" title="Represents the force field used in simulations." alt="" coords="1657,526,1745,551"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="1759,542,1930,563,2179,601,2320,627,2466,658,2613,694,2756,736,2797,753,2833,770,2830,775,2795,757,2754,741,2612,699,2465,663,2319,632,2178,606,1929,568,1758,547"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="1224,529,1451,554"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="1464,538,1656,536,1657,542,1464,543"/>
+<area shape="rect" id="Node000004" href="$structVDWParameters.html" title="Represents the van der Waals parameters for particle interactions." alt="" coords="725,574,853,599"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="867,593,938,598,1022,599,1111,594,1199,579,1223,567,1274,552,1276,557,1225,572,1201,584,1112,599,1022,604,938,603,867,598"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="1263,582,1412,607"/>
+<area shape="poly" id="edge4_Node000002_Node000005" title=" " alt="" coords="1425,589,1497,584,1571,573,1662,549,1664,554,1573,579,1498,589,1426,595"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="1244,631,1431,657"/>
+<area shape="poly" id="edge5_Node000002_Node000006" title=" " alt="" coords="1444,634,1508,624,1571,607,1632,579,1680,549,1683,554,1635,584,1573,612,1509,629,1445,639"/>
+<area shape="rect" id="Node000007" href="$structCMAPMap.html" title="A CMAP correction map: a periodic two&#45;dimensional grid of energies over two dihedral angles,..." alt="" coords="745,623,833,649"/>
+<area shape="poly" id="edge6_Node000006_Node000007" title=" " alt="" coords="847,634,1244,640,1244,645,847,639"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="323,375,410,401"/>
+<area shape="poly" id="edge17_Node000002_Node000008" title=" " alt="" coords="424,384,597,382,851,383,1148,393,1301,402,1451,415,1513,419,1540,424,1573,436,1609,456,1642,480,1689,524,1686,528,1638,484,1606,461,1571,441,1539,429,1513,424,1450,420,1301,407,1148,398,851,389,597,387,424,389"/>
+<area shape="poly" id="edge7_Node000007_Node000008" title=" " alt="" coords="389,409,434,459,462,486,493,510,529,528,561,536,592,545,626,567,634,579,638,590,641,600,650,609,672,621,697,628,746,635,745,640,696,634,670,626,646,613,637,602,633,592,630,581,622,571,590,550,559,541,527,533,491,514,459,490,430,463,385,413"/>
+<area shape="rect" id="Node000014" href="$structPseudoAtom.html" title="Represents a pseudo&#45;atom in the simulation system." alt="" coords="737,426,841,451"/>
+<area shape="poly" id="edge14_Node000014_Node000008" title=" " alt="" coords="406,404,447,421,493,433,558,442,624,445,737,441,737,446,624,450,557,447,491,439,445,426,404,409"/>
+<area shape="rect" id="Node000018" title=" " alt="" coords="707,475,872,501"/>
+<area shape="poly" id="edge21_Node000018_Node000008" title=" " alt="" coords="394,407,438,439,493,465,547,479,603,487,706,491,706,496,602,492,546,485,491,471,436,444,391,412"/>
+<area shape="rect" id="Node000019" title=" " alt="" coords="955,312,1200,352"/>
+<area shape="poly" id="edge23_Node000019_Node000008" title=" " alt="" coords="423,376,492,367,738,346,954,334,955,339,739,351,492,372,424,381"/>
+<area shape="rect" id="Node000031" href="$structCrossLinkBondType.html" title="The interaction of one kind of cross&#45;link: which two site types it joins and what it costs." alt="" coords="1627,266,1775,291"/>
+<area shape="poly" id="edge40_Node000031_Node000008" title=" " alt="" coords="405,367,446,350,491,336,535,328,569,327,648,325,955,308,1626,279,1627,284,955,313,648,331,569,332,536,334,493,341,448,355,407,372"/>
+<area shape="rect" id="Node000036" title=" " alt="" coords="708,140,871,180"/>
+<area shape="poly" id="edge46_Node000036_Node000008" title=" " alt="" coords="385,363,430,313,490,260,543,230,600,205,656,186,707,173,708,178,657,191,602,210,546,234,494,265,434,316,389,366"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="9,368,148,408"/>
+<area shape="poly" id="edge8_Node000008_Node000009" title=" " alt="" coords="162,385,323,385,323,391,162,391"/>
+<area shape="rect" id="Node000010" title=" " alt="" coords="284,750,449,775"/>
+<area shape="poly" id="edge9_Node000007_Node000010" title=" " alt="" coords="384,737,428,690,458,666,491,648,558,629,628,622,692,622,745,627,745,632,692,627,628,627,559,634,493,653,461,671,432,694,387,741"/>
+<area shape="rect" id="Node000015" href="$structEwaldRealSpaceTable.html" title="Tabulated Ewald real&#45;space Coulomb term u(r^2) = erfc(alpha r) / r." alt="" coords="996,683,1159,709"/>
+<area shape="poly" id="edge16_Node000015_Node000010" title=" " alt="" coords="414,743,491,723,630,705,768,695,895,691,996,691,996,697,895,697,768,700,630,710,493,728,416,748"/>
+<area shape="rect" id="Node000024" href="$structMCCellList.html" title="Persistent cell list over the molecule atoms of a system for the Monte Carlo energy differences." alt="" coords="744,971,835,997"/>
+<area shape="poly" id="edge30_Node000024_Node000010" title=" " alt="" coords="401,780,444,804,493,825,529,835,559,839,589,843,625,856,672,883,715,914,777,969,774,973,712,919,669,887,623,861,588,849,558,844,528,841,491,831,442,808,399,785"/>
+<area shape="rect" id="Node000027" href="$structInteractions_1_1Neighbourhood.html" title="The background atoms a batch of Monte Carlo trial positions interacts with, gathered once into a stru..." alt="" coords="686,1049,893,1074"/>
+<area shape="poly" id="edge33_Node000027_Node000010" title=" " alt="" coords="379,788,394,828,418,876,451,925,471,946,494,964,511,974,526,979,556,981,587,980,625,990,638,998,649,1007,698,1029,745,1046,744,1051,696,1034,647,1012,635,1002,623,994,587,985,556,986,525,984,508,979,490,969,467,950,447,928,413,879,389,830,374,790"/>
+<area shape="rect" id="Node000011" title=" " alt="" coords="283,556,451,596"/>
+<area shape="poly" id="edge10_Node000007_Node000011" title=" " alt="" coords="464,582,624,603,649,608,746,626,745,631,647,613,624,608,464,587"/>
+<area shape="rect" id="Node000012" title=" " alt="" coords="5,556,152,596"/>
+<area shape="poly" id="edge11_Node000011_Node000012" title=" " alt="" coords="166,573,282,573,282,579,166,579"/>
+<area shape="rect" id="Node000013" title=" " alt="" coords="1236,430,1439,455"/>
+<area shape="poly" id="edge12_Node000002_Node000013" title=" " alt="" coords="1453,451,1513,461,1573,476,1631,499,1678,523,1676,528,1629,504,1571,481,1512,466,1452,456"/>
+<area shape="poly" id="edge13_Node000013_Node000014" title=" " alt="" coords="855,436,1236,439,1236,445,855,442"/>
+<area shape="poly" id="edge15_Node000002_Node000015" title=" " alt="" coords="1173,703,1261,704,1364,697,1418,688,1471,676,1522,658,1571,635,1636,590,1684,549,1688,553,1639,595,1573,640,1524,663,1472,681,1419,694,1365,702,1262,709,1173,708"/>
+<area shape="rect" id="Node000016" href="$structForceFieldSettings.html" title="The sampling and numerical settings read from the force&#45;field file, as opposed to the force&#45;field par..." alt="" coords="1267,479,1408,505"/>
+<area shape="poly" id="edge18_Node000002_Node000016" title=" " alt="" coords="1422,492,1495,496,1572,505,1657,524,1656,529,1572,511,1495,502,1422,497"/>
+<area shape="rect" id="Node000017" title=" " alt="" coords="696,525,883,550"/>
+<area shape="poly" id="edge19_Node000016_Node000017" title=" " alt="" coords="896,531,1040,523,1200,509,1266,501,1267,506,1200,515,1041,528,896,536"/>
+<area shape="poly" id="edge20_Node000016_Node000018" title=" " alt="" coords="886,486,1266,489,1266,494,886,491"/>
+<area shape="poly" id="edge22_Node000002_Node000019" title=" " alt="" coords="1214,325,1315,326,1420,333,1511,347,1547,357,1574,371,1585,385,1589,399,1592,414,1598,429,1643,484,1686,524,1682,528,1639,488,1594,432,1586,415,1584,400,1581,387,1570,375,1545,362,1510,352,1419,338,1315,332,1214,331"/>
+<area shape="rect" id="Node000020" href="$structSimulationBox.html" title="Represents a simulation box used in simulations." alt="" coords="2439,850,2557,875"/>
+<area shape="poly" id="edge24_Node000001_Node000020" title=" " alt="" coords="2570,864,2659,861,2707,854,2754,843,2801,821,2837,796,2840,800,2803,826,2756,848,2708,859,2660,866,2571,869"/>
+<area shape="rect" id="Node000021" title=" " alt="" coords="2387,900,2609,940"/>
+<area shape="poly" id="edge25_Node000001_Node000021" title=" " alt="" coords="2622,917,2689,906,2722,896,2753,883,2783,864,2808,840,2844,796,2848,800,2812,844,2786,868,2756,888,2724,901,2691,911,2623,922"/>
+<area shape="rect" id="Node000022" title=" " alt="" coords="2177,446,2363,471"/>
+<area shape="poly" id="edge26_Node000001_Node000022" title=" " alt="" coords="2327,473,2756,602,2777,621,2795,644,2823,692,2843,738,2854,772,2849,773,2838,740,2819,695,2791,647,2773,625,2753,606,2326,478"/>
+<area shape="rect" id="Node000023" href="$structAtom.html" title="Represents an atom in the simulation system." alt="" coords="1672,394,1729,419"/>
+<area shape="poly" id="edge27_Node000022_Node000023" title=" " alt="" coords="1743,408,2177,448,2177,453,1743,413"/>
+<area shape="rect" id="Node000030" href="$structCrossLinkTether.html" title="One cross&#45;link of a molecule that is being regrown by CBMC, seen from that molecule." alt="" coords="2028,266,2153,291"/>
+<area shape="poly" id="edge47_Node000030_Node000023" title=" " alt="" coords="1742,391,2050,289,2051,294,1744,396"/>
+<area shape="poly" id="edge28_Node000001_Node000024" title=" " alt="" coords="802,958,826,921,860,876,903,832,953,796,1007,772,1054,757,1097,749,1138,746,1226,750,1336,755,2499,755,2648,761,2779,773,2778,779,2648,766,2499,760,1336,760,1226,755,1138,751,1097,754,1055,762,1009,777,956,801,906,836,864,879,830,924,806,961"/>
+<area shape="rect" id="Node000025" title=" " alt="" coords="265,1119,468,1145"/>
+<area shape="poly" id="edge29_Node000024_Node000025" title=" " alt="" coords="451,1114,561,1093,623,1078,631,1069,634,1058,637,1047,646,1035,669,1019,694,1007,743,990,744,995,696,1012,672,1024,650,1039,642,1049,639,1060,635,1071,625,1082,562,1098,452,1119"/>
+<area shape="poly" id="edge34_Node000027_Node000025" title=" " alt="" coords="403,1149,445,1168,493,1183,559,1194,588,1192,623,1183,671,1160,715,1129,750,1098,775,1072,779,1076,754,1102,718,1133,674,1165,625,1188,588,1198,559,1199,491,1188,443,1173,401,1154"/>
+<area shape="rect" id="Node000026" title=" " alt="" coords="269,1194,464,1219"/>
+<area shape="poly" id="edge31_Node000024_Node000026" title=" " alt="" coords="407,1186,491,1153,531,1147,563,1148,592,1144,607,1137,622,1125,630,1115,634,1105,634,1083,634,1060,638,1048,646,1036,667,1017,692,1004,743,988,744,993,694,1008,670,1022,650,1039,643,1050,639,1061,639,1083,639,1105,635,1117,626,1129,610,1141,594,1149,563,1153,531,1152,493,1159,409,1191"/>
+<area shape="poly" id="edge35_Node000027_Node000026" title=" " alt="" coords="429,1220,473,1227,523,1230,574,1226,623,1214,650,1200,675,1184,720,1144,755,1104,777,1073,782,1076,759,1107,724,1148,678,1188,652,1205,625,1218,575,1232,523,1235,472,1232,428,1225"/>
+<area shape="poly" id="edge32_Node000001_Node000027" title=" " alt="" coords="888,1044,1517,952,1947,892,2386,835,2778,790,2779,796,2387,840,1948,898,1518,957,889,1049"/>
+<area shape="rect" id="Node000028" href="$structCBMC_1_1GrowthSettings.html" title="The sampling parameters of a CBMC grow or retrace." alt="" coords="2413,965,2583,990"/>
+<area shape="poly" id="edge36_Node000001_Node000028" title=" " alt="" coords="2596,978,2636,975,2676,968,2716,955,2753,936,2789,905,2816,865,2836,827,2848,797,2853,799,2841,829,2821,868,2793,908,2756,941,2718,960,2678,973,2636,980,2597,984"/>
+<area shape="rect" id="Node000029" title=" " alt="" coords="2399,412,2597,452"/>
+<area shape="poly" id="edge37_Node000001_Node000029" title=" " alt="" coords="2612,439,2650,448,2688,461,2724,479,2756,503,2784,535,2806,572,2824,611,2836,650,2851,723,2857,772,2851,773,2846,723,2831,652,2819,613,2802,574,2780,538,2753,507,2722,484,2686,466,2649,453,2611,444"/>
+<area shape="poly" id="edge38_Node000029_Node000030" title=" " alt="" coords="2139,294,2445,409,2443,414,2137,299"/>
+<area shape="poly" id="edge39_Node000030_Node000031" title=" " alt="" coords="1789,276,2028,276,2028,281,1789,281"/>
+<area shape="rect" id="Node000032" href="$structBondPotential.html" title="Represents a bond potential between two particles." alt="" coords="1281,166,1394,191"/>
+<area shape="poly" id="edge41_Node000031_Node000032" title=" " alt="" coords="1394,193,1597,251,1646,263,1645,269,1595,256,1393,198"/>
+<area shape="rect" id="Node000033" title=" " alt="" coords="713,204,866,244"/>
+<area shape="poly" id="edge42_Node000032_Node000033" title=" " alt="" coords="879,216,1200,192,1280,183,1281,188,1200,197,880,221"/>
+<area shape="rect" id="Node000034" title=" " alt="" coords="648,12,931,52"/>
+<area shape="poly" id="edge43_Node000032_Node000034" title=" " alt="" coords="945,16,1010,20,1078,32,1143,55,1173,70,1202,90,1213,106,1215,122,1217,137,1226,151,1252,166,1281,174,1280,179,1250,171,1222,155,1212,139,1210,123,1208,108,1198,94,1171,75,1141,59,1077,37,1010,26,945,22"/>
+<area shape="rect" id="Node000035" title=" " alt="" coords="713,76,866,116"/>
+<area shape="poly" id="edge44_Node000032_Node000035" title=" " alt="" coords="880,101,1031,117,1201,144,1225,151,1281,164,1280,169,1223,156,1199,149,1030,122,879,106"/>
+<area shape="poly" id="edge45_Node000032_Node000036" title=" " alt="" coords="885,161,1281,174,1280,179,885,166"/>
+<area shape="rect" id="Node000037" title=" " alt="" coords="1613,201,1789,241"/>
+<area shape="poly" id="edge48_Node000030_Node000037" title=" " alt="" coords="1803,228,1901,240,2004,256,2040,263,2038,269,2004,261,1900,245,1802,234"/>
+<area shape="rect" id="Node000038" title=" " alt="" coords="1596,117,1805,157"/>
+<area shape="poly" id="edge49_Node000030_Node000038" title=" " alt="" coords="1819,153,1912,177,1960,193,2005,212,2046,238,2078,264,2074,268,2043,242,2003,217,1958,198,1910,182,1818,159"/>
+<area shape="rect" id="Node000039" href="$structCrossLinkTether_1_1Exclusion.html" title=" " alt="" coords="1240,117,1435,142"/>
+<area shape="poly" id="edge50_Node000038_Node000039" title=" " alt="" coords="1449,129,1596,132,1596,138,1448,134"/>
+</map>

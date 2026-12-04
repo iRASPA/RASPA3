@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -112,9 +112,9 @@ Collaboration diagram for EnergyInter:</div>
 <div class="dyncontent">
 <div class="center"><img src="structEnergyInter__coll__graph.png" border="0" usemap="#aEnergyInter_coll__map" alt="Collaboration graph"/></div>
 <map name="aEnergyInter_coll__map" id="aEnergyInter_coll__map">
-<area shape="rect" title=" " alt="" coords="46,152,143,177"/>
-<area shape="rect" href="structPotentials_1_1EnergyFactor.html" title="Represents an energy factor with energy and its derivative with respect to lambda." alt="" coords="5,5,184,31"/>
-<area shape="poly" title=" " alt="" coords="97,45,97,152,92,152,92,45"/>
+<area shape="rect" title=" " alt="" coords="29,152,126,177"/>
+<area shape="rect" href="structEnergyDuDlambda.html" title="Stores an energy term together with its thermodynamic&#45;integration derivative dU/dlambda." alt="" coords="5,5,149,31"/>
+<area shape="poly" title=" " alt="" coords="80,45,80,152,75,152,75,45"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -129,12 +129,9 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>zero</b> ()</td></tr>
 <tr class="memitem:ab33915cb5f15c672c5a7fe57555d3f6d" id="r_ab33915cb5f15c672c5a7fe57555d3f6d"><td class="memItemLeft" align="right" valign="top"><a id="ab33915cb5f15c672c5a7fe57555d3f6d" name="ab33915cb5f15c672c5a7fe57555d3f6d"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>sumTotal</b> ()</td></tr>
 <tr class="separator:ab33915cb5f15c672c5a7fe57555d3f6d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:aa0622ac2e8334bf05901d562b0273f01" id="r_aa0622ac2e8334bf05901d562b0273f01"><td class="memItemLeft" align="right" valign="top"><a id="aa0622ac2e8334bf05901d562b0273f01" name="aa0622ac2e8334bf05901d562b0273f01"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>totalEnergyFactor</b> () const</td></tr>
-<tr class="separator:aa0622ac2e8334bf05901d562b0273f01"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a0be18671074c8834159404fe304a9901" id="r_a0be18671074c8834159404fe304a9901"><td class="memItemLeft" align="right" valign="top"><a id="a0be18671074c8834159404fe304a9901" name="a0be18671074c8834159404fe304a9901"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>total</b> () const</td></tr>
-<tr class="separator:a0be18671074c8834159404fe304a9901"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aaff898f641e7a49aecdda63c29265d67" id="r_aaff898f641e7a49aecdda63c29265d67"><td class="memItemLeft" align="right" valign="top"><a id="aaff898f641e7a49aecdda63c29265d67" name="aaff898f641e7a49aecdda63c29265d67"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>total</b> () const</td></tr>
+<tr class="separator:aaff898f641e7a49aecdda63c29265d67"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a73b70dd8ebf418ba566c3982fde980b7" id="r_a73b70dd8ebf418ba566c3982fde980b7"><td class="memItemLeft" align="right" valign="top"><a id="a73b70dd8ebf418ba566c3982fde980b7" name="a73b70dd8ebf418ba566c3982fde980b7"></a>
 <a class="el" href="structEnergyInter.html">EnergyInter</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator+=</b> (const <a class="el" href="structEnergyInter.html">EnergyInter</a> &amp;b)</td></tr>
 <tr class="separator:a73b70dd8ebf418ba566c3982fde980b7"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -150,21 +147,21 @@ Public Attributes</h2></td></tr>
 <tr class="memitem:aaa80e4420356215426ab5268a199ee5d" id="r_aaa80e4420356215426ab5268a199ee5d"><td class="memItemLeft" align="right" valign="top"><a id="aaa80e4420356215426ab5268a199ee5d" name="aaa80e4420356215426ab5268a199ee5d"></a>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="separator:aaa80e4420356215426ab5268a199ee5d"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a2ef755934c060deb4b9908a5a7768f36" id="r_a2ef755934c060deb4b9908a5a7768f36"><td class="memItemLeft" align="right" valign="top"><a id="a2ef755934c060deb4b9908a5a7768f36" name="a2ef755934c060deb4b9908a5a7768f36"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>VanDerWaals</b></td></tr>
-<tr class="separator:a2ef755934c060deb4b9908a5a7768f36"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a0199ef87fa84e8dde9bd08b5483bf70c" id="r_a0199ef87fa84e8dde9bd08b5483bf70c"><td class="memItemLeft" align="right" valign="top"><a id="a0199ef87fa84e8dde9bd08b5483bf70c" name="a0199ef87fa84e8dde9bd08b5483bf70c"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>VanDerWaalsTailCorrection</b></td></tr>
-<tr class="separator:a0199ef87fa84e8dde9bd08b5483bf70c"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a0c692ec0b650201ad6f3bddfb1f2a7e9" id="r_a0c692ec0b650201ad6f3bddfb1f2a7e9"><td class="memItemLeft" align="right" valign="top"><a id="a0c692ec0b650201ad6f3bddfb1f2a7e9" name="a0c692ec0b650201ad6f3bddfb1f2a7e9"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>CoulombicReal</b></td></tr>
-<tr class="separator:a0c692ec0b650201ad6f3bddfb1f2a7e9"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:acb7cbac6ffb0888c9633b1f4a27aeff0" id="r_acb7cbac6ffb0888c9633b1f4a27aeff0"><td class="memItemLeft" align="right" valign="top"><a id="acb7cbac6ffb0888c9633b1f4a27aeff0" name="acb7cbac6ffb0888c9633b1f4a27aeff0"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>CoulombicFourier</b></td></tr>
-<tr class="separator:acb7cbac6ffb0888c9633b1f4a27aeff0"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a470712c5cf0508c74d2c49027c1d3f3a" id="r_a470712c5cf0508c74d2c49027c1d3f3a"><td class="memItemLeft" align="right" valign="top"><a id="a470712c5cf0508c74d2c49027c1d3f3a" name="a470712c5cf0508c74d2c49027c1d3f3a"></a>
-<a class="el" href="structPotentials_1_1EnergyFactor.html">Potentials::EnergyFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>totalInter</b></td></tr>
-<tr class="separator:a470712c5cf0508c74d2c49027c1d3f3a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a785b83a25f45b86851632e98c35bbdc1" id="r_a785b83a25f45b86851632e98c35bbdc1"><td class="memItemLeft" align="right" valign="top"><a id="a785b83a25f45b86851632e98c35bbdc1" name="a785b83a25f45b86851632e98c35bbdc1"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>VanDerWaals</b></td></tr>
+<tr class="separator:a785b83a25f45b86851632e98c35bbdc1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a74262a3a11c84355bda9ce506bdf9a34" id="r_a74262a3a11c84355bda9ce506bdf9a34"><td class="memItemLeft" align="right" valign="top"><a id="a74262a3a11c84355bda9ce506bdf9a34" name="a74262a3a11c84355bda9ce506bdf9a34"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>VanDerWaalsTailCorrection</b></td></tr>
+<tr class="separator:a74262a3a11c84355bda9ce506bdf9a34"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a4b50acfc144b078e14af8f7525d8a661" id="r_a4b50acfc144b078e14af8f7525d8a661"><td class="memItemLeft" align="right" valign="top"><a id="a4b50acfc144b078e14af8f7525d8a661" name="a4b50acfc144b078e14af8f7525d8a661"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>CoulombicReal</b></td></tr>
+<tr class="separator:a4b50acfc144b078e14af8f7525d8a661"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a568c85773bf071d7b65f11f08456f361" id="r_a568c85773bf071d7b65f11f08456f361"><td class="memItemLeft" align="right" valign="top"><a id="a568c85773bf071d7b65f11f08456f361" name="a568c85773bf071d7b65f11f08456f361"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>CoulombicFourier</b></td></tr>
+<tr class="separator:a568c85773bf071d7b65f11f08456f361"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7bebe04bbc0830a672adf8226c792712" id="r_a7bebe04bbc0830a672adf8226c792712"><td class="memItemLeft" align="right" valign="top"><a id="a7bebe04bbc0830a672adf8226c792712" name="a7bebe04bbc0830a672adf8226c792712"></a>
+<a class="el" href="structEnergyDuDlambda.html">EnergyDuDlambda</a>&#160;</td><td class="memItemRight" valign="bottom"><b>totalInter</b></td></tr>
+<tr class="separator:a7bebe04bbc0830a672adf8226c792712"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>

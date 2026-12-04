@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -116,13 +116,11 @@ $(document).ready(function(){initNavTree('installing_from_source.html',''); init
 <tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone">python   </td><td class="markdownTableBodyNone">3.10    </td></tr>
 <tr class="markdownTableRowOdd">
-<td class="markdownTableBodyNone">pybind11   </td><td class="markdownTableBodyNone">2.12    </td></tr>
-<tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone">BLAS + LAPACK   </td><td class="markdownTableBodyNone">64‑bit ints    </td></tr>
-<tr class="markdownTableRowOdd">
-<td class="markdownTableBodyNone">HDF5   </td><td class="markdownTableBodyNone">1.12    </td></tr>
 <tr class="markdownTableRowEven">
-<td class="markdownTableBodyNone">OpenMP · OpenCL   </td><td class="markdownTableBodyNone">latest   </td></tr>
+<td class="markdownTableBodyNone">HDF5   </td><td class="markdownTableBodyNone">1.12    </td></tr>
+<tr class="markdownTableRowOdd">
+<td class="markdownTableBodyNone">OpenCL   </td><td class="markdownTableBodyNone">latest   </td></tr>
 </table>
 <h2>1.2 Build with Conda (recommended)</h2>
 <div class="fragment"><div class="line">git clone https://github.com/raspa3/raspa3.git</div>
@@ -138,31 +136,31 @@ $(document).ready(function(){initNavTree('installing_from_source.html',''); init
 <h3>Ubuntu 24.04</h3>
 <div class="fragment"><div class="line">sudo apt install -y git ca-certificates cmake ninja-build \</div>
 <div class="line">  llvm lld clang clang-tidy libc++-dev libc++abi-dev \</div>
-<div class="line">  libomp-dev libclang-rt-dev python3 python3-dev pybind11-dev \</div>
+<div class="line">  libclang-rt-dev python3 python3-dev \</div>
 <div class="line">  liblapack64-dev libblas64-dev</div>
 <div class="line"> </div>
 <div class="line">git clone https://github.com/raspa3/raspa3.git</div>
 <div class="line">cd raspa3</div>
-<div class="line">cmake -B build --preset=linux-x86_64-core-avx2-ubuntu-24</div>
+<div class="line">cmake -B build --preset=linux-x86_64-ubuntu-24</div>
 <div class="line">ninja -C build</div>
 <div class="line">ninja -C build install</div>
 </div><!-- fragment --><h3>Fedora 40</h3>
 <div class="fragment"><div class="line">sudo dnf install -y git llvm lld cmake clang clang-tools-extra ninja-build \</div>
-<div class="line">  libomp-devel libcxx libcxx-devel libcxxabi libcxxabi-devel \</div>
-<div class="line">  lapack64 blas64 python3 python3-devel pybind11-devel</div>
+<div class="line">  libcxx libcxx-devel libcxxabi libcxxabi-devel \</div>
+<div class="line">  lapack64 blas64 python3 python3-devel</div>
 <div class="line"> </div>
 <div class="line">git clone https://github.com/raspa3/raspa3.git</div>
 <div class="line">cd raspa3</div>
-<div class="line">cmake -B build --preset=linux-x86_64-core-avx2-fedora-40</div>
+<div class="line">cmake -B build --preset=linux-x86_64-fedora-40</div>
 <div class="line">ninja -C build</div>
 <div class="line">ninja -C build install</div>
 </div><!-- fragment --><h2>1.4 macOS (Homebrew)</h2>
-<div class="fragment"><div class="line">brew install llvm lld libomp hdf5 libaec ninja cmake doxygen graphviz lapack pybind11</div>
+<div class="fragment"><div class="line">brew install llvm lld hdf5 libaec ninja cmake doxygen graphviz lapack</div>
 <div class="line">export PATH=&quot;$(brew --prefix llvm)/bin:$PATH&quot;  # clang‑18</div>
 <div class="line">export HDF5_ROOT=&quot;$(brew --prefix hdf5)&quot;</div>
 <div class="line">git clone https://github.com/raspa3/raspa3.git</div>
 <div class="line">cd raspa3</div>
-<div class="line">cmake -B build --preset=macos-apple-silicon  # or macos-x64-core-avx2</div>
+<div class="line">cmake -B build --preset=macos-apple-silicon  # or macos-x64</div>
 <div class="line">ninja -C build</div>
 <div class="line">ninja -C build install</div>
 </div><!-- fragment --><hr  />
@@ -174,9 +172,9 @@ $(document).ready(function(){initNavTree('installing_from_source.html',''); init
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone">linux_conda   </td><td class="markdownTableBodyNone">Generic Linux + Conda    </td></tr>
 <tr class="markdownTableRowEven">
-<td class="markdownTableBodyNone">linux-x86_64-core-avx2-ubuntu-24   </td><td class="markdownTableBodyNone">Ubuntu 24, AVX2    </td></tr>
+<td class="markdownTableBodyNone">linux-x86_64-ubuntu-24   </td><td class="markdownTableBodyNone">Ubuntu 24    </td></tr>
 <tr class="markdownTableRowOdd">
-<td class="markdownTableBodyNone">linux-x86_64-skylake-avx512-fedora-40   </td><td class="markdownTableBodyNone">Fedora 40, AVX‑512    </td></tr>
+<td class="markdownTableBodyNone">linux-x86_64-fedora-40   </td><td class="markdownTableBodyNone">Fedora 40    </td></tr>
 <tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone">mac_conda   </td><td class="markdownTableBodyNone">macOS + Conda    </td></tr>
 <tr class="markdownTableRowOdd">

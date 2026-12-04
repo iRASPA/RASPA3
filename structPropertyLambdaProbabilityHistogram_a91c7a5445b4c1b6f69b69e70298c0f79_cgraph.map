@@ -1,0 +1,11 @@
+<map id="PropertyLambdaProbabilityHistogram::chemicalPotentialEstimated" name="PropertyLambdaProbabilityHistogram::chemicalPotentialEstimated">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,27,287,67"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html#a00b8e1c74ebe78d7a8c5866982809d4e" title="Average of a single block." alt="" coords="359,5,539,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="287,31,345,25,346,31,287,36"/>
+<area shape="rect" id="Node000004" href="$structPropertyLambdaProbabilityHistogram.html#af870503a0a6fbf7cf5cacf23233aa04f" title="Whether the run as a whole has samples at both ends of the lambda path." alt="" coords="335,55,564,95"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="287,58,321,61,321,66,287,63"/>
+<area shape="rect" id="Node000003" href="$structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3" title=" " alt="" coords="648,5,811,31"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="540,15,634,15,634,21,540,21"/>
+<area shape="rect" id="Node000005" href="$structPropertyLambdaProbabilityHistogram.html#a3f81d6106e7643d37e1e66f9a991189f" title="Visit counts pooled over all blocks." alt="" coords="612,55,847,95"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="564,73,599,73,599,78,564,78"/>
+</map>

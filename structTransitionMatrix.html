@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,6 +102,7 @@ $(document).ready(function(){initNavTree('structTransitionMatrix.html',''); init
   <div class="summary">
 <a href="#pub-methods">Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
+<a href="#pub-static-attribs">Static Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
 <a href="structTransitionMatrix-members.html">List of all members</a>  </div>
   <div class="headertitle"><div class="title">TransitionMatrix Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_transition__matrix.html">transition_matrix</a></div></div></div>
@@ -115,13 +116,17 @@ Collaboration diagram for TransitionMatrix:</div>
 <div class="dyncontent">
 <div class="center"><img src="structTransitionMatrix__coll__graph.png" border="0" usemap="#aTransitionMatrix_coll__map" alt="Collaboration graph"/></div>
 <map name="aTransitionMatrix_coll__map" id="aTransitionMatrix_coll__map">
-<area shape="rect" title="Represents the transition matrix for TMMC simulations." alt="" coords="222,137,349,163"/>
-<area shape="rect" title=" " alt="" coords="5,5,179,31"/>
-<area shape="poly" title=" " alt="" coords="120,37,227,111,266,135,264,140,224,116,117,41"/>
-<area shape="rect" title=" " alt="" coords="203,5,368,31"/>
-<area shape="poly" title=" " alt="" coords="288,44,288,137,283,137,283,44"/>
-<area shape="rect" title=" " alt="" coords="392,5,579,31"/>
-<area shape="poly" title=" " alt="" coords="465,43,424,79,373,116,321,140,319,135,371,111,421,75,462,39"/>
+<area shape="rect" title="Represents the transition matrix for TMMC simulations." alt="" coords="322,241,449,267"/>
+<area shape="rect" title=" " alt="" coords="5,95,179,120"/>
+<area shape="poly" title=" " alt="" coords="114,128,162,173,192,196,225,215,274,233,322,243,321,248,272,238,223,220,189,200,158,177,110,132"/>
+<area shape="rect" title=" " alt="" coords="203,95,368,120"/>
+<area shape="poly" title=" " alt="" coords="286,133,290,175,296,197,307,216,322,229,341,239,338,244,319,234,303,219,292,199,285,176,281,134"/>
+<area shape="rect" title=" " alt="" coords="392,95,579,120"/>
+<area shape="poly" title=" " alt="" coords="487,134,479,176,471,199,458,219,442,233,423,244,421,239,439,229,454,216,466,196,474,175,482,133"/>
+<area shape="rect" title=" " alt="" coords="603,95,690,120"/>
+<area shape="poly" title=" " alt="" coords="637,133,606,178,585,201,560,220,533,233,505,242,449,253,448,247,504,237,531,228,557,215,581,197,602,174,632,130"/>
+<area shape="rect" title=" " alt="" coords="577,5,716,45"/>
+<area shape="poly" title=" " alt="" coords="649,59,649,94,644,94,644,59"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -130,27 +135,73 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:ab7b1f21c7017042806199c7858446c56" id="r_ab7b1f21c7017042806199c7858446c56"><td class="memItemLeft" align="right" valign="top"><a id="ab7b1f21c7017042806199c7858446c56" name="ab7b1f21c7017042806199c7858446c56"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a class="el" href="structTransitionMatrix.html">TransitionMatrix</a> const &amp;) const =default</td></tr>
 <tr class="separator:ab7b1f21c7017042806199c7858446c56"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a72f56e5ec0e4dc1073b0faa7decf4bb2" id="r_a72f56e5ec0e4dc1073b0faa7decf4bb2"><td class="memItemLeft" align="right" valign="top"><a id="a72f56e5ec0e4dc1073b0faa7decf4bb2" name="a72f56e5ec0e4dc1073b0faa7decf4bb2"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>lambdaChain</b> () const</td></tr>
+<tr class="separator:a72f56e5ec0e4dc1073b0faa7decf4bb2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a5b8613744072e8a6d93685edbc8af65f" id="r_a5b8613744072e8a6d93685edbc8af65f"><td class="memItemLeft" align="right" valign="top"><a id="a5b8613744072e8a6d93685edbc8af65f" name="a5b8613744072e8a6d93685edbc8af65f"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>lambdaBinCount</b> () const</td></tr>
+<tr class="separator:a5b8613744072e8a6d93685edbc8af65f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aab8681f62af5c04dec4db3f5224c1483" id="r_aab8681f62af5c04dec4db3f5224c1483"><td class="memItemLeft" align="right" valign="top"><a id="aab8681f62af5c04dec4db3f5224c1483" name="aab8681f62af5c04dec4db3f5224c1483"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>lastLambdaBin</b> () const</td></tr>
+<tr class="separator:aab8681f62af5c04dec4db3f5224c1483"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:add70e19fed704cda6241d775b7573ec3" id="r_add70e19fed704cda6241d775b7573ec3"><td class="memItemLeft" align="right" valign="top"><a id="add70e19fed704cda6241d775b7573ec3" name="add70e19fed704cda6241d775b7573ec3"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfMoleculeStates</b> () const</td></tr>
+<tr class="separator:add70e19fed704cda6241d775b7573ec3"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a96879c36a8f39d7279509e8414fd5921" id="r_a96879c36a8f39d7279509e8414fd5921"><td class="memItemLeft" align="right" valign="top">std::size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#a96879c36a8f39d7279509e8414fd5921">numberOfChainStates</a> () const</td></tr>
+<tr class="separator:a96879c36a8f39d7279509e8414fd5921"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a1a50bd836ebbd263d0e8ec215434fc1f" id="r_a1a50bd836ebbd263d0e8ec215434fc1f"><td class="memItemLeft" align="right" valign="top"><a id="a1a50bd836ebbd263d0e8ec215434fc1f" name="a1a50bd836ebbd263d0e8ec215434fc1f"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>chainIndex</b> (std::size_t N, std::size_t lambdaBin) const</td></tr>
+<tr class="memdesc:a1a50bd836ebbd263d0e8ec215434fc1f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Flatten (N, k) onto the 1D chain: index = (N - minN) * nλ + k. Outside the chain returns 'outsideChain'. <br /></td></tr>
+<tr class="separator:a1a50bd836ebbd263d0e8ec215434fc1f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab6670144a9f423763cb5c1815deb8c99" id="r_ab6670144a9f423763cb5c1815deb8c99"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#ab6670144a9f423763cb5c1815deb8c99">linkSupported</a> (std::size_t index) const</td></tr>
+<tr class="separator:ab6670144a9f423763cb5c1815deb8c99"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2c1194eab9275c931838d0c91cf71a9a" id="r_a2c1194eab9275c931838d0c91cf71a9a"><td class="memItemLeft" align="right" valign="top"><a id="a2c1194eab9275c931838d0c91cf71a9a" name="a2c1194eab9275c931838d0c91cf71a9a"></a>
+std::optional&lt; std::pair&lt; std::size_t, std::size_t &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>visitedMoleculeRange</b> () const</td></tr>
+<tr class="memdesc:a2c1194eab9275c931838d0c91cf71a9a"><td class="mdescLeft">&#160;</td><td class="mdescRight">The lowest and highest molecule count with a visited chain state; empty when nothing was visited. <br /></td></tr>
+<tr class="separator:a2c1194eab9275c931838d0c91cf71a9a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ace49ce6515f718b44c0189052862bfaa" id="r_ace49ce6515f718b44c0189052862bfaa"><td class="memItemLeft" align="right" valign="top">std::optional&lt; std::pair&lt; std::size_t, std::size_t &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#ace49ce6515f718b44c0189052862bfaa">supportedMoleculeRange</a> () const</td></tr>
+<tr class="separator:ace49ce6515f718b44c0189052862bfaa"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a9a2b98bec1b4fd7c7776a564c372f469" id="r_a9a2b98bec1b4fd7c7776a564c372f469"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#a9a2b98bec1b4fd7c7776a564c372f469">initialize</a> ()</td></tr>
 <tr class="memdesc:a9a2b98bec1b4fd7c7776a564c372f469"><td class="mdescLeft">&#160;</td><td class="mdescRight">Initializes the transition matrix and related data structures.  <br /></td></tr>
 <tr class="separator:a9a2b98bec1b4fd7c7776a564c372f469"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0c5695e1bce638313754a1878cfd3db1" id="r_a0c5695e1bce638313754a1878cfd3db1"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#a0c5695e1bce638313754a1878cfd3db1">updateMatrix</a> (double3 Pacc, std::size_t oldN)</td></tr>
 <tr class="memdesc:a0c5695e1bce638313754a1878cfd3db1"><td class="mdescLeft">&#160;</td><td class="mdescRight">Updates the collection matrix with acceptance probabilities.  <br /></td></tr>
 <tr class="separator:a0c5695e1bce638313754a1878cfd3db1"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a8ef96e6169ca0cc0b28c53d785d32c7e" id="r_a8ef96e6169ca0cc0b28c53d785d32c7e"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#a8ef96e6169ca0cc0b28c53d785d32c7e">updateHistogram</a> (std::size_t N)</td></tr>
-<tr class="memdesc:a8ef96e6169ca0cc0b28c53d785d32c7e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Updates the histogram of macrostate visits.  <br /></td></tr>
-<tr class="separator:a8ef96e6169ca0cc0b28c53d785d32c7e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a30134ba6c217e813961e021e539f901a" id="r_a30134ba6c217e813961e021e539f901a"><td class="memItemLeft" align="right" valign="top"><a id="a30134ba6c217e813961e021e539f901a" name="a30134ba6c217e813961e021e539f901a"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>updateMatrix</b> (double3 Pacc, std::size_t oldN, std::size_t oldLambdaBin)</td></tr>
+<tr class="separator:a30134ba6c217e813961e021e539f901a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acd4a77348abc37624ca333acf73f965e" id="r_acd4a77348abc37624ca333acf73f965e"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#acd4a77348abc37624ca333acf73f965e">updateHistogram</a> (std::size_t N, std::size_t lambdaBin=0)</td></tr>
+<tr class="memdesc:acd4a77348abc37624ca333acf73f965e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Updates the histogram of macrostate visits.  <br /></td></tr>
+<tr class="separator:acd4a77348abc37624ca333acf73f965e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8be9ccda1cecac83c05500630171f04c" id="r_a8be9ccda1cecac83c05500630171f04c"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#a8be9ccda1cecac83c05500630171f04c">visitWangLandau</a> (std::size_t N, std::size_t lambdaBin=0)</td></tr>
+<tr class="memdesc:a8be9ccda1cecac83c05500630171f04c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Penalises the occupied macrostate and runs the Wang-Landau schedule.  <br /></td></tr>
+<tr class="separator:a8be9ccda1cecac83c05500630171f04c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:adf1c483cd55a538200ae27566db1635e" id="r_adf1c483cd55a538200ae27566db1635e"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#adf1c483cd55a538200ae27566db1635e">biasFactor</a> (std::size_t newN, std::size_t oldN)</td></tr>
 <tr class="memdesc:adf1c483cd55a538200ae27566db1635e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Calculates the bias factor between two macrostates.  <br /></td></tr>
 <tr class="separator:adf1c483cd55a538200ae27566db1635e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a0ea35fb2984a35f5e209f3ae8186fbce" id="r_a0ea35fb2984a35f5e209f3ae8186fbce"><td class="memItemLeft" align="right" valign="top"><a id="a0ea35fb2984a35f5e209f3ae8186fbce" name="a0ea35fb2984a35f5e209f3ae8186fbce"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>biasFactor</b> (std::size_t newN, std::size_t oldN, std::size_t newLambdaBin, std::size_t oldLambdaBin)</td></tr>
+<tr class="separator:a0ea35fb2984a35f5e209f3ae8186fbce"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac58ab554139e766556a05265ba529d33" id="r_ac58ab554139e766556a05265ba529d33"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#ac58ab554139e766556a05265ba529d33">adjustBias</a> ()</td></tr>
 <tr class="memdesc:ac58ab554139e766556a05265ba529d33"><td class="mdescLeft">&#160;</td><td class="mdescRight">Adjusts the bias factors based on collected statistics.  <br /></td></tr>
 <tr class="separator:ac58ab554139e766556a05265ba529d33"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afef3727180a3e6c952f67d1c84a481ee" id="r_afef3727180a3e6c952f67d1c84a481ee"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#afef3727180a3e6c952f67d1c84a481ee">switchToTMBias</a> ()</td></tr>
+<tr class="memdesc:afef3727180a3e6c952f67d1c84a481ee"><td class="mdescLeft">&#160;</td><td class="mdescRight">Hands the bias from Wang-Landau to the transition matrix.  <br /></td></tr>
+<tr class="separator:afef3727180a3e6c952f67d1c84a481ee"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aabf05118ab89dbb5b9352dbf4fd1b5fd" id="r_aabf05118ab89dbb5b9352dbf4fd1b5fd"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#aabf05118ab89dbb5b9352dbf4fd1b5fd">recomputeLnPiAndBias</a> ()</td></tr>
+<tr class="memdesc:aabf05118ab89dbb5b9352dbf4fd1b5fd"><td class="mdescLeft">&#160;</td><td class="mdescRight">Recomputes ln Pi from the collection matrix and re-derives the bias.  <br /></td></tr>
+<tr class="separator:aabf05118ab89dbb5b9352dbf4fd1b5fd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aee862fe0ae56f0d464954bd428f9d06d" id="r_aee862fe0ae56f0d464954bd428f9d06d"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#aee862fe0ae56f0d464954bd428f9d06d">clearCMatrix</a> ()</td></tr>
 <tr class="memdesc:aee862fe0ae56f0d464954bd428f9d06d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Clears the collection matrix and resets counters.  <br /></td></tr>
 <tr class="separator:aee862fe0ae56f0d464954bd428f9d06d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa97fe5d0dd76f787d9b055409d1e13f9" id="r_aa97fe5d0dd76f787d9b055409d1e13f9"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#aa97fe5d0dd76f787d9b055409d1e13f9">clearStatisticsKeepBias</a> ()</td></tr>
+<tr class="memdesc:aa97fe5d0dd76f787d9b055409d1e13f9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Resets the collection matrix and visit histogram but keeps the bias.  <br /></td></tr>
+<tr class="separator:aa97fe5d0dd76f787d9b055409d1e13f9"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a93c2fd5a0108fc6fbd796731279a9358" id="r_a93c2fd5a0108fc6fbd796731279a9358"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#a93c2fd5a0108fc6fbd796731279a9358">writeStatistics</a> ()</td></tr>
 <tr class="memdesc:a93c2fd5a0108fc6fbd796731279a9358"><td class="mdescLeft">&#160;</td><td class="mdescRight">Writes the transition matrix statistics to a file.  <br /></td></tr>
 <tr class="separator:a93c2fd5a0108fc6fbd796731279a9358"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9befe4f5d911bb78a24bceb58b9405b4" id="r_a9befe4f5d911bb78a24bceb58b9405b4"><td class="memItemLeft" align="right" valign="top">std::optional&lt; std::pair&lt; double, double &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#a9befe4f5d911bb78a24bceb58b9405b4">reweightedMoleculeCountMeanAndVariance</a> () const</td></tr>
+<tr class="separator:a9befe4f5d911bb78a24bceb58b9405b4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -172,11 +223,11 @@ std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><
 <tr class="separator:a9d052c97d0963b37ffdc3a0f4605405e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae936ea2f5161ba4735810885254876b2" id="r_ae936ea2f5161ba4735810885254876b2"><td class="memItemLeft" align="right" valign="top"><a id="ae936ea2f5161ba4735810885254876b2" name="ae936ea2f5161ba4735810885254876b2"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>forward_lnpi</b></td></tr>
-<tr class="memdesc:ae936ea2f5161ba4735810885254876b2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Forward ln(pi) for debugging purposes. <br /></td></tr>
+<tr class="memdesc:ae936ea2f5161ba4735810885254876b2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Running sum of the forward transition log-probabilities (diagnostic). <br /></td></tr>
 <tr class="separator:ae936ea2f5161ba4735810885254876b2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5fc3239b0df1dc3818c7d4754e1c6c77" id="r_a5fc3239b0df1dc3818c7d4754e1c6c77"><td class="memItemLeft" align="right" valign="top"><a id="a5fc3239b0df1dc3818c7d4754e1c6c77" name="a5fc3239b0df1dc3818c7d4754e1c6c77"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>reverse_lnpi</b></td></tr>
-<tr class="memdesc:a5fc3239b0df1dc3818c7d4754e1c6c77"><td class="mdescLeft">&#160;</td><td class="mdescRight">Reverse ln(pi) for debugging purposes. <br /></td></tr>
+<tr class="memdesc:a5fc3239b0df1dc3818c7d4754e1c6c77"><td class="mdescLeft">&#160;</td><td class="mdescRight">Running sum of the reverse ones; lnpi = forward - reverse (diagnostic). <br /></td></tr>
 <tr class="separator:a5fc3239b0df1dc3818c7d4754e1c6c77"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:acd23f03be7ed02a1c02314ab619d15eb" id="r_acd23f03be7ed02a1c02314ab619d15eb"><td class="memItemLeft" align="right" valign="top"><a id="acd23f03be7ed02a1c02314ab619d15eb" name="acd23f03be7ed02a1c02314ab619d15eb"></a>
 std::vector&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>histogram</b></td></tr>
@@ -188,19 +239,25 @@ std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfSteps<
 <tr class="separator:a556217308e0e058ad98e479aeb10fbe8"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:aa950ef099b739c00afc62c361f137c0f" id="r_aa950ef099b739c00afc62c361f137c0f"><td class="memItemLeft" align="right" valign="top"><a id="aa950ef099b739c00afc62c361f137c0f" name="aa950ef099b739c00afc62c361f137c0f"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>minMacrostate</b> = {0}</td></tr>
-<tr class="memdesc:aa950ef099b739c00afc62c361f137c0f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Minimum macrostate value. <br /></td></tr>
+<tr class="memdesc:aa950ef099b739c00afc62c361f137c0f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Minimum molecule count (window bound). <br /></td></tr>
 <tr class="separator:aa950ef099b739c00afc62c361f137c0f"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a609ef72ea24471a65fc207ac4b6679d7" id="r_a609ef72ea24471a65fc207ac4b6679d7"><td class="memItemLeft" align="right" valign="top"><a id="a609ef72ea24471a65fc207ac4b6679d7" name="a609ef72ea24471a65fc207ac4b6679d7"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>maxMacrostate</b> = {100}</td></tr>
-<tr class="memdesc:a609ef72ea24471a65fc207ac4b6679d7"><td class="mdescLeft">&#160;</td><td class="mdescRight">Maximum macrostate value. <br /></td></tr>
+<tr class="memitem:a609ef72ea24471a65fc207ac4b6679d7" id="r_a609ef72ea24471a65fc207ac4b6679d7"><td class="memItemLeft" align="right" valign="top">std::size_t&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#a609ef72ea24471a65fc207ac4b6679d7">maxMacrostate</a> = {100}</td></tr>
 <tr class="separator:a609ef72ea24471a65fc207ac4b6679d7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a75c4f1dc0cf7245dd7df77f6d5fb1c32" id="r_a75c4f1dc0cf7245dd7df77f6d5fb1c32"><td class="memItemLeft" align="right" valign="top"><a id="a75c4f1dc0cf7245dd7df77f6d5fb1c32" name="a75c4f1dc0cf7245dd7df77f6d5fb1c32"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfLambdaBins</b> = {1}</td></tr>
+<tr class="memdesc:a75c4f1dc0cf7245dd7df77f6d5fb1c32"><td class="mdescLeft">&#160;</td><td class="mdescRight">CFCMC lambda bins along the flattened (N, λ) chain. 1 keeps the historical 1D N-only matrix. <br /></td></tr>
+<tr class="separator:a75c4f1dc0cf7245dd7df77f6d5fb1c32"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8732f64c9ff686ee23e3ceb69a4a27ab" id="r_a8732f64c9ff686ee23e3ceb69a4a27ab"><td class="memItemLeft" align="right" valign="top"><a id="a8732f64c9ff686ee23e3ceb69a4a27ab" name="a8732f64c9ff686ee23e3ceb69a4a27ab"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>currentLambdaBin</b> = {0}</td></tr>
+<tr class="memdesc:a8732f64c9ff686ee23e3ceb69a4a27ab"><td class="mdescLeft">&#160;</td><td class="mdescRight">Lambda bin of the selected component <em>before</em> the current move (for updateMatrix). <br /></td></tr>
+<tr class="separator:a8732f64c9ff686ee23e3ceb69a4a27ab"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a9a7dfe83f308bebc0ee0dc37d561db53" id="r_a9a7dfe83f308bebc0ee0dc37d561db53"><td class="memItemLeft" align="right" valign="top"><a id="a9a7dfe83f308bebc0ee0dc37d561db53" name="a9a7dfe83f308bebc0ee0dc37d561db53"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>updateTMEvery</b> = {1000000}</td></tr>
 <tr class="memdesc:a9a7dfe83f308bebc0ee0dc37d561db53"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of steps between bias updates. <br /></td></tr>
 <tr class="separator:a9a7dfe83f308bebc0ee0dc37d561db53"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a615facbe36be374cac604e779bbbb1e6" id="r_a615facbe36be374cac604e779bbbb1e6"><td class="memItemLeft" align="right" valign="top"><a id="a615facbe36be374cac604e779bbbb1e6" name="a615facbe36be374cac604e779bbbb1e6"></a>
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfUpdates</b> = {0}</td></tr>
-<tr class="memdesc:a615facbe36be374cac604e779bbbb1e6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of times the bias has been updated. <br /></td></tr>
+<tr class="memdesc:a615facbe36be374cac604e779bbbb1e6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Rebuilds of ln Pi from the current statistics (reset with them). <br /></td></tr>
 <tr class="separator:a615facbe36be374cac604e779bbbb1e6"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:abbf3e1a5222534517e235b28abada545" id="r_abbf3e1a5222534517e235b28abada545"><td class="memItemLeft" align="right" valign="top"><a id="abbf3e1a5222534517e235b28abada545" name="abbf3e1a5222534517e235b28abada545"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>doTMMC</b> = {false}</td></tr>
@@ -210,18 +267,56 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>doTMMC</b> = {false}<
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>useBias</b> = {false}</td></tr>
 <tr class="memdesc:ac513c7e4297099fe499d0a45966cd62e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Flag indicating whether to use bias for changing macrostates. <br /></td></tr>
 <tr class="separator:ac513c7e4297099fe499d0a45966cd62e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a67f33a81f8094024db3a9e322efeff41" id="r_a67f33a81f8094024db3a9e322efeff41"><td class="memItemLeft" align="right" valign="top"><a id="a67f33a81f8094024db3a9e322efeff41" name="a67f33a81f8094024db3a9e322efeff41"></a>
+std::string&#160;</td><td class="memItemRight" valign="bottom"><b>statisticsFileName</b> {&quot;tmmc/tmmc_statistics.txt&quot;}</td></tr>
+<tr class="memdesc:a67f33a81f8094024db3a9e322efeff41"><td class="mdescLeft">&#160;</td><td class="mdescRight">File name for the statistics output; parallel drivers set a unique name per walker. <br /></td></tr>
+<tr class="separator:a67f33a81f8094024db3a9e322efeff41"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a2492d39f9199ec216051940a0a67a9d9" id="r_a2492d39f9199ec216051940a0a67a9d9"><td class="memItemLeft" align="right" valign="top"><a id="a2492d39f9199ec216051940a0a67a9d9" name="a2492d39f9199ec216051940a0a67a9d9"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>useTMBias</b> = {true}</td></tr>
 <tr class="memdesc:a2492d39f9199ec216051940a0a67a9d9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Flag indicating whether to use Transition Matrix bias. <br /></td></tr>
 <tr class="separator:a2492d39f9199ec216051940a0a67a9d9"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a8386a4b54930d1648490e1a380460bfe" id="r_a8386a4b54930d1648490e1a380460bfe"><td class="memItemLeft" align="right" valign="top"><a id="a8386a4b54930d1648490e1a380460bfe" name="a8386a4b54930d1648490e1a380460bfe"></a>
-bool&#160;</td><td class="memItemRight" valign="bottom"><b>rejectOutofBound</b> = {true}</td></tr>
-<tr class="memdesc:a8386a4b54930d1648490e1a380460bfe"><td class="mdescLeft">&#160;</td><td class="mdescRight">Flag indicating whether to reject moves outside macrostate bounds. <br /></td></tr>
-<tr class="separator:a8386a4b54930d1648490e1a380460bfe"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a2f54f8d9a8305cef015a734111ecd15b" id="r_a2f54f8d9a8305cef015a734111ecd15b"><td class="memItemLeft" align="right" valign="top"><a id="a2f54f8d9a8305cef015a734111ecd15b" name="a2f54f8d9a8305cef015a734111ecd15b"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>rejectOutOfBound</b> = {true}</td></tr>
+<tr class="memdesc:a2f54f8d9a8305cef015a734111ecd15b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Flag indicating whether to reject moves outside macrostate bounds. <br /></td></tr>
+<tr class="separator:a2f54f8d9a8305cef015a734111ecd15b"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a22fb6652938f1ca85b2eea68b251fcb3" id="r_a22fb6652938f1ca85b2eea68b251fcb3"><td class="memItemLeft" align="right" valign="top"><a id="a22fb6652938f1ca85b2eea68b251fcb3" name="a22fb6652938f1ca85b2eea68b251fcb3"></a>
 bool&#160;</td><td class="memItemRight" valign="bottom"><b>rezeroAfterInitialization</b> = {false}</td></tr>
 <tr class="memdesc:a22fb6652938f1ca85b2eea68b251fcb3"><td class="mdescLeft">&#160;</td><td class="mdescRight">Flag indicating whether to reset statistics after initialization. <br /></td></tr>
 <tr class="separator:a22fb6652938f1ca85b2eea68b251fcb3"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8b78e48d7f70b01a286892991ff2cca4" id="r_a8b78e48d7f70b01a286892991ff2cca4"><td class="memItemLeft" align="right" valign="top">std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structTransitionMatrix.html#a8b78e48d7f70b01a286892991ff2cca4">wangLandauHistogram</a></td></tr>
+<tr class="memdesc:a8b78e48d7f70b01a286892991ff2cca4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Visits per macrostate since the last flatness test.  <br /></td></tr>
+<tr class="separator:a8b78e48d7f70b01a286892991ff2cca4"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a28a6dd98f8726603c8979b084e05b265" id="r_a28a6dd98f8726603c8979b084e05b265"><td class="memItemLeft" align="right" valign="top"><a id="a28a6dd98f8726603c8979b084e05b265" name="a28a6dd98f8726603c8979b084e05b265"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>wangLandauFactor</b> = {1.0}</td></tr>
+<tr class="memdesc:a28a6dd98f8726603c8979b084e05b265"><td class="mdescLeft">&#160;</td><td class="mdescRight">The modification factor ln f, halved on each flat histogram. <br /></td></tr>
+<tr class="separator:a28a6dd98f8726603c8979b084e05b265"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3548444ac13725f552543036fb89163e" id="r_a3548444ac13725f552543036fb89163e"><td class="memItemLeft" align="right" valign="top"><a id="a3548444ac13725f552543036fb89163e" name="a3548444ac13725f552543036fb89163e"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>wangLandauFactorFloor</b> = {1.0e-6}</td></tr>
+<tr class="memdesc:a3548444ac13725f552543036fb89163e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Below this ln f the bias is effectively frozen. <br /></td></tr>
+<tr class="separator:a3548444ac13725f552543036fb89163e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a6b5f1350b3a3cb66d9ec50402b9d9cea" id="r_a6b5f1350b3a3cb66d9ec50402b9d9cea"><td class="memItemLeft" align="right" valign="top"><a id="a6b5f1350b3a3cb66d9ec50402b9d9cea" name="a6b5f1350b3a3cb66d9ec50402b9d9cea"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>wangLandauFlatness</b> = {0.8}</td></tr>
+<tr class="memdesc:a6b5f1350b3a3cb66d9ec50402b9d9cea"><td class="mdescLeft">&#160;</td><td class="mdescRight">A histogram is flat when its least entry reaches this * mean. <br /></td></tr>
+<tr class="separator:a6b5f1350b3a3cb66d9ec50402b9d9cea"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa7787f2f7624454630f1db75aa89078b" id="r_aa7787f2f7624454630f1db75aa89078b"><td class="memItemLeft" align="right" valign="top"><a id="aa7787f2f7624454630f1db75aa89078b" name="aa7787f2f7624454630f1db75aa89078b"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>wangLandauCheckEvery</b> = {10000}</td></tr>
+<tr class="memdesc:aa7787f2f7624454630f1db75aa89078b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Visits between flatness tests. <br /></td></tr>
+<tr class="separator:aa7787f2f7624454630f1db75aa89078b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a0451dfef3419918b281d748e277393ba" id="r_a0451dfef3419918b281d748e277393ba"><td class="memItemLeft" align="right" valign="top"><a id="a0451dfef3419918b281d748e277393ba" name="a0451dfef3419918b281d748e277393ba"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>wangLandauVisits</b> = {0}</td></tr>
+<tr class="memdesc:a0451dfef3419918b281d748e277393ba"><td class="mdescLeft">&#160;</td><td class="mdescRight">Visits since the last flatness test. <br /></td></tr>
+<tr class="separator:a0451dfef3419918b281d748e277393ba"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a803192835bf6502f320812958b0fc9a2" id="r_a803192835bf6502f320812958b0fc9a2"><td class="memItemLeft" align="right" valign="top"><a id="a803192835bf6502f320812958b0fc9a2" name="a803192835bf6502f320812958b0fc9a2"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>useWangLandau</b> = {false}</td></tr>
+<tr class="memdesc:a803192835bf6502f320812958b0fc9a2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Flag indicating whether Wang-Landau owns the bias. <br /></td></tr>
+<tr class="separator:a803192835bf6502f320812958b0fc9a2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-attribs" name="pub-static-attribs"></a>
+Static Public Attributes</h2></td></tr>
+<tr class="memitem:a3c7ab902a1061c8ebf44dfe2177cf284" id="r_a3c7ab902a1061c8ebf44dfe2177cf284"><td class="memItemLeft" align="right" valign="top"><a id="a3c7ab902a1061c8ebf44dfe2177cf284" name="a3c7ab902a1061c8ebf44dfe2177cf284"></a>
+static constexpr std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>outsideChain</b> = std::numeric_limits&lt;std::size_t&gt;::max()</td></tr>
+<tr class="memdesc:a3c7ab902a1061c8ebf44dfe2177cf284"><td class="mdescLeft">&#160;</td><td class="mdescRight">The index 'chainIndex' returns for a state outside the chain (not below the size of any array). <br /></td></tr>
+<tr class="separator:a3c7ab902a1061c8ebf44dfe2177cf284"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -286,12 +381,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <p>Computes the bias factor used to adjust the acceptance probability of moves between macrostates. The bias factor is calculated as the exponential of the difference in bias between the new and old macrostate.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">newN</td><td>The macrostate value after the move. </td></tr>
-    <tr><td class="paramname">oldN</td><td>The macrostate value before the move. </td></tr>
+    <tr><td class="paramname">newN</td><td>The molecule count after the move. </td></tr>
+    <tr><td class="paramname">oldN</td><td>The molecule count before the move. </td></tr>
   </table>
   </dd>
 </dl>
-<dl class="section return"><dt>Returns</dt><dd>The bias factor for the transition from oldN to newN. </dd></dl>
+<dl class="section return"><dt>Returns</dt><dd>The bias factor for the transition from oldN to newN.</dd></dl>
+<p>The two-argument form infers lambda bins: same N uses currentLambdaBin; insertion is (N, last) → (N+1, 0); deletion is (N, 0) → (N−1, last). Lambda hops must call the four-argument form. </p>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structTransitionMatrix_adf1c483cd55a538200ae27566db1635e_icgraph.png" border="0" usemap="#astructTransitionMatrix_adf1c483cd55a538200ae27566db1635e_icgraph" alt=""/></div>
+<map name="astructTransitionMatrix_adf1c483cd55a538200ae27566db1635e_icgraph" id="astructTransitionMatrix_adf1c483cd55a538200ae27566db1635e_icgraph">
+<area shape="rect" title="Calculates the bias factor between two macrostates." alt="" coords="288,70,489,95"/>
+<area shape="rect" href="structSystem.html#ab9e64515f2e9230e00134925c60077e5" title=" " alt="" coords="5,5,240,45"/>
+<area shape="poly" title=" " alt="" coords="315,70,215,48,216,43,316,64"/>
+<area shape="rect" href="structSystem.html#a4cb0e362d3e6b4ee78ce55d0bb1fe4d7" title=" " alt="" coords="31,70,215,95"/>
+<area shape="poly" title=" " alt="" coords="274,85,215,85,215,80,274,80"/>
+<area shape="rect" href="structSystem.html#a75554dcf08c405ce73b4cb918b49f27d" title=" " alt="" coords="9,120,236,160"/>
+<area shape="poly" title=" " alt="" coords="316,101,216,123,215,117,315,96"/>
+</map>
+</div>
 
 </div>
 </div>
@@ -311,7 +421,27 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </div><div class="memdoc">
 
 <p>Clears the collection matrix and resets counters. </p>
-<p>Resets the collection matrix, histogram, bias factors, and related counters to their initial values. Typically used after initialization cycles to reset statistics. </p>
+<p>Resets the collection matrix, histogram, bias factors, and related counters to their initial values. Typically used after initialization cycles to reset statistics. Only has an effect when rezeroAfterInitialization is set. </p>
+
+</div>
+</div>
+<a id="aa97fe5d0dd76f787d9b055409d1e13f9" name="aa97fe5d0dd76f787d9b055409d1e13f9"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aa97fe5d0dd76f787d9b055409d1e13f9">&#9670;&#160;</a></span>clearStatisticsKeepBias()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void TransitionMatrix::clearStatisticsKeepBias </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Resets the collection matrix and visit histogram but keeps the bias. </p>
+<p>Unlike <a class="el" href="structTransitionMatrix.html#aee862fe0ae56f0d464954bd428f9d06d" title="Clears the collection matrix and resets counters.">clearCMatrix()</a> the bias (including the Wang-Landau state) survives, so an ongoing biased walk continues undisturbed while the statistics start from zero. Used at production start to drop the pre-production samples, which were taken on configurations that had not yet relaxed into the deep adsorption sites. </p>
 
 </div>
 </div>
@@ -335,8 +465,137 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 </div>
 </div>
-<a id="a8ef96e6169ca0cc0b28c53d785d32c7e" name="a8ef96e6169ca0cc0b28c53d785d32c7e"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a8ef96e6169ca0cc0b28c53d785d32c7e">&#9670;&#160;</a></span>updateHistogram()</h2>
+<a id="ab6670144a9f423763cb5c1815deb8c99" name="ab6670144a9f423763cb5c1815deb8c99"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab6670144a9f423763cb5c1815deb8c99">&#9670;&#160;</a></span>linkSupported()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool TransitionMatrix::linkSupported </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>index</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Whether the link between the chain states 'index' and 'index + 1' is supported: accepted transitions were recorded in both directions. Only then does the collection matrix give a detailed-balance ratio; ln Pi is carried flat across an unsupported link (to keep the bias continuous), which is not an estimate. </p>
+
+</div>
+</div>
+<a id="a96879c36a8f39d7279509e8414fd5921" name="a96879c36a8f39d7279509e8414fd5921"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a96879c36a8f39d7279509e8414fd5921">&#9670;&#160;</a></span>numberOfChainStates()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::size_t TransitionMatrix::numberOfChainStates </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The states of the chain. An (N, λ) chain runs from (minN, 0) to (maxN, 0): the window bounds are integer states. The states (maxN, k &gt; 0) hold maxN molecules and a partly coupled one more, which is past the ceiling: at a ceiling set by the physical packing they cannot be reached, a Wang-Landau histogram that counted them never turned flat, and the walk was held against them. </p>
+
+</div>
+</div>
+<a id="aabf05118ab89dbb5b9352dbf4fd1b5fd" name="aabf05118ab89dbb5b9352dbf4fd1b5fd"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aabf05118ab89dbb5b9352dbf4fd1b5fd">&#9670;&#160;</a></span>recomputeLnPiAndBias()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void TransitionMatrix::recomputeLnPiAndBias </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Recomputes ln Pi from the collection matrix and re-derives the bias. </p>
+<p>The shared core of <a class="el" href="structTransitionMatrix.html#ac58ab554139e766556a05265ba529d33" title="Adjusts the bias factors based on collected statistics.">adjustBias()</a> and <a class="el" href="structTransitionMatrix.html#afef3727180a3e6c952f67d1c84a481ee" title="Hands the bias from Wang-Landau to the transition matrix.">switchToTMBias()</a>: runs the detailed-balance recursion over the visited range, flattens ln Pi outside it, normalizes, and writes bias = -ln Pi unless Wang-Landau owns the bias. Does nothing before the first visit. </p>
+
+</div>
+</div>
+<a id="a9befe4f5d911bb78a24bceb58b9405b4" name="a9befe4f5d911bb78a24bceb58b9405b4"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a9befe4f5d911bb78a24bceb58b9405b4">&#9670;&#160;</a></span>reweightedMoleculeCountMeanAndVariance()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::optional&lt; std::pair&lt; double, double &gt; &gt; TransitionMatrix::reweightedMoleculeCountMeanAndVariance </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The grand-canonical mean and variance of the molecule count at the fugacity the walk ran at, reweighted from ln Pi over 'supportedMoleculeRange' (the integer states (N, 0) of an (N, lambda) chain); empty when nothing was visited. The averages a biased walk samples directly are flat-histogram averages, not these. </p>
+
+</div>
+</div>
+<a id="ace49ce6515f718b44c0189052862bfaa" name="ace49ce6515f718b44c0189052862bfaa"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ace49ce6515f718b44c0189052862bfaa">&#9670;&#160;</a></span>supportedMoleculeRange()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::optional&lt; std::pair&lt; std::size_t, std::size_t &gt; &gt; TransitionMatrix::supportedMoleculeRange </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The longest run of visited molecule counts joined by supported links (for an (N, λ) chain every link from (N, 0) to (N + 1, 0)): the range over which ln Pi(N) is one estimate. Empty when nothing was visited. </p>
+
+</div>
+</div>
+<a id="afef3727180a3e6c952f67d1c84a481ee" name="afef3727180a3e6c952f67d1c84a481ee"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#afef3727180a3e6c952f67d1c84a481ee">&#9670;&#160;</a></span>switchToTMBias()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void TransitionMatrix::switchToTMBias </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Hands the bias from Wang-Landau to the transition matrix. </p>
+<p>Clears <code>useWangLandau</code> and immediately rebuilds the bias as -ln Pi from the collection matrix (the exact flattening bias), without waiting for the next <code>updateTMEvery</code> boundary. Call once exploration is done, e.g. at the start of production. </p>
+
+</div>
+</div>
+<a id="acd4a77348abc37624ca333acf73f965e" name="acd4a77348abc37624ca333acf73f965e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#acd4a77348abc37624ca333acf73f965e">&#9670;&#160;</a></span>updateHistogram()</h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -345,8 +604,18 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
           <td class="memname">void TransitionMatrix::updateHistogram </td>
           <td>(</td>
           <td class="paramtype">std::size_t&#160;</td>
-          <td class="paramname"><em>N</em></td><td>)</td>
+          <td class="paramname"><em>N</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
           <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>lambdaBin</em> = <code>0</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
         </tr>
       </table>
 </div><div class="memdoc">
@@ -355,7 +624,8 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <p>Increments the histogram count for the given macrostate N, tracking how often each macrostate is visited during the simulation.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramname">N</td><td>The current macrostate value. </td></tr>
+    <tr><td class="paramname">N</td><td>The current molecule count. </td></tr>
+    <tr><td class="paramname">lambdaBin</td><td>The current lambda bin (ignored when numberOfLambdaBins is 1). </td></tr>
   </table>
   </dd>
 </dl>
@@ -389,11 +659,49 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 </div><div class="memdoc">
 
 <p>Updates the collection matrix with acceptance probabilities. </p>
-<p>Records the probabilities of transitions between macrostates in the collection matrix. The acceptance probabilities vector Pacc contains probabilities for deletion (x), no change (y), and insertion (z) moves.</p>
+<p>Records the probabilities of transitions between macrostates in the collection matrix. The acceptance probabilities vector Pacc contains probabilities for deletion (x), no change (y), and insertion (z) moves. Only attempts that can change the macrostate are recorded; moves that leave N unchanged do not call this. A zero vector is a no-op (used by 1D-N TMMC to skip CFCMC lambda hops). With numberOfLambdaBins &gt; 1 the matrix is the flattened (N, λ) chain and lambda hops are real ±1 transitions; the 2-argument overload records at currentLambdaBin.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">Pacc</td><td>A double3 vector containing acceptance probabilities for deletion (x), no change (y), and insertion (z) moves. </td></tr>
-    <tr><td class="paramname">oldN</td><td>The macrostate value before the move. </td></tr>
+    <tr><td class="paramname">oldN</td><td>The molecule count before the move. </td></tr>
+  </table>
+  </dd>
+</dl>
+
+</div>
+</div>
+<a id="a8be9ccda1cecac83c05500630171f04c" name="a8be9ccda1cecac83c05500630171f04c"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8be9ccda1cecac83c05500630171f04c">&#9670;&#160;</a></span>visitWangLandau()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void TransitionMatrix::visitWangLandau </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>N</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>lambdaBin</em> = <code>0</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Penalises the occupied macrostate and runs the Wang-Landau schedule. </p>
+<p>Subtracts the current modification factor from the bias of macrostate N and counts the visit. Once <code>wangLandauCheckEvery</code> visits have accumulated the histogram is tested for flatness, and a flat one halves the modification factor and starts a new stage. Does nothing unless <code>useWangLandau</code> is set.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">N</td><td>The current molecule count. </td></tr>
+    <tr><td class="paramname">lambdaBin</td><td>The current lambda bin (ignored when numberOfLambdaBins is 1). </td></tr>
   </table>
   </dd>
 </dl>
@@ -417,6 +725,40 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 
 <p>Writes the transition matrix statistics to a file. </p>
 <p>Outputs the current state of the collection matrix, bias factors, probability distributions, and histogram data to a text file for analysis and debugging. </p>
+
+</div>
+</div>
+<h2 class="groupheader">Member Data Documentation</h2>
+<a id="a609ef72ea24471a65fc207ac4b6679d7" name="a609ef72ea24471a65fc207ac4b6679d7"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a609ef72ea24471a65fc207ac4b6679d7">&#9670;&#160;</a></span>maxMacrostate</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::size_t TransitionMatrix::maxMacrostate = {100}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Maximum molecule count (window bound). </p>
+
+</div>
+</div>
+<a id="a8b78e48d7f70b01a286892991ff2cca4" name="a8b78e48d7f70b01a286892991ff2cca4"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a8b78e48d7f70b01a286892991ff2cca4">&#9670;&#160;</a></span>wangLandauHistogram</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt;double&gt; TransitionMatrix::wangLandauHistogram</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Visits per macrostate since the last flatness test. </p>
+<p>Wang-Landau flattening of the macrostate bias.</p>
+<p>The transition-matrix bias can only be sharpened where the collection matrix already holds counts, and <code>adjustBias</code> flattens everything outside the visited range to the value at its edge. A walker that reaches equilibrium loading therefore sees no gradient back down and stops exploring: at 77 K in a zeolite ln Pi spans several hundred over the window, which is not a barrier a walk crosses unaided. Wang-Landau penalises whichever state is occupied, so the bias grows in the states already seen and pushes the walker into the ones it has not, which is what makes the walk over N ergodic. The estimate itself is unaffected: the collection matrix records the unbiased acceptance probabilities, so ln Pi stays an unbiased estimator no matter what bias drove the sampling. </p>
 
 </div>
 </div>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -103,27 +103,47 @@ $(document).ready(function(){initNavTree('functions_vars.html',''); initResizabl
 
 <h3><a id="index_a" name="index_a"></a>- a -</h3><ul>
 <li>a&#160;:&#160;<a class="el" href="structCIFReader.html#a5503f2257339145502fe3f9c3096b1fe">CIFReader</a></li>
+<li>a12&#160;:&#160;<a class="el" href="structLennardJonesSwitching.html#a8d041c2d5c0099079e4c2d1bdf76112e">LennardJonesSwitching</a></li>
+<li>a6&#160;:&#160;<a class="el" href="structLennardJonesSwitching.html#a7c264b61ba8d16f26aee8c5b4a90aca8">LennardJonesSwitching</a></li>
+<li>a8&#160;:&#160;<a class="el" href="structComponent_1_1ConcertedRotationWindow.html#aeee54d51448a92442a9e8e239cb6775e">Component::ConcertedRotationWindow</a></li>
 <li>absoluteCurrentCycle&#160;:&#160;<a class="el" href="structMonteCarlo.html#a78e4b081ed27ade387e835270c7766aa">MonteCarlo</a></li>
-<li>AccelerationConversionFactor&#160;:&#160;<a class="el" href="structUnits.html#a850ea61419c41c68e5e461cf98475c56">Units</a></li>
+<li>absoluteCycleOffset&#160;:&#160;<a class="el" href="structHyperParallelTempering.html#accab646b6b2b7daf61e211fa95c93d21">HyperParallelTempering</a>, <a class="el" href="structParallelTempering.html#a6c9f99d93e47677413f589cd39532fda">ParallelTempering</a>, <a class="el" href="structParallelTemperingMolecularDynamics.html#ad388f9a900337f583750b7de80ea2dbd">ParallelTemperingMolecularDynamics</a>, <a class="el" href="structParallelTMMC.html#a3d54e70ce09622afb2beec3a9d53a0bd">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#ae8a00eb69ab6471485366ccab4a17f15">ReweightedHistogram</a></li>
 <li>accepted&#160;:&#160;<a class="el" href="structMoveStatistics.html#a799069d5dbb12fdb5b51227f3baf2ca4">MoveStatistics&lt; T &gt;</a></li>
+<li>acceptedStrain&#160;:&#160;<a class="el" href="structPolymerization.html#af2b6c8c92e16801132b79747612310a4">Polymerization</a></li>
+<li>accumulatedDrift&#160;:&#160;<a class="el" href="structSystem.html#a5a1b7cedc4a12116675cf3f8b11dad1c">System</a></li>
 <li>acentricFactor&#160;:&#160;<a class="el" href="structComponent.html#a61be6b113448c6c1e5a5763528a8dcdb">Component</a></li>
+<li>acf&#160;:&#160;<a class="el" href="structEndToEndAutoCorrelationFunctionData.html#ac1b493f814e74d13657a6a58f6aa38b6">EndToEndAutoCorrelationFunctionData</a>, <a class="el" href="structPropertyEndToEndAutoCorrelationFunction_1_1ComponentData.html#aae877247dff057059f559f9056e6bb90">PropertyEndToEndAutoCorrelationFunction::ComponentData</a></li>
+<li>acfCount&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction_1_1ComponentData.html#aba058a0c3807563624e93dece44d47d2">PropertyEndToEndAutoCorrelationFunction::ComponentData</a></li>
+<li>acfScalars&#160;:&#160;<a class="el" href="structPropertyEndToEndAutoCorrelationFunction_1_1ComponentData.html#a2f4fdaa0579f99c5ba86ab0fb59dcb3a">PropertyEndToEndAutoCorrelationFunction::ComponentData</a></li>
+<li>activationCycle&#160;:&#160;<a class="el" href="structPolymerization.html#a1107f87bf46b091bee70b465da1eeaa9">Polymerization</a></li>
+<li>active&#160;:&#160;<a class="el" href="structDcTSTOccupancyState.html#a025d7682918e6d336c56115678d62f74">DcTSTOccupancyState</a>, <a class="el" href="structReactionScheme_1_1GroupType.html#a2353b27d276b122030235c577dbc3821">ReactionScheme::GroupType</a></li>
+<li>affinity&#160;:&#160;<a class="el" href="structNitrogenBETPreIsothermFit.html#adfe56aee771111fd079958fe2e33f5e3">NitrogenBETPreIsothermFit</a></li>
 <li>allCounts&#160;:&#160;<a class="el" href="structMoveStatistics.html#a1eceaa46f9b9ba66c5eb3a6824aa98be">MoveStatistics&lt; T &gt;</a></li>
+<li>allEvents&#160;:&#160;<a class="el" href="structDcTSTTransmissionAccumulator_1_1EventOrderSums.html#a87e95ae7e5e0d6e21096cd71f2345ee6">DcTSTTransmissionAccumulator::EventOrderSums</a></li>
+<li>allExcluded&#160;:&#160;<a class="el" href="structIntraMolecularExclusions.html#a6dbfcd9908a5852818f40d5fbb9c5e84">IntraMolecularExclusions</a></li>
 <li>alpha&#160;:&#160;<a class="el" href="structCIFReader.html#a4cf19cdb14a1afe1228b3cc920a28f01">CIFReader</a></li>
+<li>alwaysOn&#160;:&#160;<a class="el" href="structPolymerOverlayTopology.html#a98aaf013e3dcfd7c47ba2b204df349fc">PolymerOverlayTopology</a></li>
 <li>amountOfExcessMolecules&#160;:&#160;<a class="el" href="structComponent.html#a8057a8d75af4e0a5ec9091a4be153ec0">Component</a></li>
-<li>Angstrom&#160;:&#160;<a class="el" href="structUnits.html#a3548d73ceb799c38cffca511355bbc6b">Units</a></li>
-<li>AngstromCubed&#160;:&#160;<a class="el" href="structUnits.html#aaeb7399c67376bd80a25d8f9ebabd5e9">Units</a></li>
-<li>AtmToBar&#160;:&#160;<a class="el" href="structUnits.html#adc9a61843a7de96f0ab8c66669d3d401">Units</a></li>
-<li>AtmTokPa&#160;:&#160;<a class="el" href="structUnits.html#a14c2d6cd6c619a1df5c749417d61fd1b">Units</a></li>
-<li>AtmToPa&#160;:&#160;<a class="el" href="structUnits.html#a441d54c2fd74f39c7795d310d0e7ea2f">Units</a></li>
-<li>AtmToTorr&#160;:&#160;<a class="el" href="structUnits.html#ae6ca36c1a78effc472e16e004832a4d2">Units</a></li>
-<li>AtomicMassUnit&#160;:&#160;<a class="el" href="structUnits.html#abc575ca8bd257ccccecd321aa6e3c439">Units</a></li>
+<li>atom&#160;:&#160;<a class="el" href="structComponent_1_1FlipBead.html#a3a94b5a47a0a15942e6c88e1f1a28df5">Component::FlipBead</a>, <a class="el" href="structReactiveSite.html#ae3dada98f8de6bf8cb0df1076b217f56">ReactiveSite</a></li>
+<li>atomFragmentIds&#160;:&#160;<a class="el" href="structFragmentGraph.html#a57123830fe62155339592d6c4347d28c">FragmentGraph</a></li>
+<li>atomGradients&#160;:&#160;<a class="el" href="structBondedTopology.html#a315404412f64d11783076c5cb610fdce">BondedTopology</a></li>
+<li>atomGradientStart&#160;:&#160;<a class="el" href="structBondedTopology.html#a1511e90d28bd065428b3d306b0fa5f7d">BondedTopology</a></li>
+<li>atomGroupIds&#160;:&#160;<a class="el" href="structFramework.html#affc2219abd75f78e69f9721cf2e4b355">Framework</a></li>
 <li>atomicNumber&#160;:&#160;<a class="el" href="structPseudoAtom.html#a39d393bf27ffb4e119044bc600d5b82c">PseudoAtom</a></li>
 <li>atomIndex&#160;:&#160;<a class="el" href="structMolecule.html#abf58540516f717f884a45164522bdb77">Molecule</a></li>
-<li>atoms&#160;:&#160;<a class="el" href="structComponent.html#af7ca684104452c143bb5be2d91654de3">Component</a>, <a class="el" href="structFramework.html#a641c45786b6458fe6b43215bb5cb6ffc">Framework</a></li>
+<li>atomInMolecule&#160;:&#160;<a class="el" href="structCellList.html#a2a9f8c981137689b194b1a7702a65c5c">CellList</a></li>
+<li>atomMasses&#160;:&#160;<a class="el" href="structFragment.html#a567281d29e544b89407e801857016ec8">Fragment</a></li>
+<li>atoms&#160;:&#160;<a class="el" href="structComponent.html#af7ca684104452c143bb5be2d91654de3">Component</a>, <a class="el" href="structFragment.html#a1dcdc3ca88e165ad5370c71f950e6a6d">Fragment</a>, <a class="el" href="structFramework.html#a641c45786b6458fe6b43215bb5cb6ffc">Framework</a>, <a class="el" href="structPolymerization_1_1ReactionEvent.html#a36f0263357084637c98e4954a4c54b52">Polymerization::ReactionEvent</a>, <a class="el" href="structPolymerOverlayTopology.html#a70dcdd3e404d294c21f4ad7533433b41">PolymerOverlayTopology</a>, <a class="el" href="structPropertyPolymerChains_1_1Chain.html#a4b8b4f193329ed6d4085c3e2909a1a9e">PropertyPolymerChains::Chain</a>, <a class="el" href="structReactiveGroup.html#a3675c0567b0511c6110e0ca46301a2bd">ReactiveGroup</a></li>
+<li>atomTypeCharges&#160;:&#160;<a class="el" href="structCIFReader.html#a6b221d6d2e6c6d03b88951767003b046">CIFReader</a></li>
+<li>autoExternalPressures&#160;:&#160;<a class="el" href="structInputReader.html#aefb590f33060781c39a7be38b8e5f195">InputReader</a>, <a class="el" href="structReweightedHistogram.html#aeac089db4e5e82ba7b4af86d4d2e1230">ReweightedHistogram</a></li>
+<li>autoMacroStateMaximum&#160;:&#160;<a class="el" href="structInputReader.html#a9cf056bc2c857d502fc7d2b906ffa3c5">InputReader</a>, <a class="el" href="structParallelTMMC.html#a099e675c1ef2f62d471d17b67497ba22">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#aee6744a4c23cd9bed48b1a6e2a0266f5">ReweightedHistogram</a></li>
+<li>automaticBlockingPockets&#160;:&#160;<a class="el" href="structComponent.html#acab652ec64f8965e8666e72d46ae4560">Component</a></li>
 <li>automaticEwald&#160;:&#160;<a class="el" href="structForceField.html#abf5cc2af0745da32eaa15935ac71c65e">ForceField</a></li>
+<li>autoReweightingPressureRange&#160;:&#160;<a class="el" href="structInputReader.html#a27cc6b5e4101bb180d9212aa81d5fd89">InputReader</a>, <a class="el" href="structParallelTMMC.html#ac2db171f8eb05eaa5d88804477b1b359">ParallelTMMC</a>, <a class="el" href="structReweightedHistogram.html#a17bd68a7703d1eb482099d0448576679">ReweightedHistogram</a></li>
+<li>available&#160;:&#160;<a class="el" href="structScalarRelaxation.html#a1be58446b84cc25cb165d7d1897de47b">ScalarRelaxation</a></li>
 <li>averageGibbsRosenbluthWeights&#160;:&#160;<a class="el" href="structComponent.html#a0a69938b802ffcb11a71c0d6f74ac8ab">Component</a></li>
 <li>averageRosenbluthWeights&#160;:&#160;<a class="el" href="structComponent.html#a371290e41662794fbd284fe60bf2745a">Component</a></li>
-<li>AvogadroConstant&#160;:&#160;<a class="el" href="structUnits.html#a87e95ae2d47550be077a34f30fb0cb36">Units</a></li>
+<li>axis&#160;:&#160;<a class="el" href="structComponent_1_1CrankshaftUnit.html#ae3b05f5fc3d6d7fbd60da45460f08132">Component::CrankshaftUnit</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

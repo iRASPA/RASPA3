@@ -1,0 +1,9 @@
+<map id="System::lambdaWangLandauIsActive" name="System::lambdaWangLandauIsActive">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,35,216,75"/>
+<area shape="rect" id="Node000002" href="$structSystem.html#a5b7a7d77d9b4ac43f1484d4e80a4f519" title=" " alt="" coords="264,5,481,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="216,40,250,36,251,42,217,46"/>
+<area shape="rect" id="Node000004" href="$structSystem.html#a732e695ebead377175f1362808d05d83" title=" " alt="" coords="283,70,463,95"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="217,63,269,69,269,74,216,69"/>
+<area shape="rect" id="Node000003" href="$structSystem.html#a2dedf2bb4c096cd86e5522fd4339bad7" title="Whether this box holds the serial Gibbs CFCMC fractional molecule of &#39;componentId&#39; (true without an e..." alt="" coords="529,5,752,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="482,23,516,23,516,28,482,28"/>
+</map>

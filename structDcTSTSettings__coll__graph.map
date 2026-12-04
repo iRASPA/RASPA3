@@ -1,0 +1,12 @@
+<map id="DcTSTSettings" name="DcTSTSettings">
+<area shape="rect" id="Node000001" title="Settings of the dynamically corrected transition state theory (dcTST) driver." alt="" coords="277,271,393,296"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="31,95,118,120"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="66,134,58,171,60,190,67,206,80,218,100,228,154,247,217,261,277,272,276,277,216,267,153,252,98,233,77,222,63,210,55,191,53,171,61,133"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="241,183,428,208"/>
+<area shape="poly" id="edge5_Node000005_Node000002" title=" " alt="" coords="124,122,301,180,299,185,122,127"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,5,144,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="77,59,77,94,72,94,72,59"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="452,183,617,208"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="519,221,504,236,485,249,440,268,394,278,392,273,438,263,483,244,500,232,515,217"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="337,222,337,270,332,270,332,222"/>
+</map>

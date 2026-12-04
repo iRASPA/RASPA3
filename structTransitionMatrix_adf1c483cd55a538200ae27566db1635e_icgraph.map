@@ -1,0 +1,9 @@
+<map id="TransitionMatrix::biasFactor" name="TransitionMatrix::biasFactor">
+<area shape="rect" id="Node000001" title="Calculates the bias factor between two macrostates." alt="" coords="288,70,489,95"/>
+<area shape="rect" id="Node000002" href="$structSystem.html#ab9e64515f2e9230e00134925c60077e5" title=" " alt="" coords="5,5,240,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="315,70,215,48,216,43,316,64"/>
+<area shape="rect" id="Node000003" href="$structSystem.html#a4cb0e362d3e6b4ee78ce55d0bb1fe4d7" title=" " alt="" coords="31,70,215,95"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="274,85,215,85,215,80,274,80"/>
+<area shape="rect" id="Node000004" href="$structSystem.html#a75554dcf08c405ce73b4cb918b49f27d" title=" " alt="" coords="9,120,236,160"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="316,101,216,123,215,117,315,96"/>
+</map>

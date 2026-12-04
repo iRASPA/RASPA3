@@ -1,0 +1,5 @@
+<map id="VDWParameters::isLennardJonesTwelveSix" name="VDWParameters::isLennardJonesTwelveSix">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,5,204,45"/>
+<area shape="rect" id="Node000002" href="$structVDWParameters.html#aa2e8d49c88215210333ae8ff08b4bf85" title="Returns whether the type is a Lennard&#45;Jones form (epsilon, sigma) with a cutoff&#45;dependent modificatio..." alt="" coords="252,5,451,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="204,23,238,23,238,28,204,28"/>
+</map>

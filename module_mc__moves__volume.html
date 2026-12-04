@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -100,17 +100,91 @@ $(document).ready(function(){initNavTree('module_mc__moves__volume.html',''); in
 
 <div class="header">
   <div class="summary">
+<a href="#classes">Classes</a> &#124;
 <a href="#func-members">Functions</a> &#124;
+<a href="#var-members">Variables</a> &#124;
 <a href="#files">Files</a>  </div>
   <div class="headertitle"><div class="title">mc_moves_volume Module Reference</div></div>
 </div><!--header-->
 <div class="contents">
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
+Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structMC__Moves_1_1SavedVolumeState.html">MC_Moves::SavedVolumeState</a></td></tr>
+<tr class="memdesc:"><td class="mdescLeft">&#160;</td><td class="mdescRight">The state of a system a volume move changes, saved before the trial box is applied and restored when the move is rejected (see 'applyTrialVolume').  <a href="structMC__Moves_1_1SavedVolumeState.html#details">More...</a><br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
+<tr class="memitem:af94ec73a46876b61b50279fb7c68c311" id="r_af94ec73a46876b61b50279fb7c68c311"><td class="memItemLeft" align="right" valign="top"><a id="af94ec73a46876b61b50279fb7c68c311" name="af94ec73a46876b61b50279fb7c68c311"></a>
+SavedVolumeState&#160;</td><td class="memItemRight" valign="bottom"><b>MC_Moves::saveVolumeState</b> (const <a class="el" href="structSystem.html">System</a> &amp;system)</td></tr>
+<tr class="separator:af94ec73a46876b61b50279fb7c68c311"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad84eb231a8605c5133eca2fbaf23e659" id="r_ad84eb231a8605c5133eca2fbaf23e659"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#ad84eb231a8605c5133eca2fbaf23e659">MC_Moves::numberOfScaledMolecules</a> (const <a class="el" href="structSystem.html">System</a> &amp;system)</td></tr>
+<tr class="separator:ad84eb231a8605c5133eca2fbaf23e659"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afad291aa2a7707bc5e24f4cad80fc8bb" id="r_afad291aa2a7707bc5e24f4cad80fc8bb"><td class="memItemLeft" align="right" valign="top">std::optional&lt; <a class="el" href="structRunningEnergy.html">RunningEnergy</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#afad291aa2a7707bc5e24f4cad80fc8bb">MC_Moves::applyTrialVolume</a> (<a class="el" href="structSystem.html">System</a> &amp;system, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;newBox)</td></tr>
+<tr class="memdesc:afad291aa2a7707bc5e24f4cad80fc8bb"><td class="mdescLeft">&#160;</td><td class="mdescRight">Applies a trial box to the system and returns the exact total energy of the resulting configuration.  <br /></td></tr>
+<tr class="separator:afad291aa2a7707bc5e24f4cad80fc8bb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aec53d5cbd210cd93f98df24c27329c36" id="r_aec53d5cbd210cd93f98df24c27329c36"><td class="memItemLeft" align="right" valign="top"><a id="aec53d5cbd210cd93f98df24c27329c36" name="aec53d5cbd210cd93f98df24c27329c36"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>MC_Moves::restoreVolumeState</b> (<a class="el" href="structSystem.html">System</a> &amp;system, const SavedVolumeState &amp;saved)</td></tr>
+<tr class="separator:aec53d5cbd210cd93f98df24c27329c36"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:addc6bfe73961627b10d41344a171ba34" id="r_addc6bfe73961627b10d41344a171ba34"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#addc6bfe73961627b10d41344a171ba34">MC_Moves::volumeTrialBoxFitsCutOffs</a> (const <a class="el" href="structSystem.html">System</a> &amp;system, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;newBox)</td></tr>
+<tr class="separator:addc6bfe73961627b10d41344a171ba34"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7af4d819a8c75fd7edcb69b428d88bc1" id="r_a7af4d819a8c75fd7edcb69b428d88bc1"><td class="memItemLeft" align="right" valign="top">std::optional&lt; <a class="el" href="structRunningEnergy.html">RunningEnergy</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#a7af4d819a8c75fd7edcb69b428d88bc1">MC_Moves::volumeMove</a> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;system)</td></tr>
 <tr class="memdesc:a7af4d819a8c75fd7edcb69b428d88bc1"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs a volume move in a Monte Carlo simulation.  <br /></td></tr>
 <tr class="separator:a7af4d819a8c75fd7edcb69b428d88bc1"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a78e7e5f83756957aae24f0100328ca42" id="r_a78e7e5f83756957aae24f0100328ca42"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#a78e7e5f83756957aae24f0100328ca42">MC_Moves::anisotropicPressureWork</a> (const <a class="el" href="structSystem.html">System</a> &amp;system, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;oldBox, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;newBox)</td></tr>
+<tr class="memdesc:a78e7e5f83756957aae24f0100328ca42"><td class="mdescLeft">&#160;</td><td class="mdescRight">The work of the imposed pressure tensor for a change of the box lengths in the anisotropic volume move.  <br /></td></tr>
+<tr class="separator:a78e7e5f83756957aae24f0100328ca42"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aa3c6803b909f4aca732019920a25e534" id="r_aa3c6803b909f4aca732019920a25e534"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#aa3c6803b909f4aca732019920a25e534">MC_Moves::volumeEnergyDifference</a> (<a class="el" href="structRunningEnergy.html">RunningEnergy</a> newTotalEnergy, const <a class="el" href="structRunningEnergy.html">RunningEnergy</a> &amp;oldTotalEnergy)</td></tr>
+<tr class="memdesc:aa3c6803b909f4aca732019920a25e534"><td class="mdescLeft">&#160;</td><td class="mdescRight">The energy change of an accepted volume move: the recomputed energies of the trial box minus the running energies, with the kinetic and thermostat terms left where they are.  <br /></td></tr>
+<tr class="separator:aa3c6803b909f4aca732019920a25e534"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae5e98f3116158285cb34a2f43510b4fc" id="r_ae5e98f3116158285cb34a2f43510b4fc"><td class="memItemLeft" align="right" valign="top">std::optional&lt; <a class="el" href="structRunningEnergy.html">RunningEnergy</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceMC__Moves.html#ae5e98f3116158285cb34a2f43510b4fc">MC_Moves::anisotropicVolumeMove</a> (RandomNumber &amp;random, <a class="el" href="structSystem.html">System</a> &amp;system)</td></tr>
+<tr class="memdesc:ae5e98f3116158285cb34a2f43510b4fc"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs an anisotropic volume move with independent pressures along a, b, and c.  <br /></td></tr>
+<tr class="separator:ae5e98f3116158285cb34a2f43510b4fc"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="var-members" name="var-members"></a>
+Variables</h2></td></tr>
+<tr class="memitem:a26b9b80105768678abb03dc340ddf893" id="r_a26b9b80105768678abb03dc340ddf893"><td class="memItemLeft" align="right" valign="top"><a id="a26b9b80105768678abb03dc340ddf893" name="a26b9b80105768678abb03dc340ddf893"></a>
+<a class="el" href="structSimulationBox.html">SimulationBox</a>&#160;</td><td class="memItemRight" valign="bottom"><b>box</b></td></tr>
+<tr class="separator:a26b9b80105768678abb03dc340ddf893"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a869a4980ec99eb864aa7c9acc3ffee66" id="r_a869a4980ec99eb864aa7c9acc3ffee66"><td class="memItemLeft" align="right" valign="top"><a id="a869a4980ec99eb864aa7c9acc3ffee66" name="a869a4980ec99eb864aa7c9acc3ffee66"></a>
+std::vector&lt; <a class="el" href="structMolecule.html">Molecule</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>molecules</b></td></tr>
+<tr class="separator:a869a4980ec99eb864aa7c9acc3ffee66"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adf0535d16be7e4aaca8a69a278300d21" id="r_adf0535d16be7e4aaca8a69a278300d21"><td class="memItemLeft" align="right" valign="top"><a id="adf0535d16be7e4aaca8a69a278300d21" name="adf0535d16be7e4aaca8a69a278300d21"></a>
+std::vector&lt; <a class="el" href="structAtom.html">Atom</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>atoms</b></td></tr>
+<tr class="separator:adf0535d16be7e4aaca8a69a278300d21"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a20500aac310775fadef56af4c86c0e89" id="r_a20500aac310775fadef56af4c86c0e89"><td class="memItemLeft" align="right" valign="top"><a id="a20500aac310775fadef56af4c86c0e89" name="a20500aac310775fadef56af4c86c0e89"></a>
+<a class="el" href="structEwaldStructureFactor.html">EwaldStructureFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>storedEik</b></td></tr>
+<tr class="separator:a20500aac310775fadef56af4c86c0e89"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a74411e45fd037bd8d223e2b7761addcf" id="r_a74411e45fd037bd8d223e2b7761addcf"><td class="memItemLeft" align="right" valign="top"><a id="a74411e45fd037bd8d223e2b7761addcf" name="a74411e45fd037bd8d223e2b7761addcf"></a>
+<a class="el" href="structEwaldStructureFactor.html">EwaldStructureFactor</a>&#160;</td><td class="memItemRight" valign="bottom"><b>fixedFrameworkStoredEik</b></td></tr>
+<tr class="memdesc:a74411e45fd037bd8d223e2b7761addcf"><td class="mdescLeft">&#160;</td><td class="mdescRight">The rigid framework's sums belong to the old reciprocal mesh. <br /></td></tr>
+<tr class="separator:a74411e45fd037bd8d223e2b7761addcf"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ac6943f14afdb70504b9a39552bddba76" id="r_ac6943f14afdb70504b9a39552bddba76"><td class="memItemLeft" align="right" valign="top"><a id="ac6943f14afdb70504b9a39552bddba76" name="ac6943f14afdb70504b9a39552bddba76"></a>
+std::vector&lt; double3 &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>electricField</b></td></tr>
+<tr class="memdesc:ac6943f14afdb70504b9a39552bddba76"><td class="mdescLeft">&#160;</td><td class="mdescRight">Only when the force field computes polarization. <br /></td></tr>
+<tr class="separator:ac6943f14afdb70504b9a39552bddba76"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a133f300d438296c39c5d6beffee40473" id="r_a133f300d438296c39c5d6beffee40473"><td class="memItemLeft" align="right" valign="top"><a id="a133f300d438296c39c5d6beffee40473" name="a133f300d438296c39c5d6beffee40473"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>cutOffFrameworkVDW</b></td></tr>
+<tr class="separator:a133f300d438296c39c5d6beffee40473"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abf1f91a05f3d3ad05191d0ec2c8fb18b" id="r_abf1f91a05f3d3ad05191d0ec2c8fb18b"><td class="memItemLeft" align="right" valign="top"><a id="abf1f91a05f3d3ad05191d0ec2c8fb18b" name="abf1f91a05f3d3ad05191d0ec2c8fb18b"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>cutOffMoleculeVDW</b></td></tr>
+<tr class="separator:abf1f91a05f3d3ad05191d0ec2c8fb18b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a349a6084c2d7189b486a7585d60b5184" id="r_a349a6084c2d7189b486a7585d60b5184"><td class="memItemLeft" align="right" valign="top"><a id="a349a6084c2d7189b486a7585d60b5184" name="a349a6084c2d7189b486a7585d60b5184"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>cutOffCoulomb</b></td></tr>
+<tr class="separator:a349a6084c2d7189b486a7585d60b5184"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a9a99a581ded066d10df3f2bb65b0dad8" id="r_a9a99a581ded066d10df3f2bb65b0dad8"><td class="memItemLeft" align="right" valign="top"><a id="a9a99a581ded066d10df3f2bb65b0dad8" name="a9a99a581ded066d10df3f2bb65b0dad8"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>ewaldAlpha</b></td></tr>
+<tr class="separator:a9a99a581ded066d10df3f2bb65b0dad8"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7382e97b7964960eb757586027644e02" id="r_a7382e97b7964960eb757586027644e02"><td class="memItemLeft" align="right" valign="top"><a id="a7382e97b7964960eb757586027644e02" name="a7382e97b7964960eb757586027644e02"></a>
+int3&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfWaveVectors</b></td></tr>
+<tr class="separator:a7382e97b7964960eb757586027644e02"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a931024e3bd1c9bf0f5f30834aaa52045" id="r_a931024e3bd1c9bf0f5f30834aaa52045"><td class="memItemLeft" align="right" valign="top"><a id="a931024e3bd1c9bf0f5f30834aaa52045" name="a931024e3bd1c9bf0f5f30834aaa52045"></a>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>reciprocalIntegerCutOffSquared</b></td></tr>
+<tr class="separator:a931024e3bd1c9bf0f5f30834aaa52045"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aac271574c2e1e119e43c463708482fb1" id="r_aac271574c2e1e119e43c463708482fb1"><td class="memItemLeft" align="right" valign="top"><a id="aac271574c2e1e119e43c463708482fb1" name="aac271574c2e1e119e43c463708482fb1"></a>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>reciprocalCutOffSquared</b></td></tr>
+<tr class="separator:aac271574c2e1e119e43c463708482fb1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

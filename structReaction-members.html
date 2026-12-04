@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -105,17 +105,29 @@ $(document).ready(function(){initNavTree('structReaction.html',''); initResizabl
 
 <p>This is the complete list of members for <a class="el" href="structReaction.html">Reaction</a>, including all inherited members.</p>
 <table class="directory">
-  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#aacb45fe6e2dfd7eff19b2607023bf2ca">id</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#a6b8a151c6db325b520f7fa320f0324d3">jsonStatus</a>() const</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a727b053fd8f9e6674d3125ad9b4c3c1c">lambda</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
-  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&lt;&lt;</b> (defined in <a class="el" href="structReaction.html">Reaction</a>)</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
-  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator==</b>(Reaction const &amp;) const =default (defined in <a class="el" href="structReaction.html">Reaction</a>)</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
-  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structReaction.html">Reaction</a>)</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a85829e9100e43414cc2b2a62dcecd189">printStatus</a>() const</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#aab516fadf9b41020166e186c31f6b5ed">currentLambda</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#a14e8e48120468ca8d9073a723f96c366">dUdlambdaGroup</a>(bool reactantSide) const noexcept</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a79ee195c659791bc4b7c1b5bc00ef244">fractionalSideIsReactants</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#aacb45fe6e2dfd7eff19b2607023bf2ca">id</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a13160a38ca98e43fa30164b6dd2f4fba">isParallelRxCFC</a>() const noexcept</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#a55d9a07d2a7e5894a67bb8cf9198d6f1">isSerialRxCFC</a>() const noexcept</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a6b8a151c6db325b520f7fa320f0324d3">jsonStatus</a>() const</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#a727b053fd8f9e6674d3125ad9b4c3c1c">lambda</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a11ef63ac0bfe5ab7a00f67e39c45301e">lambdaProductSide</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#a754c3e067f75d59c0b749dcbce87db4a">lambdaSwitchPoint</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a3d604ac9f34a5e2135ea8e46917e3f96">maximumLambdaChange</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#aa7c4aaea61ae5c63817ec80f46ab3f58">maximumLambdaChangeProducts</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&lt;&lt;</b> (defined in <a class="el" href="structReaction.html">Reaction</a>)</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
+  <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>operator==</b>(Reaction const &amp;) const =default (defined in <a class="el" href="structReaction.html">Reaction</a>)</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structReaction.html">Reaction</a>)</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#a85829e9100e43414cc2b2a62dcecd189">printStatus</a>() const</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#ab673ad17cd283951320cce201ea44185">productFractionalMoleculeIds</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#ae15f1a83e2085e6486e3ba28a1dab851">productStoichiometry</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#aab12e9d917b2eeeda1c8ca25a77c998e">reactantStoichiometry</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#a4ab37bd87bb5c9672de9120ada0f833f">Reaction</a>()</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
-  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a20be6287ddb75026e072856b4f1c6766">Reaction</a>(std::size_t id, std::vector&lt; std::size_t &gt; reactantStoichiometry, std::vector&lt; std::size_t &gt; productStoichiometry)</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a6672fd2d96419a719c08a005c5404643">reactantFractionalMoleculeIds</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#aab12e9d917b2eeeda1c8ca25a77c998e">reactantStoichiometry</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a4ab37bd87bb5c9672de9120ada0f833f">Reaction</a>()</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#a20be6287ddb75026e072856b4f1c6766">Reaction</a>(std::size_t id, std::vector&lt; std::size_t &gt; reactantStoichiometry, std::vector&lt; std::size_t &gt; productStoichiometry)</td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
+  <tr class="even"><td class="entry"><a class="el" href="structReaction.html#a1a8369a649e538630ec7a10576917b64">reactionMove</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structReaction.html#a4029dafe7534a8c75b921ec252e9c692">versionNumber</a></td><td class="entry"><a class="el" href="structReaction.html">Reaction</a></td><td class="entry"></td></tr>
 </table></div><!-- contents -->
 </div><!-- doc-content -->

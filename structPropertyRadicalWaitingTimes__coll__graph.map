@@ -1,0 +1,9 @@
+<map id="PropertyRadicalWaitingTimes" name="PropertyRadicalWaitingTimes">
+<area shape="rect" id="Node000001" title="Waiting&#45;time distribution of the active groups (the living chain ends) of a polymerization (&#39;ComputeR..." alt="" coords="5,299,220,324"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="8,196,217,236"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="115,250,115,298,110,298,110,250"/>
+<area shape="rect" id="Node000003" href="$structPropertyRadicalWaitingTimes_1_1Histogram.html" title="A log&#45;spaced histogram of times [ps] with its running sums." alt="" coords="5,93,220,133"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="115,147,115,196,110,196,110,147"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="11,5,214,31"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="115,44,115,93,110,93,110,44"/>
+</map>

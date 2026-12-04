@@ -1,5 +1,9 @@
 <map id="PropertyTemperature" name="PropertyTemperature">
-<area shape="rect" id="Node000001" title=" " alt="" coords="7,108,166,133"/>
-<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,168,45"/>
-<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="89,59,89,108,84,108,84,59"/>
+<area shape="rect" id="Node000001" title=" " alt="" coords="106,183,265,208"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html" title=" " alt="" coords="93,108,278,133"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="188,148,188,182,183,182,183,148"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,5,168,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="118,53,175,106,171,110,115,57"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="192,13,379,38"/>
+<area shape="poly" id="edge3_Node000002_Node000004" title=" " alt="" coords="272,51,242,86,208,110,205,106,238,82,268,47"/>
 </map>

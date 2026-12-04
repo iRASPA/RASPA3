@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -146,6 +146,10 @@ bool&#160;</td><td class="memItemRight" valign="bottom"><b>operator==</b> (<a cl
 <tr class="memitem:a08dbd19c4b6c104165dd8551063d9729" id="r_a08dbd19c4b6c104165dd8551063d9729"><td class="memItemLeft" align="right" valign="top">ALWAYS_INLINE double3&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#a08dbd19c4b6c104165dd8551063d9729">applyPeriodicBoundaryConditions</a> (const double3 &amp;dr) const</td></tr>
 <tr class="memdesc:a08dbd19c4b6c104165dd8551063d9729"><td class="mdescLeft">&#160;</td><td class="mdescRight">Applies periodic boundary conditions to a displacement vector.  <br /></td></tr>
 <tr class="separator:a08dbd19c4b6c104165dd8551063d9729"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a43b471c718aa859e88bc5e5fd6a9e8bf" id="r_a43b471c718aa859e88bc5e5fd6a9e8bf"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#a43b471c718aa859e88bc5e5fd6a9e8bf">minimumImageRangeSquared</a> () const</td></tr>
+<tr class="separator:a43b471c718aa859e88bc5e5fd6a9e8bf"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7cb0558ca890865ca4b4d290682a424f" id="r_a7cb0558ca890865ca4b4d290682a424f"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#a7cb0558ca890865ca4b4d290682a424f">shortestImageDistanceSquared</a> (const double3 &amp;dr, double rangeSquared) const</td></tr>
+<tr class="separator:a7cb0558ca890865ca4b4d290682a424f"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a543e4a241efa690b72f7186cb1a9d98a" id="r_a543e4a241efa690b72f7186cb1a9d98a"><td class="memItemLeft" align="right" valign="top"><a id="a543e4a241efa690b72f7186cb1a9d98a" name="a543e4a241efa690b72f7186cb1a9d98a"></a>
 ALWAYS_INLINE double3&#160;</td><td class="memItemRight" valign="bottom"><b>mapToBox</b> (const double3 &amp;dr) const</td></tr>
 <tr class="separator:a543e4a241efa690b72f7186cb1a9d98a"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -182,16 +186,26 @@ int3&#160;</td><td class="memItemRight" valign="bottom"><b>smallestNumberOfUnitC
 <tr class="memitem:ac7c08cd2be92bd1be838d6fde22ceaaa" id="r_ac7c08cd2be92bd1be838d6fde22ceaaa"><td class="memItemLeft" align="right" valign="top"><a id="ac7c08cd2be92bd1be838d6fde22ceaaa" name="ac7c08cd2be92bd1be838d6fde22ceaaa"></a>
 <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator+=</b> (const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;b)</td></tr>
 <tr class="separator:ac7c08cd2be92bd1be838d6fde22ceaaa"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a3e3a7571cf6512a3e0efb325c0283fa9" id="r_a3e3a7571cf6512a3e0efb325c0283fa9"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#a3e3a7571cf6512a3e0efb325c0283fa9">scale</a> (double scale)</td></tr>
-<tr class="memdesc:a3e3a7571cf6512a3e0efb325c0283fa9"><td class="mdescLeft">&#160;</td><td class="mdescRight">Scales the simulation box by a scalar factor.  <br /></td></tr>
-<tr class="separator:a3e3a7571cf6512a3e0efb325c0283fa9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a409146ead8f6933a48c5a073ed4c6517" id="r_a409146ead8f6933a48c5a073ed4c6517"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#a409146ead8f6933a48c5a073ed4c6517">formCellMatrix</a> ()</td></tr>
+<tr class="memdesc:a409146ead8f6933a48c5a073ed4c6517"><td class="mdescLeft">&#160;</td><td class="mdescRight">Rebuilds 'cell', 'inverseCell' and 'volume' from the lengths and the angles.  <br /></td></tr>
+<tr class="separator:a409146ead8f6933a48c5a073ed4c6517"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a57be22d167e63b451c857456cd9a5958" id="r_a57be22d167e63b451c857456cd9a5958"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#a57be22d167e63b451c857456cd9a5958">rotated</a> () const</td></tr>
+<tr class="separator:a57be22d167e63b451c857456cd9a5958"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acf6f97f3fdbd23cb48b00b162caa1e5b" id="r_acf6f97f3fdbd23cb48b00b162caa1e5b"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b">scaleLengths</a> (double3 factors)</td></tr>
+<tr class="separator:acf6f97f3fdbd23cb48b00b162caa1e5b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abb82eb634fc758f730f2594d7d3ec19e" id="r_abb82eb634fc758f730f2594d7d3ec19e"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e">scale</a> (double factor)</td></tr>
+<tr class="memdesc:abb82eb634fc758f730f2594d7d3ec19e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Scales the simulation box by a scalar factor.  <br /></td></tr>
+<tr class="separator:abb82eb634fc758f730f2594d7d3ec19e"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a3709bea5d05f5c0e42e13be72529451e" id="r_a3709bea5d05f5c0e42e13be72529451e"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#a3709bea5d05f5c0e42e13be72529451e">scale</a> (int3 scale)</td></tr>
 <tr class="memdesc:a3709bea5d05f5c0e42e13be72529451e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Scales the simulation box by integer factors along each axis.  <br /></td></tr>
 <tr class="separator:a3709bea5d05f5c0e42e13be72529451e"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:ad0f9c0ec316c0e1a89748d299140d1b2" id="r_ad0f9c0ec316c0e1a89748d299140d1b2"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structSimulationBox.html">SimulationBox</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#ad0f9c0ec316c0e1a89748d299140d1b2">scaled</a> (double <a class="el" href="structSimulationBox.html#a3e3a7571cf6512a3e0efb325c0283fa9">scale</a>)</td></tr>
+<tr class="memitem:ad0f9c0ec316c0e1a89748d299140d1b2" id="r_ad0f9c0ec316c0e1a89748d299140d1b2"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structSimulationBox.html">SimulationBox</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#ad0f9c0ec316c0e1a89748d299140d1b2">scaled</a> (double <a class="el" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e">scale</a>)</td></tr>
 <tr class="memdesc:ad0f9c0ec316c0e1a89748d299140d1b2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns a new <a class="el" href="structSimulationBox.html" title="Represents a simulation box used in simulations.">SimulationBox</a> scaled by a scalar factor.  <br /></td></tr>
 <tr class="separator:ad0f9c0ec316c0e1a89748d299140d1b2"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a3e48588008dd6b112164cb4e44da2439" id="r_a3e48588008dd6b112164cb4e44da2439"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structSimulationBox.html">SimulationBox</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#a3e48588008dd6b112164cb4e44da2439">scaled</a> (int3 <a class="el" href="structSimulationBox.html#a3e3a7571cf6512a3e0efb325c0283fa9">scale</a>) const</td></tr>
+<tr class="memitem:ad090ba6f8de72cdec5428c920cf93947" id="r_ad090ba6f8de72cdec5428c920cf93947"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structSimulationBox.html">SimulationBox</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#ad090ba6f8de72cdec5428c920cf93947">scaled</a> (double3 <a class="el" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e">scale</a>) const</td></tr>
+<tr class="memdesc:ad090ba6f8de72cdec5428c920cf93947"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns a new <a class="el" href="structSimulationBox.html" title="Represents a simulation box used in simulations.">SimulationBox</a> scaled by factors along each lattice vector length.  <br /></td></tr>
+<tr class="separator:ad090ba6f8de72cdec5428c920cf93947"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a3e48588008dd6b112164cb4e44da2439" id="r_a3e48588008dd6b112164cb4e44da2439"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structSimulationBox.html">SimulationBox</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structSimulationBox.html#a3e48588008dd6b112164cb4e44da2439">scaled</a> (int3 <a class="el" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e">scale</a>) const</td></tr>
 <tr class="memdesc:a3e48588008dd6b112164cb4e44da2439"><td class="mdescLeft">&#160;</td><td class="mdescRight">Returns a new <a class="el" href="structSimulationBox.html" title="Represents a simulation box used in simulations.">SimulationBox</a> scaled by integer factors along each axis.  <br /></td></tr>
 <tr class="separator:a3e48588008dd6b112164cb4e44da2439"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
@@ -228,7 +242,7 @@ double3x3&#160;</td><td class="memItemRight" valign="bottom"><b>inverseCell</b><
 double&#160;</td><td class="memItemRight" valign="bottom"><b>volume</b></td></tr>
 <tr class="separator:abdf5d1b542a54a0304221dc1a4ba0ced"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a06c5362cc5115dfcca1457bfced039d3" id="r_a06c5362cc5115dfcca1457bfced039d3"><td class="memItemLeft" align="right" valign="top"><a id="a06c5362cc5115dfcca1457bfced039d3" name="a06c5362cc5115dfcca1457bfced039d3"></a>
-<a class="el" href="structSimulationBox.html#a0b5d2bc5482a5f210c432f06d00f258b">Type</a>&#160;</td><td class="memItemRight" valign="bottom"><b>type</b></td></tr>
+<a class="el" href="structSimulationBox.html#a0b5d2bc5482a5f210c432f06d00f258b">Type</a>&#160;</td><td class="memItemRight" valign="bottom"><b>type</b> {Type::Rectangular}</td></tr>
 <tr class="separator:a06c5362cc5115dfcca1457bfced039d3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
@@ -622,6 +636,70 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>The adjusted displacement vector within the primary simulation cell. </dd></dl>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structSimulationBox_a08dbd19c4b6c104165dd8551063d9729_icgraph.png" border="0" usemap="#astructSimulationBox_a08dbd19c4b6c104165dd8551063d9729_icgraph" alt=""/></div>
+<map name="astructSimulationBox_a08dbd19c4b6c104165dd8551063d9729_icgraph" id="astructSimulationBox_a08dbd19c4b6c104165dd8551063d9729_icgraph">
+<area shape="rect" title="Applies periodic boundary conditions to a displacement vector." alt="" coords="272,37,485,77"/>
+<area shape="rect" href="structMCCellList.html#ad7d00517f3a0fa8dbe2231cdff503ca9" title="Visits every record whose nearest periodic image to &#39;centre&#39; lies within &#39;radius&#39; exactly once (or,..." alt="" coords="18,5,211,45"/>
+<area shape="poly" title=" " alt="" coords="258,45,211,40,212,34,258,40"/>
+<area shape="rect" href="structSimulationBox.html#a7cb0558ca890865ca4b4d290682a424f" title=" " alt="" coords="5,69,224,109"/>
+<area shape="poly" title=" " alt="" coords="259,75,224,79,224,73,258,69"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="a409146ead8f6933a48c5a073ed4c6517" name="a409146ead8f6933a48c5a073ed4c6517"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a409146ead8f6933a48c5a073ed4c6517">&#9670;&#160;</a></span>formCellMatrix()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void SimulationBox::formCellMatrix </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Rebuilds 'cell', 'inverseCell' and 'volume' from the lengths and the angles. </p>
+<p>Right angles give exact zeros in the cell matrix ('double3x3::fromCellParameters'). Forming the matrix with std::cos(pi/2) leaves off-diagonal elements of about 1e-15; a wrap through such a matrix ('cell * fract(inverse * r)') then moves a coordinate by one ulp on every application, and the Monte Carlo cell list, which stores one such wrap, later rejects the atom when a fresh wrap no longer matches it. An exactly diagonal matrix also lets the cell lists take their orthorhombic paths. </p>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structSimulationBox_a409146ead8f6933a48c5a073ed4c6517_icgraph.png" border="0" usemap="#astructSimulationBox_a409146ead8f6933a48c5a073ed4c6517_icgraph" alt=""/></div>
+<map name="astructSimulationBox_a409146ead8f6933a48c5a073ed4c6517_icgraph" id="astructSimulationBox_a409146ead8f6933a48c5a073ed4c6517_icgraph">
+<area shape="rect" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="685,93,908,119"/>
+<area shape="rect" href="structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b" title=" " alt="" coords="427,93,637,119"/>
+<area shape="poly" title=" " alt="" coords="671,109,638,109,638,103,671,103"/>
+<area shape="rect" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e" title="Scales the simulation box by a scalar factor." alt="" coords="220,93,379,119"/>
+<area shape="poly" title=" " alt="" coords="413,109,379,109,379,103,413,103"/>
+<area shape="rect" href="structSimulationBox.html#a3709bea5d05f5c0e42e13be72529451e" title="Scales the simulation box by integer factors along each axis." alt="" coords="9,5,168,31"/>
+<area shape="poly" title=" " alt="" coords="480,92,378,63,269,43,168,29,169,24,269,38,379,58,481,87"/>
+<area shape="rect" href="structSimulationBox.html#ad0f9c0ec316c0e1a89748d299140d1b2" title="Returns a new SimulationBox scaled by a scalar factor." alt="" coords="5,80,172,105"/>
+<area shape="poly" title=" " alt="" coords="455,94,378,83,299,80,220,83,172,87,172,81,220,78,299,75,379,78,456,88"/>
+<area shape="rect" href="structSimulationBox.html#ad090ba6f8de72cdec5428c920cf93947" title="Returns a new SimulationBox scaled by factors along each lattice vector length." alt="" coords="5,137,172,163"/>
+<area shape="poly" title=" " alt="" coords="446,123,379,133,173,149,172,144,378,127,445,118"/>
+<area shape="rect" href="structSimulationBox.html#a3e48588008dd6b112164cb4e44da2439" title="Returns a new SimulationBox scaled by integer factors along each axis." alt="" coords="5,187,172,212"/>
+<area shape="poly" title=" " alt="" coords="477,125,379,151,272,173,173,190,172,184,271,168,378,146,476,120"/>
+<area shape="poly" title=" " alt="" coords="254,90,119,33,121,28,256,86"/>
+<area shape="poly" title=" " alt="" coords="206,103,172,101,172,95,206,97"/>
+<area shape="poly" title=" " alt="" coords="225,124,151,140,149,135,224,119"/>
+<area shape="poly" title=" " alt="" coords="268,128,224,153,173,178,141,189,139,184,171,173,221,149,265,124"/>
+</map>
+</div>
 
 </div>
 </div>
@@ -667,6 +745,42 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 
 </div>
 </div>
+<a id="a43b471c718aa859e88bc5e5fd6a9e8bf" name="a43b471c718aa859e88bc5e5fd6a9e8bf"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a43b471c718aa859e88bc5e5fd6a9e8bf">&#9670;&#160;</a></span>minimumImageRangeSquared()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">double SimulationBox::minimumImageRangeSquared </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The square of half the smallest perpendicular width of the cell: up to that length the image 'applyPeriodicBoundaryConditions' gives is the shortest one. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structSimulationBox_a43b471c718aa859e88bc5e5fd6a9e8bf_cgraph.png" border="0" usemap="#astructSimulationBox_a43b471c718aa859e88bc5e5fd6a9e8bf_cgraph" alt=""/></div>
+<map name="astructSimulationBox_a43b471c718aa859e88bc5e5fd6a9e8bf_cgraph" id="astructSimulationBox_a43b471c718aa859e88bc5e5fd6a9e8bf_cgraph">
+<area shape="rect" title=" " alt="" coords="5,5,235,45"/>
+<area shape="rect" href="structSimulationBox.html#aedbaf43534be9fbbd485f08be7bf71dc" title="Calculates the perpendicular widths of the simulation box." alt="" coords="283,5,497,45"/>
+<area shape="poly" title=" " alt="" coords="235,23,269,23,269,28,235,28"/>
+</map>
+</div>
+
+</div>
+</div>
 <a id="aedbaf43534be9fbbd485f08be7bf71dc" name="aedbaf43534be9fbbd485f08be7bf71dc"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#aedbaf43534be9fbbd485f08be7bf71dc">&#9670;&#160;</a></span>perpendicularWidths()</h2>
 
@@ -685,6 +799,20 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 <p>Calculates the perpendicular widths of the simulation box. </p>
 <p>Computes the perpendicular widths (shortest distances) along each axis of the box.</p>
 <dl class="section return"><dt>Returns</dt><dd>A double3 containing the perpendicular widths along x, y, and z axes. </dd></dl>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structSimulationBox_aedbaf43534be9fbbd485f08be7bf71dc_icgraph.png" border="0" usemap="#astructSimulationBox_aedbaf43534be9fbbd485f08be7bf71dc_icgraph" alt=""/></div>
+<map name="astructSimulationBox_aedbaf43534be9fbbd485f08be7bf71dc_icgraph" id="astructSimulationBox_aedbaf43534be9fbbd485f08be7bf71dc_icgraph">
+<area shape="rect" title="Calculates the perpendicular widths of the simulation box." alt="" coords="283,63,497,103"/>
+<area shape="rect" href="structSimulationBox.html#a43b471c718aa859e88bc5e5fd6a9e8bf" title=" " alt="" coords="5,5,235,45"/>
+<area shape="poly" title=" " alt="" coords="281,62,214,48,215,43,282,57"/>
+<area shape="rect" href="structSystem.html#a97ed15b2eea8774b9eb94de2bad15861" title=" " alt="" coords="21,70,219,95"/>
+<area shape="poly" title=" " alt="" coords="269,85,219,85,219,80,269,80"/>
+<area shape="rect" href="structSimulationBox.html#a7cb0558ca890865ca4b4d290682a424f" title=" " alt="" coords="11,120,229,160"/>
+<area shape="poly" title=" " alt="" coords="282,108,215,123,214,117,281,103"/>
+</map>
+</div>
 
 </div>
 </div>
@@ -776,8 +904,58 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 
 </div>
 </div>
-<a id="a3e3a7571cf6512a3e0efb325c0283fa9" name="a3e3a7571cf6512a3e0efb325c0283fa9"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a3e3a7571cf6512a3e0efb325c0283fa9">&#9670;&#160;</a></span>scale() <span class="overload">[1/2]</span></h2>
+<a id="a57be22d167e63b451c857456cd9a5958" name="a57be22d167e63b451c857456cd9a5958"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a57be22d167e63b451c857456cd9a5958">&#9670;&#160;</a></span>rotated()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool SimulationBox::rotated </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Whether 'cell' is rotated out of the orientation that 'formCellMatrix' builds from the lengths and the angles (a along x, b in the xy-plane): a cell taken as a matrix, after a symmetric-strain cell minimization or under a flexible barostat. The canonical cell also has a positive diagonal: a rotation by 180 degrees about x, y or z (diag(1, -1, -1), diag(-1, 1, -1), diag(-1, -1, 1)) keeps the upper elements zero and turns two diagonal elements negative, and was taken for no rotation. </p>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structSimulationBox_a57be22d167e63b451c857456cd9a5958_icgraph.png" border="0" usemap="#astructSimulationBox_a57be22d167e63b451c857456cd9a5958_icgraph" alt=""/></div>
+<map name="astructSimulationBox_a57be22d167e63b451c857456cd9a5958_icgraph" id="astructSimulationBox_a57be22d167e63b451c857456cd9a5958_icgraph">
+<area shape="rect" title=" " alt="" coords="685,93,857,119"/>
+<area shape="rect" href="structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b" title=" " alt="" coords="427,93,637,119"/>
+<area shape="poly" title=" " alt="" coords="672,109,637,109,637,103,672,103"/>
+<area shape="rect" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e" title="Scales the simulation box by a scalar factor." alt="" coords="220,93,379,119"/>
+<area shape="poly" title=" " alt="" coords="413,109,379,109,379,103,413,103"/>
+<area shape="rect" href="structSimulationBox.html#a3709bea5d05f5c0e42e13be72529451e" title="Scales the simulation box by integer factors along each axis." alt="" coords="9,5,168,31"/>
+<area shape="poly" title=" " alt="" coords="480,92,378,63,269,43,168,29,169,24,269,38,379,58,481,87"/>
+<area shape="rect" href="structSimulationBox.html#ad0f9c0ec316c0e1a89748d299140d1b2" title="Returns a new SimulationBox scaled by a scalar factor." alt="" coords="5,80,172,105"/>
+<area shape="poly" title=" " alt="" coords="455,94,378,83,299,80,220,83,172,87,172,81,220,78,299,75,379,78,456,88"/>
+<area shape="rect" href="structSimulationBox.html#ad090ba6f8de72cdec5428c920cf93947" title="Returns a new SimulationBox scaled by factors along each lattice vector length." alt="" coords="5,137,172,163"/>
+<area shape="poly" title=" " alt="" coords="446,123,379,133,173,149,172,144,378,127,445,118"/>
+<area shape="rect" href="structSimulationBox.html#a3e48588008dd6b112164cb4e44da2439" title="Returns a new SimulationBox scaled by integer factors along each axis." alt="" coords="5,187,172,212"/>
+<area shape="poly" title=" " alt="" coords="477,125,379,151,272,173,173,190,172,184,271,168,378,146,476,120"/>
+<area shape="poly" title=" " alt="" coords="254,90,119,33,121,28,256,86"/>
+<area shape="poly" title=" " alt="" coords="206,103,172,101,172,95,206,97"/>
+<area shape="poly" title=" " alt="" coords="225,124,151,140,149,135,224,119"/>
+<area shape="poly" title=" " alt="" coords="268,128,224,153,173,178,141,189,139,184,171,173,221,149,265,124"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="abb82eb634fc758f730f2594d7d3ec19e" name="abb82eb634fc758f730f2594d7d3ec19e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#abb82eb634fc758f730f2594d7d3ec19e">&#9670;&#160;</a></span>scale() <span class="overload">[1/2]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -789,7 +967,7 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
           <td class="memname">void SimulationBox::scale </td>
           <td>(</td>
           <td class="paramtype">double&#160;</td>
-          <td class="paramname"><em>scale</em></td><td>)</td>
+          <td class="paramname"><em>factor</em></td><td>)</td>
           <td></td>
         </tr>
       </table>
@@ -811,25 +989,31 @@ void&#160;</td><td class="memItemRight" valign="bottom"><b>from_json</b> (const 
 <div class="dynheader">
 Here is the call graph for this function:</div>
 <div class="dyncontent">
-<div class="center"><img src="structSimulationBox_a3e3a7571cf6512a3e0efb325c0283fa9_cgraph.png" border="0" usemap="#astructSimulationBox_a3e3a7571cf6512a3e0efb325c0283fa9_cgraph" alt=""/></div>
-<map name="astructSimulationBox_a3e3a7571cf6512a3e0efb325c0283fa9_cgraph" id="astructSimulationBox_a3e3a7571cf6512a3e0efb325c0283fa9_cgraph">
-<area shape="rect" title="Scales the simulation box by a scalar factor." alt="" coords="5,29,164,55"/>
-<area shape="poly" title=" " alt="" coords="58,31,53,21,56,11,67,5,85,3,106,6,116,15,112,19,104,11,85,8,68,10,60,15,58,20,63,28"/>
+<div class="center"><img src="structSimulationBox_abb82eb634fc758f730f2594d7d3ec19e_cgraph.png" border="0" usemap="#astructSimulationBox_abb82eb634fc758f730f2594d7d3ec19e_cgraph" alt=""/></div>
+<map name="astructSimulationBox_abb82eb634fc758f730f2594d7d3ec19e_cgraph" id="astructSimulationBox_abb82eb634fc758f730f2594d7d3ec19e_cgraph">
+<area shape="rect" title="Scales the simulation box by a scalar factor." alt="" coords="5,31,164,56"/>
+<area shape="rect" href="structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b" title=" " alt="" coords="212,31,423,56"/>
+<area shape="poly" title=" " alt="" coords="165,41,198,41,198,46,165,46"/>
+<area shape="rect" href="structSimulationBox.html#a409146ead8f6933a48c5a073ed4c6517" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="471,5,693,31"/>
+<area shape="poly" title=" " alt="" coords="423,31,457,27,457,33,423,36"/>
+<area shape="rect" href="structSimulationBox.html#a57be22d167e63b451c857456cd9a5958" title=" " alt="" coords="496,55,668,80"/>
+<area shape="poly" title=" " alt="" coords="423,50,482,56,482,61,423,56"/>
 </map>
 </div>
 <div class="dynheader">
 Here is the caller graph for this function:</div>
 <div class="dyncontent">
-<div class="center"><img src="structSimulationBox_a3e3a7571cf6512a3e0efb325c0283fa9_icgraph.png" border="0" usemap="#astructSimulationBox_a3e3a7571cf6512a3e0efb325c0283fa9_icgraph" alt=""/></div>
-<map name="astructSimulationBox_a3e3a7571cf6512a3e0efb325c0283fa9_icgraph" id="astructSimulationBox_a3e3a7571cf6512a3e0efb325c0283fa9_icgraph">
-<area shape="rect" title="Scales the simulation box by a scalar factor." alt="" coords="220,55,379,80"/>
-<area shape="poly" title=" " alt="" coords="337,45,327,37,299,33,277,35,265,40,263,46,269,53,265,56,257,46,261,36,276,30,299,28,329,32,340,41"/>
+<div class="center"><img src="structSimulationBox_abb82eb634fc758f730f2594d7d3ec19e_icgraph.png" border="0" usemap="#astructSimulationBox_abb82eb634fc758f730f2594d7d3ec19e_icgraph" alt=""/></div>
+<map name="astructSimulationBox_abb82eb634fc758f730f2594d7d3ec19e_icgraph" id="astructSimulationBox_abb82eb634fc758f730f2594d7d3ec19e_icgraph">
+<area shape="rect" title="Scales the simulation box by a scalar factor." alt="" coords="220,80,379,105"/>
 <area shape="rect" href="structSimulationBox.html#a3709bea5d05f5c0e42e13be72529451e" title="Scales the simulation box by integer factors along each axis." alt="" coords="9,5,168,31"/>
-<area shape="poly" title=" " alt="" coords="231,54,143,33,144,28,232,49"/>
+<area shape="poly" title=" " alt="" coords="255,77,171,45,135,33,137,28,173,39,257,72"/>
 <area shape="rect" href="structSimulationBox.html#ad0f9c0ec316c0e1a89748d299140d1b2" title="Returns a new SimulationBox scaled by a scalar factor." alt="" coords="5,55,172,80"/>
-<area shape="poly" title=" " alt="" coords="206,70,172,70,172,65,206,65"/>
-<area shape="rect" href="structSimulationBox.html#a3e48588008dd6b112164cb4e44da2439" title="Returns a new SimulationBox scaled by integer factors along each axis." alt="" coords="5,104,172,129"/>
-<area shape="poly" title=" " alt="" coords="232,86,144,107,143,101,231,81"/>
+<area shape="poly" title=" " alt="" coords="206,84,172,80,173,75,207,79"/>
+<area shape="rect" href="structSimulationBox.html#ad090ba6f8de72cdec5428c920cf93947" title="Returns a new SimulationBox scaled by factors along each lattice vector length." alt="" coords="5,104,172,129"/>
+<area shape="poly" title=" " alt="" coords="207,106,173,110,172,105,206,101"/>
+<area shape="rect" href="structSimulationBox.html#a3e48588008dd6b112164cb4e44da2439" title="Returns a new SimulationBox scaled by integer factors along each axis." alt="" coords="5,153,172,179"/>
+<area shape="poly" title=" " alt="" coords="254,113,173,143,134,156,132,151,171,138,253,108"/>
 </map>
 </div>
 
@@ -872,17 +1056,23 @@ Here is the call graph for this function:</div>
 <div class="dyncontent">
 <div class="center"><img src="structSimulationBox_a3709bea5d05f5c0e42e13be72529451e_cgraph.png" border="0" usemap="#astructSimulationBox_a3709bea5d05f5c0e42e13be72529451e_cgraph" alt=""/></div>
 <map name="astructSimulationBox_a3709bea5d05f5c0e42e13be72529451e_cgraph" id="astructSimulationBox_a3709bea5d05f5c0e42e13be72529451e_cgraph">
-<area shape="rect" title="Scales the simulation box by integer factors along each axis." alt="" coords="5,29,164,55"/>
-<area shape="rect" href="structSimulationBox.html#a3e3a7571cf6512a3e0efb325c0283fa9" title="Scales the simulation box by a scalar factor." alt="" coords="212,29,371,55"/>
-<area shape="poly" title=" " alt="" coords="164,39,198,39,198,45,164,45"/>
-<area shape="poly" title=" " alt="" coords="258,31,250,21,254,11,268,5,291,3,320,6,331,15,328,20,318,11,291,8,269,10,258,15,256,20,262,28"/>
+<area shape="rect" title="Scales the simulation box by integer factors along each axis." alt="" coords="5,31,164,56"/>
+<area shape="rect" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e" title="Scales the simulation box by a scalar factor." alt="" coords="212,5,371,31"/>
+<area shape="poly" title=" " alt="" coords="164,31,198,27,199,32,165,36"/>
+<area shape="rect" href="structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b" title=" " alt="" coords="419,31,629,56"/>
+<area shape="poly" title=" " alt="" coords="164,41,405,41,405,46,164,46"/>
+<area shape="poly" title=" " alt="" coords="371,24,405,28,405,33,371,29"/>
+<area shape="rect" href="structSimulationBox.html#a409146ead8f6933a48c5a073ed4c6517" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="677,5,900,31"/>
+<area shape="poly" title=" " alt="" coords="629,31,663,27,664,33,630,36"/>
+<area shape="rect" href="structSimulationBox.html#a57be22d167e63b451c857456cd9a5958" title=" " alt="" coords="703,55,875,80"/>
+<area shape="poly" title=" " alt="" coords="630,50,689,56,688,61,629,56"/>
 </map>
 </div>
 
 </div>
 </div>
 <a id="ad0f9c0ec316c0e1a89748d299140d1b2" name="ad0f9c0ec316c0e1a89748d299140d1b2"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#ad0f9c0ec316c0e1a89748d299140d1b2">&#9670;&#160;</a></span>scaled() <span class="overload">[1/2]</span></h2>
+<h2 class="memtitle"><span class="permalink"><a href="#ad0f9c0ec316c0e1a89748d299140d1b2">&#9670;&#160;</a></span>scaled() <span class="overload">[1/3]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -919,17 +1109,76 @@ Here is the call graph for this function:</div>
 <div class="dyncontent">
 <div class="center"><img src="structSimulationBox_ad0f9c0ec316c0e1a89748d299140d1b2_cgraph.png" border="0" usemap="#astructSimulationBox_ad0f9c0ec316c0e1a89748d299140d1b2_cgraph" alt=""/></div>
 <map name="astructSimulationBox_ad0f9c0ec316c0e1a89748d299140d1b2_cgraph" id="astructSimulationBox_ad0f9c0ec316c0e1a89748d299140d1b2_cgraph">
-<area shape="rect" title="Returns a new SimulationBox scaled by a scalar factor." alt="" coords="5,29,172,55"/>
-<area shape="rect" href="structSimulationBox.html#a3e3a7571cf6512a3e0efb325c0283fa9" title="Scales the simulation box by a scalar factor." alt="" coords="220,29,379,55"/>
-<area shape="poly" title=" " alt="" coords="172,39,206,39,206,45,172,45"/>
-<area shape="poly" title=" " alt="" coords="265,31,257,21,261,11,276,5,299,3,329,6,340,15,337,20,327,11,299,8,277,10,265,15,263,20,269,28"/>
+<area shape="rect" title="Returns a new SimulationBox scaled by a scalar factor." alt="" coords="5,31,172,56"/>
+<area shape="rect" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e" title="Scales the simulation box by a scalar factor." alt="" coords="220,5,379,31"/>
+<area shape="poly" title=" " alt="" coords="172,31,206,26,207,32,173,36"/>
+<area shape="rect" href="structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b" title=" " alt="" coords="427,31,637,56"/>
+<area shape="poly" title=" " alt="" coords="172,41,413,41,413,46,172,46"/>
+<area shape="poly" title=" " alt="" coords="379,24,413,28,413,33,379,29"/>
+<area shape="rect" href="structSimulationBox.html#a409146ead8f6933a48c5a073ed4c6517" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="685,5,908,31"/>
+<area shape="poly" title=" " alt="" coords="637,31,671,27,672,33,638,36"/>
+<area shape="rect" href="structSimulationBox.html#a57be22d167e63b451c857456cd9a5958" title=" " alt="" coords="711,55,883,80"/>
+<area shape="poly" title=" " alt="" coords="638,50,697,56,696,61,637,56"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="ad090ba6f8de72cdec5428c920cf93947" name="ad090ba6f8de72cdec5428c920cf93947"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ad090ba6f8de72cdec5428c920cf93947">&#9670;&#160;</a></span>scaled() <span class="overload">[2/3]</span></h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="structSimulationBox.html">SimulationBox</a> SimulationBox::scaled </td>
+          <td>(</td>
+          <td class="paramtype">double3&#160;</td>
+          <td class="paramname"><em>scale</em></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+
+<p>Returns a new <a class="el" href="structSimulationBox.html" title="Represents a simulation box used in simulations.">SimulationBox</a> scaled by factors along each lattice vector length. </p>
+<p>Creates a new <a class="el" href="structSimulationBox.html" title="Represents a simulation box used in simulations.">SimulationBox</a> with lengths multiplied by the given factors along a, b, and c, keeping the angles fixed, and recalculates the cell matrix, inverse cell matrix, and volume.</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">scale</td><td>Scaling factors for lengths a, b, and c. </td></tr>
+  </table>
+  </dd>
+</dl>
+<dl class="section return"><dt>Returns</dt><dd>A new scaled <a class="el" href="structSimulationBox.html" title="Represents a simulation box used in simulations.">SimulationBox</a>. </dd></dl>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structSimulationBox_ad090ba6f8de72cdec5428c920cf93947_cgraph.png" border="0" usemap="#astructSimulationBox_ad090ba6f8de72cdec5428c920cf93947_cgraph" alt=""/></div>
+<map name="astructSimulationBox_ad090ba6f8de72cdec5428c920cf93947_cgraph" id="astructSimulationBox_ad090ba6f8de72cdec5428c920cf93947_cgraph">
+<area shape="rect" title="Returns a new SimulationBox scaled by factors along each lattice vector length." alt="" coords="5,31,172,56"/>
+<area shape="rect" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e" title="Scales the simulation box by a scalar factor." alt="" coords="220,5,379,31"/>
+<area shape="poly" title=" " alt="" coords="172,31,206,26,207,32,173,36"/>
+<area shape="rect" href="structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b" title=" " alt="" coords="427,31,637,56"/>
+<area shape="poly" title=" " alt="" coords="172,41,413,41,413,46,172,46"/>
+<area shape="poly" title=" " alt="" coords="379,24,413,28,413,33,379,29"/>
+<area shape="rect" href="structSimulationBox.html#a409146ead8f6933a48c5a073ed4c6517" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="685,5,908,31"/>
+<area shape="poly" title=" " alt="" coords="637,31,671,27,672,33,638,36"/>
+<area shape="rect" href="structSimulationBox.html#a57be22d167e63b451c857456cd9a5958" title=" " alt="" coords="711,55,883,80"/>
+<area shape="poly" title=" " alt="" coords="638,50,697,56,696,61,637,56"/>
 </map>
 </div>
 
 </div>
 </div>
 <a id="a3e48588008dd6b112164cb4e44da2439" name="a3e48588008dd6b112164cb4e44da2439"></a>
-<h2 class="memtitle"><span class="permalink"><a href="#a3e48588008dd6b112164cb4e44da2439">&#9670;&#160;</a></span>scaled() <span class="overload">[2/2]</span></h2>
+<h2 class="memtitle"><span class="permalink"><a href="#a3e48588008dd6b112164cb4e44da2439">&#9670;&#160;</a></span>scaled() <span class="overload">[3/3]</span></h2>
 
 <div class="memitem">
 <div class="memproto">
@@ -966,10 +1215,77 @@ Here is the call graph for this function:</div>
 <div class="dyncontent">
 <div class="center"><img src="structSimulationBox_a3e48588008dd6b112164cb4e44da2439_cgraph.png" border="0" usemap="#astructSimulationBox_a3e48588008dd6b112164cb4e44da2439_cgraph" alt=""/></div>
 <map name="astructSimulationBox_a3e48588008dd6b112164cb4e44da2439_cgraph" id="astructSimulationBox_a3e48588008dd6b112164cb4e44da2439_cgraph">
-<area shape="rect" title="Returns a new SimulationBox scaled by integer factors along each axis." alt="" coords="5,29,172,55"/>
-<area shape="rect" href="structSimulationBox.html#a3e3a7571cf6512a3e0efb325c0283fa9" title="Scales the simulation box by a scalar factor." alt="" coords="220,29,379,55"/>
-<area shape="poly" title=" " alt="" coords="172,39,206,39,206,45,172,45"/>
-<area shape="poly" title=" " alt="" coords="265,31,257,21,261,11,276,5,299,3,329,6,340,15,337,20,327,11,299,8,277,10,265,15,263,20,269,28"/>
+<area shape="rect" title="Returns a new SimulationBox scaled by integer factors along each axis." alt="" coords="5,31,172,56"/>
+<area shape="rect" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e" title="Scales the simulation box by a scalar factor." alt="" coords="220,5,379,31"/>
+<area shape="poly" title=" " alt="" coords="172,31,206,26,207,32,173,36"/>
+<area shape="rect" href="structSimulationBox.html#acf6f97f3fdbd23cb48b00b162caa1e5b" title=" " alt="" coords="427,31,637,56"/>
+<area shape="poly" title=" " alt="" coords="172,41,413,41,413,46,172,46"/>
+<area shape="poly" title=" " alt="" coords="379,24,413,28,413,33,379,29"/>
+<area shape="rect" href="structSimulationBox.html#a409146ead8f6933a48c5a073ed4c6517" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="685,5,908,31"/>
+<area shape="poly" title=" " alt="" coords="637,31,671,27,672,33,638,36"/>
+<area shape="rect" href="structSimulationBox.html#a57be22d167e63b451c857456cd9a5958" title=" " alt="" coords="711,55,883,80"/>
+<area shape="poly" title=" " alt="" coords="638,50,697,56,696,61,637,56"/>
+</map>
+</div>
+
+</div>
+</div>
+<a id="acf6f97f3fdbd23cb48b00b162caa1e5b" name="acf6f97f3fdbd23cb48b00b162caa1e5b"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#acf6f97f3fdbd23cb48b00b162caa1e5b">&#9670;&#160;</a></span>scaleLengths()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">void SimulationBox::scaleLengths </td>
+          <td>(</td>
+          <td class="paramtype">double3&#160;</td>
+          <td class="paramname"><em>factors</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>Multiplies the lengths of a, b and c by 'factors': a rotated cell by scaling its columns, which keeps its orientation (rebuilt from the lengths and the angles it snapped into the canonical one, without the positions of the framework or the molecules turning along), every other cell through 'formCellMatrix'. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structSimulationBox_acf6f97f3fdbd23cb48b00b162caa1e5b_cgraph.png" border="0" usemap="#astructSimulationBox_acf6f97f3fdbd23cb48b00b162caa1e5b_cgraph" alt=""/></div>
+<map name="astructSimulationBox_acf6f97f3fdbd23cb48b00b162caa1e5b_cgraph" id="astructSimulationBox_acf6f97f3fdbd23cb48b00b162caa1e5b_cgraph">
+<area shape="rect" title=" " alt="" coords="5,31,216,56"/>
+<area shape="rect" href="structSimulationBox.html#a409146ead8f6933a48c5a073ed4c6517" title="Rebuilds &#39;cell&#39;, &#39;inverseCell&#39; and &#39;volume&#39; from the lengths and the angles." alt="" coords="264,5,487,31"/>
+<area shape="poly" title=" " alt="" coords="216,31,250,27,251,33,217,36"/>
+<area shape="rect" href="structSimulationBox.html#a57be22d167e63b451c857456cd9a5958" title=" " alt="" coords="289,55,461,80"/>
+<area shape="poly" title=" " alt="" coords="217,50,275,56,275,61,216,56"/>
+</map>
+</div>
+<div class="dynheader">
+Here is the caller graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structSimulationBox_acf6f97f3fdbd23cb48b00b162caa1e5b_icgraph.png" border="0" usemap="#astructSimulationBox_acf6f97f3fdbd23cb48b00b162caa1e5b_icgraph" alt=""/></div>
+<map name="astructSimulationBox_acf6f97f3fdbd23cb48b00b162caa1e5b_icgraph" id="astructSimulationBox_acf6f97f3fdbd23cb48b00b162caa1e5b_icgraph">
+<area shape="rect" title=" " alt="" coords="427,93,637,119"/>
+<area shape="rect" href="structSimulationBox.html#abb82eb634fc758f730f2594d7d3ec19e" title="Scales the simulation box by a scalar factor." alt="" coords="220,93,379,119"/>
+<area shape="poly" title=" " alt="" coords="413,109,379,109,379,103,413,103"/>
+<area shape="rect" href="structSimulationBox.html#a3709bea5d05f5c0e42e13be72529451e" title="Scales the simulation box by integer factors along each axis." alt="" coords="9,5,168,31"/>
+<area shape="poly" title=" " alt="" coords="480,92,378,63,269,43,168,29,169,24,269,38,379,58,481,87"/>
+<area shape="rect" href="structSimulationBox.html#ad0f9c0ec316c0e1a89748d299140d1b2" title="Returns a new SimulationBox scaled by a scalar factor." alt="" coords="5,80,172,105"/>
+<area shape="poly" title=" " alt="" coords="455,94,378,83,299,80,220,83,172,87,172,81,220,78,299,75,379,78,456,88"/>
+<area shape="rect" href="structSimulationBox.html#ad090ba6f8de72cdec5428c920cf93947" title="Returns a new SimulationBox scaled by factors along each lattice vector length." alt="" coords="5,137,172,163"/>
+<area shape="poly" title=" " alt="" coords="446,123,379,133,173,149,172,144,378,127,445,118"/>
+<area shape="rect" href="structSimulationBox.html#a3e48588008dd6b112164cb4e44da2439" title="Returns a new SimulationBox scaled by integer factors along each axis." alt="" coords="5,187,172,212"/>
+<area shape="poly" title=" " alt="" coords="477,125,379,151,272,173,173,190,172,184,271,168,378,146,476,120"/>
+<area shape="poly" title=" " alt="" coords="254,90,119,33,121,28,256,86"/>
+<area shape="poly" title=" " alt="" coords="206,103,172,101,172,95,206,97"/>
+<area shape="poly" title=" " alt="" coords="225,124,151,140,149,135,224,119"/>
+<area shape="poly" title=" " alt="" coords="268,128,224,153,173,178,141,189,139,184,171,173,221,149,265,124"/>
 </map>
 </div>
 
@@ -1026,6 +1342,55 @@ Here is the call graph for this function:</div>
   </table>
   </dd>
 </dl>
+
+</div>
+</div>
+<a id="a7cb0558ca890865ca4b4d290682a424f" name="a7cb0558ca890865ca4b4d290682a424f"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a7cb0558ca890865ca4b4d290682a424f">&#9670;&#160;</a></span>shortestImageDistanceSquared()</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">double SimulationBox::shortestImageDistanceSquared </td>
+          <td>(</td>
+          <td class="paramtype">const double3 &amp;&#160;</td>
+          <td class="paramname"><em>dr</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">double&#160;</td>
+          <td class="paramname"><em>rangeSquared</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">inline</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>The squared length of the shortest periodic image of 'dr'. Rounding the fractional coordinates (applyPeriodicBoundaryConditions) finds it only within half the smallest perpendicular width ('rangeSquared', from minimumImageRangeSquared): beyond that a skewed cell can hold a shorter image in a neighbouring cell (a hexagonal cell of 5 A has a range of 2.2 A, less than a contact radius), which the images around the rounded one give. An image n of the rounded one lies at least (|n_k| - 1/2) w_k away, with w_k the perpendicular width along axis k, so the images that can be shorter than the rounded one of length R are those with |n_k| &lt;= floor(R / w_k + 1/2). In a reduced cell that is the shell of nearest neighbours; in a cell that is not reduced (a long skewed axis over a small width) it reaches further, and the nearest shell alone missed the shortest image there: a covalent bond or a blocked pocket across such a cell went unseen. </p>
+<div class="dynheader">
+Here is the call graph for this function:</div>
+<div class="dyncontent">
+<div class="center"><img src="structSimulationBox_a7cb0558ca890865ca4b4d290682a424f_cgraph.png" border="0" usemap="#astructSimulationBox_a7cb0558ca890865ca4b4d290682a424f_cgraph" alt=""/></div>
+<map name="astructSimulationBox_a7cb0558ca890865ca4b4d290682a424f_cgraph" id="astructSimulationBox_a7cb0558ca890865ca4b4d290682a424f_cgraph">
+<area shape="rect" title=" " alt="" coords="5,37,224,77"/>
+<area shape="rect" href="structSimulationBox.html#a08dbd19c4b6c104165dd8551063d9729" title="Applies periodic boundary conditions to a displacement vector." alt="" coords="273,5,486,45"/>
+<area shape="poly" title=" " alt="" coords="224,41,258,37,259,43,224,47"/>
+<area shape="rect" href="structSimulationBox.html#aedbaf43534be9fbbd485f08be7bf71dc" title="Calculates the perpendicular widths of the simulation box." alt="" coords="272,69,487,109"/>
+<area shape="poly" title=" " alt="" coords="224,68,259,72,258,77,224,73"/>
+</map>
+</div>
 
 </div>
 </div>

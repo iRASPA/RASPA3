@@ -1,0 +1,5 @@
+<map id="WorkerTeam::phase" name="WorkerTeam::phase">
+<area shape="rect" id="Node000001" title="Runs one phase of a task on this member and then synchronizes with the team." alt="" coords="5,5,155,31"/>
+<area shape="rect" id="Node000002" href="$classWorkerTeam.html#addc3b0ce3f012de07d833fddb4df841d" title="Barrier over all members; a no&#45;op for a team of one." alt="" coords="203,5,343,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="155,15,189,15,189,21,155,21"/>
+</map>

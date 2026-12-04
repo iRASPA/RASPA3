@@ -1,0 +1,5 @@
+<map id="PropertyRadicalWaitingTimes::Histogram" name="PropertyRadicalWaitingTimes::Histogram">
+<area shape="rect" id="Node000001" title="A log&#45;spaced histogram of times [ps] with its running sums." alt="" coords="5,93,220,133"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="11,5,214,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="115,44,115,93,110,93,110,44"/>
+</map>

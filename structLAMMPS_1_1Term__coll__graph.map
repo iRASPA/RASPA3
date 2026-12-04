@@ -1,0 +1,12 @@
+<map id="LAMMPS::Term" name="LAMMPS::Term">
+<area shape="rect" id="Node000001" title="One LAMMPS coefficient line: the style it belongs to and its arguments, already formatted in real uni..." alt="" coords="189,319,307,344"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="31,95,118,120"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="67,134,59,161,54,192,56,225,68,255,92,280,123,299,156,312,189,321,188,326,155,317,120,304,89,285,63,257,51,226,49,192,54,159,62,132"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="167,207,329,247"/>
+<area shape="poly" id="edge4_Node000004_Node000002" title=" " alt="" coords="105,126,222,204,219,209,102,130"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,5,144,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="77,59,77,94,72,94,72,59"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="251,260,251,318,245,318,245,260"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="354,207,507,247"/>
+<area shape="poly" id="edge5_Node000001_Node000005" title=" " alt="" coords="386,256,270,321,267,316,384,251"/>
+</map>

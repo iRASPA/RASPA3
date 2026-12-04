@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -108,12 +108,20 @@ $(document).ready(function(){initNavTree('module_interactions__polarization.html
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="func-members" name="func-members"></a>
 Functions</h2></td></tr>
-<tr class="memitem:af18c23eeb812506e0009d02d6f82e889" id="r_af18c23eeb812506e0009d02d6f82e889"><td class="memItemLeft" align="right" valign="top"><a id="af18c23eeb812506e0009d02d6f82e889" name="af18c23eeb812506e0009d02d6f82e889"></a>
-<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>Interactions::computePolarizationEnergyDifference</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::span&lt; double3 &gt; electricField, std::span&lt; double3 &gt; electricFieldNew, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtomPositions)</td></tr>
-<tr class="separator:af18c23eeb812506e0009d02d6f82e889"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a2562316e62e2713337d89ff8799f1751" id="r_a2562316e62e2713337d89ff8799f1751"><td class="memItemLeft" align="right" valign="top"><a id="a2562316e62e2713337d89ff8799f1751" name="a2562316e62e2713337d89ff8799f1751"></a>
-<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>Interactions::computePolarizationEnergyDifference</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::span&lt; double3 &gt; electricField, std::span&lt; double3 &gt; electricFieldNew, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtomPositionsNew, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtomPositionsOld)</td></tr>
-<tr class="separator:a2562316e62e2713337d89ff8799f1751"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:adc70997b637c0fbc477a71dad65234f7" id="r_adc70997b637c0fbc477a71dad65234f7"><td class="memItemLeft" align="right" valign="top"><a id="adc70997b637c0fbc477a71dad65234f7" name="adc70997b637c0fbc477a71dad65234f7"></a>
+<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>Interactions::computePolarizationEnergyDifference</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::span&lt; double3 &gt; electricFieldNew, std::span&lt; double3 &gt; electricField, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtomPositions)</td></tr>
+<tr class="memdesc:adc70997b637c0fbc477a71dad65234f7"><td class="mdescLeft">&#160;</td><td class="mdescRight">Polarization energy change -1/2 sum_i alpha_i (|E_new,i|^2 - |E_old,i|^2) of the atoms <code>moleculeAtomPositions</code>; the new field comes first. An empty <code>electricField</code> (an insertion) has no old term. <br /></td></tr>
+<tr class="separator:adc70997b637c0fbc477a71dad65234f7"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad8ac9e2c0437ee373d81db338a38b3b9" id="r_ad8ac9e2c0437ee373d81db338a38b3b9"><td class="memItemLeft" align="right" valign="top"><a id="ad8ac9e2c0437ee373d81db338a38b3b9" name="ad8ac9e2c0437ee373d81db338a38b3b9"></a>
+<a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><b>Interactions::computePolarizationEnergyDifference</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::span&lt; double3 &gt; electricFieldNew, std::span&lt; double3 &gt; electricField, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtomPositionsNew, std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtomPositionsOld)</td></tr>
+<tr class="memdesc:ad8ac9e2c0437ee373d81db338a38b3b9"><td class="mdescLeft">&#160;</td><td class="mdescRight">The same with separate new and old atoms (a regrowth, an insertion with empty old atoms or a deletion with empty new atoms); <code>electricFieldNew</code> belongs to <code>moleculeAtomPositionsNew</code> and <code>electricField</code> to <code>moleculeAtomPositionsOld</code>. <br /></td></tr>
+<tr class="separator:ad8ac9e2c0437ee373d81db338a38b3b9"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:acd8cf8e71e9ec3146a8c8fd618bebdcf" id="r_acd8cf8e71e9ec3146a8c8fd618bebdcf"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structRunningEnergy.html">RunningEnergy</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceInteractions.html#acd8cf8e71e9ec3146a8c8fd618bebdcf">Interactions::computePolarizationEnergyNeighborDifference</a> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::span&lt; const double3 &gt; electricField, std::span&lt; const double3 &gt; electricFieldDelta, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtoms)</td></tr>
+<tr class="memdesc:acd8cf8e71e9ec3146a8c8fd618bebdcf"><td class="mdescLeft">&#160;</td><td class="mdescRight">Polarization energy change of the "neighbor" atoms whose field changed because another molecule moved.  <br /></td></tr>
+<tr class="separator:acd8cf8e71e9ec3146a8c8fd618bebdcf"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ace20dc7ca167f56b4b4e92b3b4cdb0a1" id="r_ace20dc7ca167f56b4b4e92b3b4cdb0a1"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespaceInteractions.html#ace20dc7ca167f56b4b4e92b3b4cdb0a1">Interactions::computePolarizationDUdlambda</a> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structSimulationBox.html">SimulationBox</a> &amp;simulationBox, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; moleculeAtoms, std::span&lt; const double3 &gt; electricField, std::size_t groupId)</td></tr>
+<tr class="memdesc:ace20dc7ca167f56b4b4e92b3b4cdb0a1"><td class="mdescLeft">&#160;</td><td class="mdescRight">Polarization contribution to dU/dlambda of a dUdlambda group (thermodynamic integration).  <br /></td></tr>
+<tr class="separator:ace20dc7ca167f56b4b4e92b3b4cdb0a1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="files" name="files"></a>

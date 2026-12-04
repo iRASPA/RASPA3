@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['growtype_0',['GrowType',['../structComponent.html#a455a5265ab0c0b89f72bc67f3c4eded9',1,'Component']]]
+  ['eventchannel_0',['EventChannel',['../structDcTSTTransmissionAccumulator.html#a2a03df376b029c49fea8e1d4b927fa90',1,'DcTSTTransmissionAccumulator']]]
 ];

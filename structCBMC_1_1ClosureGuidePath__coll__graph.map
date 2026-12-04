@@ -1,0 +1,9 @@
+<map id="CBMC::ClosureGuidePath" name="CBMC::ClosureGuidePath">
+<area shape="rect" id="Node000001" title="The bonded terms along the shortest path from a grown bead to its closure target: m bonds,..." alt="" coords="297,77,481,102"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,192,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="204,46,331,74,330,79,203,51"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,69,192,109"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="206,87,297,87,297,92,206,92"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="5,133,192,173"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="203,128,330,99,331,105,204,133"/>
+</map>

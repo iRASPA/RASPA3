@@ -1,0 +1,10 @@
+<map id="PartialMolarPropertiesTerms" name="PartialMolarPropertiesTerms">
+<area shape="rect" id="Node000001" title="Raw fluctuation terms accumulated for partial&#45;molar&#45;property calculations." alt="" coords="744,101,949,127"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="302,5,489,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="470,31,786,99,785,104,469,36"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,135,171,160"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="184,137,195,137,494,123,744,114,744,119,494,128,195,142,185,143"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="308,162,483,202"/>
+<area shape="poly" id="edge4_Node000004_Node000003" title=" " alt="" coords="185,156,308,170,308,175,184,161"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="496,173,604,162,719,145,803,124,805,129,721,150,605,167,497,178"/>
+</map>

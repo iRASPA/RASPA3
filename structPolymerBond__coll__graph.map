@@ -1,0 +1,5 @@
+<map id="PolymerBond" name="PolymerBond">
+<area shape="rect" id="Node000001" title="One bond formed by a reaction: two atoms of (in general) different molecules." alt="" coords="17,108,127,133"/>
+<area shape="rect" id="Node000002" href="$structPolymerAtomRef.html" title="Reference to one atom of the system: an atom of a molecule of a component." alt="" coords="5,5,139,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="75,45,75,108,69,108,69,45"/>
+</map>

@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -141,6 +141,10 @@ std::optional&lt; std::vector&lt; std::size_t &gt; &gt;&#160;</td><td class="mem
 <tr class="memitem:aa6fe1a11005c4a9db3b32c8b6993105e" id="r_aa6fe1a11005c4a9db3b32c8b6993105e"><td class="memItemLeft" align="right" valign="top"><a id="aa6fe1a11005c4a9db3b32c8b6993105e" name="aa6fe1a11005c4a9db3b32c8b6993105e"></a>
 std::vector&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>findAllNeighbors</b> (std::size_t currentBead) const</td></tr>
 <tr class="separator:aa6fe1a11005c4a9db3b32c8b6993105e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:af9362d15fd211bc7b5c69e057f6b3494" id="r_af9362d15fd211bc7b5c69e057f6b3494"><td class="memItemLeft" align="right" valign="top">std::vector&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structConnectivityTable.html#af9362d15fd211bc7b5c69e057f6b3494">shortestPath</a> (std::size_t source, std::size_t target) const</td></tr>
+<tr class="separator:af9362d15fd211bc7b5c69e057f6b3494"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:aec98fef7f48d3e367093305c4cd6467c" id="r_aec98fef7f48d3e367093305c4cd6467c"><td class="memItemLeft" align="right" valign="top">std::optional&lt; std::array&lt; std::size_t, 2 &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structConnectivityTable.html#aec98fef7f48d3e367093305c4cd6467c">graphDiameterEndpoints</a> () const</td></tr>
+<tr class="separator:aec98fef7f48d3e367093305c4cd6467c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ae8428f15bab8098a7c1e1bda65eff7a4" id="r_ae8428f15bab8098a7c1e1bda65eff7a4"><td class="memItemLeft" align="right" valign="top"><a id="ae8428f15bab8098a7c1e1bda65eff7a4" name="ae8428f15bab8098a7c1e1bda65eff7a4"></a>
 std::vector&lt; std::array&lt; std::size_t, 2 &gt; &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>findAllBonds</b> () const</td></tr>
 <tr class="separator:ae8428f15bab8098a7c1e1bda65eff7a4"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -166,10 +170,10 @@ Public Attributes</h2></td></tr>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="separator:a75db831dbeb06346376902cabf27ba46"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a1635caa316682c7347c9078aad18bb21" id="r_a1635caa316682c7347c9078aad18bb21"><td class="memItemLeft" align="right" valign="top"><a id="a1635caa316682c7347c9078aad18bb21" name="a1635caa316682c7347c9078aad18bb21"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBeads</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>numberOfBeads</b> {0}</td></tr>
 <tr class="separator:a1635caa316682c7347c9078aad18bb21"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a9fa71b67f91f6ec0624804dafae70a8c" id="r_a9fa71b67f91f6ec0624804dafae70a8c"><td class="memItemLeft" align="right" valign="top"><a id="a9fa71b67f91f6ec0624804dafae70a8c" name="a9fa71b67f91f6ec0624804dafae70a8c"></a>
-std::vector&lt; bool &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>table</b></td></tr>
+std::vector&lt; bool &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>table</b> {}</td></tr>
 <tr class="separator:a9fa71b67f91f6ec0624804dafae70a8c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
@@ -181,6 +185,54 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structConnectivityTable.html">ConnectivityTable</a> &amp;b)</td></tr>
 <tr class="separator:a00b0881611b54240b080d3a19b088dbc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Function Documentation</h2>
+<a id="aec98fef7f48d3e367093305c4cd6467c" name="aec98fef7f48d3e367093305c4cd6467c"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#aec98fef7f48d3e367093305c4cd6467c">&#9670;&#160;</a></span>graphDiameterEndpoints()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::optional&lt; std::array&lt; std::size_t, 2 &gt; &gt; ConnectivityTable::graphDiameterEndpoints </td>
+          <td>(</td>
+          <td class="paramname"></td><td>)</td>
+          <td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The endpoints of a longest shortest path of the bond graph (the topological diameter), found with a double breadth-first search; ties break to the lowest bead index. For a linear chain these are the two chain termini. Nullopt for molecules with fewer than two beads or without any bond. </p>
+
+</div>
+</div>
+<a id="af9362d15fd211bc7b5c69e057f6b3494" name="af9362d15fd211bc7b5c69e057f6b3494"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#af9362d15fd211bc7b5c69e057f6b3494">&#9670;&#160;</a></span>shortestPath()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt; std::size_t &gt; ConnectivityTable::shortestPath </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>source</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>target</em>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td> const</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Shortest path (in bonds) between two beads via breadth-first search, both endpoints included; empty when no path exists. </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/<b>connectivity_table.ixx</b></li>
 </ul>

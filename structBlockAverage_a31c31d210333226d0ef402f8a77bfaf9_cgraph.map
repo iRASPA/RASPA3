@@ -1,0 +1,10 @@
+<map id="BlockAverage::averaged" name="BlockAverage::averaged">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,55,185,80"/>
+<area shape="poly" id="edge1_Node000001_Node000001" title=" " alt="" coords="60,56,52,46,56,36,71,30,95,28,126,32,138,41,135,45,124,37,95,33,72,35,60,40,57,46,64,53"/>
+<area shape="rect" id="Node000002" href="$structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3" title=" " alt="" coords="233,5,396,31"/>
+<area shape="poly" id="edge2_Node000001_Node000002" title=" " alt="" coords="152,52,244,31,245,36,153,57"/>
+<area shape="rect" id="Node000003" href="$structBlockAverage.html#acb2e8efcf3fd1fac611f129ed321f17f" title=" " alt="" coords="239,55,390,80"/>
+<area shape="poly" id="edge3_Node000001_Node000003" title=" " alt="" coords="185,65,226,65,226,70,185,70"/>
+<area shape="rect" id="Node000004" href="$structBlockAverage.html#aa36f07f472cb9533104a141e2683afd8" title=" " alt="" coords="233,104,396,129"/>
+<area shape="poly" id="edge4_Node000001_Node000004" title=" " alt="" coords="153,77,245,98,244,104,152,83"/>
+</map>

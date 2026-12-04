@@ -1,5 +1,7 @@
 var searchData=
 [
-  ['equilibration_0',['equilibration',['../structMolecularDynamics.html#a02ca4cf55547781d43e924db0f4d2e56afa541803322f896bd1d80476d131350f',1,'MolecularDynamics::Equilibration'],['../structMonteCarlo.html#adc884471a87369c253c114f68cf33546afa541803322f896bd1d80476d131350f',1,'MonteCarlo::Equilibration'],['../structMonteCarloTransitionMatrix.html#a106434adbbba178c715b3c1310467b56afa541803322f896bd1d80476d131350f',1,'MonteCarloTransitionMatrix::Equilibration']]],
-  ['ewald_1',['Ewald',['../structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983a4ca32cf75df1f52742531e3a08c470e4',1,'ForceField']]]
+  ['dampedshiftedforce_0',['DampedShiftedForce',['../structForceField.html#a0d9be9acf8dcb0e4e8c8d674bf006983a1e9d89f89c798ebf0bf89766756b5227',1,'ForceField']]],
+  ['down_1',['Down',['../structReplicaRoundTrips.html#aa704e804fd1750a583a80f7f8dc52b76a08a38277b0309070706f6652eeae9a53',1,'ReplicaRoundTrips']]],
+  ['dynamicallycorrectedtst_2',['DynamicallyCorrectedTST',['../structInputReader.html#a6b7ece5fc31e2c74acfc23a29496179ca4d08fb51a7580eb90dfb6acf5b181b42',1,'InputReader']]],
+  ['dynamicallycorrectedtstfreeenergy_3',['DynamicallyCorrectedTSTFreeEnergy',['../structInputReader.html#a6b7ece5fc31e2c74acfc23a29496179ca15f4691869bcc644bfac9e5441f623db',1,'InputReader']]]
 ];

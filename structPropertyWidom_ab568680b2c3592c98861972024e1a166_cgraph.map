@@ -1,0 +1,18 @@
+<map id="PropertyWidom::chemicalPotentialResult" name="PropertyWidom::chemicalPotentialResult">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,35,253,75"/>
+<area shape="rect" id="Node000002" href="$structPropertyWidom.html#ab24ff459acddc53adbb2b2c7186b64dc" title="Chemical potential as a non&#45;linear function of the averaged raw terms." alt="" coords="301,5,549,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="253,40,288,36,288,42,254,45"/>
+<area shape="rect" id="Node000003" href="$structBlockAverage.html#a457bc83ad93f0a22ddd607cc15118dbe" title=" " alt="" coords="336,70,515,95"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="254,64,322,70,322,76,253,69"/>
+<area shape="rect" id="Node000004" href="$structBlockAverage.html#a31c31d210333226d0ef402f8a77bfaf9" title=" " alt="" coords="597,70,777,95"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="515,80,583,80,583,85,515,85"/>
+<area shape="rect" id="Node000006" href="$structBlockAverage.html#acb2e8efcf3fd1fac611f129ed321f17f" title=" " alt="" coords="831,9,982,34"/>
+<area shape="poly" id="edge8_Node000003_Node000006" title=" " alt="" coords="503,67,548,55,572,42,597,31,653,20,711,14,818,12,818,18,712,19,654,25,598,36,574,47,550,60,505,72"/>
+<area shape="rect" id="Node000007" href="$structBlockAverage.html#aa36f07f472cb9533104a141e2683afd8" title=" " alt="" coords="825,119,988,145"/>
+<area shape="poly" id="edge9_Node000003_Node000007" title=" " alt="" coords="505,93,598,105,812,124,811,129,597,111,504,98"/>
+<area shape="poly" id="edge4_Node000004_Node000004" title=" " alt="" coords="652,72,644,62,648,52,663,46,687,43,718,47,730,56,727,60,716,52,687,49,664,51,652,56,649,61,656,68"/>
+<area shape="rect" id="Node000005" href="$structBlockAverage.html#ab1fcfc8baf227b8f8fe178aea87cd1b3" title=" " alt="" coords="825,70,988,95"/>
+<area shape="poly" id="edge5_Node000004_Node000005" title=" " alt="" coords="777,80,811,80,811,85,777,85"/>
+<area shape="poly" id="edge6_Node000004_Node000006" title=" " alt="" coords="733,67,847,35,848,40,734,73"/>
+<area shape="poly" id="edge7_Node000004_Node000007" title=" " alt="" coords="745,93,837,114,836,119,744,98"/>
+</map>

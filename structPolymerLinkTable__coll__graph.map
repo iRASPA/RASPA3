@@ -1,0 +1,106 @@
+<map id="PolymerLinkTable" name="PolymerLinkTable">
+<area shape="rect" id="Node000001" title="The bonds formed by the reactions of a polymerization and everything their energy needs." alt="" coords="1096,1249,1233,1274"/>
+<area shape="rect" id="Node000002" href="$structPolymerTemplates.html" title="The type&#45;based bonded parameter tables of the polymer (&#39;Bonds&#39;, &#39;Bends&#39;, &#39;Torsions&#39; of the &#39;Polymeriz..." alt="" coords="757,251,900,277"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="857,284,905,331,965,398,1026,479,1052,523,1074,568,1094,632,1111,718,1139,926,1157,1125,1165,1248,1160,1248,1151,1125,1133,926,1106,719,1089,633,1070,570,1048,525,1021,482,961,401,901,335,853,288"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="279,5,505,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="520,32,611,53,656,70,699,92,743,130,780,174,807,217,824,250,819,252,802,220,775,178,739,134,696,97,654,75,609,58,518,37"/>
+<area shape="rect" id="Node000009" title=" " alt="" coords="279,69,505,109"/>
+<area shape="poly" id="edge3_Node000002_Node000009" title=" " alt="" coords="519,105,609,128,698,162,734,182,767,206,816,249,813,253,764,210,731,187,696,166,608,133,518,111"/>
+<area shape="rect" id="Node000012" title=" " alt="" coords="279,133,505,173"/>
+<area shape="poly" id="edge4_Node000002_Node000012" title=" " alt="" coords="512,173,698,217,794,249,792,254,697,223,511,179"/>
+<area shape="rect" id="Node000015" title=" " alt="" coords="314,198,470,253"/>
+<area shape="poly" id="edge5_Node000002_Node000015" title=" " alt="" coords="484,231,757,255,757,260,484,236"/>
+<area shape="rect" id="Node000017" title=" " alt="" coords="314,277,470,331"/>
+<area shape="poly" id="edge6_Node000002_Node000017" title=" " alt="" coords="484,293,757,268,757,273,484,298"/>
+<area shape="rect" id="Node000019" title=" " alt="" coords="314,355,470,410"/>
+<area shape="poly" id="edge7_Node000002_Node000019" title=" " alt="" coords="483,362,586,338,697,308,794,274,796,279,698,313,587,343,484,367"/>
+<area shape="rect" id="Node000008" title=" " alt="" coords="309,434,475,459"/>
+<area shape="poly" id="edge8_Node000002_Node000008" title=" " alt="" coords="488,438,591,421,645,405,696,383,734,358,768,328,816,275,820,278,772,332,738,362,699,388,647,410,592,426,489,444"/>
+<area shape="rect" id="Node000021" href="$structReactionScheme.html" title="The reaction scheme of a system: the group types of its components with their roles and states,..." alt="" coords="763,562,894,587"/>
+<area shape="poly" id="edge9_Node000001_Node000021" title=" " alt="" coords="908,576,951,583,996,597,1038,618,1074,649,1089,671,1102,699,1123,772,1139,860,1150,955,1162,1134,1166,1248,1161,1248,1157,1134,1145,955,1133,860,1118,773,1097,701,1084,673,1070,652,1035,623,994,602,950,588,907,581"/>
+<area shape="rect" id="Node000022" title=" " alt="" coords="289,483,495,509"/>
+<area shape="poly" id="edge10_Node000021_Node000022" title=" " alt="" coords="509,508,698,539,783,559,782,565,697,544,508,513"/>
+<area shape="rect" id="Node000044" title=" " alt="" coords="285,533,499,573"/>
+<area shape="poly" id="edge11_Node000021_Node000044" title=" " alt="" coords="513,557,763,569,763,574,513,562"/>
+<area shape="rect" id="Node000048" title=" " alt="" coords="285,597,499,637"/>
+<area shape="poly" id="edge12_Node000021_Node000048" title=" " alt="" coords="513,603,697,585,763,579,763,584,698,591,513,609"/>
+<area shape="rect" id="Node000050" title=" " alt="" coords="725,662,933,687"/>
+<area shape="poly" id="edge13_Node000001_Node000050" title=" " alt="" coords="947,666,981,670,1015,679,1046,694,1074,715,1088,734,1101,759,1121,822,1137,900,1149,984,1162,1145,1166,1248,1160,1249,1156,1145,1143,985,1132,901,1116,824,1096,761,1084,737,1070,719,1044,699,1013,684,980,675,946,671"/>
+<area shape="rect" id="Node000051" href="$structPolymerBond.html" title="One bond formed by a reaction: two atoms of (in general) different molecules." alt="" coords="337,662,447,687"/>
+<area shape="poly" id="edge14_Node000050_Node000051" title=" " alt="" coords="461,672,725,672,725,677,461,677"/>
+<area shape="rect" id="Node000053" title=" " alt="" coords="729,711,928,737"/>
+<area shape="poly" id="edge15_Node000001_Node000053" title=" " alt="" coords="942,731,1021,745,1052,755,1074,769,1087,785,1098,807,1118,864,1133,934,1145,1009,1160,1154,1165,1248,1160,1249,1155,1154,1140,1010,1128,935,1113,866,1093,810,1082,788,1070,773,1050,760,1019,750,941,736"/>
+<area shape="rect" id="Node000054" href="$structBrokenBond.html" title="One bond of the molecule topology broken by a reaction (&#39;BreakBonds&#39; of a ReactionRule): two atoms of..." alt="" coords="342,711,442,737"/>
+<area shape="poly" id="edge16_Node000053_Node000054" title=" " alt="" coords="456,721,729,721,729,727,456,727"/>
+<area shape="rect" id="Node000055" title=" " alt="" coords="739,761,918,786"/>
+<area shape="poly" id="edge17_Node000001_Node000055" title=" " alt="" coords="933,778,971,786,1009,800,1044,820,1074,846,1094,880,1111,928,1138,1048,1156,1168,1165,1248,1160,1249,1151,1169,1133,1049,1106,929,1089,882,1070,850,1041,824,1006,805,969,792,932,783"/>
+<area shape="rect" id="Node000056" href="$structRetyping.html" title="The change of pseudo&#45;atom type of an atom by a reaction (&#39;Retype&#39; of a product)." alt="" coords="352,761,432,786"/>
+<area shape="poly" id="edge18_Node000055_Node000056" title=" " alt="" coords="446,771,739,771,739,776,446,776"/>
+<area shape="rect" id="Node000057" title=" " alt="" coords="725,810,932,835"/>
+<area shape="poly" id="edge19_Node000001_Node000057" title=" " alt="" coords="900,837,937,852,1015,894,1044,919,1074,957,1097,996,1116,1038,1143,1123,1159,1198,1165,1248,1160,1249,1153,1199,1138,1124,1111,1040,1093,999,1070,960,1040,923,1012,898,935,857,898,842"/>
+<area shape="rect" id="Node000058" href="$structStereoCentre.html" title="A stereocentre created by a reaction (&#39;Stereo&#39; of a ReactionRule): the centre atom and its three subs..." alt="" coords="339,810,445,835"/>
+<area shape="poly" id="edge20_Node000057_Node000058" title=" " alt="" coords="459,820,725,820,725,825,459,825"/>
+<area shape="rect" id="Node000060" title=" " alt="" coords="299,997,485,1022"/>
+<area shape="poly" id="edge21_Node000001_Node000060" title=" " alt="" coords="496,992,644,976,813,967,895,967,968,973,1029,985,1054,995,1074,1006,1101,1032,1123,1063,1139,1098,1150,1134,1163,1201,1166,1248,1161,1249,1157,1201,1145,1135,1134,1100,1118,1066,1097,1035,1070,1010,1052,999,1028,991,968,978,894,973,813,972,644,982,496,998"/>
+<area shape="rect" id="Node000065" href="$structPolymerLinkTable_1_1Layout.html" title="Resolves (component, molecule, atom) to the index in the molecule&#45;atom span, and molecules to global ..." alt="" coords="734,1026,923,1051"/>
+<area shape="poly" id="edge28_Node000065_Node000060" title=" " alt="" coords="456,1022,542,1037,619,1040,697,1037,734,1037,734,1042,697,1043,619,1045,541,1043,455,1028"/>
+<area shape="rect" id="Node000047" title=" " alt="" coords="731,1075,926,1101"/>
+<area shape="poly" id="edge22_Node000001_Node000047" title=" " alt="" coords="940,1087,1008,1100,1042,1112,1073,1128,1105,1156,1131,1189,1161,1247,1156,1250,1126,1192,1101,1159,1071,1133,1040,1117,1007,1105,939,1092"/>
+<area shape="rect" id="Node000061" title=" " alt="" coords="727,1125,930,1150"/>
+<area shape="poly" id="edge23_Node000001_Node000061" title=" " alt="" coords="944,1144,1009,1158,1073,1182,1098,1196,1120,1214,1154,1247,1150,1251,1117,1218,1095,1201,1071,1186,1008,1163,943,1150"/>
+<area shape="rect" id="Node000062" title=" " alt="" coords="735,1174,922,1199"/>
+<area shape="poly" id="edge24_Node000001_Node000062" title=" " alt="" coords="936,1197,1004,1208,1073,1224,1135,1246,1133,1251,1071,1229,1003,1214,935,1202"/>
+<area shape="rect" id="Node000063" title=" " alt="" coords="721,1223,936,1249"/>
+<area shape="poly" id="edge25_Node000001_Node000063" title=" " alt="" coords="950,1242,1096,1254,1095,1259,950,1248"/>
+<area shape="rect" id="Node000064" href="$structRadicalRecord.html" title="The life of one radical (one living chain end): the identity that sits on an active group and is hand..." alt="" coords="335,1223,449,1249"/>
+<area shape="poly" id="edge26_Node000063_Node000064" title=" " alt="" coords="463,1233,721,1233,721,1239,463,1239"/>
+<area shape="poly" id="edge27_Node000001_Node000065" title=" " alt="" coords="938,1024,973,1026,1008,1032,1042,1043,1074,1060,1096,1081,1115,1105,1142,1158,1157,1210,1164,1248,1159,1249,1152,1211,1137,1160,1110,1107,1092,1084,1070,1065,1040,1048,1007,1037,972,1031,938,1030"/>
+<area shape="rect" id="Node000066" title=" " alt="" coords="727,1273,930,1298"/>
+<area shape="poly" id="edge29_Node000001_Node000066" title=" " alt="" coords="944,1285,1072,1279,1113,1271,1114,1277,1072,1284,944,1291"/>
+<area shape="rect" id="Node000067" title=" " alt="" coords="735,1323,922,1363"/>
+<area shape="poly" id="edge30_Node000001_Node000067" title=" " alt="" coords="936,1332,1003,1322,1071,1305,1109,1290,1142,1272,1144,1276,1112,1294,1073,1311,1004,1327,936,1338"/>
+<area shape="rect" id="Node000068" href="$structPolymerLinkTable_1_1LinkBondTerm.html" title=" " alt="" coords="273,1341,511,1366"/>
+<area shape="poly" id="edge31_Node000067_Node000068" title=" " alt="" coords="524,1347,735,1342,735,1348,524,1353"/>
+<area shape="rect" id="Node000069" title=" " alt="" coords="5,1421,173,1461"/>
+<area shape="poly" id="edge32_Node000068_Node000069" title=" " alt="" coords="162,1414,196,1403,266,1380,332,1363,333,1369,267,1385,198,1408,164,1419"/>
+<area shape="rect" id="Node000091" href="$structPolymerLinkTable_1_1PairCorrection.html" title=" " alt="" coords="274,1395,510,1421"/>
+<area shape="poly" id="edge39_Node000091_Node000069" title=" " alt="" coords="186,1428,276,1418,276,1423,187,1433"/>
+<area shape="rect" id="Node000094" href="$structPolymerLinkTable_1_1OverrideBondTerm.html" title=" " alt="" coords="291,1447,493,1487"/>
+<area shape="poly" id="edge42_Node000094_Node000069" title=" " alt="" coords="187,1452,198,1453,291,1460,291,1465,197,1459,187,1458"/>
+<area shape="rect" id="Node000104" title=" " alt="" coords="541,1502,697,1557"/>
+<area shape="poly" id="edge54_Node000104_Node000069" title=" " alt="" coords="157,1464,198,1477,232,1488,267,1496,412,1515,541,1524,541,1529,412,1520,266,1501,231,1493,197,1483,155,1469"/>
+<area shape="rect" id="Node000075" title=" " alt="" coords="735,1577,922,1617"/>
+<area shape="poly" id="edge33_Node000001_Node000075" title=" " alt="" coords="935,1591,1016,1580,1049,1572,1070,1561,1100,1528,1122,1490,1139,1449,1150,1406,1160,1328,1161,1274,1167,1274,1165,1328,1155,1407,1144,1450,1127,1493,1104,1531,1074,1565,1051,1577,1017,1586,936,1596"/>
+<area shape="rect" id="Node000076" href="$structPolymerLinkTable_1_1LinkBendTerm.html" title=" " alt="" coords="273,1585,511,1610"/>
+<area shape="poly" id="edge34_Node000075_Node000076" title=" " alt="" coords="524,1595,735,1595,735,1600,524,1600"/>
+<area shape="rect" id="Node000083" title=" " alt="" coords="735,1641,922,1681"/>
+<area shape="poly" id="edge35_Node000001_Node000083" title=" " alt="" coords="935,1642,1022,1626,1054,1617,1070,1610,1088,1585,1104,1546,1131,1446,1149,1344,1159,1274,1164,1274,1155,1345,1136,1447,1109,1548,1093,1587,1074,1614,1056,1622,1023,1631,936,1648"/>
+<area shape="rect" id="Node000084" href="$structPolymerLinkTable_1_1LinkTorsionTerm.html" title=" " alt="" coords="267,1649,517,1674"/>
+<area shape="poly" id="edge36_Node000083_Node000084" title=" " alt="" coords="531,1659,735,1659,735,1664,531,1664"/>
+<area shape="rect" id="Node000090" title=" " alt="" coords="735,1387,922,1427"/>
+<area shape="poly" id="edge37_Node000001_Node000090" title=" " alt="" coords="935,1393,1004,1377,1071,1350,1096,1332,1119,1311,1152,1272,1156,1276,1123,1315,1100,1336,1073,1354,1006,1382,936,1398"/>
+<area shape="poly" id="edge38_Node000090_Node000091" title=" " alt="" coords="524,1405,735,1404,735,1410,524,1410"/>
+<area shape="rect" id="Node000093" title=" " alt="" coords="729,1451,929,1491"/>
+<area shape="poly" id="edge40_Node000001_Node000093" title=" " alt="" coords="942,1459,1009,1441,1041,1427,1070,1409,1103,1376,1128,1338,1146,1302,1157,1273,1162,1275,1151,1304,1133,1341,1107,1380,1074,1413,1043,1431,1011,1446,943,1464"/>
+<area shape="poly" id="edge41_Node000093_Node000094" title=" " alt="" coords="506,1465,729,1467,729,1472,506,1470"/>
+<area shape="rect" id="Node000095" title=" " alt="" coords="729,1705,929,1745"/>
+<area shape="poly" id="edge43_Node000001_Node000095" title=" " alt="" coords="926,1700,1021,1675,1070,1659,1089,1629,1106,1584,1133,1469,1151,1352,1160,1274,1165,1274,1156,1353,1138,1470,1111,1586,1094,1632,1074,1663,1023,1680,928,1705"/>
+<area shape="rect" id="Node000096" href="$structPolymerLinkTable_1_1OverrideBendTerm.html" title=" " alt="" coords="291,1705,493,1745"/>
+<area shape="poly" id="edge44_Node000095_Node000096" title=" " alt="" coords="506,1723,729,1723,729,1728,506,1728"/>
+<area shape="rect" id="Node000097" title=" " alt="" coords="722,1769,935,1809"/>
+<area shape="poly" id="edge45_Node000001_Node000097" title=" " alt="" coords="922,1763,1016,1736,1052,1723,1070,1713,1091,1678,1109,1626,1124,1563,1136,1494,1152,1362,1160,1274,1165,1275,1158,1362,1141,1495,1129,1564,1114,1627,1096,1680,1074,1717,1054,1728,1018,1741,923,1768"/>
+<area shape="rect" id="Node000098" href="$structPolymerLinkTable_1_1OverrideTorsionTerm.html" title=" " alt="" coords="291,1769,493,1809"/>
+<area shape="poly" id="edge46_Node000097_Node000098" title=" " alt="" coords="506,1787,722,1787,722,1792,506,1792"/>
+<area shape="rect" id="Node000099" title=" " alt="" coords="731,1833,927,1873"/>
+<area shape="poly" id="edge47_Node000001_Node000099" title=" " alt="" coords="940,1840,975,1831,1010,1817,1043,1798,1070,1773,1093,1732,1112,1673,1127,1600,1139,1521,1154,1371,1160,1274,1165,1274,1159,1372,1144,1522,1132,1601,1117,1674,1098,1735,1074,1776,1046,1802,1013,1822,977,1836,941,1846"/>
+<area shape="rect" id="Node000100" href="$structPolymerLinkTable_1_1StereoCentreTerm.html" title=" " alt="" coords="299,1833,485,1873"/>
+<area shape="poly" id="edge48_Node000099_Node000100" title=" " alt="" coords="499,1851,731,1851,731,1856,499,1856"/>
+<area shape="rect" id="Node000101" href="$structPairListExclusions.html" title="Pairs of system atoms that the pair lists leave out in addition to the exclusions of the components." alt="" coords="759,1898,898,1923"/>
+<area shape="poly" id="edge49_Node000001_Node000101" title=" " alt="" coords="912,1913,953,1909,996,1900,1036,1883,1070,1857,1084,1837,1097,1810,1119,1741,1135,1655,1146,1563,1158,1386,1161,1274,1166,1274,1163,1387,1151,1563,1140,1656,1124,1742,1102,1812,1089,1840,1074,1861,1039,1888,998,1905,954,1914,912,1918"/>
+<area shape="rect" id="Node000102" title=" " alt="" coords="291,1931,493,1957"/>
+<area shape="poly" id="edge50_Node000101_Node000102" title=" " alt="" coords="507,1933,759,1913,759,1919,507,1938"/>
+<area shape="rect" id="Node000103" title=" " alt="" coords="730,1947,927,2002"/>
+<area shape="poly" id="edge52_Node000103_Node000102" title=" " alt="" coords="507,1955,542,1959,730,1969,730,1974,541,1964,507,1961"/>
+<area shape="poly" id="edge51_Node000001_Node000103" title=" " alt="" coords="941,1979,976,1974,1011,1965,1043,1951,1070,1929,1086,1907,1101,1877,1124,1798,1140,1701,1151,1597,1160,1398,1161,1274,1166,1274,1166,1398,1156,1597,1145,1702,1129,1799,1106,1879,1091,1909,1074,1933,1045,1955,1012,1970,977,1980,941,1984"/>
+<area shape="poly" id="edge53_Node000001_Node000104" title=" " alt="" coords="711,1541,797,1546,844,1545,893,1540,942,1530,988,1514,1032,1492,1070,1462,1090,1440,1107,1415,1133,1361,1150,1310,1158,1274,1164,1275,1155,1312,1138,1363,1112,1417,1094,1443,1074,1466,1034,1496,990,1519,943,1535,894,1545,845,1550,797,1552,711,1547"/>
+</map>

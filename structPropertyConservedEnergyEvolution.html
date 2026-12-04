@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -112,11 +112,13 @@ Collaboration diagram for PropertyConservedEnergyEvolution:</div>
 <div class="dyncontent">
 <div class="center"><img src="structPropertyConservedEnergyEvolution__coll__graph.png" border="0" usemap="#aPropertyConservedEnergyEvolution_coll__map" alt="Collaboration graph"/></div>
 <map name="aPropertyConservedEnergyEvolution_coll__map" id="aPropertyConservedEnergyEvolution_coll__map">
-<area shape="rect" title=" " alt="" coords="5,181,257,207"/>
-<area shape="rect" title=" " alt="" coords="22,93,241,119"/>
-<area shape="poly" title=" " alt="" coords="134,133,134,181,129,181,129,133"/>
-<area shape="rect" href="structRunningEnergy.html" title="Accumulates energy components during simulation." alt="" coords="71,5,191,31"/>
-<area shape="poly" title=" " alt="" coords="134,45,134,93,129,93,129,45"/>
+<area shape="rect" title=" " alt="" coords="29,313,281,339"/>
+<area shape="rect" title=" " alt="" coords="46,225,265,251"/>
+<area shape="poly" title=" " alt="" coords="158,265,158,313,153,313,153,265"/>
+<area shape="rect" href="structRunningEnergy.html" title="Accumulates energy components during simulation." alt="" coords="95,137,215,163"/>
+<area shape="poly" title=" " alt="" coords="158,177,158,225,153,225,153,177"/>
+<area shape="rect" title=" " alt="" coords="5,5,305,45"/>
+<area shape="poly" title=" " alt="" coords="158,59,158,137,153,137,153,59"/>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
@@ -125,18 +127,17 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a7d4687bb739f1a63c9d67ff49ada57a9" id="r_a7d4687bb739f1a63c9d67ff49ada57a9"><td class="memItemLeft" align="right" valign="top"><a id="a7d4687bb739f1a63c9d67ff49ada57a9" name="a7d4687bb739f1a63c9d67ff49ada57a9"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>PropertyConservedEnergyEvolution</b> (std::size_t sampleEvery, std::optional&lt; std::size_t &gt; writeEvery)</td></tr>
 <tr class="separator:a7d4687bb739f1a63c9d67ff49ada57a9"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a22941ef81df35ebce315f12c985b9431" id="r_a22941ef81df35ebce315f12c985b9431"><td class="memItemLeft" align="right" valign="top"><a id="a22941ef81df35ebce315f12c985b9431" name="a22941ef81df35ebce315f12c985b9431"></a>
-&#160;</td><td class="memItemRight" valign="bottom"><b>PropertyConservedEnergyEvolution</b> (std::size_t numberOfCycles, std::size_t sampleEvery, std::optional&lt; std::size_t &gt; writeEvery)</td></tr>
-<tr class="separator:a22941ef81df35ebce315f12c985b9431"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad7f9018abccb423f4f319f863d165292" id="r_ad7f9018abccb423f4f319f863d165292"><td class="memItemLeft" align="right" valign="top"><a id="ad7f9018abccb423f4f319f863d165292" name="ad7f9018abccb423f4f319f863d165292"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>PropertyConservedEnergyEvolution</b> (std::size_t numberOfProductionCycles, std::size_t sampleEvery, std::optional&lt; std::size_t &gt; writeEvery)</td></tr>
+<tr class="separator:ad7f9018abccb423f4f319f863d165292"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:acd999f056047515422f8aed38d5c8071" id="r_acd999f056047515422f8aed38d5c8071"><td class="memItemLeft" align="right" valign="top"><a id="acd999f056047515422f8aed38d5c8071" name="acd999f056047515422f8aed38d5c8071"></a>
 const std::vector&lt; <a class="el" href="structRunningEnergy.html">RunningEnergy</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>result</b> () const</td></tr>
 <tr class="separator:acd999f056047515422f8aed38d5c8071"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a7b92dbd14d6261aa41af1b0f4a03d218" id="r_a7b92dbd14d6261aa41af1b0f4a03d218"><td class="memItemLeft" align="right" valign="top"><a id="a7b92dbd14d6261aa41af1b0f4a03d218" name="a7b92dbd14d6261aa41af1b0f4a03d218"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>addSample</b> (std::size_t absoluteCurrentCycle, const <a class="el" href="structRunningEnergy.html">RunningEnergy</a> &amp;data)</td></tr>
 <tr class="separator:a7b92dbd14d6261aa41af1b0f4a03d218"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a5f836462c3063f85945ce5d91af64136" id="r_a5f836462c3063f85945ce5d91af64136"><td class="memItemLeft" align="right" valign="top"><a id="a5f836462c3063f85945ce5d91af64136" name="a5f836462c3063f85945ce5d91af64136"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>writeOutput</b> (std::size_t systemId, std::size_t absoluteCurrentCycle)</td></tr>
-<tr class="separator:a5f836462c3063f85945ce5d91af64136"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a12c8b210de98b393a19b11634477018c" id="r_a12c8b210de98b393a19b11634477018c"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structPropertyConservedEnergyEvolution.html#a12c8b210de98b393a19b11634477018c">writeOutput</a> (std::size_t systemId, std::size_t absoluteCurrentCycle, bool lastWrite=false)</td></tr>
+<tr class="separator:a12c8b210de98b393a19b11634477018c"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -150,7 +151,7 @@ std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b
 std::optional&lt; std::size_t &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>writeEvery</b></td></tr>
 <tr class="separator:a644236b21925301740280e7061c397b7"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a04a5a0cd6a7463d0058afc739ad04dea" id="r_a04a5a0cd6a7463d0058afc739ad04dea"><td class="memItemLeft" align="right" valign="top"><a id="a04a5a0cd6a7463d0058afc739ad04dea" name="a04a5a0cd6a7463d0058afc739ad04dea"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>totalSamples</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>totalSamples</b> {0}</td></tr>
 <tr class="separator:a04a5a0cd6a7463d0058afc739ad04dea"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:abf6609031b22115c9f33ab402db935dc" id="r_abf6609031b22115c9f33ab402db935dc"><td class="memItemLeft" align="right" valign="top"><a id="abf6609031b22115c9f33ab402db935dc" name="abf6609031b22115c9f33ab402db935dc"></a>
 std::vector&lt; <a class="el" href="structRunningEnergy.html">RunningEnergy</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>data</b></td></tr>
@@ -165,6 +166,42 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structPropertyConservedEnergyEvolution.html">PropertyConservedEnergyEvolution</a> &amp;hist)</td></tr>
 <tr class="separator:af76abd28bd2443ab58c74995acca4db2"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Function Documentation</h2>
+<a id="a12c8b210de98b393a19b11634477018c" name="a12c8b210de98b393a19b11634477018c"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a12c8b210de98b393a19b11634477018c">&#9670;&#160;</a></span>writeOutput()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">void PropertyConservedEnergyEvolution::writeOutput </td>
+          <td>(</td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>systemId</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">std::size_t&#160;</td>
+          <td class="paramname"><em>absoluteCurrentCycle</em>, </td>
+        </tr>
+        <tr>
+          <td class="paramkey"></td>
+          <td></td>
+          <td class="paramtype">bool&#160;</td>
+          <td class="paramname"><em>lastWrite</em> = <code>false</code>&#160;</td>
+        </tr>
+        <tr>
+          <td></td>
+          <td>)</td>
+          <td></td><td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Writes the samples collected up to 'absoluteCurrentCycle' when it is a multiple of 'writeEvery'; the last write ('lastWrite', with the number of cycles completed) skips that check and writes every collected sample. </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
 <li>src/raspakit/properties_time_evolution/<b>conserved_energy.ixx</b></li>
 </ul>

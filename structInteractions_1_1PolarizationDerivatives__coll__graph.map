@@ -1,0 +1,16 @@
+<map id="Interactions::PolarizationDerivatives" name="Interactions::PolarizationDerivatives">
+<area shape="rect" id="Node000001" title=" " alt="" coords="972,79,1156,119"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="593,11,766,37"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="780,28,863,38,949,55,1015,76,1013,81,947,60,862,44,779,34"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="293,94,463,149"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="476,114,576,109,807,99,971,96,971,101,807,104,576,115,477,119"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="576,125,783,209"/>
+<area shape="poly" id="edge6_Node000006_Node000003" title=" " alt="" coords="477,133,576,149,575,154,476,139"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="16,72,169,112"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="183,99,293,110,293,115,183,104"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="5,137,180,162"/>
+<area shape="poly" id="edge4_Node000003_Node000005" title=" " alt="" coords="193,140,269,133,293,131,293,136,270,139,194,145"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="796,143,971,112,972,117,797,149"/>
+<area shape="rect" id="Node000007" title=" " alt="" coords="597,233,762,258"/>
+<area shape="poly" id="edge7_Node000001_Node000007" title=" " alt="" coords="775,228,860,208,947,176,997,147,1038,117,1041,121,1000,152,949,181,862,213,776,233"/>
+</map>

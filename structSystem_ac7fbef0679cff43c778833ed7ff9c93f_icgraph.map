@@ -1,0 +1,5 @@
+<map id="System::groupSwapFitsTMMC" name="System::groupSwapFitsTMMC">
+<area shape="rect" id="Node000001" title=" " alt="" coords="268,5,483,31"/>
+<area shape="rect" id="Node000002" href="$structSystem.html#a10b5b29e4ab9142f79a02bb3ffeca43b" title="The same for the tracked component of this system; true when TMMC is off." alt="" coords="5,5,220,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="255,21,220,21,220,15,255,15"/>
+</map>

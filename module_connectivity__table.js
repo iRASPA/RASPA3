@@ -1,4 +1,4 @@
 var module_connectivity__table =
 [
-    [ "ConnectivityTable", "structConnectivityTable.html", null ]
+    [ "ConnectivityTable", "structConnectivityTable.html", "structConnectivityTable" ]
 ];

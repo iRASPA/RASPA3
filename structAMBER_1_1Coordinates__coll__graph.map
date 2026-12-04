@@ -1,0 +1,11 @@
+<map id="AMBER::Coordinates" name="AMBER::Coordinates">
+<area shape="rect" id="Node000001" title="Coordinates from an ASCII inpcrd / restrt (rst7) file." alt="" coords="81,225,236,251"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="39,115,126,141"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="101,150,153,223,148,226,96,153"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="5,5,144,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="80,59,84,115,79,115,75,59"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="165,108,333,148"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="227,160,171,227,167,223,222,157"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="169,13,343,38"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="257,52,253,108,248,108,252,52"/>
+</map>

@@ -1,0 +1,9 @@
+<map id="CBMC::MultiTrialRetraceResult" name="CBMC::MultiTrialRetraceResult">
+<area shape="rect" id="Node000001" title="The outcome of retracing an existing molecule together with its M&#45;1 reference trials." alt="" coords="45,313,265,339"/>
+<area shape="rect" id="Node000002" href="$structCBMC_1_1RetraceResult.html" title=" " alt="" coords="75,225,235,251"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="158,265,158,313,153,313,153,265"/>
+<area shape="rect" id="Node000003" href="$structRunningEnergy.html" title="Accumulates energy components during simulation." alt="" coords="95,137,215,163"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="158,177,158,225,153,225,153,177"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="5,5,305,45"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="158,59,158,137,153,137,153,59"/>
+</map>

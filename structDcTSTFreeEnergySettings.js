@@ -1,0 +1,25 @@
+var structDcTSTFreeEnergySettings =
+[
+    [ "barrierFitRange", "structDcTSTFreeEnergySettings.html#a018590a44535b02182866ad4a943cd3d", null ],
+    [ "cageOccupancies", "structDcTSTFreeEnergySettings.html#af1b979e8816523a3d9fdd48673e33afe", null ],
+    [ "cagesPerUnitCell", "structDcTSTFreeEnergySettings.html#a47ee2f783f4d3a0e571c2b9a5c8c73dc", null ],
+    [ "fineBinWidth", "structDcTSTFreeEnergySettings.html#a0174fe33821c0cdddf461959786b0893", null ],
+    [ "flatteningBias", "structDcTSTFreeEnergySettings.html#a3a6859d8506c0998db149a7ec9d45630", null ],
+    [ "maximumTranslationTagged", "structDcTSTFreeEnergySettings.html#a252461d4c72b81f84960ddf0eb0c9c34", null ],
+    [ "mirrorSymmetry", "structDcTSTFreeEnergySettings.html#a14414c3b08197e0be59a8ef6d8a7b2bd", null ],
+    [ "numberOfFreeEnergyBins", "structDcTSTFreeEnergySettings.html#ae25ab3a98c2f8cb5d35c2fdca6427def", null ],
+    [ "numberOfPilotCycles", "structDcTSTFreeEnergySettings.html#ac6e8a318b8a768c463859ead2521d277", null ],
+    [ "numberOfReplicas", "structDcTSTFreeEnergySettings.html#a30dc2a2d68aac8cb0be47ea9c4955020", null ],
+    [ "numberOfWindowCycles", "structDcTSTFreeEnergySettings.html#a10abc5eff5099f88a69b421dfec62621", null ],
+    [ "numberOfWindowEquilibrationCycles", "structDcTSTFreeEnergySettings.html#abab654d5d2f2a34d22cf0186597b11ca", null ],
+    [ "numberOfWindows", "structDcTSTFreeEnergySettings.html#a28452fde8014c64ece12edb915919cda", null ],
+    [ "reinsertionTaggedProbability", "structDcTSTFreeEnergySettings.html#acd48d911275513f95bec3df37e57316b", null ],
+    [ "sampleEvery", "structDcTSTFreeEnergySettings.html#a46623dc4147294f800a3c58465ed7b3f", null ],
+    [ "taggedMoveFraction", "structDcTSTFreeEnergySettings.html#a871f08dc6361bbfd60bf33e97e25bf54", null ],
+    [ "whamTolerance", "structDcTSTFreeEnergySettings.html#a57ca35624766e25fcfec1bb86e105f2d", null ],
+    [ "windowCenters", "structDcTSTFreeEnergySettings.html#a99c3c6e391cdafd765e4cecada8b873a", null ],
+    [ "windowRange", "structDcTSTFreeEnergySettings.html#a348b2e0421448abaad8a3e745f9a0edf", null ],
+    [ "windowSpacing", "structDcTSTFreeEnergySettings.html#a15db7b1e7d66aed074cf257da8545639", null ],
+    [ "windowStiffness", "structDcTSTFreeEnergySettings.html#a42aa463a9edc13bc2783ca5c84a951aa", null ],
+    [ "writeWindowHistograms", "structDcTSTFreeEnergySettings.html#aae9bbaa5f0e9cb6228d40febaa98bc99", null ]
+];

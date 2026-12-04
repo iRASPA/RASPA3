@@ -1,0 +1,8 @@
+<map id="Interactions::HyperDual::Dual&lt; N &gt;" name="Interactions::HyperDual::Dual&lt; N &gt;">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,196,181,236"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,181,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="93,44,88,93,89,149,93,196,88,196,83,149,83,93,87,44"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="110,93,271,133"/>
+<area shape="poly" id="edge3_Node000003_Node000002" title=" " alt="" coords="117,38,173,91,169,95,113,42"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="165,145,113,198,110,194,161,142"/>
+</map>

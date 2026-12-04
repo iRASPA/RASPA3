@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -100,6 +100,7 @@ $(document).ready(function(){initNavTree('structThermostat.html',''); initResiza
 
 <div class="header">
   <div class="summary">
+<a href="#pub-types">Public Types</a> &#124;
 <a href="#pub-methods">Public Member Functions</a> &#124;
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
@@ -121,6 +122,13 @@ Collaboration diagram for Thermostat:</div>
 </map>
 <center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-types" name="pub-types"></a>
+Public Types</h2></td></tr>
+<tr class="memitem:a72b009821b15e294f0c058e9faba6239" id="r_a72b009821b15e294f0c058e9faba6239"><td class="memItemLeft" align="right" valign="top">enum class &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structThermostat.html#a72b009821b15e294f0c058e9faba6239">Type</a> : std::uint8_t { <b>NoseHoover</b> = 0
+, <b>Langevin</b> = 1
+ }</td></tr>
+<tr class="separator:a72b009821b15e294f0c058e9faba6239"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
 <tr class="memitem:a67cfc54f1cff43f4cd92c58e3be01919" id="r_a67cfc54f1cff43f4cd92c58e3be01919"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structThermostat.html#a67cfc54f1cff43f4cd92c58e3be01919">Thermostat</a> ()</td></tr>
@@ -129,12 +137,22 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a5cf2a108a82bf68c088161ca658a35cd" id="r_a5cf2a108a82bf68c088161ca658a35cd"><td class="memItemLeft" align="right" valign="top"><a id="a5cf2a108a82bf68c088161ca658a35cd" name="a5cf2a108a82bf68c088161ca658a35cd"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>Thermostat</b> (std::size_t <a class="el" href="structThermostat.html#a990a546a3698e41470773e4c74553bf1">thermostatChainLength</a>, std::size_t <a class="el" href="structThermostat.html#a05deed2e57f723cca81d5bb5d607ac14">numberOfYoshidaSuzukiSteps</a>, double <a class="el" href="structThermostat.html#ad57f98f69a2cdb26d5a60cd15ac060f5">timeScaleParameterThermostat</a>)</td></tr>
 <tr class="separator:a5cf2a108a82bf68c088161ca658a35cd"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:abfe705b10196ccdb02d997130386fc84" id="r_abfe705b10196ccdb02d997130386fc84"><td class="memItemLeft" align="right" valign="top"><a id="abfe705b10196ccdb02d997130386fc84" name="abfe705b10196ccdb02d997130386fc84"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>setYoshidaSuzukiWeights</b> ()</td></tr>
+<tr class="memdesc:abfe705b10196ccdb02d997130386fc84"><td class="mdescLeft">&#160;</td><td class="mdescRight">Fills 'w' with the Yoshida-Suzuki weights of 'numberOfYoshidaSuzukiSteps'. <br /></td></tr>
+<tr class="separator:abfe705b10196ccdb02d997130386fc84"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a6f6bc8e1671018196f91b3a97d331445" id="r_a6f6bc8e1671018196f91b3a97d331445"><td class="memItemLeft" align="right" valign="top">&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structThermostat.html#a6f6bc8e1671018196f91b3a97d331445">Thermostat</a> (double <a class="el" href="structThermostat.html#a564b06899d415e5eccff754baf90befb">temperature</a>, double <a class="el" href="structThermostat.html#a0682d33b3e098c1c5466a54729a7e376">timeStep</a>, std::size_t <a class="el" href="structThermostat.html#ac0df6b6f29ff06d36ff49f8dd484b5b4">translationalDegreesOfFreedom</a>, std::size_t rotationaleDegreesOfFreedom, std::size_t <a class="el" href="structThermostat.html#a990a546a3698e41470773e4c74553bf1">thermostatChainLength</a>, std::size_t <a class="el" href="structThermostat.html#a05deed2e57f723cca81d5bb5d607ac14">numberOfYoshidaSuzukiSteps</a>, double <a class="el" href="structThermostat.html#ad57f98f69a2cdb26d5a60cd15ac060f5">timeScaleParameterThermostat</a>)</td></tr>
 <tr class="memdesc:a6f6bc8e1671018196f91b3a97d331445"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constructs a <a class="el" href="structThermostat.html" title="Represents a Nose-Hoover thermostat for molecular dynamics simulations.">Thermostat</a> with specified parameters.  <br /></td></tr>
 <tr class="separator:a6f6bc8e1671018196f91b3a97d331445"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8208763c67c910cc3d68b89c7332dbe3" id="r_a8208763c67c910cc3d68b89c7332dbe3"><td class="memItemLeft" align="right" valign="top"><a id="a8208763c67c910cc3d68b89c7332dbe3" name="a8208763c67c910cc3d68b89c7332dbe3"></a>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>isLangevin</b> () const</td></tr>
+<tr class="separator:a8208763c67c910cc3d68b89c7332dbe3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a5911a729d2c24011148809df03e87f1b" id="r_a5911a729d2c24011148809df03e87f1b"><td class="memItemLeft" align="right" valign="top">void&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structThermostat.html#a5911a729d2c24011148809df03e87f1b">initialize</a> (RandomNumber &amp;random)</td></tr>
 <tr class="memdesc:a5911a729d2c24011148809df03e87f1b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Initializes the thermostat with random velocities.  <br /></td></tr>
 <tr class="separator:a5911a729d2c24011148809df03e87f1b"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a7217dbc867d432060b68d88e00ff832d" id="r_a7217dbc867d432060b68d88e00ff832d"><td class="memItemLeft" align="right" valign="top"><a id="a7217dbc867d432060b68d88e00ff832d" name="a7217dbc867d432060b68d88e00ff832d"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>refreshDegreesOfFreedom</b> (std::size_t <a class="el" href="structThermostat.html#ac0df6b6f29ff06d36ff49f8dd484b5b4">translationalDegreesOfFreedom</a>, std::size_t <a class="el" href="structThermostat.html#ad3b103c978abfdfb6604e238412228a3">rotationalDegreesOfFreedom</a>, std::size_t <a class="el" href="structThermostat.html#a1cae9505e7ac3c8850e3f27e0e1d97a1">translationalCenterOfMassConstraint</a>)</td></tr>
+<tr class="separator:a7217dbc867d432060b68d88e00ff832d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:af9491d6875c72853601f4b1596130414" id="r_af9491d6875c72853601f4b1596130414"><td class="memItemLeft" align="right" valign="top">std::pair&lt; double, double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structThermostat.html#af9491d6875c72853601f4b1596130414">NoseHooverNVT</a> (double UKineticTranslation, double UKineticRotation)</td></tr>
 <tr class="memdesc:af9491d6875c72853601f4b1596130414"><td class="mdescLeft">&#160;</td><td class="mdescRight">Performs a Nose-Hoover NVT integration step.  <br /></td></tr>
 <tr class="separator:af9491d6875c72853601f4b1596130414"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -148,8 +166,19 @@ Public Attributes</h2></td></tr>
 std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumber</b> {1}</td></tr>
 <tr class="memdesc:a658d3f898503d86e1eea0b0b8b6d860f"><td class="mdescLeft">&#160;</td><td class="mdescRight">Version number for serialization. <br /></td></tr>
 <tr class="separator:a658d3f898503d86e1eea0b0b8b6d860f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a8ae737afb3155f970b74dcf091e40e44" id="r_a8ae737afb3155f970b74dcf091e40e44"><td class="memItemLeft" align="right" valign="top"><a id="a8ae737afb3155f970b74dcf091e40e44" name="a8ae737afb3155f970b74dcf091e40e44"></a>
+<a class="el" href="structThermostat.html#a72b009821b15e294f0c058e9faba6239">Type</a>&#160;</td><td class="memItemRight" valign="bottom"><b>type</b> {Type::NoseHoover}</td></tr>
+<tr class="separator:a8ae737afb3155f970b74dcf091e40e44"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a97dc0fce3325ad34b0e21e0869e9b2aa" id="r_a97dc0fce3325ad34b0e21e0869e9b2aa"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structThermostat.html#a97dc0fce3325ad34b0e21e0869e9b2aa">langevinFriction</a> {1.0}</td></tr>
+<tr class="separator:a97dc0fce3325ad34b0e21e0869e9b2aa"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad90587d9a846ec482aa1dc7e14d55cf2" id="r_ad90587d9a846ec482aa1dc7e14d55cf2"><td class="memItemLeft" align="right" valign="top">double&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structThermostat.html#ad90587d9a846ec482aa1dc7e14d55cf2">langevinHeat</a> {0.0}</td></tr>
+<tr class="separator:ad90587d9a846ec482aa1dc7e14d55cf2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a874821a5a01b9dfc4b8ab727ea02172a" id="r_a874821a5a01b9dfc4b8ab727ea02172a"><td class="memItemLeft" align="right" valign="top"><a id="a874821a5a01b9dfc4b8ab727ea02172a" name="a874821a5a01b9dfc4b8ab727ea02172a"></a>
+RandomNumber&#160;</td><td class="memItemRight" valign="bottom"><b>langevinRandom</b> {}</td></tr>
+<tr class="memdesc:a874821a5a01b9dfc4b8ab727ea02172a"><td class="mdescLeft">&#160;</td><td class="mdescRight">The random numbers of the Langevin kicks (seeded by 'initialize'). <br /></td></tr>
+<tr class="separator:a874821a5a01b9dfc4b8ab727ea02172a"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a564b06899d415e5eccff754baf90befb" id="r_a564b06899d415e5eccff754baf90befb"><td class="memItemLeft" align="right" valign="top"><a id="a564b06899d415e5eccff754baf90befb" name="a564b06899d415e5eccff754baf90befb"></a>
-double&#160;</td><td class="memItemRight" valign="bottom"><b>temperature</b></td></tr>
+double&#160;</td><td class="memItemRight" valign="bottom"><b>temperature</b> {}</td></tr>
 <tr class="memdesc:a564b06899d415e5eccff754baf90befb"><td class="mdescLeft">&#160;</td><td class="mdescRight">The target temperature for the thermostat. <br /></td></tr>
 <tr class="separator:a564b06899d415e5eccff754baf90befb"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a0682d33b3e098c1c5466a54729a7e376" id="r_a0682d33b3e098c1c5466a54729a7e376"><td class="memItemLeft" align="right" valign="top"><a id="a0682d33b3e098c1c5466a54729a7e376" name="a0682d33b3e098c1c5466a54729a7e376"></a>
@@ -161,15 +190,15 @@ std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>translationalC
 <tr class="memdesc:a1cae9505e7ac3c8850e3f27e0e1d97a1"><td class="mdescLeft">&#160;</td><td class="mdescRight">Constraint on translational center of mass degrees of freedom. <br /></td></tr>
 <tr class="separator:a1cae9505e7ac3c8850e3f27e0e1d97a1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ac0df6b6f29ff06d36ff49f8dd484b5b4" id="r_ac0df6b6f29ff06d36ff49f8dd484b5b4"><td class="memItemLeft" align="right" valign="top"><a id="ac0df6b6f29ff06d36ff49f8dd484b5b4" name="ac0df6b6f29ff06d36ff49f8dd484b5b4"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>translationalDegreesOfFreedom</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>translationalDegreesOfFreedom</b> {}</td></tr>
 <tr class="memdesc:ac0df6b6f29ff06d36ff49f8dd484b5b4"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of translational degrees of freedom. <br /></td></tr>
 <tr class="separator:ac0df6b6f29ff06d36ff49f8dd484b5b4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ad3b103c978abfdfb6604e238412228a3" id="r_ad3b103c978abfdfb6604e238412228a3"><td class="memItemLeft" align="right" valign="top"><a id="ad3b103c978abfdfb6604e238412228a3" name="ad3b103c978abfdfb6604e238412228a3"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>rotationalDegreesOfFreedom</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>rotationalDegreesOfFreedom</b> {}</td></tr>
 <tr class="memdesc:ad3b103c978abfdfb6604e238412228a3"><td class="mdescLeft">&#160;</td><td class="mdescRight">Number of rotational degrees of freedom. <br /></td></tr>
 <tr class="separator:ad3b103c978abfdfb6604e238412228a3"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a990a546a3698e41470773e4c74553bf1" id="r_a990a546a3698e41470773e4c74553bf1"><td class="memItemLeft" align="right" valign="top"><a id="a990a546a3698e41470773e4c74553bf1" name="a990a546a3698e41470773e4c74553bf1"></a>
-std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>thermostatChainLength</b></td></tr>
+std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>thermostatChainLength</b> {}</td></tr>
 <tr class="memdesc:a990a546a3698e41470773e4c74553bf1"><td class="mdescLeft">&#160;</td><td class="mdescRight">The length of the thermostat chain. <br /></td></tr>
 <tr class="separator:a990a546a3698e41470773e4c74553bf1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a875ad835d2f8dae8e0ce5da569e6dbae" id="r_a875ad835d2f8dae8e0ce5da569e6dbae"><td class="memItemLeft" align="right" valign="top"><a id="a875ad835d2f8dae8e0ce5da569e6dbae" name="a875ad835d2f8dae8e0ce5da569e6dbae"></a>
@@ -241,7 +270,31 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock"><p>Represents a Nose-Hoover thermostat for molecular dynamics simulations. </p>
 <p>The <a class="el" href="structThermostat.html" title="Represents a Nose-Hoover thermostat for molecular dynamics simulations.">Thermostat</a> struct encapsulates the properties and methods required to implement a Nose-Hoover thermostat for temperature control in molecular dynamics simulations. It includes parameters for temperature, thermostat chain length, Yoshida-Suzuki steps, and degrees of freedom. The struct provides methods to initialize the thermostat, perform Nose-Hoover NVT integration steps, and compute the thermostat's energy contribution. </p>
-</div><h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
+</div><h2 class="groupheader">Member Enumeration Documentation</h2>
+<a id="a72b009821b15e294f0c058e9faba6239" name="a72b009821b15e294f0c058e9faba6239"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a72b009821b15e294f0c058e9faba6239">&#9670;&#160;</a></span>Type</h2>
+
+<div class="memitem">
+<div class="memproto">
+<table class="mlabels">
+  <tr>
+  <td class="mlabels-left">
+      <table class="memname">
+        <tr>
+          <td class="memname">enum class <a class="el" href="structThermostat.html#a72b009821b15e294f0c058e9faba6239">Thermostat::Type</a> : std::uint8_t</td>
+        </tr>
+      </table>
+  </td>
+  <td class="mlabels-right">
+<span class="mlabels"><span class="mlabel">strong</span></span>  </td>
+  </tr>
+</table>
+</div><div class="memdoc">
+<p>How the temperature is held. Nose-Hoover: a deterministic chain of thermostat variables that scales the velocities. Langevin: friction and random kicks on every thermostatted degree of freedom, an exact Ornstein-Uhlenbeck step of the velocities over half a time step before and after the step of the dynamics ('Integrators::langevinVelocityStep'); it does not conserve the momentum of the system. </p>
+
+</div>
+</div>
+<h2 class="groupheader">Constructor &amp; Destructor Documentation</h2>
 <a id="a67cfc54f1cff43f4cd92c58e3be01919" name="a67cfc54f1cff43f4cd92c58e3be01919"></a>
 <h2 class="memtitle"><span class="permalink"><a href="#a67cfc54f1cff43f4cd92c58e3be01919">&#9670;&#160;</a></span>Thermostat() <span class="overload">[1/2]</span></h2>
 
@@ -427,6 +480,37 @@ Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
   </dd>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>A pair of scaling factors for translation and rotation. </dd></dl>
+
+</div>
+</div>
+<h2 class="groupheader">Member Data Documentation</h2>
+<a id="a97dc0fce3325ad34b0e21e0869e9b2aa" name="a97dc0fce3325ad34b0e21e0869e9b2aa"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a97dc0fce3325ad34b0e21e0869e9b2aa">&#9670;&#160;</a></span>langevinFriction</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double Thermostat::langevinFriction {1.0}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The friction coefficient of the Langevin thermostat [1/ps]. </p>
+
+</div>
+</div>
+<a id="ad90587d9a846ec482aa1dc7e14d55cf2" name="ad90587d9a846ec482aa1dc7e14d55cf2"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ad90587d9a846ec482aa1dc7e14d55cf2">&#9670;&#160;</a></span>langevinHeat</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">double Thermostat::langevinHeat {0.0}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>The kinetic energy the Langevin bath has given to the system so far: the conserved quantity is the energy of the system less this heat ('getEnergy' returns its negative). </p>
 
 </div>
 </div>

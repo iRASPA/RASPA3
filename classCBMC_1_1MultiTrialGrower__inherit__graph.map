@@ -1,0 +1,7 @@
+<map id="CBMC::MultiTrialGrower" name="CBMC::MultiTrialGrower">
+<area shape="rect" id="Node000001" title="Grows M complete trial molecules and selects one (or retraces one against M&#45;1 references)." alt="" coords="136,5,312,31"/>
+<area shape="rect" id="Node000002" href="$classCBMC_1_1CPUMultiTrialGrower.html" title=" " alt="" coords="5,79,208,104"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="195,40,127,81,124,76,192,35"/>
+<area shape="rect" id="Node000003" href="$classCBMC_1_1DeviceMultiTrialGrower.html" title=" " alt="" coords="232,79,453,104"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="256,35,325,76,322,81,254,40"/>
+</map>

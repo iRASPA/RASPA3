@@ -1,0 +1,13 @@
+<map id="Interactions::PolarizationFieldStrain" name="Interactions::PolarizationFieldStrain">
+<area shape="rect" id="Node000001" title="Optional side&#45;channel that lets the real&#45;space Coulomb strain loops also gather the polarization elec..." alt="" coords="755,85,939,125"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="321,5,484,31"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="498,24,610,39,731,62,795,82,794,87,730,67,609,44,497,29"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="323,55,482,95"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="496,79,755,96,754,101,496,84"/>
+<area shape="rect" id="Node000004" title=" " alt="" coords="5,63,188,88"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="202,73,323,73,323,78,202,78"/>
+<area shape="rect" id="Node000005" title=" " alt="" coords="301,121,504,147"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="518,137,621,138,730,130,774,122,775,127,731,135,621,143,518,143"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="305,171,500,196"/>
+<area shape="poly" id="edge5_Node000001_Node000006" title=" " alt="" coords="514,183,620,177,676,170,730,158,773,142,811,123,814,127,775,147,731,163,676,175,620,183,514,189"/>
+</map>

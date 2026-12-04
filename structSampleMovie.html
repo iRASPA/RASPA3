@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -110,12 +110,12 @@ $(document).ready(function(){initNavTree('structSampleMovie.html',''); initResiz
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
-<tr class="memitem:a6c12be32f85f67e138cba1db3a8e69c4" id="r_a6c12be32f85f67e138cba1db3a8e69c4"><td class="memItemLeft" align="right" valign="top"><a id="a6c12be32f85f67e138cba1db3a8e69c4" name="a6c12be32f85f67e138cba1db3a8e69c4"></a>
-&#160;</td><td class="memItemRight" valign="bottom"><b>SampleMovie</b> (std::size_t systemId, std::size_t sampleEvery, bool restrictToBox)</td></tr>
-<tr class="separator:a6c12be32f85f67e138cba1db3a8e69c4"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a1c2cfd32019100044c3e53081ec713cb" id="r_a1c2cfd32019100044c3e53081ec713cb"><td class="memItemLeft" align="right" valign="top"><a id="a1c2cfd32019100044c3e53081ec713cb" name="a1c2cfd32019100044c3e53081ec713cb"></a>
-void&#160;</td><td class="memItemRight" valign="bottom"><b>update</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::size_t systemId, const <a class="el" href="structSimulationBox.html">SimulationBox</a> simulationBox, const std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; atomData, const std::vector&lt; <a class="el" href="structComponent.html">Component</a> &gt; &amp;components, const std::vector&lt; std::size_t &gt; &amp;numberOfMoleculesPerComponent, std::size_t currentCycle)</td></tr>
-<tr class="separator:a1c2cfd32019100044c3e53081ec713cb"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a252de6e590502039660730f99593127d" id="r_a252de6e590502039660730f99593127d"><td class="memItemLeft" align="right" valign="top"><a id="a252de6e590502039660730f99593127d" name="a252de6e590502039660730f99593127d"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>SampleMovie</b> (std::size_t systemId, std::size_t sampleEvery, bool restrictToBox, std::optional&lt; std::string &gt; tag)</td></tr>
+<tr class="separator:a252de6e590502039660730f99593127d"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:afeacae1448867e6a38a5dd69e3c8fadf" id="r_afeacae1448867e6a38a5dd69e3c8fadf"><td class="memItemLeft" align="right" valign="top"><a id="afeacae1448867e6a38a5dd69e3c8fadf" name="afeacae1448867e6a38a5dd69e3c8fadf"></a>
+void&#160;</td><td class="memItemRight" valign="bottom"><b>update</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, std::size_t systemId, const <a class="el" href="structSimulationBox.html">SimulationBox</a> simulationBox, const std::span&lt; <a class="el" href="structAtom.html">Atom</a> &gt; atomData, const std::vector&lt; <a class="el" href="structComponent.html">Component</a> &gt; &amp;components, const std::vector&lt; std::size_t &gt; &amp;numberOfMoleculesPerComponent, std::size_t currentCycle, std::span&lt; const <a class="el" href="structAtom.html">Atom</a> &gt; frameworkAtoms={})</td></tr>
+<tr class="separator:afeacae1448867e6a38a5dd69e3c8fadf"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-attribs" name="pub-attribs"></a>
 Public Attributes</h2></td></tr>
@@ -126,8 +126,11 @@ std::uint64_t&#160;</td><td class="memItemRight" valign="bottom"><b>versionNumbe
 std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>sampleEvery</b> {10}</td></tr>
 <tr class="separator:a65fcfc49705e7bb6290deabc33f68a50"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a82ea4e8494d763891cefe6f4bc3ad27e" id="r_a82ea4e8494d763891cefe6f4bc3ad27e"><td class="memItemLeft" align="right" valign="top"><a id="a82ea4e8494d763891cefe6f4bc3ad27e" name="a82ea4e8494d763891cefe6f4bc3ad27e"></a>
-bool&#160;</td><td class="memItemRight" valign="bottom"><b>restrictToBox</b></td></tr>
+bool&#160;</td><td class="memItemRight" valign="bottom"><b>restrictToBox</b> {false}</td></tr>
 <tr class="separator:a82ea4e8494d763891cefe6f4bc3ad27e"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a097abc297d02fc6f7bd964c4e99ddcf1" id="r_a097abc297d02fc6f7bd964c4e99ddcf1"><td class="memItemLeft" align="right" valign="top"><a id="a097abc297d02fc6f7bd964c4e99ddcf1" name="a097abc297d02fc6f7bd964c4e99ddcf1"></a>
+std::optional&lt; std::string &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>tag</b> {}</td></tr>
+<tr class="separator:a097abc297d02fc6f7bd964c4e99ddcf1"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a211391dd982a97954f532d03657b5b33" id="r_a211391dd982a97954f532d03657b5b33"><td class="memItemLeft" align="right" valign="top"><a id="a211391dd982a97954f532d03657b5b33" name="a211391dd982a97954f532d03657b5b33"></a>
 int&#160;</td><td class="memItemRight" valign="bottom"><b>modelNumber</b> {1}</td></tr>
 <tr class="separator:a211391dd982a97954f532d03657b5b33"><td class="memSeparator" colspan="2">&#160;</td></tr>

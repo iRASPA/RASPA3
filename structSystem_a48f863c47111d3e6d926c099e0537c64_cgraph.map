@@ -1,0 +1,15 @@
+<map id="System::decoupledWeight" name="System::decoupledWeight">
+<area shape="rect" id="Node000001" title=" " alt="" coords="5,70,196,95"/>
+<area shape="rect" id="Node000002" href="$structSystem.html#a5b7a7d77d9b4ac43f1484d4e80a4f519" title=" " alt="" coords="247,5,465,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="157,67,253,46,254,51,159,73"/>
+<area shape="rect" id="Node000004" href="$structSystem.html#af3f1d03dffd98f2c4402f82dc2189b03" title=" " alt="" coords="244,70,468,95"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="196,80,230,80,230,85,196,85"/>
+<area shape="rect" id="Node000007" href="$structSystem.html#a732e695ebead377175f1362808d05d83" title=" " alt="" coords="266,119,446,145"/>
+<area shape="poly" id="edge6_Node000001_Node000007" title=" " alt="" coords="168,93,277,114,276,119,167,98"/>
+<area shape="rect" id="Node000003" href="$structSystem.html#a2dedf2bb4c096cd86e5522fd4339bad7" title="Whether this box holds the serial Gibbs CFCMC fractional molecule of &#39;componentId&#39; (true without an e..." alt="" coords="516,5,739,45"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="465,23,502,23,502,28,465,28"/>
+<area shape="rect" id="Node000005" href="$structSystem.html#a60855823dd9b1040db139552b2c7f530" title=" " alt="" coords="548,70,707,95"/>
+<area shape="poly" id="edge4_Node000004_Node000005" title=" " alt="" coords="468,80,534,80,534,85,468,85"/>
+<area shape="rect" id="Node000006" href="$structSystem.html#a2dfc7661357391b34b7ac570f36e7c3e" title=" " alt="" coords="787,70,979,95"/>
+<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="707,80,773,80,773,85,707,85"/>
+</map>

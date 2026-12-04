@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -105,7 +105,7 @@ $(document).ready(function(){initNavTree('restart.html',''); initResizable(); })
 <div class="textblock"><h1>Writing restart-files</h1>
 <p>Restart-files are automatically written (and updated every 5000 cycles). Consider for example the following Gibbs-ensemble simulation </p><div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 25000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 25000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 10000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -135,7 +135,7 @@ $(document).ready(function(){initNavTree('restart.html',''); initResizable(); })
 <div class="line">      &quot;TranslationProbability&quot; : 0.5,</div>
 <div class="line">      &quot;RotationProbability&quot; : 0.5,</div>
 <div class="line">      &quot;ReinsertionProbability&quot; : 0.5,</div>
-<div class="line">      &quot;GibbsSwapProbability&quot; : 1.0,</div>
+<div class="line">      &quot;GibbsSwapCBMCProbability&quot; : 1.0,</div>
 <div class="line">      &quot;CreateNumberOfMolecules&quot; : [256, 256]</div>
 <div class="line">    }</div>
 <div class="line">  ]</div>
@@ -165,11 +165,10 @@ $(document).ready(function(){initNavTree('restart.html',''); initResizable(); })
 <div class="line">    &quot;length-c&quot;: 31.881622110825266</div>
 <div class="line">  }</div>
 <div class="line">}</div>
-</div><!-- fragment --><p> So, the component-name as the key, and the value is an array of positions, and information on the simulation-box (during NPT or Gibbs the box changes). CO<sub>2</sub> molecules are usually modeled as <code>rigid</code> and implemented using quaternions. </p><div class="fragment"><div class="line">{</div>
+</div><!-- fragment --><p> So, the component-name as the key, and the value is an array of positions, and information on the simulation-box (during NPT or Gibbs the box changes). A file written by hand or by a converter may also hold <code>"Velocities"</code>: an object with, per component-name, a velocity in Å/ps for every position, in the same order. Molecular dynamics starts the molecules read from the file with these velocities; the restart-files <code>RASPA</code> writes hold positions only. CO<sub>2</sub> molecules are usually modeled as <code>rigid</code> and implemented using quaternions. </p><div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;CriticalTemperature&quot;: 304.1282,</div>
 <div class="line">  &quot;CriticalPressure&quot;: 7377300.0,</div>
 <div class="line">  &quot;AcentricFactor&quot;: 0.22394,</div>
-<div class="line">  &quot;Type&quot;: &quot;rigid&quot;,</div>
 <div class="line">  &quot;pseudoAtoms&quot;: [</div>
 <div class="line">    [&quot;O_co2&quot;, [0.0, 0.0, 1.149]],</div>
 <div class="line">    [&quot;C_co2&quot;, [0.0, 0.0, 0.0]],</div>
@@ -179,7 +178,7 @@ $(document).ready(function(){initNavTree('restart.html',''); initResizable(); })
 </div><!-- fragment --><p> The quaternions are computed from the positions using singular-value decompositions. The advantage is that, even when the positions are input by hand and do not satisfy the rigid constraints, an optimal mapping or best fit is obtained. For output restart-files, reading these in, should result in the exact same positions and energies.</p>
 <div class="fragment"><div class="line">{</div>
 <div class="line">  &quot;SimulationType&quot; : &quot;MonteCarlo&quot;,</div>
-<div class="line">  &quot;NumberOfCycles&quot; : 25000,</div>
+<div class="line">  &quot;NumberOfProductionCycles&quot; : 25000,</div>
 <div class="line">  &quot;NumberOfInitializationCycles&quot; : 1000,</div>
 <div class="line">  &quot;PrintEvery&quot; : 1000,</div>
 <div class="line"> </div>
@@ -211,7 +210,7 @@ $(document).ready(function(){initNavTree('restart.html',''); initResizable(); })
 <div class="line">      &quot;TranslationProbability&quot; : 0.5,</div>
 <div class="line">      &quot;RotationProbability&quot; : 0.5,</div>
 <div class="line">      &quot;ReinsertionProbability&quot; : 0.5,</div>
-<div class="line">      &quot;GibbsSwapProbability&quot; : 1.0,</div>
+<div class="line">      &quot;GibbsSwapCBMCProbability&quot; : 1.0,</div>
 <div class="line">      &quot;CreateNumberOfMolecules&quot; : [0, 0]</div>
 <div class="line">    }</div>
 <div class="line">  ]</div>

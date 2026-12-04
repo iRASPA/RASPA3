@@ -1,7 +1,11 @@
 var structMCMoveCpuTime =
 [
+    [ "ConstTimingRowRef", "structMCMoveCpuTime_1_1ConstTimingRowRef.html", null ],
+    [ "TimingRowRef", "structMCMoveCpuTime_1_1TimingRowRef.html", null ],
+    [ "TimingRow", "structMCMoveCpuTime.html#a0db26a9987d670ed22786c223ddaee3d", null ],
     [ "MCMoveCpuTime", "structMCMoveCpuTime.html#aee1fbf32e831ccda6bf8ee1bd4bc2bdd", null ],
     [ "clearTimingStatistics", "structMCMoveCpuTime.html#a6926ecb53802e176874c33878f49ddc1", null ],
+    [ "countPairedMovesOnce", "structMCMoveCpuTime.html#a40bc6cf67da09d1d586621275699924a", null ],
     [ "jsonComponentMCMoveCPUTimeStatistics", "structMCMoveCpuTime.html#ab0dde75a54eed645bdd547cb1482a00e", null ],
     [ "jsonOverallMCMoveCPUTimeStatistics", "structMCMoveCpuTime.html#a5fe593548d3b8db2f767ef0462ecdfb5", null ],
     [ "jsonSystemMCMoveCPUTimeStatistics", "structMCMoveCpuTime.html#a1d4a2d9fb860c2cf93a0fe106aa3e71b", null ],
@@ -16,5 +20,6 @@ var structMCMoveCpuTime =
     [ "pressureRestTime", "structMCMoveCpuTime.html#add829842185541c1bb7ac3c2ea801ffc", null ],
     [ "pressureTailTime", "structMCMoveCpuTime.html#a7dac62851d261777b48052b9464e2856", null ],
     [ "propertySampling", "structMCMoveCpuTime.html#a1db5bfd79186edf851b6b3f67d729b84", null ],
+    [ "timingMap", "structMCMoveCpuTime.html#adbfd02b2e0208ec6540548287c8cc4ba", null ],
     [ "versionNumber", "structMCMoveCpuTime.html#a0030f19522a2a164aaa19b0551a91ef9", null ]
 ];

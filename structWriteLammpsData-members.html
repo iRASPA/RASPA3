@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -110,7 +110,7 @@ $(document).ready(function(){initNavTree('structWriteLammpsData.html',''); initR
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>operator&gt;&gt;</b> (defined in <a class="el" href="structWriteLammpsData.html">WriteLammpsData</a>)</td><td class="entry"><a class="el" href="structWriteLammpsData.html">WriteLammpsData</a></td><td class="entry"><span class="mlabel">friend</span></td></tr>
   <tr class="odd"><td class="entry"><a class="el" href="structWriteLammpsData.html#a3adf79be87628ede09d5fe976d43576e">sampleEvery</a></td><td class="entry"><a class="el" href="structWriteLammpsData.html">WriteLammpsData</a></td><td class="entry"></td></tr>
   <tr class="even"><td class="entry"><a class="el" href="structWriteLammpsData.html#a925d53c25dbfcc9df151c22f2d55c695">systemId</a></td><td class="entry"><a class="el" href="structWriteLammpsData.html">WriteLammpsData</a></td><td class="entry"></td></tr>
-  <tr class="odd"><td class="entry"><a class="el" href="structWriteLammpsData.html#a238cb9efccc471c86f0fcbe2eb309542">update</a>(std::size_t currentCycle, std::span&lt; const Component &gt; components, std::span&lt; const Atom &gt; atomData, std::span&lt; const Molecule &gt; moleculeData, const SimulationBox simulationBox, const ForceField forceField, std::vector&lt; std::size_t &gt; numberOfIntegerMoleculesPerComponent, std::optional&lt; Framework &gt; framework)</td><td class="entry"><a class="el" href="structWriteLammpsData.html">WriteLammpsData</a></td><td class="entry"></td></tr>
+  <tr class="odd"><td class="entry"><a class="el" href="structWriteLammpsData.html#a59acd6ddcc8f6479daf58a27d4846703">update</a>(std::size_t systemId, std::size_t currentCycle, std::span&lt; const Component &gt; components, std::span&lt; const Atom &gt; atomData, std::span&lt; const std::uint32_t &gt; atomTags, std::span&lt; const AtomDynamics &gt; atomDynamics, std::span&lt; const Molecule &gt; moleculeData, std::span&lt; const GroupState &gt; groupData, std::span&lt; const GroupState &gt; frameworkGroupData, const SimulationBox simulationBox, const ForceField forceField, std::vector&lt; std::size_t &gt; numberOfIntegerMoleculesPerComponent, std::optional&lt; Framework &gt; framework, const PolymerLinkTable *polymerLinks=nullptr)</td><td class="entry"><a class="el" href="structWriteLammpsData.html">WriteLammpsData</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>versionNumber</b> (defined in <a class="el" href="structWriteLammpsData.html">WriteLammpsData</a>)</td><td class="entry"><a class="el" href="structWriteLammpsData.html">WriteLammpsData</a></td><td class="entry"></td></tr>
   <tr bgcolor="#f0f0f0" class="odd"><td class="entry"><b>WriteLammpsData</b>() (defined in <a class="el" href="structWriteLammpsData.html">WriteLammpsData</a>)</td><td class="entry"><a class="el" href="structWriteLammpsData.html">WriteLammpsData</a></td><td class="entry"><span class="mlabel">inline</span></td></tr>
   <tr bgcolor="#f0f0f0" class="even"><td class="entry"><b>WriteLammpsData</b>(std::size_t systemId, std::size_t sampleEvery) (defined in <a class="el" href="structWriteLammpsData.html">WriteLammpsData</a>)</td><td class="entry"><a class="el" href="structWriteLammpsData.html">WriteLammpsData</a></td><td class="entry"></td></tr>

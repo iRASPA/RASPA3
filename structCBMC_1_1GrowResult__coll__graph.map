@@ -1,0 +1,13 @@
+<map id="CBMC::GrowResult" name="CBMC::GrowResult">
+<area shape="rect" id="Node000001" title="Result of growing a molecule (or the remainder of a molecule) with CBMC or recoil growth." alt="" coords="117,225,261,251"/>
+<area shape="rect" id="Node000002" href="$structMolecule.html" title=" " alt="" coords="5,137,87,163"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="73,168,119,199,165,223,162,227,117,204,70,173"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="111,137,267,163"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="191,177,191,225,186,225,186,177"/>
+<area shape="rect" id="Node000004" href="$structAtom.html" title="Represents an atom in the simulation system." alt="" coords="151,13,208,38"/>
+<area shape="poly" id="edge3_Node000003_Node000004" title=" " alt="" coords="184,52,190,137,185,137,179,52"/>
+<area shape="rect" id="Node000005" href="$structRunningEnergy.html" title="Accumulates energy components during simulation." alt="" coords="302,137,422,163"/>
+<area shape="poly" id="edge4_Node000001_Node000005" title=" " alt="" coords="328,171,213,227,211,223,325,166"/>
+<area shape="rect" id="Node000006" title=" " alt="" coords="232,5,532,45"/>
+<area shape="poly" id="edge5_Node000005_Node000006" title=" " alt="" coords="379,59,367,138,361,137,374,59"/>
+</map>

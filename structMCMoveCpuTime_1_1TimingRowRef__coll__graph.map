@@ -1,0 +1,7 @@
+<map id="MCMoveCpuTime::TimingRowRef" name="MCMoveCpuTime::TimingRowRef">
+<area shape="rect" id="Node000001" title="Lightweight views returned by operator[] so call sites can write cputime[move][Move::Timing::X]." alt="" coords="5,181,245,207"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="64,93,187,119"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="128,133,128,181,123,181,123,133"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="106,5,145,31"/>
+<area shape="poly" id="edge2_Node000002_Node000003" title=" " alt="" coords="128,45,128,93,123,93,123,45"/>
+</map>

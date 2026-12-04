@@ -1,4 +1,5 @@
 var module_property__widom =
 [
-    [ "PropertyWidom", "structPropertyWidom.html", null ]
+    [ "WidomData", "structWidomData.html", null ],
+    [ "PropertyWidom", "structPropertyWidom.html", "structPropertyWidom" ]
 ];

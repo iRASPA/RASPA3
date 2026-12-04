@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -107,12 +107,28 @@ $(document).ready(function(){initNavTree('structBanVlugtPoreSizeDistribution.htm
   <div class="headertitle"><div class="title">BanVlugtPoreSizeDistribution Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_pore__size__distribution__ban__vlugt.html">pore_size_distribution_ban_vlugt</a></div></div></div>
 </div><!--header-->
 <div class="contents">
+<div class="dynheader">
+Collaboration diagram for BanVlugtPoreSizeDistribution:</div>
+<div class="dyncontent">
+<div class="center"><img src="structBanVlugtPoreSizeDistribution__coll__graph.png" border="0" usemap="#aBanVlugtPoreSizeDistribution_coll__map" alt="Collaboration graph"/></div>
+<map name="aBanVlugtPoreSizeDistribution_coll__map" id="aBanVlugtPoreSizeDistribution_coll__map">
+<area shape="rect" title=" " alt="" coords="5,93,219,119"/>
+<area shape="rect" title=" " alt="" coords="37,5,187,31"/>
+<area shape="poly" title=" " alt="" coords="115,45,115,93,109,93,109,45"/>
+</map>
+<center><span class="legend">[<a target="top" href="graph_legend.html">legend</a>]</span></center></div>
 <table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-methods" name="pub-methods"></a>
 Public Member Functions</h2></td></tr>
 <tr class="memitem:ab94ad19ee26eb51723c5364273afa563" id="r_ab94ad19ee26eb51723c5364273afa563"><td class="memItemLeft" align="right" valign="top"><a id="ab94ad19ee26eb51723c5364273afa563" name="ab94ad19ee26eb51723c5364273afa563"></a>
 &#160;</td><td class="memItemRight" valign="bottom"><b>BanVlugtPoreSizeDistribution</b> (uint3 grid_size)</td></tr>
 <tr class="separator:ab94ad19ee26eb51723c5364273afa563"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a83440852bdc88d490a4040aa95e26e21" id="r_a83440852bdc88d490a4040aa95e26e21"><td class="memItemLeft" align="right" valign="top"><a id="a83440852bdc88d490a4040aa95e26e21" name="a83440852bdc88d490a4040aa95e26e21"></a>
+&#160;</td><td class="memItemRight" valign="bottom"><b>BanVlugtPoreSizeDistribution</b> (const <a class="el" href="structBanVlugtPoreSizeDistribution.html">BanVlugtPoreSizeDistribution</a> &amp;)=delete</td></tr>
+<tr class="separator:a83440852bdc88d490a4040aa95e26e21"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ae73d28880e4bf5593b43791ee2d71f17" id="r_ae73d28880e4bf5593b43791ee2d71f17"><td class="memItemLeft" align="right" valign="top"><a id="ae73d28880e4bf5593b43791ee2d71f17" name="ae73d28880e4bf5593b43791ee2d71f17"></a>
+<a class="el" href="structBanVlugtPoreSizeDistribution.html">BanVlugtPoreSizeDistribution</a> &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator=</b> (const <a class="el" href="structBanVlugtPoreSizeDistribution.html">BanVlugtPoreSizeDistribution</a> &amp;)=delete</td></tr>
+<tr class="separator:ae73d28880e4bf5593b43791ee2d71f17"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a9525e78bd9a3c05d305dd826c70aab5b" id="r_a9525e78bd9a3c05d305dd826c70aab5b"><td class="memItemLeft" align="right" valign="top"><a id="a9525e78bd9a3c05d305dd826c70aab5b" name="a9525e78bd9a3c05d305dd826c70aab5b"></a>
 void&#160;</td><td class="memItemRight" valign="bottom"><b>run</b> (const <a class="el" href="structForceField.html">ForceField</a> &amp;forceField, const <a class="el" href="structFramework.html">Framework</a> &amp;framework)</td></tr>
 <tr class="separator:a9525e78bd9a3c05d305dd826c70aab5b"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -122,14 +138,17 @@ Public Attributes</h2></td></tr>
 <tr class="memitem:a6ea869b9976be1163cabad4ae0e81a3a" id="r_a6ea869b9976be1163cabad4ae0e81a3a"><td class="memItemLeft" align="right" valign="top"><a id="a6ea869b9976be1163cabad4ae0e81a3a" name="a6ea869b9976be1163cabad4ae0e81a3a"></a>
 uint3&#160;</td><td class="memItemRight" valign="bottom"><b>grid_size</b></td></tr>
 <tr class="separator:a6ea869b9976be1163cabad4ae0e81a3a"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a51236fdcad5b6efbe36ff3e496d29d46" id="r_a51236fdcad5b6efbe36ff3e496d29d46"><td class="memItemLeft" align="right" valign="top"><a id="a51236fdcad5b6efbe36ff3e496d29d46" name="a51236fdcad5b6efbe36ff3e496d29d46"></a>
+std::vector&lt; float &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>poreSizes</b></td></tr>
+<tr class="separator:a51236fdcad5b6efbe36ff3e496d29d46"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a76d562a33db32f49967c52c60d6ed566" id="r_a76d562a33db32f49967c52c60d6ed566"><td class="memItemLeft" align="right" valign="top"><a id="a76d562a33db32f49967c52c60d6ed566" name="a76d562a33db32f49967c52c60d6ed566"></a>
-cl_program&#160;</td><td class="memItemRight" valign="bottom"><b>PSDProgram</b></td></tr>
+cl_program&#160;</td><td class="memItemRight" valign="bottom"><b>PSDProgram</b> {nullptr}</td></tr>
 <tr class="separator:a76d562a33db32f49967c52c60d6ed566"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a637e6e6a05b7b87a91ecae13592c12e9" id="r_a637e6e6a05b7b87a91ecae13592c12e9"><td class="memItemLeft" align="right" valign="top"><a id="a637e6e6a05b7b87a91ecae13592c12e9" name="a637e6e6a05b7b87a91ecae13592c12e9"></a>
-cl_kernel&#160;</td><td class="memItemRight" valign="bottom"><b>PSDKernel</b></td></tr>
+cl_kernel&#160;</td><td class="memItemRight" valign="bottom"><b>PSDKernel</b> {nullptr}</td></tr>
 <tr class="separator:a637e6e6a05b7b87a91ecae13592c12e9"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a8151876eee2437bf847ec4d520fa386d" id="r_a8151876eee2437bf847ec4d520fa386d"><td class="memItemLeft" align="right" valign="top"><a id="a8151876eee2437bf847ec4d520fa386d" name="a8151876eee2437bf847ec4d520fa386d"></a>
-size_t&#160;</td><td class="memItemRight" valign="bottom"><b>PSDWorkGroupSize</b></td></tr>
+size_t&#160;</td><td class="memItemRight" valign="bottom"><b>PSDWorkGroupSize</b> {}</td></tr>
 <tr class="separator:a8151876eee2437bf847ec4d520fa386d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="pub-static-attribs" name="pub-static-attribs"></a>
@@ -139,7 +158,7 @@ static const char *&#160;</td><td class="memItemRight" valign="bottom"><b>PSDKer
 <tr class="separator:ac746e5aa91c26d4892fdc00abff88293"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <hr/>The documentation for this struct was generated from the following file:<ul>
-<li>src/raspakit/structure_properties/grid_opencl/<b>pore_size_distribution_ban_vlugt.ixx</b></li>
+<li>src/raspakit/properties/<b>pore_size_distribution_ban_vlugt.ixx</b></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

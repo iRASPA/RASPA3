@@ -1,4 +1,4 @@
 var module_property__msd =
 [
-    [ "PropertyMeanSquaredDisplacement", "structPropertyMeanSquaredDisplacement.html", null ]
+    [ "PropertyMeanSquaredDisplacement", "structPropertyMeanSquaredDisplacement.html", "structPropertyMeanSquaredDisplacement" ]
 ];

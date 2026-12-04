@@ -1,4 +1,21 @@
 var searchData=
 [
-  ['lengths_0',['lengths',['../structSimulationBox.html#a029df5e2f20431bb04be4f7dcc400f55',1,'SimulationBox']]]
+  ['jsonaveragesrosenbluthweightstatistics_0',['jsonAveragesRosenbluthWeightStatistics',['../structPropertyWidom.html#a3c58446cec44a003393575c15c99db61',1,'PropertyWidom']]],
+  ['jsonaveragesstatistics_1',['jsonAveragesStatistics',['../structPropertyLoading.html#a02693e75141e85b8bbb2fc9173a4ef3c',1,'PropertyLoading']]],
+  ['jsonbrokenbonds_2',['jsonBrokenBonds',['../structPolymerLinkTable.html#aa51e738e8166c4a1826a42619c1e15da',1,'PolymerLinkTable']]],
+  ['jsoncomponentmcmovecputimestatistics_3',['jsonComponentMCMoveCPUTimeStatistics',['../structMCMoveCpuTime.html#ab0dde75a54eed645bdd547cb1482a00e',1,'MCMoveCpuTime']]],
+  ['jsonforcefieldstatus_4',['jsonForceFieldStatus',['../structForceField.html#adb501d2e5648589aca8d3ff046479552',1,'ForceField']]],
+  ['jsongroupcounts_5',['jsonGroupCounts',['../structPolymerLinkTable.html#a5377f01926e0d2c706931bb2ca3daabe',1,'PolymerLinkTable']]],
+  ['jsonmc_6',['jsonMC',['../structRunningEnergy.html#a72cda46f52be0795fe083d181ca4ea41',1,'RunningEnergy']]],
+  ['jsonmd_7',['jsonMD',['../structRunningEnergy.html#a1e46d5db532a67063ea5fc5e579d8aa2',1,'RunningEnergy']]],
+  ['jsonoverallmcmovecputimestatistics_8',['jsonOverallMCMoveCPUTimeStatistics',['../structMCMoveCpuTime.html#a5fe593548d3b8db2f767ef0462ecdfb5',1,'MCMoveCpuTime']]],
+  ['jsonpseudoatomstatus_9',['jsonPseudoAtomStatus',['../structForceField.html#a0651c97f845e566888c8df277a183336',1,'ForceField']]],
+  ['jsonradicalid_10',['jsonRadicalId',['../structPolymerLinkTable.html#add623e28ed51c19db2284ebd8e9cbe60',1,'PolymerLinkTable']]],
+  ['jsonradicals_11',['jsonRadicals',['../structPolymerLinkTable.html#a3935d2bfd1d01a90ce91686ebe6afc11',1,'PolymerLinkTable']]],
+  ['jsonstatistics_12',['jsonStatistics',['../structReplicaRoundTrips.html#a79c48c16513a4df2af5074543eca0005',1,'ReplicaRoundTrips']]],
+  ['jsonstatus_13',['jsonstatus',['../structComponent.html#a1f397ff72c70880b66625e93114e464a',1,'Component::jsonStatus()'],['../structFramework.html#a9010afb68992da3d1af28c9d001f3b86',1,'Framework::jsonStatus()'],['../structReaction.html#a6b8a151c6db325b520f7fa320f0324d3',1,'Reaction::jsonStatus()'],['../structReactions.html#a55628fd3514e9fde97fa31d49b7258c3',1,'Reactions::jsonStatus()'],['../structSimulationBox.html#a2ccfa6e959d5444c851083417c3baa26',1,'SimulationBox::jsonStatus()']]],
+  ['jsonstitchedthermodynamicintegration_14',['jsonStitchedThermodynamicIntegration',['../structParallelThermodynamicIntegration.html#a4f2e8bb4c98c059ba11d510493ad6cc0',1,'ParallelThermodynamicIntegration']]],
+  ['jsonsystemmcmovecputimestatistics_15',['jsonSystemMCMoveCPUTimeStatistics',['../structMCMoveCpuTime.html#a1d4a2d9fb860c2cf93a0fe106aa3e71b',1,'MCMoveCpuTime']]],
+  ['jsonthermodynamicintegrationpoint_16',['jsonThermodynamicIntegrationPoint',['../structThermodynamicIntegration.html#ac85c58f8f49a74c6e06dc73fa2f52299',1,'ThermodynamicIntegration']]],
+  ['jsontopology_17',['jsonTopology',['../structPolymerLinkTable.html#a174847028563a146ce62a5e949c66250',1,'PolymerLinkTable']]]
 ];

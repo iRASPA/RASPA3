@@ -1,0 +1,5 @@
+<map id="VDWParameters::scaleEnergy" name="VDWParameters::scaleEnergy">
+<area shape="rect" id="Node000001" title="Multiplies every parameter with units of energy by &#39;factor&#39; (solute tempering)." alt="" coords="5,13,220,38"/>
+<area shape="rect" id="Node000002" href="$structVDWParameters.html#adc6df5650819797d75e9382e7cc57f5e" title="Returns the parameter metadata (count and unit conversion mask) for a potential type." alt="" coords="268,5,472,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="220,23,255,23,255,28,220,28"/>
+</map>

@@ -1,0 +1,9 @@
+<map id="SimulationBox::perpendicularWidths" name="SimulationBox::perpendicularWidths">
+<area shape="rect" id="Node000001" title="Calculates the perpendicular widths of the simulation box." alt="" coords="283,63,497,103"/>
+<area shape="rect" id="Node000002" href="$structSimulationBox.html#a43b471c718aa859e88bc5e5fd6a9e8bf" title=" " alt="" coords="5,5,235,45"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="281,62,214,48,215,43,282,57"/>
+<area shape="rect" id="Node000003" href="$structSystem.html#a97ed15b2eea8774b9eb94de2bad15861" title=" " alt="" coords="21,70,219,95"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="269,85,219,85,219,80,269,80"/>
+<area shape="rect" id="Node000004" href="$structSimulationBox.html#a7cb0558ca890865ca4b4d290682a424f" title=" " alt="" coords="11,120,229,160"/>
+<area shape="poly" id="edge3_Node000001_Node000004" title=" " alt="" coords="282,108,215,123,214,117,281,103"/>
+</map>

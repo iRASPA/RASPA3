@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -104,7 +104,7 @@ $(document).ready(function(){initNavTree('structEnthalpyOfAdsorptionData.html','
 <a href="#pub-attribs">Public Attributes</a> &#124;
 <a href="#friends">Friends</a> &#124;
 <a href="structEnthalpyOfAdsorptionData-members.html">List of all members</a>  </div>
-  <div class="headertitle"><div class="title">EnthalpyOfAdsorptionData Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_enthalpy__of__adsorption__data.html">enthalpy_of_adsorption_data</a></div></div></div>
+  <div class="headertitle"><div class="title">EnthalpyOfAdsorptionData Struct Reference<span class="mlabels"><span class="mlabel">export</span></span><div class="ingroups">module <a class="el" href="module_property__enthalpy.html">property_enthalpy</a></div></div></div>
 </div><!--header-->
 <div class="contents">
 <div class="dynheader">
@@ -144,6 +144,8 @@ std::size_t&#160;</td><td class="memItemRight" valign="bottom"><b>size</b></td><
 <tr class="memitem:a160c934fd46426af36b11fa1864cb342" id="r_a160c934fd46426af36b11fa1864cb342"><td class="memItemLeft" align="right" valign="top"><a id="a160c934fd46426af36b11fa1864cb342" name="a160c934fd46426af36b11fa1864cb342"></a>
 std::vector&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><b>values</b></td></tr>
 <tr class="separator:a160c934fd46426af36b11fa1864cb342"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:a45a2fdfb6e6b686d2e5310524a867ac4" id="r_a45a2fdfb6e6b686d2e5310524a867ac4"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structEnthalpyOfAdsorptionData.html#a45a2fdfb6e6b686d2e5310524a867ac4">defined</a> {true}</td></tr>
+<tr class="separator:a45a2fdfb6e6b686d2e5310524a867ac4"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="friends" name="friends"></a>
 Friends</h2></td></tr>
@@ -154,8 +156,24 @@ Archive&lt; std::ofstream &gt; &amp;&#160;</td><td class="memItemRight" valign="
 Archive&lt; std::ifstream &gt; &amp;&#160;</td><td class="memItemRight" valign="bottom"><b>operator&gt;&gt;</b> (Archive&lt; std::ifstream &gt; &amp;archive, <a class="el" href="structEnthalpyOfAdsorptionData.html">EnthalpyOfAdsorptionData</a> &amp;p)</td></tr>
 <tr class="separator:a9744823c3725c59246a61263f7d5c3a8"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
+<h2 class="groupheader">Member Data Documentation</h2>
+<a id="a45a2fdfb6e6b686d2e5310524a867ac4" name="a45a2fdfb6e6b686d2e5310524a867ac4"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a45a2fdfb6e6b686d2e5310524a867ac4">&#9670;&#160;</a></span>defined</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">bool EnthalpyOfAdsorptionData::defined {true}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>False for a block whose particle-number covariance is singular: it has no enthalpy (the code base is built with fast math, so a not-a-number cannot be tested for; this flag is what marks the block). </p>
+
+</div>
+</div>
 <hr/>The documentation for this struct was generated from the following file:<ul>
-<li>src/raspakit/properties/<b>enthalpy_of_adsorption_data.ixx</b></li>
+<li>src/raspakit/properties/<b>enthalpy.ixx</b></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->

@@ -1,0 +1,7 @@
+<map id="DynamicallyCorrectedTST::TransmissionResult::Hybrid" name="DynamicallyCorrectedTST::TransmissionResult::Hybrid">
+<area shape="rect" id="Node000001" title=" " alt="" coords="417,37,608,92"/>
+<area shape="rect" id="Node000002" title=" " alt="" coords="5,5,251,60"/>
+<area shape="poly" id="edge1_Node000001_Node000002" title=" " alt="" coords="264,41,417,54,417,59,264,47"/>
+<area shape="rect" id="Node000003" title=" " alt="" coords="35,84,221,109"/>
+<area shape="poly" id="edge2_Node000001_Node000003" title=" " alt="" coords="235,86,393,73,417,71,418,76,394,78,235,91"/>
+</map>

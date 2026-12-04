@@ -18,7 +18,7 @@
 <script type="text/javascript" src="search/search.js"></script>
 <script type="text/x-mathjax-config">
 MathJax.Hub.Config({
-  extensions: ["tex2jax.js"],
+  extensions: ["tex2jax.js", "TeX/AMSmath.js", "TeX/AMSsymbols.js"],
   jax: ["input/TeX","output/HTML-CSS"],
 });
 </script>
@@ -34,7 +34,7 @@ MathJax.Hub.Config({
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.0.28</span>
+   <div id="projectname">RASPA3<span id="projectnumber">&#160;3.1.0</span>
    </div>
    <div id="projectbrief">A molecular simulation code for computing adsorption and diffusion in nanoporous materials</div>
   </td>
@@ -102,15 +102,47 @@ $(document).ready(function(){initNavTree('functions_func_b.html',''); initResiza
 <div class="textblock">Here is a list of all documented functions with links to the class documentation for each member:</div>
 
 <h3><a id="index_b" name="index_b"></a>- b -</h3><ul>
-<li>BendBendPotential()&#160;:&#160;<a class="el" href="structBendBendPotential.html#ae1ef19c78dfae630e16f364620d4360c">BendBendPotential</a></li>
+<li>backboneAtoms()&#160;:&#160;<a class="el" href="structComponent.html#a9d58aeff7f76b7155829c23dacd4031f">Component</a></li>
+<li>barrierSlabBegin()&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy.html#a530cc8ede739f343db405a0ccc03a8d8">DynamicallyCorrectedTSTFreeEnergy</a></li>
+<li>beadThermalSpeed()&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTSTFreeEnergy.html#a983c207475072b022bb03e6e69789d98">DynamicallyCorrectedTSTFreeEnergy</a></li>
+<li>beforeStep()&#160;:&#160;<a class="el" href="structPolymerization.html#a195a63a41210a3eb5b80688d75aee6ce">Polymerization</a></li>
+<li>beginFill()&#160;:&#160;<a class="el" href="structEwaldStructureFactor.html#adf9c5d3a33b0f2637cfb642bd1349e0a">EwaldStructureFactor</a></li>
+<li>beginInfluenceFunction()&#160;:&#160;<a class="el" href="classPPPM.html#aff20e014d02f98cb5d7a7a2c7224d88b">PPPM</a></li>
+<li>BendBendPotential()&#160;:&#160;<a class="el" href="structBendBendPotential.html#a4b53b6e1dbc072510db7c7a3127bd1fa">BendBendPotential</a></li>
 <li>BendPotential()&#160;:&#160;<a class="el" href="structBendPotential.html#ae43185f779e15af4f98c8517835b51f3">BendPotential</a></li>
+<li>bendStrain()&#160;:&#160;<a class="el" href="structPolymerTemplates.html#abd66b8157eef1da9a06085ee9b19c8d1">PolymerTemplates</a></li>
 <li>BendTorsionPotential()&#160;:&#160;<a class="el" href="structBendTorsionPotential.html#ae266c59592f56b1e304d068448f9a80b">BendTorsionPotential</a></li>
 <li>biasFactor()&#160;:&#160;<a class="el" href="structTransitionMatrix.html#adf1c483cd55a538200ae27566db1635e">TransitionMatrix</a></li>
-<li>BlockErrorEstimation()&#160;:&#160;<a class="el" href="structBlockErrorEstimation.html#af9d9ff767d753b3da316fd05e92ba478">BlockErrorEstimation</a></li>
-<li>BondBendPotential()&#160;:&#160;<a class="el" href="structBondBendPotential.html#aa42f0b94ad72ae1e9cf20a6e8e01f6c2">BondBendPotential</a></li>
+<li>bin()&#160;:&#160;<a class="el" href="structCellList.html#a28a0ea3696fbb7b21070eb8d460233d1">CellList</a>, <a class="el" href="structDcTSTBarrier.html#a9c9118e7077c0e87bc33d508c87749ee">DcTSTBarrier</a></li>
+<li>binAverages()&#160;:&#160;<a class="el" href="structPropertyLambdaProbabilityHistogram.html#ab978cb8d96ab184e77789d70500ec7ec">PropertyLambdaProbabilityHistogram</a></li>
+<li>binCenter()&#160;:&#160;<a class="el" href="structDcTSTBarrier.html#a3ac71fd62fc6c69a432adac635cdd6f2">DcTSTBarrier</a></li>
+<li>binErrorEstimate()&#160;:&#160;<a class="el" href="structPropertyLambdaProbabilityHistogram.html#a49fee15f0e1bafeb86d428a1fc23cb7d">PropertyLambdaProbabilityHistogram</a></li>
+<li>binOfLambda()&#160;:&#160;<a class="el" href="structPropertyLambdaProbabilityHistogram.html#a5326aa3033996fc54d55ce6dfaaa715e">PropertyLambdaProbabilityHistogram</a></li>
+<li>bins()&#160;:&#160;<a class="el" href="structPropertyEnergyHistogram.html#a592e42538f9554aad7bc288564269ac2">PropertyEnergyHistogram</a></li>
+<li>binWidth()&#160;:&#160;<a class="el" href="structPropertyRadicalWaitingTimes_1_1Histogram.html#a29763ac0634a6ed64bd9bf9831e63027">PropertyRadicalWaitingTimes::Histogram</a></li>
+<li>blockAdsorbedMoleFractions()&#160;:&#160;<a class="el" href="structPropertyEnthalpy.html#a0697a170d3dd32dc1a4be42930d92460">PropertyEnthalpy</a></li>
+<li>BlockErrorEstimation()&#160;:&#160;<a class="el" href="structBlockErrorEstimation.html#a0a5d7806a23daaecf49840492bdaac48">BlockErrorEstimation</a></li>
+<li>blockSampled()&#160;:&#160;<a class="el" href="structPropertyLambdaProbabilityHistogram.html#ae5c74501bdab1277d95ee8333e45561f">PropertyLambdaProbabilityHistogram</a></li>
+<li>blockSampledAtEveryLambda()&#160;:&#160;<a class="el" href="structPropertyLambdaProbabilityHistogram.html#a6d54466a876b4bb28645b46542d454a0">PropertyLambdaProbabilityHistogram</a></li>
+<li>blockTotalEnthalpies()&#160;:&#160;<a class="el" href="structPropertyEnthalpy.html#a49c4aa92c836001599c0b087aadc1b61">PropertyEnthalpy</a></li>
+<li>BondBendPotential()&#160;:&#160;<a class="el" href="structBondBendPotential.html#ad8302dbe7c9e56a36dc0345e59121c78">BondBendPotential</a></li>
 <li>BondBondPotential()&#160;:&#160;<a class="el" href="structBondBondPotential.html#a97f3d3d51736f7d8aba7dea7acef7327">BondBondPotential</a></li>
+<li>bondedPartnersAreNearestImages()&#160;:&#160;<a class="el" href="structFramework.html#a5a0668f2c0c0e695b3704860557ab46c">Framework</a></li>
+<li>bondedPathsAreShorterThanHalfTheCell()&#160;:&#160;<a class="el" href="structFramework.html#a6dd0ece6e93db2757a835c95d935779c">Framework</a></li>
 <li>BondPotential()&#160;:&#160;<a class="el" href="structBondPotential.html#aeb0e351af97d8121ec21b9d629161302">BondPotential</a></li>
 <li>BondTorsionPotential()&#160;:&#160;<a class="el" href="structBondTorsionPotential.html#a245d00b39951655c37cda35f415e6859">BondTorsionPotential</a></li>
+<li>bridgingTopology()&#160;:&#160;<a class="el" href="structComponent.html#a314e7516a52d8476f9d32ebc1558a491">Component</a></li>
+<li>bsplineModuli()&#160;:&#160;<a class="el" href="classPPPM.html#a4edb01f37d6a46e68532710e3f6a9854">PPPM</a></li>
+<li>bsplineWeights()&#160;:&#160;<a class="el" href="classPPPM.html#a71036ce994cfbd9ef806466fd1899f55">PPPM</a></li>
+<li>build()&#160;:&#160;<a class="el" href="structBondedTopology.html#a82be6440dcbc69b111a6d3a07af5ab4c">BondedTopology</a>, <a class="el" href="structDomainDecomposition.html#a7de6054f1d514c4383374d99229b2573">DomainDecomposition</a>, <a class="el" href="structFragmentGraph.html#a8a7b6801851e757f293182f315a4e84a">FragmentGraph</a>, <a class="el" href="structMCCellList.html#a86ab66b7a2355b3e52808856264b7a27">MCCellList</a>, <a class="el" href="structPolymerOverlayTopology.html#abb04ff8efb5984a6ba0cd88942ab9690">PolymerOverlayTopology</a></li>
+<li>buildCommittorTable()&#160;:&#160;<a class="el" href="structDynamicallyCorrectedTST.html#a4f6277ed85b97447b588f0857d8bc068">DynamicallyCorrectedTST</a></li>
+<li>buildConformationReservoirs()&#160;:&#160;<a class="el" href="structSystem.html#a1a0c5f37c34e1ea8e76895d843773288">System</a></li>
+<li>buildDistanceConstraints()&#160;:&#160;<a class="el" href="structComponent.html#a59855d1881651a8920460a74631f9f8f">Component</a></li>
+<li>buildFragmentGraph()&#160;:&#160;<a class="el" href="structComponent.html#a92396ef1c9430b09d0524d9b5a8e4572">Component</a></li>
+<li>buildIntraMolecularNonBondedPairs()&#160;:&#160;<a class="el" href="structComponent.html#a7b86a81fd39f6997184ef1600061aabb">Component</a></li>
+<li>buildLists()&#160;:&#160;<a class="el" href="structCellList.html#a1fab93bcdb4646e21024adce06cbdc62">CellList</a>, <a class="el" href="classClusterPairKernel.html#a4977726417aa905401717dc2379dfc7b">ClusterPairKernel&lt; Real &gt;</a></li>
+<li>buildRecoilReferenceConformations()&#160;:&#160;<a class="el" href="structSystem.html#ac995b677354eebb1cee25623648d3cdb">System</a></li>
+<li>buildSpline()&#160;:&#160;<a class="el" href="structCMAPMap.html#a11aa65d4b360fb043cd4525445a95117">CMAPMap</a></li>
 </ul>
 </div><!-- contents -->
 </div><!-- doc-content -->
