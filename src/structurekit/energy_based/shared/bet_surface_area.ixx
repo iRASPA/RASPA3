@@ -10,6 +10,7 @@ import pair_interactions;
 import blocking_spheres;
 import energy_shared_linear_probe;
 import energy_shared_energy_backend;
+import energy_shared_well_field;
 import energy_shared_well_surface;
 
 // A predicted BET surface area, built from the well surface and the energy-grid Henry coefficient rather
