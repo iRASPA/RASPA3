@@ -37,6 +37,10 @@ set(CPACK_RPM_PACKAGE_DESCRIPTION "Molecular simulation code for adsorption and 
 set(CPACK_RPM_FILE_NAME "RPM-DEFAULT")
 set(CPACK_RPM_PACKAGE_RELEASE_DIST ON)
 set(CPACK_RPM_PACKAGE_RELEASE 1)
+# rpmbuild byte-compiles every installed .py with the Python of the build system and stops on a syntax error:
+# on Red Hat 7 that is Python 2, which does not read the f-strings of the example scripts. The examples are data
+# of the package and not modules to import, so a script that does not compile there must not stop the build.
+set(CPACK_RPM_SPEC_MORE_DEFINE "%define _python_bytecompile_errors_terminate_build 0")
 set(CPACK_RPM_PACKAGE_CONTACT "David Dubbeldam (d.dubbeldam@uva.nl)")
 set(CPACK_RPM_PACKAGE_VENDOR "David Dubbeldam, Sofia Calero, Thijs J.H. Vlugt, R.Q. Snurr")
 set(CPACK_STRIP_FILES ON)
