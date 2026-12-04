@@ -1,5 +1,6 @@
 add_executable(unit_tests_foundationkit
   archive.cpp
+  available_cores.cpp
   units.cpp
   getopt.cpp
   scanner.cpp

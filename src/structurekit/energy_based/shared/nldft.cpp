@@ -6,6 +6,7 @@ module energy_shared_nldft;
 
 import std;
 
+import available_cores;
 import uint3;
 import double3;
 import double3x3;
@@ -21,11 +22,8 @@ namespace
 {
 constexpr double pressureKA3ToPascal = 1.380649e7;  // (K / Å³) × k_B / Å³ in Pa
 
-unsigned nldftWorkerCount()
-{
-  unsigned n = std::thread::hardware_concurrency();
-  return n == 0 ? 1u : n;
-}
+// the cores of the job under a queuing system, not those of the node
+unsigned nldftWorkerCount() { return static_cast<unsigned>(AvailableCores::count()); }
 
 template <typename Body>
 void nldftParallelFor(std::size_t n, unsigned workers, Body &&body)
@@ -637,7 +635,7 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
                  []
                  {
                    fftw_init_threads();
-                   unsigned threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
+                   unsigned threads = std::min(8u, static_cast<unsigned>(AvailableCores::count()));
                    fftw_plan_with_nthreads(static_cast<int>(threads));
                  });
 

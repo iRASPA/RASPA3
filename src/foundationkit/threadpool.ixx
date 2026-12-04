@@ -4,6 +4,8 @@ export module threadpool;
 
 import std;
 
+import available_cores;
+
 // https://github.com/DeveloperPaul123/thread-pool
 namespace ThreadPool
 {
@@ -164,7 +166,9 @@ class ThreadPool
     // the calling thread works too: the pool has one thread fewer than requested. Without any worker (one thread
     // requested, or a single core) the work is done serially instead; this comes before the running-pool check,
     // so that a pool started with more threads switches to serial when one thread is asked for later
-    const std::size_t requested = nthreads > 0 ? nthreads : std::max(1u, std::thread::hardware_concurrency());
+    // with no number asked for: the cores this process may use, which under a queuing system are the cores of
+    // the job and not those of the node
+    const std::size_t requested = nthreads > 0 ? nthreads : AvailableCores::count();
     if (requested <= 1)
     {
       if (!threads_.empty()) stop_workers();
@@ -187,7 +191,6 @@ class ThreadPool
     }
 
     number_of_threads = requested - 1;
-    // number_of_threads =  nthreads > 0 ? nthreads:  std::thread::hardware_concurrency();
     tasks_ = std::deque<task_item>(number_of_threads);
     InitializationFunction init = [](std::size_t) {};
     std::size_t current_id = 0;
