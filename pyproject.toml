@@ -97,6 +97,9 @@ select = "*-manylinux_aarch64"
 
 [tool.cibuildwheel.windows]
 environment = { CMAKE_ARGS = "-GNinja -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake"}
+# OpenCL belongs to the graphics driver of the user and is not bundled, as on Linux. On ARM64 the OpenCL.dll of
+# Windows depends on an API set of DirectX that is not a file, which the repair cannot find.
+repair-wheel-command = "delvewheel repair --exclude \"OpenCL.dll;ext-ms-win-dx-dxdbhelper-l1-1-0.dll\" -w {dest_dir} {wheel}"
 
 [[tool.scikit-build.overrides]]
 if.platform_system = "linux"
