@@ -1,10 +1,10 @@
 [build-system]
-requires = ["wheel", "scikit-build-core>=0.10", "setuptools-scm"]
+requires = ["wheel", "scikit-build-core>=0.11", "setuptools-scm"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "raspalib"
-version = "3.1.0"
+version = "3.1.0.post1"
 description = "A general purpose classical simulation package"
 authors = [
     { name = "Drs. Youri Ran, University of Amsterdam" },
@@ -17,12 +17,14 @@ authors = [
 ]
 dependencies = []
 requires-python = ">=3.9"
-license = { file = "LICENSE.md" }
+# RASPA itself is MIT. The wheels link FFTW statically, which is GPL, so a wheel as a whole is distributed under
+# the terms of the GPL.
+license = "MIT AND GPL-2.0-or-later"
+license-files = ["LICENSE.md", "licenses/FFTW-COPYING"]
 readme = "README.md"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     'Typing :: Typed',
     'Operating System :: Microsoft :: Windows',
     'Operating System :: POSIX',
