@@ -8,6 +8,13 @@ set(MODULE_TARGET _raspalib)
 # when ABI3 is set), the conda packages (CONDA) and a local build that installs into the site-packages of the
 # interpreter found here.
 
+# The stable ABI the bindings are written against is that of Python 3.12. A wheel for an older Python is a regular
+# wheel for that one version: scikit-build-core then leaves SKBUILD_SABI_COMPONENT empty, and the ABI3 of the
+# preset does not apply.
+if(ABI3 AND DEFINED SKBUILD_SABI_COMPONENT AND NOT SKBUILD_SABI_COMPONENT)
+  set(ABI3 OFF)
+endif()
+
 if(UNIX AND DEFINED ENV{CONDA_BUILD_CROSS_COMPILATION})
   if(CONDA)
     set(Python_FIND_STRATEGY LOCATION)
