@@ -15,7 +15,9 @@ if(UNIX AND DEFINED ENV{CONDA_BUILD_CROSS_COMPILATION})
       set(Python_ROOT_DIR "$ENV{PREFIX}")
     endif()
   endif()
-  find_package(Python REQUIRED COMPONENTS Development)
+  # Only the headers are asked for (Development.Module): an extension module is not linked against libpython, and
+  # from Python 3.15 on the python package of conda-forge no longer brings libpython, which Development also wants.
+  find_package(Python REQUIRED COMPONENTS Development.Module)
 else()
   # A conda build is for the Python of its host environment, which the build names in PYTHON. Left to itself CMake
   # takes the newest Python it finds, on Windows from the registry, and the module is linked against that one.
