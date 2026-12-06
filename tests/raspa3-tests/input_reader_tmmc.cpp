@@ -1042,6 +1042,58 @@ TEST(INPUT_READER, number_of_unit_cells_rejects_invalid_string)
   EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
 }
 
+// Unit cell ~30.6 Å with a 20 Å cut-off: one unit cell breaks the minimum-image convention for the molecules, which
+// the run refused to notice (RASPA2 warned "INAPPROPRIATE NUMBER OF UNIT CELLS USED"); it names the cells it needs.
+TEST(INPUT_READER, number_of_unit_cells_too_small_for_the_cut_off_is_refused)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json forceField = nlohmann::json::parse(input_reader_fixtures::kTmmcForceFieldJson);
+  forceField["CutOffVDW"] = 20.0;
+  workspace.write("force_field.json", forceField.dump(2));
+  nlohmann::json input = readTMMCExample();
+  input["Systems"][0]["NumberOfUnitCells"] = nlohmann::json::array({1, 1, 1});
+  ScopedCurrentPath currentPath(workspace.path());
+
+  const std::string message = refusalOf(input, "unit_cells_too_few", workspace.path());
+  EXPECT_NE(message.find("minimum-image convention"), std::string::npos) << message;
+  EXPECT_NE(message.find("[2, 2, 2]"), std::string::npos) << message;
+
+  input["Systems"][0]["NumberOfUnitCells"] = nlohmann::json::array({2, 2, 2});
+  EXPECT_EQ(refusalOf(input, "unit_cells_enough", workspace.path()), "");
+}
+
+// Without molecules only the framework interacts with itself, over the periodic images in a narrow cell, so a single
+// unit cell narrower than twice the cut-off is accepted (a flexible framework minimized in its unit cell).
+TEST(INPUT_READER, number_of_unit_cells_too_small_for_the_cut_off_is_accepted_without_components)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json forceField = nlohmann::json::parse(input_reader_fixtures::kTmmcForceFieldJson);
+  forceField["CutOffVDW"] = 20.0;
+  workspace.write("force_field.json", forceField.dump(2));
+  nlohmann::json input = readTMMCExample();
+  input["SimulationType"] = "Minimization";
+  for (const char* key : {"MacroStateUseBias", "MacroStateMinimumNumberOfMolecules", "MacroStateMaximumNumberOfMolecules"})
+  {
+    input["Systems"][0].erase(key);
+  }
+  input.erase("Components");
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_EQ(refusalOf(input, "unit_cells_no_components", workspace.path()), "");
+}
+
+TEST(INPUT_READER, box_narrower_than_twice_the_cut_off_is_refused)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = readNVTExample();
+  input["Systems"][0]["BoxLengths"] = nlohmann::json::array({20.0, 30.0, 30.0});
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  ScopedCurrentPath currentPath(workspace.path());
+
+  const std::string message = refusalOf(input, "box_too_small", workspace.path());
+  EXPECT_NE(message.find("use a larger box"), std::string::npos) << message;
+}
+
 namespace
 {
 std::string dcTSTInputError(bool crossLinked)

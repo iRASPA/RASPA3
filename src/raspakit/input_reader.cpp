@@ -5833,6 +5833,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   for (System& system : systems)
   {
     system.printMoveStatistics = printMoveStatistics;
+    system.checkMinimumImageCutOffs();
   }
 
   // for (std::size_t i = 0uz; i < systems.size(); ++i)
