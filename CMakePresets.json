@@ -56,6 +56,12 @@
       }
     },
     {
+      "name": "raspa-2d-tmmc",
+      "displayName": "Linux 2D-TMMC application",
+      "inherits": "raspa-classical",
+      "binaryDir": "${sourceDir}/build-2d-tmmc"
+    },
+    {
       "name": "raspa-classical",
       "displayName": "Linux force-field application with 2D-TMMC",
       "inherits": "raspa-linux-runtime",

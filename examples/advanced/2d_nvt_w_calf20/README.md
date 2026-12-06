@@ -1,5 +1,7 @@
 # H₂O–CO₂ NVT-W window in CALF-20
 
+The `raspa-2d-tmmc` CMake preset and `env-linux-2d-tmmc.yml` build the classical application used by this example.
+
 After installing the app and examples, copy this directory to a writable location and run `./run` there. In a source checkout, run the built `raspa3` directly from the example directory. [Installation guide](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/mbx/INSTALLATION.md)
 
 The conventional force field describes four H₂O and four CO₂ molecules in a 3 × 3 × 3 CALF-20 supercell at 295 K and a reservoir pressure of 97,000 Pa. The input runs 2 initialization cycles, 2 equilibration cycles and 20 production cycles as a short functionality test.
