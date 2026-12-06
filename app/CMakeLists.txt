@@ -2,6 +2,7 @@ project(raspa3)
 
 add_executable(${PROJECT_NAME}
         main.cpp
+        sg_checkpoint.cpp
 )
 
 target_sources(${PROJECT_NAME} PUBLIC commandline.cpp)
