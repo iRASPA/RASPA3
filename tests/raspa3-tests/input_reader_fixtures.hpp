@@ -30,7 +30,7 @@ R"CIF({
   "Components" : [ 
     {
       "Name" : "methane",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "ReinsertionProbability" : 1.0,
       "SwapProbability" : 1.0,

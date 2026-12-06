@@ -1,3 +1,5 @@
+#include <stdlib.h>
+
 #include <gtest/gtest.h>
 
 #include "../test_support.hpp"
@@ -1332,6 +1334,102 @@ TEST(INPUT_READER, per_system_force_field_and_charge_method_reach_the_components
   EXPECT_FALSE(reader.systems[0].forceField.useCharge);
   ASSERT_EQ(reader.systems[0].components.size(), 1uz);
   EXPECT_FALSE(reader.systems[0].components[0].intraMolecularPotentials.implicitParameters.useCharge);
+}
+
+namespace
+{
+// Points RASPA_DIR at a directory for the lifetime of the object, and puts the previous value back.
+class ScopedRaspaDirectory
+{
+ public:
+  explicit ScopedRaspaDirectory(const std::filesystem::path& path)
+  {
+    if (const char* value = std::getenv("RASPA_DIR")) original_ = value;
+    set(path.string().c_str());
+  }
+
+  ~ScopedRaspaDirectory() { set(original_.has_value() ? original_->c_str() : nullptr); }
+
+ private:
+  static void set(const char* value)
+  {
+#if defined(_WIN32)
+    _putenv_s("RASPA_DIR", value == nullptr ? "" : value);
+#else
+    if (value == nullptr)
+      unsetenv("RASPA_DIR");
+    else
+      setenv("RASPA_DIR", value, 1);
+#endif
+  }
+
+  std::optional<std::string> original_;
+};
+
+// The NVT box example without the molecule file and the force field in the working directory: they are installed
+// under 'install/share/raspa3' of the workspace, which RASPA_DIR points at.
+TemporaryDirectory makeInstalledDefinitionsWorkspace()
+{
+  TemporaryDirectory dir;
+  dir.write("install/share/raspa3/molecules/example_definitions/methane.json", molecule_fixtures::kMethaneJson);
+  dir.write("install/share/raspa3/forcefields/example_molecule_forcefield/force_field.json",
+            input_reader_fixtures::kBoxForceFieldJson);
+  return dir;
+}
+}  // namespace
+
+// 'MoleculeDefinition' and 'ForceField' find the installed definitions in RASPA_DIR/share/raspa3 (the molecule was
+// looked up as RASPA_DIR/methane.json, 'MoleculeDefinition' was ignored).
+TEST(INPUT_READER, molecule_definition_and_force_field_are_found_in_the_installed_share_directory)
+{
+  TemporaryDirectory workspace = makeInstalledDefinitionsWorkspace();
+  nlohmann::json input = readNVTExample();
+  input["ForceField"] = "example_molecule_forcefield";
+  input["Components"][0]["MoleculeDefinition"] = "example_definitions";
+  TemporaryInput temporary(std::move(input), "installed_definitions", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+  ScopedRaspaDirectory raspaDirectory(workspace.path() / "install");
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_EQ(reader.systems[0].components.size(), 1uz);
+  EXPECT_EQ(reader.systems[0].components[0].name, "methane");
+  EXPECT_FALSE(reader.systems[0].components[0].definedAtoms.empty());
+}
+
+// A 'MoleculeDefinition' directory in the working directory is looked in before the installed one.
+TEST(INPUT_READER, molecule_definition_is_a_directory_in_the_working_directory)
+{
+  TemporaryDirectory workspace;
+  workspace.write("force_field.json", input_reader_fixtures::kBoxForceFieldJson);
+  workspace.write("my_molecules/methane.json", molecule_fixtures::kMethaneJson);
+  nlohmann::json input = readNVTExample();
+  input["Components"][0]["MoleculeDefinition"] = "my_molecules";
+  TemporaryInput temporary(std::move(input), "local_definitions", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_EQ(reader.systems[0].components.size(), 1uz);
+  EXPECT_FALSE(reader.systems[0].components[0].definedAtoms.empty());
+}
+
+TEST(INPUT_READER, missing_molecule_definition_and_force_field_name_the_paths_that_were_tried)
+{
+  TemporaryDirectory workspace = makeInstalledDefinitionsWorkspace();
+  workspace.write("force_field.json", input_reader_fixtures::kBoxForceFieldJson);
+  ScopedCurrentPath currentPath(workspace.path());
+  ScopedRaspaDirectory raspaDirectory(workspace.path() / "install");
+
+  nlohmann::json input = readNVTExample();
+  input["Components"][0]["MoleculeDefinition"] = "other_definitions";
+  std::string message = refusalOf(input, "missing_definition", workspace.path());
+  EXPECT_NE(message.find("'MoleculeDefinition' 'other_definitions'"), std::string::npos) << message;
+  EXPECT_NE(message.find("share/raspa3/molecules/other_definitions/methane.json"), std::string::npos) << message;
+
+  input = readNVTExample();
+  input["ForceField"] = "other_forcefield";
+  message = refusalOf(input, "missing_force_field", workspace.path());
+  EXPECT_NE(message.find("force field 'other_forcefield' not found"), std::string::npos) << message;
+  EXPECT_NE(message.find("share/raspa3/forcefields/other_forcefield/force_field.json"), std::string::npos) << message;
 }
 
 // 'NumberOfTrialMolecules' survives the construction of the component, and an integer JSON number is a valid value

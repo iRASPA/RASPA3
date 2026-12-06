@@ -55,7 +55,7 @@ Run from `examples/parallel/1_parallel_tempering_methane_in_box`:
   [
     {
       "Name" : "methane",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "CreateNumberOfMolecules" : 100
     }

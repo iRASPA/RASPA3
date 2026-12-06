@@ -1784,11 +1784,15 @@ reported separately at the end of the simulation.
 ### Force field definition <a name="force-field-definition"></a>
 
 -   `"ForceField" : string`\
-    Reads the force field from `string/force_field.json`. If a local
-    `force_field.json` is present in the working directory it is used instead;
-    otherwise the file is looked up under:
+    Reads the force field from `string/force_field.json` relative to the
+    working directory; when it is not there, the installed force field
+    is looked up under:
 
-        ${RASPA_DIR}/simulations/share/raspa3/forcefield/string/force_field.json
+        ${RASPA_DIR}/share/raspa3/forcefields/string/force_field.json
+
+    (for example `"example_molecule_forcefield"`). The run stops with the paths
+    it tried when the file is found in neither place. Without `"ForceField"`,
+    the `force_field.json` in the working directory is used.
 
 ### System `MC`-moves <a name="system-mc-moves"></a>
 
@@ -3066,6 +3070,14 @@ not improved by it.
     may be omitted). The component name is derived from the file stem, unless
     `"Name"` overrides it — useful when two components share one definition
     file.
+
+-   `"MoleculeDefinition" : string`\
+    The directory of molecule definitions to look in when the definition file
+    is not in the working directory: first `string/Name.json` relative to the
+    working directory, then the installed definitions in
+    `${RASPA_DIR}/share/raspa3/molecules/string/Name.json` (for example
+    `"example_definitions"`). The run stops with the paths it tried when the
+    file is found in none of them.
 
 -   `"Type" : string`\
     The component type: `"Adsorbate"` (default) or `"Cation"`.

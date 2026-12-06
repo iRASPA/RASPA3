@@ -20,7 +20,7 @@
   [ 
     {
       "Name" : "methane",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "CreateNumberOfMolecules" : 100
     }

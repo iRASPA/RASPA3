@@ -28,7 +28,7 @@ An input-file describing the type of simulation and the parameters. In the same 
     [
     {
         "Name" : "methane",
-        "MoleculeDefinition" : "ExampleDefinitions",
+        "MoleculeDefinition" : "example_definitions",
         "TranslationProbability" : 1.0,
         "CreateNumberOfMolecules" : 100
     }

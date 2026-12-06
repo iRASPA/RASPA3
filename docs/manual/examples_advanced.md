@@ -134,7 +134,7 @@ Vapor
   [
     {
       "Name" : "CO2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "FugacityCoefficient" : 1.0,
       "ThermodynamicIntegration" : true,
       "TranslationProbability" : 0.5,
@@ -454,7 +454,7 @@ Component 0 [CO2]
   "Components": [
     {
       "Name": "CO2",
-      "MoleculeDefinition": "ExampleDefinitions",
+      "MoleculeDefinition": "example_definitions",
       "FugacityCoefficient": 1.0,
       "ThermodynamicIntegration": true,
       "TranslationProbability": 0.5,
@@ -501,7 +501,7 @@ Run from `examples/advanced/4_tmmc_methane_in_tobacco_667/0`:
   "Components" : [
     {
       "Name" : "methane",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "ReinsertionProbability" : 1.0,
       "SwapProbability" : 1.0,

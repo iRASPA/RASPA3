@@ -1225,15 +1225,22 @@ std::optional<ForceField> ForceField::readForceField(std::optional<std::string> 
   {
     // if not found, try the install directory and directory 'directoryName' in 'share/raspa3/forcefields'
     const char* env_p = std::getenv("RASPA_DIR");
-    if (!env_p)
+    const std::filesystem::path installedPathfile =
+        env_p ? std::filesystem::path(std::string(env_p) + "/share/raspa3/forcefields/" + filePath)
+              : std::filesystem::path{};
+    if (!env_p || !std::filesystem::exists(installedPathfile))
     {
+      // a force field asked for by name that is not found is refused here, with the places looked at (it was the
+      // later "No forcefield specified or found", which named neither)
+      if (directoryName.has_value())
+      {
+        throw std::runtime_error(std::format(
+            "[ForceField]: force field '{}' not found, tried '{}'{}\n", directoryName.value(), filePath,
+            env_p ? std::format(" and '{}'", installedPathfile.string()) : std::string(" (RASPA_DIR is not set)")));
+      }
       return std::nullopt;
     }
-    forceFieldPathfile = std::filesystem::path(std::string(env_p) + "/share/raspa3/forcefields/" + filePath);
-    if (!std::filesystem::exists(forceFieldPathfile))
-    {
-      return std::nullopt;
-    }
+    forceFieldPathfile = installedPathfile;
   }
 
   std::ifstream forceFieldStream{forceFieldPathfile};
