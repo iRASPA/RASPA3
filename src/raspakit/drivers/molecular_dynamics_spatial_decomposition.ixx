@@ -96,9 +96,10 @@ export struct MolecularDynamicsSpatialDecomposition
   std::vector<std::ofstream> streams;
   std::vector<nlohmann::json> outputJsons;
 
-  /// Hooks of the drivers built on top of this one (the Polymerization driver): called after the MD step of a
-  /// system in the equilibration and production loops, and for an extra block of the status report. Not part of
-  /// the restart (the owning driver sets them again).
+  /// Hooks of the drivers built on top of this one (the Polymerization driver): called before and after the MD step
+  /// of a system in the equilibration and production loops, and for an extra block of the status report. Not part
+  /// of the restart (the owning driver sets them again).
+  std::function<void(std::size_t)> beforeSystemStep{};
   std::function<void(std::size_t)> afterSystemStep{};
   std::function<std::string(std::size_t)> extraStatus{};
   /// Writes the checkpoint; a driver that owns this one sets it to archive itself (the checkpoint of a
@@ -141,6 +142,8 @@ export struct MolecularDynamicsSpatialDecomposition
   /// (status report and restart file at 'PrintEvery', the property samplers of the production stage) or when
   /// `always` (end of a stage).
   void refreshHostState(std::size_t systemId, bool production, bool always = false);
+  /// Whether this cycle samples the exact energy decomposition of a mixture from the host state.
+  bool energyStatusSampleDue() const;
 
   /// Sets 'currentExcessPressureTensor' of a system from the engine's molecular virial; with a thermobarostat the
   /// tensor is the one conjugate to the barostat coupling, and it is accumulated into the status-report window.

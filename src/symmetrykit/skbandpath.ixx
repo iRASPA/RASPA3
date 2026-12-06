@@ -47,12 +47,12 @@ export struct SKBandPath
   // Change-of-basis matrix P converting the conventional to the primitive cell:
   //   (a_p b_p c_p) = (a b c) P          (lattice vectors stored as columns)
   double3x3 primitiveTransformationMatrix{};
-  // Linear map Q expressing the primitive cell in the conventional-cell basis: (a_p b_p c_p) = (a b c) Q.
-  // Equals primitiveTransformationMatrix for all lattices except aP, where the cell is re-standardized.
+  // Linear map Q expressing the primitive cell in the basis of 'conventionalCell': (a_p b_p c_p) = (a b c) Q.
+  // Equals primitiveTransformationMatrix (also for aP, where 'conventionalCell' is the re-standardized cell).
   double3x3 conventionalToPrimitiveTransformation{};
   // Linear map expressing the analyzed cell (the unit cell passed to the structure-based overload) in the
-  // conventional-cell basis: (analyzed cell) = (a b c) * conventionalToAnalyzedTransformation. Identity for
-  // the parameter-based overload.
+  // basis of 'conventionalCell': (analyzed cell) = (a b c) * conventionalToAnalyzedTransformation. For the
+  // parameter-based overload the analyzed cell is the cell passed in (identity, except for the re-standardized aP).
   double3x3 conventionalToAnalyzedTransformation{};
   // Crystallographic-standard conventional cell actually used (columns are lattice vectors).
   // For the triclinic (aP) case this is the re-standardized cell.

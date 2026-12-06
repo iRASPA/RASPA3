@@ -107,7 +107,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     clock.attempted = clock.insertions = clock.deletions = 0;
   }
 
-  double candidateInduction{}, logRatio{}, uniform{};
+  double candidateInduction{}, logRatio{}, uniform{}, trialPotentialEnergy{};
   std::size_t candidateN{};
   std::uint64_t candidateHash{};
   bool accepted{};
@@ -150,10 +150,9 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     if (!isFiniteDouble(logRatio)) throw std::runtime_error("Nonfinite MBX block acceptance ratio");
     uniform = random.uniform();
     accepted = std::log(uniform) < std::min(0.0, logRatio);
-    if (accepted)
-      s.runningEnergies.mbxEnergy = candidateMBX;
-    else
-      exchangeGrandBlockState(s, *clock.candidate);
+    s.runningEnergies.mbxEnergy = candidateMBX;
+    if (clock.wasteRecycling.enabled) trialPotentialEnergy = s.runningEnergies.potentialEnergy();
+    if (!accepted) exchangeGrandBlockState(s, *clock.candidate);
   }
   catch (...)
   {
@@ -161,6 +160,16 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     clock.candidate.reset();
     clock.length = clock.attempted = 0;
     throw;
+  }
+  if (clock.wasteRecycling.enabled)
+  {
+    // Conditional expectation over the outer accept/reject draw, with both endpoint energies exact.
+    const double alpha = std::exp(std::min(0.0, logRatio));
+    const double oldPotentialEnergy = oldEnergy.potentialEnergy();
+    clock.wasteRecycling.observe(alpha, oldN, candidateN, oldPotentialEnergy, trialPotentialEnergy);
+    if (trace)
+      std::println(std::cout, "MBX_BLOCK_WR,{},{},{},{:.17g},{:.17g},{:.17g}", clock.completed, oldN, candidateN,
+                   oldPotentialEnergy, trialPotentialEnergy, alpha);
   }
   if (accepted)
     s.writeAcceptedEnergyLog("cbmc_induction_block", 0, s.runningEnergies, exactTerms,

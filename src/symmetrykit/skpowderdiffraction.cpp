@@ -4,6 +4,8 @@ module skpowderdiffraction;
 
 import std;
 
+import finite_value;
+
 import int3;
 import double3;
 import double3x3;
@@ -60,17 +62,6 @@ std::string elementSymbol(std::size_t atomicNumber)
   return std::format("of atomic number {}", atomicNumber);
 }
 
-// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
-// a comparison with infinity is whatever the optimiser makes of it.
-// (Taken by reference and read as bytes: passed by value, the number is one the compiler holds to be finite, and
-// the test was folded away.)
-bool isFiniteNumber(const double& value)
-{
-  std::uint64_t bits{};
-  std::memcpy(&bits, &value, sizeof(bits));
-  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
-}
-
 void validate(const SKPowderDiffraction::Settings& settings)
 {
   if (!(settings.twoThetaMin >= 0.0) || !(settings.twoThetaMax > settings.twoThetaMin) ||
@@ -79,6 +70,15 @@ void validate(const SKPowderDiffraction::Settings& settings)
     throw std::invalid_argument(
         std::format("powder diffraction: the two-theta range [{}, {}] is not within 0 and 180 degrees",
                     settings.twoThetaMin, settings.twoThetaMax));
+  }
+  // (asked of the bit pattern: with fast floating-point arithmetic a NaN passes the comparisons above and below, and
+  // reaches the size of the grid; an infinite or NaN Caglioti coefficient gives a width that is neither)
+  if (!isFiniteValue(settings.twoThetaMin) || !isFiniteValue(settings.twoThetaMax) ||
+      !isFiniteValue(settings.twoThetaStep) || !isFiniteValue(settings.u) || !isFiniteValue(settings.v) ||
+      !isFiniteValue(settings.w))
+  {
+    throw std::invalid_argument("powder diffraction: the two-theta range, its step and the Caglioti coefficients "
+                                "u, v and w must be finite");
   }
   if (!(settings.twoThetaStep > 0.0))
   {
@@ -92,15 +92,15 @@ void validate(const SKPowderDiffraction::Settings& settings)
   for (const SKPowderDiffraction::Line& line : settings.lines)
   {
     // (an infinite weight made the strongest peak infinite, and the scaling to 100 every intensity not a number)
-    if (!(line.wavelength > 0.0) || !(line.weight >= 0.0) || !isFiniteNumber(line.wavelength) ||
-        !isFiniteNumber(line.weight))
+    if (!(line.wavelength > 0.0) || !(line.weight >= 0.0) || !isFiniteValue(line.wavelength) ||
+        !isFiniteValue(line.weight))
     {
       throw std::invalid_argument(std::format(
           "powder diffraction: a wavelength of {} Angstrom with weight {} is not a line of the radiation",
           line.wavelength, line.weight));
     }
   }
-  if (!(settings.mixing >= 0.0) || !(settings.mixing <= 1.0))
+  if (!isFiniteValue(settings.mixing) || !(settings.mixing >= 0.0) || !(settings.mixing <= 1.0))
   {
     throw std::invalid_argument(
         std::format("powder diffraction: the pseudo-Voigt mixing {} is not between 0 and 1", settings.mixing));
@@ -131,6 +131,17 @@ std::vector<Species> gatherSpecies(std::span<const SKPowderDiffraction::Atom> at
 std::vector<Reflection> reflections(const double3x3& unitCell, const std::vector<Species>& species,
                                     const SKPowderDiffraction::Settings& settings, double maximumReciprocalLength)
 {
+  // (tested by its bits: with -ffast-math a NaN passes the comparisons below, and the index ranges are then the
+  // conversion of a NaN to an integer)
+  for (double element : {unitCell.ax, unitCell.ay, unitCell.az, unitCell.bx, unitCell.by, unitCell.bz, unitCell.cx,
+                         unitCell.cy, unitCell.cz})
+  {
+    if (!isFiniteValue(element)) throw std::invalid_argument("powder diffraction: the unit cell is not finite");
+  }
+  if (!isFiniteValue(unitCell.determinant()) || !(std::fabs(unitCell.determinant()) > 0.0))
+  {
+    throw std::invalid_argument("powder diffraction: the unit cell has no volume");
+  }
   const double3x3 inverseCell = unitCell.inverse();
 
   const bool anomalous =
@@ -213,7 +224,17 @@ std::vector<Reflection> reflections(const double3x3& unitCell, const std::vector
   // with (3,3,0). The peak then carried the index of the absent reflection, its multiplicity as well, and a mean
   // |F|^2 diluted by it.
   double strongest = 0.0;
-  for (const Reflection& reflection : result) strongest = std::max(strongest, reflection.structureFactorSquared);
+  for (const Reflection& reflection : result)
+  {
+    // (exp(-B s^2) of a large negative B overflows: against an infinite strongest reflection every one, the infinite
+    // ones included, was taken for extinguished, and the pattern came out empty instead of refused)
+    if (!isFiniteValue(reflection.structureFactorSquared))
+    {
+      throw std::invalid_argument(
+          "powder diffraction: the structure factors are not finite (check the displacement factors)");
+    }
+    strongest = std::max(strongest, reflection.structureFactorSquared);
+  }
   std::erase_if(result, [&](const Reflection& reflection)
                 { return !(reflection.structureFactorSquared > 1.0e-12 * strongest); });
   return result;
@@ -364,6 +385,12 @@ SKPowderDiffraction SKPowderDiffraction::compute(const double3x3& unitCell, std:
       const double tanTheta = sinTheta / cosTheta;
       const double fullWidth =
           std::sqrt(std::max(0.0, settings.u * tanTheta * tanTheta + settings.v * tanTheta + settings.w));
+      if (!isFiniteValue(fullWidth))
+      {
+        throw std::invalid_argument(std::format(
+            "powder diffraction: the Caglioti width at two-theta {} is not finite (u {}, v {}, w {})", twoTheta,
+            settings.u, settings.v, settings.w));
+      }
       drawn.push_back(Bragg{twoTheta, fullWidth, peakIntensity});
 
       if (twoTheta >= settings.twoThetaMin - 1.0e-9 && twoTheta <= settings.twoThetaMax + 1.0e-9)
@@ -384,7 +411,10 @@ SKPowderDiffraction SKPowderDiffraction::compute(const double3x3& unitCell, std:
   // the table: the strongest peak of the range is 100, and what is left without intensity is not a peak
   double strongest = 0.0;
   for (const Peak& peak : result.peaks) strongest = std::max(strongest, peak.intensity);
-  if (!isFiniteNumber(strongest))
+  // (every reflection that is drawn, also those past the range whose tails reach into it: one that is not finite made
+  // the whole pattern not a number)
+  if (!isFiniteValue(strongest) ||
+      !std::ranges::all_of(drawn, [](const Bragg& bragg) { return isFiniteValue(bragg.intensity); }))
   {
     // exp(-B s^2) of a large negative B overflows, and the scaling below made every intensity not a number
     throw std::invalid_argument("powder diffraction: the intensities are not finite (check the displacement factors)");

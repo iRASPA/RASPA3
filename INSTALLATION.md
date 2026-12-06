@@ -69,7 +69,6 @@ Run the `.exe`; the wizard adds `%RASPA3_HOME%\bin` to your `%PATH%`.
 | cmake                  | 4.3.0        |
 | ninja                  | 1.11         |
 | python                 | 3.11         |
-| pybind11               | 2.12         |
 | BLAS + LAPACK          | 64‑bit ints  |
 | HDF5                   | 1.12         |
 | OpenMP · OpenCL        | latest       |
@@ -115,7 +114,7 @@ The `raspa-mbx` and `raspa-classical` application presets use the pinned Linux x
 ```bash
 sudo apt install -y git ca-certificates cmake ninja-build \
   llvm lld clang clang-tidy libc++-dev libc++abi-dev \
-  libomp-dev libclang-rt-dev python3 python3-dev pybind11-dev \
+  libomp-dev libclang-rt-dev python3 python3-dev \
   liblapack64-dev libblas64-dev
 
 git clone https://github.com/iRASPA/RASPA3.git
@@ -130,7 +129,7 @@ ninja -C build install
 ```bash
 sudo dnf install -y git llvm lld cmake clang clang-tools-extra ninja-build \
   libomp-devel libcxx libcxx-devel libcxxabi libcxxabi-devel \
-  lapack64 blas64 python3 python3-devel pybind11-devel
+  lapack64 blas64 python3 python3-devel
 
 git clone https://github.com/iRASPA/RASPA3.git
 cd RASPA3
@@ -142,7 +141,7 @@ ninja -C build install
 ### 2.4 macOS (Homebrew)
 
 ```zsh
-brew install llvm lld libomp hdf5 libaec ninja cmake doxygen graphviz lapack pybind11
+brew install llvm lld libomp hdf5 libaec ninja cmake doxygen graphviz lapack
 export PATH="$(brew --prefix llvm)/bin:$PATH"  # clang‑18
 export HDF5_ROOT="$(brew --prefix hdf5)"
 git clone https://github.com/iRASPA/RASPA3.git

@@ -46,6 +46,13 @@ export struct IntegratorsCPUTime
            updateCenterOfMassAndQuaternionVelocities + updateCenterOfMassAndQuaternionGradients + updateGradients;
   }
 
+  /// The time spent integrating, for the overhead of a run: the larger of the envelope of the steps and the sum of
+  /// the timed routines. Neither is kept by every integrator. A step on the device charges the envelope alone, and
+  /// the sum of its routines is zero; the host steps at constant pressure charge their routines and no envelope.
+  /// The JSON took the sum and the text report the envelope, and each reported no integration at all, the whole
+  /// run as overhead, for the integrator that keeps the other.
+  inline std::chrono::duration<double> integration() const { return std::max(velocityVerlet, total()); }
+
   void clearTimingStatistics()
   {
     computeTranslationalKineticEnergy = std::chrono::duration<double>{0.0};

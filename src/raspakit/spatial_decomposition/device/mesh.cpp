@@ -62,7 +62,14 @@ void DeviceMesh::initialize(DeviceContext& deviceContext, std::size_t orderValue
   interpolateKernel = kernel("interpolateForces");
 
   if (context->localMemorySize() > 0) localMemory = context->localMemorySize();
-  const std::size_t groupLimit = context->maxGroupSize(fftKernel);
+  // the smallest of the limits of the three kernels that are launched with this group size (the real transforms
+  // can have a lower limit than the line transform, whose limit alone was asked for)
+  std::size_t groupLimit = 0;
+  for (const DeviceKernel transformKernel : {fftKernel, realForwardKernel, realBackwardKernel})
+  {
+    const std::size_t limit = context->maxGroupSize(transformKernel);
+    if (limit > 0) groupLimit = groupLimit == 0 ? limit : std::min(groupLimit, limit);
+  }
   if (groupLimit > 0) maxGroupSize = std::min<std::size_t>(256, groupLimit);
   parameterBuffer.allocate(*context, sizeof(Parameters), DeviceMemory::Device);
 }
@@ -114,7 +121,10 @@ void DeviceMesh::planAxis(AxisPlan& plan, std::uint32_t N, std::uint32_t localLe
   plan.stages = static_cast<std::uint32_t>(radices.size());
 
   // tile of adjacent lines per work-group: two local buffers of tile * localLength complex values
-  const std::size_t budget = std::min<std::size_t>(localMemory, 65536) - 1024;
+  // (a device that reports less than the reserve has no budget: the unsigned difference wrapped to a huge one,
+  // and every axis was taken to fit)
+  const std::size_t availableLocalMemory = std::min<std::size_t>(localMemory, 65536);
+  const std::size_t budget = availableLocalMemory > 1024 ? availableLocalMemory - 1024 : 0;
   const std::size_t perLine = 2 * static_cast<std::size_t>(localLength) * sizeof(float) * 2;
   if (perLine > budget)
   {

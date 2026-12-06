@@ -24,6 +24,7 @@ import dctst_settings;
 import dctst_barrier;
 import dctst_free_energy;
 import dctst_free_energy_settings;
+import cross_links;
 
 // The seam of the box on the barrier top, the committor of an asymmetric profile, the components the trajectories
 // hold in place, and the settings the drivers check for themselves.
@@ -376,5 +377,78 @@ TEST(DCTST_FREE_ENERGY_CHECKS, windows_of_the_plain_coordinate_are_laid_out_on_t
     driver.buildWindows();
     ASSERT_EQ(driver.windows.size(), 5uz);
     EXPECT_FALSE(driver.windowsClosePeriod);
+  }
+}
+
+// The transmission coefficient takes the speed of the tagged bead from its effective mass along the normal: a FIXED
+// bond of the molecule (RATTLE) moves its partner along, which that mass of the free bead left out. And bonds between
+// molecules tie the tagged molecule to others. Both are refused by the free-energy driver.
+TEST(DCTST_FREE_ENERGY_CHECKS, constrained_or_linked_tagged_molecules_are_refused)
+{
+  TemporaryDirectory workspace;
+  ScopedCurrentPath currentPath(workspace.path());
+  DcTSTFreeEnergyParameters parameters;
+  parameters.numberOfBlocks = 5uz;
+  parameters.randomSeed = 17;
+
+  System constrained = makeCO2System(8);
+  constrained.components[0].distanceConstraints.push_back(Component::DistanceConstraint{0, 1, 1.149});
+  EXPECT_THROW(DynamicallyCorrectedTSTFreeEnergy(constrained, makeFreeEnergySettings(), parameters),
+               std::runtime_error);
+
+  System linked = makeCO2System(8);
+  linked.crossLinks.bondTypes.push_back(CrossLinkBondType{});
+  linked.crossLinks.links.push_back(CrossLink{{0, 0, 0}, {0, 1, 0}, 0});
+  linked.crossLinks.rebuildIndex();
+  EXPECT_THROW(DynamicallyCorrectedTSTFreeEnergy(linked, makeFreeEnergySettings(), parameters), std::runtime_error);
+}
+
+// A massless site outside a rigid group can not be integrated: the bath and the velocity initialization of the
+// trajectories divide by its mass (as in the molecular-dynamics drivers). The thermal speed of the free-energy
+// driver is that of the reaction bead, which then has no inverse effective mass. And the transmission driver refuses
+// FIXED bonds of the tagged molecule as the free-energy driver does.
+TEST(DCTST_FREE_ENERGY_CHECKS, massless_flexible_sites_and_constrained_tagged_molecules_are_refused)
+{
+  {
+    DcTSTFreeEnergyParameters parameters;
+    parameters.numberOfBlocks = 5uz;
+    parameters.randomSeed = 17;
+    TemporaryDirectory workspace;
+    ScopedCurrentPath currentPath(workspace.path());
+    System massless = makeCO2System(8);
+    Component& co2 = massless.components[0];
+    co2.rigid = false;
+    co2.fragmentGraph.atomFragmentIds.clear();
+    co2.pseudoAtomMasses.assign(co2.pseudoAtomMasses.size(), 0.0);
+    for (auto& [atom, mass] : co2.definedAtoms) mass = 0.0;
+    EXPECT_THROW(DynamicallyCorrectedTSTFreeEnergy(massless, makeFreeEnergySettings(), parameters),
+                 std::runtime_error);
+  }
+
+  {
+    TemporaryDirectory workspace;
+    workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+    workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+    workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+    ScopedCurrentPath currentPath(workspace.path());
+    writeInput(transmissionInput());
+    InputReader reader("simulation.json");
+    Component& methane = reader.systems.front().components[0];
+    methane.rigid = false;
+    methane.fragmentGraph.atomFragmentIds.clear();
+    methane.pseudoAtomMasses.assign(methane.pseudoAtomMasses.size(), 0.0);
+    for (auto& [atom, mass] : methane.definedAtoms) mass = 0.0;
+    EXPECT_THROW(DynamicallyCorrectedTST{reader}, std::runtime_error);
+  }
+  {
+    TemporaryDirectory workspace;
+    workspace.write("force_field.json", input_reader_fixtures::kTmmcForceFieldJson);
+    workspace.write("tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+    workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+    ScopedCurrentPath currentPath(workspace.path());
+    writeInput(transmissionInput());
+    InputReader reader("simulation.json");
+    reader.systems.front().components[0].distanceConstraints.push_back(Component::DistanceConstraint{0, 0, 1.0});
+    EXPECT_THROW(DynamicallyCorrectedTST{reader}, std::runtime_error);
   }
 }

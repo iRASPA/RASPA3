@@ -152,6 +152,17 @@ bool cutByPlane(Polyhedron &poly, const double3 &n, double b, const PolyFace &so
     for (std::size_t k = 0; k < count && !touched; ++k) touched = (ws.side[face.vertexIndices[k]] >= 0);
     if (!touched) continue;  // face strictly inside; unchanged
 
+    // A face without a vertex strictly inside lies in the cutting plane (or beyond it): the closing face below
+    // takes its place. Kept, its vertices on the plane (three or more for a nearly coplanar face) stayed as a
+    // second face under the closing one, and the volume of the cell counted that part twice.
+    bool inside = false;
+    for (std::size_t k = 0; k < count && !inside; ++k) inside = (ws.side[face.vertexIndices[k]] < 0);
+    if (!inside)
+    {
+      face.vertexIndices.clear();
+      continue;
+    }
+
     ws.clipped.clear();
     for (std::size_t k = 0; k < count; ++k)
     {

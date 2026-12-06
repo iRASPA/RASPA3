@@ -5,6 +5,7 @@ module property_molecule_shape;
 import std;
 
 import archive;
+import finite_value;
 import double3;
 import double3x3;
 import atom;
@@ -191,6 +192,19 @@ PropertyMoleculeShape::PropertyMoleculeShape(std::size_t numberOfBlocks, const F
 
     MoleculeShapeSettings settings = component.moleculeShapeSettings.value();
     settings.sampleEvery = std::max<std::size_t>(1, settings.sampleEvery);
+    // a writing interval of zero was a modulo by zero at the first write
+    if (settings.writeEvery.has_value() && settings.writeEvery.value() == 0uz)
+    {
+      throw std::runtime_error(
+          std::format("[Molecule shape]: component '{}': the writing interval must be at least 1\n", component.name));
+    }
+    // a negative range cast to a negative number of bins
+    if (settings.radiusOfGyrationRange.has_value() &&
+        (!isFiniteValue(settings.radiusOfGyrationRange.value()) || !(settings.radiusOfGyrationRange.value() > 0.0)))
+    {
+      throw std::runtime_error(std::format(
+          "[Molecule shape]: component '{}': the radius-of-gyration range must be positive\n", component.name));
+    }
     settings.numberOfBins = std::max<std::size_t>(1, settings.numberOfBins);
     settingsPerComponent[c] = settings;
     const std::size_t numberOfBins = settings.numberOfBins;
@@ -275,6 +289,12 @@ PropertyMoleculeShape::Descriptors PropertyMoleculeShape::computeDescriptors(std
                                                                            std::span<const double> weights)
 {
   return descriptorsOf(atoms.size(), [&](std::size_t i) { return molecule[atoms[i]].position; }, weights);
+}
+
+PropertyMoleculeShape::Descriptors PropertyMoleculeShape::computeDescriptors(std::span<const double3> positions,
+                                                                           std::span<const double> weights)
+{
+  return descriptorsOf(positions.size(), [&](std::size_t i) { return positions[i]; }, weights);
 }
 
 void PropertyMoleculeShape::accumulateShapeMoments(Moments &moments, const Descriptors &d)

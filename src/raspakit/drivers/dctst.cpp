@@ -4,6 +4,8 @@ module dctst;
 
 import std;
 
+import finite_value;
+
 import mc_moves_acceptance;
 
 import stringutils;
@@ -249,6 +251,7 @@ void applyBath(RandomNumber& rng, DcTSTSettings::TrajectoryThermostat type, doub
             if (component.rigidFragmentContaining(i).has_value()) continue;
             moleculeDynamics[i].velocity = gaussian3() * std::sqrt(kT / component.atomMass(i, moleculeAtoms[i]));
           }
+          Integrators::constrainMoleculeVelocities(component, moleculeAtoms, moleculeDynamics);
           Integrators::syncNonRigidMoleculeCenterOfMass(molecule, moleculeAtoms, moleculeDynamics, component, groupData,
                                                         groupIndex);
         }
@@ -282,6 +285,8 @@ void applyBath(RandomNumber& rng, DcTSTSettings::TrajectoryThermostat type, doub
           moleculeDynamics[i].velocity = c1 * moleculeDynamics[i].velocity +
                                          c2 * std::sqrt(kT / component.atomMass(i, moleculeAtoms[i])) * gaussian3();
         }
+        // the random kick is drawn for free atoms: keep the part the constraints allow
+        Integrators::constrainMoleculeVelocities(component, moleculeAtoms, moleculeDynamics);
         Integrators::syncNonRigidMoleculeCenterOfMass(molecule, moleculeAtoms, moleculeDynamics, component, groupData,
                                                       groupIndex);
       }
@@ -299,12 +304,17 @@ void applyBath(RandomNumber& rng, DcTSTSettings::TrajectoryThermostat type, doub
       }
       else
       {
-        double3 momentum{};
         for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
         {
           const double mass = component.atomMass(i, moleculeAtoms[i]);
           moleculeDynamics[i].velocity = c1 * moleculeDynamics[i].velocity + c2 * std::sqrt(kT / mass) * gaussian3();
-          momentum += mass * moleculeDynamics[i].velocity;
+        }
+        // the random kick is drawn for free atoms: keep the part the constraints allow
+        Integrators::constrainMoleculeVelocities(component, moleculeAtoms, moleculeDynamics);
+        double3 momentum{};
+        for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
+        {
+          momentum += component.atomMass(i, moleculeAtoms[i]) * moleculeDynamics[i].velocity;
         }
         molecule.velocity = momentum * molecule.invMass;
       }
@@ -416,7 +426,29 @@ void validateDcTSTSystem(const System& system, std::size_t taggedComponent, std:
   {
     throw std::runtime_error(std::format("dcTST: '{}' supports rigid frameworks only\n", driverName));
   }
+  // the bonds between molecules tie the tagged molecule to others (its moves and the occupancy constraint move one
+  // molecule) and change the topology the free-energy profile is taken in
+  if (!system.crossLinks.empty() || !system.polymerLinks.empty())
+  {
+    throw std::runtime_error(std::format(
+        "dcTST: '{}' does not support bonds between molecules (cross-links or polymer bonds)\n", driverName));
+  }
+  // as DynamicallyCorrectedTSTFreeEnergy: the transmission coefficient is projected on the speed of the free
+  // reaction bead, which a FIXED bond (held by RATTLE) ties to its constrained partners
+  if (!system.components[taggedComponent].distanceConstraints.empty())
+  {
+    throw std::runtime_error(
+        std::format("dcTST: '{}': the tagged component '{}' has FIXED bonds (distance "
+                    "constraints), which are not supported; use stiff bond potentials\n",
+                    driverName, system.components[taggedComponent].name));
+  }
   if (!integratesTrajectories) return;
+  // as the molecular-dynamics drivers: a massless site outside a rigid group can not be integrated (the bath and
+  // the velocity initialization divide by its mass)
+  if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())
+  {
+    throw std::runtime_error(std::format("dcTST: '{}' can not integrate {}\n", driverName, reason.value()));
+  }
   if (system.forceField.computePolarization)
   {
     throw std::runtime_error(std::format("dcTST: '{}' does not support polarization (the trajectories are "
@@ -512,7 +544,8 @@ DynamicallyCorrectedTST::DynamicallyCorrectedTST(InputReader& reader)
   }
 
   // the settings a programmatic construction can get wrong (the input reader checks the keywords it reads)
-  if (!(settings.trajectoryTime > 0.0) || !(settings.trajectoryTime < 1.0e300))
+  if (!isFiniteValue(settings.trajectoryTime) || !(settings.trajectoryTime > 0.0) ||
+      !(settings.trajectoryTime < 1.0e300))
   {
     throw std::runtime_error("dcTST: 'TrajectoryTime' must be positive and finite [ps]\n");
   }
@@ -615,6 +648,8 @@ void DynamicallyCorrectedTST::setup()
 {
   for (System& system : systems)
   {
+    // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
+    system.requireSupportedDynamicsConstraints();
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
 
@@ -1534,7 +1569,7 @@ void DynamicallyCorrectedTST::runStage(SimulationStage stage, std::size_t number
 
             // consistency check of the running energies at the end of the stage
             RunningEnergy recomputed = system.computeTotalEnergies();
-            std::print(replicaStream, "\n{}", recomputed.printMCDiff(system.runningEnergies));
+            std::print(replicaStream, "\n{}", system.runningEnergies.printMCDiff(recomputed));
             if (stage == SimulationStage::Transmission)
             {
               std::print(replicaStream, "\n{}\n", system.writeMCMoveStatistics());
@@ -2260,6 +2295,9 @@ void DynamicallyCorrectedTST::prepareOccupancies(std::size_t replicaId)
                                     .moleculeId = static_cast<std::size_t>(moleculeAtoms.front().moleculeId)},
           CBMC::GrowRequest{.firstBead = CBMC::FirstBeadScheme::Pinned, .firstBeadPosition = point});
       if (!growData) continue;
+      // (as every other placement of a molecule has it: the growth refuses a bead above the overlap criterion, and
+      // the beads of a grown molecule can still add up to more than it)
+      if (growData->energies.potentialEnergy() > system.forceField.energyOverlapCriteria) continue;
       if (system.insideBlockedPockets(component, growData->atoms)) continue;
       if (cageLattice.cageOf(growData->atoms[component.startingBead].position) != targetCage) continue;
 

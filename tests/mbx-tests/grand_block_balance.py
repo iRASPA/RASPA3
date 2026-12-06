@@ -104,6 +104,20 @@ def check(p, pi):
     return flux_error, stationary_error
 
 
+def check_waste_recycling(proposal, pi):
+    # Integrate the conditional observable over the uncorrected proposals. Independently
+    # summing over equilibrium states gives the target population and full potential energy.
+    max_error = 0.0
+    for values in ([x.bit_count() for x in STATES], [surrogate(x) + induction(x) for x in STATES]):
+        target = sum(pi[x] * values[x] for x in STATES)
+        estimate = 0.0
+        for x, y in product(STATES, repeat=2):
+            alpha = min(1.0, exp(induction(x) - induction(y)))
+            estimate += pi[x] * proposal[x][y] * ((1.0 - alpha) * values[x] + alpha * values[y])
+        max_error = max(max_error, abs(estimate - target))
+    return max_error
+
+
 if __name__ == "__main__":
     q = inner()
     pi0, pi = boltzmann(False), boltzmann(True)
@@ -114,7 +128,9 @@ if __name__ == "__main__":
     for m in [1, 2, 5, 7, 20]:
         flux, stat = check(corrected(powers[m]), pi)
         print(f"m={m}: max flux residual={flux:.3e}, stationarity residual={stat:.3e}")
-        assert max(flux, stat) < 1e-13
+        wr_error = check_waste_recycling(powers[m], pi)
+        print(f"m={m}: max waste-recycled mean residual={wr_error:.3e}")
+        assert max(flux, stat, wr_error) < 1e-13
     frozen_uncorrected = check(powers[20], pi)[0]
     state_dependent_length = check(corrected([powers[1 + i.bit_count()][i] for i in STATES]), pi)[0]
     print(f"without correction: flux residual={frozen_uncorrected:.3e}")

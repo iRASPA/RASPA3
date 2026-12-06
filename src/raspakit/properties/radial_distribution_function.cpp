@@ -222,21 +222,12 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyRadi
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > rdf.versionNumber)
+  if (versionNumber > rdf.versionNumber && !(archive.preOfficialMerge && versionNumber == 3))
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(
         std::format("Invalid version reading 'PropertyRadialDistributionFunction' at line {} in file {}\n",
                     location.line(), location.file_name()));
-  }
-
-  // up to version 2 every sample was divided by its own pair count before it was accumulated: those sums cannot be
-  // continued with the pair counts kept apart
-  if (versionNumber < 3)
-  {
-    throw std::runtime_error(
-        "PropertyRadialDistributionFunction: the restart file holds a force-based RDF of an older version, which "
-        "cannot be continued (its samples were normalised one by one); restart without 'ComputeRDF' or start anew\n");
   }
 
   archive >> rdf.numberOfPseudoAtoms;

@@ -157,6 +157,29 @@ void expectGradientMatchesFiniteDifference(const ForceField& forceField, const S
 }
 }  // namespace
 
+// A pair of no strength has no energy at any separation, also not at none, and a pair with a strength has a large
+// and finite one there: the guide tables of the growth evaluate the pairs on a grid that can hold coincident beads,
+// where 0 / 0 and 0 * inf were a NaN that went into the Rosenbluth weights.
+TEST(MC_intramolecular_gradient, coincident_pair_energies_are_finite)
+{
+  const double3 position(1.0, 2.0, 3.0);
+
+  EXPECT_EQ(CoulombPotential({0, 1}, CoulombType::Coulomb, 0.0, 0.4, 1.0).calculateEnergy(position, position), 0.0);
+  EXPECT_EQ(CoulombPotential({0, 1}, CoulombType::Coulomb, 0.3, -0.3, 0.0).calculateEnergy(position, position), 0.0);
+  const double charged = CoulombPotential({0, 1}, CoulombType::Coulomb, 0.3, -0.3, 0.5).calculateEnergy(position, position);
+  EXPECT_TRUE(charged == charged);
+  EXPECT_LT(charged, 0.0);
+  EXPECT_GT(charged, -std::numeric_limits<double>::max());
+
+  EXPECT_EQ(VanDerWaalsPotential({0, 1}, VDWParameters::Type::LennardJones, {100.0, 3.0}, 0.0)
+                .calculateEnergy(position, position),
+            0.0);
+  const double repulsive = VanDerWaalsPotential({0, 1}, VDWParameters::Type::LennardJones, {100.0, 3.0}, 0.5)
+                               .calculateEnergy(position, position);
+  EXPECT_TRUE(repulsive == repulsive);
+  EXPECT_GT(repulsive, 0.0);
+}
+
 TEST(MC_intramolecular_gradient, flexible_charged_chain_per_term_matches_finite_difference)
 {
   ForceField forceField = makeChargedChainForceField();

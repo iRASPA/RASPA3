@@ -8,6 +8,8 @@ import forcefield;
 import framework;
 import int3;
 import randomnumbers;
+import mc_moves_deletion;
+import mc_moves_insertion;
 import mc_moves_deletion_cbmc;
 import mc_moves_insertion_cbmc;
 import units;
@@ -48,7 +50,8 @@ void translateAndRotateMolecule(std::span<Atom> moleculeAtoms, const double3& di
   for (Atom& atom : moleculeAtoms)
   {
     const double3 relative = atom.position - center;
-    atom.position = center + axis.rotateAroundAxis(relative, theta) + displacement;
+    // The archived reference coordinates used a clockwise-positive rotation.
+    atom.position = center + axis.rotateAroundAxis(relative, -theta) + displacement;
   }
 }
 
@@ -230,4 +233,49 @@ TEST(MBX, SingleTrialDualCutoffGrandCanonicalRatio)
     return;
   }
   FAIL() << "No successful insertion to compare with the independently evaluated target";
+}
+
+// Positive fugacity tests the physical energy correction; zero fugacity tests the log prefactor's limit.
+TEST(MBX, ConventionalDeletionUsesFullMBXAndHandlesZeroFugacity)
+{
+  ForceField ff = ForceField::makeZeoliteForceField(12.0, true, true, true);
+  auto co2 = Component::makeCO2(ff, 0, true);
+  co2.name = "co2";
+  std::swap(co2.definedAtoms[0], co2.definedAtoms[1]);
+  System start(ff, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeMFI(ff, int3(2, 2, 2)),
+               {co2}, {}, {1}, 5);
+  start.configureMBX(MBX_SETTINGS_FILE);
+  auto atoms = start.spanOfMolecule(0, 0);
+  atoms[0].position = {10.011, 6.97475, 0.0};
+  atoms[1].position = {10.011, 6.97475, 1.149};
+  atoms[2].position = {10.011, 6.97475, -1.149};
+  start.components[0].fugacityCoefficient = 1.0;
+  start.components[0].molFraction = 1.0;
+  const double u1 = (start.runningEnergies = start.computeTotalEnergies()).potentialEnergy();
+  auto empty = start;
+  empty.deleteMolecule(0, 0, empty.spanOfMolecule(0, 0));
+  const double u0 = empty.computeTotalEnergies().potentialEnergy();
+  const double pressureForRatioTwo = std::exp(-start.beta * (u0 - u1)) /
+                                     (2.0 * start.beta * start.simulationBox.volume);
+  for (const double pressure : {pressureForRatioTwo, 0.0})
+  {
+    auto system = start;
+    system.pressure = pressure;
+    RandomNumber rng(15733);
+    const auto [delta, weights] = MC_Moves::deletionMove(rng, system, 0, 0);
+    ASSERT_TRUE(delta.has_value());
+    EXPECT_EQ(system.numberOfIntegerMoleculesPerComponent[0], 0uz);
+    if (pressure > 0.0)
+    {
+      EXPECT_NEAR(weights.x, 2.0, 1e-6);
+    }
+    else
+    {
+      EXPECT_GE(weights.x, 1.0);
+      system.runningEnergies = system.computeTotalEnergies();
+      const auto [insertion, insertWeights] = MC_Moves::insertionMove(rng, system, 0);
+      EXPECT_FALSE(insertion.has_value());
+      EXPECT_EQ(insertWeights.z, 0.0);
+    }
+  }
 }

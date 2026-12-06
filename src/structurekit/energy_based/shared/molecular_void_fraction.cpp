@@ -59,10 +59,9 @@ MolecularVoidFraction MolecularVoidFraction::fromGrid(const MolecularEnergyGrid 
   result.boltzmannAverage = logAverage < 709.0 ? std::exp(logAverage) : std::numeric_limits<double>::max();
   result.readsAsFraction = result.boltzmannAverage <= 1.0;
 
-  if (logAverage > -700.0)
-  {
-    result.excessChemicalPotential = -Units::KB * temperature * logAverage;
-  }
+  // the logarithm is there for every grid (it was taken in log space): a repulsive or closed framework, below e^-700,
+  // has its large excess chemical potential too (it was left at the ideal-gas zero)
+  result.excessChemicalPotential = -Units::KB * temperature * logAverage;
 
   // The framework's density is what turns an average per unit volume into one per unit mass, which is the
   // form an isotherm is measured in.
@@ -71,7 +70,11 @@ MolecularVoidFraction MolecularVoidFraction::fromGrid(const MolecularEnergyGrid 
                     Units::AvogadroConstant);
   if (density > 0.0)
   {
-    result.henryCoefficient = result.boltzmannAverage / (Units::MolarGasConstant * temperature * density);
+    // (a saturated average divided by an R T rho below one is past the largest double: held there)
+    const double scale = Units::MolarGasConstant * temperature * density;
+    result.henryCoefficient = result.boltzmannAverage < std::numeric_limits<double>::max() * std::min(scale, 1.0)
+                                  ? result.boltzmannAverage / scale
+                                  : std::numeric_limits<double>::max();
   }
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;

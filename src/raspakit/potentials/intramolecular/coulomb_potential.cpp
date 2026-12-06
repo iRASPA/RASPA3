@@ -37,8 +37,12 @@ std::string CoulombPotential::print() const
 
 double CoulombPotential::calculateEnergy(const double3 &posA, const double3 &posB) const
 {
+  // a pair of no strength has no energy at any separation, also not at none (0 / 0 was a NaN, which the guide
+  // tables of the growth evaluate on a grid that holds coincident beads); the separation of a pair with a strength
+  // has the floor of the pair kernels, a large and finite energy
+  if (scaling == 0.0 || chargeA == 0.0 || chargeB == 0.0) return 0.0;
   double3 dr = posA - posB;
-  double rr = double3::dot(dr, dr);
+  double rr = std::max(double3::dot(dr, dr), 1.0e-20);
   double r = std::sqrt(rr);
 
   switch (type)
@@ -54,7 +58,10 @@ std::tuple<double, std::array<double3, 2>, double3x3> CoulombPotential::potentia
     const double3 &posA, const double3 &posB) const
 {
   double3 dr = posA - posB;
-  double rr = double3::dot(dr, dr);
+  // (two atoms on one point: the separation is held off zero, as the energy of the charges has it, so that a term in
+  // 1/r is very large and one in dr/r without direction, where 1/0 and 0/0 are not numbers the finite-math build
+  // keeps)
+  double rr = std::max(double3::dot(dr, dr), 1.0e-20);
   double r = std::sqrt(rr);
 
   double U{};

@@ -136,6 +136,11 @@ export class SpatialDecompositionForceEngine
   /// derivative of the potential energy, molecular center-of-mass convention, tail correction included).
   const double3x3& molecularPressureTensor() const { return pressureTensor; }
 
+  /// The same tensor before its off-diagonal pairs are averaged, the arm in the rows and the gradient in the
+  /// columns: the force on the cell rate of an upper-triangular cell mode, which has no transposed partner (the
+  /// antisymmetric part is the torque on the molecules; see System::computeMolecularPressure).
+  const double3x3& unsymmetrizedMolecularPressureTensor() const { return unsymmetrizedPressureTensor; }
+
   /// Whether the MD state is resident on the device (DeviceResident): the driver then integrates with
   /// residentVelocityVerlet and refreshes the host state with downloadResidentState when it needs it.
   bool usesResident() const { return residentEnabled; }
@@ -146,7 +151,7 @@ export class SpatialDecompositionForceEngine
   /// (computeGradients) uploads the host state. Returns the energies of the step (potential terms, kinetic
   /// energies, thermostat and barostat energies); the molecular pressure tensor is available as after
   /// computeGradients(system, true), and the simulation box of the system follows the barostat.
-  RunningEnergy residentVelocityVerlet(System& system);
+  RunningEnergy residentVelocityVerlet(System& system, bool withBarostat = true);
   /// Copies the device state (positions, velocities, molecule records, gradients) into the system; no-op when
   /// the host copy is current.
   void downloadResidentState(System& system);
@@ -228,6 +233,8 @@ export class SpatialDecompositionForceEngine
   // the mesh that computeGradients needs after the step
   bool deviceMesh{false};
   bool deviceBonded{false};
+  /// The 1-4 Lennard-Jones pairs of the present types switch differently from the regular pairs (prepareKernel).
+  bool pair14SwitchingDisagrees{false};
   std::string deviceBondedFallback{};  ///< why the bonded work stayed on the host (status line)
   double deviceSingleIonSum{0.0};
   double3x3 deviceReciprocalStrain{};
@@ -267,6 +274,7 @@ export class SpatialDecompositionForceEngine
   std::vector<double3x3> threadCorrection{};  ///< atomic-to-molecular virial correction per thread
   bool virialRequested{false};
   double3x3 pressureTensor{};
+  double3x3 unsymmetrizedPressureTensor{};
 
   // The bonded / exclusion work in units handed out through the team's work counter, so that it is done by
   // whichever threads are free (it overlaps with the FFTs of thread 0 when the mesh is in use). Small molecules

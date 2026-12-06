@@ -519,8 +519,12 @@ export struct MCCellList
       wrapped -= length;
       image += 1.0;
     }
-    fractional = scaled - image;
-    if (fractional < 0.0) fractional += 1.0;
+    // The fractional coordinate is taken from the wrapped position itself, so that the stored position and the
+    // cell it is filed under cannot end up on opposite faces of the box (x a rounding error below zero wraps to
+    // exactly zero, while 'scaled - image' would still say one).
+    if (!(wrapped >= 0.0) || !(wrapped < length)) wrapped = 0.0;
+    fractional = wrapped * inverse;
+    if (fractional < 0.0) fractional = 0.0;
     if (!(fractional < 1.0)) fractional = std::nextafter(1.0, 0.0);
     return wrapped;
   }

@@ -175,12 +175,13 @@ double BendTorsionPotential::calculateEnergy(const double3 &posA, const double3 
   double r_cd = std::sqrt(double3::dot(Dcd, Dcd));
 
   double dot_ab = double3::dot(Dab, Dbc);
-  double cos_theta1 = std::clamp(dot_ab / r_ab, -1.0, 1.0);
-  double theta1 = std::acos(cos_theta1);
+  // the angles from atan2 of the sine and the cosine, as the Hessian takes them: acos loses the angle within
+  // 1.5e-8 rad of a straight bend (it returned pi itself), so the energy and the gradient there were those of
+  // another angle than the Hessian's
+  double theta1 = std::atan2(double3::cross(Dab, Dbc).length(), dot_ab);
 
   double dot_cd = double3::dot(Dcd, Dbc);
-  double cos_theta2 = std::clamp(-dot_cd / r_cd, -1.0, 1.0);
-  double theta2 = std::acos(cos_theta2);
+  double theta2 = std::atan2(double3::cross(Dcd, Dbc).length(), -dot_cd);
 
   // a smoothed term vanishes at a straight bend, where the dihedral is undefined (normalizing a zero arm gave NaN)
   if (smoothingVanishes(type, theta1, theta2)) return 0.0;
@@ -211,7 +212,9 @@ double BendTorsionPotential::calculateEnergy(const double3 &posA, const double3 
       // p_2     [degrees]
       // IUPAC sign (as AMBER, CHARMM and LAMMPS): minus this dot product
       sign = -double3::dot(Dbc, double3::cross(double3::cross(Dab, Dbc), double3::cross(Dbc, Dcd)));
-      phi = std::copysign(std::acos(cos_phi), sign);
+      // (by comparison, not by the sign bit: at the exact trans angle the triple product is a negative zero, which
+      // gave -pi here and +pi in the gradient routine, another energy for a term with a phase)
+      phi = sign < 0.0 ? -std::acos(cos_phi) : std::acos(cos_phi);
       return parameters[0] * (1.0 + std::cos(parameters[1] * phi - parameters[2])) * smoothing(theta1) *
              smoothing(theta2);
     case BendTorsionType::SmoothedThreeCosine:
@@ -291,13 +294,18 @@ std::tuple<double, std::array<double3, 4>, double3x3> BendTorsionPotential::pote
 
   double dot_ab = double3::dot(Dab_vec, Dbc);
   double cos_theta1 = std::clamp(dot_ab / rab, -1.0, 1.0);
-  double theta1 = std::acos(cos_theta1);
-  double sin_theta1 = std::max(1.0e-8, std::sqrt(1.0 - cos_theta1 * cos_theta1));
+  // the angles from atan2 of the sine and the cosine, as the Hessian takes them: acos loses the angle within
+  // 1.5e-8 rad of a straight bend (it returned pi itself), so the energy and the gradient there were those of
+  // another angle than the Hessian's
+  const double cross_theta1 = double3::cross(Dab_vec, Dbc).length();
+  double theta1 = std::atan2(cross_theta1, dot_ab);
+  double sin_theta1 = std::max(1.0e-8, cross_theta1 / rab);
 
   double dot_cd = double3::dot(Dcd_vec, Dbc);
   double cos_theta2 = std::clamp(-dot_cd / rcd, -1.0, 1.0);
-  double theta2 = std::acos(cos_theta2);
-  double sin_theta2 = std::max(1.0e-8, std::sqrt(1.0 - cos_theta2 * cos_theta2));
+  const double cross_theta2 = double3::cross(Dcd_vec, Dbc).length();
+  double theta2 = std::atan2(cross_theta2, -dot_cd);
+  double sin_theta2 = std::max(1.0e-8, cross_theta2 / rcd);
 
   // a smoothed term vanishes with its gradient at a straight bend, where the dihedral is undefined (normalizing a zero
   // arm gave NaN, and 0 times NaN poisoned the energy and the gradient)
@@ -403,8 +411,12 @@ std::tuple<double, std::array<double3, 4>, double3x3> BendTorsionPotential::pote
   const double d = dot_ab / rbc;
   const double e = dot_cd / rbc;
 
-  double3 dtA = (ds - cos_phi * dr) / r;
-  double3 dtD = (dr - cos_phi * ds) / s;
+  // (collinear arms: no dihedral and no angular derivative, the arms normalized to zero; the divisions by r and s
+  // were NaN, also times a zero factor)
+  constexpr double collinearLimit = 1.0e-10;
+  const bool collinear = !(r > collinearLimit) || !(s > collinearLimit);
+  double3 dtA = collinear ? double3(0.0, 0.0, 0.0) : (ds - cos_phi * dr) / r;
+  double3 dtD = collinear ? double3(0.0, 0.0, 0.0) : (dr - cos_phi * ds) / s;
   double3 dtB = dtA * (d - 1.0) + e * dtD;
   double3 dtC = -dtD * (e + 1.0) - d * dtA;
 

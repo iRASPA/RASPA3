@@ -4,6 +4,8 @@ module isotherm_bet;
 
 import std;
 
+import finite_value;
+
 import archive;
 import energy_shared_bet_surface_area;
 import json;
@@ -16,6 +18,7 @@ import property_lambda_probability_histogram;
 import equation_of_states;
 import component;
 import system;
+import system_preparation;
 import units;
 
 BETProbeProperties requireBETProbeProperties(const Component& component)
@@ -82,6 +85,13 @@ void writeNitrogenBETSummary(std::ostream& stream, const BETSurfaceArea& bet, co
     std::print(stream, "{}    no linear BET window: Type I reading (monolayer = plateau, C from Henry slope)\n",
                indent);
   }
+  else if (!bet.monolayerPressureConsistent && bet.monolayerCapacity > 0.0)
+  {
+    std::print(stream,
+               "{}    the window meets Rouquerol's criteria 1 and 2 only: no window as straight meets 3 and 4\n"
+               "{}    (the monolayer pressure inside the window and equal to 1/(sqrt(C)+1) within 20%)\n",
+               indent, indent);
+  }
   if (gravimetricAreaError.has_value())
   {
     std::print(stream, "{}    BET area:              {:14.4f} ± {:.4f} [m²/g]   {:12.4f} [m²/cm³]\n", indent,
@@ -136,6 +146,10 @@ void writeNitrogenBETTable(std::ostream& stream, const BETSurfaceArea& bet, cons
   {
     std::print(stream, "# Rouquerol window: {:.6g} -- {:.6g} in P/P0, r² = {:.5f}\n", bet.windowLow, bet.windowHigh,
                bet.rSquared);
+    if (!bet.monolayerPressureConsistent)
+    {
+      std::print(stream, "# the window meets Rouquerol's criteria 1 and 2 only: no window as straight holds the monolayer pressure\n");
+    }
   }
   std::print(stream, "# column 5 is 1 inside the fitted window (the points the BET line is read from)\n");
   std::print(stream, "# {:>12} {:>16} {:>16} {:>16} {:>8}\n", "x = P/P0", "n [molec/cell]", "n(1-x)", "x/(n(1-x))",
@@ -163,6 +177,7 @@ nlohmann::json nitrogenBETJson(const BETSurfaceArea& bet, const BETProbeProperti
                         {"windowHigh", bet.windowHigh},
                         {"rSquared", bet.rSquared},
                         {"plateauReading", bet.plateauReading},
+                        {"monolayerPressureConsistent", bet.monolayerPressureConsistent},
                         {"saturationLoading", bet.saturationLoading},
                         {"microporeVolume", bet.microporeVolume},
                         {"tPlotMicroporeVolume", bet.tPlotMicroporeVolume},
@@ -530,8 +545,7 @@ void pinSystemTemperature(System& system, double temperature)
     system.forceField.preComputeTailCorrection();
   }
   for (Component& component : system.components) component.updateLnPartitionFunction(temperature);
-  system.buildConformationReservoirs();
-  system.buildRecoilReferenceConformations();
+  Preparation::prepareConformations(system);
 }
 
 void removeSwappableIntegerMolecules(System& system)
@@ -782,8 +796,8 @@ double sipsCoverage(double pressure, double affinity, double exponent)
     return 0.0;
   }
   const double x = std::pow(affinity * pressure, exponent);
-  // a bound that a NaN fails too: std::isfinite is compiled away under -ffast-math
-  if (!(x < 1.0e300))
+  // (the finite test reads the bits: under -ffast-math a NaN is not known to fail the bound)
+  if (!isFiniteValue(x) || !(x < 1.0e300))
   {
     return 1.0;
   }
@@ -856,17 +870,6 @@ double sipsFisherCoordinate(double coverage)
   return std::asin(std::sqrt(theta));
 }
 
-double tothIntegrand(double coverage, double exponent)
-{
-  const double theta = std::max(coverage, 1.0e-18);
-  const double inner = theta * (1.0 - std::pow(theta, exponent));
-  if (!(inner > 0.0))
-  {
-    return 0.0;
-  }
-  return 1.0 / std::sqrt(inner);
-}
-
 struct FisherTable
 {
   std::vector<double> coverage{};
@@ -882,15 +885,33 @@ FisherTable makeTothFisherTable(double thetaLo, double thetaHi, double exponent)
   table.coordinate.resize(tothFisherTableSize);
   table.coverage.front() = lo;
   table.coordinate.front() = 0.0;
-  const double step = (hi - lo) / static_cast<double>(tothFisherTableSize - 1);
+  // The integrand 1 / sqrt(theta (1 - theta^t)) goes as theta^(-1/2) at low coverage: on a grid uniform in theta
+  // the first trapezoid, from a theta_lo of 1e-8 to 1e-3, was step / (2 sqrt(theta_lo)), hundreds against the pi
+  // of the whole interval, and decades of pressure fell into that one interval of the table. With
+  // theta = sin^2(u) the integral is that of 2 sqrt((1 - theta) / (1 - theta^t)) du, which is bounded (2 for
+  // t = 1, and 2 / sqrt(t) at theta = 1).
+  auto transformedIntegrand = [&](double u)
+  {
+    const double sine = std::sin(u);
+    const double cosine = std::cos(u);
+    const double complement = -std::expm1(exponent * std::log(sine * sine));  // 1 - theta^t
+    if (!(complement > 0.0) || !(cosine > 0.0))
+    {
+      return 2.0 / std::sqrt(exponent);
+    }
+    return 2.0 * cosine / std::sqrt(complement);
+  };
+  const double uLo = std::asin(std::sqrt(lo));
+  const double uHi = std::asin(std::sqrt(hi));
+  const double step = (uHi - uLo) / static_cast<double>(tothFisherTableSize - 1);
   for (std::size_t i = 1; i < tothFisherTableSize; ++i)
   {
-    const double previous = lo + static_cast<double>(i - 1) * step;
-    const double current = (i + 1 == tothFisherTableSize) ? hi : lo + static_cast<double>(i) * step;
-    table.coverage[i] = current;
-    table.coordinate[i] =
-        table.coordinate[i - 1] + 0.5 * (tothIntegrand(previous, exponent) + tothIntegrand(current, exponent)) *
-                                      (current - previous);
+    const double previous = uLo + static_cast<double>(i - 1) * step;
+    const double current = uLo + static_cast<double>(i) * step;
+    const double sine = std::sin(current);
+    table.coverage[i] = (i + 1 == tothFisherTableSize) ? hi : std::max(table.coverage[i - 1], sine * sine);
+    table.coordinate[i] = table.coordinate[i - 1] +
+                          0.5 * (transformedIntegrand(previous) + transformedIntegrand(current)) * step;
   }
   return table;
 }
@@ -973,7 +994,8 @@ LinearSipsFit fitLinearSips(std::span<const SimulatedIsothermPoint> probes, doub
   }
   // bounds rather than std::isfinite, which the fast-math build compiles away (an overflow to infinity compares
   // greater than any bound at run time)
-  if (!(std::abs(fit.exponent) < 1.0e300 && std::abs(fit.intercept) < 1.0e300))
+  if (!isFiniteValue(fit.exponent) || !isFiniteValue(fit.intercept) ||
+      !(std::abs(fit.exponent) < 1.0e300 && std::abs(fit.intercept) < 1.0e300))
   {
     fit.numberOfPoints = 0;
     return fit;
@@ -1288,7 +1310,7 @@ std::vector<double> placePressuresByPreIsothermFisher(double lowestPressure, dou
     // the inverse overflows to infinity close to saturation (and the Toth inverse returns 0 when 1 - theta^t
     // rounds to zero); a bound, as std::isfinite is compiled away. A failure near theta = 1 lies at the top of
     // the interval, one near theta = 0 at the bottom.
-    if (!(pressure > 0.0 && pressure < 1.0e300))
+    if (!isFiniteValue(pressure) || !(pressure > 0.0 && pressure < 1.0e300))
     {
       pressure = (theta > 0.5) ? highestPressure : lowestPressure;
     }
@@ -1489,6 +1511,8 @@ NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa
   point.gurvichCap = gurvichCapForSystem(system, probe.liquidVolume);
 
   double previousBlockMean = 0.0;
+  double previousBlockSumOfSquares = 0.0;
+  bool hasPreviousBlock = false;
   std::size_t stableBlocks = 0uz;
   double plateauSum = 0.0;
   double plateauSumOfSquares = 0.0;
@@ -1569,7 +1593,10 @@ NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa
     blockSum *= toCycles;
     blockSumOfSquares *= toCycles;
     const double blockMean = blockSum / static_cast<double>(scoutBlockCycles);
-    const bool isFirstBlock = point.cycles == 0uz;
+    // the first block with a sample, which blocks without a decoupled one may precede: counted by the cycles,
+    // such a block was compared with a 'previous mean' of zero
+    const bool isFirstBlock = !hasPreviousBlock;
+    hasPreviousBlock = true;
     point.cycles += scoutBlockCycles;
     // the peak counts every block: a scout of a single block would otherwise report none
     point.peakOccupancy = std::max(point.peakOccupancy, blockPeak);
@@ -1595,6 +1622,7 @@ NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa
       }
     }
     previousBlockMean = blockMean;
+    previousBlockSumOfSquares = blockSumOfSquares;
     std::print("    {} cycles, mean loading {:.1f}, peak {}\n", point.cycles, blockMean, point.peakOccupancy);
     std::cout << std::flush;
 
@@ -1614,7 +1642,11 @@ NitrogenBETScoutPoint scoutNitrogenBETOccupancy(System system, double pressurePa
   }
   else
   {
+    // no plateau (a single block, or block means that kept moving): the last block, with its own fluctuations
+    // (left at zero they took the sigma margin out of the filling ceiling)
     point.meanOccupancy = previousBlockMean;
+    point.standardDeviation = std::sqrt(std::max(
+        0.0, previousBlockSumOfSquares / static_cast<double>(scoutBlockCycles) - previousBlockMean * previousBlockMean));
   }
   return point;
 }

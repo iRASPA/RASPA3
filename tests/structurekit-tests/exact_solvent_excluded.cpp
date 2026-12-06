@@ -973,3 +973,34 @@ TEST(exact_solvent_excluded, a_sphere_through_the_circle_of_two_others_leaves_th
     EXPECT_EQ(more.diagnostics.discardedCorners, plain.diagnostics.discardedCorners) << "cut " << cut;
   }
 }
+
+
+// A probe held between four atoms at the corners of a tetrahedron touches all four, and the directions to them lie
+// in no hemisphere: every pair has a contact on either side of its plane, so no pair is an edge of a hull, and the
+// vertex was dropped for want of three bounding planes. Its patch is the whole of the probe's sphere, the four
+// triangles between the contacts. The four probes resting on the faces from outside each carry the triangle of
+// their three contacts, a quarter of a sphere, and are out of reach of the one inside.
+TEST(exact_solvent_excluded, a_probe_held_on_every_side_has_its_whole_sphere_for_a_patch)
+{
+  const double a = 60.0;
+  UnitCell box(a, a, a);
+  const double bare = 3.0;
+  const double probe = 1.0;
+  const double reach = bare + probe;
+
+  const double3 centre(30.0, 30.0, 30.0);
+  std::vector<double3> positions;
+  for (const double3& corner :
+       {double3(1.0, 1.0, 1.0), double3(1.0, -1.0, -1.0), double3(-1.0, 1.0, -1.0), double3(-1.0, -1.0, 1.0)})
+  {
+    positions.push_back(centre + corner * (reach / std::sqrt(3.0)));
+  }
+
+  SolventExcludedGeometry geometry =
+      solventExcludedGeometry(inflatedGeometry(box, positions, {bare, bare, bare, bare}, probe), probe);
+  EXPECT_EQ(geometry.diagnostics.numberOfVertices, 5uz);
+  EXPECT_EQ(geometry.diagnostics.clippedVertices, 0uz);
+  const double expected = 8.0 * std::numbers::pi * probe * probe;
+  EXPECT_NEAR(geometry.area.concave, expected, 1.0e-6 * expected);
+}
+

@@ -406,3 +406,51 @@ TEST(grid_percolation, long_windings_along_three_axes_are_three_directions)
   EXPECT_EQ(latticeVectorRank({int3(4194304, 0, 0), int3(0, 4194304, 0), int3(4194304, 4194304, 0)}), 2);
   EXPECT_EQ(latticeVectorRank({int3(2000000, 2000000, 0), int3(-1000000, -1000000, 0)}), 1);
 }
+
+// A pore of the cell whose translations generate a sublattice is several pores of the crystal. Two staircases, one
+// along (1,1,0) and one along (1,-1,0), joined at one place: the piece closes on itself by those two translations
+// and by no others, so its translate by (1,0,0) is another piece, disjoint from it, on the same points of the cell.
+// Joined at a second place half a cell on, it closes by (1,0,0) as well and is one piece of the crystal.
+TEST(grid_percolation, a_pore_that_closes_on_a_sublattice_is_that_many_channels)
+{
+  const uint3 gridSize(8, 8, 8);
+  const auto staircases = [&](bool secondLink)
+  {
+    Field field(gridSize, 0.0f);
+    for (std::size_t i = 0; i < 8; ++i)
+    {
+      field.at(i, i, 2) = 5.0f;
+      field.at((i + 1) % 8, i, 2) = 5.0f;
+      field.at(i, (8 - i) % 8, 5) = 5.0f;
+      field.at((i + 1) % 8, (8 - i) % 8, 5) = 5.0f;
+    }
+    for (std::size_t k = 2; k <= 5; ++k)
+    {
+      field.at(0, 0, k) = 5.0f;
+      if (secondLink) field.at(4, 4, k) = 5.0f;
+    }
+    return GridComponents::compute(gridSize, field.value, 1.0);
+  };
+
+  const GridComponents interpenetrating = staircases(false);
+  ASSERT_EQ(interpenetrating.pores.size(), 1uz);
+  EXPECT_EQ(interpenetrating.pores[0].dimensionality, 2);
+  EXPECT_EQ(interpenetrating.pores[0].multiplicity, 2uz);
+  EXPECT_EQ(interpenetrating.numberOfChannels, 2uz);
+
+  const GridComponents joined = staircases(true);
+  ASSERT_EQ(joined.pores.size(), 1uz);
+  EXPECT_EQ(joined.pores[0].dimensionality, 2);
+  EXPECT_EQ(joined.pores[0].multiplicity, 1uz);
+  EXPECT_EQ(joined.numberOfChannels, 1uz);
+
+  EXPECT_EQ(latticeSublatticeIndex({}), 1uz);
+  EXPECT_EQ(latticeSublatticeIndex({int3(1, 0, 0), int3(0, 1, 0), int3(0, 0, 1)}), 1uz);
+  EXPECT_EQ(latticeSublatticeIndex({int3(1, 1, 0), int3(1, 0, 1), int3(0, 1, 1)}), 2uz);
+  EXPECT_EQ(latticeSublatticeIndex({int3(1, 1, 0), int3(1, 0, 1), int3(0, 1, 1), int3(1, 0, 0)}), 1uz);
+  EXPECT_EQ(latticeSublatticeIndex({int3(2, 0, 0), int3(0, 2, 0)}), 4uz);
+  EXPECT_EQ(latticeSublatticeIndex({int3(2, 0, 0), int3(1, 1, 0)}), 2uz);
+  EXPECT_EQ(latticeSublatticeIndex({int3(2, 4, 6)}), 2uz);
+  EXPECT_EQ(latticeSublatticeIndex({int3(2, 0, 0), int3(3, 0, 0)}), 1uz);
+  EXPECT_EQ(latticeSublatticeIndex({int3(4, 6, 0), int3(-6, -9, 0), int3(2, 3, 0)}), 1uz);
+}

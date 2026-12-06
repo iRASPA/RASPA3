@@ -8,6 +8,8 @@ module framework;
 
 import std;
 
+import finite_value;
+
 import archive;
 import int3;
 import double3;
@@ -117,7 +119,7 @@ double readScalingFactor(const nlohmann::basic_json<nlohmann::raspa_map>& data, 
   }
 
   const double scaling = data[key].get<double>();
-  if (!std::isfinite(scaling) || scaling < 0.0)
+  if (!isFiniteValue(scaling) || scaling < 0.0)
   {
     throw std::runtime_error(std::format("[Framework reader]: '{}' must be a finite non-negative number\n", key));
   }
@@ -393,6 +395,12 @@ void Framework::readFrameworkDefinition(const ForceField& forceField, const std:
         std::format("[Framework reader]: JSON parse error in '{}' at byte {}\n", path.string(), error.byte));
   }
 
+  applyFrameworkDefinition(forceField, data);
+}
+
+void Framework::applyFrameworkDefinition(const ForceField& forceField,
+                                         const nlohmann::basic_json<nlohmann::raspa_map>& data)
+{
   rigid = true;
   if (data.contains("Type"))
   {
@@ -882,7 +890,11 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
     if (!pairs12.contains(pair) && !pairs13.contains(pair)) pairs14.insert(pair);
   }
 
-  for (std::size_t i = 0; i + 1 < atoms.size(); ++i)
+  // The nonbonded pairs of a rigid framework are never evaluated (its intramolecular energy, gradient, Hessian and
+  // force constants, and the replication of the list, all return at once for a rigid framework): building them took
+  // O(N^2) time and memory on the supercell, and they were checkpointed with it. A framework made flexible afterwards
+  // (the input's 'FrameworkType') regenerates its potentials.
+  for (std::size_t i = 0; !rigid && i + 1 < atoms.size(); ++i)
   {
     for (std::size_t j = i + 1; j < atoms.size(); ++j)
     {
@@ -991,8 +1003,36 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
   const double cutOffCoulomb = forceField.cutOffCoulomb;
   const bool replicateVanDerWaals = smallestWidth < 2.0 * cutOffFrameworkVDW;
   const bool replicateCoulomb = forceField.useCharge && cutOffCoulomb > 0.0 && smallestWidth < 2.0 * cutOffCoulomb;
+  // A list replicated for an earlier, narrower cell goes back to the minimum-image list it replaced once the cell
+  // no longer needs it (a variable-cell minimization that grew past twice the cutoff kept the pruned list of the
+  // compressed step for the rest of the run, the elastic constants, normal modes and phonons).
+  FrameworkIntraMolecularImageShifts& shifts = intraMolecularImageShifts;
+  if (!replicateVanDerWaals && shifts.vanDerWaalsReplicated)
+  {
+    intraMolecularPotentials.vanDerWaals = shifts.unreplicatedVanDerWaals;
+    shifts.vanDerWaals = shifts.unreplicatedVanDerWaalsImages;
+    shifts.vanDerWaalsReplicated = false;
+  }
+  if (!replicateCoulomb && shifts.coulombsReplicated)
+  {
+    intraMolecularPotentials.coulombs = shifts.unreplicatedCoulombs;
+    shifts.coulombs = shifts.unreplicatedCoulombImages;
+    shifts.coulombsReplicated = false;
+  }
   // A single minimum image already covers the cutoff; keep the construction-time list untouched.
   if (!replicateVanDerWaals && !replicateCoulomb) return;
+
+  // The image of a pair that is excluded (1-2, 1-3) or scaled (1-4) is taken to be its minimum image. In a cell
+  // whose half width is shorter than a bonded path that is another image: the bonded partner then got the full
+  // pair interaction, and an image that is not bonded was left out (alpha-quartz in one unit cell: half a width of
+  // 2.1 A against a 1-3 Si-Si distance of 3.1 A).
+  if (!bondedPartnersAreNearestImages(box))
+  {
+    throw std::runtime_error(std::format(
+        "[Framework]: the cell of flexible framework '{}' is so narrow that the 1-3 or 1-4 partner of an atom along "
+        "its bonds is not the nearest periodic image of that atom; use more unit cells ('NumberOfUnitCells')\n",
+        name));
+  }
 
   const double cutOffSquared = cutOffFrameworkVDW * cutOffFrameworkVDW;
   const double cutOffCoulombSquared = cutOffCoulomb * cutOffCoulomb;
@@ -1076,11 +1116,14 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
       // The covalently bonded neighbour is the minimum image; only that image is excluded or 1-4 scaled.
       const int3 bondedImage = periodicImageShift(box, positionOf(i), positionOf(j));
 
-      for (int a = -shells.x; a <= shells.x; ++a)
+      // The shells around the minimum image, not around the home cell: the positions are not all in [0, 1) (a rigid
+      // group is kept whole across the boundary, a minimization moves the atoms where it likes), and the images
+      // within the cutoff of a pair whose minimum image is two cells away were not among those around zero.
+      for (int a = bondedImage.x - shells.x; a <= bondedImage.x + shells.x; ++a)
       {
-        for (int b = -shells.y; b <= shells.y; ++b)
+        for (int b = bondedImage.y - shells.y; b <= bondedImage.y + shells.y; ++b)
         {
-          for (int c = -shells.z; c <= shells.z; ++c)
+          for (int c = bondedImage.z - shells.z; c <= bondedImage.z + shells.z; ++c)
           {
             const int3 shift(a, b, c);
             const bool isBondedImage = (shift == bondedImage);
@@ -1127,14 +1170,132 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
 
   if (replicateVanDerWaals)
   {
+    // the first replication keeps the minimum-image list it replaces (later ones replace a replicated list)
+    if (!shifts.vanDerWaalsReplicated)
+    {
+      shifts.unreplicatedVanDerWaals = std::move(intraMolecularPotentials.vanDerWaals);
+      shifts.unreplicatedVanDerWaalsImages = std::move(shifts.vanDerWaals);
+    }
     intraMolecularPotentials.vanDerWaals = std::move(vanDerWaals);
-    intraMolecularImageShifts.vanDerWaals = std::move(vanDerWaalsImages);
+    shifts.vanDerWaals = std::move(vanDerWaalsImages);
+    shifts.vanDerWaalsReplicated = true;
   }
   if (replicateCoulomb)
   {
+    if (!shifts.coulombsReplicated)
+    {
+      shifts.unreplicatedCoulombs = std::move(intraMolecularPotentials.coulombs);
+      shifts.unreplicatedCoulombImages = std::move(shifts.coulombs);
+    }
     intraMolecularPotentials.coulombs = std::move(coulombs);
-    intraMolecularImageShifts.coulombs = std::move(coulombImages);
+    shifts.coulombs = std::move(coulombImages);
+    shifts.coulombsReplicated = true;
   }
+}
+
+std::vector<std::array<int3, 2>> Framework::nonBondedPairImages(bool coulombs, const SimulationBox& box,
+                                                                std::span<const Atom> currentAtoms) const
+{
+  const std::vector<std::array<int3, 2>>& listed =
+      coulombs ? intraMolecularImageShifts.coulombs : intraMolecularImageShifts.vanDerWaals;
+  if (coulombs ? intraMolecularImageShifts.coulombsReplicated : intraMolecularImageShifts.vanDerWaalsReplicated)
+  {
+    return listed;
+  }
+  std::vector<std::array<int3, 2>> images(listed.size());
+  for (std::size_t index = 0; index < listed.size(); ++index)
+  {
+    const std::array<std::size_t, 2>& ids = coulombs ? intraMolecularPotentials.coulombs[index].identifiers
+                                                     : intraMolecularPotentials.vanDerWaals[index].identifiers;
+    images[index] = {int3{}, periodicImageShift(box, currentAtoms[ids[0]].position, currentAtoms[ids[1]].position)};
+  }
+  return images;
+}
+
+bool Framework::bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) const
+{
+  if (connectivityTable.table.empty()) return true;
+  const double3 widths = box.perpendicularWidths();
+  const double halfSmallestWidth = 0.5 * std::min({widths.x, widths.y, widths.z});
+  const double halfSmallestWidthSquared = halfSmallestWidth * halfSmallestWidth;
+  const auto bondVector = [&](std::size_t from, std::size_t to)
+  { return box.applyPeriodicBoundaryConditions(atoms[to].position - atoms[from].position); };
+  const auto isShort = [&](const double3& path) { return double3::dot(path, path) < halfSmallestWidthSquared; };
+
+  std::vector<std::vector<std::size_t>> neighbors(atoms.size());
+  for (std::size_t atom = 0; atom < atoms.size(); ++atom)
+  {
+    neighbors[atom] = connectivityTable.findAllNeighbors(atom);
+  }
+  for (std::size_t b = 0; b < atoms.size(); ++b)
+  {
+    for (const std::size_t a : neighbors[b])
+    {
+      // 1-2
+      if (!isShort(bondVector(b, a))) return false;
+      // 1-3: a-b-c
+      for (const std::size_t c : neighbors[b])
+      {
+        if (c <= a) continue;
+        if (!isShort(bondVector(a, b) + bondVector(b, c))) return false;
+      }
+      // 1-4: a-b-c-d, also with d == a (a ring that closes through the boundary ends at an image of its own start,
+      // a path of the length of a lattice vector; a ring inside the cell closes with a path of zero length)
+      for (const std::size_t c : neighbors[b])
+      {
+        if (c == a) continue;
+        for (const std::size_t d : neighbors[c])
+        {
+          if (d == b) continue;
+          if (!isShort(bondVector(a, b) + bondVector(b, c) + bondVector(c, d))) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool Framework::bondedPartnersAreNearestImages(const SimulationBox& box) const
+{
+  if (connectivityTable.table.empty()) return true;
+  const auto bondVector = [&](std::size_t from, std::size_t to)
+  { return box.applyPeriodicBoundaryConditions(atoms[to].position - atoms[from].position); };
+  // the end of a path along the bonds against the nearest image of its last atom
+  const auto isNearest = [&](std::size_t from, std::size_t to, const double3& path)
+  {
+    const double3 difference = path - bondVector(from, to);
+    return double3::dot(difference, difference) < 1.0e-8;
+  };
+
+  std::vector<std::vector<std::size_t>> neighbors(atoms.size());
+  for (std::size_t atom = 0; atom < atoms.size(); ++atom)
+  {
+    neighbors[atom] = connectivityTable.findAllNeighbors(atom);
+  }
+  for (std::size_t b = 0; b < atoms.size(); ++b)
+  {
+    for (const std::size_t a : neighbors[b])
+    {
+      // 1-3: a-b-c
+      for (const std::size_t c : neighbors[b])
+      {
+        if (c <= a) continue;
+        if (!isNearest(a, c, bondVector(a, b) + bondVector(b, c))) return false;
+      }
+      // 1-4: a-b-c-d (a ring that closes through the boundary ends at an image of its own start)
+      for (const std::size_t c : neighbors[b])
+      {
+        if (c == a) continue;
+        for (const std::size_t d : neighbors[c])
+        {
+          if (d == b) continue;
+          const double3 path = bondVector(a, b) + bondVector(b, c) + bondVector(c, d);
+          if (d == a ? double3::dot(path, path) > 1.0e-8 : !isNearest(a, d, path)) return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 void Framework::makeSuperCell()
@@ -1190,13 +1351,14 @@ std::optional<double> Framework::computeLargestNonOverlappingFreeRadius(const Fo
   // if inside blockingpocket, then return
   //    return std::nullopt;
 
+  // the shortest image, also beyond half the perpendicular width of a skewed unit cell
+  const double rangeSquared = simulationBox.minimumImageRangeSquared();
   for (const Atom& atom : unitCellAtoms)
   {
     std::size_t atomType = static_cast<std::size_t>(atom.type);
     double size_parameter = forceField[atomType].sizeParameter();
     double3 dr = probe_position - atom.position;
-    dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-    double rr = double3::dot(dr, dr);
+    double rr = simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
     double mixing_radius = 0.5 * well_depth_factor * size_parameter;
     if (rr < mixing_radius * mixing_radius)
@@ -1213,14 +1375,15 @@ std::optional<double> Framework::computeLargestNonOverlappingFreeRadius(const Fo
 
 bool Framework::computeVanDerWaalsRadiusOverlap(const ForceField& forceField, double3 probe_position) const
 {
+  // the shortest image, also beyond half the perpendicular width of a skewed unit cell
+  const double rangeSquared = simulationBox.minimumImageRangeSquared();
   for (const Atom& atom : unitCellAtoms)
   {
     std::size_t atomType = static_cast<std::size_t>(atom.type);
     std::size_t atomicNumber = forceField.pseudoAtoms[atomType].atomicNumber;
     double radius = PredefinedElements::predefinedElements[atomicNumber]._VDWRadius;
     double3 dr = probe_position - atom.position;
-    dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-    double rr = double3::dot(dr, dr);
+    double rr = simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
     if (rr < radius * radius)
     {
@@ -1233,6 +1396,7 @@ bool Framework::computeVanDerWaalsRadiusOverlap(const ForceField& forceField, do
 bool Framework::computeOverlap(const ForceField& forceField, double3 probe_position, double well_depth_factor,
                                std::size_t probe_type, std::make_signed_t<std::size_t> skip) const
 {
+  const double rangeSquared = simulationBox.minimumImageRangeSquared();
   for (std::make_signed_t<std::size_t> atom_index = 0; const Atom& atom : unitCellAtoms)
   {
     if (atom_index != skip)
@@ -1240,8 +1404,7 @@ bool Framework::computeOverlap(const ForceField& forceField, double3 probe_posit
       std::size_t atomType = static_cast<std::size_t>(atom.type);
       double size_parameter = forceField(probe_type, atomType).sizeParameter();
       double3 dr = probe_position - atom.position;
-      dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-      double rr = double3::dot(dr, dr);
+      double rr = simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
       double radius = well_depth_factor * size_parameter;
       if (rr < radius * radius)
@@ -1503,6 +1666,12 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Framew
   archive << c.intraMolecularImageShifts.improperTorsions;
   archive << c.intraMolecularImageShifts.vanDerWaals;
   archive << c.intraMolecularImageShifts.coulombs;
+  archive << c.intraMolecularImageShifts.vanDerWaalsReplicated;
+  archive << c.intraMolecularImageShifts.coulombsReplicated;
+  archive << c.intraMolecularImageShifts.unreplicatedVanDerWaals;
+  archive << c.intraMolecularImageShifts.unreplicatedVanDerWaalsImages;
+  archive << c.intraMolecularImageShifts.unreplicatedCoulombs;
+  archive << c.intraMolecularImageShifts.unreplicatedCoulombImages;
 
   archive << c.groups;
   archive << c.atomGroupIds;
@@ -1511,13 +1680,12 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Framew
   archive << c.flexibleAtomCount;
   archive << c.rigidGroupCount;
   archive << c.mixed;
-  // version 2: the unit-cell data the loading conversions and the void fraction use
+  // the unit-cell data the loading conversions and the void fraction use
   archive << c.unitCellMass;
   archive << c.fractionalUnitCellAtoms;
   archive << std::vector<std::size_t>(c.uniqueAtomTypes.begin(), c.uniqueAtomTypes.end());
-  // version 3: the generation options and definitions the van der Waals image list and the intramolecular topology
-  // are regenerated from (without them a restart regenerated the pair list with the default exclusions and 1-4
-  // scalings)
+  // the generation options and definitions the van der Waals image list and the intramolecular topology are
+  // regenerated from
   archive << c.excludeIntra12Interactions;
   archive << c.excludeIntra13Interactions;
   archive << c.excludeIntraBondInteractions;
@@ -1541,7 +1709,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Framework& c
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > c.versionNumber)
+  if (versionNumber > c.versionNumber && !(archive.preOfficialMerge && versionNumber == 3))
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'Framework' at line {} in file {}\n", location.line(),
@@ -1575,6 +1743,20 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Framework& c
   archive >> c.intraMolecularImageShifts.improperTorsions;
   archive >> c.intraMolecularImageShifts.vanDerWaals;
   archive >> c.intraMolecularImageShifts.coulombs;
+  if (archive.preOfficialMerge)
+  {
+    if (!c.rigid || !c.intraMolecularImageShifts.vanDerWaals.empty() || !c.intraMolecularImageShifts.coulombs.empty())
+      throw std::runtime_error("Pre-merge framework with mobile atoms or image-shifted internal interactions requires conversion");
+  }
+  else
+  {
+    archive >> c.intraMolecularImageShifts.vanDerWaalsReplicated;
+    archive >> c.intraMolecularImageShifts.coulombsReplicated;
+    archive >> c.intraMolecularImageShifts.unreplicatedVanDerWaals;
+    archive >> c.intraMolecularImageShifts.unreplicatedVanDerWaalsImages;
+    archive >> c.intraMolecularImageShifts.unreplicatedCoulombs;
+    archive >> c.intraMolecularImageShifts.unreplicatedCoulombImages;
+  }
 
   archive >> c.groups;
   archive >> c.atomGroupIds;
@@ -1583,28 +1765,22 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Framework& c
   archive >> c.flexibleAtomCount;
   archive >> c.rigidGroupCount;
   archive >> c.mixed;
-  if (versionNumber >= 2)
-  {
-    archive >> c.unitCellMass;
-    archive >> c.fractionalUnitCellAtoms;
-    std::vector<std::size_t> uniqueAtomTypes;
-    archive >> uniqueAtomTypes;
-    c.uniqueAtomTypes = std::unordered_set<std::size_t>(uniqueAtomTypes.begin(), uniqueAtomTypes.end());
-  }
-  if (versionNumber >= 3)
-  {
-    archive >> c.excludeIntra12Interactions;
-    archive >> c.excludeIntra13Interactions;
-    archive >> c.excludeIntraBondInteractions;
-    archive >> c.excludeIntraBendInteractions;
-    archive >> c.intra14VanDerWaalsScaling;
-    archive >> c.intra14ChargeChargeScaling;
-    archive >> c.frameworkDefinitionName;
-    readDefinitions(archive, c.bondDefinitions);
-    readDefinitions(archive, c.bendDefinitions);
-    readDefinitions(archive, c.torsionDefinitions);
-    readDefinitions(archive, c.improperTorsionDefinitions);
-  }
+  archive >> c.unitCellMass;
+  archive >> c.fractionalUnitCellAtoms;
+  std::vector<std::size_t> uniqueAtomTypes;
+  archive >> uniqueAtomTypes;
+  c.uniqueAtomTypes = std::unordered_set<std::size_t>(uniqueAtomTypes.begin(), uniqueAtomTypes.end());
+  archive >> c.excludeIntra12Interactions;
+  archive >> c.excludeIntra13Interactions;
+  archive >> c.excludeIntraBondInteractions;
+  archive >> c.excludeIntraBendInteractions;
+  archive >> c.intra14VanDerWaalsScaling;
+  archive >> c.intra14ChargeChargeScaling;
+  archive >> c.frameworkDefinitionName;
+  readDefinitions(archive, c.bondDefinitions);
+  readDefinitions(archive, c.bendDefinitions);
+  readDefinitions(archive, c.torsionDefinitions);
+  readDefinitions(archive, c.improperTorsionDefinitions);
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

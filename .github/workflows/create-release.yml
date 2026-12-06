@@ -29,17 +29,31 @@ jobs:
         skip-tag: 'false'
         output-file: 'false'
         github-token: ${{ secrets.github_token }}
+    # The notes go through a file: as an input of an action they are passed in the environment of its process,
+    # which the runner cannot start once a changelog passes the size limit of one argument ("Argument list too
+    # long"). GitHub takes at most 125000 characters for the notes of a release. Only the features are listed.
     - name: create-release
       id: create_release
-      uses: actions/create-release@v1
+      shell: bash
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: ${{ github.event.inputs.tag-name }}
-        release_name: Release ${{ github.event.inputs.tag-name }}
-        body: ${{ steps.changelog.outputs.clean_changelog }}
-        draft: false
-        prerelease: false
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        cat > "$RUNNER_TEMP/notes-full.md" <<'RASPA_RELEASE_NOTES_END'
+        ${{ steps.changelog.outputs.clean_changelog }}
+        RASPA_RELEASE_NOTES_END
+        # only the features: the lines from the "Features" heading up to the next heading of the changelog
+        awk '/^#+ .*Features/ {p=1; print; next} /^#+ / {p=0} p' "$RUNNER_TEMP/notes-full.md" > "$RUNNER_TEMP/notes-feat.md"
+        if [ ! -s "$RUNNER_TEMP/notes-feat.md" ]; then
+          echo "No new features; see the commit log for the fixes." > "$RUNNER_TEMP/notes-feat.md"
+        fi
+        head -c 120000 "$RUNNER_TEMP/notes-feat.md" | iconv -f UTF-8 -t UTF-8 -c > "$RUNNER_TEMP/notes.md"
+        if [ "$(wc -c < "$RUNNER_TEMP/notes-feat.md")" -gt 120000 ]; then
+          printf '\n\n(The list is cut short here; the full history is in the commit log.)\n' >> "$RUNNER_TEMP/notes.md"
+        fi
+        gh release create "${{ github.event.inputs.tag-name }}" --repo "${{ github.repository }}" \
+          --target "${{ github.sha }}" --title "Release ${{ github.event.inputs.tag-name }}" \
+          --notes-file "$RUNNER_TEMP/notes.md"
+        echo "upload_url=$(gh release view "${{ github.event.inputs.tag-name }}" --repo "${{ github.repository }}" --json uploadUrl --jq .uploadUrl)" >> "$GITHUB_OUTPUT"
     - name: set-upload_url-output
       id: step_upload_url
       run: echo "upload_url=${{ steps.create_release.outputs.upload_url }}" >> "$GITHUB_OUTPUT"
@@ -309,7 +323,8 @@ jobs:
       - name: configure-cmake-raspa
         shell: bash
         run: |
-          apt-get install -y --no-install-recommends python3-numpy
+          apt-get update
+          apt-get install -y --no-install-recommends python3-numpy libfftw3-dev
           cmake -B ${{github.workspace}}/build --preset linux-x86_64-core-avx2-ubuntu-20
       - name: create-raspa-deb-package
         shell: bash
@@ -441,7 +456,9 @@ jobs:
       - name: configure-cmake-raspa
         shell: bash
         run: |
-          apt-get install -y --no-install-recommends python3-numpy
+          apt-get update
+          # python3-pkg-resources from the main archive: the security mirror lists a build it no longer holds
+          apt-get install -y --no-install-recommends python3-numpy python3-pkg-resources=52.0.0-4 libfftw3-dev
           cmake -B ${{github.workspace}}/build --preset linux-x86_64-core-avx2-debian-11
       - name: create-raspa-deb-package
         shell: bash
@@ -561,7 +578,7 @@ jobs:
       - name: configure-cmake-raspa
         shell: bash
         run: |
-          dnf --enablerepo=devel install -y --setopt=install_weak_deps=False python3-numpy
+          dnf --enablerepo=devel install -y --setopt=install_weak_deps=False python3-numpy fftw-devel
           cmake -B ${{github.workspace}}/build --preset linux-x86_64-core-avx2-redhat-9
       - name: create-raspa-rpm-package
         shell: bash
@@ -594,7 +611,7 @@ jobs:
       - name: configure-cmake-raspa
         shell: bash
         run: |
-          dnf --enablerepo=devel install -y --setopt=install_weak_deps=False python3-numpy
+          dnf --enablerepo=devel install -y --setopt=install_weak_deps=False python3-numpy fftw-devel
           cmake -B ${{github.workspace}}/build --preset linux-x86_64-core-avx2-redhat-8
       - name: create-raspa-rpm-package
         shell: bash
@@ -623,6 +640,7 @@ jobs:
           image: ghcr.io/iraspa/rocky-7-x86_64-llvm-22:latest
           options: -v ${{ github.workspace }}:/tmp2
           run: |
+            yum install -y fftw-devel
             git clone https://github.com/iraspa/raspa3
             cd raspa3
             cmake -B ${{github.workspace}}/build --preset linux-x86_64-core-avx2-redhat-7
@@ -700,7 +718,7 @@ jobs:
           cp -r src /tmp/src 
           cd /tmp/ 
           chown -R nobody src 
-          cp src/packaging/PKGBUILD-core-avx2 ./PKGBUILD 
+          cp src/packaging/PKGBUILD-x86_64 ./PKGBUILD 
           sudo -u nobody makepkg -e 
           cd - 
           cp /tmp/raspa-${{ github.event.inputs.version }}-1-x86_64.pkg.tar.zst .
@@ -1137,7 +1155,7 @@ jobs:
           zypper install -y --no-recommends wget ca-certificates cmake ninja libstdc++-devel gcc gcc-c++ binutils-devel
           zypper install -y --no-recommends python3 python3-devel 
           zypper install -y --no-recommends lapack-devel blas-devel xz unzip libxml2 libomp-devel
-          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel
+          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel fftw3-threads-devel
           zypper remove -y busybox-gawk || true
           zypper install -y --no-confirm gawk git
           zypper --non-interactive install --auto-agree-with-product-licenses rpm-build
@@ -1186,7 +1204,7 @@ jobs:
           zypper install -y --no-recommends wget git ca-certificates cmake ninja libstdc++-devel gcc gcc-c++ binutils-devel
           zypper install -y --no-recommends python3 python3-devel
           zypper install -y --no-recommends lapack-devel blas-devel xz unzip libxml2 libomp19-devel
-          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel
+          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel fftw3-threads-devel
           zypper install -y rpm-build git
           wget https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.1/LLVM-22.1.1-Linux-X64.tar.xz
           xz -d -v LLVM-22.1.1-Linux-X64.tar.xz
@@ -1236,7 +1254,7 @@ jobs:
           zypper install -y --no-recommends wget git ca-certificates cmake ninja libstdc++-devel gcc gcc-c++ binutils-devel
           zypper install -y --no-recommends python3 python3-devel
           zypper install -y --no-recommends lapack-devel blas-devel xz unzip libxml2 libomp17-devel
-          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel
+          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel fftw3-threads-devel
           zypper install -y rpm-build git
           wget https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.1/LLVM-22.1.1-Linux-X64.tar.xz
           xz -d -v LLVM-22.1.1-Linux-X64.tar.xz
@@ -1430,6 +1448,8 @@ jobs:
       - name: configure-cmake-raspa
         shell: bash
         run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libfftw3-dev
           cmake -B ${{github.workspace}}/build --preset linux-x86_64-skylake-avx512-ubuntu-20
       - name: create-raspa-deb-package
         shell: bash
@@ -1561,6 +1581,9 @@ jobs:
       - name: configure-cmake-raspa
         shell: bash
         run: | 
+          apt-get update
+          # python3-pkg-resources from the main archive: the security mirror lists a build it no longer holds
+          apt-get install -y --no-install-recommends python3-numpy python3-pkg-resources=52.0.0-4 libfftw3-dev
           cmake -B ${{github.workspace}}/build --preset linux-x86_64-skylake-avx512-debian-11
       - name: create-raspa-deb-package
         shell: bash
@@ -1680,7 +1703,7 @@ jobs:
       - name: configure-cmake-raspa
         shell: bash
         run: |
-          dnf --enablerepo=devel install -y --setopt=install_weak_deps=False python3-numpy
+          dnf --enablerepo=devel install -y --setopt=install_weak_deps=False python3-numpy fftw-devel
           cmake -B ${{github.workspace}}/build --preset linux-x86_64-skylake-avx512-redhat-9
       - name: create-raspa-rpm-package
         shell: bash
@@ -1713,7 +1736,7 @@ jobs:
       - name: configure-cmake-raspa
         shell: bash
         run: |
-          dnf --enablerepo=devel install -y --setopt=install_weak_deps=False python3-numpy
+          dnf --enablerepo=devel install -y --setopt=install_weak_deps=False python3-numpy fftw-devel
           cmake -B ${{github.workspace}}/build --preset linux-x86_64-skylake-avx512-redhat-8
       - name: create-raspa-rpm-package
         shell: bash
@@ -1742,6 +1765,7 @@ jobs:
           image: ghcr.io/iraspa/rocky-7-x86_64-llvm-22:latest
           options: -v ${{ github.workspace }}:/tmp2
           run: |
+            yum install -y fftw-devel
             git clone https://github.com/iraspa/raspa3
             cd raspa3
             cmake -B ${{github.workspace}}/build --preset linux-x86_64-skylake-avx512-redhat-7
@@ -1819,7 +1843,7 @@ jobs:
           cp -r src /tmp/src 
           cd /tmp/ 
           chown -R nobody src 
-          cp src/packaging/PKGBUILD-skylake-avx512 ./PKGBUILD 
+          sed 's/core-avx2-archlinux/skylake-avx512-archlinux/' src/packaging/PKGBUILD-x86_64 > ./PKGBUILD 
           sudo -u nobody makepkg -e 
           cd - 
           cp /tmp/raspa-${{ github.event.inputs.version }}-1-x86_64.pkg.tar.zst .
@@ -2257,7 +2281,7 @@ jobs:
           zypper install -y --no-recommends wget ca-certificates cmake ninja libstdc++-devel gcc gcc-c++ binutils-devel
           zypper install -y --no-recommends python3 python3-devel 
           zypper install -y --no-recommends lapack-devel blas-devel xz unzip libxml2 libomp-devel
-          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel
+          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel fftw3-threads-devel
           zypper remove -y busybox-gawk || true
           zypper install -y --no-confirm gawk git
           zypper --non-interactive install --auto-agree-with-product-licenses rpm-build
@@ -2306,7 +2330,7 @@ jobs:
           zypper install -y --no-recommends wget git ca-certificates cmake ninja libstdc++-devel gcc gcc-c++ binutils-devel
           zypper install -y --no-recommends python3 python3-devel
           zypper install -y --no-recommends lapack-devel blas-devel xz unzip libxml2 libomp19-devel
-          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel
+          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel fftw3-threads-devel
           zypper install -y rpm-build git
           wget https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.1/LLVM-22.1.1-Linux-X64.tar.xz
           xz -d -v LLVM-22.1.1-Linux-X64.tar.xz
@@ -2356,7 +2380,7 @@ jobs:
           zypper install -y --no-recommends wget git ca-certificates cmake ninja libstdc++-devel gcc gcc-c++ binutils-devel
           zypper install -y --no-recommends python3 python3-devel
           zypper install -y --no-recommends lapack-devel blas-devel xz unzip libxml2 libomp17-devel
-          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel
+          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel fftw3-threads-devel
           zypper install -y rpm-build git
           wget https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.1/LLVM-22.1.1-Linux-X64.tar.xz
           xz -d -v LLVM-22.1.1-Linux-X64.tar.xz
@@ -3184,7 +3208,7 @@ jobs:
           zypper install -y --no-recommends wget ca-certificates cmake ninja libstdc++-devel gcc gcc-c++ binutils-devel
           zypper install -y --no-recommends python3 python3-devel python3-numpy
           zypper install -y --no-recommends lapack-devel blas-devel xz unzip libxml2 libomp-devel
-          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel
+          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel fftw3-threads-devel
           zypper remove -y busybox-gawk || true
           zypper install -y --no-confirm gawk git
           zypper --non-interactive install --auto-agree-with-product-licenses rpm-build
@@ -3233,7 +3257,7 @@ jobs:
           zypper install -y --no-recommends wget git ca-certificates cmake ninja libstdc++-devel gcc gcc-c++ binutils-devel
           zypper install -y --no-recommends python3 python3-devel python3-numpy
           zypper install -y --no-recommends lapack-devel blas-devel xz unzip libxml2 libomp19-devel
-          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel
+          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel fftw3-threads-devel
           zypper install -y rpm-build git
           wget https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.1/LLVM-22.1.1-Linux-ARM64.tar.xz
           xz -d -v LLVM-22.1.1-Linux-ARM64.tar.xz
@@ -3283,7 +3307,7 @@ jobs:
           zypper install -y --no-recommends wget git ca-certificates cmake ninja libstdc++-devel gcc gcc-c++ binutils-devel
           zypper install -y --no-recommends python3 python3-devel
           zypper install -y --no-recommends lapack-devel blas-devel xz unzip libxml2 libomp17-devel
-          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel
+          zypper install -y --no-recommends ocl-icd-devel opencl-headers libOpenCL1 fftw3-devel fftw3-threads-devel
           zypper install -y rpm-build git
           wget https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.1/LLVM-22.1.1-Linux-ARM64.tar.xz
           xz -d -v LLVM-22.1.1-Linux-ARM64.tar.xz

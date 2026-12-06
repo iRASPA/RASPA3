@@ -14,6 +14,7 @@ import double3x3;
 import double4;
 import atom;
 import atom_dynamics;
+import interactions_ewald;
 import component;
 import blocking_pockets;
 import molecule;
@@ -33,12 +34,28 @@ std::optional<double> System::frameworkMass() const
   if (!framework.has_value()) return std::nullopt;
 
   double mass = framework->mass;
+  // a reaction move changes the counts of its participants as well ('swappable' leaves them out)
+  const bool reactionMoves = std::ranges::any_of(
+      std::array{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
+                 Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC, Move::Types::ReactionCBCFCMC},
+      [&](Move::Types move) { return mc_moves_probabilities.getProbability(move) > 0.0; });
+  const auto reacts = [&](std::size_t componentId)
+  {
+    return reactionMoves && std::ranges::any_of(reactions.list,
+                                                [&](const Reaction& reaction)
+                                                {
+                                                  return (componentId < reaction.reactantStoichiometry.size() &&
+                                                          reaction.reactantStoichiometry[componentId] > 0uz) ||
+                                                         (componentId < reaction.productStoichiometry.size() &&
+                                                          reaction.productStoichiometry[componentId] > 0uz);
+                                                });
+  };
   for (std::size_t i = 0; i < components.size(); ++i)
   {
     // the cations that belong to the framework: those of a fixed number. A cation that is inserted and deleted
     // (the partner of a pair swap, say) is part of the adsorbed phase; counted in, the mass, and every loading
     // per kg of framework with it, depended on the number of molecules the run happened to end on.
-    if (components[i].type == Component::Type::Cation && !components[i].swappable)
+    if (components[i].type == Component::Type::Cation && !components[i].swappable && !reacts(i))
     {
       mass += components[i].totalMass * static_cast<double>(numberOfIntegerMoleculesPerComponent[i]);
     }
@@ -95,6 +112,8 @@ void System::insertFractionalMoleculeAtIndex(std::size_t selectedComponent, std:
 
   updateMoleculeAtomInformation(selectedComponent);
   groupDataMoleculeInserted(selectedComponent, moleculeIndex);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::insertFractionalMolecule(std::size_t selectedComponent, [[maybe_unused]] const Molecule& molecule,
@@ -178,6 +197,8 @@ void System::insertMolecule(std::size_t selectedComponent, [[maybe_unused]] cons
 
   updateMoleculeAtomInformation(selectedComponent);
   groupDataMoleculeInserted(selectedComponent, numberOfMoleculesPerComponent[selectedComponent] - 1);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::insertMoleculePolarization(std::size_t selectedComponent, [[maybe_unused]] const Molecule& molecule,
@@ -225,6 +246,8 @@ void System::insertMoleculePolarization(std::size_t selectedComponent, [[maybe_u
 
   updateMoleculeAtomInformation(selectedComponent);
   groupDataMoleculeInserted(selectedComponent, numberOfMoleculesPerComponent[selectedComponent] - 1);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::insertSerialReactionFractionalMolecule(std::size_t selectedComponent, std::size_t moleculeIndex,
@@ -288,6 +311,8 @@ void System::deleteFractionalMolecule(std::size_t selectedComponent, std::size_t
   netChargePerComponent[selectedComponent] -= removedCharge;
 
   updateMoleculeAtomInformation(selectedComponent);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::deleteMolecule(std::size_t selectedComponent, std::size_t selectedMolecule, const std::span<Atom> molecule)
@@ -338,6 +363,8 @@ void System::deleteMolecule(std::size_t selectedComponent, std::size_t selectedM
   rotationalDegreesOfFreedom -= components[selectedComponent].rotationalDegreesOfFreedom;
 
   updateMoleculeAtomInformation(selectedComponent);
+  // the centre-of-mass constraint follows the molecule count (e.g. none for a single molecule, three for two)
+  updateCenterOfMassConstraint();
 }
 
 void System::swapMolecules(std::size_t selectedComponent, std::size_t moleculeA, std::size_t moleculeB)
@@ -543,6 +570,10 @@ void System::swapEnsembleAverages(System& other) noexcept
   swap(propertyMoleculeProperties, other.propertyMoleculeProperties);
   swap(propertyMoleculeShape, other.propertyMoleculeShape);
   swap(propertyMoleculeBackbone, other.propertyMoleculeBackbone);
+  // the movie and the LAMMPS data files are written per state too (they are named by it): their frame counters
+  // follow the state
+  swap(samplePDBMovie, other.samplePDBMovie);
+  swap(writeLammpsData, other.writeLammpsData);
 
   // The averages and the move statistics kept per component are those of the state as well: the Widom averages
   // of every component (of the whole replica, not of the component whose lambda was exchanged alone), and the
@@ -558,6 +589,10 @@ void System::swapEnsembleAverages(System& other) noexcept
     swap(component.averageRosenbluthWeights, otherComponent.averageRosenbluthWeights);
     swap(component.averageGibbsRosenbluthWeights, otherComponent.averageGibbsRosenbluthWeights);
     swap(component.mc_moves_statistics, otherComponent.mc_moves_statistics);
+    // the statistics of the growth steps (their tuned step sizes included) and of the recoil growth are of the
+    // state too: left behind, the step sizes tuned at one lambda grew the molecules of another
+    swap(component.cbmcMoveStatistics, otherComponent.cbmcMoveStatistics);
+    swap(component.recoilGrowthStatistics, otherComponent.recoilGrowthStatistics);
   }
 }
 
@@ -1163,6 +1198,35 @@ std::vector<Atom> System::randomConfiguration(RandomNumber& random, std::size_t 
   return copied_atoms;
 }
 
+double System::isolatedChargeCorrectionEnergy(std::span<const Atom> atoms) const
+{
+  if (!forceField.useCharge || !forceField.usesRealSpaceChargeCorrections() || forceField.omitInterInteractions)
+  {
+    return 0.0;
+  }
+  std::vector<Atom> fullCoupling(atoms.begin(), atoms.end());
+  for (Atom& atom : fullCoupling)
+  {
+    atom.scalingCoulomb = 1.0;
+    atom.groupId = 0;
+  }
+  return Interactions::isolatedRealSpaceChargeCorrectionEnergy(forceField, simulationBox, components, fullCoupling)
+      .potentialEnergy();
+}
+
+double System::logIsolatedChargeWeightOfRigidComponent(std::size_t componentId) const
+{
+  const Component& component = components[componentId];
+  if (!(component.rigid || component.atoms.size() <= 1uz) || component.atoms.empty()) return 0.0;
+  std::vector<Atom> atoms(component.atoms.begin(), component.atoms.end());
+  for (Atom& atom : atoms)
+  {
+    atom.componentId = static_cast<decltype(atom.componentId)>(componentId);
+    atom.moleculeId = 0;
+  }
+  return -beta * isolatedChargeCorrectionEnergy(atoms);
+}
+
 std::vector<Atom> System::equilibratedIdealGasConformation(RandomNumber& random, std::size_t selectedComponent,
                                                           bool singleTrialDirection)
 {
@@ -1236,8 +1300,12 @@ std::vector<Atom> System::equilibratedIdealGasConformation(RandomNumber& random,
     const double compensationDifference =
         ewaldIntraCoulombCompensationEnergy(selectedComponent, growData->atoms) -
         ewaldIntraCoulombCompensationEnergy(selectedComponent, scratchAtoms);
+    // And the other way about for a finite-cutoff charge method: the self term and the completion of the excluded
+    // pairs are energy the isolated molecule has and the growth does not weigh ('isolatedChargeCorrectionEnergy').
+    const double correctionDifference =
+        isolatedChargeCorrectionEnergy(growData->atoms) - isolatedChargeCorrectionEnergy(scratchAtoms);
     if (random.uniform() < MC_Moves::boundedExp(growData->logRosenbluthWeight - retraceData.logRosenbluthWeight +
-                                                beta * compensationDifference))
+                                                beta * (compensationDifference - correctionDifference)))
     {
       std::copy(growData->atoms.begin(), growData->atoms.end(), scratchAtoms.begin());
       scratchMolecule = growData->molecule;

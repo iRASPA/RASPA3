@@ -4,6 +4,8 @@ module scanner;
 
 import std;
 
+import finite_value;
+
 import characterset;
 
 Scanner::Scanner(const std::string& content, const CharacterSet& charactersToBeSkipped)
@@ -59,10 +61,11 @@ bool Scanner::scanCharacters(const CharacterSet& set, std::string& into)
 
 bool Scanner::scanLine(std::string& into)
 {
-  // the set is the same for every line: made once
-  static const CharacterSet newline = CharacterSet::newlineCharacter();
+  // A line ends at a newline, at a carriage return followed by one (Windows), or at a carriage return alone (a
+  // file with those line ends was one line, the carriage returns inside it).
+  const std::string::const_iterator from = std::min(_scanLocation, _string.cend());
   std::string::const_iterator newlineLocation =
-      find_first_of(newline.string(), _string, _scanLocation);
+      std::find_if(from, _string.cend(), [](char c) { return c == '\n' || c == '\r'; });
 
   // nothing left
   if (_scanLocation >= _string.cend())
@@ -76,11 +79,14 @@ bool Scanner::scanLine(std::string& into)
   {
     into = std::string(_scanLocation, _string.cend());
     _scanLocation = _string.cend();
-    return true;
   }
-
-  into = std::string(_scanLocation, newlineLocation);
-  _scanLocation = newlineLocation + 1;
+  else
+  {
+    into = std::string(_scanLocation, newlineLocation);
+    const bool windows = *newlineLocation == '\r' && (newlineLocation + 1) != _string.cend() &&
+                         *(newlineLocation + 1) == '\n';
+    _scanLocation = newlineLocation + (windows ? 2 : 1);
+  }
   return true;
 }
 
@@ -102,7 +108,9 @@ bool Scanner::scanUpToCharacters(const CharacterSet& set, std::string& into)
   found = find_first_of(set.string(), _string, _scanLocation);
   into = std::string(_scanLocation, found);
   _scanLocation = found;
-  return true;
+  // nothing scanned (the location is at a character of the set): no match, as for the other scans, or a loop over the
+  // tokens stood still at a delimiter that is not skipped
+  return !into.empty();
 }
 
 bool Scanner::isAtEnd() { return _scanLocation >= _string.cend(); }
@@ -131,6 +139,13 @@ bool Scanner::scanDouble(double& value)
   if (const std::from_chars_result result = std::from_chars(first, last, parsed);
       result.ec == std::errc{} && result.ptr == last)
   {
+    // a number, not "nan" or "inf", which the parsers take: as a coordinate, a cell length or an occupancy of a
+    // malformed file they went on into the arithmetic
+    if (!isFiniteValue(parsed))
+    {
+      _scanLocation = std::next(_string.cbegin(), first - std::to_address(_string.cbegin()));
+      return false;
+    }
     value = parsed;
     return true;
   }
@@ -147,6 +162,8 @@ bool Scanner::scanDouble(double& value)
     std::size_t used = 0;
     const double converted = std::stod(into, &used);
     if (into.find_first_not_of(" \t\n\r\f\v", used) != std::string::npos) return refuse();
+    // (nor a hexadecimal float, "0x1p10", which this parser takes as well)
+    if (!isFiniteValue(converted) || into.find_first_of("xX") != std::string::npos) return refuse();
     value = converted;
   }
   catch ([[maybe_unused]] std::invalid_argument const& e)

@@ -107,6 +107,7 @@ ProbeEnergyGrid ProbeEnergyGridCPU::compute(const PairInteractions &interactions
                       static_cast<double>(iz) / static_cast<double>(gridSize.z));
 
             double total = 0.0;
+            bool overlap = false;
 
             // The atom pulling hardest, and the nearest one in case none of them pulls. An atom's claim is its
             // own contribution to the sum, over all of its images within the cutoff, so that an atom is not
@@ -164,7 +165,13 @@ ProbeEnergyGrid ProbeEnergyGridCPU::compute(const PairInteractions &interactions
                     // Each term is held down before it is added rather than the sum afterwards, so that no term
                     // ever overflows to something a later addition would turn into a value that is not a number.
                     // (a pair with no strength is left out, as on the device; its distance still counts above)
-                    if (epsilon4 != 0.0) contribution += std::min(epsilon4 * ratio3 * (ratio3 - 1.0) - shift, ceiling);
+                    if (epsilon4 != 0.0)
+                    {
+                      const double pairEnergy = epsilon4 * ratio3 * (ratio3 - 1.0) - shift;
+                      // (a pair at the ceiling is an overlap: the voxel is at the ceiling outright, see below)
+                      if (pairEnergy >= ceiling) overlap = true;
+                      contribution += std::min(pairEnergy, ceiling);
+                    }
                   }
                 }
               }
@@ -184,7 +191,10 @@ ProbeEnergyGrid ProbeEnergyGridCPU::compute(const PairInteractions &interactions
             }
 
             const std::size_t voxel = (iz * gridSize.y + iy) * gridSize.x + ix;
-            grid.energy[voxel] = static_cast<float>(std::min(total, ceiling));
+            // A voxel on an atom is at the ceiling, as the one-site molecular grid and the well field have it:
+            // summed with the attraction of the atoms around it, the ceiling of one pair came out below the ceiling
+            // (by more than the rounding of a float once that attraction passed a few hundred Kelvin).
+            grid.energy[voxel] = static_cast<float>(overlap ? ceiling : std::min(total, ceiling));
             // (a point the framework pushes away on balance is in a wall, and is the nearest atom's: the atoms beyond
             // sigma still pull there, and the hardest of them, some Ångströms off, was given the nucleus of another)
             grid.strongestAtom[voxel] = (pullingAtom >= 0 && total <= 0.0) ? pullingAtom : nearestAtom;

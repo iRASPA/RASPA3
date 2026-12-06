@@ -4,6 +4,8 @@ module molecular_dynamics;
 
 import std;
 
+import finite_value;
+
 import stringutils;
 import hardware_info;
 import archive;
@@ -36,6 +38,7 @@ import property_energy;
 import property_msd;
 import property_vacf;
 import mc_moves;
+import system_preparation;
 import mc_moves_move_types;
 import mc_moves_probabilities;
 import mc_moves_cputime;
@@ -270,7 +273,7 @@ void propagateCell(System& system, const double3x3& cellVelocity, BarostatCoupli
   const bool upper = system.thermobarostat->cellType == CellMinimizationType::RegularUpperTriangle ||
                      system.thermobarostat->cellType == CellMinimizationType::MonoclinicUpperTriangle;
   propagateCellAndPosition(cell, positions, velocities, cellVelocity, system.timeStep, upper);
-  if (!std::isfinite(cell.determinant()) || cell.determinant() <= 1.0e-10)
+  if (!isFiniteValue(cell.determinant()) || cell.determinant() <= 1.0e-10)
     throw std::runtime_error("Thermobarostat produced an invalid or singular cell");
   for (std::size_t i = 0; i != targets.size(); ++i)
   {
@@ -407,6 +410,7 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
         dynamics[i].velocity = double3(random.Gaussian(), random.Gaussian(), random.Gaussian()) *
                                std::sqrt(Units::KB * system.temperature / mass);
       }
+      Integrators::constrainMoleculeVelocities(component, atoms, dynamics);
       // the molecule record (what the drift removal below and the VACF read) follows the fragments and atoms
       Integrators::syncNonRigidMoleculeCenterOfMass(molecule, atoms, dynamics, component, system.spanOfGroupData(),
                                                     offset);
@@ -414,6 +418,41 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
     else
     {
       Integrators::initializeMoleculeVelocity(random, molecule, atoms, dynamics, component, system.temperature);
+    }
+
+    // Where the total momentum is held at zero the molecule comes in with three degrees of freedom of the motion
+    // relative to the others, of reduced mass m M_old / M_new, and (3/2) k_B T belongs to them. A velocity drawn
+    // for the mass m and projected by the drift removal below leaves (3/2) k_B T M_old / M_new: half of it for the
+    // second molecule of two, while a deletion with the same projection takes exactly (3/2) k_B T along, so every
+    // insertion cooled the system. The velocity of the centre of mass of the molecule is scaled by
+    // sqrt(M_new / M_old) before the projection. (With a mobile framework the masses are those of the molecules
+    // alone and the factor is left at one: the framework outweighs them, and the factor is one to that ratio.)
+    if (system.conservesCenterOfMassMomentum() && !(system.framework && system.framework->hasMobileAtoms()))
+    {
+      double newMass = 0.0;
+      for (const Molecule& record : system.moleculeData) newMass += record.mass;
+      const double oldMass = newMass - molecule.mass;
+      if (oldMass > 0.0 && molecule.mass > 0.0)
+      {
+        const double3 shift = (std::sqrt(newMass / oldMass) - 1.0) * molecule.velocity;
+        molecule.velocity += shift;
+        if (component.isSemiFlexible())
+        {
+          const std::size_t offset = system.groupDataOffsetOfMolecule(selectedComponent, selectedMolecule);
+          for (std::size_t g = 0; g != component.numberOfRigidFragments(); ++g)
+          {
+            system.groupData[offset + g].velocity += shift;
+          }
+          for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
+          {
+            if (!component.rigidFragmentContaining(i).has_value()) dynamics[i].velocity += shift;
+          }
+        }
+        else
+        {
+          for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i) dynamics[i].velocity += shift;
+        }
+      }
     }
   }
 
@@ -443,16 +482,58 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
                                                         system.spanOfGroupData(), system.framework,
                                                         system.spanOfFrameworkDynamics(),
                                                         system.spanOfFrameworkGroupData());
+
+  // The exchange changes the Hamiltonian (the potential energy of the swap, the momentum the molecule brings or
+  // takes, the degrees of freedom of the thermostat and the barostat): the jump of the conserved energy shifts the
+  // drift reference, so that 'conservedEnergy - referenceEnergy' stays the integration drift. It used to be counted
+  // as drift.
+  system.runningEnergies.translationalKineticEnergy = Integrators::computeTranslationalKineticEnergy(
+      system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
+      system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(), &system.forceField,
+      system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+  system.runningEnergies.rotationalKineticEnergy =
+      Integrators::computeRotationalKineticEnergy(system.moleculeData, system.components, system.spanOfGroupData(),
+                                                  system.framework, system.spanOfFrameworkGroupData());
+  if (system.thermostat.has_value()) system.runningEnergies.NoseHooverEnergy = system.thermostat->getEnergy();
+  if (system.thermobarostat.has_value())
+  {
+    system.runningEnergies.thermobarostatEnergy =
+        system.thermobarostat->energy(system.simulationBox.volume, system.simulationBox.cell);
+  }
+  const double previous = system.conservedEnergy;
+  system.conservedEnergy = system.runningEnergies.conservedEnergy();
+  system.referenceEnergy += system.conservedEnergy - previous;
 }
 
 // The barostat is driven by the virial of the points it couples to (molecular coupling: the centres of mass of
 // all molecules; atomic coupling: centers of mass of rigid molecules and rigid groups, flexible atoms
 // individually): see 'computeBarostatVirial'. Its kinetic partner is 'computeMolecularKineticVirial'.
+// The Langevin thermostat over half a time step (see 'Integrators::langevinVelocityStep').
+void langevinHalfStep(System& system)
+{
+  Integrators::langevinVelocityStep(*system.thermostat, 0.5 * system.timeStep, system.moleculeData,
+                                    system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
+                                    system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(),
+                                    &system.forceField, system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+}
+
 RunningEnergy thermobarostatVelocityVerlet(System& system)
 {
   Thermobarostat& barostat = *system.thermobarostat;
-  const double3x3 pressureBefore =
-      computeBarostatVirial(system, system.computeMolecularPressure().second, barostat.coupling);
+  // The constraint forces are left out of the atomic virial: with constrained bonds the barostat has to couple to
+  // the centres of mass of the molecules, where forces inside a molecule cancel.
+  if (system.thermobarostat->coupling == BarostatCoupling::Atomic &&
+      std::ranges::any_of(system.components,
+                          [](const Component& component) { return !component.distanceConstraints.empty(); }))
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: molecules with FIXED (constrained) bonds need 'BarostatCoupling' : \"Molecular\"\n");
+  }
+  // an upper-triangular cell rate is driven by the unsymmetrized virial (see System::computeMolecularPressure)
+  const bool symmetricVirial = barostat.cellType != CellMinimizationType::RegularUpperTriangle &&
+                               barostat.cellType != CellMinimizationType::MonoclinicUpperTriangle;
+  const double3x3 pressureBefore = computeBarostatVirial(
+      system, system.computeMolecularPressure(symmetricVirial).second, barostat.coupling, symmetricVirial);
 
   const double barostatKinetic = barostat.barostatKineticEnergy();
   const double chainScale = barostat.chainStep(barostatKinetic);
@@ -471,6 +552,7 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
     Integrators::scaleVelocities(system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(),
                                  system.components, scaling, system.framework, system.spanOfFrameworkDynamics(),
                                  system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+    if (system.thermostat->isLangevin()) langevinHalfStep(system);
   }
   // the barostat kick follows the particle chain (the mirror image of the closing half-step): it takes the kinetic
   // virial of the scaled velocities
@@ -502,7 +584,7 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
     correctedKinetic.cz += mtkCorrection;
     const double3x3 acceleration =
         cellForce(pressureBefore, correctedKinetic, system.simulationBox.volume, barostat.pressure,
-                  barostat.cellMass, barostat.cellType, barostat.monoclinicAngle);
+                  barostat.cellMass, barostat.temperature, barostat.cellType, barostat.monoclinicAngle);
     barostat.cellVelocity += 0.5 * system.timeStep * acceleration;
     barostat.cellVelocity = projectCellTensor(barostat.cellVelocity, barostat.cellType, barostat.monoclinicAngle);
     cellRate = barostat.cellVelocity;
@@ -516,6 +598,9 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
                                 system.spanOfFrameworkDynamics(), &system.forceField, system.spanOfGroupData(),
                                 system.spanOfFrameworkGroupData());
   propagateCell(system, cellRate, barostat.coupling);
+  // SHAKE (molecular coupling moves a molecule as a whole: its atoms drifted relative to the centre of mass)
+  Integrators::applyPositionConstraints(system.moleculeData, system.spanOfMoleculeAtoms(),
+                                        system.spanOfMoleculeDynamics(), system.components, system.timeStep);
   if (molecularDynamicsUsesIsotropicBarostat(barostat.ensemble))
     barostat.logVolumePosition += system.timeStep * barostat.logVolumeVelocity;
   Integrators::noSquishFreeRotorOrderTwo(system.moleculeData, system.components, system.timeStep,
@@ -539,6 +624,9 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
                                 system.components, system.timeStep, system.framework, system.spanOfFrameworkAtoms(),
                                 system.spanOfFrameworkDynamics(), &system.forceField, system.spanOfGroupData(),
                                 system.spanOfFrameworkGroupData());
+  // RATTLE
+  Integrators::applyVelocityConstraints(system.moleculeData, system.spanOfMoleculeAtoms(),
+                                        system.spanOfMoleculeDynamics(), system.components);
   applyVelocityMatrix(system,
                       velocityPropagator(cellRate, 0.5 * system.timeStep, barostat.translationalDegreesOfFreedom),
                       barostat.coupling);
@@ -550,8 +638,8 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
   energies.rotationalKineticEnergy =
       Integrators::computeRotationalKineticEnergy(system.moleculeData, system.components, system.spanOfGroupData(),
                                                   system.framework, system.spanOfFrameworkGroupData());
-  const double3x3 pressureAfter =
-      computeBarostatVirial(system, system.computeMolecularPressure().second, barostat.coupling);
+  const double3x3 pressureAfter = computeBarostatVirial(
+      system, system.computeMolecularPressure(symmetricVirial).second, barostat.coupling, symmetricVirial);
   const double3x3 kineticAfter = computeMolecularKineticVirial(system, barostat.coupling);
   if (molecularDynamicsUsesIsotropicBarostat(barostat.ensemble))
   {
@@ -577,7 +665,7 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
     barostat.cellVelocity +=
         0.5 * system.timeStep *
         cellForce(pressureAfter, correctedKinetic, system.simulationBox.volume, barostat.pressure,
-                  barostat.cellMass, barostat.cellType, barostat.monoclinicAngle);
+                  barostat.cellMass, barostat.temperature, barostat.cellType, barostat.monoclinicAngle);
     barostat.cellVelocity = projectCellTensor(barostat.cellVelocity, barostat.cellType, barostat.monoclinicAngle);
   }
 
@@ -592,13 +680,24 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
     // (as in Integrators::velocityVerlet)
     energies.translationalKineticEnergy *= scaling.first * scaling.first;
     energies.rotationalKineticEnergy *= scaling.second * scaling.second;
+    if (system.thermostat->isLangevin())
+    {
+      langevinHalfStep(system);
+      energies.translationalKineticEnergy = Integrators::computeTranslationalKineticEnergy(
+          system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
+          system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(), &system.forceField,
+          system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+      energies.rotationalKineticEnergy = Integrators::computeRotationalKineticEnergy(
+          system.moleculeData, system.components, system.spanOfGroupData(), system.framework,
+          system.spanOfFrameworkGroupData());
+    }
     energies.NoseHooverEnergy = system.thermostat->getEnergy();
   }
   const double finalBarostatKinetic = barostat.barostatKineticEnergy();
   const double finalScale = barostat.chainStep(finalBarostatKinetic);
   barostat.logVolumeVelocity *= finalScale;
   barostat.cellVelocity = barostat.cellVelocity * finalScale;
-  energies.thermobarostatEnergy = barostat.energy(system.simulationBox.volume);
+  energies.thermobarostatEnergy = barostat.energy(system.simulationBox.volume, system.simulationBox.cell);
   return energies;
 }
 }  // namespace
@@ -677,6 +776,8 @@ MolecularDynamics::MolecularDynamics(const SimulationSchedule& schedule, const s
       outputJsons(systems.size()),
       estimation(numberOfBlocks, schedule.numberOfProductionCycles)
 {
+  // every stage reads the components of the first system
+  if (this->systems.empty()) throw std::invalid_argument("MolecularDynamics: no systems given\n");
   // the block of a sample comes from 'estimation': the systems must hold as many blocks of averages
   for (const System& system : this->systems)
   {
@@ -686,6 +787,15 @@ MolecularDynamics::MolecularDynamics(const SimulationSchedule& schedule, const s
           std::format("MolecularDynamics: number_of_blocks {} differs from the {} blocks of a system\n", numberOfBlocks,
                       system.averageEnergies.numberOfBlocks));
     }
+  }
+}
+
+// the phases write to the streams that 'setup' opens: called before it they indexed an empty vector
+static void requireOpenedOutput(bool outputToFiles, std::size_t numberOfStreams, std::size_t numberOfSystems)
+{
+  if (outputToFiles && numberOfStreams < numberOfSystems)
+  {
+    throw std::runtime_error("[Molecular dynamics]: output not opened, did you forget to call 'setup'?\n");
   }
 }
 
@@ -739,6 +849,8 @@ void MolecularDynamics::createOutputFiles()
   const std::ios::openmode mode =
       (simulationStage != SimulationStage::Uninitialized) ? std::ios::app : std::ios::out;
 
+  // a second call (a restart after setup) replaces the streams: appended ones were never indexed
+  streams.clear();
   std::filesystem::create_directories("output");
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -751,8 +863,11 @@ void MolecularDynamics::createOutputFiles()
 
 void MolecularDynamics::checkpointIfDue(std::size_t cycle)
 {
+  // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
+  // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
+  // never at the end of a stage of exactly that many cycles.
   const bool periodic =
-      writeBinaryRestartEvery != 0uz && currentCycle % writeBinaryRestartEvery == 0uz && outputToFiles;
+      writeBinaryRestartEvery != 0uz && (currentCycle + 1uz) % writeBinaryRestartEvery == 0uz && outputToFiles;
   if (periodic)
   {
     writeBinaryRestartFile(*this);
@@ -789,17 +904,45 @@ void MolecularDynamics::createInterpolationGrids()
 
 void MolecularDynamics::setup()
 {
+  // the Monte Carlo steps of the (pre-)initialization pair two systems and address the component of both by one
+  // index (as MonteCarlo::performCycle refuses)
+  if (std::ranges::any_of(
+          systems, [&](const System& system) { return system.components.size() != systems.front().components.size(); }))
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: the systems must have the same components: a Monte Carlo step pairs two systems and "
+        "addresses the component of both by one index\n");
+  }
+  if (numberOfPreInitializationCycles + numberOfInitializationCycles > 0uz && !systems.empty() &&
+      systems.front().components.empty())
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: the Monte Carlo (pre-)initialization needs at least one component\n");
+  }
+
   for (std::size_t system_id{0}; System& system : systems)
   {
+    // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step
+    system.requireSupportedDynamicsConstraints();
+    // the MSD, VACF and end-to-end ACF follow the molecules by their index within a component (as the input reader;
+    // the Monte Carlo moves of the initialization come before the sampling)
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(false))
+      throw std::runtime_error(std::format("[Molecular dynamics]: system {}: {}\n", system_id, reason.value()));
     if (system.propertyElasticConstantsFluctuation)
     {
       if (system.molecularDynamicsEnsemble != MolecularDynamicsEnsemble::NVT)
         throw std::runtime_error("Stress-fluctuation elastic constants require fixed-cell NVT molecular dynamics");
-      throwIfMixedFramework(system);
+      throwIfElasticConstantsUnsupported(system);
       if (system.elasticConstantsSampleEvery == 0)
         throw std::runtime_error("ElasticConstantsSampleEvery must be positive");
       if (system.hasExternalField || system.forceField.computePolarization)
         throw std::runtime_error("Stress-fluctuation elastic constants do not support external fields or polarization");
+      // the Born term and the stress are those of the atoms, which leave out the constraint forces and the stiffness
+      // of a FIXED bond (as the atomic barostat coupling, see thermobarostatVelocityVerlet)
+      if (std::ranges::any_of(system.components,
+                              [](const Component& component) { return !component.distanceConstraints.empty(); }))
+        throw std::runtime_error(
+            "Stress-fluctuation elastic constants do not support FIXED (constrained) bonds; use stiff potentials");
     }
     // the integrator evaluates the pair, Ewald and intramolecular forces only
     if (system.hasExternalField)
@@ -810,8 +953,12 @@ void MolecularDynamics::setup()
       throw std::runtime_error(
           "MolecularDynamics does not support polarization: the integrator evaluates no "
           "polarization forces");
+    if (const std::optional<std::string> reason = system.molecularDynamicsEnsembleMismatchReason())
+      throw std::runtime_error(std::format("MolecularDynamics can not run {}\n", reason.value()));
     if (const std::optional<std::string> reason = system.thermobarostatUnsupportedReason())
       throw std::runtime_error(std::format("MolecularDynamics does not support {}\n", reason.value()));
+    if (const std::optional<std::string> reason = system.masslessFlexibleSiteReason())
+      throw std::runtime_error(std::format("MolecularDynamics can not integrate {}\n", reason.value()));
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
 
@@ -831,6 +978,10 @@ void MolecularDynamics::setup()
 
     ++system_id;
   }
+
+  // what the Monte Carlo stages before the dynamics need worked out: the ideal-gas Rosenbluth weight of the flexible
+  // molecules that are inserted, deleted or probed with configurational bias and were given none
+  Preparation::prepareSystems(systems);
 
   if (outputToFiles)
   {
@@ -905,6 +1056,7 @@ void MolecularDynamics::tearDown()
 {
   if (outputToFiles)
   {
+    requireOpenedOutput(outputToFiles, streams.size(), systems.size());
     output();
   }
 }
@@ -915,6 +1067,7 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::PreInitialization) goto continuePreInitializationStage;
   simulationStage = SimulationStage::PreInitialization;
 
@@ -922,6 +1075,9 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
   {
     system.precomputeTotalRigidEnergy();
     system.runningEnergies = system.computeTotalEnergies();
+    // The Monte Carlo moves of this stage displace, rotate and regrow the molecules: velocities read with the
+    // starting configuration no longer belong to it, and the equilibration draws them anew.
+    if (numberOfPreInitializationCycles > 0uz) system.initialVelocities.clear();
   }
 
   for (currentCycle = 0uz; currentCycle < numberOfPreInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
@@ -978,7 +1134,7 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
       }
     }
 
-    if (currentCycle % callBackEvery == 0uz)
+    if (callBackEvery != 0uz && currentCycle % callBackEvery == 0uz)
     {
       if (call_back_function)
       {
@@ -1006,6 +1162,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Initialization) goto continueInitializationStage;
   simulationStage = SimulationStage::Initialization;
 
@@ -1013,6 +1170,9 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
   {
     system.precomputeTotalRigidEnergy();
     system.runningEnergies = system.computeTotalEnergies();
+    // The Monte Carlo moves of this stage displace, rotate and regrow the molecules: velocities read with the
+    // starting configuration no longer belong to it, and the equilibration draws them anew.
+    if (numberOfInitializationCycles > 0uz) system.initialVelocities.clear();
   }
 
   for (currentCycle = 0uz; currentCycle < numberOfInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
@@ -1072,7 +1232,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
       }
     }
 
-    if (currentCycle % callBackEvery == 0uz)
+    if (callBackEvery != 0uz && currentCycle % callBackEvery == 0uz)
     {
       if (call_back_function)
       {
@@ -1096,6 +1256,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
 
 void MolecularDynamics::equilibrate(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Equilibration) goto continueEquilibrationStage;
   simulationStage = SimulationStage::Equilibration;
 
@@ -1111,6 +1272,8 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
                                       system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(),
                                       &system.forceField, system.spanOfGroupData(),
                                       system.spanOfFrameworkGroupData());
+    // a configuration read with its velocities starts from those
+    system.applyInitialVelocities();
 
     // Only a conserved momentum can be removed, and then its degrees of freedom go with it, with or without a
     // thermostat. Lab-fixed atoms or an external field exert a net force, and a single molecule would freeze.
@@ -1148,7 +1311,8 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
       system.runningEnergies.NoseHooverEnergy = system.thermostat->getEnergy();
     }
     if (system.thermobarostat.has_value())
-      system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
+      system.runningEnergies.thermobarostatEnergy =
+          system.thermobarostat->energy(system.simulationBox.volume, system.simulationBox.cell);
     system.resetConservedEnergyBookkeeping();
 
     if (outputToFiles)
@@ -1201,7 +1365,7 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
       }
     }
 
-    if (currentCycle % callBackEvery == 0uz)
+    if (callBackEvery != 0uz && currentCycle % callBackEvery == 0uz)
     {
       if (call_back_function)
       {
@@ -1239,7 +1403,16 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
 {
   std::chrono::steady_clock::time_point t1, t2;
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
+  // 'equilibrate' draws the velocities and sets the masses of the thermostat and barostat chains: without it the
+  // production step divided by masses of zero
+  if (simulationStage != SimulationStage::Equilibration)
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: 'production' needs 'equilibrate' first (with zero cycles, if none are wanted): it sets "
+        "up the velocities and the thermostat and barostat masses\n");
+  }
   simulationStage = SimulationStage::Production;
 
   for (std::size_t system_id{0}; System& system : systems)
@@ -1262,7 +1435,8 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
       system.runningEnergies.NoseHooverEnergy = system.thermostat->getEnergy();
     }
     if (system.thermobarostat.has_value())
-      system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
+      system.runningEnergies.thermobarostatEnergy =
+          system.thermobarostat->energy(system.simulationBox.volume, system.simulationBox.cell);
     system.resetConservedEnergyBookkeeping();
 
     if (outputToFiles)
@@ -1328,7 +1502,11 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
         const double3x3 kineticPressure =
             computeMolecularKineticVirial(system, BarostatCoupling::Atomic) / system.simulationBox.volume;
         const double effectiveKineticEntities =
-            static_cast<double>(system.translationalDegreesOfFreedom - system.translationalCenterOfMassConstraint) /
+            // (clamped as in System::sampleProperties: the unsigned difference wrapped around for a box an open
+            // ensemble had emptied)
+            static_cast<double>(system.translationalDegreesOfFreedom -
+                                std::min(system.translationalDegreesOfFreedom,
+                                         system.translationalCenterOfMassConstraint)) /
             3.0;
         const ElasticFluctuationTerms terms(stressVoigt(atomicStress), stressVoigt(kineticPressure),
                                             computeGreenLagrangeBornTensor(system), system.beta,
@@ -1373,7 +1551,7 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
     for (std::size_t system_id{0}; System& system : systems)
     {
       system.samplePropertiesEvolution(absoluteCurrentCycle);
-      system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
+      if (outputToFiles) system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
       ++system_id;
     }
 
@@ -1407,7 +1585,7 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
       }
     }
 
-    if (currentCycle % callBackEvery == 0uz)
+    if (callBackEvery != 0uz && currentCycle % callBackEvery == 0uz)
     {
       if (call_back_function)
       {
@@ -1415,17 +1593,14 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
       }
     }
 
-    if (currentCycle % optimizeMCMovesEvery == 0uz)
-    {
-      for (System& system : systems)
-      {
-        system.optimizeMCMoves();
-      }
-    }
+    // The parameters of the Monte Carlo moves are not adapted in production, as in the Monte Carlo drivers: a
+    // run with particle exchange grows its molecules with them, and a kernel that changes while it is sampled
+    // is not the kernel of one chain (the counts the adaptation reads were reset under the statistics as well).
 
     // output properties to files
     for (std::size_t system_id{0}; System& system : systems)
     {
+      if (!outputToFiles) break;
       if (system.propertyConventionalRadialDistributionFunction.has_value())
       {
         system.propertyConventionalRadialDistributionFunction->writeOutput(
@@ -1440,7 +1615,8 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
       if (system.propertyDensityGrid.has_value())
       {
         system.propertyDensityGrid->writeOutput(system_id, system.simulationBox, system.forceField, system.framework,
-                                                system.components, currentCycle);
+                                                system.components, currentCycle,
+                                            system.spanOfFrameworkAtoms());
       }
 
       if (system.propertyMSD.has_value())
@@ -1473,6 +1649,17 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
         system.propertyMoleculeBackbone->writeOutput(system_id, system.components, currentCycle);
       }
 
+      // the histograms of the energy and of the number of molecules are sampled with the other properties (see
+      // System::sampleProperties) and were written by the Monte Carlo drivers only
+      if (system.averageEnergyHistogram.has_value())
+      {
+        system.averageEnergyHistogram->writeOutput(system_id, currentCycle);
+      }
+      if (system.averageNumberOfMoleculesHistogram.has_value())
+      {
+        system.averageNumberOfMoleculesHistogram->writeOutput(system_id, system.components, currentCycle);
+      }
+
       ++system_id;
     }
 
@@ -1485,58 +1672,70 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
   // the samples of the time-evolution properties collected over all stages
   for (std::size_t system_id{0}; System& system : systems)
   {
-    system.writePropertiesEvolution(system_id, absoluteCurrentCycle, true);
+    if (outputToFiles) system.writePropertiesEvolution(system_id, absoluteCurrentCycle, true);
     ++system_id;
   }
 
-  // output properties to files
+  // output properties to files; cycle zero writes whatever the interval of a property (the last cycle wrote only
+  // when it is a multiple of it, and the samples since the last write, all of them in a short run, were lost)
   for (std::size_t system_id{0}; System& system : systems)
   {
+    if (!outputToFiles) break;
     if (system.propertyConventionalRadialDistributionFunction.has_value())
     {
       system.propertyConventionalRadialDistributionFunction->writeOutput(
-          system.forceField, system_id, system.simulationBox.volume, system.totalNumberOfPseudoAtoms, currentCycle);
+          system.forceField, system_id, system.simulationBox.volume, system.totalNumberOfPseudoAtoms, 0uz);
     }
 
     if (system.propertyRadialDistributionFunction.has_value())
     {
       system.propertyRadialDistributionFunction->writeOutput(system.forceField, system_id, system.simulationBox.volume,
-                                                             system.totalNumberOfPseudoAtoms, currentCycle);
+                                                             system.totalNumberOfPseudoAtoms, 0uz);
     }
     if (system.propertyDensityGrid.has_value())
     {
       system.propertyDensityGrid->writeOutput(system_id, system.simulationBox, system.forceField, system.framework,
-                                              system.components, currentCycle);
+                                              system.components, 0uz,
+                                            system.spanOfFrameworkAtoms());
     }
 
     if (system.propertyMSD.has_value())
     {
-      system.propertyMSD->writeOutput(system_id, system.components, currentCycle);
+      system.propertyMSD->writeOutput(system_id, system.components, 0uz);
     }
 
     if (system.propertyVACF.has_value())
     {
-      system.propertyVACF->writeOutput(system_id, system.components, currentCycle);
+      system.propertyVACF->writeOutput(system_id, system.components, 0uz);
     }
 
     if (system.propertyEndToEndACF.has_value())
     {
-      system.propertyEndToEndACF->writeOutput(system_id, system.components, currentCycle);
+      system.propertyEndToEndACF->writeOutput(system_id, system.components, 0uz);
     }
 
     if (system.propertyMoleculeProperties.has_value())
     {
-      system.propertyMoleculeProperties->writeOutput(system_id, system.components, currentCycle);
+      system.propertyMoleculeProperties->writeOutput(system_id, system.components, 0uz);
     }
 
     if (system.propertyMoleculeShape.has_value())
     {
-      system.propertyMoleculeShape->writeOutput(system_id, system.components, currentCycle);
+      system.propertyMoleculeShape->writeOutput(system_id, system.components, 0uz);
     }
 
     if (system.propertyMoleculeBackbone.has_value())
     {
-      system.propertyMoleculeBackbone->writeOutput(system_id, system.components, currentCycle);
+      system.propertyMoleculeBackbone->writeOutput(system_id, system.components, 0uz);
+    }
+
+    if (system.averageEnergyHistogram.has_value())
+    {
+      system.averageEnergyHistogram->writeOutput(system_id, 0uz);
+    }
+    if (system.averageNumberOfMoleculesHistogram.has_value())
+    {
+      system.averageNumberOfMoleculesHistogram->writeOutput(system_id, system.components, 0uz);
     }
 
     ++system_id;
@@ -1591,7 +1790,7 @@ void MolecularDynamics::output()
     std::print(stream, "{}", system.averageTranslationalTemperature.writeAveragesStatistics("Translational"));
     std::print(stream, "{}", system.averageRotationalTemperature.writeAveragesStatistics("Rotational"));
 
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
     }

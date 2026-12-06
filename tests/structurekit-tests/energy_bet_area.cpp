@@ -577,8 +577,8 @@ TEST(energy_bet_area, a_window_read_off_the_curve_does_not_turn_on_where_the_pre
 }
 
 // On an isotherm that is a BET line the curve reading finds the line: the monolayer and C it was drawn with, to what
-// a straight line in ln x between neighbouring points leaves of them. And an isotherm that is not in order of
-// pressure has no curve through it, and is read off its points.
+// a straight line in ln x between neighbouring points leaves of them. And an isotherm handed in out of order of
+// pressure (a desorption branch) is put in order first, and reads, either way, what the same points in order read.
 TEST(energy_bet_area, the_curve_reading_recovers_a_classical_isotherm)
 {
   const double nMono = 20.0;
@@ -597,12 +597,20 @@ TEST(energy_bet_area, the_curve_reading_recovers_a_classical_isotherm)
   EXPECT_LE(fit.windowHigh, 0.30);
 
   std::vector<IsothermPoint> backwards(isotherm.rbegin(), isotherm.rend());
+  const BETSurfaceArea forwardPoints =
+      BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
   const BETSurfaceArea offPoints =
       BETSurfaceArea::fromIsotherm(backwards, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
   const BETSurfaceArea asked = BETSurfaceArea::fromIsotherm(backwards, 100.0, 1000.0, nitrogenCrossSection,
                                                             nitrogenLiquidVolume, WindowReading::Curve);
-  EXPECT_DOUBLE_EQ(asked.monolayerCapacity, offPoints.monolayerCapacity);
-  EXPECT_DOUBLE_EQ(asked.windowHigh, offPoints.windowHigh);
+  EXPECT_GT(forwardPoints.monolayerCapacity, 0.0);
+  EXPECT_DOUBLE_EQ(offPoints.monolayerCapacity, forwardPoints.monolayerCapacity);
+  EXPECT_DOUBLE_EQ(offPoints.windowLow, forwardPoints.windowLow);
+  EXPECT_DOUBLE_EQ(offPoints.windowHigh, forwardPoints.windowHigh);
+  EXPECT_DOUBLE_EQ(asked.monolayerCapacity, fit.monolayerCapacity);
+  EXPECT_DOUBLE_EQ(asked.windowHigh, fit.windowHigh);
+  ASSERT_EQ(offPoints.isotherm.size(), isotherm.size());
+  EXPECT_DOUBLE_EQ(offPoints.isotherm.front().relativePressure, isotherm.front().relativePressure);
 }
 
 
@@ -719,4 +727,113 @@ TEST(energy_bet_area, the_ewald_split_refuses_a_precision_or_cutoff_it_cannot_us
   EXPECT_THROW(ewaldSplit(0.0, 1.0e-6), std::invalid_argument);
   EXPECT_NO_THROW(ewaldSplit(12.0, 1.0e-6));
   EXPECT_EQ(neutralisingBackground(0.0, 0.0, 0.0), 0.0);
+}
+
+
+// A site bound deeply enough has a C at the edge of the range of a double. The occupancy has a limit there,
+// the one the form approaches as C grows, and that is what has to come back: 1/(1 - x) of a monolayer without
+// a limit on the layers, and with one the finite sum the limit of the form is. Above C x = 1 the quotient is
+// taken with C x divided out of it, and the two ways of writing it have to meet where the one hands over to
+// the other.
+TEST(energy_bet_area, a_c_constant_at_the_edge_of_the_range_of_a_double_leaves_the_limiting_occupancy)
+{
+  const double beyond = std::numeric_limits<double>::max();
+  for (double x : {1.0e-6, 1.0e-3, 0.1, 0.5, 0.9})
+  {
+    for (double C : {1.0e300, 0.5 * beyond, beyond})
+    {
+      const double unlimited = finiteLayerBETOccupancy(x, C, 0.0);
+      EXPECT_NEAR(unlimited, 1.0 / (1.0 - x), 1.0e-9 / (1.0 - x)) << "x = " << x << ", C = " << C;
+
+      const double layers = 4.0;
+      const double xN = std::pow(x, layers);
+      const double limit = (1.0 - (layers + 1.0) * xN + layers * xN * x) / ((1.0 - x) * (1.0 - xN));
+      EXPECT_NEAR(finiteLayerBETOccupancy(x, C, layers), limit, 1.0e-9 * limit) << "x = " << x << ", C = " << C;
+    }
+  }
+
+  // either side of C x = 1, where the one form hands over to the other
+  for (double layers : {0.0, 1.0, 3.5})
+  {
+    const double x = 0.25;
+    const double below = finiteLayerBETOccupancy(x, 4.0 * (1.0 - 1.0e-12), layers);
+    const double above = finiteLayerBETOccupancy(x, 4.0 * (1.0 + 1.0e-12), layers);
+    EXPECT_NEAR(below, above, 1.0e-9) << "layers = " << layers;
+  }
+}
+
+// A hierarchical material: micropores that are full by x = 1e-3 and a mesopore step beyond 0.30. The maximum of
+// n(1-x) over the whole isotherm is the step, so the ceiling stood at 0.30 and the windows under it ran along the
+// micropore plateau, where n(1-x) falls (Rouquerol's first criterion).
+TEST(energy_bet_area, the_window_of_a_hierarchical_isotherm_stays_where_n_one_minus_x_rises)
+{
+  std::vector<IsothermPoint> isotherm;
+  for (int i = 0; i < 120; ++i)
+  {
+    const double x = std::exp(std::log(1.0e-7) + (std::log(0.95) - std::log(1.0e-7)) * static_cast<double>(i) / 119.0);
+    const double micropores = 20.0 * 1.0e5 * x / (1.0 + 1.0e5 * x);
+    const double mesopores = 60.0 / (1.0 + std::exp(-(x - 0.5) / 0.03));
+    isotherm.push_back(IsothermPoint{x, micropores + mesopores});
+  }
+  for (const WindowReading reading : {WindowReading::Points, WindowReading::Curve})
+  {
+    const BETSurfaceArea fit =
+        BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume, reading);
+    ASSERT_FALSE(fit.plateauReading);
+    EXPECT_LT(fit.windowHigh, 0.05);
+    EXPECT_NEAR(fit.monolayerCapacity, 20.0, 1.0);
+    double highest = 0.0;
+    for (const IsothermPoint& point : fit.isotherm)
+    {
+      if (point.relativePressure < fit.windowLow || point.relativePressure > fit.windowHigh) continue;
+      const double rise = point.moleculesPerCell * (1.0 - point.relativePressure);
+      EXPECT_GE(rise, highest * (1.0 - 1.0e-2)) << point.relativePressure;
+      highest = std::max(highest, rise);
+    }
+  }
+}
+
+// A Type III isotherm (C = 1/2): x / (n (1 - x)) is a straight line that falls. It has a positive intercept and a
+// positive "capacity", and was taken as a BET line with r² = 1; no window of it is one.
+TEST(energy_bet_area, a_falling_line_is_not_a_bet_line)
+{
+  const double nMono = 10.0;
+  const double C = 0.5;
+  std::vector<IsothermPoint> isotherm;
+  for (int i = 0; i < 60; ++i)
+  {
+    const double x = std::exp(std::log(1.0e-4) + (std::log(0.6) - std::log(1.0e-4)) * static_cast<double>(i) / 59.0);
+    isotherm.push_back(IsothermPoint{x, nMono * C * x / ((1.0 - x) * (1.0 - x + C * x))});
+  }
+  const BETSurfaceArea fit =
+      BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  EXPECT_TRUE(fit.plateauReading);
+  EXPECT_FALSE(fit.monolayerPressureConsistent);
+
+  const BETSurfaceArea fixed = BETSurfaceArea::fromIsothermFixedWindow(isotherm, 100.0, 1000.0, 0.05, 0.30,
+                                                                       nitrogenCrossSection, nitrogenLiquidVolume);
+  EXPECT_EQ(fixed.monolayerCapacity, 0.0);
+}
+
+// Rouquerol's third and fourth criterion on a classical isotherm: the window holds the pressure at which the
+// isotherm reaches the monolayer, which is 1 / (sqrt(C) + 1).
+TEST(energy_bet_area, the_window_of_a_classical_isotherm_holds_the_monolayer_pressure)
+{
+  const double nMono = 10.0;
+  const double C = 80.0;
+  std::vector<IsothermPoint> isotherm;
+  for (int i = 0; i < 80; ++i)
+  {
+    const double x = std::exp(std::log(1.0e-4) + (std::log(0.8) - std::log(1.0e-4)) * static_cast<double>(i) / 79.0);
+    isotherm.push_back(IsothermPoint{x, nMono * C * x / ((1.0 - x) * (1.0 - x + C * x))});
+  }
+  const BETSurfaceArea fit =
+      BETSurfaceArea::fromIsotherm(isotherm, 100.0, 1000.0, nitrogenCrossSection, nitrogenLiquidVolume);
+  ASSERT_FALSE(fit.plateauReading);
+  EXPECT_TRUE(fit.monolayerPressureConsistent);
+  const double monolayerPressure = 1.0 / (std::sqrt(C) + 1.0);
+  EXPECT_LE(fit.windowLow, monolayerPressure);
+  EXPECT_GE(fit.windowHigh, monolayerPressure);
+  EXPECT_NEAR(fit.monolayerCapacity, nMono, 1.0e-6 * nMono);
+  EXPECT_NEAR(fit.cConstant, C, 1.0e-6 * C);
 }

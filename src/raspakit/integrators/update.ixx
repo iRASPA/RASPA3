@@ -7,7 +7,7 @@ import std;
 import ewald_structure_factor;
 
 import molecule;
-import molecule;
+import double3;
 import atom;
 import atom_dynamics;
 import component;
@@ -17,6 +17,7 @@ import forcefield;
 import randomnumbers;
 import interpolation_energy_grid;
 import framework;
+import thermostat;
 import cross_links;
 import polymer_links;
 
@@ -111,6 +112,67 @@ void updateVelocities(std::span<Molecule> moleculeData, std::span<Atom> molecule
                       std::span<const Atom> frameworkAtomPositions = {},
                       std::span<AtomDynamics> frameworkDynamics = {}, const ForceField* forceField = nullptr,
                       std::span<GroupState> groupData = {}, std::span<GroupState> frameworkGroupData = {});
+
+/**
+ * \brief SHAKE, the position stage of RATTLE: moves the atoms of every molecule with distance constraints
+ *        ('Component::distanceConstraints') back onto the constrained lengths after an unconstrained drift, and
+ *        gives the velocities the matching correction.
+ *
+ * Called after the positions were advanced by 'dt' with the current velocities and before anything else changes
+ * either: the bond vectors of before the drift, along which the constraint forces act, are rebuilt from the two
+ * (r_ab - dt v_ab). This holds for the plain drift and for the cell propagation of a barostat with molecular
+ * coupling alike, which moves a molecule as a whole and lets its atoms drift relative to the centre of mass.
+ * The corrections conserve the momentum of the molecule, so its centre of mass is not moved.
+ *
+ * \throws std::runtime_error when a molecule does not converge in 'Component::constraintMaximumIterations'.
+ */
+void applyPositionConstraints(std::span<const Molecule> moleculeData, std::span<Atom> moleculeAtomPositions,
+                              std::span<AtomDynamics> moleculeDynamics, const std::vector<Component>& components,
+                              double dt);
+
+/**
+ * \brief The velocity stage of RATTLE: removes the velocity components along the constrained distances of every
+ *        molecule with distance constraints, so that the constraints are stationary. Called after the second
+ *        half-kick of a step, and on freshly drawn velocities.
+ *
+ * \throws std::runtime_error when a molecule does not converge in 'Component::constraintMaximumIterations'.
+ */
+void applyVelocityConstraints(std::span<const Molecule> moleculeData, std::span<const Atom> moleculeAtomPositions,
+                              std::span<AtomDynamics> moleculeDynamics, const std::vector<Component>& components);
+
+/**
+ * \brief Sets the velocities of one molecule from a velocity per atom [Angstrom/ps].
+ *
+ * A rigid molecule, and every rigid group of a semi-flexible one (its state in 'groupData' from 'groupIndex'),
+ * takes the rigid motion with the momentum and the angular momentum of its atomic velocities; flexible atoms take
+ * their velocity, less what the distance constraints of the molecule do not allow. The positions (and the
+ * orientations of the rigid bodies) must be current.
+ */
+void setMoleculeVelocities(Molecule& molecule, std::span<const Atom> atoms, std::span<AtomDynamics> dynamics,
+                           const Component& component, std::span<GroupState> groupData, std::size_t groupIndex,
+                           std::span<const double3> velocities);
+
+/**
+ * \brief The Langevin thermostat: an exact Ornstein-Uhlenbeck step of all thermostatted velocities over 'dt',
+ *        v -> c v + sqrt(1 - c^2) sqrt(k_B T / m) xi with c = exp(-friction dt) and xi a unit Gaussian.
+ *
+ * It acts on the centre-of-mass velocity and the body-frame angular velocity of rigid molecules, rigid groups and
+ * rigid framework groups, and on the velocities of flexible atoms (of molecules and of the framework); what the
+ * distance constraints of a molecule do not allow is taken out of the kicks again. The kinetic energy the step
+ * adds is accumulated in 'Thermostat::langevinHeat'. A molecular-dynamics step applies it over half a time step
+ * before and after the velocity-Verlet step, where the Nose-Hoover chain scales the velocities.
+ */
+void langevinVelocityStep(Thermostat& thermostat, double dt, std::span<Molecule> moleculeData,
+                          std::span<const Atom> moleculeAtomPositions, std::span<AtomDynamics> moleculeDynamics,
+                          const std::vector<Component>& components,
+                          const std::optional<Framework>& framework = std::nullopt,
+                          std::span<const Atom> frameworkAtomPositions = {},
+                          std::span<AtomDynamics> frameworkDynamics = {}, const ForceField* forceField = nullptr,
+                          std::span<GroupState> groupData = {}, std::span<GroupState> frameworkGroupData = {});
+
+/// The velocity stage of RATTLE for the atoms of one molecule of 'component'.
+void constrainMoleculeVelocities(const Component& component, std::span<const Atom> moleculeAtoms,
+                                 std::span<AtomDynamics> moleculeDynamics);
 
 /**
  * \brief Initializes the velocities according to the Boltzmann distribution

@@ -1,10 +1,16 @@
 #include <gtest/gtest.h>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 import std;
 
 import units;
 import property_lambda_probability_histogram;
 import randomnumbers;
+import averages;
 
 // The Landau free-energy profile of a lambda histogram sampled under the Wang-Landau bias: the bias has to
 // be put back, or a flattened histogram reports a flat profile. The profile is reported relative to its
@@ -187,4 +193,75 @@ TEST(LAMBDA_HISTOGRAM_FREE_ENERGY, a_single_lambda_point_has_a_finite_lambda_and
   EXPECT_GT(up, 300uz);
   EXPECT_GT(down, 300uz);
   EXPECT_EQ(stay, 0uz);
+}
+
+// A lambda bin that a block did not visit has no estimate in that block: the zero standing in for it is left out of
+// the error of that bin (of <dU/dlambda> and of the Landau profile), and the integral of <dU/dlambda> over lambda has
+// no estimate (zero) for a block, or a run, that missed a bin.
+TEST(LAMBDA_HISTOGRAM_FREE_ENERGY, unvisited_bins_are_left_out_of_the_errors_and_the_integral)
+{
+  constexpr std::size_t blocks = 4;
+  PropertyLambdaProbabilityHistogram histogram(blocks, bins);
+  histogram.computeDUdlambda = true;
+  for (std::size_t block = 0; block < blocks; ++block)
+  {
+    for (std::size_t i = 0; i < bins; ++i)
+    {
+      histogram.bookKeepingLambda[block][i] = 100.0;
+      histogram.bookKeepingDUdlambda[block][i] = {20.0, 10.0};  // <dU/dlambda> = 2
+    }
+  }
+  // the last block never reached bin 2
+  histogram.bookKeepingLambda[blocks - 1][2] = 0.0;
+  histogram.bookKeepingDUdlambda[blocks - 1][2] = {0.0, 0.0};
+
+  const auto [dudlambda, dudlambdaError] = histogram.averageDuDlambda();
+  EXPECT_NEAR(dudlambda[2], 2.0, 1e-12);
+  EXPECT_NEAR(dudlambdaError[2], 0.0, 1e-12);
+
+  EXPECT_DOUBLE_EQ(histogram.averagedExcessChemicalPotentialDUdlambda(blocks - 1), 0.0);
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(0), 2.0, 1e-12);
+  const auto [excess, excessError] = histogram.averageExcessChemicalPotentialDUdlambda();
+  EXPECT_NEAR(excess, 2.0, 1e-12);
+  EXPECT_NEAR(excessError, 0.0, 1e-12);
+
+  const auto [profile, profileError] = histogram.averageLandauFreeEnergyHistogram(beta);
+  const double visited = histogram.averagedLandauFreeEnergyHistogram(0, beta)[2];
+  const double expected = blockErrorEstimate<double>({visited, visited, visited}, profile[2]);
+  EXPECT_NEAR(profileError[2], expected, 1e-9 * std::max(1.0, std::abs(expected)));
+
+  // a run that never reached a bin has no integral
+  for (std::size_t block = 0; block < blocks; ++block) histogram.bookKeepingDUdlambda[block][bins - 1] = {0.0, 0.0};
+  EXPECT_DOUBLE_EQ(histogram.averagedExcessChemicalPotentialDUdlambda(), 0.0);
+  const auto [missing, missingError] = histogram.averageExcessChemicalPotentialDUdlambda();
+  EXPECT_DOUBLE_EQ(missing, 0.0);
+  EXPECT_DOUBLE_EQ(missingError, 0.0);
+}
+
+// The profile is that of the normalised unbiased distribution. Normalising the biased histogram alone, a block
+// that visited an improbable state less often shifted its whole profile, the most probable state included.
+TEST(LAMBDA_HISTOGRAM_FREE_ENERGY, the_profile_of_a_block_does_not_follow_the_visits_to_an_improbable_state)
+{
+  const std::vector<double> freeEnergy{0.0, 3000.0, 9000.0, 3000.0, -2000.0};  // [K]
+  PropertyLambdaProbabilityHistogram histogram(2, bins);
+  for (std::size_t i = 0; i < bins; ++i)
+  {
+    histogram.biasFactor[i] = beta * freeEnergy[i];
+    histogram.bookKeepingLambda[0][i] = 1000.0;
+    histogram.bookKeepingLambda[1][i] = 1000.0;
+  }
+  histogram.bookKeepingLambda[1][0] = 500.0;
+
+  const std::vector<double> first = histogram.averagedLandauFreeEnergyHistogram(0, beta);
+  const std::vector<double> second = histogram.averagedLandauFreeEnergyHistogram(1, beta);
+  // the unbiased probabilities add up to one
+  double sum = 0.0;
+  for (double value : first) sum += std::exp(-beta * value);
+  EXPECT_NEAR(sum, 1.0, 1e-9);
+  // the most probable state (the last bin) is where it was; the bin that was visited half as often moved by kT ln 2
+  EXPECT_NEAR(second[4], first[4], 1.0);
+  EXPECT_NEAR(second[0] - first[0], std::log(2.0) / beta, 1.0);
+
+  const auto [profile, error] = histogram.averageLandauFreeEnergyHistogram(beta);
+  EXPECT_LT(error[4], 5.0);
 }

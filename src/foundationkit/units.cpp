@@ -102,7 +102,8 @@ double Units::KelvinToEnergy = Units::MolarGasConstant / (Units::EnergyConversio
 /// Conversion factor from simulation energy units to kilojoules per mole.
 double Units::EnergyToKJPerMol = Units::EnergyConversionFactor * Units::AvogadroConstant / 1000.0;
 /// Conversion factor from simulation energy units to electron volts.
-double Units::EnergyToEV = Units::EnergyToKelvin / 11604.23;
+// (by the electron volt of this file, EvToKelvin; the literal 11604.23 K was 25 ppm from it)
+double Units::EnergyToEV = Units::EnergyToKelvin / Units::EvToKelvin;
 /// Conversion factor from simulation energy units to kilocalories per mole.
 double Units::EnergyToKCalPerMol = Units::EnergyConversionFactor * Units::AvogadroConstant / 4184.0;
 /// Conversion factor from kilocalories per mole to simulation energy units.
@@ -136,7 +137,7 @@ std::string Units::unitOfPolarizabilityString{"-"};
 std::string Units::unitOfCoulombPotentialString{"K"};
 std::string Units::unitOfDielectricConstantString{"s².C².kg⁻¹.m⁻³"};
 std::string Units::unitOfDipoleMomentString{"C.m"};
-std::string Units::unitOfDebyeString{"C.m"};
+std::string Units::unitOfDebyeString{"D"};
 std::string Units::unitOfElectricPotentialString{"V"};
 std::string Units::unitOfElectricFieldString{"V.m⁻¹"};
 std::string Units::unitOfIsothermalCompressibilityString{"Pa⁻¹"};
@@ -193,7 +194,7 @@ void Units::setUnits(Units::System unit_system)
       EnergyToKelvin = EnergyConversionFactor * AvogadroConstant / MolarGasConstant;
       KelvinToEnergy = MolarGasConstant / (EnergyConversionFactor * AvogadroConstant);
       EnergyToKJPerMol = EnergyConversionFactor * AvogadroConstant / 1000.0;
-      EnergyToEV = EnergyToKelvin / 11604.23;
+      EnergyToEV = EnergyToKelvin / EvToKelvin;
       EnergyToKCalPerMol = EnergyConversionFactor * AvogadroConstant / 4184.0;
       KCalPerMolToEnergy = 4184.0 / (EnergyConversionFactor * AvogadroConstant);
 
@@ -225,7 +226,7 @@ void Units::setUnits(Units::System unit_system)
       unitOfCoulombPotentialString = "K";
       unitOfDielectricConstantString = "s².C².kg⁻¹.m⁻³";
       unitOfDipoleMomentString = "C.m";
-      unitOfDebyeString = "C.m";
+      unitOfDebyeString = "D";
       unitOfElectricPotentialString = "V";
       unitOfElectricFieldString = "V.m⁻¹";
       unitOfIsothermalCompressibilityString = "Pa⁻¹";
@@ -271,10 +272,12 @@ void Units::setUnits(Units::System unit_system)
 
       EnergyToKelvin = 1.0;
       KelvinToEnergy = 1.0;
-      EnergyToKJPerMol = 0.0;
-      EnergyToEV = 0.0;
-      EnergyToKCalPerMol = 0.0;
-      KCalPerMolToEnergy = 0.0;
+      // every energy unit is the reduced energy: a parameter given in kcal/mol, kJ/mol or eV is taken in units of
+      // epsilon (as one in Kelvin is), not zeroed
+      EnergyToKJPerMol = 1.0;
+      EnergyToEV = 1.0;
+      EnergyToKCalPerMol = 1.0;
+      KCalPerMolToEnergy = 1.0;
 
       unitOfLengthString = "σ";
       unitOfEnergyString = "ε";
@@ -468,7 +471,8 @@ nlohmann::json Units::jsonStatus()
   units["diffusion [m²/s]"] = Units::DiffusionConversionFactor;
   units["dipole moment [C.m]"] = Units::DipoleMomentConversionFactor;
   units["electric potential [V]"] = Units::ElectricPotentialConversionFactor;
-  units["electric field [V]"] = Units::ElectricFieldConversionFactor;
+  // (volts per meter: the key said volts)
+  units["electric field [V/m]"] = Units::ElectricFieldConversionFactor;
   units["polarizability [-]"] = Units::PolarizabilityConversionFactor;
   units["dielectric constant [s² C²/(kg m³)]"] = Units::DielectricConstantConversionFactor;
   units["Coulomb potential [K]"] = Units::CoulombicConversionFactor * Units::EnergyToKelvin;

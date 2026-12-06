@@ -129,7 +129,7 @@ const std::string IntegratorsCPUTime::writeIntegratorsCPUTimeStatistics(
 
   std::print(stream, "Total Simulation Time:                {:14f} [s]\n", totalSimulation.count());
   std::print(stream, "Overhead:                             {:14f} [s]\n",
-             totalSimulation.count() - velocityVerlet.count());
+             totalSimulation.count() - integration().count());
 
   return stream.str();
 }
@@ -163,9 +163,9 @@ const nlohmann::json IntegratorsCPUTime::jsonOverallIntegratorsCPUTimeStatistics
 {
   nlohmann::json status = jsonSystemIntegratorsCPUTimeStatistics();
 
-  status["totalIntegratorsCPUTime"] = total().count();
+  status["totalIntegratorsCPUTime"] = integration().count();
   status["totalSimulationTime"] = totalSimulation.count();
-  status["overhead"] = totalSimulation.count() - total().count();
+  status["overhead"] = totalSimulation.count() - integration().count();
 
   return status;
 }

@@ -317,6 +317,7 @@ struct CubeHeader
 {
   uint3 dimensions;
   std::array<double, 3> stepLengths;  ///< in Angstrom
+  double3 origin;                     ///< the position of the first voxel, in Angstrom
 };
 
 CubeHeader readCubeHeader(const std::string& filename)
@@ -339,6 +340,13 @@ CubeHeader readCubeHeader(const std::string& filename)
   if (!std::getline(infile, line))
   {
       throw std::runtime_error("Invalid cube file (missing origin line): " + filename);
+  }
+  double3 origin{};
+  {
+      std::int64_t numberOfAtoms{};
+      std::istringstream iss(line);
+      if (!(iss >> numberOfAtoms >> origin.x >> origin.y >> origin.z))
+        throw std::runtime_error("Invalid origin line in cube: " + filename);
   }
 
   // read X basis vector coordinates
@@ -387,13 +395,19 @@ CubeHeader readCubeHeader(const std::string& filename)
   }
   return {uint3(static_cast<std::size_t>(gridDims.x), static_cast<std::size_t>(gridDims.y),
                 static_cast<std::size_t>(gridDims.z)),
-          {unit * steps[0].length(), unit * steps[1].length(), unit * steps[2].length()}};
+          {unit * steps[0].length(), unit * steps[1].length(), unit * steps[2].length()},
+          unit * origin};
 }
 }  // namespace
 
 const uint3 InterpolationEnergyGrid::parseExternalFieldGridDimensions(const std::string& filename)
 {
   return readCubeHeader(filename).dimensions;
+}
+
+double3 InterpolationEnergyGrid::parseExternalFieldGridOrigin(const std::string& filename)
+{
+  return readCubeHeader(filename).origin;
 }
 
 uint3 InterpolationEnergyGrid::externalFieldGridDimensions(const std::string& filename, const SimulationBox& box)
@@ -516,9 +530,42 @@ void InterpolationEnergyGrid::makeExternalFieldInterpolationGrid(std::ostream& s
     }
     data =
         InterpolationEnergyGrid::parseExternalFieldGridCube(forceField.externalFieldGridFileName, numberOfGridPoints);
+    // The field at a position is that of the surface at 'position + potentialEnergySurfaceOrigin' (as for the
+    // analytic surfaces), and the first voxel of the file lies at its origin. A file written by 'writeOutput', which
+    // puts the surface origin in its header, is read back unshifted.
+    shift = forceField.potentialEnergySurfaceOrigin -
+            InterpolationEnergyGrid::parseExternalFieldGridOrigin(forceField.externalFieldGridFileName);
+
+    // A file that holds the plane at s = 1 along every axis, with other values than at s = 0, is not periodic: it
+    // is the field over the cell, as the files 'writeOutput' writes for the analytic surfaces. Every file was read
+    // as periodic, which has a period of one plane less than the file: the last plane was never read, the field
+    // at s = 1 was that at s = 0, and positions outside the cell were taken as covered.
+    const uint3 fileDimensions =
+        InterpolationEnergyGrid::parseExternalFieldGridDimensions(forceField.externalFieldGridFileName);
+    if (fileDimensions.x == numberOfGridPoints.x && fileDimensions.y == numberOfGridPoints.y &&
+        fileDimensions.z == numberOfGridPoints.z)
+    {
+      const std::size_t nx = numberOfGridPoints.x, ny = numberOfGridPoints.y, nz = numberOfGridPoints.z;
+      const auto at = [&](std::size_t ix, std::size_t iy, std::size_t iz) { return data[ix + nx * (iy + ny * iz)]; };
+      double scale = 0.0;
+      for (const double value : data) scale = std::max(scale, std::abs(value));
+      double difference = 0.0;
+      for (std::size_t iz = 0; iz < nz; ++iz)
+        for (std::size_t iy = 0; iy < ny; ++iy)
+          difference = std::max(difference, std::abs(at(nx - 1, iy, iz) - at(0, iy, iz)));
+      for (std::size_t iz = 0; iz < nz; ++iz)
+        for (std::size_t ix = 0; ix < nx; ++ix)
+          difference = std::max(difference, std::abs(at(ix, ny - 1, iz) - at(ix, 0, iz)));
+      for (std::size_t iy = 0; iy < ny; ++iy)
+        for (std::size_t ix = 0; ix < nx; ++ix)
+          difference = std::max(difference, std::abs(at(ix, iy, nz - 1) - at(ix, iy, 0)));
+      if (difference > 1.0e-8 * scale) periodic = false;
+    }
   }
   else
   {
+    // the analytic surfaces are laid out around the origin and are not periodic: the grid holds them over the cell
+    periodic = false;
     double3 delta = double3(1.0 / static_cast<double>(numberOfCells.x), 1.0 / static_cast<double>(numberOfCells.y),
                             1.0 / static_cast<double>(numberOfCells.z));
     std::mdspan<double, std::dextents<std::size_t, 4>, std::layout_left> data_cell(
@@ -871,11 +918,20 @@ void InterpolationEnergyGrid::makeFrameworkInterpolationGrid(std::ostream& strea
 
 namespace
 {
+// The fractional coordinate of a position on the grid: wrapped into [0, 1) on a periodic grid, held to [0, 1] on one
+// that is not (an analytic external field over the cell, whose covers() the callers check). Wrapped there as well, the
+// upper face s = 1 was taken for s = 0, the value of the opposite wall.
+double3 gridCoordinate(double3 s, bool periodic)
+{
+  if (periodic) return s.fract();
+  return double3(std::clamp(s.x, 0.0, 1.0), std::clamp(s.y, 0.0, 1.0), std::clamp(s.z, 0.0, 1.0));
+}
+
 // The separable polynomial scheme: successive one-dimensional Lagrange interpolations (Numerical Recipes 3.6),
 // energy only.
 template <std::make_signed_t<std::size_t> NumPoints>
 double polynomialInterpolate(const std::vector<double>& data, const uint3& numberOfGridPoints,
-                             const uint3& numberOfCells, double3 s)
+                             const uint3& numberOfCells, double3 s, bool periodic)
 {
   using Index = std::make_signed_t<std::size_t>;
 
@@ -903,53 +959,89 @@ double polynomialInterpolate(const std::vector<double>& data, const uint3& numbe
   const Index mend = NumPoints / 2;
   const Index mstart = mend + 1 - NumPoints;  // for 4: -1, for 5: -2, for 6: -2
 
-  // The stencil reaches across the cell boundaries. The grid is periodic with a period of numberOfCells
-  // planes: the last stored plane (index numberOfCells) is the copy of the first one (s = 0 and s = 1), so the
-  // wrap is modulo numberOfCells, not modulo numberOfGridPoints.
-
-  for (Index l0 = 0; l0 < NumPoints; ++l0)
+  // The stencil reaches across the cell boundaries. A periodic grid has a period of numberOfCells planes: the last
+  // stored plane (index numberOfCells) is the copy of the first one (s = 0 and s = 1), so the wrap is modulo
+  // numberOfCells, not modulo numberOfGridPoints. A grid that is not periodic has no planes beyond its faces: the
+  // stencil is moved inside (one-sided at a face; it wrapped onto the opposite wall, a polynomial through a jump).
+  // Along a direction of fewer points than the stencil spans a periodic grid wraps more than once; a grid that is
+  // not periodic has no more than its own planes there, and the polynomial runs through all of them (a lower
+  // order): its last plane is the far wall, not a copy of the first one.
+  const auto stencilSize = [&](Index points) { return periodic ? Index{NumPoints} : std::min(Index{NumPoints}, points); };
+  const auto stencilStart = [&](Index cell0, Index points)
+  { return periodic ? cell0 + mstart : std::clamp(cell0 + mstart, Index{0}, points - stencilSize(points)); };
+  const auto gridIndex = [&](Index index, Index cells) { return periodic ? ((index % cells) + cells) % cells : index; };
+  // Lagrange interpolation through the first 'count' points (the full stencil goes through polint)
+  const auto interpolate1D = [&](const std::array<double, NumPoints>& xa, const std::array<double, NumPoints>& ya,
+                                 Index count, double x) -> double
   {
-    zt[static_cast<std::size_t>(l0)] = static_cast<double>(l0 + mstart);
-
-    Index lp = z0 + l0 + mstart;
-    // modulo the period: a grid of fewer cells than the stencil half-width wraps more than once
-    lp = ((lp % static_cast<Index>(numberOfCells.z)) + static_cast<Index>(numberOfCells.z)) %
-         static_cast<Index>(numberOfCells.z);
-
-    for (Index k0 = 0; k0 < NumPoints; ++k0)
+    double value{};
+    if (count == NumPoints)
     {
-      yt[static_cast<std::size_t>(k0)] = static_cast<double>(k0 + mstart);
-
-      Index kp = y0 + k0 + mstart;
-      // modulo the period: a grid of fewer cells than the stencil half-width wraps more than once
-      kp = ((kp % static_cast<Index>(numberOfCells.y)) + static_cast<Index>(numberOfCells.y)) %
-           static_cast<Index>(numberOfCells.y);
-
-      for (Index j0 = 0; j0 < NumPoints; ++j0)
+      Interpolation::polint<NumPoints>(xa, ya, x, &value, &dummy);
+      return value;
+    }
+    for (Index i = 0; i < count; ++i)
+    {
+      double weight = 1.0;
+      for (Index j = 0; j < count; ++j)
       {
-        xt[static_cast<std::size_t>(j0)] = static_cast<double>(j0 + mstart);
+        if (j == i) continue;
+        weight *= (x - xa[static_cast<std::size_t>(j)]) /
+                  (xa[static_cast<std::size_t>(i)] - xa[static_cast<std::size_t>(j)]);
+      }
+      value += weight * ya[static_cast<std::size_t>(i)];
+    }
+    return value;
+  };
+  const Index xCount = stencilSize(static_cast<Index>(numberOfGridPoints.x));
+  const Index yCount = stencilSize(static_cast<Index>(numberOfGridPoints.y));
+  const Index zCount = stencilSize(static_cast<Index>(numberOfGridPoints.z));
+  const Index zStart = stencilStart(z0, static_cast<Index>(numberOfGridPoints.z));
+  const Index yStart = stencilStart(y0, static_cast<Index>(numberOfGridPoints.y));
+  const Index xStart = stencilStart(x0, static_cast<Index>(numberOfGridPoints.x));
 
-        Index jp = x0 + j0 + mstart;
-        // modulo the period: a grid of fewer cells than the stencil half-width wraps more than once
-        jp = ((jp % static_cast<Index>(numberOfCells.x)) + static_cast<Index>(numberOfCells.x)) %
-             static_cast<Index>(numberOfCells.x);
+  for (Index l0 = 0; l0 < zCount; ++l0)
+  {
+    zt[static_cast<std::size_t>(l0)] = static_cast<double>(zStart + l0 - z0);
+
+    // modulo the period: a grid of fewer cells than the stencil half-width wraps more than once
+    const Index lp = gridIndex(zStart + l0, static_cast<Index>(numberOfCells.z));
+
+    for (Index k0 = 0; k0 < yCount; ++k0)
+    {
+      yt[static_cast<std::size_t>(k0)] = static_cast<double>(yStart + k0 - y0);
+
+      const Index kp = gridIndex(yStart + k0, static_cast<Index>(numberOfCells.y));
+
+      for (Index j0 = 0; j0 < xCount; ++j0)
+      {
+        xt[static_cast<std::size_t>(j0)] = static_cast<double>(xStart + j0 - x0);
+
+        const Index jp = gridIndex(xStart + j0, static_cast<Index>(numberOfCells.x));
 
         yjtmp[static_cast<std::size_t>(j0)] =
             data_cell[0, static_cast<std::size_t>(jp), static_cast<std::size_t>(kp), static_cast<std::size_t>(lp)];
       }
-      Interpolation::polint<NumPoints>(xt, yjtmp, s.x, &yktmp[static_cast<std::size_t>(k0)], &dummy);
+      yktmp[static_cast<std::size_t>(k0)] = interpolate1D(xt, yjtmp, xCount, s.x);
     }
-    Interpolation::polint<NumPoints>(yt, yktmp, s.y, &yltmp[static_cast<std::size_t>(l0)], &dummy);
+    yltmp[static_cast<std::size_t>(l0)] = interpolate1D(yt, yktmp, yCount, s.y);
   }
-  Interpolation::polint<NumPoints>(zt, yltmp, s.z, &energy, &dummy);
+  energy = interpolate1D(zt, yltmp, zCount, s.z);
 
   return energy;
 }
 }  // namespace
 
+bool InterpolationEnergyGrid::covers(double3 pos) const
+{
+  if (periodic) return true;
+  const double3 s = unitCellBox.inverseCell * (pos + shift);
+  return s.x >= 0.0 && s.x <= 1.0 && s.y >= 0.0 && s.y <= 1.0 && s.z >= 0.0 && s.z <= 1.0;
+}
+
 InterpolationEnergyGrid::Cell InterpolationEnergyGrid::locateCell(double3 pos) const
 {
-  const double3 s = (unitCellBox.inverseCell * pos).fract();
+  const double3 s = gridCoordinate(unitCellBox.inverseCell * (pos + shift), periodic);
 
   // the scaled coordinate; the case s == 1.0 is handled by the last cell
   const double sx = s.x * static_cast<double>(numberOfCells.x);
@@ -1014,13 +1106,16 @@ double3x3 InterpolationEnergyGrid::cartesianHessian(const double3x3& cellHessian
 
 void InterpolationEnergyGrid::scaleEnergy(double factor, double overlapCriteria)
 {
-  // A vertex inside a framework atom holds the overlap sentinel, twice the criterion, in place of its energy (the
-  // tabulated derivatives are held within the criterion): the only entries above the criterion. The sentinel is
-  // a mark and no energy, and stays: scaled with the rest, a factor below one half took it under the criterion
-  // and the grid no longer refused a molecule on top of a framework atom.
-  for (double& value : data)
+  // A vertex inside a framework atom holds the overlap sentinel, twice the criterion, in place of its energy. The
+  // sentinel is a mark and no energy, and stays: scaled with the rest, a factor below one half took it under the
+  // criterion and the grid no longer refused a molecule on top of a framework atom. Only the energy slot of a vertex
+  // is tested: the derivatives of a vertex just outside an atom are stored as computed and can exceed the criterion
+  // themselves, and left unscaled they no longer matched the scaled energies they interpolate between.
+  const std::size_t stride = std::to_underlying(order);
+  for (std::size_t vertex = 0; vertex < data.size(); vertex += stride)
   {
-    if (!(value > overlapCriteria)) value *= factor;
+    if (!(data[vertex] > overlapCriteria)) data[vertex] *= factor;
+    for (std::size_t slot = 1; slot < stride; ++slot) data[vertex + slot] *= factor;
   }
 }
 
@@ -1029,8 +1124,9 @@ double InterpolationEnergyGrid::interpolate(double3 pos) const
   switch (order)
   {
     case ForceFieldSettings::InterpolationScheme::Polynomial:
-      return polynomialInterpolate<num_points_interpolation>(data, numberOfGridPoints, numberOfCells,
-                                                             (unitCellBox.inverseCell * pos).fract());
+      return polynomialInterpolate<num_points_interpolation>(
+          data, numberOfGridPoints, numberOfCells, gridCoordinate(unitCellBox.inverseCell * (pos + shift), periodic),
+          periodic);
     case ForceFieldSettings::InterpolationScheme::Tricubic:
     {
       const Cell cell = locateCell(pos);
@@ -1059,8 +1155,9 @@ std::pair<double, double3> InterpolationEnergyGrid::interpolateGradient(double3 
   switch (order)
   {
     case ForceFieldSettings::InterpolationScheme::Polynomial:
-      return {polynomialInterpolate<num_points_interpolation>(data, numberOfGridPoints, numberOfCells,
-                                                              (unitCellBox.inverseCell * pos).fract()),
+      return {polynomialInterpolate<num_points_interpolation>(
+                  data, numberOfGridPoints, numberOfCells,
+                  gridCoordinate(unitCellBox.inverseCell * (pos + shift), periodic), periodic),
               double3(0.0, 0.0, 0.0)};
     case ForceFieldSettings::InterpolationScheme::Tricubic:
     {
@@ -1090,8 +1187,9 @@ std::tuple<double, double3, double3x3> InterpolationEnergyGrid::interpolateHessi
   switch (order)
   {
     case ForceFieldSettings::InterpolationScheme::Polynomial:
-      return {polynomialInterpolate<num_points_interpolation>(data, numberOfGridPoints, numberOfCells,
-                                                              (unitCellBox.inverseCell * pos).fract()),
+      return {polynomialInterpolate<num_points_interpolation>(
+                  data, numberOfGridPoints, numberOfCells,
+                  gridCoordinate(unitCellBox.inverseCell * (pos + shift), periodic), periodic),
               double3(0.0, 0.0, 0.0), double3x3{}};
     case ForceFieldSettings::InterpolationScheme::Tricubic:
     {
@@ -1117,11 +1215,25 @@ std::tuple<double, double3, double3x3> InterpolationEnergyGrid::interpolateHessi
   return {0.0, double3(0.0, 0.0, 0.0), double3x3{}};
 }
 
+bool InterpolationEnergyGrid::sharesLatticeWith(const InterpolationEnergyGrid& other) const
+{
+  // The cell of a position and the basis functions in it are those of this grid: they are the other's only when the
+  // two are laid out alike, in every respect that places a position on the grid. Grids of the same order and size
+  // were taken to coincide, also when they differed in origin, shift, cell or periodicity (the grid of an external
+  // field next to that of a framework): the other was then read at this grid's cell.
+  const double3x3& a = unitCellBox.cell;
+  const double3x3& b = other.unitCellBox.cell;
+  return other.order == order && other.numberOfGridPoints == numberOfGridPoints && other.periodic == periodic &&
+         other.origin.x == origin.x && other.origin.y == origin.y && other.origin.z == origin.z &&
+         other.shift.x == shift.x && other.shift.y == shift.y && other.shift.z == shift.z && a.ax == b.ax &&
+         a.ay == b.ay && a.az == b.az && a.bx == b.bx && a.by == b.by && a.bz == b.bz && a.cx == b.cx &&
+         a.cy == b.cy && a.cz == b.cz;
+}
+
 std::pair<double, double> InterpolationEnergyGrid::interpolate(const InterpolationEnergyGrid& other, double3 pos) const
 {
   // The cell and the basis functions are shared only when the two grids coincide.
-  if (other.order != order || !(other.numberOfGridPoints == numberOfGridPoints) ||
-      order == ForceFieldSettings::InterpolationScheme::Polynomial)
+  if (!sharesLatticeWith(other) || order == ForceFieldSettings::InterpolationScheme::Polynomial)
   {
     other.prefetch(pos);
     return {interpolate(pos), other.interpolate(pos)};
@@ -1160,8 +1272,7 @@ std::pair<double, double> InterpolationEnergyGrid::interpolate(const Interpolati
 std::pair<std::pair<double, double3>, std::pair<double, double3>> InterpolationEnergyGrid::interpolateGradient(
     const InterpolationEnergyGrid& other, double3 pos) const
 {
-  if (other.order != order || !(other.numberOfGridPoints == numberOfGridPoints) ||
-      order == ForceFieldSettings::InterpolationScheme::Polynomial)
+  if (!sharesLatticeWith(other) || order == ForceFieldSettings::InterpolationScheme::Polynomial)
   {
     other.prefetch(pos);
     return {interpolateGradient(pos), other.interpolateGradient(pos)};
@@ -1250,6 +1361,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Interp
   archive << s.numberOfCells;
   archive << s.order;
   archive << s.data;
+  archive << s.periodic;
+  archive << s.shift;
 
   // the end marker after the fields, where the reader looks for it
 #if DEBUG_ARCHIVE
@@ -1276,6 +1389,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Interpolatio
   archive >> s.numberOfCells;
   archive >> s.order;
   archive >> s.data;
+  archive >> s.periodic;
+  archive >> s.shift;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

@@ -22,6 +22,73 @@ CIFReader::CIFReader(const std::string& content)
 {
 }
 
+namespace
+{
+/// The start of the word the scanner just read.
+std::string::const_iterator wordBegin(const Scanner& scanner, const std::string& word)
+{
+  return scanner.scanLocation() - static_cast<std::ptrdiff_t>(word.size());
+}
+
+/// A CIF 1.1 text field: a ';' as the first character of a line opens it, and the next ';' that is the first
+/// character of a line closes it; everything in between, whitespace, quotes, '#', '_tags' and 'loop_' included, is
+/// one value. When the word just scanned opens one, the scanner moves past the closing ';' and the text (trimmed of
+/// the surrounding whitespace) is returned. (The words of a text field were read as values and keywords of their own.)
+std::optional<std::string> consumeTextField(Scanner& scanner, const std::string& word)
+{
+  if (!word.starts_with(';')) return std::nullopt;
+  const std::string& text = scanner.string();
+  const std::string::const_iterator begin = wordBegin(scanner, word);
+  if (begin != text.cbegin() && *(begin - 1) != '\n' && *(begin - 1) != '\r') return std::nullopt;
+  const std::size_t open = static_cast<std::size_t>(begin - text.cbegin());
+  std::size_t close = open + 1;
+  while (true)
+  {
+    close = text.find(';', close);
+    if (close == std::string::npos)
+    {
+      // unterminated: the text field runs to the end of the file
+      close = text.size();
+      break;
+    }
+    if (text[close - 1] == '\n' || text[close - 1] == '\r') break;
+    ++close;
+  }
+  std::string content = text.substr(open + 1, close - open - 1);
+  scanner.setScanLocation(close < text.size() ? text.cbegin() + static_cast<std::ptrdiff_t>(close + 1) : text.cend());
+  const std::size_t first = content.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) return std::string{};
+  const std::size_t last = content.find_last_not_of(" \t\r\n");
+  return content.substr(first, last - first + 1);
+}
+
+/// A CIF 1.1 quoted string: it opens with a ' or " that starts a word and closes at the same quote followed by
+/// whitespace or the end of the file (so 'a dog's life' is one value); it does not run past the end of its line.
+/// When the word just scanned opens one, the scanner moves past the closing quote and the text inside the quotes is
+/// returned, its whitespace kept as written.
+std::optional<std::string> consumeQuotedString(Scanner& scanner, const std::string& word)
+{
+  if (word.empty() || (word.front() != '\'' && word.front() != '"')) return std::nullopt;
+  const char quote = word.front();
+  const std::string& text = scanner.string();
+  const std::size_t open = static_cast<std::size_t>(wordBegin(scanner, word) - text.cbegin());
+  std::size_t position = open + 1;
+  while (position < text.size() && text[position] != '\n' && text[position] != '\r')
+  {
+    if (text[position] == quote &&
+        (position + 1 == text.size() || std::isspace(static_cast<unsigned char>(text[position + 1]))))
+    {
+      scanner.setScanLocation(text.cbegin() + static_cast<std::ptrdiff_t>(position + 1));
+      return text.substr(open + 1, position - open - 1);
+    }
+    ++position;
+  }
+  // unterminated on its line: the rest of the line, without the opening quote
+  scanner.setScanLocation(text.cbegin() + static_cast<std::ptrdiff_t>(position));
+  return text.substr(open + 1, position - open - 1);
+}
+}  // namespace
+
 auto CIFReader::readCIFString(const std::string& content, const ForceField& forceField, CIFReader::UseChargesFrom useChargesFrom) ->
                               std::expected<std::tuple<SimulationBox, std::size_t, std::vector<Atom>, std::vector<Atom>>, CIFReader::ParseError>
 {
@@ -34,8 +101,18 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
     // scan to first keyword
     if (cif_reader.scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString))
     {
-      // FIX: cast to lower case
+      // the value of a tag that is not read (_publ_section_comment, _journal_name_full) can be a text field or a
+      // quoted string: skipped whole, its words ('loop_', '_cell_length_a' in a comment) are no keywords
+      if (consumeTextField(cif_reader.scanner, tempString) || consumeQuotedString(cif_reader.scanner, tempString))
+      {
+        continue;
+      }
+
+      // the tags and keywords of a CIF are case-insensitive (CIF 1.1): compared in lower case below (a file that
+      // wrote _CELL_LENGTH_A or _Atom_Site_Fract_X was read without its cell or atoms)
       std::string keyword = tempString;
+      std::transform(keyword.begin(), keyword.end(), keyword.begin(),
+                     [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
 
       if (keyword.starts_with(std::string("_audit")))
       {
@@ -59,6 +136,12 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
       }
       else if (keyword.starts_with(std::string("data_")))
       {
+        // One structure is read: the first data block that has atoms. Read on to the end of the file, the atoms
+        // and symmetry operations of every later block were added to it, in the cell of the last one.
+        if (!cif_reader.fractionalAtoms.empty()) break;
+        // (a block without atoms, 'data_global' with the publication details say, is not part of the structure:
+        // a cell or space group it gave was kept for the block that followed)
+        cif_reader.resetBlock();
         cif_reader.parseName(keyword);
       }
       else if (keyword.starts_with(std::string("loop_")))
@@ -72,16 +155,47 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
     }
   }
 
-  SimulationBox::Type type =
-      (std::abs(cif_reader.alpha - 90.0) > 1.0e-3) || (std::abs(cif_reader.beta - 90.0) > 1.0e-3) || (std::abs(cif_reader.gamma - 90.0) > 1.0e-3)
-          ? SimulationBox::Type::Triclinic
-          : SimulationBox::Type::Rectangular;
-  SimulationBox simulation_box(cif_reader.a, cif_reader.b, cif_reader.c, 
-                               cif_reader.alpha * std::numbers::pi / 180.0, 
+  // no cell (an empty file, or no CIF at all): the box would have no volume and no inverse
+  if (!(cif_reader.a > 0.0) || !(cif_reader.b > 0.0) || !(cif_reader.c > 0.0))
+  {
+    return std::unexpected(CIFReader::ParseError::invalidInput);
+  }
+
+  // The box decides whether it is rectangular, by its own test on the angles: decided here within 1e-3 degrees, a
+  // cell of 90.0005 degrees had a tilted cell matrix and the minimum image of a rectangular box, which reads the
+  // diagonal alone.
+  // angles that span no cell (one of zero or 180 degrees, or three that do not close): no volume, no inverse
+  {
+    const auto open = [](double degrees) { return degrees > 0.0 && degrees < 180.0; };
+    const double cosAlpha = std::cos(cif_reader.alpha * std::numbers::pi / 180.0);
+    const double cosBeta = std::cos(cif_reader.beta * std::numbers::pi / 180.0);
+    const double cosGamma = std::cos(cif_reader.gamma * std::numbers::pi / 180.0);
+    const double closure = 1.0 - cosAlpha * cosAlpha - cosBeta * cosBeta - cosGamma * cosGamma +
+                           2.0 * cosAlpha * cosBeta * cosGamma;
+    if (!open(cif_reader.alpha) || !open(cif_reader.beta) || !open(cif_reader.gamma) || !(closure > 1.0e-12))
+    {
+      return std::unexpected(CIFReader::ParseError::invalidInput);
+    }
+  }
+
+  SimulationBox simulation_box(cif_reader.a, cif_reader.b, cif_reader.c,
+                               cif_reader.alpha * std::numbers::pi / 180.0,
                                cif_reader.beta * std::numbers::pi / 180.0,
-                               cif_reader.gamma * std::numbers::pi / 180.0, type);
+                               cif_reader.gamma * std::numbers::pi / 180.0);
 
   cif_reader.resolveSpaceGroupHallNumber(simulation_box);
+
+  // The charges of a file that gives them per atom type (_atom_type_partial_charge) and not per site: taken for
+  // the sites of that type. Without them 'UseChargesFrom' : 'CIF_File' left every charge at zero.
+  for (std::size_t i = 0; i < cif_reader.fractionalAtoms.size(); ++i)
+  {
+    if (cif_reader.fractionalAtomHasSiteCharge[i]) continue;
+    if (const auto typeCharge = cif_reader.atomTypeCharges.find(cif_reader.fractionalAtomTypeSymbols[i]);
+        typeCharge != cif_reader.atomTypeCharges.end())
+    {
+      cif_reader.fractionalAtoms[i].charge = typeCharge->second;
+    }
+  }
 
   if (useChargesFrom == UseChargesFrom::PseudoAtoms)
   {
@@ -160,28 +274,28 @@ void CIFReader::parseCell(std::string& string)
 {
   if (string == std::string("_cell_length_a") || string == std::string("_cell.length_a"))
   {
-    a = scanDouble();
+    scanCellValue(a);
   }
   if (string == std::string("_cell_length_b") || string == std::string("_cell.length_b"))
   {
-    b = scanDouble();
+    scanCellValue(b);
   }
   if (string == std::string("_cell_length_c") || string == std::string("_cell.length_c"))
   {
-    c = scanDouble();
+    scanCellValue(c);
   }
 
   if (string == std::string("_cell_angle_alpha") || string == std::string("_cell.angle_alpha"))
   {
-    alpha = scanDouble();
+    scanCellValue(alpha);
   }
   if (string == std::string("_cell_angle_beta") || string == std::string("_cell.angle_beta"))
   {
-    beta = scanDouble();
+    scanCellValue(beta);
   }
   if (string == std::string("_cell_angle_gamma") || string == std::string("_cell.angle_gamma"))
   {
-    gamma = scanDouble();
+    scanCellValue(gamma);
   }
 }
 
@@ -192,12 +306,13 @@ void CIFReader::parseSymmetry(std::string& string)
     return;
   }
 
+  // (the tags are compared in lower case: CIF tags are case-insensitive, and the reader lowers them)
   // prefer setting spacegroup based on Hall-symbol
   // the IUCr core dictionary names it '_space_group_name_Hall' (CIF1) and '_space_group.name_Hall' (CIF2 / DDLm);
   // '_symmetry_space_group_name_Hall' is the older, deprecated name
-  if ((string == std::string("_symmetry_space_group_name_Hall")) ||
-      (string == std::string("_symmetry.space_group_name_Hall")) || (string == std::string("_space_group_name_Hall")) ||
-      (string == std::string("_space_group.name_Hall")))
+  if ((string == std::string("_symmetry_space_group_name_hall")) ||
+      (string == std::string("_symmetry.space_group_name_hall")) || (string == std::string("_space_group_name_hall")) ||
+      (string == std::string("_space_group.name_hall")))
   {
     std::optional<std::string> possibleString = scanString();
 
@@ -208,9 +323,9 @@ void CIFReader::parseSymmetry(std::string& string)
     }
   }
 
-  if ((string == std::string("_space_group_name_H-M_alt")) ||
-      (string == std::string("_symmetry_space_group_name_H-M")) ||
-      (string == std::string("_symmetry.pdbx_full_space_group_name_H-M")))
+  if ((string == std::string("_space_group_name_h-m_alt")) || (string == std::string("_space_group.name_h-m_alt")) ||
+      (string == std::string("_symmetry_space_group_name_h-m")) ||
+      (string == std::string("_symmetry.pdbx_full_space_group_name_h-m")))
   {
     std::optional<std::string> possibleString = scanString();
     if (possibleString)
@@ -223,19 +338,15 @@ void CIFReader::parseSymmetry(std::string& string)
     }
   }
 
-  if (!spaceGroupHallNumber)
-  {
-    if ((string == std::string("_space_group_IT_number")) || (string == std::string("_symmetry_Int_Tables_number")) ||
-        (string == std::string("_symmetry.Int_Tables_number")))
-    {
-      spaceGroupInternationalNumber = scanInt();
-      spaceGroupHallNumber = SKSpaceGroup::HallNumberFromSpaceGroupNumber(*spaceGroupInternationalNumber);
-    }
-  }
-  else if ((string == std::string("_space_group_IT_number")) || (string == std::string("_symmetry_Int_Tables_number")) ||
-           (string == std::string("_symmetry.Int_Tables_number")))
+  // (CIF2 / DDLm names it '_space_group.IT_number')
+  if ((string == std::string("_space_group_it_number")) || (string == std::string("_space_group.it_number")) ||
+      (string == std::string("_symmetry_int_tables_number")) || (string == std::string("_symmetry.int_tables_number")))
   {
     spaceGroupInternationalNumber = scanInt();
+    if (!spaceGroupHallNumber)
+    {
+      spaceGroupHallNumber = SKSpaceGroup::HallNumberFromSpaceGroupNumber(*spaceGroupInternationalNumber);
+    }
   }
 }
 
@@ -368,6 +479,22 @@ void CIFReader::resolveSpaceGroupHallNumber(const SimulationBox& simulation_box)
 
 void CIFReader::parseName([[maybe_unused]] std::string& string) {}
 
+void CIFReader::resetBlock()
+{
+  spaceGroupHallNumber.reset();
+  spaceGroupHallNumberFromHallSymbol = false;
+  spaceGroupInternationalNumber.reset();
+  hmSymbol.clear();
+  symmetryOperationStrings.clear();
+  a = 0.0;
+  b = 0.0;
+  c = 0.0;
+  alpha = 90.0;
+  beta = 90.0;
+  gamma = 90.0;
+  atomTypeCharges.clear();
+}
+
 void CIFReader::skipComment()
 {
   std::string tempString;
@@ -386,8 +513,10 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
          (tempString.size() > 0) &&
          (tempString.starts_with(std::string("_")) || (tempString.starts_with(std::string("#")))))
   {
-    // std::string tag = tempString.toLower();
+    // (case-insensitive, as the keywords: compared in lower case)
     std::string tag = tempString;
+    std::transform(tag.begin(), tag.end(), tag.begin(),
+                   [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
 
     if (tag.starts_with(std::string("_")))
     {
@@ -461,6 +590,19 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
       }
     }
 
+    // a row of the atom types: the charge of a type, for the sites that give none of their own
+    if (value1 && (dictionary.contains("_atom_type_symbol") || dictionary.contains("_atom_type.symbol")))
+    {
+      const std::string symbol = dictionary.contains("_atom_type_symbol") ? dictionary["_atom_type_symbol"]
+                                                                          : dictionary["_atom_type.symbol"];
+      for (const char* tag : {"_atom_type_partial_charge", "_atom_type.partial_charge"})
+      {
+        const auto charge = dictionary.find(tag);
+        if (charge == dictionary.end() || charge->second == "?" || charge->second == ".") continue;
+        atomTypeCharges[symbol] = scanDouble(charge->second);
+      }
+    }
+
     if (value1)
     {
       // an atom row has a type symbol or a site label (CSD, ICSD and RASPA2 files often give the label only)
@@ -470,6 +612,19 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
         // the type symbol is kept as written, so that a pseudo-atom named after the full symbol (O2-, Zn2+) is
         // found before the symbol is stripped to its element
         const std::string chemicalElement = index != dictionary.end() ? index->second : std::string{};
+
+        // Before the pseudo-atom is looked up: a second table keyed by the site label (anisotropic displacements,
+        // say) has no coordinates and is not a list of atoms, and its labels need not name a pseudo-atom.
+        if (!dictionary.contains("_atom_site_fract_x") || !dictionary.contains("_atom_site_fract_y") ||
+            !dictionary.contains("_atom_site_fract_z"))
+        {
+          if (dictionary.contains("_atom_site_cartn_x") || dictionary.contains("_atom_site_Cartn_x"))
+          {
+            // Cartesian coordinates are not read: an input that can not be used, rather than no atoms
+            return std::unexpected(CIFReader::ParseError::invalidInput);
+          }
+          continue;
+        }
 
         Atom atom = Atom();
 
@@ -530,7 +685,36 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
         std::map<std::string, std::string>::iterator atom_site_x = dictionary.find(std::string("_atom_site_fract_x"));
         std::map<std::string, std::string>::iterator atom_site_y = dictionary.find(std::string("_atom_site_fract_y"));
         std::map<std::string, std::string>::iterator atom_site_z = dictionary.find(std::string("_atom_site_fract_z"));
-        if ((atom_site_x != dictionary.end()) && (atom_site_y != dictionary.end()) && (atom_site_z != dictionary.end()))
+        // An atom row has fractional coordinates. A loop that names the sites without them (Cartesian coordinates
+        // only, or another table keyed by the site label) added an atom at the origin for every row.
+        if ((atom_site_x == dictionary.end()) || (atom_site_y == dictionary.end()) || (atom_site_z == dictionary.end()))
+        {
+          if (dictionary.contains("_atom_site_cartn_x") || dictionary.contains("_atom_site_Cartn_x"))
+          {
+            // Cartesian coordinates are not read: an input that can not be used, rather than no atoms
+            return std::unexpected(CIFReader::ParseError::invalidInput);
+          }
+          continue;
+        }
+        // A site that was not located ('?', or '.' for a value that does not apply) is no atom of the model: it was
+        // read as zero in each coordinate, an atom at the origin.
+        {
+          const auto unknown = [](const std::string& value) { return value == "?" || value == "."; };
+          if (unknown(atom_site_x->second) || unknown(atom_site_y->second) || unknown(atom_site_z->second)) continue;
+        }
+        // A site that is not fully occupied is one of the alternatives of a disordered model, or a share of a mixed
+        // one: the alternatives were all loaded as whole atoms, on top of or next to one another. Which of them is
+        // there is not in the file, so the file is refused rather than read as a structure it does not describe.
+        if (const auto occupancy = dictionary.find(std::string("_atom_site_occupancy"));
+            occupancy != dictionary.end() && occupancy->second != "?" && occupancy->second != ".")
+        {
+          std::istringstream stream(occupancy->second);
+          double value{};
+          if ((stream >> value) && value < 1.0 - 1.0e-6)
+          {
+            return std::unexpected(CIFReader::ParseError::partialOccupancy);
+          }
+        }
         {
           double3 position;
           // bool succes = false;
@@ -540,7 +724,21 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
           atom.position = position;
         }
 
-        std::map<std::string, std::string>::iterator atom_charge = dictionary.find(std::string("_atom_site_charge"));
+        // The charge of the site: _atom_site_charge, or the tags the charge-assignment tools write as a column of
+        // the site loop (_atom_type_partial_charge by RASPA2, EQeq, REPEAT and the databases made with them;
+        // _atom_site_partial_charge by others). Only the first was read here, and the second only in a loop over
+        // the atom types, so that the charges of such a file were all left at zero.
+        std::map<std::string, std::string>::iterator atom_charge = dictionary.end();
+        for (const char* tag : {"_atom_site_charge", "_atom_site_partial_charge", "_atom_type_partial_charge",
+                                "_atom_type.partial_charge"})
+        {
+          atom_charge = dictionary.find(std::string(tag));
+          if (atom_charge != dictionary.end() && atom_charge->second != "?" && atom_charge->second != ".") break;
+          atom_charge = dictionary.end();
+        }
+        fractionalAtomTypeSymbols.push_back(chemicalElement);
+        fractionalAtomHasSiteCharge.push_back(atom_charge != dictionary.end() && atom_charge->second != "?" &&
+                                              atom_charge->second != ".");
         if (atom_charge != dictionary.end())
         {
           double q = scanDouble(atom_charge->second);
@@ -550,19 +748,6 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
           {
             atom.charge = q;
           }
-        }
-
-        std::map<std::string, std::string>::iterator atom_occupancy =
-            dictionary.find(std::string("_atom_site_occupancy"));
-        if (atom_occupancy != dictionary.end())
-        {
-          // double occpuancy = 0.0;
-          // bool succes = false;
-          // occpuancy = atom_occupancy->second.split('(').at(0).toDouble(&succes);
-          // if (succes)
-          //{
-          //   atom->setOccupancy(occpuancy);
-          //}
         }
 
         if (std::map<std::string, std::size_t>::iterator chemicalElementIndex =
@@ -596,6 +781,19 @@ std::optional<std::string> CIFReader::parseValue()
     skipComment();
   };
 
+  // (the end of the file after trailing whitespace or a comment: no value, where an empty one was returned and
+  // taken for a column of the row)
+  if (tempString.empty() || tempString.starts_with(std::string("#")))
+  {
+    return std::nullopt;
+  }
+
+  // a text field (';' at the start of a line) is one value, whatever its words
+  if (std::optional<std::string> textField = consumeTextField(scanner, tempString))
+  {
+    return textField;
+  }
+
   // std::string keyword = tempString.toLower();
   std::string keyword = tempString;
 
@@ -611,19 +809,12 @@ std::optional<std::string> CIFReader::parseValue()
     return std::nullopt;
   }
 
-  // A quoted value ('P 1', '-x, y+1/2, -z') holds whitespace: it runs on to the word that ends with its quote. The
-  // words were each taken for a value of their own, which shifted every later column of the row.
-  if (!tempString.empty() && (tempString.front() == '\'' || tempString.front() == '"'))
+  // A quoted value ('P 1', '-x, y+1/2, -z') holds whitespace: it runs on to its closing quote, a quote followed by
+  // whitespace (CIF 1.1). The words were each taken for a value of their own, which shifted every later column of
+  // the row.
+  if (std::optional<std::string> quoted = consumeQuotedString(scanner, tempString))
   {
-    const char quote = tempString.front();
-    std::string word;
-    while ((tempString.size() < 2 || tempString.back() != quote) &&
-           scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), word))
-    {
-      tempString += ' ';
-      tempString += word;
-    }
-    if (tempString.size() >= 2 && tempString.back() == quote) tempString = tempString.substr(1, tempString.size() - 2);
+    return quoted;
   }
   return tempString;
 }
@@ -643,6 +834,22 @@ std::size_t CIFReader::scanInt()
     }
   }
   return 0;
+}
+
+// A cell length or angle: the value is kept as it was (an angle at its default of 90 degrees) when the file gives
+// none, the placeholders '?' and '.' of a CIF, and a value in quotes ('90.0') is read as the number it holds. Both
+// were read as zero, and a cell with an angle of zero has no volume: every fractional position became a NaN.
+void CIFReader::scanCellValue(double& value)
+{
+  std::string tempString;
+  if (!scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString)) return;
+  // (a quoted value runs to its closing quote: ' 10.0 ' was cut at the blank after the opening quote, and the
+  // number inside was then read as the next keyword)
+  if (std::optional<std::string> quoted = consumeQuotedString(scanner, tempString)) tempString = *quoted;
+  if (tempString == "?" || tempString == ".") return;
+  std::istringstream ss(tempString);
+  double parsed;
+  if (ss >> parsed) value = parsed;
 }
 
 double CIFReader::scanDouble()
@@ -680,6 +887,27 @@ std::optional<std::string> CIFReader::scanString()
   std::string tempString;
   if (scanner.scanUpToCharacters(CharacterSet::newlineCharacterSet(), tempString))
   {
+    // a '#' that starts a word outside quotes begins a comment, which is no part of the value ('P 1  # triclinic')
+    char quote = '\0';
+    for (std::size_t i = 0; i < tempString.size(); ++i)
+    {
+      const char character = tempString[i];
+      if (quote != '\0')
+      {
+        if (character == quote) quote = '\0';
+      }
+      else if (character == '\'' || character == '"')
+      {
+        quote = character;
+      }
+      else if (character == '#' && (i == 0 || std::isspace(static_cast<unsigned char>(tempString[i - 1]))))
+      {
+        tempString.erase(i);
+        break;
+      }
+    }
+    while (!tempString.empty() && std::isspace(static_cast<unsigned char>(tempString.back()))) tempString.pop_back();
+    if (tempString.empty()) return std::nullopt;
     return tempString;
   }
 

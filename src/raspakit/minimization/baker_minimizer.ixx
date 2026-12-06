@@ -15,6 +15,8 @@ export struct BakerStep
   double rmsGradient{};
   double maxGradient{};
   double stepNorm{};
+  /// The norm of the rational-function step before it is held to the adaptive maximum (see computeBakerStep).
+  double unclampedStepNorm{};
   double shift{};
   double lowestEigenvalue{};
   double highestEigenvalue{};

@@ -19,6 +19,9 @@ import bend_potential;
 import connectivity_table;
 import interactions_pair_kernel;
 import potential_coulomb_real_space;
+import potential_electrostatics;
+import potential_intra_pair;
+import potential_pair_vdw;
 
 namespace
 {
@@ -95,17 +98,17 @@ void excludePair(const ForceField &forceField, const SimulationBox &simulationBo
     energy.ewald_exclusion -= scaling * prefactor * exclusion.potential;
     if constexpr (Order >= 1) accumulate(-scaling * prefactor * exclusion.firstDerivativeFactor * dr);
   }
-  else if (forceField.usesRealSpaceChargeCorrections() && !forceField.omitInterInteractions && r > 0.0 &&
+  else if (forceField.usesRealSpaceChargeCorrections() && !forceField.omitInterInteractions &&
            rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
   {
     // Completion of the shifted pair sum for the finite-cutoff charge methods: q_i q_j (V(r) - 1/r). Like the Ewald
     // exclusion above (and the intramolecular one) it does not depend on whether the pair sum counted the pair: a
     // regrowth that left an above-overlap pair out of the external energy (EwaldOnly) still takes it.
-    const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
-    energy.ewald_exclusion += scaling * prefactor * (factors.potential - 1.0 / r);
+    const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
+    energy.ewald_exclusion += scaling * prefactor * factors.potential;
     if constexpr (Order >= 1)
     {
-      accumulate(scaling * prefactor * (factors.firstDerivativeFactor + 1.0 / (rr * r)) * dr);
+      accumulate(scaling * prefactor * factors.firstDerivativeFactor * dr);
     }
   }
 }
@@ -369,6 +372,78 @@ Interactions::CrossLinkAtomLayout Interactions::CrossLinkAtomLayout::make(
   return layout;
 }
 
+std::vector<std::array<std::uint32_t, 2>> Interactions::crossLinkExcludedPairs(
+    const std::vector<Component> &components, const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+    const CrossLinkTable &table)
+{
+  std::vector<std::array<std::uint32_t, 2>> pairs{};
+  if (table.links.empty()) return pairs;
+
+  // the pairs 'evaluateLinkSet' excludes, in the order it meets them
+  const CrossLinkAtomLayout layout = CrossLinkAtomLayout::make(components, numberOfMoleculesPerComponent);
+  std::set<std::pair<std::uint32_t, std::uint32_t>> seen{};
+  auto add = [&](const CrossLinkSite &x, const CrossLinkSite &y)
+  {
+    if (x.sameMolecule(y)) return;
+    const std::uint32_t i = static_cast<std::uint32_t>(layout.index(x));
+    const std::uint32_t j = static_cast<std::uint32_t>(layout.index(y));
+    if (seen.insert(std::minmax(i, j)).second) pairs.push_back({i, j});
+  };
+  auto atomOf = [](const CrossLinkSite &site, std::size_t local)
+  { return CrossLinkSite{site.componentId, site.moleculeIndex, static_cast<std::uint32_t>(local)}; };
+
+  std::map<CrossLinkSite, std::vector<CrossLinkSite>> partnersOfSite{};
+  for (const CrossLink &link : table.links)
+  {
+    add(link.a, link.b);
+    for (std::size_t nA : neighboursOf(components[link.a.componentId], link.a.atomIndex)) add(atomOf(link.a, nA), link.b);
+    for (std::size_t nB : neighboursOf(components[link.b.componentId], link.b.atomIndex)) add(link.a, atomOf(link.b, nB));
+    partnersOfSite[link.a].push_back(link.b);
+    partnersOfSite[link.b].push_back(link.a);
+  }
+  for (const auto &[site, partners] : partnersOfSite)
+  {
+    for (std::size_t i = 0; i < partners.size(); ++i)
+    {
+      for (std::size_t j = i + 1; j < partners.size(); ++j) add(partners[i], partners[j]);
+    }
+  }
+  return pairs;
+}
+
+void Interactions::computeCrossLinkElectrostaticPotential(const ForceField &forceField,
+                                                          const SimulationBox &simulationBox,
+                                                          const std::vector<Component> &components,
+                                                          const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                                          std::span<const Atom> moleculeAtoms,
+                                                          const CrossLinkTable &table, std::span<double> potential)
+{
+  if (!forceField.useCharge || table.links.empty()) return;
+  const double cutOffChargeSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
+  for (const std::array<std::uint32_t, 2> &pair :
+       crossLinkExcludedPairs(components, numberOfMoleculesPerComponent, table))
+  {
+    const Atom &x = moleculeAtoms[pair[0]];
+    const Atom &y = moleculeAtoms[pair[1]];
+    const double3 dr = simulationBox.applyPeriodicBoundaryConditions(x.position - y.position);
+    const double rr = double3::dot(dr, dr);
+    const double r = std::sqrt(rr);
+    // the pair the inter-molecular potential sum counted (computeInterMolecularElectrostaticPotential)
+    if (!forceField.omitInterInteractions && rr < cutOffChargeSquared)
+    {
+      const double value =
+          Potentials::potentialElectrostatics(forceField, 1.0, r, 1.0, x.scalingCoulomb * y.scalingCoulomb);
+      potential[pair[0]] -= y.scalingCoulomb * y.charge * value;
+      potential[pair[1]] -= x.scalingCoulomb * x.charge * value;
+    }
+    // what a bonded pair receives instead
+    potential[pair[0]] += Potentials::excludedPairCoulombPotential(forceField, x.scalingCoulomb, y.scalingCoulomb, r,
+                                                                   y.charge);
+    potential[pair[1]] += Potentials::excludedPairCoulombPotential(forceField, y.scalingCoulomb, x.scalingCoulomb, r,
+                                                                   x.charge);
+  }
+}
+
 RunningEnergy Interactions::computeCrossLinkEnergy(const ForceField &forceField, const SimulationBox &simulationBox,
                                                    const std::vector<Component> &components,
                                                    const std::vector<std::size_t> &numberOfMoleculesPerComponent,
@@ -460,6 +535,86 @@ bool aboveOverlapCriterion(const ForceField &forceField, const SimulationBox &si
   return above;
 }
 }  // namespace
+
+bool Interactions::crossLinkedMoleculeOverlaps(
+    const ForceField &forceField, const SimulationBox &simulationBox, const std::vector<Component> &components,
+    const std::vector<std::size_t> &numberOfMoleculesPerComponent, std::span<const Atom> moleculeAtoms,
+    const CrossLinkTable &table, std::size_t componentId, std::size_t moleculeIndex, std::span<const Atom> trialAtoms)
+{
+  if (forceField.omitInterInteractions) return false;
+
+  const CrossLinkAtomLayout layout = CrossLinkAtomLayout::make(components, numberOfMoleculesPerComponent);
+  const std::size_t start = layout.moleculeStart(componentId, moleculeIndex);
+  const std::size_t size = layout.atomsPerMolecule[componentId];
+  if (trialAtoms.size() != size || start + size > moleculeAtoms.size()) return false;
+
+  // the excluded pairs with an atom of the molecule: they follow from its links and those of its partners
+  CrossLinkTable around{};
+  around.links =
+      linksAround(table, {MoleculeId{static_cast<std::uint32_t>(componentId), static_cast<std::uint32_t>(moleculeIndex)}});
+  std::set<std::pair<std::size_t, std::size_t>> exempt{};
+  for (const std::array<std::uint32_t, 2> &pair :
+       crossLinkExcludedPairs(components, numberOfMoleculesPerComponent, around))
+  {
+    const bool first = pair[0] >= start && pair[0] < start + size;
+    const bool second = pair[1] >= start && pair[1] < start + size;
+    if (first && !second) exempt.insert({pair[0] - start, pair[1]});
+    if (second && !first) exempt.insert({pair[1] - start, pair[0]});
+  }
+
+  const double cutOffVDWSquared = forceField.cutOffMoleculeVDW * forceField.cutOffMoleculeVDW;
+  for (std::size_t j = 0; j < moleculeAtoms.size(); ++j)
+  {
+    if (j >= start && j < start + size) continue;
+    const Atom &other = moleculeAtoms[j];
+    for (std::size_t i = 0; i < size; ++i)
+    {
+      const Atom &trial = trialAtoms[i];
+      const double3 dr = simulationBox.applyPeriodicBoundaryConditions(trial.position - other.position);
+      const double rr = double3::dot(dr, dr);
+      if (!(rr < cutOffVDWSquared)) continue;
+      const Potentials::PairDerivatives<0> factors = Potentials::potentialVDW<0>(
+          forceField, trial.scalingVDW, other.scalingVDW, rr, static_cast<std::size_t>(trial.type),
+          static_cast<std::size_t>(other.type));
+      if (factors.energy > forceField.energyOverlapCriteria && !exempt.contains({i, j})) return true;
+    }
+  }
+  return false;
+}
+
+bool Interactions::crossLinkTopologyChangeOverlaps(
+    const ForceField &forceField, const SimulationBox &simulationBox, const std::vector<Component> &components,
+    const std::vector<std::size_t> &numberOfMoleculesPerComponent, std::span<const Atom> moleculeAtoms,
+    const CrossLinkTable &table, std::span<const CrossLink> removed, std::span<const CrossLink> added)
+{
+  if (forceField.omitInterInteractions || removed.empty()) return false;
+
+  std::set<MoleculeId> molecules{};
+  for (const CrossLink &link : removed) molecules.insert({moleculeOf(link.a), moleculeOf(link.b)});
+  for (const CrossLink &link : added) molecules.insert({moleculeOf(link.a), moleculeOf(link.b)});
+
+  CrossLinkTable before{};
+  before.links = linksAround(table, molecules);
+  std::erase_if(before.links, [&](const CrossLink &link)
+                { return std::ranges::contains(removed, link) || std::ranges::contains(added, link); });
+  CrossLinkTable after{};
+  after.links = before.links;
+  before.links.insert(before.links.end(), removed.begin(), removed.end());
+  after.links.insert(after.links.end(), added.begin(), added.end());
+
+  std::set<std::pair<std::uint32_t, std::uint32_t>> kept{};
+  for (const std::array<std::uint32_t, 2> &pair : crossLinkExcludedPairs(components, numberOfMoleculesPerComponent, after))
+  {
+    kept.insert(std::minmax(pair[0], pair[1]));
+  }
+  for (const std::array<std::uint32_t, 2> &pair : crossLinkExcludedPairs(components, numberOfMoleculesPerComponent, before))
+  {
+    if (kept.contains(std::minmax(pair[0], pair[1]))) continue;
+    if (pair[0] >= moleculeAtoms.size() || pair[1] >= moleculeAtoms.size()) continue;
+    if (aboveOverlapCriterion(forceField, simulationBox, moleculeAtoms[pair[0]], moleculeAtoms[pair[1]])) return true;
+  }
+  return false;
+}
 
 std::vector<CrossLinkTether> Interactions::makeCrossLinkTethers(
     const std::vector<Component> &components, const std::vector<std::size_t> &numberOfMoleculesPerComponent,

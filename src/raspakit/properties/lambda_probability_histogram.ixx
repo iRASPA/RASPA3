@@ -4,6 +4,8 @@ export module property_lambda_probability_histogram;
 
 import std;
 
+import finite_value;
+
 import randomnumbers;
 import archive;
 import averages;
@@ -81,9 +83,28 @@ export struct PropertyLambdaProbabilityHistogram
   // per-block, per-bin (sum of dU/dlambda, number of samples)
   std::vector<std::vector<std::pair<double, double>>> bookKeepingDUdlambda;
 
+  // The energy a finite-cutoff charge method gives the molecule of this lambda path in isolation (its self term
+  // and the completion of its excluded pairs, 'System::isolatedChargeCorrectionEnergy'; zero for the Ewald
+  // summation). The path couples it with the charges, so it is in the free energy between the ends and in the
+  // integral of dU/dlambda; the ideal-gas molecule the excess chemical potential refers to has it as well. It is
+  // taken off both estimates, as the swap moves, the Widom insertions and the enthalpy take it off: left in, an
+  // ideal gas of SPC/E water under the Wolf method had an excess chemical potential of -245 K.
+  double isolatedMoleculeEnergy{0.0};
+
   // fractional molecule occupancy
   std::size_t occupancyCount{0};
   std::size_t occupancyTotal{0};
+
+  /// Sizes the statistics for another number of blocks: the samples taken so far are dropped, the settings, the
+  /// biasing factors and the visits of the Wang-Landau scheme are kept.
+  void setNumberOfBlocks(std::size_t blocks)
+  {
+    if (blocks == numberOfBlocks) return;
+    numberOfBlocks = blocks;
+    bookKeepingLambda.assign(blocks, std::vector<double>(numberOfSamplePoints));
+    bookKeepingDUdlambda.assign(blocks, std::vector<std::pair<double, double>>(numberOfSamplePoints));
+    density = BlockAverage<double>(blocks);
+  }
 
   void clear()
   {
@@ -164,34 +185,28 @@ export struct PropertyLambdaProbabilityHistogram
     normalize(*std::min_element(biasFactor.cbegin(), biasFactor.cend()));
   }
 
-  /// 'w' is the weight of the configuration, exp(-sum of the biases of every fractional molecule)
-  /// ('System::weight'), and 'ownBiasInWeight' says whether the bias of this histogram is one of them.
+  /// 'weightOfTheOthers' is the weight of the configuration as far as the other fractional molecules go (one
+  /// where they are all decoupled, 'System::decoupledWeight'): the histogram and dU/dlambda are sampled at every
+  /// lambda of this histogram itself, under its own bias (the results take it out: the free-energy profile and the
+  /// excess chemical potential add the bias back, and dU/dlambda at one lambda does not feel it), in the
+  /// configurations in which no other fractional molecule interacts.
   ///
-  /// The histogram and dU/dlambda are kept under the bias of this histogram itself (the results take it out: the
-  /// free-energy profile and the excess chemical potential add the bias back, and dU/dlambda at one lambda does not
-  /// feel it), but the biases of the other fractional molecules in the box have to go: a sample counts with
-  /// exp(-sum of their biases), which is 'w' over the factor of this histogram. Counted with one, the
-  /// distribution along this lambda and the average dU/dlambda at each lambda were those of a system in which the
-  /// other fractional molecules are biased, as soon as two fractional molecules shared a box. With one fractional
-  /// molecule the factor is exactly one.
+  /// 'densityWeight' is the weight of the density sample, that of the configurations in which every fractional
+  /// molecule is decoupled, this one included. The fugacity identity beta f = <rho>_(lambda = 0) P(0) / P(1) takes
+  /// the density there: sampled at every lambda, weighted by exp(-bias), it was the density next to a fractional
+  /// molecule that is nearly whole wherever the excess chemical potential is well below zero.
   void sampleHistogram(std::size_t blockIndex, double fluidDensity, double dUdlambda,
-                       bool containsTheFractionalMolecule, double w, bool ownBiasInWeight = true)
+                       bool containsTheFractionalMolecule, double weightOfTheOthers, double densityWeight)
   {
     if (containsTheFractionalMolecule)
     {
-      double weightOfTheOthers = w;
-      if (ownBiasInWeight)
-      {
-        const double own = weight();
-        weightOfTheOthers = (own > 0.0 && std::isfinite(own) && std::isfinite(w)) ? w / own : 1.0;
-      }
       bookKeepingLambda[blockIndex][currentBin] += weightOfTheOthers;
 
       bookKeepingDUdlambda[blockIndex][currentBin].first += weightOfTheOthers * dUdlambda;
       bookKeepingDUdlambda[blockIndex][currentBin].second += weightOfTheOthers;
     }
 
-    density.addSample(blockIndex, fluidDensity, w);
+    density.addSample(blockIndex, fluidDensity, densityWeight);
   }
 
   inline double weight() const { return std::exp(-biasFactor[currentBin]); }
@@ -238,7 +253,13 @@ export struct PropertyLambdaProbabilityHistogram
 
   std::pair<double, double> averageIdealGasChemicalPotential(double beta) const
   {
-    return density.statistics([beta](double d) { return idealGasChemicalPotentialTransform(d, beta); });
+    // a block without molecules has no ideal-gas term: left out of the error, rather than a zero in it
+    return density.statistics(
+        [beta](double d) -> std::optional<double>
+        {
+          if (!(d > 0.0)) return std::nullopt;
+          return std::log(d) / beta;
+        });
   }
 
   //====================================================================================================================
@@ -285,14 +306,17 @@ export struct PropertyLambdaProbabilityHistogram
   }
   bool blockSampledAtBothEnds(std::size_t blockIndex) const
   {
-    return bookKeepingLambda[blockIndex].front() > 0.0 && bookKeepingLambda[blockIndex].back() > 0.0;
+    // (a path of a single point, lambda = 0 only, has one end: its one bin stood for both, and a chain that never
+    // reaches lambda = 1 reported an excess chemical potential of zero, that of an ideal gas)
+    return bookKeepingLambda[blockIndex].size() >= 2uz && bookKeepingLambda[blockIndex].front() > 0.0 &&
+           bookKeepingLambda[blockIndex].back() > 0.0;
   }
 
   /// Whether the run as a whole has samples at both ends of the lambda path.
   bool sampledAtBothEnds() const
   {
     const std::vector<double> bins = summedLambdaBins();
-    return !bins.empty() && bins.front() > 0.0 && bins.back() > 0.0;
+    return bins.size() >= 2uz && bins.front() > 0.0 && bins.back() > 0.0;
   }
 
   std::pair<std::vector<double>, std::vector<double>> averageProbabilityHistogram() const
@@ -309,6 +333,35 @@ export struct PropertyLambdaProbabilityHistogram
     return std::make_pair(average, confidenceIntervalError);
   }
 
+  /// The confidence-interval error of each bin over the blocks that sampled that bin ('sampled(block, bin)'), from
+  /// the per-block values 'blockValues(block)'. A block that did not visit a bin has no estimate of it; the zero
+  /// that stands in for it in the block's values entered the spread of the bin as if it were one.
+  template <typename BlockValues, typename Sampled>
+  std::vector<double> binErrorEstimate(const std::vector<double> &average, BlockValues &&blockValues,
+                                       Sampled &&sampled) const
+  {
+    std::vector<std::vector<double>> values(numberOfBlocks);
+    for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
+    {
+      if (blockSampled(blockIndex)) values[blockIndex] = blockValues(blockIndex);
+    }
+    std::vector<double> confidenceIntervalError(average.size(), 0.0);
+    for (std::size_t binIndex = 0; binIndex != average.size(); ++binIndex)
+    {
+      std::vector<double> binValues;
+      binValues.reserve(numberOfBlocks);
+      for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
+      {
+        if (binIndex < values[blockIndex].size() && sampled(blockIndex, binIndex))
+        {
+          binValues.push_back(values[blockIndex][binIndex]);
+        }
+      }
+      confidenceIntervalError[binIndex] = blockErrorEstimate<double>(binValues, average[binIndex]);
+    }
+    return confidenceIntervalError;
+  }
+
   //====================================================================================================================
   // Landau free-energy profile: -ln(P(lambda))/beta per bin. The histogram is sampled under the bias eta_i
   // (P_biased(i) ~ P(i) exp(eta_i), see weight()), so the unbiased profile is -ln(count_i)/beta + eta_i/beta;
@@ -319,11 +372,31 @@ export struct PropertyLambdaProbabilityHistogram
   static std::vector<double> landauFreeEnergyTransform(const std::vector<double>& bins, const std::vector<double>& bias,
                                                        double beta)
   {
+    // The profile is that of the normalised unbiased distribution, P(i) = p_i exp(-eta_i) / sum_j p_j exp(-eta_j).
+    // Normalising the biased histogram alone left every block with its own offset -ln(p_0)/beta: under a bias that
+    // flattens a barrier that offset is set by the few visits to the improbable states, and it entered the block
+    // error of every bin. The sum is taken relative to its largest term, which can be far outside exp's range.
+    double largest = 0.0;
+    bool found = false;
+    for (std::size_t i = 0; i < bins.size(); ++i)
+    {
+      if (!(bins[i] > 0.0)) continue;
+      const double term = std::log(bins[i]) - bias[i];
+      if (!found || term > largest) largest = term;
+      found = true;
+    }
+    double sum = 0.0;
+    for (std::size_t i = 0; i < bins.size(); ++i)
+    {
+      if (bins[i] > 0.0) sum += std::exp(std::log(bins[i]) - bias[i] - largest);
+    }
+    const double logNormalization = found ? largest + std::log(sum) : 0.0;
+
     std::vector<double> freeEnergy(bins.size());
     for (std::size_t i = 0; i < bins.size(); ++i)
     {
       // an unsampled bin has no estimate: left at zero rather than the infinity of log(0)
-      freeEnergy[i] = bins[i] > 0.0 ? (-std::log(bins[i]) + bias[i]) / beta : 0.0;
+      freeEnergy[i] = bins[i] > 0.0 ? (-std::log(bins[i]) + bias[i] + logNormalization) / beta : 0.0;
     }
     return freeEnergy;
   }
@@ -342,12 +415,10 @@ export struct PropertyLambdaProbabilityHistogram
   {
     std::vector<double> average = averagedLandauFreeEnergyHistogram(beta);
 
-    std::vector<std::vector<double>> blockAverages;
-    blockAverages.reserve(numberOfBlocks);
-    for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
-      if (blockSampled(blockIndex)) blockAverages.push_back(averagedLandauFreeEnergyHistogram(blockIndex, beta));
-
-    std::vector<double> confidenceIntervalError = blockErrorEstimate(blockAverages, average);
+    // (a bin a block did not visit has no estimate in that block: its stand-in zero is left out of the error)
+    std::vector<double> confidenceIntervalError = binErrorEstimate(
+        average, [&](std::size_t blockIndex) { return averagedLandauFreeEnergyHistogram(blockIndex, beta); },
+        [&](std::size_t blockIndex, std::size_t binIndex) { return bookKeepingLambda[blockIndex][binIndex] > 0.0; });
 
     return std::make_pair(average, confidenceIntervalError);
   }
@@ -365,12 +436,14 @@ export struct PropertyLambdaProbabilityHistogram
 
   double averagedExcessChemicalPotential(std::size_t blockIndex, double beta) const
   {
-    return excessChemicalPotentialTransform(bookKeepingLambda[blockIndex], beta);
+    if (!blockSampledAtBothEnds(blockIndex)) return 0.0;
+    return excessChemicalPotentialTransform(bookKeepingLambda[blockIndex], beta) - isolatedMoleculeEnergy;
   }
 
   double averagedExcessChemicalPotential(double beta) const
   {
-    return excessChemicalPotentialTransform(summedLambdaBins(), beta);
+    if (!sampledAtBothEnds()) return 0.0;
+    return excessChemicalPotentialTransform(summedLambdaBins(), beta) - isolatedMoleculeEnergy;
   }
 
   std::pair<double, double> averageExcessChemicalPotential(double beta) const
@@ -388,13 +461,23 @@ export struct PropertyLambdaProbabilityHistogram
 
   //====================================================================================================================
 
+  /// Whether the total chemical potential and the fugacity have an estimate: samples at both ends of the lambda
+  /// path and molecules. Without either, one of the terms is missing (the excess term, or the ideal-gas term, minus
+  /// infinity), and the sum of the other terms alone was reported.
+  bool chemicalPotentialEstimated() const { return sampledAtBothEnds() && density.averaged() > 0.0; }
+  bool blockChemicalPotentialEstimated(std::size_t blockIndex) const
+  {
+    return blockSampledAtBothEnds(blockIndex) && density.averaged(blockIndex) > 0.0;
+  }
+
   std::pair<double, double> averageTotalChemicalPotential(double beta, double bias) const
   {
+    if (!chemicalPotentialEstimated()) return {0.0, 0.0};
     double average = averagedExcessChemicalPotential(beta) + averagedIdealGasChemicalPotential(beta) + bias;
 
     std::vector<double> blockAverages;
     for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
-      if (blockSampledAtBothEnds(blockIndex))
+      if (blockChemicalPotentialEstimated(blockIndex))
         blockAverages.push_back(averagedExcessChemicalPotential(blockIndex, beta) +
                                 averagedIdealGasChemicalPotential(blockIndex, beta) + bias);
 
@@ -413,13 +496,14 @@ export struct PropertyLambdaProbabilityHistogram
 
   std::pair<double, double> averageFugacity(double beta, double bias) const
   {
+    if (!chemicalPotentialEstimated()) return {0.0, 0.0};
     double average = fugacityOfChemicalPotential(
         density.averaged(),
         averagedExcessChemicalPotential(beta) + averagedIdealGasChemicalPotential(beta) + bias, beta);
 
     std::vector<double> blockAverages;
     for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
-      if (blockSampledAtBothEnds(blockIndex))
+      if (blockChemicalPotentialEstimated(blockIndex))
         blockAverages.push_back(fugacityOfChemicalPotential(
             density.averaged(blockIndex),
             averagedExcessChemicalPotential(blockIndex, beta) + averagedIdealGasChemicalPotential(blockIndex, beta) +
@@ -466,12 +550,12 @@ export struct PropertyLambdaProbabilityHistogram
   {
     std::vector<double> average = averagedDUdlambda();
 
-    std::vector<std::vector<double>> blockAverages;
-    blockAverages.reserve(numberOfBlocks);
-    for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
-      if (blockSampled(blockIndex)) blockAverages.push_back(averagedDUdlambda(blockIndex));
-
-    std::vector<double> confidenceIntervalError = blockErrorEstimate(blockAverages, average);
+    // (a bin without a dU/dlambda sample in a block has no estimate there: its stand-in zero is left out of the
+    // error)
+    std::vector<double> confidenceIntervalError = binErrorEstimate(
+        average, [&](std::size_t blockIndex) { return averagedDUdlambda(blockIndex); },
+        [&](std::size_t blockIndex, std::size_t binIndex)
+        { return bookKeepingDUdlambda[blockIndex][binIndex].second > 0.0; });
 
     return std::make_pair(average, confidenceIntervalError);
   }
@@ -517,19 +601,42 @@ export struct PropertyLambdaProbabilityHistogram
   /// fugacity, when the density was sampled).
   bool blockSampledAtEveryLambda(std::size_t blockIndex) const
   {
-    return std::ranges::all_of(bookKeepingDUdlambda[blockIndex],
+    return bookKeepingDUdlambda[blockIndex].size() >= 2uz &&
+           std::ranges::all_of(bookKeepingDUdlambda[blockIndex],
                                [](const std::pair<double, double> &sample) { return sample.second > 0.0; });
   }
 
-  double averagedExcessChemicalPotentialDUdlambda(std::size_t blockIndex) const
+  /// The same for the run, and with molecules, for the total chemical potential and the fugacity: a bin never
+  /// sampled entered the integral as zero, and without molecules only the excess term was left.
+  bool sampledAtEveryLambda() const
   {
-    return simpsonIntegral(averagedDUdlambda(blockIndex));
+    const auto bins = summedDUdlambdaBins();
+    return bins.size() >= 2uz &&
+           std::ranges::all_of(bins, [](const std::pair<double, double> &sample) { return sample.second > 0.0; });
+  }
+  bool integratedChemicalPotentialEstimated() const { return sampledAtEveryLambda() && density.averaged() > 0.0; }
+  bool blockIntegratedChemicalPotentialEstimated(std::size_t blockIndex) const
+  {
+    return blockSampledAtEveryLambda(blockIndex) && density.averaged(blockIndex) > 0.0;
   }
 
-  double averagedExcessChemicalPotentialDUdlambda() const { return simpsonIntegral(averagedDUdlambda()); }
+  /// The integral over lambda (zero, no estimate, unless every bin has a dU/dlambda sample: an unvisited bin
+  /// entered the integral as zero).
+  double averagedExcessChemicalPotentialDUdlambda(std::size_t blockIndex) const
+  {
+    if (!blockSampledAtEveryLambda(blockIndex)) return 0.0;
+    return simpsonIntegral(averagedDUdlambda(blockIndex)) - isolatedMoleculeEnergy;
+  }
+
+  double averagedExcessChemicalPotentialDUdlambda() const
+  {
+    if (!sampledAtEveryLambda()) return 0.0;
+    return simpsonIntegral(averagedDUdlambda()) - isolatedMoleculeEnergy;
+  }
 
   std::pair<double, double> averageExcessChemicalPotentialDUdlambda() const
   {
+    if (!sampledAtEveryLambda()) return {0.0, 0.0};
     double average = averagedExcessChemicalPotentialDUdlambda();
 
     std::vector<double> blockAverages;
@@ -546,11 +653,12 @@ export struct PropertyLambdaProbabilityHistogram
 
   std::pair<double, double> averageTotalChemicalPotential(double beta) const
   {
+    if (!integratedChemicalPotentialEstimated()) return {0.0, 0.0};
     double average = averagedExcessChemicalPotentialDUdlambda() + averagedIdealGasChemicalPotential(beta);
 
     std::vector<double> blockAverages;
     for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
-      if (blockSampledAtEveryLambda(blockIndex))
+      if (blockIntegratedChemicalPotentialEstimated(blockIndex))
         blockAverages.push_back(averagedExcessChemicalPotentialDUdlambda(blockIndex) +
                                 averagedIdealGasChemicalPotential(blockIndex, beta));
 
@@ -561,13 +669,14 @@ export struct PropertyLambdaProbabilityHistogram
 
   std::pair<double, double> averageFugacityDUdlambda(double beta) const
   {
+    if (!integratedChemicalPotentialEstimated()) return {0.0, 0.0};
     double average = fugacityOfChemicalPotential(
         density.averaged(), averagedExcessChemicalPotentialDUdlambda() + averagedIdealGasChemicalPotential(beta),
         beta);
 
     std::vector<double> blockAverages;
     for (std::size_t blockIndex = 0; blockIndex != numberOfBlocks; ++blockIndex)
-      if (blockSampledAtEveryLambda(blockIndex))
+      if (blockIntegratedChemicalPotentialEstimated(blockIndex))
         blockAverages.push_back(fugacityOfChemicalPotential(
             density.averaged(blockIndex),
             averagedExcessChemicalPotentialDUdlambda(blockIndex) + averagedIdealGasChemicalPotential(blockIndex, beta),

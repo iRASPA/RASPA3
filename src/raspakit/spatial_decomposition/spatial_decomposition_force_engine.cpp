@@ -84,7 +84,12 @@ SpatialDecompositionForceEngine::SpatialDecompositionForceEngine(const SpatialDe
   settings.numberOfThreads = std::max<std::size_t>(1, settings.numberOfThreads);
 }
 
-SpatialDecompositionForceEngine::~SpatialDecompositionForceEngine() = default;
+SpatialDecompositionForceEngine::~SpatialDecompositionForceEngine()
+{
+  // resident (declared after devicePairs) dies first, and the context of devicePairs may still be reading into
+  // its host buffers (packHost, kineticHost) when an exception aborted a step: complete that work first
+  devicePairs.drain();
+}
 SpatialDecompositionForceEngine::SpatialDecompositionForceEngine(SpatialDecompositionForceEngine&&) noexcept = default;
 SpatialDecompositionForceEngine& SpatialDecompositionForceEngine::operator=(
     SpatialDecompositionForceEngine&&) noexcept = default;
@@ -487,7 +492,11 @@ void SpatialDecompositionForceEngine::initialize(System& system)
   }
   if (deviceKernel && settings.deviceBonded)
   {
-    if (DeviceStep::supportsBonded(system, deviceBondedFallback))
+    if (pair14SwitchingDisagrees)
+    {
+      deviceBondedFallback = "1-4 van der Waals pairs that are switched differently from the regular pairs";
+    }
+    else if (DeviceStep::supportsBonded(system, deviceBondedFallback))
     {
       devicePairs.enableBonded(system, forceField.EwaldAlpha, Units::CoulombicConversionFactor, forceField.useCharge,
                                useMesh);
@@ -587,7 +596,8 @@ void SpatialDecompositionForceEngine::refreshCutoffs(System& system)
   // change prepares them again (the generic kernel reads the force field directly); the cluster lists of the
   // specialised kernel follow the choice at the next build
   if (parametersOf(forceField) != prepared ||
-      (fastCoulomb && (forceField.EwaldAlpha != ewaldTable.alpha || !ewaldTable.spans(forceField.cutOffCoulomb))))
+      (fastCoulomb && (forceField.EwaldAlpha != ewaldTable.alpha ||
+                       (!deviceKernel && !ewaldTable.spans(forceField.cutOffCoulomb)))))
   {
     prepareKernel(system);
     cellList.numberOfBuilds = 0;
@@ -807,6 +817,7 @@ RunningEnergy SpatialDecompositionForceEngine::finishStep(const System& system, 
     strain.cz -= tailCorrection;
 
     double3x3 tensor = -(strain - correction);
+    unsymmetrizedPressureTensor = tensor;
     double temp = 0.5 * (tensor.ay + tensor.bx);
     tensor.ay = tensor.bx = temp;
     temp = 0.5 * (tensor.az + tensor.cx);
@@ -839,18 +850,31 @@ void SpatialDecompositionForceEngine::residentRebuild(System& system)
   devicePairs.beginBuild(cellList, box, 1);
   resident.setLayout(devicePairs, cellList, box);
   resident.setReferenceMaps(box.cell * cellList.inverseCellAtBuild, box.cell * devicePairs.compactionInverseCell());
-  resident.enqueuePack();
+  // The pack ends in a read into a host buffer of the resident state, and its event is what says the read is
+  // done. It was dropped: 'finishBuild' waits for the build, which the blocking writes above have already seen
+  // through, so this returned with the pack and its read still in flight (the buffer read, or the state changed
+  // under it, by whatever came next).
+  const DeviceEvent packed = resident.enqueuePack();
   devicePairs.finishBuild();
+  devicePairs.deviceContext().wait(packed);
   timing.rebuild += std::chrono::steady_clock::now() - start;
 }
 
-RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& system)
+RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& system, bool withBarostat)
 {
   if (!initializedFlag) initialize(system);
   if (!residentEnabled)
   {
     throw std::runtime_error("[Spatial decomposition]: the resident integrator is not enabled for this system\n");
   }
+  // The fixed-cell step ('engineVelocityVerlet', the trajectory of the hybrid move) leaves the barostat of the
+  // system alone, as its host path does: taken whenever the system had one, the same call integrated NVT on the
+  // host and NpT on the device.
+  const bool coupled = withBarostat && system.thermobarostat.has_value();
+  // The first half-kick of the cell takes the virial of the configuration the step starts from. Entered from the
+  // host state that is the one of the last evaluation with the virial; after an evaluation without it, a change of
+  // composition or no evaluation at all it was zero or that of another configuration: evaluated here.
+  if (coupled && !residentValid) computeGradients(system, true);
   const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
   virialRequested = true;
   DeviceContext& context = devicePairs.deviceContext();
@@ -923,7 +947,7 @@ RunningEnergy SpatialDecompositionForceEngine::residentVelocityVerlet(System& sy
   DeviceResident::Scaling scaling = residentPendingScale;
   residentPendingScale = {};
   DeviceResident::Coupling coupling{};
-  Thermobarostat* barostat = system.thermobarostat.has_value() ? &*system.thermobarostat : nullptr;
+  Thermobarostat* barostat = coupled ? &*system.thermobarostat : nullptr;
   if (barostat != nullptr)
   {
     const double chainScale = barostat->chainStep(barostat->barostatKineticEnergy());
@@ -1091,7 +1115,8 @@ DeviceResident::Coupling SpatialDecompositionForceEngine::residentBarostatFirstH
   coupling.driftFactor = dt * (argument != 0.0 ? std::expm1(argument) / argument : 1.0);
 
   const double3x3 cell = coupling.cellFactor * system.simulationBox.cell;
-  if (!std::isfinite(cell.determinant()) || cell.determinant() <= 1.0e-10)
+  // (the bit test of nonFinite: std::isfinite is true of everything under the fast-math flags)
+  if (nonFinite(cell.determinant()) || cell.determinant() <= 1.0e-10)
   {
     throw std::runtime_error("[Spatial decomposition]: the barostat produced an invalid or singular cell\n");
   }
@@ -1192,7 +1217,9 @@ void SpatialDecompositionForceEngine::step(std::size_t thread, System& system)
   {
     lap(timing.rebuild);
     workers.phase([&] { pppm.computeInfluenceSlab(thread, threads); });
-    if (thread == 0)
+    // (not after a failure: the slabs were then skipped, or the flag is a stale one of an earlier step that phase 0
+    // never reached, and there is nothing begun to finish; the team rethrows the failure once the step is done)
+    if (thread == 0 && !workers.failed())
     {
       pppm.finishInfluenceFunction();
       ++timing.influenceUpdates;
@@ -1336,7 +1363,33 @@ void SpatialDecompositionForceEngine::step(std::size_t thread, System& system)
         [&]
         {
           if (thread == 0) pppm.forwardTransform();
-          if (!deviceBonded) bondedWork(system);
+          if (!deviceBonded)
+          {
+            bondedWork(system);
+          }
+          else if (virialRequested)
+          {
+            // the centers of mass of the virial correction of the mesh gradients (the scatter phase), which the
+            // host bonded work stores when it runs
+            std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+            for (std::size_t m = thread; m < system.moleculeData.size(); m += threads)
+            {
+              const Molecule& molecule = system.moleculeData[m];
+              double totalMass = 0.0;
+              double3 com(0.0, 0.0, 0.0);
+              double3 centroid(0.0, 0.0, 0.0);
+              for (const Atom& atom : atoms.subspan(molecule.atomIndex, molecule.numberOfAtoms))
+              {
+                const double mass = system.forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].mass;
+                com += mass * atom.position;
+                centroid += atom.position;
+                totalMass += mass;
+              }
+              // a massless (probe) molecule: its geometric center, as System::computeMolecularPressure
+              com = totalMass > 0.0 ? com / totalMass : centroid / static_cast<double>(molecule.numberOfAtoms);
+              for (std::size_t k = 0; k < molecule.numberOfAtoms; ++k) atomCenterOfMass[molecule.atomIndex + k] = com;
+            }
+          }
         });
     workers.phase([&] { pppm.applyInfluence(thread, threads, virialRequested); });
     workers.phase(
@@ -1410,10 +1463,13 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
                                                                                                      : 3u;
       if (mode < 3u)
       {
-        pair.epsilon4 = 4.0 * parameters.parameters.x;
-        pair.inverseSigma2 = 1.0 / (parameters.parameters.y * parameters.parameters.y);
-        pair.shift = parameters.shift;
-        if (mode == 2u)
+        // (a pair of no sigma is no interaction: the entry of 'None', zero strength at unit sigma. A zero
+        // inverse sigma would make the kernels evaluate 0 * (inf - inf), and 1 / 0 in the sigma^6 tables)
+        const bool interacts = parameters.parameters.y > 0.0;
+        pair.epsilon4 = interacts ? 4.0 * parameters.parameters.x : 0.0;
+        pair.inverseSigma2 = interacts ? 1.0 / (parameters.parameters.y * parameters.parameters.y) : 1.0;
+        pair.shift = interacts ? parameters.shift : 0.0;
+        if (mode == 2u && interacts)
         {
           // the constant energy offset below the switching distance (potentialVDW: switchedLennardJones)
           const double rc = parameters.parameters2.x;
@@ -1444,6 +1500,40 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
       }
     }
   }
+  // The device bonded kernel and the polymer overlay apply this one switching to the scaled 1-4 pairs too, whose
+  // parameters come from the 1-4 table: its Lennard-Jones entries of the present types take part in the decision.
+  // (The reader converts both tables to one truncation method, so they agree; but when no regular pair of the present
+  // types is Lennard-Jones, for instance all 'None' with explicit 1-4 parameters, the mode defaulted to unswitched
+  // and the switched 1-4 pairs went unswitched on the device.) A disagreement is refused on the device below; the
+  // host evaluates every 1-4 pair with its own parameters.
+  pair14SwitchingDisagrees = false;
+  if (forceField.hasPair14Parameters())
+  {
+    for (std::size_t a = 0; a < numberOfPseudoAtomTypes; ++a)
+    {
+      for (std::size_t b = 0; b < numberOfPseudoAtomTypes; ++b)
+      {
+        if (!present[a] || !present[b]) continue;
+        const VDWParameters& parameters = forceField.pair14(a, b);
+        const std::uint32_t mode = parameters.type == VDWParameters::Type::LennardJones               ? 0u
+                                   : parameters.type == VDWParameters::Type::LennardJonesSwitched      ? 1u
+                                   : parameters.type == VDWParameters::Type::LennardJonesForceSwitched ? 2u
+                                                                                                       : 3u;
+        if (mode == 3u) continue;  // no interaction, or a form the bonded topology leaves to the host
+        if (switchMode.has_value() && *switchMode != mode) pair14SwitchingDisagrees = true;
+        if (!switchMode.has_value()) switchMode = mode;
+        if (mode != 0u)
+        {
+          if (parameters.parameters2.x != forceField.cutOffMoleculeVDW) pair14SwitchingDisagrees = true;
+          if (switchDistance.has_value() && *switchDistance != parameters.parameters2.y)
+          {
+            pair14SwitchingDisagrees = true;
+          }
+          if (!switchDistance.has_value()) switchDistance = parameters.parameters2.y;
+        }
+      }
+    }
+  }
   lennardJonesSwitching = LennardJonesSwitching::make(switchMode.value_or(0u), switchDistance.value_or(0.0),
                                                       forceField.cutOffMoleculeVDW);
 
@@ -1456,7 +1546,9 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
       {
         ewaldTable.build(forceField.EwaldAlpha, forceField.cutOffCoulomb);
       }
-      if (ewaldTable.spans(forceField.cutOffCoulomb))
+      // (the device kernel evaluates erfc itself and reads no table: the cap of the table, 47.88 A, is no limit
+      // for it, and a charged box wider than twice that was refused on the device for no reason)
+      if (ewaldTable.spans(forceField.cutOffCoulomb) || deviceKernel)
       {
         fastCoulomb = true;
       }
@@ -1510,6 +1602,17 @@ void SpatialDecompositionForceEngine::prepareKernel(const System& system)
         "[Spatial decomposition]: the device pair kernel covers plain Lennard-Jones (truncated, shifted, or "
         "switched) between fully coupled atoms with Ewald or no electrostatics; use 'PairDevice' : 'CPU' for this "
         "system\n");
+  }
+  // (only where the device evaluates the 1-4 pairs: with the bonded work on the host every 1-4 pair has its own
+  // parameters, and the device pair kernel was refused for a disagreement it never saw. 'initialize' decides on
+  // the device bonded work after this and keeps it on the host in that case; here it is a change of the cut-offs
+  // of a running engine.)
+  if (deviceKernel && deviceBonded && pair14SwitchingDisagrees)
+  {
+    throw std::runtime_error(
+        "[Spatial decomposition]: the 1-4 van der Waals pairs are switched differently from the regular pairs (mode, "
+        "switching distance or cutoff), and the device kernels apply one switching to both; use 'PairDevice' : 'CPU' "
+        "for this system\n");
   }
 }
 
@@ -1658,22 +1761,28 @@ void SpatialDecompositionForceEngine::pairLoop(std::size_t thread, const System&
         if constexpr (Fast)
         {
           const LennardJonesPair& p = ljRow[type[j]];
-          const double s2 = rr * p.inverseSigma2;
-          const double s6 = s2 * s2 * s2;
-          const double rri3 = 1.0 / s6;
-          const double rri6 = rri3 * rri3;
-          double u = p.epsilon4 * (rri6 - rri3);
-          double f = 12.0 * p.epsilon4 * rri3 * (0.5 - rri3) / rr;
-          if (switching.mode != 0 && rr > switching.distanceSquared) [[unlikely]]
+          // a pair of no van der Waals strength (Type None, zero epsilon: zero shift) contributes nothing, as in
+          // potentialVDW; skipping it keeps coincident sites (polar hydrogens, virtual sites, rr = 0) away from
+          // 0 * (inf - inf)
+          if (p.epsilon4 != 0.0)
           {
-            applyLennardJonesSwitch(switching, p.epsilon4, rr * rr * rr / s6, rr, u, f);
-            energyVDW += u;
+            const double s2 = rr * p.inverseSigma2;
+            const double s6 = s2 * s2 * s2;
+            const double rri3 = 1.0 / s6;
+            const double rri6 = rri3 * rri3;
+            double u = p.epsilon4 * (rri6 - rri3);
+            double f = 12.0 * p.epsilon4 * rri3 * (0.5 - rri3) / rr;
+            if (switching.mode != 0 && rr > switching.distanceSquared) [[unlikely]]
+            {
+              applyLennardJonesSwitch(switching, p.epsilon4, rr * rr * rr / s6, rr, u, f);
+              energyVDW += u;
+            }
+            else
+            {
+              energyVDW += u - p.shift;
+            }
+            factor += f;
           }
-          else
-          {
-            energyVDW += u - p.shift;
-          }
-          factor += f;
         }
         else
         {
@@ -1817,9 +1926,9 @@ inline void addOuterProduct(double3x3& tensor, const double3& arm, const double3
 /// The scaled (1-4) pairs of one molecule with the intramolecular pair model (Potentials::intraMolecularVDW /
 /// intraMolecularCoulomb at the pair's scaling). The cell lists leave these pairs out together with the excluded
 /// ones; every other pair of the molecule is evaluated by the pair kernels like a pair of two molecules.
-void addScaledPairGradient(RunningEnergy& energy, const ForceField& forceField, const SimulationBox& box,
-                           const IntraMolecularExclusions& exclusions, std::span<const Atom> atoms,
-                           std::span<AtomDynamics> dynamics)
+void addScaledPairGradient(RunningEnergy& energy, double3x3& strain, const ForceField& forceField,
+                           const SimulationBox& box, const IntraMolecularExclusions& exclusions,
+                           std::span<const Atom> atoms, std::span<AtomDynamics> dynamics)
 {
   for (const IntraMolecularExclusions::ScaledPair& pair : exclusions.scaledPairs)
   {
@@ -1846,6 +1955,10 @@ void addScaledPairGradient(RunningEnergy& energy, const ForceField& forceField, 
     const double3 gradient = factor * dr;
     dynamics[pair.atomA].gradient += gradient;
     dynamics[pair.atomB].gradient -= gradient;
+    // a pair of a molecule reaching past half the box interacts through another image of B: the part of its
+    // virial the centre-of-mass correction does not cancel, (dr - (r_A - r_B)) (x) g_A, as
+    // System::computeMolecularPressure (it was left out)
+    addOuterProduct(strain, dr - (atomA.position - atomB.position), gradient);
   }
 }
 }  // namespace
@@ -1908,13 +2021,16 @@ void SpatialDecompositionForceEngine::bondedMoleculesUnit(System& system, const 
       // mass stored per atom); the bonded gradients added below cancel in the molecular virial
       double totalMass = 0.0;
       double3 com(0.0, 0.0, 0.0);
+      double3 centroid(0.0, 0.0, 0.0);
       for (const Atom& atom : moleculeAtoms)
       {
         const double mass = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].mass;
         com += mass * atom.position;
+        centroid += atom.position;
         totalMass += mass;
       }
-      com = com / totalMass;
+      // a massless (probe) molecule: its geometric center, as System::computeMolecularPressure
+      com = totalMass > 0.0 ? com / totalMass : centroid / static_cast<double>(moleculeAtoms.size());
       for (std::size_t k = 0; k < moleculeAtoms.size(); ++k)
       {
         atomCenterOfMass[molecule.atomIndex + k] = com;
@@ -1925,8 +2041,8 @@ void SpatialDecompositionForceEngine::bondedMoleculesUnit(System& system, const 
     // the bonded terms and the scaled pairs (the non-excluded, unscaled pairs of the molecule are in the cell
     // lists and evaluated by the pair kernels with the molecule-molecule pairs)
     energy += component.intraMolecularPotentials.computeInternalBondedGradient(box, moleculeAtoms, moleculeDynamics);
-    addScaledPairGradient(energy, forceField, box, component.intraMolecularPotentials.exclusions, moleculeAtoms,
-                          moleculeDynamics);
+    addScaledPairGradient(energy, strain, forceField, box, component.intraMolecularPotentials.exclusions,
+                          moleculeAtoms, moleculeDynamics);
   }
   unitEnergies[index] = energy;
   unitStrain[index] = strain;
@@ -2024,6 +2140,7 @@ void SpatialDecompositionForceEngine::bondedTermsUnit(System& system, const Bond
     for (std::size_t k = 0; k < gradient.size(); ++k) slots[slot + k] = gradient[k];
   };
   auto position = [&](std::size_t i) -> const double3& { return atoms[i].position; };
+  double3x3 scaledPairStrain{};
   switch (unit.termKind)
   {
     case 0:
@@ -2190,13 +2307,15 @@ void SpatialDecompositionForceEngine::bondedTermsUnit(System& system, const Bond
         const double3 gradient = factor * dr;
         slots[2 * i] = gradient;
         slots[2 * i + 1] = -gradient;
+        // the image-shift part of the virial (see addScaledPairGradient)
+        addOuterProduct(scaledPairStrain, dr - (atomA.position - atomB.position), gradient);
       }
       break;
     default:
       break;
   }
   unitEnergies[index] = energy;
-  unitStrain[index] = double3x3{};
+  unitStrain[index] = scaledPairStrain;
   unitCorrection[index] = double3x3{};
 }
 
@@ -2206,12 +2325,35 @@ void SpatialDecompositionForceEngine::scatterPhase(std::size_t thread, System& s
   std::span<AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
   if (deviceKernel && deviceBonded)
   {
-    // the device forces are the complete gradients (pairs, mesh, exclusions, bonded terms) and the device did
-    // the virial correction
+    // the device forces are the complete gradients (pairs, exclusions, bonded terms, the mesh when on the device)
+    // and the device did their virial correction; a mesh on the host adds its gradients and their correction here
+    const bool hostMesh = useMesh && !deviceMesh;
+    if (hostMesh)
+    {
+      for (const std::uint32_t i : domain.ownedAtoms)
+      {
+        fx[i] = 0.0;
+        fy[i] = 0.0;
+        fz[i] = 0.0;
+      }
+      pppm.interpolate(domain.ownedAtoms, cellList.x.data(), cellList.y.data(), cellList.z.data(),
+                       cellList.charge.data(), cellList.scalingCoulomb.data(), fx.data(), fy.data(), fz.data());
+    }
+    std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+    double3x3 correction{};
     for (const std::uint32_t i : domain.ownedAtoms)
     {
-      dynamics[cellList.sortedToOriginal[i]].gradient = devicePairs.force(i);
+      const std::uint32_t original = cellList.sortedToOriginal[i];
+      dynamics[original].gradient = devicePairs.force(i);
+      if (!hostMesh) continue;
+      const double3 gradient(fx[i], fy[i], fz[i]);
+      dynamics[original].gradient += gradient;
+      if (virialRequested)
+      {
+        addOuterProduct(correction, atoms[original].position - atomCenterOfMass[original], gradient);
+      }
     }
+    threadCorrection[thread] += correction;
     return;
   }
   if (deviceKernel)
@@ -2272,7 +2414,22 @@ void SpatialDecompositionForceEngine::scatterPhase(std::size_t thread, System& s
         massPosition += unitMassPosition[u];
         mass += unitMass[u];
       }
-      const double3 com = massPosition / mass;
+      // (a massless molecule has no center of mass: its geometric center, as the molecules that are not split and
+      // System::computeMolecularPressure; the origin made its molecular virial depend on where the molecule was)
+      double3 com = double3(0.0, 0.0, 0.0);
+      if (mass > 0.0)
+      {
+        com = massPosition / mass;
+      }
+      else
+      {
+        const Molecule& molecule = system.moleculeData[split.molecule];
+        for (const Atom& atom : system.spanOfMoleculeAtoms().subspan(molecule.atomIndex, molecule.numberOfAtoms))
+        {
+          com += atom.position;
+        }
+        if (molecule.numberOfAtoms > 0) com = com / static_cast<double>(molecule.numberOfAtoms);
+      }
       splitCenter[s] = com;
       if (thread == 0)
       {
@@ -2337,6 +2494,12 @@ void SpatialDecompositionForceEngine::scatterPhase(std::size_t thread, System& s
 SpatialDecompositionForceEngine::Validation SpatialDecompositionForceEngine::validate(System& system)
 {
   Validation result{};
+
+  // The configuration compared is the current one: while the trajectory lives on the device the host holds the
+  // positions of the last download, and both evaluations below would be of that older state. Downloaded first,
+  // the host is the authoritative copy 'computeGradients' takes it for, and the resident integrator uploads it
+  // again at its next step.
+  downloadResidentState(system);
 
   // reference: the exact O(N^2) + direct Ewald code
   const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();

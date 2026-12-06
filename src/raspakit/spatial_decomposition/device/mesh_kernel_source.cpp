@@ -90,7 +90,9 @@ DEVICE_FUNCTION void bsplineWeights(float w, PRIVATE float* weights, PRIVATE flo
 DEVICE_FUNCTION int anchor(float s, uint K, PRIVATE float* w)
 {
   const float u = min(s * (float)K, nextafter((float)K, 0.0f));
-  const int k0 = min((int)u, (int)K - 1);
+  // (held at zero from below as well: a position that is not finite converts to the most negative integer, and
+  // the spreading then wrote far outside the mesh)
+  const int k0 = max(min((int)u, (int)K - 1), 0);
   *w = u - (float)k0;
   return k0;
 }
@@ -324,7 +326,8 @@ KERNEL void fftRealForward(GLOBAL int2* RESTRICT fixedPoint, GLOBAL float2* REST
     data[(line0 + t) * H + k] = even + cmul(halfTwiddle[k], odd);
   }
 }
-
+)CLC"
+R"CLC(
 // Inverse of fftRealForward: the half spectrum (M + 1 complex values per line) to 2M real values per line of the
 // potential mesh (written as M pairs), unnormalized like the complex transforms (the result is 2M times the
 // inverse DFT): E = (X[k] + conj X[M-k]) / 2, O = conj(W^k) (X[k] - conj X[M-k]) / 2, Z = E + i O, and after the

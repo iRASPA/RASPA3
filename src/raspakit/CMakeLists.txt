@@ -15,6 +15,7 @@ file(GLOB RASPAKIT_CPP_FILES
   ${PROJECT_SOURCE_DIR}/*.cpp
   ${PROJECT_SOURCE_DIR}/drivers/*.cpp
   ${PROJECT_SOURCE_DIR}/drivers/internal/*.cpp
+  ${PROJECT_SOURCE_DIR}/preparation/*.cpp
   ${PROJECT_SOURCE_DIR}/cbmc/api/*.cpp
   ${PROJECT_SOURCE_DIR}/cbmc/plan/*.cpp
   ${PROJECT_SOURCE_DIR}/cbmc/engine/*.cpp
@@ -46,6 +47,7 @@ file(GLOB RASPAKIT_IXX_FILES
   ${PROJECT_SOURCE_DIR}/*.ixx
   ${PROJECT_SOURCE_DIR}/drivers/*.ixx
   ${PROJECT_SOURCE_DIR}/drivers/internal/*.ixx
+  ${PROJECT_SOURCE_DIR}/preparation/*.ixx
   ${PROJECT_SOURCE_DIR}/cbmc/api/*.ixx
   ${PROJECT_SOURCE_DIR}/cbmc/plan/*.ixx
   ${PROJECT_SOURCE_DIR}/cbmc/engine/*.ixx
@@ -97,9 +99,19 @@ if(APPLE AND RASPA_DEVICE_METAL)
   file(GLOB RASPAKIT_METAL_MM_FILES ${PROJECT_SOURCE_DIR}/spatial_decomposition/metal/*.mm)
   target_sources(${PROJECT_NAME} PRIVATE ${RASPAKIT_METAL_CPP_FILES} ${RASPAKIT_METAL_MM_FILES})
   target_sources(${PROJECT_NAME} PUBLIC FILE_SET CXX_MODULES FILES ${RASPAKIT_METAL_IXX_FILES})
-  # no objc_msgSend selector stubs: lld does not synthesize them for the deployment target of the executables
-  set_source_files_properties(${RASPAKIT_METAL_MM_FILES} PROPERTIES COMPILE_OPTIONS
-                              "-fobjc-arc;-fno-objc-msgsend-selector-stubs;-fno-objc-msgsend-class-selector-stubs")
+  # no objc_msgSend selector stubs: lld does not synthesize them for the deployment target of the executables.
+  # Only Apple's clang emits the stubs and knows the flags; the LLVM clang of conda-forge refuses them as unknown.
+  include(CheckCompilerFlag)
+  set(RASPAKIT_METAL_MM_OPTIONS -fobjc-arc)
+  check_compiler_flag(OBJCXX -fno-objc-msgsend-selector-stubs RASPA_OBJCXX_HAS_NO_MSGSEND_SELECTOR_STUBS)
+  if(RASPA_OBJCXX_HAS_NO_MSGSEND_SELECTOR_STUBS)
+    list(APPEND RASPAKIT_METAL_MM_OPTIONS -fno-objc-msgsend-selector-stubs)
+  endif()
+  check_compiler_flag(OBJCXX -fno-objc-msgsend-class-selector-stubs RASPA_OBJCXX_HAS_NO_MSGSEND_CLASS_SELECTOR_STUBS)
+  if(RASPA_OBJCXX_HAS_NO_MSGSEND_CLASS_SELECTOR_STUBS)
+    list(APPEND RASPAKIT_METAL_MM_OPTIONS -fno-objc-msgsend-class-selector-stubs)
+  endif()
+  set_source_files_properties(${RASPAKIT_METAL_MM_FILES} PROPERTIES COMPILE_OPTIONS "${RASPAKIT_METAL_MM_OPTIONS}")
   target_compile_definitions(${PROJECT_NAME} PUBLIC RASPA_DEVICE_METAL)
   target_link_libraries(${PROJECT_NAME} PUBLIC "-framework Metal" "-framework Foundation")
 endif()

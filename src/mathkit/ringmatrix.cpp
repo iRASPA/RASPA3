@@ -19,6 +19,7 @@ int narrowed(std::int64_t value)
 }
 
 std::int64_t wide(int value) { return static_cast<std::int64_t>(value); }
+std::int64_t wide(std::int64_t value) { return value; }
 
 template <typename T>
 int sign(T val)
@@ -258,16 +259,13 @@ std::tuple<RingMatrix, RingMatrix, std::vector<std::size_t>> RingMatrix::Hermite
   // Extract the necessary matrices
   RingMatrix TT = RingMatrix(_rows, _rows, 0);
 
-  // The rows of the padded matrix are the top border (0), the r - 1 pivot rows of A (1 .. r-1), the bottom border
-  // pivot (r), and the remaining rows of A (r+1 .. rows+1): TT holds the rows of A, without the border pivot.
-  if (r > 1)
-  {
-    TT.assignSubmatrix(0, 0, T.submatrix(1, 1, r - 1, _rows));
-  }
-  if (_rows + 1 > r)
-  {
-    TT.assignSubmatrix(r - 1, 0, T.submatrix(r + 1, 1, _rows + 1 - r, _rows));
-  }
+  // The inner block of the padded transformation, rows and columns 1 .. rows: the same rows as the block of the
+  // padded matrix that is returned as H below, so that T A = H holds row by row, and a unimodular matrix (the
+  // border rows and columns of the padded transformation are those of the identity up to the pivot of the bottom
+  // border). Leaving out the row of the bottom-border pivot and taking the last row of the padded transformation
+  // in its place also gave T A = H, both rows belonging to zero rows of H, but a T that is no change of basis: its
+  // determinant was not +1 or -1 for most matrices with more rows than their rank, and for some of full rank.
+  TT.assignSubmatrix(0, 0, T.submatrix(1, 1, _rows, _rows));
   RingMatrix AA = Apad.submatrix(1, 1, _rows, _columns);
 
   // Extract rank profile  FIX
@@ -348,12 +346,12 @@ std::tuple<RingMatrix, RingMatrix, RingMatrix> RingMatrix::ColumnReduction(RingM
   // Clean up above
   for (std::size_t i = 0; i < row_start; i++)
   {
-    int s1 = -Ring::floorDivision(A(i, col_1), std::get<0>(extendedGCD));
+    const std::int64_t s1 = -wide(Ring::floorDivision(A(i, col_1), std::get<0>(extendedGCD)));
     for (std::size_t j = col_1; j < m; j++)
     {
       A(i, j) = narrowed(wide(A(i, j)) + wide(s1) * A(row_start, j));
     }
-    int s2 = -Ring::floorDivision(A(i, col_2), t2);
+    const std::int64_t s2 = -wide(Ring::floorDivision(A(i, col_2), t2));
     for (std::size_t j = col_1; j < m; j++)
     {
       A(i, j) = narrowed(wide(A(i, j)) + wide(s2) * A(row_start + 1, j));
@@ -369,12 +367,12 @@ std::tuple<RingMatrix, RingMatrix, RingMatrix> RingMatrix::ColumnReduction(RingM
   for (std::size_t i = (row_start + 2); i < n; i++)
   {
     // assert A[i, col_1] % t1 == 0
-    int s1 = -Ring::floorDivision(A(i, col_1), std::get<0>(extendedGCD));
+    const std::int64_t s1 = -wide(Ring::floorDivision(A(i, col_1), std::get<0>(extendedGCD)));
     for (std::size_t j = col_1; j < m; j++)
     {
       A(i, j) = narrowed(wide(A(i, j)) + wide(s1) * A(row_start, j));
     }
-    int s2 = -Ring::floorDivision(A(i, col_2), t2);
+    const std::int64_t s2 = -wide(Ring::floorDivision(A(i, col_2), t2));
     for (std::size_t j = col_1; j < m; j++)
     {
       A(i, j) = narrowed(wide(A(i, j)) + wide(s2) * A(row_start + 1, j));
@@ -721,7 +719,7 @@ void RingMatrix::Smith_Theorem5(RingMatrix& A, RingMatrix& U, RingMatrix& V, std
   {
     // Apply lemma 7 to submatrix starting at (j, j)
     std::tuple<int, int, int> extendedGCD = Ring::extendedGreatestCommonDivisor(A(j, j), A(j, col));
-    int ss = -A(j, col) / std::get<0>(extendedGCD);
+    const std::int64_t ss = -wide(A(j, col)) / std::get<0>(extendedGCD);
     int tt = A(j, j) / std::get<0>(extendedGCD);
     // Transform columns j and col by a 2x2 matrix
     A(j, j) = std::get<0>(extendedGCD);
@@ -811,7 +809,7 @@ void RingMatrix::Smith_Theorem8(RingMatrix& A, RingMatrix& U, RingMatrix& V, std
     if (A(row, j) != 0)
     {
       std::tuple<int, int, int> extendedGCD = Ring::extendedGreatestCommonDivisor(A(row, row), A(row, j));
-      int ss = -A(row, j) / std::get<0>(extendedGCD);
+      const std::int64_t ss = -wide(A(row, j)) / std::get<0>(extendedGCD);
       int tt = A(row, row) / std::get<0>(extendedGCD);
       // Transform columns row and j by a 2x2 matrix
       A(row, row) = std::get<0>(extendedGCD);

@@ -30,6 +30,14 @@ VolumeSample sampleAccessibleVolume(const PoreAccessibility& accessibility, std:
       classification = accessibility.classify(accessibility.unitCell.cell * fractional);
       if (!classification.resample) break;
     }
+    // A cell without atoms has no network to decide a point with, and nothing in the way of the probe either:
+    // every point of it is open. (With atoms an undecided point means that no node has room for the probe, and
+    // then neither has the point.)
+    if (classification.resample && accessibility.atomPositions.empty())
+    {
+      ++accessibleCount;
+      continue;
+    }
     if (classification.inside || classification.resample) continue;
     if (classification.accessible)
       ++accessibleCount;
@@ -105,6 +113,9 @@ void VoronoiAccessibleVolume::run(const PairInteractions& interactions, const Cr
       // to divide the void, so the division falls back on the sampling it was to have replaced. The total
       // stands either way, belonging to the union of the atoms rather than to the classifier.
       sampled = true;
+
+      // (and the pockets are the rejected division's own, so the table of them goes with it)
+      pockets.clear();
     }
   }
 
@@ -120,6 +131,19 @@ void VoronoiAccessibleVolume::run(const PairInteractions& interactions, const Cr
     {
       voidFraction = accessibleVolumeFraction + inaccessibleVolumeFraction;
       voidVolume = voidFraction * volume;
+    }
+    else
+    {
+      // The total is the measured one, and what the sampling is asked for is how it divides. Reported as the
+      // sample's own two volumes, the parts did not add to the whole they are parts of, and by the scatter of
+      // the sample the accessible one could come out the larger of the two. So the sample's proportion is
+      // applied to the measured void.
+      const double sampledVoid = accessibleVolumeFraction + inaccessibleVolumeFraction;
+      const double accessibleShare = (sampledVoid > 0.0) ? accessibleVolumeFraction / sampledVoid : 0.0;
+      accessibleVolume = accessibleShare * voidVolume;
+      inaccessibleVolume = (sampledVoid > 0.0) ? voidVolume - accessibleVolume : 0.0;
+      accessibleVolumeFraction = accessibleVolume / volume;
+      inaccessibleVolumeFraction = inaccessibleVolume / volume;
     }
   }
 

@@ -21,6 +21,7 @@ import randomnumbers;
 import running_energy;
 import simulationbox;
 import system;
+import units;
 import vdwparameters;
 
 namespace
@@ -163,6 +164,7 @@ void readCapsule(const Json& record, const std::filesystem::path& temporary, aut
   require(static_cast<bool>(bytes), "failed to store capsule");
   std::ifstream file(temporary, std::ios::binary);
   Archive<std::ifstream> archive(file);
+  archive.preOfficialMerge = true;
   archive >> value;
   require(file.good() && file.peek() == std::char_traits<char>::eof(), "incompatible capsule layout");
   file.close();
@@ -177,22 +179,24 @@ void checkForceField(const ForceField& f, const Json& old, const System& system)
 {
   require(old.at("pseudoAtoms").size() == f.pseudoAtoms.size() && old.at("pairs").size() == f.data.size(),
           "force field pair table shape differs");
-  for (std::size_t i = 0; i < f.pseudoAtoms.size(); ++i)
-  {
-    const auto& a = f.pseudoAtoms[i];
-    const auto& entry = old.at("pseudoAtoms").at(i);
-    require(a.name == entry.at("name") && a.framework == entry.at("framework") &&
-            a.atomicNumber == entry.at("atomicNumber") && a.oxidationState == entry.at("oxidationState"),
-            "force-field atom definitions differ");
-    match(a.mass, entry.at("mass"), "atomic mass");
-    match(a.charge, entry.at("charge"), "atom charge");
-    match(a.polarizability, entry.at("polarizability"), "polarizability");
-  }
   const auto nTypes = f.pseudoAtoms.size();
   require(f.data.size() == nTypes*nTypes, "force field pair table is not square");
   std::vector<bool> present(nTypes), guest(nTypes);
   for (const auto& a : system.spanOfFrameworkAtoms()) present.at(a.type) = true;
   for (const auto& a : system.components.front().atoms) { guest.at(a.type) = true; present.at(a.type) = true; }
+  for (std::size_t i = 0; i < f.pseudoAtoms.size(); ++i)
+  {
+    const auto& a = f.pseudoAtoms[i];
+    const auto& entry = old.at("pseudoAtoms").at(i);
+    require(a.name == entry.at("name") && a.atomicNumber == entry.at("atomicNumber") &&
+            a.oxidationState == entry.at("oxidationState"), std::format("force-field atom {} differs", i));
+    // The new system assigns the framework flag from the actual CIF. An unused library type can
+    // be declared as a framework type in the SG file without appearing in this framework or guest.
+    if (present[i]) require(a.framework == entry.at("framework"), std::format("framework flag differs for {}", a.name));
+    match(a.mass, entry.at("mass"), "atomic mass");
+    match(a.charge, entry.at("charge"), "atom charge");
+    match(a.polarizability, entry.at("polarizability"), "polarizability");
+  }
   const auto oldShift = old.at("shiftPotentials").get<std::vector<bool>>();
   const auto oldTail = old.at("tailCorrections").get<std::vector<bool>>();
   auto four = [](const auto& v) { return std::array<double,4>{v.x, v.y, v.z, v.w}; };
@@ -257,7 +261,13 @@ void checkModel(System& s, const Json& old)
   match(s.temperature, old.at("temperature"), "temperature");
   match(s.input_pressure, old.at("inputPressure"), "input pressure");
   match(s.pressure, old.at("pressure"), "pressure");
-  match(s.beta, old.at("beta"), "inverse temperature");
+  // The pinned SG writer used an independent SI kB literal. The official engine now uses R/NA.
+  // Both use identical internal energy units; compare beta*kB in inverse kelvin at the original precision.
+  constexpr double sgBoltzmannConstant = 1.380650324e-23;  // J/K at 95a92a7d
+  const double archivedBeta = old.at("beta").get<double>();
+  match(s.beta * Units::KB, archivedBeta * sgBoltzmannConstant / Units::EnergyConversionFactor,
+        "inverse temperature in 1/K");
+  std::println("Beta at {} K (inverse RASPA energy): SG {:.16g}, native {:.16g}.", s.temperature, archivedBeta, s.beta);
   match(s.heliumVoidFraction, old.at("heliumVoidFraction"), "helium void fraction");
   match(s.mbxFrameworkPermanentEnergy, old.at("elecPermFrameworkMBX"), "bare framework electrostatic energy", 1e-6);
   require(Json::parse(s.mbxSettings) == old.at("mbxSettingsJson"), "MBX settings JSON differs");

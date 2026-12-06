@@ -115,7 +115,8 @@ Component::Component(const ForceField &forceField, std::string componentName, do
                      const Potentials::IntraMolecularPotentials &intraMolecularPotentials, std::size_t numberOfBlocks,
                      std::size_t numberOfLambdaBins, const MCMoveProbabilities &particleProbabilities,
                      std::optional<double> fugacityCoefficient, bool thermodynamicIntegration,
-                     std::vector<double4> blockingPockets) noexcept(false)
+                     std::vector<double4> blockingPockets, std::vector<std::vector<std::size_t>> rigidBodies,
+                     double intra14VanDerWaalsScaling, double intra14ChargeChargeScaling) noexcept(false)
     : type(Type::Adsorbate),
       name(componentName),
       criticalTemperature(T_c),
@@ -124,6 +125,8 @@ Component::Component(const ForceField &forceField, std::string componentName, do
       fugacityCoefficient(fugacityCoefficient),
       connectivityTable(connectivityTable),
       intraMolecularPotentials(intraMolecularPotentials),
+      intra14VanDerWaalsScaling(intra14VanDerWaalsScaling),
+      intra14ChargeChargeScaling(intra14ChargeChargeScaling),
       lambdaGC(numberOfBlocks, numberOfLambdaBins),
       lambdaGibbs(numberOfBlocks, numberOfLambdaBins),
       lambdaPairSwap(numberOfBlocks, numberOfLambdaBins),
@@ -155,20 +158,27 @@ Component::Component(const ForceField &forceField, std::string componentName, do
     this->connectivityTable = ConnectivityTable(definedAtoms.size());
   }
 
-  // A programmatic component is flexible when it carries bonded interactions; otherwise it is a
-  // single rigid body covering all atoms. No rigid sub-bodies are defined through this path.
-  rigid = intraMolecularPotentials.bonds.empty();
+  // Without rigid bodies a programmatic component is flexible when it carries bonded interactions; otherwise it is
+  // a single rigid body covering all atoms. With rigid bodies it is partitioned as a molecule file partitions it:
+  // the listed atoms move as one unit and every other atom is a flexible fragment of its own.
+  if (rigidBodies.empty())
+  {
+    rigid = intraMolecularPotentials.bonds.empty();
+    if (rigid)
+    {
+      std::vector<std::size_t> wholeMolecule(definedAtoms.size());
+      std::iota(wholeMolecule.begin(), wholeMolecule.end(), std::size_t{0});
+      rigidBodies.push_back(std::move(wholeMolecule));
+    }
+  }
+  else
+  {
+    rigid = FragmentGraph::partitionAtoms(definedAtoms.size(), rigidBodies).size() == 1;
+  }
 
   computeRigidProperties();
   lambdaGC.computeDUdlambda = thermodynamicIntegration;
 
-  std::vector<std::vector<std::size_t>> rigidBodies{};
-  if (rigid)
-  {
-    std::vector<std::size_t> wholeMolecule(definedAtoms.size());
-    std::iota(wholeMolecule.begin(), wholeMolecule.end(), std::size_t{0});
-    rigidBodies.push_back(std::move(wholeMolecule));
-  }
   buildFragmentGraph(rigidBodies);
 
   // The non-bonded pairs: the supplied pair lists fix the scaling of the pairs they name (a 1-4 pair they omit is
@@ -432,6 +442,9 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
     buildIntraMolecularNonBondedPairs(forceField);
     intraMolecularPotentials.chiralCenters = readChiralCenters(parsed_data);
 
+    // the fragment graph was built before the potentials were read: the FIXED terms are known only now
+    buildDistanceConstraints();
+
     partialReinsertionFixedAtoms = readPartialReinsertionFixedAtoms(parsed_data);
     repeatUnits = readRepeatUnits(parsed_data);
     endToEndAtoms = determineEndToEndAtoms(parsed_data);
@@ -529,6 +542,13 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
 void Component::scaleSoluteHamiltonian(double lambda)
 {
   const double sqrtLambda = std::sqrt(lambda);
+  // a computed ideal-gas Rosenbluth weight is that of the Hamiltonian it was computed for: computed again for the
+  // scaled one (a weight that was given is kept)
+  if (idealGasRosenbluthWeightEstimate.has_value())
+  {
+    idealGasRosenbluthWeight.reset();
+    idealGasRosenbluthWeightEstimate.reset();
+  }
   for (Atom &atom : atoms)
   {
     atom.charge *= sqrtLambda;
@@ -539,6 +559,20 @@ void Component::scaleSoluteHamiltonian(double lambda)
   }
   netCharge *= sqrtLambda;
   intraMolecularPotentials.scaleEnergy(lambda);
+
+  // The conformations of the isolated molecule that are kept carry atoms of their own: the warm chain of
+  // 'System::equilibratedIdealGasConformation' is advanced in place and hands its atoms (with their charges) to
+  // the insertions that draw a conformation. Left at the charges of the previous lambda, molecules entered the
+  // box with unscaled charges.
+  for (Atom &atom : grownIdealGasAtoms) atom.charge *= sqrtLambda;
+  for (std::vector<Atom> &conformation : conformationReservoir)
+  {
+    for (Atom &atom : conformation) atom.charge *= sqrtLambda;
+  }
+  for (std::vector<Atom> &conformation : recoilReferenceConformations)
+  {
+    for (Atom &atom : conformation) atom.charge *= sqrtLambda;
+  }
 
   // Growth plans copy the intramolecular potentials, and the recoil cache stores energies evaluated
   // from those copies. Both were built at the previous lambda.
@@ -651,23 +685,344 @@ void Component::buildFragmentGraph(const std::vector<std::vector<std::size_t>> &
 
   fragmentGraph.build(connectivityTable, partition, startingBead, referencePositions, masses);
 
+  // the degrees of freedom of the molecule follow from the fragments and from the distance constraints
+  buildDistanceConstraints();
+}
+
+namespace
+{
+using DistanceConstraint = Component::DistanceConstraint;
+
+// The rank of the Jacobian of the distance constraints at the positions given: one row per constraint, the unit
+// vector between its two atoms in the columns of the one and its opposite in those of the other. By elimination
+// with full pivoting; a pivot below 1e-6 of the largest ends it.
+std::size_t jacobianRank(std::span<const double3> positions, std::span<const DistanceConstraint> constraints)
+{
+  const std::size_t rows = constraints.size();
+  const std::size_t columns = 3 * positions.size();
+  std::vector<double> matrix(rows * columns, 0.0);
+  for (std::size_t k = 0; k != rows; ++k)
+  {
+    const double3 direction = (positions[constraints[k].a] - positions[constraints[k].b]).normalized();
+    for (std::size_t axis = 0; axis != 3; ++axis)
+    {
+      const double value = axis == 0 ? direction.x : axis == 1 ? direction.y : direction.z;
+      matrix[k * columns + 3 * constraints[k].a + axis] = value;
+      matrix[k * columns + 3 * constraints[k].b + axis] = -value;
+    }
+  }
+
+  std::size_t rank{};
+  double largest{};
+  for (; rank != std::min(rows, columns); ++rank)
+  {
+    std::size_t pivotRow = rank, pivotColumn = rank;
+    double pivot{};
+    for (std::size_t i = rank; i != rows; ++i)
+    {
+      for (std::size_t j = rank; j != columns; ++j)
+      {
+        if (std::abs(matrix[i * columns + j]) > pivot)
+        {
+          pivot = std::abs(matrix[i * columns + j]);
+          pivotRow = i;
+          pivotColumn = j;
+        }
+      }
+    }
+    if (rank == 0) largest = pivot;
+    if (!(pivot > 1.0e-6 * largest) || pivot == 0.0) break;
+    for (std::size_t j = 0; j != columns; ++j) std::swap(matrix[rank * columns + j], matrix[pivotRow * columns + j]);
+    for (std::size_t i = 0; i != rows; ++i) std::swap(matrix[i * columns + rank], matrix[i * columns + pivotColumn]);
+    for (std::size_t i = rank + 1; i != rows; ++i)
+    {
+      const double factor = matrix[i * columns + rank] / matrix[rank * columns + rank];
+      if (factor == 0.0) continue;
+      for (std::size_t j = rank; j != columns; ++j) matrix[i * columns + j] -= factor * matrix[rank * columns + j];
+    }
+  }
+  return rank;
+}
+
+bool satisfied(std::span<const double3> positions, std::span<const DistanceConstraint> constraints, double tolerance)
+{
+  return std::ranges::all_of(constraints, [&](const DistanceConstraint &constraint)
+  {
+    const double length = (positions[constraint.a] - positions[constraint.b]).length();
+    return std::abs(length - constraint.length) <= tolerance * constraint.length;
+  });
+}
+
+// A conformation of 'numberOfAtoms' atoms that satisfies the constraints, with nothing special about it (not
+// planar, not collinear): the atoms are laid out along a spanning tree of the constraints at their lengths, in
+// directions drawn from 'seed', and the remaining constraints are then imposed by moving the two atoms of each
+// along their separation until all hold. Only the constrained distances are set: the rank of the constraints does
+// not depend on the coordinates they leave free. Nullopt when the iteration does not arrive.
+std::optional<std::vector<double3>> genericConformation(std::size_t numberOfAtoms,
+                                                        std::span<const DistanceConstraint> constraints,
+                                                        std::uint64_t seed)
+{
+  std::mt19937_64 generator(seed);
+  const auto uniform = [&]() { return static_cast<double>(generator() >> 11) * 0x1.0p-53; };
+  const auto direction = [&]()
+  {
+    const double cosTheta = 2.0 * uniform() - 1.0;
+    const double sinTheta = std::sqrt(std::max(0.0, 1.0 - cosTheta * cosTheta));
+    const double phi = 2.0 * std::numbers::pi * uniform();
+    return double3(sinTheta * std::cos(phi), sinTheta * std::sin(phi), cosTheta);
+  };
+
+  std::vector<double3> positions(numberOfAtoms);
+  std::vector<bool> placed(numberOfAtoms, false);
+  for (std::size_t start = 0; start != numberOfAtoms; ++start)
+  {
+    if (placed[start]) continue;
+    placed[start] = true;
+    std::vector<std::size_t> stack{start};
+    while (!stack.empty())
+    {
+      const std::size_t current = stack.back();
+      stack.pop_back();
+      for (const DistanceConstraint &constraint : constraints)
+      {
+        if (constraint.a != current && constraint.b != current) continue;
+        const std::size_t other = constraint.a == current ? constraint.b : constraint.a;
+        if (placed[other]) continue;
+        positions[other] = positions[current] + constraint.length * direction();
+        placed[other] = true;
+        stack.push_back(other);
+      }
+    }
+  }
+
+  for (std::size_t sweep = 0; sweep != 20000; ++sweep)
+  {
+    if (satisfied(positions, constraints, 1.0e-10)) return positions;
+    for (const DistanceConstraint &constraint : constraints)
+    {
+      double3 separation = positions[constraint.a] - positions[constraint.b];
+      double length = separation.length();
+      if (!(length > 1.0e-8 * constraint.length))
+      {
+        separation = constraint.length * direction();
+        length = constraint.length;
+      }
+      const double3 shift = (0.5 * (constraint.length - length) / length) * separation;
+      positions[constraint.a] += shift;
+      positions[constraint.b] -= shift;
+    }
+  }
+  return std::nullopt;
+}
+
+// The number of independent constraints among those of one connected group of 'reference.size()' atoms, the number
+// of degrees of freedom they remove. Constraints without a closed loop are always independent. With loops some may
+// repeat what the others already fix (a group of n atoms is rigid with 3n - 6 of them): the count is then the rank
+// of their Jacobian, the same at all but special conformations, taken as the largest over a few generic ones and
+// over the reference positions when these satisfy the constraints (those of a ring have to). Where no conformation
+// is found, and for a group too large for the elimination, every constraint counts up to the rigid limit.
+std::size_t independentConstraints(std::span<const double3> reference, std::span<const DistanceConstraint> constraints)
+{
+  const std::size_t numberOfAtoms = reference.size();
+  if (constraints.size() + 1 <= numberOfAtoms) return constraints.size();
+
+  const std::size_t rigidLimit = numberOfAtoms == 2 ? 1 : 3 * numberOfAtoms - 6;
+  const std::size_t counted = std::min(constraints.size(), rigidLimit);
+  if (numberOfAtoms > 128) return counted;
+
+  std::optional<std::size_t> rank{};
+  if (satisfied(reference, constraints, 1.0e-6)) rank = jacobianRank(reference, constraints);
+  for (std::uint64_t seed = 1; seed != 5; ++seed)
+  {
+    const std::optional<std::vector<double3>> positions = genericConformation(numberOfAtoms, constraints, seed);
+    if (!positions.has_value()) continue;
+    rank = std::max(rank.value_or(0), jacobianRank(*positions, constraints));
+  }
+  return rank.value_or(counted);
+}
+}  // namespace
+
+void Component::buildDistanceConstraints()
+{
+  distanceConstraints.clear();
+  unsupportedDynamicsConstraints.clear();
+  numberOfConstrainedDegreesOfFreedom = 0;
+  // a rigid molecule is one rigid body: its degrees of freedom are set by 'computeRigidProperties'
+  if (rigid) return;
+
+  const std::size_t numberOfBeads = definedAtoms.size();
+
+  // Terms whose atoms all lie in one rigid fragment are held by the rigid body. A term between a rigid fragment and
+  // an atom outside it would couple the constraint to the rigid-body motion, which SHAKE on atoms cannot do.
+  const auto insideOneRigidFragment = [&](std::span<const std::size_t> ids)
+  {
+    const std::optional<std::size_t> first = rigidFragmentContaining(ids[0]);
+    if (!first.has_value()) return false;
+    return std::ranges::all_of(ids, [&](std::size_t id) { return rigidFragmentContaining(id) == first; });
+  };
+  const auto touchesRigidFragment = [&](std::span<const std::size_t> ids)
+  { return std::ranges::any_of(ids, [&](std::size_t id) { return rigidFragmentContaining(id).has_value(); }); };
+  const auto find = [&](std::size_t a, std::size_t b) -> const DistanceConstraint *
+  {
+    for (const DistanceConstraint &constraint : distanceConstraints)
+    {
+      if ((constraint.a == a && constraint.b == b) || (constraint.a == b && constraint.b == a)) return &constraint;
+    }
+    return nullptr;
+  };
+  const auto add = [&](std::size_t a, std::size_t b, double length, const std::string &description)
+  {
+    if (const DistanceConstraint *present = find(a, b))
+    {
+      if (std::abs(present->length - length) > 1.0e-6 * std::max(1.0, length))
+      {
+        unsupportedDynamicsConstraints.push_back(std::format(
+            "{} asks for a distance of {:g} Å between atoms {} and {}, another fixed term for {:g} Å", description,
+            length, a, b, present->length));
+      }
+      return;
+    }
+    if (!(length > 0.0))
+    {
+      unsupportedDynamicsConstraints.push_back(std::format("{} has no positive length", description));
+      return;
+    }
+    distanceConstraints.push_back({a, b, length});
+  };
+
+  for (const BondPotential &bond : intraMolecularPotentials.bonds)
+  {
+    if (bond.type != BondType::Fixed) continue;
+    if (insideOneRigidFragment(bond.identifiers)) continue;
+    const std::string description = std::format("the FIXED bond {}-{}", bond.identifiers[0], bond.identifiers[1]);
+    if (touchesRigidFragment(bond.identifiers))
+    {
+      unsupportedDynamicsConstraints.push_back(description + " joins a rigid group to an atom outside it");
+      continue;
+    }
+    add(bond.identifiers[0], bond.identifiers[1], bond.parameters[0], description);
+  }
+
+  // A fixed angle is a distance constraint only when its two arms are: the 1-3 distance then closes the triangle.
+  for (const BendPotential &bend : intraMolecularPotentials.bends)
+  {
+    if (bend.type != BendType::Fixed && bend.type != BendType::Rigid) continue;
+    if (insideOneRigidFragment(bend.identifiers)) continue;
+    const std::string description =
+        std::format("the {} bend {}-{}-{}", bend.type == BendType::Fixed ? "FIXED" : "RIGID", bend.identifiers[0],
+                    bend.identifiers[1], bend.identifiers[2]);
+    if (touchesRigidFragment(bend.identifiers))
+    {
+      unsupportedDynamicsConstraints.push_back(description + " joins a rigid group to an atom outside it");
+      continue;
+    }
+    const DistanceConstraint *first = find(bend.identifiers[0], bend.identifiers[1]);
+    const DistanceConstraint *second = find(bend.identifiers[1], bend.identifiers[2]);
+    if (first == nullptr || second == nullptr)
+    {
+      unsupportedDynamicsConstraints.push_back(
+          description + " has an arm that is not a FIXED bond (an angle constraint, not a distance)");
+      continue;
+    }
+    const double a = first->length;
+    const double b = second->length;
+    const double squared = a * a + b * b - 2.0 * a * b * std::cos(bend.parameters[0]);
+    add(bend.identifiers[0], bend.identifiers[2], std::sqrt(std::max(0.0, squared)), description);
+  }
+
+  for (const UreyBradleyPotential &ureyBradley : intraMolecularPotentials.ureyBradleys)
+  {
+    if (ureyBradley.type != UreyBradleyType::Fixed) continue;
+    if (insideOneRigidFragment(ureyBradley.identifiers)) continue;
+    // a fixed bend between the same two atoms already holds the distance
+    if (find(ureyBradley.identifiers[0], ureyBradley.identifiers[1]) != nullptr) continue;
+    const std::string description =
+        std::format("the FIXED Urey-Bradley distance {}-{}", ureyBradley.identifiers[0], ureyBradley.identifiers[1]);
+    if (touchesRigidFragment(ureyBradley.identifiers))
+    {
+      unsupportedDynamicsConstraints.push_back(description + " joins a rigid group to an atom outside it");
+      continue;
+    }
+    add(ureyBradley.identifiers[0], ureyBradley.identifiers[1], ureyBradley.parameters[0], description);
+  }
+
+  const auto fixedTorsions = [&](const std::vector<TorsionPotential> &torsions, std::string_view kind)
+  {
+    for (const TorsionPotential &torsion : torsions)
+    {
+      if (torsion.type != TorsionType::Fixed) continue;
+      if (insideOneRigidFragment(torsion.identifiers)) continue;
+      unsupportedDynamicsConstraints.push_back(
+          std::format("the FIXED {} {}-{}-{}-{} is a dihedral-angle constraint, not a distance", kind,
+                      torsion.identifiers[0], torsion.identifiers[1], torsion.identifiers[2], torsion.identifiers[3]));
+    }
+  };
+  fixedTorsions(intraMolecularPotentials.torsions, "torsion");
+  fixedTorsions(intraMolecularPotentials.improperTorsions, "improper torsion");
+
+  // The degrees of freedom the constraints remove: the rank of their Jacobian, taken per connected group of
+  // constrained atoms (see 'independentConstraints').
+  std::vector<std::size_t> group(numberOfBeads);
+  std::iota(group.begin(), group.end(), std::size_t{0});
+  const auto root = [&](std::size_t atom)
+  {
+    while (group[atom] != atom) atom = group[atom] = group[group[atom]];
+    return atom;
+  };
+  for (const DistanceConstraint &constraint : distanceConstraints) group[root(constraint.a)] = root(constraint.b);
+  std::map<std::size_t, std::vector<DistanceConstraint>> constraintsOfGroup;
+  for (const DistanceConstraint &constraint : distanceConstraints)
+  {
+    constraintsOfGroup[root(constraint.a)].push_back(constraint);
+  }
+  for (const auto &[groupRoot, constraints] : constraintsOfGroup)
+  {
+    // the atoms of the group, numbered in the order of the molecule, and their reference positions
+    std::vector<std::size_t> localIndex(numberOfBeads, numberOfBeads);
+    std::vector<double3> reference;
+    for (std::size_t atom = 0; atom != numberOfBeads; ++atom)
+    {
+      if (root(atom) != groupRoot) continue;
+      localIndex[atom] = reference.size();
+      reference.push_back(atom < atoms.size() ? atoms[atom].position : double3{});
+    }
+    std::vector<DistanceConstraint> local;
+    for (const DistanceConstraint &constraint : constraints)
+    {
+      local.push_back({localIndex[constraint.a], localIndex[constraint.b], constraint.length});
+    }
+    numberOfConstrainedDegreesOfFreedom += independentConstraints(reference, local);
+  }
+
   // A semi-flexible molecule is integrated as a set of rigid-body fragments (each contributing three
   // center-of-mass translations plus its rotational degrees of freedom) together with per-atom
-  // Cartesian degrees of freedom for every single-atom (flexible) fragment.
-  if (fragmentGraph.isSemiFlexible())
+  // Cartesian degrees of freedom for every single-atom (flexible) fragment; a flexible molecule has the
+  // Cartesian degrees of freedom of its atoms.
+  std::size_t rigidFragmentAtoms{};
+  std::size_t rotationalDof{};
+  for (const Fragment &fragment : fragmentGraph.fragments)
   {
-    std::size_t rigidFragmentAtoms{};
-    std::size_t rotationalDof{};
-    for (const Fragment &fragment : fragmentGraph.fragments)
-    {
-      if (!fragment.isRigidBody()) continue;
-      rigidFragmentAtoms += fragment.atoms.size();
-      rotationalDof += fragment.rotationalDegreesOfFreedom;
-    }
-    std::size_t flexibleAtoms = numberOfBeads - rigidFragmentAtoms;
-    translationalDegreesOfFreedom = 3 * flexibleAtoms + 3 * fragmentGraph.numberOfRigidFragments();
-    rotationalDegreesOfFreedom = rotationalDof;
+    if (!fragment.isRigidBody()) continue;
+    rigidFragmentAtoms += fragment.atoms.size();
+    rotationalDof += fragment.rotationalDegreesOfFreedom;
   }
+  const std::size_t flexibleAtoms = numberOfBeads - std::min(numberOfBeads, rigidFragmentAtoms);
+  const std::size_t unconstrained = 3 * flexibleAtoms + 3 * fragmentGraph.numberOfRigidFragments();
+  translationalDegreesOfFreedom = unconstrained - std::min(unconstrained, numberOfConstrainedDegreesOfFreedom);
+  rotationalDegreesOfFreedom = rotationalDof;
+}
+
+void Component::requireSupportedDynamicsConstraints() const
+{
+  if (unsupportedDynamicsConstraints.empty()) return;
+  std::string list;
+  for (const std::string &item : unsupportedDynamicsConstraints) list += std::format("  - {}\n", item);
+  throw std::runtime_error(std::format(
+      "[Molecular dynamics]: component '{}' has FIXED or RIGID terms that the dynamics cannot hold as constraints "
+      "(SHAKE/RATTLE holds distances between flexible atoms: FIXED bonds, FIXED Urey-Bradley distances, and FIXED "
+      "or RIGID bends between two FIXED bonds):\n{}Use stiff potentials for these terms, or make the atoms one "
+      "rigid group.\n",
+      name, list));
 }
 
 bool Component::mayUseGrowthPlans() const
@@ -786,6 +1141,36 @@ bool fixedTorsionThroughBond(const Potentials::IntraMolecularPotentials &potenti
   return false;
 }
 
+/// Whether a FIXED improper torsion or a FIXED Urey-Bradley distance has an atom in a rigidly moved set and an atom
+/// outside it that is not one of the 'axisAtoms': a zero-energy term that the rotation would change.
+bool fixedImproperOrUreyBradleyCrossesSegment(const Potentials::IntraMolecularPotentials &potentials,
+                                              const std::vector<bool> &inSegment,
+                                              std::span<const std::size_t> axisAtoms)
+{
+  auto crosses = [&](std::span<const std::size_t> identifiers)
+  {
+    bool inside = false;
+    bool outside = false;
+    for (std::size_t atom : identifiers)
+    {
+      if (inSegment[atom])
+        inside = true;
+      else if (std::ranges::find(axisAtoms, atom) == axisAtoms.end())
+        outside = true;
+    }
+    return inside && outside;
+  };
+  for (const TorsionPotential &improper : potentials.improperTorsions)
+  {
+    if (improper.type == TorsionType::Fixed && crosses(improper.identifiers)) return true;
+  }
+  for (const UreyBradleyPotential &ureyBradley : potentials.ureyBradleys)
+  {
+    if (ureyBradley.type == UreyBradleyType::Fixed && crosses(ureyBradley.identifiers)) return true;
+  }
+  return false;
+}
+
 /// Whether a FIXED or RIGID bend, or a FIXED torsion, has an atom in a rigidly moved set and an atom outside it
 /// that is not one of the 'axisAtoms' (the atoms on the rotation axis keep their distances to both parts): such a
 /// term changes under the rotation.
@@ -815,7 +1200,7 @@ bool holonomicTermCrossesSegment(const Potentials::IntraMolecularPotentials &pot
     if (torsion.type != TorsionType::Fixed) continue;
     if (crosses(torsion.identifiers)) return true;
   }
-  return false;
+  return fixedImproperOrUreyBradleyCrossesSegment(potentials, inSegment, axisAtoms);
 }
 }  // namespace
 
@@ -890,6 +1275,11 @@ const std::vector<Component::PivotBond> &Component::pivotBonds() const
       rotatedAtoms = std::move(partition(bond[0], bond[1]).value());
     }
     if (rotatedAtoms.empty()) continue;  // terminal bond, nothing to rotate
+
+    // FIXED improper torsions and FIXED Urey-Bradley distances that reach across the axis change as well
+    std::vector<bool> rotated(numberOfBeads, false);
+    for (std::size_t atom : rotatedAtoms) rotated[atom] = true;
+    if (fixedImproperOrUreyBradleyCrossesSegment(intraMolecularPotentials, rotated, bond)) continue;
 
     result.push_back(PivotBond{bond, std::move(rotatedAtoms)});
   }
@@ -1025,6 +1415,19 @@ bool inHolonomicConstraint(const Potentials::IntraMolecularPotentials &potential
   {
     if (torsion.type != TorsionType::Fixed) continue;
     if (std::find(torsion.identifiers.begin(), torsion.identifiers.end(), atom) != torsion.identifiers.end()) return true;
+  }
+  // FIXED improper torsions and FIXED Urey-Bradley (1-3) distances have no energy either: a move of one of their
+  // atoms on its own changes them (the 1-3 partner of a Urey-Bradley term is never on a rotation axis through
+  // the neighbours of the atom)
+  for (const TorsionPotential &improper : potentials.improperTorsions)
+  {
+    if (improper.type != TorsionType::Fixed) continue;
+    if (std::ranges::find(improper.identifiers, atom) != improper.identifiers.end()) return true;
+  }
+  for (const UreyBradleyPotential &ureyBradley : potentials.ureyBradleys)
+  {
+    if (ureyBradley.type != UreyBradleyType::Fixed) continue;
+    if (ureyBradley.identifiers[0] == atom || ureyBradley.identifiers[1] == atom) return true;
   }
   return false;
 }
@@ -1200,6 +1603,31 @@ const std::vector<Component::ConcertedRotationWindow> &Component::concertedRotat
         if (groupOf(atom) != first) return;
       }
     }
+    // FIXED improper torsions likewise; a FIXED Urey-Bradley distance is kept inside one group and between two
+    // window atoms (the closure keeps the bonds and the bends of the backbone, and so its 1-3 distances)
+    for (const TorsionPotential &improper : intraMolecularPotentials.improperTorsions)
+    {
+      if (improper.type != TorsionType::Fixed) continue;
+      auto groupOf = [&](std::size_t atom) { return group[atom] == unassigned ? 0 : group[atom]; };
+      const std::size_t first = groupOf(improper.identifiers[0]);
+      for (std::size_t atom : improper.identifiers)
+      {
+        if (groupOf(atom) != first) return;
+      }
+    }
+    for (const UreyBradleyPotential &ureyBradley : intraMolecularPotentials.ureyBradleys)
+    {
+      if (ureyBradley.type != UreyBradleyType::Fixed) continue;
+      auto groupOf = [&](std::size_t atom) { return group[atom] == unassigned ? 0 : group[atom]; };
+      const std::size_t x = ureyBradley.identifiers[0], y = ureyBradley.identifiers[1];
+      if (groupOf(x) == groupOf(y)) continue;
+      // (two window atoms two apart along the backbone, the ends of one of its bends: any two window atoms were
+      // let through, and the distance between the first and the fifth is one the move changes)
+      const auto px = std::ranges::find(b, x);
+      const auto py = std::ranges::find(b, y);
+      if (px == b.end() || py == b.end()) return;
+      if (std::abs(px - py) != 2) return;
+    }
 
     for (std::vector<std::size_t> &substituent : window.substituents)
     {
@@ -1351,6 +1779,41 @@ const Component::BridgingTopology &Component::bridgingTopology() const
         if (group(atom) != first) return false;
       }
     }
+    // FIXED improper torsions likewise; a FIXED Urey-Bradley distance is kept inside one part and between two
+    // backbone atoms (the closure keeps the bonds and the bends of the backbone, and so its 1-3 distances)
+    for (const TorsionPotential &improper : intraMolecularPotentials.improperTorsions)
+    {
+      if (improper.type != TorsionType::Fixed) continue;
+      const std::size_t first = group(improper.identifiers[0]);
+      for (std::size_t atom : improper.identifiers)
+      {
+        if (group(atom) != first) return false;
+      }
+    }
+    for (const UreyBradleyPotential &ureyBradley : intraMolecularPotentials.ureyBradleys)
+    {
+      if (ureyBradley.type != UreyBradleyType::Fixed) continue;
+      const std::size_t x = ureyBradley.identifiers[0], y = ureyBradley.identifiers[1];
+      if (group(x) == group(y)) continue;
+      if (x != backboneAtom(unitOfAtom[x]) || y != backboneAtom(unitOfAtom[y])) return false;
+      // Kept only where it is the distance over one backbone bend whose two bonds are held as well. Any two
+      // backbone atoms were let through, whatever lay between them. And a rebridging closes onto the atoms of
+      // another chain (or of the reversed segment) at the bond lengths it finds there: with harmonic bonds the
+      // arms of the bend at a junction change length, and the distance across it with them.
+      const std::size_t ux = unitOfAtom[x], uy = unitOfAtom[y];
+      if ((ux > uy ? ux - uy : uy - ux) != 2) return false;
+      const std::size_t middle = backboneAtom((ux + uy) / 2);
+      const auto heldBond = [&](std::size_t u, std::size_t v)
+      {
+        return std::ranges::any_of(intraMolecularPotentials.bonds, [&](const BondPotential &bond)
+        {
+          return bond.type == BondType::Fixed &&
+                 ((bond.identifiers[0] == u && bond.identifiers[1] == v) ||
+                  (bond.identifiers[0] == v && bond.identifiers[1] == u));
+        });
+      };
+      if (!heldBond(x, middle) || !heldBond(middle, y)) return false;
+    }
     return true;
   };
   for (std::size_t s = 0; s != numberOfUnits; ++s)
@@ -1379,6 +1842,57 @@ const Component::BridgingTopology &Component::bridgingTopology() const
       for (std::size_t q = p + 1; q != atomsK.size(); ++q)
       {
         if (connectivityTable[atomsK[p], atomsK[q]] != connectivityTable[atomsL[p], atomsL[q]]) return false;
+      }
+    }
+    return true;
+  };
+  // The rigid fragments of the reversed segment a+4 ... b: slot k takes the positions of unit a+4+b-k, atom by
+  // atom, and nothing in the energy holds a rigid fragment to its reference geometry. A fragment of the segment
+  // must lie inside one unit (the units are placed one by one), map onto a rigid fragment of the mirrored unit,
+  // and have the pairwise distances of that fragment: the relabelled body must fit the slot's rigid reference
+  // geometry exactly, as for the repeat units of the reptation. (A site only tells that a fragment is not cut by
+  // its trimer: every fragment inside the segment is in the tail of 'a' and in the head of 'b'.)
+  auto rigidFragmentsCongruent = [&](std::size_t a, std::size_t b) -> bool
+  {
+    for (std::size_t k = a + 4; k <= b; ++k)
+    {
+      const std::vector<std::size_t> atomsK = unitAtoms(k), atomsS = unitAtoms(a + 4 + b - k);
+      auto image = [&](std::size_t atom) -> std::optional<std::size_t>
+      {
+        const auto found = std::ranges::find(atomsK, atom);
+        if (found == atomsK.end()) return std::nullopt;
+        return atomsS[static_cast<std::size_t>(found - atomsK.begin())];
+      };
+      for (std::size_t atom : atomsK)
+      {
+        const auto &fragment = fragmentGraph.fragments[fragmentGraph.atomFragmentIds[atom]];
+        if (!fragment.isRigidBody()) continue;
+        std::vector<std::size_t> mapped{};
+        for (std::size_t fragmentAtom : fragment.atoms)
+        {
+          const std::optional<std::size_t> mappedAtom = image(fragmentAtom);
+          if (!mappedAtom.has_value()) return false;
+          mapped.push_back(mappedAtom.value());
+        }
+        const auto &mappedFragment = fragmentGraph.fragments[fragmentGraph.atomFragmentIds[mapped.front()]];
+        if (!mappedFragment.isRigidBody() ||
+            std::set<std::size_t>(mappedFragment.atoms.begin(), mappedFragment.atoms.end()) !=
+                std::set<std::size_t>(mapped.begin(), mapped.end()))
+        {
+          return false;
+        }
+        for (std::size_t p = 0; p != mapped.size(); ++p)
+        {
+          for (std::size_t q = p + 1; q != mapped.size(); ++q)
+          {
+            const double distance =
+                (definedAtoms[fragment.atoms[p]].first.position - definedAtoms[fragment.atoms[q]].first.position)
+                    .length();
+            const double mappedDistance =
+                (definedAtoms[mapped[p]].first.position - definedAtoms[mapped[q]].first.position).length();
+            if (std::abs(distance - mappedDistance) > 1e-6) return false;
+          }
+        }
       }
     }
     return true;
@@ -1492,6 +2006,92 @@ const Component::BridgingTopology &Component::bridgingTopology() const
     }
     return false;
   };
+  // The other boundary slot, b, whose side group comes from unit a + 4. Its frame is built on b - 1, and the
+  // frame of the source on a + 3: so the side group's angle to b - 1 becomes what its source's was to a + 3, an
+  // atom of the trimer of 'a' that is under no constraint to it (a holonomic bend there refuses the site). In a
+  // chain whose units carry the same bends the bend from a side atom of b to b - 1 is then not holonomic either;
+  // where the two units differ in that, it is, and the re-projection would break it.
+  auto reprojectionBreaksBendAtFarSlot = [&](std::size_t b)
+  {
+    return std::ranges::any_of(result.units[b].sideAtoms, [&](std::size_t side)
+                               { return holonomicBendBetween(side, backboneAtom(b), backboneAtom(b - 1)) != nullptr; });
+  };
+
+  // The holonomic terms of the reversed segment. Unit congruence compares atoms and bonds, not the terms: slot k
+  // takes the positions of unit s = a+4+b-k, and a FIXED bond, a FIXED or RIGID bend, a FIXED torsion or improper
+  // torsion or a FIXED Urey-Bradley distance of the slot (none of which has an energy) then has the value its
+  // image had. Copied in place the whole segment moves as the mirror image phi of itself (atom p of slot k onto
+  // atom p of unit s), so that a term on atoms inside the segment holds when the same constraint, with the same
+  // value, is declared on the images. Re-projected, the units move rigidly and the backbone as in place: the terms
+  // inside one unit and along the backbone hold on the same condition, a bend from a side atom to the backbone
+  // neighbour k - 1 or k + 1 takes the value of its source to s - 1 or s + 1 (the frames are built on those), and
+  // nothing is known of a term that reaches further across units. The terms that reach out of the segment are the
+  // matter of the sites and of the two boundary tests above.
+  auto holonomicTermsHeld = [&](std::size_t a, std::size_t b, bool reproject) -> bool
+  {
+    std::vector<std::size_t> phi(numberOfBeads, unassigned);
+    for (std::size_t k = a + 4; k <= b; ++k)
+    {
+      const std::vector<std::size_t> atomsK = unitAtoms(k), atomsS = unitAtoms(a + 4 + b - k);
+      for (std::size_t p = 0; p != atomsK.size(); ++p) phi[atomsK[p]] = atomsS[p];
+    }
+    auto inSegment = [&](std::span<const std::size_t> ids)
+    { return std::ranges::all_of(ids, [&](std::size_t atom) { return phi[atom] != unassigned; }); };
+    auto isBackbone = [&](std::size_t atom) { return atom == backboneAtom(unitOfAtom[atom]); };
+    auto oneUnit = [&](std::span<const std::size_t> ids)
+    { return std::ranges::all_of(ids, [&](std::size_t atom) { return unitOfAtom[atom] == unitOfAtom[ids[0]]; }); };
+    auto allBackbone = [&](std::span<const std::size_t> ids) { return std::ranges::all_of(ids, isBackbone); };
+    // the same constraint on the image atoms (in either order), with the same value
+    auto declared = [&](const auto &terms, const auto &term, std::span<const std::size_t> image) -> bool
+    {
+      return std::ranges::any_of(terms, [&](const auto &other)
+      {
+        if (other.type != term.type || other.parameters[0] != term.parameters[0]) return false;
+        return std::ranges::equal(other.identifiers, image) ||
+               std::equal(other.identifiers.begin(), other.identifiers.end(), image.rbegin(), image.rend());
+      });
+    };
+    // 0: no concern, 1: held, 2: not held
+    auto check = [&](const auto &terms, const auto &term) -> bool
+    {
+      const std::span<const std::size_t> ids(term.identifiers);
+      if (!inSegment(ids)) return true;
+      std::vector<std::size_t> image(ids.size());
+      for (std::size_t i = 0; i != ids.size(); ++i) image[i] = phi[ids[i]];
+      if (!reproject || oneUnit(ids) || allBackbone(ids)) return declared(terms, term, image);
+      // re-projected, from a side atom of slot k to a neighbouring backbone atom: three atoms (side, k, k +- 1)
+      if (ids.size() == 3 && isBackbone(ids[1]))
+      {
+        const std::size_t k = unitOfAtom[ids[1]];
+        const std::size_t s = a + 4 + b - k;
+        for (std::size_t end : {0uz, 2uz})
+        {
+          const std::size_t neighbour = ids[end], side = ids[2 - end];
+          if (!isBackbone(neighbour) || unitOfAtom[side] != k) continue;
+          const std::size_t unit = unitOfAtom[neighbour];
+          // the image of the neighbour k - 1 is s - 1 and of k + 1 is s + 1; outside the segment at its two
+          // ends, which the boundary tests above have decided
+          const std::size_t source = unit + 1 == k ? s - 1 : s + 1;
+          if (source < a + 4 || source > b) return true;
+          return declared(terms, term, std::array{phi[side], backboneAtom(s), backboneAtom(source)});
+        }
+      }
+      return false;
+    };
+    const auto &potentials = intraMolecularPotentials;
+    for (const BondPotential &bond : potentials.bonds)
+      if (bond.type == BondType::Fixed && !check(potentials.bonds, bond)) return false;
+    for (const BendPotential &bend : potentials.bends)
+      if ((bend.type == BendType::Fixed || bend.type == BendType::Rigid) && !check(potentials.bends, bend))
+        return false;
+    for (const TorsionPotential &torsion : potentials.torsions)
+      if (torsion.type == TorsionType::Fixed && !check(potentials.torsions, torsion)) return false;
+    for (const TorsionPotential &improper : potentials.improperTorsions)
+      if (improper.type == TorsionType::Fixed && !check(potentials.improperTorsions, improper)) return false;
+    for (const UreyBradleyPotential &ureyBradley : potentials.ureyBradleys)
+      if (ureyBradley.type == UreyBradleyType::Fixed && !check(potentials.ureyBradleys, ureyBradley)) return false;
+    return true;
+  };
 
   for (std::size_t a : result.sites)
   {
@@ -1504,15 +2104,17 @@ const Component::BridgingTopology &Component::bridgingTopology() const
         congruent = unitsCongruent(k, a + 4 + b - k);
       }
       if (!congruent) continue;
+      if (!rigidFragmentsCongruent(a, b)) continue;
       bool decided = false;
       const std::optional<bool> decision = sideGroupReprojection(a, b, decided);
       if (!decision.has_value()) continue;
       bool reproject = decision.value();
-      if (reproject && reprojectionBreaksBend(a, b))
+      if (reproject && (reprojectionBreaksBend(a, b) || reprojectionBreaksBendAtFarSlot(b)))
       {
         if (decided) continue;
         reproject = false;
       }
+      if (!holonomicTermsHeld(a, b, reproject)) continue;
       result.sitePairs.push_back({a, b});
       result.sitePairReprojectsSideGroups.push_back(reproject);
     }
@@ -1691,22 +2293,16 @@ void Component::computeRigidProperties()
   inverseInertiaVector.y = (inertiaVector.y < rotlim) ? 0.0 : 1.0 / inertiaVector.y;
   inverseInertiaVector.z = (inertiaVector.z < rotlim) ? 0.0 : 1.0 / inertiaVector.z;
 
-  double rotall = inertiaVector.x + inertiaVector.y + inertiaVector.z > 1.0e-5
-                      ? inertiaVector.x + inertiaVector.y + inertiaVector.z
-                      : 1.0;
-
+  // an axis without rotational degree of freedom is exactly one that the integrator does not rotate about
   std::size_t index = 0;
-  if (inertiaVector.x / rotall < 1.0e-5) ++index;
-  if (inertiaVector.y / rotall < 1.0e-5) ++index;
-  if (inertiaVector.z / rotall < 1.0e-5) ++index;
+  if (inertiaVector.x < rotlim) ++index;
+  if (inertiaVector.y < rotlim) ++index;
+  if (inertiaVector.z < rotlim) ++index;
 
   if(rigid)
   {
     translationalDegreesOfFreedom = 3;
-    rotationalDegreesOfFreedom = 3;
-    if (inertiaVector.x / rotall < 1.0e-5) --rotationalDegreesOfFreedom;
-    if (inertiaVector.y / rotall < 1.0e-5) --rotationalDegreesOfFreedom;
-    if (inertiaVector.z / rotall < 1.0e-5) --rotationalDegreesOfFreedom;
+    rotationalDegreesOfFreedom = 3 - index;
 
     // Three vanishing principal moments is a point mass. Shape is only NonLinear, Linear, and Point.
     shapeType = index >= 3 ? Component::Shape::Point : static_cast<Component::Shape>(index);
@@ -1782,13 +2378,19 @@ double3 Component::computeCenterOfMass(std::span<Atom> atom_list) const
     a[i].first.position = atom_list[i].position;
   }
   double3 com{};
+  double3 centroid{};
   double total_mass{};
   for (const auto &[atom, mass] : a)
   {
     com += mass * atom.position;
+    centroid += atom.position;
     total_mass += mass;
   }
-  return total_mass > 0.0 ? com / total_mass : double3{};
+  // A massless (dummy or probe) molecule has no centre of mass: the geometric centre, as the molecule record has
+  // it. The origin was returned, which every such molecule shares: a volume change scaled none of them and the
+  // movie writer moved them all by the same lattice vector.
+  if (total_mass > 0.0) return com / total_mass;
+  return a.empty() ? double3{} : centroid / static_cast<double>(a.size());
 }
 
 std::string Component::printStatus(std::size_t componentId, const ForceField &forceField, double inputPressure) const
@@ -1849,6 +2451,20 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
   if (idealGasRosenbluthWeight.has_value())
   {
     std::print(stream, "    Ideal gas Rosenbluth weight:  {:10.8f}\n", idealGasRosenbluthWeight.value());
+    std::print(stream, "    ln ideal gas Rosenbluth weight: {:10.8f}\n", logIdealGasRosenbluthWeight());
+    if (idealGasRosenbluthWeightEstimate.has_value())
+    {
+      const IdealGasRosenbluthWeightEstimate& estimate = idealGasRosenbluthWeightEstimate.value();
+      std::print(stream, "                                  computed at {} K from {} grows of the isolated molecule\n",
+                 estimate.temperature, estimate.numberOfGrows);
+      std::print(stream, "                                  relative standard error {:.2e}{}\n", estimate.relativeError,
+                 estimate.converged ? "" : " (WARNING: above the tolerance; give 'IdealGasRosenbluthWeight')");
+    }
+    if (logInsertionNormalization.has_value())
+    {
+      std::print(stream, "    ln ideal-gas normalization:   {:10.8f} (relative to the other temperatures)\n",
+                 logInsertionNormalization.value());
+    }
   }
   else if (!rigid && atoms.size() > 1uz &&
            std::ranges::any_of(std::array{Move::Types::SwapCBMC, Move::Types::SwapMultiTrialCBMC,
@@ -2393,6 +3009,16 @@ ConnectivityTable Component::readConnectivityTable(std::size_t size,
       {
         std::vector<std::size_t> identifiers = item.get<std::vector<std::size_t>>();
 
+        // (an index past the atoms, a table that counts from one, wrote past the end of the table)
+        if (identifiers[0] >= size || identifiers[1] >= size)
+        {
+          throw std::runtime_error(
+              std::format("atom index out of range: the molecule has {} atoms, counted from 0", size));
+        }
+        if (identifiers[0] == identifiers[1])
+        {
+          throw std::runtime_error("an atom can not be bonded to itself");
+        }
         table[identifiers[0], identifiers[1]] = true;
         table[identifiers[1], identifiers[0]] = true;
       }
@@ -3331,8 +3957,12 @@ std::vector<std::vector<std::size_t>> Component::readRepeatUnits(
   // others a term named in the opposite order to its shifted counterpart is left to the reader of the terms.
   auto checkPeriodicParameters = [&](const auto& potentials, std::string_view name, bool symmetric, auto&& signature)
   {
-    std::map<std::vector<std::size_t>, std::pair<std::vector<double>, bool>> lowTerms;
-    std::map<std::vector<std::size_t>, std::pair<std::vector<double>, bool>> shiftedTerms;
+    // every term of a tuple of atoms (several harmonics of one torsion are several terms of the same atoms), each
+    // with the order its atoms are named in: the parameters of a term that is not symmetric belong to that order
+    // (r_ab and r_bc of a bond-bend change places under the reverse)
+    using Entry = std::pair<std::vector<double>, bool>;
+    std::map<std::vector<std::size_t>, std::vector<Entry>> lowTerms;
+    std::map<std::vector<std::size_t>, std::vector<Entry>> shiftedTerms;
     for (const auto& potential : potentials)
     {
       const std::vector<std::size_t> ids(potential.identifiers.begin(), potential.identifiers.end());
@@ -3340,29 +3970,30 @@ std::vector<std::vector<std::size_t>> Component::readRepeatUnits(
       if (std::ranges::all_of(ids, [&](std::size_t atom) { return unitOf[atom] <= numberOfUnits - 2; }))
       {
         const std::vector<std::size_t> key = normalized(ids);
-        lowTerms[key] = {parameters, key != ids};
+        lowTerms[key].push_back({parameters, !symmetric && key != ids});
       }
       if (std::ranges::all_of(ids, [&](std::size_t atom) { return unitOf[atom] >= 1; }))
       {
         std::vector<std::size_t> shifted = ids;
         std::transform(ids.begin(), ids.end(), shifted.begin(), shiftDown);
         const std::vector<std::size_t> key = normalized(shifted);
-        shiftedTerms[key] = {parameters, key != shifted};
+        shiftedTerms[key].push_back({parameters, !symmetric && key != shifted});
       }
     }
-    for (const auto& [key, low] : lowTerms)
+    for (auto& [key, low] : lowTerms)
     {
       const auto found = shiftedTerms.find(key);
       if (found == shiftedTerms.end()) continue;  // the topology itself was checked above
-      if (!symmetric && low.second != found->second.second) continue;
-      if (low.first != found->second.first)
+      std::ranges::sort(low);
+      std::ranges::sort(found->second);
+      if (low != found->second)
       {
         std::string atoms{};
         for (std::size_t atom : key) atoms += std::format(" {}", atom);
         throw std::runtime_error(std::format(
-            "[Component reader]: 'RepeatUnits' are not shift-periodic: the {} term of atoms{} has another type or "
-            "other parameters than the same term one unit on\n",
-            name, atoms));
+            "[Component reader]: 'RepeatUnits' are not shift-periodic: the {} term(s) of atoms{} have another type, "
+            "other parameters, another number of terms{} than the same term(s) one unit on\n",
+            name, atoms, symmetric ? "" : " or name their atoms in the other order"));
       }
     }
   };
@@ -3378,6 +4009,16 @@ std::vector<std::vector<std::size_t>> Component::readRepeatUnits(
   checkPeriodicParameters(intraMolecularPotentials.torsions, "torsion", true, typeAndParameters);
   checkPeriodicParameters(intraMolecularPotentials.inversionBends, "inversion-bend", false, typeAndParameters);
   checkPeriodicParameters(intraMolecularPotentials.improperTorsions, "improper-torsion", false, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.outOfPlaneBends, "out-of-plane-bend", false, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.cmaps, "CMAP", false,
+                          [&](const CMAPPotential& potential)
+                          {
+                            // the map itself: two indices may name maps of the same energies
+                            const CMAPMap& map = intraMolecularPotentials.cmapMaps[potential.mapIndex];
+                            std::vector<double> result{static_cast<double>(map.resolution)};
+                            result.insert(result.end(), map.energies.begin(), map.energies.end());
+                            return result;
+                          });
   checkPeriodicParameters(intraMolecularPotentials.bondBonds, "bond-bond", false, typeAndParameters);
   checkPeriodicParameters(intraMolecularPotentials.bondBends, "bond-bend", false, typeAndParameters);
   checkPeriodicParameters(intraMolecularPotentials.bondTorsions, "bond-torsion", false, typeAndParameters);
@@ -3479,8 +4120,32 @@ std::vector<std::vector<std::size_t>> Component::readRepeatUnits(
         std::vector<std::size_t> grownTypes{};
         for (std::size_t bead : step.nextBeads) grownTypes.push_back(definedAtoms[bead].first.type);
         std::sort(grownTypes.begin(), grownTypes.end());
+        // The potentials of the step and the geometry of the grown beads about the hinge, not their counts alone:
+        // the samplers of these steps draw from exp(-beta U_step) / Z_step without a weight, and Z_step of the
+        // head plan cancels against that of the tail plan only when the two steps are the same step. (A rigid
+        // ring that is hinged on another atom from each end, a substituent on one side, has the same atoms and
+        // the same number of terms.)
+        auto termSignatures = [&](const auto &terms)
+        {
+          std::vector<std::vector<double>> signatures{};
+          for (const auto &term : terms) signatures.push_back(typeAndParameters(term));
+          std::ranges::sort(signatures);
+          return signatures;
+        };
+        std::vector<std::pair<std::size_t, long long>> hingeGeometry{};
+        for (std::size_t bead : step.nextBeads)
+        {
+          const double distance =
+              (definedAtoms[bead].first.position - definedAtoms[step.currentBead].first.position).length();
+          hingeGeometry.push_back({definedAtoms[bead].first.type, std::llround(distance * 1.0e6)});
+        }
+        std::ranges::sort(hingeGeometry);
+        if (!step.rigidBody) hingeGeometry.clear();
         return std::make_tuple(step.kind, step.rigidBody, grownTypes, step.intra.bonds.size(), step.intra.bends.size(),
-                               step.intra.torsions.size(), step.intra.vanDerWaals.size(), step.intra.coulombs.size());
+                               step.intra.torsions.size(), step.intra.vanDerWaals.size(), step.intra.coulombs.size(),
+                               termSignatures(step.intra.bonds), termSignatures(step.intra.bends),
+                               termSignatures(step.intra.torsions), termSignatures(step.intra.improperTorsions),
+                               hingeGeometry);
       };
       bool congruent = headPlan.size() == tailPlan.size();
       for (std::size_t i = 0; congruent && i != headPlan.size(); ++i)
@@ -3611,8 +4276,16 @@ std::vector<ReactiveSite> Component::readReactiveSites(
           {
             throw std::runtime_error(std::format("unknown bend potential '{}'", bend[0].get<std::string>()));
           }
-          site.linkBend = BendPotential({0, 1, 2}, BendPotential::definitionForString.at(bendName),
-                                        bend[1].get<std::vector<double>>());
+          // a FIXED or RIGID bend is a constraint without energy, which nothing holds across a link: it had no force
+          // at all (as the polymer bends, which refuse it)
+          const BendType linkType = BendPotential::definitionForString.at(bendName);
+          if (linkType == BendType::Fixed || linkType == BendType::Rigid)
+          {
+            throw std::runtime_error(
+                "'LinkBend' cannot be FIXED or RIGID (it would have no force); use a stiff "
+                "HARMONIC bend");
+          }
+          site.linkBend = BendPotential({0, 1, 2}, linkType, bend[1].get<std::vector<double>>());
         }
       }
       else
@@ -4011,12 +4684,29 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Compon
 
   archive << c.reactiveSites;
   archive << c.reactiveGroups;
-  archive << c.pseudoAtomMasses;  // version 2
+  archive << c.pseudoAtomMasses;
 
   archive << c.moleculePropertiesSettings;
   archive << c.moleculeShapeSettings;
   archive << c.moleculeBackboneSettings;
   archive << c.endToEndACFSettings;
+
+  archive << c.idealGasRosenbluthWeightLadder;
+  archive << c.idealGasEnergyLadder;
+  archive << c.logInsertionNormalization;
+
+  archive << c.idealGasRosenbluthWeightEstimate.has_value();
+  if (c.idealGasRosenbluthWeightEstimate.has_value())
+  {
+    archive << c.idealGasRosenbluthWeightEstimate->temperature;
+    archive << c.idealGasRosenbluthWeightEstimate->logRosenbluthWeight;
+    archive << c.idealGasRosenbluthWeightEstimate->relativeError;
+    archive << c.idealGasRosenbluthWeightEstimate->numberOfGrows;
+    archive << c.idealGasRosenbluthWeightEstimate->converged;
+  }
+  archive << c.idealGasRosenbluthWeightTolerance;
+  archive << c.constraintTolerance;
+  archive << c.constraintMaximumIterations;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4029,7 +4719,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > c.versionNumber)
+  if (versionNumber > c.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format(
@@ -4137,20 +4827,59 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
 
   archive >> c.reactiveSites;
   archive >> c.reactiveGroups;
-  if (versionNumber >= 2)
-  {
-    archive >> c.pseudoAtomMasses;
-  }
-  else
-  {
-    // a version-1 restart: the table is unknown, 'atomMass' falls back to the defined bead masses
-    c.pseudoAtomMasses.clear();
-  }
+  archive >> c.pseudoAtomMasses;
 
   archive >> c.moleculePropertiesSettings;
   archive >> c.moleculeShapeSettings;
   archive >> c.moleculeBackboneSettings;
   archive >> c.endToEndACFSettings;
+
+  if (!archive.preOfficialMerge)
+  {
+    archive >> c.idealGasRosenbluthWeightLadder;
+    archive >> c.idealGasEnergyLadder;
+    archive >> c.logInsertionNormalization;
+
+    c.idealGasRosenbluthWeightEstimate.reset();
+    bool hasEstimate{false};
+    archive >> hasEstimate;
+    if (hasEstimate)
+    {
+      Component::IdealGasRosenbluthWeightEstimate estimate{};
+      archive >> estimate.temperature;
+      archive >> estimate.logRosenbluthWeight;
+      archive >> estimate.relativeError;
+      archive >> estimate.numberOfGrows;
+      archive >> estimate.converged;
+      c.idealGasRosenbluthWeightEstimate = estimate;
+    }
+    archive >> c.idealGasRosenbluthWeightTolerance;
+    archive >> c.constraintTolerance;
+    archive >> c.constraintMaximumIterations;
+  }
+  // the constraints follow from the potentials and the fragments
+  c.buildDistanceConstraints();
+
+  // The derived data of the topology, never serialized: a component read into one that was in use (not a fresh one)
+  // kept the plans, guides and move topologies of the molecule it held before
+  c.growthPlanCache.clear();
+  c.growthPlanBeta.reset();
+  // (and the conformations grown or equilibrated for it: those of another species of as many atoms were reused,
+  // with its types and charges)
+  c.grownIdealGasAtoms.clear();
+  c.conformationReservoir.clear();
+  c.recoilReferenceConformations.clear();
+  c.recoilGrowthStatistics = {};
+  c.baseCouplingConstantsMemo.clear();
+  c.closureGuideMemo.clear();
+  c.lookaheadGuideMemo.clear();
+  c.recoilReferenceStepEnergiesCache.clear();
+  c.pivotBondsCache.reset();
+  c.crankshaftUnitsCache.reset();
+  c.concertedRotationWindowsCache.reset();
+  c.bridgingTopologyCache.reset();
+  c.displaceableBeadsCache.reset();
+  c.flipBeadsCache.reset();
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
@@ -4257,6 +4986,8 @@ Component Component::makeSphericalProbe(const ForceField &forceField, std::size_
   {
     component.totalMass = 28.0134;
     if (!component.definedAtoms.empty()) component.definedAtoms.front().second = 28.0134;
+    // atomMass() reads the per-type table first: without this the massless probe type still gave zero there
+    if (type.value() < component.pseudoAtomMasses.size()) component.pseudoAtomMasses[type.value()] = 28.0134;
   }
   return component;
 }
@@ -4302,4 +5033,22 @@ Component Component::makeIon(const ForceField &forceField, std::size_t id, std::
   return Component(forceField, std::string{name}, 0.0, 0.0, 0.0,
                    {Atom({0, 0, 0}, q, 1.0, 0, static_cast<std::uint16_t>(type), static_cast<std::uint8_t>(id), false, false)}, {},
                    {}, 5, 21);
+}
+
+void Component::setNumberOfBlocks(std::size_t blocks)
+{
+  if (blocks == numberOfBlocks() && averageRosenbluthWeights.numberOfBlocks == blocks &&
+      averageGibbsRosenbluthWeights.numberOfBlocks == blocks)
+  {
+    return;
+  }
+
+  lambdaGC.setNumberOfBlocks(blocks);
+  lambdaGibbs.setNumberOfBlocks(blocks);
+  lambdaPairSwap.setNumberOfBlocks(blocks);
+  lambdaPairSwapCB.setNumberOfBlocks(blocks);
+  lambdaGroupSwap.setNumberOfBlocks(blocks);
+  lambdaGroupSwapCB.setNumberOfBlocks(blocks);
+  averageRosenbluthWeights = PropertyWidom(blocks);
+  averageGibbsRosenbluthWeights = PropertyGibbsWidom(blocks);
 }

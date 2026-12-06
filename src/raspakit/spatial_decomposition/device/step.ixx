@@ -152,6 +152,10 @@ export class DeviceStep
   /// Creates the context of the given kind (queue, programs); throws when no device is available or a build fails.
   void initialize(PairDevice device);
   bool initialized() const { return context != nullptr; }
+  /// Blocks until the device stream is idle (errors swallowed), so that no asynchronous read or staged write still
+  /// targets host memory. Called by the destructor before any member dies, and by the owners of host buffers that
+  /// the context reads into (the resident integrator) before those die; a no-op without a context.
+  void drain() noexcept;
   /// The device context (for the resident integrator, which shares the position and force buffers).
   DeviceContext& deviceContext() { return *context; }
 

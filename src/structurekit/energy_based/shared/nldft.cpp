@@ -6,6 +6,7 @@ module energy_shared_nldft;
 
 import std;
 
+import available_cores;
 import uint3;
 import double3;
 import double3x3;
@@ -21,11 +22,8 @@ namespace
 {
 constexpr double pressureKA3ToPascal = 1.380649e7;  // (K / Å³) × k_B / Å³ in Pa
 
-unsigned nldftWorkerCount()
-{
-  unsigned n = std::thread::hardware_concurrency();
-  return n == 0 ? 1u : n;
-}
+// the cores of the job under a queuing system, not those of the node
+unsigned nldftWorkerCount() { return static_cast<unsigned>(AvailableCores::count()); }
 
 template <typename Body>
 void nldftParallelFor(std::size_t n, unsigned workers, Body &&body)
@@ -535,9 +533,14 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     }
     return std::size_t{1};
   };
-  const std::size_t strideX = strideFor(nx, cell.lengthA);
-  const std::size_t strideY = strideFor(ny, cell.lengthB);
-  const std::size_t strideZ = strideFor(nz, cell.lengthC);
+  // The spacing of a grid along an axis is the distance between its planes there, the perpendicular width of the
+  // cell over the number of points, which is what its highest wavevector along that axis is the inverse of. In a
+  // skewed cell the length of the axis is larger than that, and taking it for the spacing kept a finer grid than
+  // the target asks for.
+  const double3 widths = cell.perpendicularWidths();
+  const std::size_t strideX = strideFor(nx, widths.x);
+  const std::size_t strideY = strideFor(ny, widths.y);
+  const std::size_t strideZ = strideFor(nz, widths.z);
   // The block's free energy is worked out from its lowest energy down: u_min - kT ln <exp(-(u - u_min)/kT)>.
   // Every term of the average is then between nought and one and the lowest is one itself, so nothing
   // overflows and the average is never nought, however deep a well is and however high a wall. Summing
@@ -632,7 +635,7 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
                  []
                  {
                    fftw_init_threads();
-                   unsigned threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
+                   unsigned threads = std::min(8u, static_cast<unsigned>(AvailableCores::count()));
                    fftw_plan_with_nthreads(static_cast<int>(threads));
                  });
 
@@ -641,8 +644,10 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
   auto complexFree = [](fftw_complex *p) { fftw_free(p); };
   using RealArray = std::unique_ptr<double[], decltype(realFree)>;
   using ComplexArray = std::unique_ptr<fftw_complex[], decltype(complexFree)>;
-  auto makeReal = [&]() { return RealArray(fftw_alloc_real(N), realFree); };
-  auto makeComplex = [&]() { return ComplexArray(fftw_alloc_complex(nC), complexFree); };
+  // fftw_malloc and not fftw_alloc_real / fftw_alloc_complex: those came with FFTW 3.3, and CentOS 6 has 3.2
+  auto makeReal = [&]() { return RealArray(static_cast<double *>(fftw_malloc(sizeof(double) * N)), realFree); };
+  auto makeComplex = [&]()
+  { return ComplexArray(static_cast<fftw_complex *>(fftw_malloc(sizeof(fftw_complex) * nC)), complexFree); };
 
   RealArray rho = makeReal();
   RealArray rhoSite = makeReal();
@@ -671,6 +676,18 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     inverse = fftw_plan_dft_c2r_3d(static_cast<int>(nz), static_cast<int>(ny), static_cast<int>(nx), scratch.get(),
                                    muHS.get(), FFTW_MEASURE);
   }
+  // the plans are destroyed however the routine is left: a throw on the way past them kept them for good
+  struct PlanGuard
+  {
+    fftw_plan &forward;
+    fftw_plan &inverse;
+    ~PlanGuard()
+    {
+      std::lock_guard<std::mutex> lock(fftwPlannerMutex);
+      if (forward != nullptr) fftw_destroy_plan(forward);
+      if (inverse != nullptr) fftw_destroy_plan(inverse);
+    }
+  } planGuard{forward, inverse};
 
   std::vector<double> w2Hat(nC), w3Hat(nC), uHat(nC), vHatX(nC), vHatY(nC), vHatZ(nC), kAbs(nC);
   double kMax = 0.0;
@@ -707,8 +724,12 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
   // it the whole of the bulk are untouched. Sharing a sample among its eight grid points smooths the kernel by about a
   // voxel, which is second order in the spacing.
   {
-    const double spacing = std::min({cell.lengthA / static_cast<double>(nx), cell.lengthB / static_cast<double>(ny),
-                                     cell.lengthC / static_cast<double>(nz)});
+    // (the distance between the planes of the grid, the perpendicular width over the number of points: from the
+    // lengths of the axes of a skewed cell the samples on the shells came out further apart than the grid they
+    // are shared out over is fine)
+    const double3 planeWidths = cell.perpendicularWidths();
+    const double spacing = std::min({planeWidths.x / static_cast<double>(nx), planeWidths.y / static_cast<double>(ny),
+                                     planeWidths.z / static_cast<double>(nz)});
     const double sampleSpacing = 0.25 * spacing;
     auto forEachOnShell = [&](double radius, auto &&visit)
     {
@@ -1696,12 +1717,6 @@ NLDFTGridIsotherm nldftIsothermOnGrid(std::span<const float> energyKelvin, uint3
     // at this pressure is no crossing of their grand potentials)
     if (takeDown && apart && up.stationary && down.stationary && result.equilibriumTransition == 0.0)
       result.equilibriumTransition = chosen.relativePressure;
-  }
-
-  {
-    std::lock_guard<std::mutex> lock(fftwPlannerMutex);
-    fftw_destroy_plan(forward);
-    fftw_destroy_plan(inverse);
   }
 
   return result;

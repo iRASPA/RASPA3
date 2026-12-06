@@ -30,9 +30,41 @@ export struct Thermostat
   Thermostat(std::size_t thermostatChainLength, std::size_t numberOfYoshidaSuzukiSteps, double timeScaleParameterThermostat):
       thermostatChainLength(thermostatChainLength),
       numberOfYoshidaSuzukiSteps(numberOfYoshidaSuzukiSteps),
-      timeScaleParameterThermostat(timeScaleParameterThermostat)
+      timeScaleParameterThermostat(timeScaleParameterThermostat),
+      thermostatDegreesOfFreedomTranslation(thermostatChainLength),
+      thermostatForceTranslation(thermostatChainLength),
+      thermostatVelocityTranslation(thermostatChainLength),
+      thermostatPositionTranslation(thermostatChainLength),
+      thermostatMassTranslation(thermostatChainLength),
+      thermostatDegreesOfFreedomRotation(thermostatChainLength),
+      thermostatForceRotation(thermostatChainLength),
+      thermostatVelocityRotation(thermostatChainLength),
+      thermostatPositionRotation(thermostatChainLength),
+      thermostatMassRotation(thermostatChainLength),
+      w(numberOfYoshidaSuzukiSteps)
   {
+    // The settings of a thermostat the system builds for its own state (System::setThermostat). Its chain is
+    // sized all the same: used as it is, the chain length said M while every array was empty.
+    if (thermostatChainLength == 0)
+    {
+      throw std::runtime_error("Thermostat: the chain length must be at least 1\n");
+    }
+    if (numberOfYoshidaSuzukiSteps != 1 && numberOfYoshidaSuzukiSteps != 3 && numberOfYoshidaSuzukiSteps != 5 &&
+        numberOfYoshidaSuzukiSteps != 7 && numberOfYoshidaSuzukiSteps != 9)
+    {
+      throw std::runtime_error("Error: Yoshida-Suzuki-steps should be: 1,3,5,7 or 9\n");
+    }
+    // (isFiniteValue is not imported here: a NaN fails the comparison, an infinity the product)
+    if (!(timeScaleParameterThermostat > 0.0) || !(timeScaleParameterThermostat < 1.0e300))
+    {
+      throw std::runtime_error("Thermostat: the time-scale parameter must be a finite positive number\n");
+    }
+    // the weights of the factorization: left at zero, every sub-step of the chain was multiplied by zero
+    setYoshidaSuzukiWeights();
   }
+
+  /// Fills 'w' with the Yoshida-Suzuki weights of 'numberOfYoshidaSuzukiSteps'.
+  void setYoshidaSuzukiWeights();
       
 
   /**
@@ -54,6 +86,24 @@ export struct Thermostat
              double timeScaleParameterThermostat);
 
   std::uint64_t versionNumber{1};  ///< Version number for serialization.
+
+  /// How the temperature is held. Nose-Hoover: a deterministic chain of thermostat variables that scales the
+  /// velocities. Langevin: friction and random kicks on every thermostatted degree of freedom, an exact
+  /// Ornstein-Uhlenbeck step of the velocities over half a time step before and after the step of the dynamics
+  /// ('Integrators::langevinVelocityStep'); it does not conserve the momentum of the system.
+  enum class Type : std::uint8_t
+  {
+    NoseHoover = 0,
+    Langevin = 1
+  };
+  Type type{Type::NoseHoover};
+  double langevinFriction{1.0};  ///< The friction coefficient of the Langevin thermostat [1/ps].
+  /// The kinetic energy the Langevin bath has given to the system so far: the conserved quantity is the energy
+  /// of the system less this heat ('getEnergy' returns its negative).
+  double langevinHeat{0.0};
+  RandomNumber langevinRandom{};  ///< The random numbers of the Langevin kicks (seeded by 'initialize').
+
+  bool isLangevin() const { return type == Type::Langevin; }
 
   double temperature{};                       ///< The target temperature for the thermostat.
   double timeStep{};                          ///< The simulation time step.

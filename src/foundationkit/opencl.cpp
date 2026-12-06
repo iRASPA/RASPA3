@@ -178,15 +178,18 @@ std::string OpenCL::printBestOpenCLDevice()
     if (err == CL_SUCCESS) stream << "CL_DEVICE_MAX_COMPUTE_UNITS: " << compute_units << "\n";
 
     // CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS
-    size_t workitem_dims;
+    // the query returns a cl_uint, not a size_t
+    cl_uint workitem_dims = 0;
     err = clGetDeviceInfo(clDeviceId.value(), CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS, sizeof(workitem_dims), &workitem_dims,
                           NULL);
     if (err == CL_SUCCESS) stream << "CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS:" << workitem_dims << "\n";
 
     // CL_DEVICE_MAX_WORK_ITEM_SIZES
-    size_t workitem_size[3] = {0, 0, 0};
-    err =
-        clGetDeviceInfo(clDeviceId.value(), CL_DEVICE_MAX_WORK_ITEM_SIZES, sizeof(workitem_size), &workitem_size, NULL);
+    // (one size per dimension the device has: a buffer of three is too small for a device with more, and the query
+    // then fails)
+    std::vector<size_t> workitem_size(std::max<std::size_t>(3, err == CL_SUCCESS ? workitem_dims : 3), 0);
+    err = clGetDeviceInfo(clDeviceId.value(), CL_DEVICE_MAX_WORK_ITEM_SIZES, workitem_size.size() * sizeof(size_t),
+                          workitem_size.data(), NULL);
     if (err == CL_SUCCESS)
       stream << "CL_DEVICE_MAX_WORK_ITEM_SIZES: " << workitem_size[0] << "," << workitem_size[1] << ","
              << workitem_size[2] << "\n";
@@ -420,11 +423,31 @@ OpenCL::Handles::~Handles()
     if (buffer != nullptr) clReleaseMemObject(buffer);
   }
   if (this->kernel != nullptr) clReleaseKernel(this->kernel);
+  for (cl_kernel madeKernel : this->kernels)
+  {
+    if (madeKernel != nullptr) clReleaseKernel(madeKernel);
+  }
   if (this->program != nullptr) clReleaseProgram(this->program);
+  for (cl_program madeProgram : this->programs)
+  {
+    if (madeProgram != nullptr) clReleaseProgram(madeProgram);
+  }
 }
 
 cl_mem OpenCL::Handles::keep(cl_mem buffer)
 {
   this->buffers.push_back(buffer);
   return buffer;
+}
+
+cl_kernel OpenCL::Handles::keep(cl_kernel madeKernel)
+{
+  this->kernels.push_back(madeKernel);
+  return madeKernel;
+}
+
+cl_program OpenCL::Handles::keep(cl_program madeProgram)
+{
+  this->programs.push_back(madeProgram);
+  return madeProgram;
 }

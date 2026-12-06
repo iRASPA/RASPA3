@@ -16,6 +16,7 @@ import json;
 import thermobarostat;
 import units;
 import parallel_tempering;
+import parallel_tempering_molecular_dynamics;
 
 namespace
 {
@@ -327,7 +328,15 @@ TEST(INPUT_READER_TMMC, rejects_macrostate_keys_of_the_wrong_type)
         << value.dump() << ": " << refusal;
   }
 
-  for (const nlohmann::json& value : {nlohmann::json(-2), nlohmann::json(2.0), nlohmann::json("2")})
+  // (a count written as a floating-point number, 2.0 or 2e0, is the integer it is: JSON has one number type, and
+  // "NumberOfProductionCycles": 1e5 was skipped without a word)
+  {
+    nlohmann::json input = readParallelTMMCExample();
+    input["NumberOfWindows"] = 2.0;
+    EXPECT_EQ(refusalOf(std::move(input), "ptmmc_windows_float", workspace.path()), "");
+  }
+
+  for (const nlohmann::json& value : {nlohmann::json(-2), nlohmann::json(2.5), nlohmann::json("2")})
   {
     nlohmann::json input = readParallelTMMCExample();
     input["NumberOfWindows"] = value;
@@ -696,6 +705,72 @@ TEST(INPUT_READER, compute_bet_omitted_pressures_imply_auto_for_wham)
   EXPECT_EQ(reader.parallelTemperingTemperatures.size(), 1uz);
 }
 
+// The ideal-gas Rosenbluth weight depends on the temperature: for a driver that replicates the one declared system
+// over 'ExternalTemperatures' a list is one value per temperature of that ladder (it was one per declared system,
+// of which there is one: the first value went to every replica).
+TEST(INPUT_READER, ideal_gas_rosenbluth_weights_of_a_ladder_are_kept_per_temperature)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["Systems"][0]["ExternalTemperatures"] = nlohmann::json::array({111.58, 120.0});
+  input["Systems"][0]["ExternalPressures"] = nlohmann::json::array({1e4, 1e5});
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  input["Components"][0]["IdealGasRosenbluthWeight"] = nlohmann::json::array({0.5, 0.25});
+  TemporaryInput temporary(std::move(input), "weight_ladder", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  const Component& component = reader.systems.front().components[0];
+  EXPECT_EQ(component.idealGasRosenbluthWeightLadder, (std::vector<double>{0.5, 0.25}));
+  EXPECT_FALSE(component.idealGasRosenbluthWeight.has_value());
+}
+
+// So does the ideal-gas energy of a flexible molecule: for a driver that replicates the one declared system over
+// 'ExternalTemperatures' a list is one value per temperature of that ladder (a list was refused there, as one value
+// per declared system, of which there is one).
+TEST(INPUT_READER, ideal_gas_energies_of_a_ladder_are_kept_per_temperature)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["Systems"][0]["ExternalTemperatures"] = nlohmann::json::array({111.58, 120.0});
+  input["Systems"][0]["ExternalPressures"] = nlohmann::json::array({1e4, 1e5});
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  input["Components"][0]["IdealGasEnergy"] = nlohmann::json::array({100.0, 200.0});
+  TemporaryInput temporary(std::move(input), "energy_ladder", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  const Component& component = reader.systems.front().components[0];
+  ASSERT_EQ(component.idealGasEnergyLadder.size(), 2uz);
+  EXPECT_DOUBLE_EQ(component.idealGasEnergyLadder[0], 100.0 * Units::KelvinToEnergy);
+  EXPECT_DOUBLE_EQ(component.idealGasEnergyLadder[1], 200.0 * Units::KelvinToEnergy);
+  EXPECT_FALSE(component.idealGasEnergy.has_value());
+}
+
+// The tolerance to which a weight that is not given is computed is a key of the component; it is a positive number.
+TEST(INPUT_READER, ideal_gas_rosenbluth_weight_tolerance_is_read)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  {
+    nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+    input["Components"][0]["IdealGasRosenbluthWeightTolerance"] = 0.001;
+    TemporaryInput temporary(std::move(input), "weight_tolerance", workspace.path());
+    InputReader reader(temporary.path().filename().string());
+    const Component& component = reader.systems.front().components[0];
+    ASSERT_TRUE(component.idealGasRosenbluthWeightTolerance.has_value());
+    EXPECT_EQ(component.idealGasRosenbluthWeightTolerance.value(), 0.001);
+  }
+  {
+    nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+    input["Components"][0]["IdealGasRosenbluthWeightTolerance"] = 0.0;
+    TemporaryInput temporary(std::move(input), "weight_tolerance_zero", workspace.path());
+    EXPECT_THROW(InputReader(temporary.path().filename().string()), std::runtime_error);
+  }
+}
+
 TEST(INPUT_READER, auto_pressures_rejected_without_compute_bet)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();
@@ -1040,6 +1115,8 @@ nlohmann::json crossLinkInput()
 {
   nlohmann::json input = readNVTExample();
   input["SimulationType"] = "MonteCarlo";
+  // (the example samples the MSD, which a Monte Carlo reinsertion makes jump)
+  input["Systems"][0].erase("ComputeMSD");
   input["Systems"][0]["CrossLinkBonds"] = {{{"Sites", {"X", "X"}}, {"Bond", {"HARMONIC", {1000.0, 1.5}}}}};
   input["Components"][0]["Name"] = "monomer";
   input["Components"][0]["CreateNumberOfMolecules"] = 4;
@@ -1430,6 +1507,8 @@ TEST(INPUT_READER, gibbs_moves_need_a_second_box_at_the_same_temperature)
     nlohmann::json input = readNVTExample();
     input["SimulationType"] = "MonteCarlo";
     input["Systems"][0].erase("Ensemble");
+    // (the example samples the MSD, which a Monte Carlo reinsertion makes jump)
+    input["Systems"][0].erase("ComputeMSD");
     input["Systems"][0]["GibbsVolumeMoveProbability"] = 0.1;
     if (numberOfSystems == 2)
     {
@@ -1510,6 +1589,40 @@ TEST(INPUT_READER, conventional_gibbs_cfcmc_needs_exactly_two_boxes)
     EXPECT_EQ(refusal(gibbsInput(2, 1, keyword), "gibbs_conventional_one_bin"), std::string{});
     EXPECT_EQ(refusal(gibbsInput(2, 21, keyword), "gibbs_conventional_pair"), std::string{});
   }
+}
+
+// The Gibbs volume move of a system scales its neighbour as well. Given on the first box only, the refusal of an
+// automatic Coulomb cut-off under a finite-cutoff charge method (the self energy of the transferred charged
+// molecules then follows the box) looked at the second box's own probability and let the pair through.
+TEST(INPUT_READER, gibbs_volume_of_the_partner_box_is_refused_with_an_automatic_coulomb_cut_off)
+{
+  TemporaryDirectory workspace;
+  std::string forceField(input_reader_fixtures::kBoxForceFieldJson);
+  const std::string uncharged = "\"charge\" :  0.0";
+  ASSERT_NE(forceField.find(uncharged), std::string::npos);
+  forceField.replace(forceField.find(uncharged), uncharged.size(), "\"charge\" :  0.5");
+  const std::string mixingRule = "\"MixingRule\"";
+  ASSERT_NE(forceField.find(mixingRule), std::string::npos);
+  forceField.insert(forceField.find(mixingRule), "\"CutOffCoulomb\" : \"auto\",\n  ");
+  workspace.write("force_field.json", forceField);
+  workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  ScopedCurrentPath currentPath(workspace.path());
+
+  auto gibbsInput = [](std::string_view secondChargeMethod)
+  {
+    nlohmann::json input = readNVTExample();
+    input["SimulationType"] = "MonteCarlo";
+    input["Systems"][0].erase("Ensemble");
+    input["Systems"][0].erase("ComputeMSD");
+    input["Systems"][1] = input["Systems"][0];
+    input["Systems"][0]["GibbsVolumeMoveProbability"] = 0.1;
+    input["Systems"][1]["ChargeMethod"] = std::string(secondChargeMethod);
+    input["Components"][0]["GibbsSwapCBMCProbability"] = 0.5;
+    input["Components"][0]["CreateNumberOfMolecules"] = nlohmann::json::array({10, 10});
+    return input;
+  };
+  EXPECT_NE(refusalOf(gibbsInput("Wolf"), "gibbs_volume_partner_wolf", workspace.path()).find("automatic Coulomb"),
+            std::string::npos);
 }
 
 // The swap of replica-exchange molecular dynamics is the canonical one: a replica without a thermostat keeps the
@@ -1699,6 +1812,51 @@ TEST(INPUT_READER_MD, parallel_tempering_replicas_take_the_state_point_of_their_
   EXPECT_GT(std::abs(hotReplica.pressure - coldReplica.pressure), 1.0e-6 * coldReplica.pressure);
 }
 
+// The same for the replicas of replica-exchange molecular dynamics (the reservoir quantities its properties, such as
+// the Widom fugacity, are measured against): the driver set the temperatures and the heat baths of the replicas, but
+// kept the fugacity coefficients and the pressure from a chemical potential of the first temperature of the ladder.
+TEST(INPUT_READER_MD, molecular_dynamics_replicas_take_the_state_point_of_their_temperature)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  nlohmann::json remd = readNVTExample();
+  remd["SimulationType"] = "ParallelTemperingMolecularDynamics";
+  for (const char* key : {"ExternalTemperature", "ComputeMSD", "SampleMSDEvery", "WriteMSDEvery"})
+  {
+    remd["Systems"][0].erase(key);
+  }
+  remd["Systems"][0]["Ensemble"] = "NVT";
+  remd["Systems"][0]["ExternalTemperatures"] = {250.0, 350.0};
+  remd["Systems"][0]["ExternalPressure"] = 1.0e6;
+  remd["Components"][0]["SwapProbability"] = 1.0;
+  TemporaryInput remdInput(remd, "remd_state_point", workspace.path());
+  InputReader remdReader(remdInput.path().filename().string());
+  ParallelTemperingMolecularDynamics simulation(remdReader);
+  ASSERT_EQ(simulation.systems.size(), 2uz);
+
+  TemporaryInput hotInput(methaneMonteCarloInput(350.0), "remd_reference_350", workspace.path());
+  InputReader hotReader(hotInput.path().filename().string());
+  const double expected = hotReader.systems[0].components[0].fugacityCoefficient.value();
+  const double cold = simulation.systems[0].components[0].fugacityCoefficient.value();
+  const double hot = simulation.systems[1].components[0].fugacityCoefficient.value();
+  EXPECT_GT(std::abs(hot - cold), 1.0e-6);
+  EXPECT_NEAR(hot, expected, 1.0e-12);
+
+  nlohmann::json mu = remd;
+  mu["Systems"][0].erase("ExternalPressure");
+  mu["Components"][0]["ChemicalPotential"] = -2500.0;
+  TemporaryInput muInput(mu, "remd_chemical_potential", workspace.path());
+  InputReader muReader(muInput.path().filename().string());
+  ParallelTemperingMolecularDynamics muSimulation(muReader);
+  const System& coldReplica = muSimulation.systems[0];
+  const System& hotReplica = muSimulation.systems[1];
+  const double kT0 = Units::KB * coldReplica.temperature;
+  const double kT1 = Units::KB * hotReplica.temperature;
+  const double muInternal = kT0 * std::log(coldReplica.pressure / kT0);
+  EXPECT_NEAR(hotReplica.pressure, kT1 * std::exp(muInternal / kT1), 1.0e-9 * hotReplica.pressure);
+}
+
 // "FugacityCoefficient" : 0 asks for the Peng-Robinson value, as documented; it used to be taken as a given
 // coefficient of zero, which sets the reservoir fugacity to zero.
 TEST(INPUT_READER, zero_fugacity_coefficient_asks_for_peng_robinson)
@@ -1803,7 +1961,8 @@ TEST(INPUT_READER, rejects_an_interval_of_zero_cycles)
 TEST(INPUT_READER, time_correlation_properties_refuse_the_moves_that_change_the_molecules_of_a_component)
 {
   TemporaryDirectory workspace = makeBoxMdWorkspace();
-  for (const char* keyword : {"SwapProbability", "CFCMC_CBMC_SwapProbability"})
+  // (the double bridging exchanges the chain ends of two molecules at the same number of molecules)
+  for (const char* keyword : {"SwapProbability", "CFCMC_CBMC_SwapProbability", "DoubleBridgingProbability"})
   {
     SCOPED_TRACE(keyword);
     nlohmann::json input = readNVTExample();
@@ -1823,4 +1982,67 @@ TEST(INPUT_READER, time_correlation_properties_refuse_the_moves_that_change_the_
       EXPECT_NE(std::string(error.what()).find("track molecules by their index"), std::string::npos) << error.what();
     }
   }
+}
+
+// A fractional molecule the chain does not walk has no place on a transition matrix over N alone: the energy
+// differences of the N steps were collected next to a molecule at whatever coupling it had.
+TEST(INPUT_READER_TMMC, rejects_a_widom_cfcmc_move_on_a_chain_over_n_alone)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Components"][0]["WidomProbability"] = 1.0;
+    TemporaryInput temporary(std::move(input), "widom_on_n_chain", workspace.path());
+    EXPECT_NO_THROW(InputReader(temporary.path().filename().string()));
+  }
+  for (const char* key : {"CFCMC_WidomProbability", "CFCMC_CBMC_WidomProbability"})
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Components"][0][key] = 1.0;
+    TemporaryInput temporary(std::move(input), "widom_cfcmc_on_n_chain", workspace.path());
+    EXPECT_THROW(InputReader(temporary.path().filename().string()), std::runtime_error) << key;
+  }
+}
+
+// The molecular-dynamics drivers make no lambda move: a CFCMC move left its fractional molecule partly coupled
+// for the whole run.
+TEST(INPUT_READER_MD, rejects_cfcmc_moves_whose_lambda_the_dynamics_does_not_walk)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  {
+    nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+    TemporaryInput temporary(std::move(input), "md_plain", workspace.path());
+    EXPECT_NO_THROW(InputReader(temporary.path().filename().string()));
+  }
+  for (const char* key : {"CFCMC_SwapProbability", "CFCMC_CBMC_SwapProbability", "CFCMC_WidomProbability"})
+  {
+    nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+    input["Components"][0][key] = 1.0;
+    TemporaryInput temporary(std::move(input), "md_cfcmc", workspace.path());
+    EXPECT_THROW(InputReader(temporary.path().filename().string()), std::runtime_error) << key;
+  }
+}
+
+// The polarizability of a pseudo atom is read from "polarizability" (the key read was the misspelt
+// "polarizibility" alone, which is still taken), and written to the JSON status.
+TEST(INPUT_READER, the_polarizability_of_a_pseudo_atom_is_read_under_its_own_name)
+{
+  TemporaryDirectory workspace;
+  nlohmann::json forceField = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+  forceField["PseudoAtoms"].push_back(forceField["PseudoAtoms"][0]);
+  forceField["PseudoAtoms"][1]["name"] = "second";
+  forceField["SelfInteractions"].push_back(forceField["SelfInteractions"][0]);
+  forceField["SelfInteractions"][1]["name"] = "second";
+  forceField["PseudoAtoms"][0]["polarizability"] = 1.5;
+  forceField["PseudoAtoms"][1]["polarizibility"] = 0.5;
+  workspace.write("force_field.json", forceField.dump(2));
+
+  const ForceField read = ForceField::readForceField(workspace.path().string(), "force_field.json").value();
+  ASSERT_EQ(read.pseudoAtoms.size(), 2uz);
+  EXPECT_GT(read.pseudoAtoms[0].polarizability, 0.0);
+  EXPECT_NEAR(read.pseudoAtoms[0].polarizability / read.pseudoAtoms[1].polarizability, 3.0, 1.0e-12);
+  const nlohmann::json status = read.jsonPseudoAtomStatus();
+  EXPECT_TRUE(status.dump().contains("polarizability"));
 }

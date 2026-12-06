@@ -58,6 +58,7 @@ import reactions;
 import cross_links;
 import polymer_links;
 import property_radical_waiting_times;
+import property_polymer_chains;
 import transition_matrix;
 import equation_of_states;
 import thermostat;
@@ -116,7 +117,7 @@ export struct System
          std::optional<bool> mbxCacheFrameworkField = {}, std::optional<bool> mbxReuseStateEnergy = {},
          std::optional<std::size_t> mbxCBMCBlockLength = {});
 
-  std::uint64_t versionNumber{6};
+  std::uint64_t versionNumber{7};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -424,6 +425,9 @@ export struct System
   /// Waiting times of the living radicals of a polymerization ('ComputeRadicalWaitingTimes'); the samples are
   /// added by the Polymerization driver at the reactions.
   std::optional<PropertyRadicalWaitingTimes> propertyRadicalWaitingTimes;
+  /// Size and shape of the chains of a polymerization per chain length ('ComputePolymerChains'); sampled by the
+  /// Polymerization driver.
+  std::optional<PropertyPolymerChains> propertyPolymerChains;
   std::optional<WriteLammpsData> writeLammpsData;
 
   std::optional<PropertyNumberOfMoleculesEvolution> propertyNumberOfMoleculesEvolution;
@@ -489,6 +493,11 @@ export struct System
   void addComponent(const Component&& component) noexcept(false);
 
   void createFrameworks();
+  /// Marks the pseudo atoms of the framework atoms as framework types (and no others), which selects the cut-off of
+  /// their pairs in ForceField::cutOffVDW: the shifts, switching constants and tail corrections then follow the
+  /// cut-off at which the pairs with the framework are truncated. Refuses a type that is both in the framework and
+  /// in a component when the framework and molecule cut-offs differ: one set of pair constants can not hold both.
+  void assignFrameworkPseudoAtoms();
   void createInitialMolecules(const std::vector<std::vector<double3>>& initialPositions);
 
   /**
@@ -559,6 +568,30 @@ export struct System
   /// Whether molecular dynamics conserves a total momentum that can be removed from the velocities (with its three
   /// degrees of freedom): more than one mobile entity, no lab-fixed framework atoms and no external field.
   [[nodiscard]] bool conservesCenterOfMassMomentum() const noexcept;
+
+  /// Sets the degrees of freedom to those of the mobile framework atoms and of the molecules present, as the
+  /// constructor and the insertions and deletions keep them, and passes them on to the thermostat when they
+  /// changed. For a system read from a restart file: its components are rebuilt on reading and may count
+  /// differently from the file (the distance constraints of FIXED bonds take degrees of freedom off that a file
+  /// of before them still has in its totals).
+  void reconcileDegreesOfFreedom();
+
+  /// The atomic velocities read next to the positions of a restart file ('"Velocities"' of 'RestartFileName'), per
+  /// component for the molecules read from that file, molecule after molecule [Angstrom/ps]. Molecular dynamics
+  /// starts from them (see 'applyInitialVelocities'); empty for a component without them.
+  std::vector<std::vector<double3>> initialVelocities{};
+
+  /// Gives the molecules read from the restart file the velocities read with them, after the velocities of all
+  /// molecules were drawn: molecules created next to them keep the drawn ones. The velocities are used once.
+  /// Returns whether any velocity was set. The group data and the Cartesian positions must be current.
+  bool applyInitialVelocities();
+
+  /// Throws when molecular dynamics cannot hold the FIXED terms of a component as constraints (see
+  /// 'Component::distanceConstraints'), or when constrained molecules meet something that needs the atomic virial,
+  /// which leaves the constraint forces out: atomic barostat coupling, the stress-fluctuation elastic constants.
+  void requireSupportedDynamicsConstraints() const;
+  /// The framework part of 'requireSupportedDynamicsConstraints' (also the limits of a hybrid MC trajectory).
+  void requireSupportedFrameworkDynamicsConstraints() const;
   /// Sets the translational centre-of-mass constraint of the system and its thermostat accordingly.
   void updateCenterOfMassConstraint() noexcept;
   void precomputeTotalGradients() noexcept;
@@ -584,6 +617,12 @@ export struct System
    */
   RunningEnergy crossLinkEnergyDifference(std::size_t selectedComponent, std::size_t selectedMolecule,
                                           std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms) const;
+
+  /// Whether the trial conformation 'trialAtoms' (the whole molecule, local atom order) of a cross-linked molecule
+  /// stands above the overlap criterion with an atom of another molecule, the pairs its links exclude passed by.
+  /// False for an unlinked molecule, whose moves test the wall in their pair sums.
+  bool crossLinkedMoleculeOverlaps(std::size_t selectedComponent, std::size_t selectedMolecule,
+                                   std::span<const Atom> trialAtoms) const;
 
   /// Cross-link energy of the current configuration (all links), in the given box.
   RunningEnergy computeCrossLinkEnergy(const SimulationBox& box, std::span<const Atom> moleculeAtoms) const;
@@ -665,14 +704,39 @@ export struct System
   /// own energy of the isolated molecule (there is no Fourier sum that adds to it), and with the methods without
   /// corrections the kernel does not depend on the scaling: the reference is the kernel at full coupling.
   /// Zero without charges and for rigid molecules.
+  ///
+  /// The finite-cutoff methods give a molecule a second energy of its own, the self term of its charges and the
+  /// completion of its excluded pairs ('isolatedChargeCorrectionEnergy'), which is there for a rigid molecule as
+  /// for a flexible one. The box adds it with the Fourier difference of the move, at the scaling of the atoms; the
+  /// isolated molecule has it at full coupling, and the conformations are drawn with it. So it is taken off here
+  /// at full coupling: left in the acceptance, every insertion against a fugacity was favoured by its Boltzmann
+  /// factor, and a rigid dipolar molecule in an empty box came to more than its ideal-gas density (water under
+  /// the Wolf method by 4 per cent at 500 K with the default damping, and by the cube of the damping beyond).
   [[nodiscard]] double intraCoulombScalingEnergy(std::span<const Atom> atoms) const
   {
     if (!forceField.useCharge) return 0.0;
     const double referenceScaling = forceField.usesEwaldFourier() ? 0.0 : 1.0;
     std::vector<Atom> reference(atoms.begin(), atoms.end());
     for (Atom& atom : reference) atom.scalingCoulomb = referenceScaling;
-    return intraCoulombRescaleDifference(atoms, reference).potentialEnergy();
+    return intraCoulombRescaleDifference(atoms, reference).potentialEnergy() - isolatedChargeCorrectionEnergy(atoms);
   }
+
+  /// The energy a finite-cutoff charge method gives the molecules in 'atoms' in isolation, at full coupling: the
+  /// self term of their charges and the completion of their excluded pairs
+  /// ('Interactions::isolatedRealSpaceChargeCorrectionEnergy'). It belongs to the ideal-gas molecule the fugacity
+  /// of an open ensemble refers to: the growth of the isolated molecule weighs it, the conformations of the
+  /// conventional moves are drawn with it, and a rigid molecule has its Boltzmann factor for an ideal-gas
+  /// Rosenbluth weight. Zero with the Ewald summation and without charges.
+  [[nodiscard]] double isolatedChargeCorrectionEnergy(std::span<const Atom> atoms) const;
+
+  /// The logarithm of the ideal-gas weight a finite-cutoff charge method gives a molecule of one conformation (a
+  /// rigid or single-site component) in this box, -beta 'isolatedChargeCorrectionEnergy': what an insertion into
+  /// the box divides by and a deletion multiplies by. Within one box it is the computed ideal-gas Rosenbluth
+  /// weight of such a component; the Gibbs transfers leave the ideal-gas weights out because they cancel between
+  /// the boxes, and this part does not cancel when the boxes have different Coulomb cut-offs (the default, an
+  /// automatic cut-off, follows each box). Zero for a flexible molecule, with the Ewald summation and without
+  /// charges.
+  [[nodiscard]] double logIsolatedChargeWeightOfRigidComponent(std::size_t componentId) const;
 
   /// The intramolecular Coulomb kernel energy of a conformation of component 'componentId' at full coupling minus
   /// its ideal-gas (bare) intramolecular Coulomb energy: the Ewald compensation -C q_A q_B erf(alpha r)/r summed over
@@ -954,9 +1018,10 @@ export struct System
   /// N -> N +/- 1 transition: refused and not recorded (the input reader refuses the mix up front). True when
   /// the matrix does not track the component.
   /// On an (N, lambda) chain such a swap is an integer jump (N, k) -> (N +/- 1, k), which that matrix cannot hold.
+  /// (A histogram without bins, as a default-constructed one, is no single bin: it has no bias to read.)
   [[nodiscard]] bool cfcmcSwapFitsTMMC(std::size_t componentId, const PropertyLambdaProbabilityHistogram& lambda) const
   {
-    return !tmmcTracks(componentId) || (lambda.numberOfSamplePoints <= 1uz && !tmmc.lambdaChain());
+    return !tmmcTracks(componentId) || (lambda.numberOfSamplePoints == 1uz && !tmmc.lambdaChain());
   }
   /// Whether the serial Gibbs CFCMC swaps (GibbsSwapCFCMC, GibbsSwapCBCFCMC) of 'componentId' fit the matrix: only
   /// when it does not track the component. One fractional molecule is shared by the two boxes, and the box that
@@ -1092,6 +1157,12 @@ export struct System
    * scaling, so it is shared as is. The running energies are not recomputed.
    */
   void copyInterpolationGridsFrom(const System& reference);
+  // Whether the grids of 'reference' tabulate the framework interaction of this system as well. They do not when
+  // a Van der Waals potential depends on the temperature (Feynman-Hibbs) and the two are at different
+  // temperatures: such a replica builds its own grids (createFrameworkInterpolationGrids).
+  bool canShareInterpolationGridsWith(const System& reference) const;
+  // The grids of a replica: copied from the reference when they can be shared, and its own otherwise.
+  void shareOrCreateInterpolationGrids(const System& reference, std::ostream& stream);
 
   /**
    * \brief Recomputes everything derived from the configuration after the atoms/molecules were
@@ -1145,19 +1216,251 @@ export struct System
   const std::span<const double3> spanElectricFieldOld(std::size_t selectedComponent,
                                                       std::size_t selectedMolecule) const;
 
+  /// Makes the framework and external-field interpolation grids carry gradients (tricubic instead of the default
+  /// polynomial scheme, whose gradient is zero) when a move that integrates or drifts along the forces is on: the
+  /// hybrid MC/MD move and the smart Monte Carlo moves. Called by every Monte Carlo driver before it builds the
+  /// grids: the drivers that did not left those moves without the forces of the framework.
+  void upgradeInterpolationSchemeForGradientMoves()
+  {
+    bool usesGradientMove = mc_moves_probabilities.getProbability(Move::Types::HybridMC) > 0.0 ||
+                            mc_moves_probabilities.getProbability(Move::Types::TranslationSmartMCAll) > 0.0 ||
+                            mc_moves_probabilities.getProbability(Move::Types::RotationSmartMCAll) > 0.0;
+    for (const Component& component : components)
+    {
+      usesGradientMove |= component.mc_moves_probabilities.getProbability(Move::Types::TranslationSmartMC) > 0.0 ||
+                          component.mc_moves_probabilities.getProbability(Move::Types::RotationSmartMC) > 0.0 ||
+                          component.mc_moves_probabilities.getProbability(Move::Types::TranslationRotationSmartMC) > 0.0;
+    }
+    // the force-based RDF takes the framework forces from the grids as well (precomputeTotalGradients): with the
+    // polynomial scheme they were zero for every gridded pseudo-atom
+    usesGradientMove |= propertyRadialDistributionFunction.has_value();
+    if (usesGradientMove &&
+        forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Polynomial)
+    {
+      forceField.settings.interpolationScheme = ForceFieldSettings::InterpolationScheme::Tricubic;
+    }
+  }
+
+  /// Why the molecular dynamics of this system can not integrate its molecules (nullopt when it can): an atom
+  /// without mass outside a rigid group. Inside a rigid group the force on such a site (the charge site of a
+  /// four-site water) goes to the centre of mass and the torque of the group. On its own it takes no kick, and
+  /// with an inverse mass of zero the distance constraints leave it where it is: it stays fixed in space while the
+  /// atoms bound to it are held at their distance from that point, its force is dropped, and its three degrees of
+  /// freedom still count for the temperature.
+  ///
+  /// The same holds for a body without any mass: a rigid molecule or a rigid group of massless sites only (its
+  /// velocity is drawn with, and kicked by, a division by its mass, and the infinite velocity spreads to every
+  /// pressure and energy of the system), and a mobile framework site without mass (never kicked, while counted with
+  /// three degrees of freedom).
+  std::optional<std::string> masslessFlexibleSiteReason() const
+  {
+    for (std::size_t componentId = 0; componentId != components.size(); ++componentId)
+    {
+      const Component& component = components[componentId];
+      if (component.rigid)
+      {
+        // (a massless probe that is defined but never present, as for Widom insertions, is not integrated)
+        const bool present = (componentId < numberOfMoleculesPerComponent.size() &&
+                              numberOfMoleculesPerComponent[componentId] > 0) ||
+                             component.swappable;
+        if (present && !(component.totalMass > 0.0))
+        {
+          return std::format("the rigid molecules of component '{}', which have no mass", component.name);
+        }
+        continue;
+      }
+      for (const auto& fragment : component.fragmentGraph.fragments)
+      {
+        if (fragment.isRigidBody() && !(fragment.mass > 0.0))
+        {
+          return std::format("a rigid group of component '{}', the atoms of which have no mass (put them in a "
+                             "rigid group with the atoms that carry them)",
+                             component.name);
+        }
+      }
+      for (std::size_t i = 0; i < component.atoms.size(); ++i)
+      {
+        if (component.rigidFragmentContaining(i).has_value()) continue;
+        if (!(component.atomMass(i, component.atoms[i]) > 0.0))
+        {
+          return std::format(
+              "atom {} of component '{}', which has no mass and is not part of a rigid group (put it in a rigid "
+              "group with the atoms that carry it, 'RigidBodies', or make the molecule rigid)",
+              i, component.name);
+        }
+      }
+    }
+    if (framework.has_value() && framework->hasMobileAtoms())
+    {
+      for (const FrameworkGroup& group : framework->groups)
+      {
+        if (group.isRigidBody() && !(group.mass > 0.0))
+        {
+          return std::format("a rigid group of framework '{}', the atoms of which have no mass", framework->name);
+        }
+      }
+      const std::span<const Atom> frameworkAtoms = spanOfFrameworkAtoms();
+      for (std::size_t i = 0; i < frameworkAtoms.size(); ++i)
+      {
+        if (!framework->isFlexibleAtom(i)) continue;
+        if (!(forceField.pseudoAtoms[static_cast<std::size_t>(frameworkAtoms[i].type)].mass > 0.0))
+        {
+          return std::format("atom {} of framework '{}', which is mobile and has no mass (fix it, or put it in a "
+                             "rigid group with the atoms that carry it)",
+                             i, framework->name);
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
+  /// Why the time-correlation properties of this system (MSD, VACF, end-to-end ACF) can not be sampled with its
+  /// Monte Carlo moves (nullopt when they can). They follow each molecule of a continuous trajectory by its index
+  /// within its component: an identity change or a reaction moves a molecule from one component to another, an
+  /// insertion or deletion renumbers the molecules, a CFCMC swap exchanges the fractional molecule with an integer
+  /// one, and a double bridging exchanges the chain ends of two molecules. With 'movesDuringSampling' (the Monte
+  /// Carlo drivers, whose moves are the trajectory) the MSD also refuses the moves that place a molecule at a random
+  /// position (a random translation, a reinsertion): its unwrapped trajectory jumps.
+  std::optional<std::string> timeCorrelationUnsupportedReason(bool movesDuringSampling) const
+  {
+    const bool timeCorrelation =
+        propertyMSD.has_value() || propertyVACF.has_value() || propertyEndToEndACF.has_value();
+    if (!timeCorrelation) return std::nullopt;
+    static constexpr std::array componentMoves{
+        Move::Types::IdentityChangeCBMC, Move::Types::IdentitySwitchCBMC, Move::Types::GibbsIdentityChangeCBMC,
+        Move::Types::Swap, Move::Types::SwapCBMC, Move::Types::SwapMultiTrialCBMC, Move::Types::SwapCFCMC,
+        Move::Types::SwapCBCFCMC, Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC,
+        Move::Types::GibbsSwapCFCMC, Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,
+        Move::Types::GibbsConventionalCBCFCMC, Move::Types::PairSwap, Move::Types::PairSwapCBMC,
+        Move::Types::PairSwapCFCMC, Move::Types::PairSwapCBCFCMC, Move::Types::GroupSwap, Move::Types::GroupSwapCBMC,
+        Move::Types::GroupSwapCFCMC, Move::Types::GroupSwapCBCFCMC, Move::Types::DoubleBridging};
+    static constexpr std::array teleportingMoves{Move::Types::RandomTranslation, Move::Types::ReinsertionCBMC,
+                                                 Move::Types::ReinsertionMultiTrialCBMC};
+    for (const Component& component : components)
+    {
+      if (std::ranges::any_of(componentMoves, [&](Move::Types move)
+                              { return component.mc_moves_probabilities.getProbability(move) > 0.0; }))
+      {
+        return std::format(
+            "MSD, VACF and end-to-end ACF are not supported with insertion, deletion, swap, identity-change or "
+            "double-bridging moves (component '{}'): they track molecules by their index within a component",
+            component.name);
+      }
+      if (movesDuringSampling && propertyMSD.has_value() &&
+          std::ranges::any_of(teleportingMoves, [&](Move::Types move)
+                              { return component.mc_moves_probabilities.getProbability(move) > 0.0; }))
+      {
+        return std::format(
+            "the Monte Carlo MSD is not supported with random-translation or reinsertion moves (component '{}'): "
+            "they place a molecule at a random position, a jump of the trajectory it samples",
+            component.name);
+      }
+    }
+    // A fractional molecule is counted in its component and so followed as one of its molecules, which it is
+    // not: uncoupled it moves through the others (ballistically in molecular dynamics), and the trajectory around
+    // it is that of a biased, partially coupled system (a pinned lambda, the Widom CFCMC moves).
+    for (std::size_t i = 0; i < components.size(); ++i)
+    {
+      if (i < numberOfFractionalMoleculesPerComponent.size() && numberOfFractionalMoleculesPerComponent[i] > 0)
+      {
+        return std::format(
+            "MSD, VACF and end-to-end ACF are not supported with fractional molecules (component '{}'): the "
+            "fractional molecule would be followed as a molecule of the ensemble",
+            components[i].name);
+      }
+    }
+    static constexpr std::array reactionMoves{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
+                                              Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC,
+                                              Move::Types::ReactionCBCFCMC};
+    if (std::ranges::any_of(reactionMoves,
+                            [&](Move::Types move) { return mc_moves_probabilities.getProbability(move) > 0.0; }))
+    {
+      return "MSD, VACF and end-to-end ACF are not supported with reaction moves: they track molecules by their "
+             "index within a component";
+    }
+    if (const std::optional<std::string> reason = timeCorrelationReplicaExchangeReason(
+            mc_moves_probabilities.getProbability(Move::Types::ParallelTempering) > 0.0))
+    {
+      return reason;
+    }
+    return std::nullopt;
+  }
+
+  /// Why the time-correlation properties can not be sampled when the configurations of the systems are exchanged
+  /// (nullopt when they can): the properties stay with the system, a state point, while the trajectory they follow
+  /// leaves for another one. An exchange is a jump of every position (and, in molecular dynamics, a rescaling of
+  /// every velocity) in the middle of the open correlation windows, and what is written as the MSD or VACF of one
+  /// temperature is a mixture over the trajectories of the whole ladder.
+  std::optional<std::string> timeCorrelationReplicaExchangeReason(bool exchanges) const
+  {
+    if (!exchanges || !(propertyMSD.has_value() || propertyVACF.has_value() || propertyEndToEndACF.has_value()))
+    {
+      return std::nullopt;
+    }
+    return "MSD, VACF and end-to-end ACF are not supported with replica exchange: the exchange of two configurations "
+           "is a jump of the trajectory these properties follow";
+  }
+
   /// Why a thermobarostat cannot deform the cell of this system (nullopt when it can): a lab-frozen framework keeps
   /// its atoms in place while its periodic images move with the cell, and the framework interpolation grids tabulate
-  /// the framework of the initial cell.
+  /// the framework of the initial cell. An automatic cut-off follows the cell, and so makes the energy a function of
+  /// the volume through the cut-off, a derivative that the virial leaves out (the barostat then samples another
+  /// density, and the conserved energy drifts): only the automatic Coulomb cut-off of an Ewald summation with
+  /// automatic parameters, whose energy does not depend on the cut-off within its precision, follows the cell.
   std::optional<std::string> thermobarostatUnsupportedReason() const
   {
-    if (!thermobarostat.has_value() || !framework.has_value()) return std::nullopt;
+    if (!thermobarostat.has_value()) return std::nullopt;
+    if (forceField.cutOffFrameworkVDWAutomatic || forceField.cutOffMoleculeVDWAutomatic)
+      return "a barostat with an automatic van der Waals cut-off (it would follow the cell); give 'CutOffVDW' a "
+             "value";
+    if (forceField.useCharge && forceField.cutOffCoulombAutomatic &&
+        !(forceField.chargeMethod == ForceField::ChargeMethod::Ewald && forceField.automaticEwald))
+      return "a barostat with an automatic Coulomb cut-off for a method other than Ewald with automatic parameters "
+             "(it would follow the cell); give 'CutOffCoulomb' a value";
+    if (!framework.has_value()) return std::nullopt;
     if (framework->rigid && !framework->isMixed())
       return "a barostat with a rigid framework (its atoms do not follow the cell); make the framework flexible";
+    // Fixed atoms of a mixed framework are lab-frozen: the cell would carry them along (an affine scaling of atoms
+    // whose mutual interactions are left out of the energy and the virial, and whose Fourier term is taken off
+    // without its real-space counterpart), as the variable-cell minimization refuses them
+    if (framework->numberOfFixedAtoms() > 0)
+      return "a barostat with a framework that has Fixed atoms (they do not follow the cell, and their mutual "
+             "interactions are not in the virial); make them flexible or a rigid group";
     if (!forceField.settings.gridPseudoAtomIndices.empty())
       return "a barostat with framework interpolation grids (tabulated for the initial cell); switch off "
              "'UseInterpolationGrids'";
     return std::nullopt;
   }
+
+  /// Why the thermostat and the barostat of this system do not make the ensemble it names (nullopt when they do).
+  /// The input reader builds them from the 'Ensemble', but the ensemble, the thermostat and the barostat can be set
+  /// apart from Python: an 'NVT' run without a thermostat integrates at constant energy, and one with a barostat
+  /// deforms the cell, while the canonical (or isobaric) averages and fluctuation formulas are applied.
+  std::optional<std::string> molecularDynamicsEnsembleMismatchReason() const
+  {
+    const std::string name = molecularDynamicsEnsembleName(molecularDynamicsEnsemble);
+    if (molecularDynamicsUsesThermostat(molecularDynamicsEnsemble) && !thermostat.has_value())
+      return std::format("the ensemble {} without a thermostat (it would run at constant energy); set one with "
+                         "'set_thermostat'",
+                         name);
+    const bool isotropic = molecularDynamicsUsesIsotropicBarostat(molecularDynamicsEnsemble);
+    const bool flexible = molecularDynamicsUsesFlexibleBarostat(molecularDynamicsEnsemble);
+    if ((isotropic || flexible) && !thermobarostat.has_value())
+      return std::format("the ensemble {} without a barostat (the volume would stay fixed); set one with "
+                         "'set_thermobarostat'",
+                         name);
+    if (!isotropic && !flexible && thermobarostat.has_value())
+      return std::format("the fixed-cell ensemble {} with a barostat (it would deform the cell)", name);
+    if (thermobarostat.has_value() && (isotropic != molecularDynamicsUsesIsotropicBarostat(thermobarostat->ensemble) ||
+                                       flexible != molecularDynamicsUsesFlexibleBarostat(thermobarostat->ensemble)))
+      return std::format("the ensemble {} with the barostat of the ensemble {}", name,
+                         molecularDynamicsEnsembleName(thermobarostat->ensemble));
+    return std::nullopt;
+  }
+
+  /// The linear momentum, the velocity of the centre of mass and the centre of mass of everything that moves: the
+  /// molecules, and the flexible atoms and rigid groups of a mobile framework (the status output).
+  std::tuple<double3, double3, double3> totalMomentumAndCenterOfMass() const;
 
   /// The points the ideal-gas pressure counts: the integer molecules and the mobile framework points (each flexible
   /// framework atom, and each rigid framework group as one), whose virial the excess pressure tensor holds as well.
@@ -1188,19 +1491,38 @@ export struct System
                            std::size_t(0), [](const std::size_t& acc, const std::size_t& b) { return acc + b; });
   }
 
-  // The biased-to-Boltzmann reweighting factor of a configuration removes the bias of every
-  // fractional molecule simultaneously. The biasing weight functions W_i(lambda_i) add in the
-  // exponent, so the per-configuration weight is exp(-sum_i W_i) = prod_i exp(-W_i), i.e. the
-  // product of the individual lambda weights (each weight() already equals exp(-W_i)). This
-  // reduces to a single term when only one fractional molecule is present; inactive lambda
-  // coordinates contribute exp(0) = 1 and drop out of the product.
+  // The weight of a configuration in the averages of the system: one where every fractional molecule is decoupled
+  // (lambda = 0), zero elsewhere, times 1 / V for every fractional slot the volume moves scale.
+  //
+  // The averages were taken over all lambda, with the bias removed (exp(-sum_i W_i), the product of the weights of
+  // the lambda histograms). That gives the unbiased expanded ensemble, whose integer molecules feel the fractional
+  // one: P(N, lambda) ~ (beta f)^N / N! Z(N) <exp(-beta dU_frac(lambda))>_N. It is the distribution asked for at
+  // lambda = 0 only, where the fractional molecule does not interact. Where the excess chemical potential is far
+  // below zero nearly all of the unbiased weight lies at lambda near one: the fractional molecule then sat on the
+  // best site with its full energy and virial in the averages, and was not counted as a molecule (a pore of one
+  // site reported an empty pore). At lambda = 0 the bias is a constant, and the samples there count alike.
+  //
+  // A volume move weighs every scaled centre of mass with a factor V, the fractional slots included
+  // ('numberOfScaledMolecules'): that is what the lambda path needs (the ratio of the ends is then <V W> / <V>, the
+  // identity of the isobaric ensemble). The configurations at lambda = 0 then carry one V too many per slot for the
+  // system of the integer molecules, which the factor 1 / V takes off where the volume changes.
+  //
+  // A lambda that is pinned (thermodynamic integration at one lambda) is the state point asked for and has no
+  // decoupled state to wait for: it counts with one. So does the lambda of an (N, lambda) transition-matrix chain,
+  // which keeps its own statistics. The parallel reaction move has fractional molecules of both sides, of which
+  // one side is always coupled: there the bias is removed as before.
   // The ion-pair and group CFCMC lambda coordinates live on the driving component of the pair/group
   // (see componentDrivesPairSwapLambda / componentDrivesGroupSwapLambda) and are included under the
-  // same gating as in sampleProperties(), so that every biased coordinate is unbiased exactly once.
+  // same gating as in sampleProperties().
   // Improving the accuracy of computing chemical potentials in CFCMC simulations
   // A. Rahbari, R. Hens, D. Dubbeldam, and T.J.H Vlugt
   // Mol. Phys.  117(23-24), 3493-3508, 2019
-  double weight() const
+  double weight() const { return decoupledWeight(nullptr) * fractionalSlotVolumeWeight(); }
+
+  /// The first factor of 'weight': whether every fractional molecule is decoupled, that of the lambda histogram
+  /// 'excluded' left aside (the lambda histogram of a fractional molecule and its dU/dlambda are sampled at every
+  /// lambda of their own, in the configurations where the others are decoupled).
+  double decoupledWeight(const PropertyLambdaProbabilityHistogram* excluded) const
   {
     double w = 1.0;
     for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
@@ -1210,34 +1532,42 @@ export struct System
       {
         continue;
       }
+      const auto factor = [&](const PropertyLambdaProbabilityHistogram& histogram)
+      {
+        if (&histogram == excluded) return 1.0;
+        if (component.fixedLambdaBin.has_value() && &component.fixedLambdaHistogram() == &histogram) return 1.0;
+        return histogram.currentBin == 0uz ? 1.0 : 0.0;
+      };
 
-      // the GC lambda bias is the active box's: the inactive box of a serial Gibbs swap holds a switched-off
-      // placeholder and is not reweighted by it
+      // the GC lambda is the active box's: the inactive box of a serial Gibbs swap holds a switched-off
+      // placeholder
       // (and only of a component that has a GC lambda coordinate at all, see usesGCLambda)
-      // (nor on an (N, lambda) chain, where the moves leave the bias of the GC histogram out, see
-      // tmmcOwnsGCLambda)
-      w *= (gcFractionalMoleculeIsActive(componentId) && usesGCLambda(componentId) && !tmmcOwnsGCLambda(componentId)
-                ? component.lambdaGC.weight()
-                : 1.0) *
-           // (of a component that has the conventional Gibbs CFCMC move only: the histogram of another holds no
-           // molecule)
-           (component.usesGibbsConventionalCFCMC() ? component.lambdaGibbs.weight() : 1.0);
-
+      // (nor on an (N, lambda) chain, see tmmcOwnsGCLambda)
+      if (gcFractionalMoleculeIsActive(componentId) && usesGCLambda(componentId) && !tmmcOwnsGCLambda(componentId))
+      {
+        w *= factor(component.lambdaGC);
+      }
+      // (of a component that has the conventional Gibbs CFCMC move only: the histogram of another holds no
+      // molecule)
+      if (component.usesGibbsConventionalCFCMC())
+      {
+        w *= factor(component.lambdaGibbs);
+      }
       if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
       {
-        w *= component.lambdaPairSwap.weight();
+        w *= factor(component.lambdaPairSwap);
       }
       if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC))
       {
-        w *= component.lambdaPairSwapCB.weight();
+        w *= factor(component.lambdaPairSwapCB);
       }
       if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCFCMC))
       {
-        w *= component.lambdaGroupSwap.weight();
+        w *= factor(component.lambdaGroupSwap);
       }
       if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCBCFCMC))
       {
-        w *= component.lambdaGroupSwapCB.weight();
+        w *= factor(component.lambdaGroupSwapCB);
       }
     }
 
@@ -1247,11 +1577,71 @@ export struct System
       {
         // (a reaction of the ReactionCBMC move among them has no fractional molecules and no lambda)
         if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
-        w *= activeReactionLambdaHistogram(reaction).weight();
+        const PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
+        if (&histogram == excluded) continue;
+        w *= reaction.isParallelRxCFC() ? histogram.weight() : (histogram.currentBin == 0uz ? 1.0 : 0.0);
       }
     }
 
     return w;
+  }
+
+  /// Whether the volume of the box changes during the run (a barostat or a volume move).
+  bool volumeFluctuates() const
+  {
+    return thermobarostat.has_value() || mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+           mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0 ||
+           mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
+  }
+
+  /// The second factor of 'weight': V^-k for the k fractional slots the volume moves scale with the box (every
+  /// record of 'moleculeData' that is no integer molecule, less the switched-off placeholders of the serial Gibbs
+  /// swap, as 'numberOfScaledMolecules' counts them). One at a fixed volume.
+  double fractionalSlotVolumeWeight() const
+  {
+    if (!volumeFluctuates()) return 1.0;
+    const std::size_t integerMolecules = std::accumulate(numberOfIntegerMoleculesPerComponent.begin(),
+                                                         numberOfIntegerMoleculesPerComponent.end(), std::size_t{0});
+    std::size_t slots = moleculeData.size() - std::min(moleculeData.size(), integerMolecules);
+    for (std::size_t componentId = 0; componentId < numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC.size();
+         ++componentId)
+    {
+      if (!containsTheFractionalMolecule(componentId))
+      {
+        slots -= std::min(slots, numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId]);
+      }
+    }
+    return std::pow(simulationBox.volume, -static_cast<double>(slots));
+  }
+
+  /// Whether the number of molecules of a component is fixed: no move exchanges it with a reservoir, another box
+  /// or another species. Its fugacity then follows from the density of one molecule more (the Widom insertions and
+  /// the Widom CFCMC lambda path add a molecule to N of them; see sampleProperties and PropertyWidom).
+  bool numberOfMoleculesIsFixed(std::size_t componentId) const
+  {
+    if (tmmc.doTMMC && tmmc.joint)
+    {
+      const auto& joint = *tmmc.joint;
+      const auto found = std::ranges::find(joint.componentIds, componentId);
+      if (found != joint.componentIds.end())
+      {
+        const auto dimension = static_cast<std::size_t>(found - joint.componentIds.begin());
+        if (joint.minMacrostate[dimension] == joint.maxMacrostate[dimension]) return true;
+      }
+    }
+    const MCMoveProbabilities& p = components[componentId].mc_moves_probabilities;
+    for (const Move::Types move :
+         {Move::Types::Swap, Move::Types::SwapCBMC, Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC,
+          Move::Types::SwapMultiTrialCBMC, Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapCFCMC,
+          Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsSwapMultiTrialCBMC, Move::Types::GibbsConventionalCFCMC,
+          Move::Types::GibbsConventionalCBCFCMC, Move::Types::PairSwap, Move::Types::PairSwapCBMC,
+          Move::Types::PairSwapCFCMC, Move::Types::PairSwapCBCFCMC, Move::Types::GroupSwap,
+          Move::Types::GroupSwapCBMC, Move::Types::GroupSwapCFCMC, Move::Types::GroupSwapCBCFCMC,
+          Move::Types::IdentityChangeCBMC, Move::Types::GibbsIdentityChangeCBMC})
+    {
+      if (p.getProbability(move) > 0.0) return false;
+    }
+    return reactions.list.empty();
   }
 
   /// Wang-Landau updates the GC lambda bias only while this box holds a real fractional molecule.
@@ -1310,6 +1700,14 @@ export struct System
   void rescaleMoveProbabilities();
   void determineSwappableComponents();
   void determineFractionalComponents();
+  /// A reason when a component enables a fractional-molecule move for which the system holds no fractional
+  /// molecule (the moves were switched on after the system was built), std::nullopt otherwise.
+  std::optional<std::string> missingFractionalMoleculeReason() const;
+  /// The components a move of the tables inserts or deletes (their own swaps, and the partners, satellites and
+  /// targets of the swaps of others).
+  std::vector<bool> swappableFromMoves() const;
+  /// Why the move tables no longer match the state derived from them at construction; empty when they do.
+  std::optional<std::string> staleMoveSetupReason() const;
   void createReactionFractionalMolecules();
   void createParallelReactionFractionalMolecules();
   void createSerialReactionFractionalMolecules();
@@ -1384,8 +1782,15 @@ export struct System
   /// lambda), and its weight exp(-bias) at zero for the whole production run.
   static void normalizeLambdaBiasFactors(std::span<System> systems) noexcept;
   void reactionLambdaWriteBiasingFiles(std::size_t systemId);
-  void reactionLambdaSampleProductionHistograms(std::size_t blockIndex, double weight) noexcept;
+  void reactionLambdaSampleProductionHistograms(std::size_t blockIndex) noexcept;
   void rescaleMolarFractions();
+  /// For each component the driver of the pair swap it is the partner ion of, if any.
+  static std::vector<std::optional<std::size_t>> pairSwapDriverOf(std::span<const Component> components);
+  /// ln(beta f) of each component with a 'ChemicalPotential'; both ions of a pair-swap salt carry the mean of theirs.
+  static std::vector<std::optional<double>> imposedLogFugacities(std::span<const Component> components, double beta);
+  /// Sets the mole fractions (and unit fugacity coefficients) of the components with a 'ChemicalPotential' at the
+  /// given temperature and returns the reservoir fugacity P = sum_i f_i in internal units (zero without one).
+  static double imposeChemicalPotentials(std::vector<Component>& components, double temperature);
   void computeComponentFluidProperties();
   void computeNumberOfPseudoAtoms();
   /// Rebuilds the scaling-dependent aggregates from the current molecule atoms: effectiveNumberOfPseudoAtomsVDW and
@@ -1689,7 +2094,11 @@ export struct System
    * forces (no intramolecular) into a scratch gradient buffer, then applies the atomic-to-molecular
    * virial correction. Does not mutate live AtomDynamics gradients used by MD.
    */
-  [[nodiscard]] std::pair<EnergyStatus, double3x3> computeMolecularPressure();
+  // 'symmetrize' averages the off-diagonal pairs of the tensor (the reported pressure and the symmetric cell
+  // modes). Without it the tensor is the derivative of the energy to the cell rate itself, element (row i, column
+  // j) for the rate that moves coordinate i along the arm j: its antisymmetric part holds the torques on the
+  // molecules, which the upper-triangular cell modes of the barostat have to see.
+  [[nodiscard]] std::pair<EnergyStatus, double3x3> computeMolecularPressure(bool symmetrize = true);
 
   /// True when the force-based RDF is enabled and should sample on this cycle.
   [[nodiscard]] bool forceBasedRDFSampleDue(std::size_t currentCycle) const;
@@ -1721,6 +2130,18 @@ export struct System
   void createExternalFieldInterpolationGrid(std::ostream& stream, std::size_t systemId);
   void createFrameworkInterpolationGrids(std::ostream& stream);
 
+  /// The number of blocks the averages of the system are kept in.
+  std::size_t numberOfBlocks() const { return averageEnergies.numberOfBlocks; }
+
+  /// Whether the system, its components and its reactions all keep their statistics in this number of blocks.
+  bool hasNumberOfBlocks(std::size_t numberOfBlocks) const;
+
+  /// Sizes the averages and the sampled properties of the system, of its components and of its reactions for
+  /// another number of blocks. What is not sized for it yet is made anew, without the samples taken so far; the
+  /// settings are kept. A driver has one number of blocks, and a sample of a later block written to statistics
+  /// of fewer blocks went past their end.
+  void setNumberOfBlocks(std::size_t numberOfBlocks);
+
   void setThermostat(const std::optional<Thermostat>& thermo);
   void setThermobarostat(const std::optional<Thermobarostat>& barostat);
 
@@ -1737,9 +2158,13 @@ export struct System
 
   void setPropertyConventionalRDF(const std::optional<PropertyConventionalRadialDistributionFunction>& rdf);
   void setPropertyRDF(const std::optional<PropertyRadialDistributionFunction>& rdf);
+  /// Sets the MD time step, also of the thermostat, the thermobarostat and the correlation functions that were set
+  /// up with the time step before (each keeps a copy of it).
+  void setTimeStep(double dt);
   void setPropertyMSD(const std::optional<PropertyMeanSquaredDisplacement>& msd);
   void setPropertyVACF(const std::optional<PropertyVelocityAutoCorrelationFunction>& vacf);
   void setPropertyRadicalWaitingTimes(const std::optional<PropertyRadicalWaitingTimes>& property);
+  void setPropertyPolymerChains(const std::optional<PropertyPolymerChains>& property);
 
   /// Creates the intra-molecular analyses requested by the components (their 'moleculePropertiesSettings',
   /// 'moleculeShapeSettings', 'moleculeBackboneSettings' and 'endToEndACFSettings'): the molecule-properties

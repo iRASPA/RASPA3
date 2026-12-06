@@ -187,8 +187,11 @@ void addBondedTerms(Topology &topology, TableRegistry &tables, const Potentials:
     {
       std::optional<std::string> class2 = bendClass2(bend);
       std::optional<std::string> bb = bondBond ? bondBondClass2(*bondBond) : std::optional<std::string>{};
-      std::optional<std::string> ba =
-          bondBend ? bondBendClass2(*bondBend, bend.parameters[1]) : std::optional<std::string>{};
+      // the two cross terms may name the bend from opposite ends: the orientation is that of the bond-bond term
+      // (below), and a bond-bend term named the other way has its two bonds exchanged
+      const bool bondBendReversed = bondBond && bondBend && bondBend->identifiers[0] != bondBond->identifiers[0];
+      std::optional<std::string> ba = bondBend ? bondBendClass2(*bondBend, bend.parameters[1], bondBendReversed)
+                                               : std::optional<std::string>{};
       if (class2.has_value() && (!bondBond || bb.has_value()) && (!bondBend || ba.has_value()))
       {
         // the cross term fixes the A-B-C orientation (r1 belongs to the first bond)
@@ -302,6 +305,14 @@ void addBondedTerms(Topology &topology, TableRegistry &tables, const Potentials:
   {
     for (const Term &term : improperTorsionTerms(improper))
     {
+      // a term that is left out is a warning of the export, not a comment in the coefficients alone (a FIXED or
+      // blocked term has no energy to leave out)
+      if (term.style == "zero" && !term.exact && improper.type != TorsionType::Fixed &&
+          improper.type != TorsionType::CVFFBlocked)
+      {
+        warning(std::format("improper torsion {}-{}-{}-{}: {}", improper.identifiers[0], improper.identifiers[1],
+                            improper.identifiers[2], improper.identifiers[3], term.note));
+      }
       const std::size_t type = topology.impropers.add(term);
       topology.improperList.push_back({type, ids2(improper.identifiers)});
     }
@@ -718,7 +729,8 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
                        std::span<const Molecule> moleculeData, const SimulationBox& simulationBox,
                        const ForceField& forceField, std::span<const std::size_t> numberOfIntegerMoleculesPerComponent,
                        const std::optional<Framework>& framework, ExportOptions options,
-                       const PolymerLinkTable* polymerLinks)
+                       const PolymerLinkTable* polymerLinks, std::span<const GroupState> groupData,
+                       std::span<const GroupState> frameworkGroupData)
 {
   if (atomTags.size() != atomData.size())
   {
@@ -727,10 +739,33 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
   // the LAMMPS atom id of the atom at storage index 'a': its persistent tag, one-based
   auto lammpsId = [&](std::size_t a) { return static_cast<std::size_t>(atomTags[a]) + 1; };
 
+  // a rigid body moves as one: v_i = v_com + omega x (r_i - r_com), with the body-frame angular velocity
+  // omega = (1/2) I^-1 vec(p^* q) of the quaternion momentum (as in the rotational kinetic energy) turned into the
+  // laboratory frame
+  auto bodyVelocity = [](const double3& velocity, const simd_quatd& orientation, const simd_quatd& orientationMomentum,
+                         const double3& centerOfMass, const double3& inverseInertia, const double3& position)
+  {
+    simd_quatd p = orientationMomentum;
+    p.r = -p.r;
+    const simd_quatd pq = p * orientation;
+    const double3 bodyAngularVelocity = 0.5 * double3(pq.ix, pq.iy, pq.iz) * inverseInertia;
+    const double3 angularVelocity = double3x3::buildRotationMatrixInverse(orientation) * bodyAngularVelocity;
+    return velocity + double3::cross(angularVelocity, position - centerOfMass);
+  };
+
   Topology topology{};
   topology.options = std::move(options);
   TableRegistry tables{};
 
+  // The files are written in 'units real'. Reduced units have no Angstrom, femtosecond or kcal/mol to be turned
+  // into: the conversion factors are all one, and the box and the positions came out 1e10 times their size next
+  // to sizes and cut-offs that were left as they were.
+  if (Units::unitSystem == Units::System::ReducedUnits)
+  {
+    throw std::runtime_error(
+        "LAMMPS export: the files are written in 'units real' (Angstrom, kcal/mol), which a system in reduced "
+        "units can not be converted to\n");
+  }
   const double toAngstrom = Units::LengthConversionFactor * 1e10;
   const double toAngstromPerFemtosecond = Units::VelocityConversionFactor * 1e-5;
 
@@ -805,13 +840,24 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
         entry.tableKeyword = std::format("P{}_{}", i + 1, j + 1);
         topology.tables.emplace_back(
             entry.tableKeyword,
-            pairTableBody(forceField, i, j, forceField.cutOffMoleculeVDW, entry.tableKeyword, topology.options.grid));
+            // (to the cut-off of the pair: a framework-molecule pair with its own cut-off was tabulated to that of
+            // the molecules)
+            pairTableBody(forceField, i, j, forceField.cutOffVDW(i, j), entry.tableKeyword, topology.options.grid));
       }
       topology.pairs.push_back(std::move(entry));
     }
   }
 
   // ---- atoms: wrapping helper -------------------------------------------------------------------------
+  // The LAMMPS box is the canonical cell of the lengths and angles (a along x, b in the xy-plane): a rotated cell
+  // (SimulationBox::rotated) carries its positions and velocities rotated into it, R = H_lammps H^-1; they were
+  // written as they were, in a box turned against them.
+  const double3x3 rotation =
+      simulationBox.rotated()
+          ? double3x3::fromCellParameters(simulationBox.lengthA, simulationBox.lengthB, simulationBox.lengthC,
+                                          simulationBox.angleAlpha, simulationBox.angleBeta, simulationBox.angleGamma) *
+                simulationBox.inverseCell
+          : double3x3::identity();
   auto makeAtom = [&](const Atom &atom, std::size_t id, std::size_t molecule, double3 velocity)
   {
     AtomEntry entry{};
@@ -824,9 +870,9 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
                      static_cast<std::int32_t>(std::floor(s.z))};
     const double3 shift = simulationBox.cell * double3{static_cast<double>(image.x), static_cast<double>(image.y),
                                                        static_cast<double>(image.z)};
-    entry.position = (atom.position - shift) * toAngstrom;
+    entry.position = (rotation * (atom.position - shift)) * toAngstrom;
     entry.image = image;
-    entry.velocity = velocity * toAngstromPerFemtosecond;
+    entry.velocity = (rotation * velocity) * toAngstromPerFemtosecond;
     return entry;
   };
 
@@ -839,6 +885,21 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
     ++moleculeId;
     std::vector<std::size_t> fragmentOfAtom(numberOfFrameworkAtoms, 0);
     std::vector<bool> fixedAtom(numberOfFrameworkAtoms, framework->rigid);
+    // the rigid group of an atom by its rank among the rigid groups (the order of 'frameworkGroupData')
+    std::vector<const FrameworkGroup*> rigidGroupOfAtom(numberOfFrameworkAtoms, nullptr);
+    std::vector<std::size_t> rigidRankOfAtom(numberOfFrameworkAtoms, 0);
+    std::size_t rigidRank = 0;
+    for (const FrameworkGroup& group : framework->groups)
+    {
+      if (!group.isRigidBody()) continue;
+      for (std::size_t a : group.atoms)
+      {
+        if (a >= numberOfFrameworkAtoms) continue;
+        rigidGroupOfAtom[a] = &group;
+        rigidRankOfAtom[a] = rigidRank;
+      }
+      ++rigidRank;
+    }
     if (!framework->groups.empty())
     {
       std::fill(fixedAtom.begin(), fixedAtom.end(), false);
@@ -857,7 +918,14 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
     }
     for (std::size_t a = 0; a < numberOfFrameworkAtoms && a < atomData.size(); ++a)
     {
-      const double3 velocity = (a < atomDynamics.size()) ? atomDynamics[a].velocity : double3{};
+      double3 velocity = (a < atomDynamics.size()) ? atomDynamics[a].velocity : double3{};
+      if (rigidGroupOfAtom[a] != nullptr && rigidRankOfAtom[a] < frameworkGroupData.size())
+      {
+        const GroupState& state = frameworkGroupData[rigidRankOfAtom[a]];
+        velocity = bodyVelocity(state.velocity, state.orientation, state.orientationMomentum,
+                                state.centerOfMassPosition, rigidGroupOfAtom[a]->inverseInertiaVector,
+                                atomData[a].position);
+      }
       AtomEntry entry = makeAtom(atomData[a], lammpsId(a), moleculeId, velocity);
       entry.fragment = fragmentOfAtom[a];
       entry.fixed = fixedAtom[a];
@@ -878,6 +946,9 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
   // atomData holds the framework first, then the components in order, each molecule contiguous.
   std::size_t cursor = numberOfFrameworkAtoms;
   std::size_t moleculeDataOffset = 0;
+  // the states of the rigid fragments of the semi-flexible molecules, in the order of the molecules (the fractional
+  // ones included; see System::initializeGroupData)
+  std::size_t groupCursor = 0;
   std::vector<ComponentSpecial> specials{};
   std::vector<std::pair<std::size_t, std::size_t>> exportedMolecules{};  // component index, first storage index
   // the LAMMPS atom id of every atom of the molecule span (0: not exported); the polymer overlay refers to these
@@ -893,6 +964,7 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
     // rigid-body fragments of the template
     std::vector<std::size_t> fragmentIndexOfAtom(atomsPerMolecule, std::numeric_limits<std::size_t>::max());
     std::size_t fragmentsPerMolecule = 0;
+    std::vector<const Fragment*> rigidFragments{};  // the rigid fragments of a semi-flexible molecule by their rank
     if (component.rigid && atomsPerMolecule >= 2)
     {
       std::fill(fragmentIndexOfAtom.begin(), fragmentIndexOfAtom.end(), 0uz);
@@ -903,6 +975,7 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
       for (const Fragment &fragment : component.fragmentGraph.fragments)
       {
         if (fragment.atoms.size() < 2) continue;
+        rigidFragments.push_back(&fragment);
         for (std::size_t a : fragment.atoms)
         {
           if (a < atomsPerMolecule) fragmentIndexOfAtom[a] = fragmentsPerMolecule;
@@ -941,24 +1014,38 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
         const std::size_t fragmentBase = topology.numberOfFragments;
         topology.numberOfFragments += fragmentsPerMolecule;
         const std::size_t moleculeIndex = moleculeDataOffset + localMolecule;
+        // The lever arm of a rigid fragment is taken about its centre of mass in the current atom positions, not
+        // the one stored in its state: Monte Carlo moves update the atoms only, so after a hybrid MC or smart MC
+        // move the stored state lags behind them and r - R_stored was no lever arm at all (in molecular dynamics
+        // the two agree).
+        std::vector<double3> fragmentCenters{};
+        if (component.isSemiFlexible() && groupCursor + rigidFragments.size() <= groupData.size())
+        {
+          const std::span<const Atom> moleculeAtoms = atomData.subspan(cursor, end - cursor);
+          fragmentCenters.reserve(rigidFragments.size());
+          for (const Fragment *fragment : rigidFragments)
+          {
+            fragmentCenters.push_back(fragment->deriveState(moleculeAtoms).centerOfMassPosition);
+          }
+        }
         for (std::size_t a = cursor; a < end; ++a)
         {
           const std::size_t local = a - cursor;
           double3 velocity{};
           if (component.rigid && moleculeIndex < moleculeData.size())
           {
-            // a rigid molecule moves as a body: v_i = v_com + omega x (r_i - r_com), with the body-frame angular
-            // velocity omega = (1/2) I^-1 vec(p^* q) of the quaternion momentum (as in the rotational kinetic
-            // energy) turned into the laboratory frame
             const Molecule& molecule = moleculeData[moleculeIndex];
-            simd_quatd p = molecule.orientationMomentum;
-            p.r = -p.r;
-            const simd_quatd pq = p * molecule.orientation;
-            const double3 bodyAngularVelocity = 0.5 * double3(pq.ix, pq.iy, pq.iz) * component.inverseInertiaVector;
-            const double3 angularVelocity =
-                double3x3::buildRotationMatrixInverse(molecule.orientation) * bodyAngularVelocity;
-            velocity = molecule.velocity +
-                       double3::cross(angularVelocity, atomData[a].position - molecule.centerOfMassPosition);
+            velocity = bodyVelocity(molecule.velocity, molecule.orientation, molecule.orientationMomentum,
+                                    molecule.centerOfMassPosition, component.inverseInertiaVector,
+                                    atomData[a].position);
+          }
+          else if (component.isSemiFlexible() && fragmentIndexOfAtom[local] < fragmentCenters.size())
+          {
+            const GroupState& state = groupData[groupCursor + fragmentIndexOfAtom[local]];
+            velocity = bodyVelocity(state.velocity, state.orientation, state.orientationMomentum,
+                                    fragmentCenters[fragmentIndexOfAtom[local]],
+                                    rigidFragments[fragmentIndexOfAtom[local]]->inverseInertiaVector,
+                                    atomData[a].position);
           }
           else if (a < atomDynamics.size())
           {
@@ -988,6 +1075,7 @@ Topology buildTopology(std::span<const Component> components, std::span<const At
         topology.warnings.push_back(std::format("{}: molecule {} has {} atoms instead of {}; skipped",
                                                 component.name, localMolecule, end - cursor, atomsPerMolecule));
       }
+      if (component.isSemiFlexible()) groupCursor += component.numberOfRigidFragments();
       cursor = end;
     }
     moleculeDataOffset += moleculesSeen;

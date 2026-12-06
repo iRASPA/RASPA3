@@ -267,3 +267,54 @@ TEST(blocking_spheres, among_the_bare_atoms_a_thin_wall_does_not_draw_a_sphere_a
     EXPECT_EQ(cover.roomyStandingOut, 0uz) << samples << " samples";
   }
 }
+
+
+// Three cages in a row, each shell cut where it enters a neighbour, so that the three cavities are one long pocket:
+// its far ends lie further from its centroid than the channel outside its middle does. The one sphere about the
+// centroid is capped at that channel and leaves the two end cavities open, and it was written as the measured
+// blocking of the pocket. A simulation is given the several spheres of the sampled route instead, which reach
+// the ends.
+TEST(blocking_spheres, a_pocket_longer_than_its_distance_to_the_channel_is_not_blocked_by_one_capped_sphere)
+{
+  const double edge = 24.0;
+  const double probe = 0.5;
+  const double shellRadius = 3.0;
+  const double atomRadius = 1.0;
+
+  Lattice chain;
+  chain.box = UnitCell(edge, edge, edge);
+  const std::vector<double3> centres = {double3(8.0, 12.0, 12.0), double3(12.0, 12.0, 12.0),
+                                        double3(16.0, 12.0, 12.0)};
+  for (std::size_t cage = 0; cage < centres.size(); ++cage)
+  {
+    for (const double3& position : fibonacciShell(centres[cage], shellRadius, 64))
+    {
+      bool insideAnother = false;
+      for (std::size_t other = 0; other < centres.size(); ++other)
+      {
+        if (other != cage && (position - centres[other]).length() < shellRadius - 1.0e-9) insideAnother = true;
+      }
+      if (!insideAnother) chain.add(position, atomRadius);
+    }
+  }
+
+  VoronoiBlockingSpheres blocking;
+  blocking.compute(chain.box, chain.fractionalPositions, chain.radii, probe, 200000uz);
+  EXPECT_FALSE(blocking.measured);
+  EXPECT_FALSE(blocking.fallbackReason.empty());
+  ASSERT_GT(blocking.spheres.size(), 1uz);
+
+  const auto blocked = [&](const double3& point)
+  {
+    return std::ranges::any_of(blocking.spheres, [&](const BlockingSphere& sphere)
+                               {
+                                 const double3 delta = chain.box.applyPeriodicBoundaryConditions(
+                                     point - chain.box.cell * sphere.centerFractional);
+                                 return delta.length() < sphere.radius;
+                               });
+  };
+  // the middle of every cavity, the two at the ends included, and no point of the channel outside
+  for (const double3& centre : centres) EXPECT_TRUE(blocked(centre)) << centre.x;
+  EXPECT_FALSE(blocked(double3(2.0, 2.0, 2.0)));
+  EXPECT_FALSE(blocked(double3(12.0, 12.0, 20.0)));
+}

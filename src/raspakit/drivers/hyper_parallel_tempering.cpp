@@ -31,6 +31,7 @@ import mc_moves;
 import mc_moves_cputime;
 import mc_moves_statistics;
 import mc_moves_parallel_tempering_swap;
+import system_preparation;
 import json;
 
 // The analysis-property writers (RDFs, density grid, histograms, molecule properties) gate
@@ -52,7 +53,8 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   if (system.propertyDensityGrid.has_value())
   {
     system.propertyDensityGrid->writeOutput(replicaId, system.simulationBox, system.forceField, system.framework,
-                                            system.components, cycle);
+                                            system.components, cycle,
+                                            system.spanOfFrameworkAtoms());
   }
   if (system.averageEnergyHistogram.has_value())
   {
@@ -66,6 +68,11 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   {
     system.propertyMoleculeProperties->writeOutput(replicaId, system.components, cycle);
   }
+  // (sampled with the other properties of the replica, and written by the parallel-tempering driver only)
+  if (system.propertyEndToEndACF.has_value())
+  {
+    system.propertyEndToEndACF->writeOutput(replicaId, system.components, cycle);
+  }
   if (system.propertyMoleculeShape.has_value())
   {
     system.propertyMoleculeShape->writeOutput(replicaId, system.components, cycle);
@@ -73,6 +80,11 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   if (system.propertyMoleculeBackbone.has_value())
   {
     system.propertyMoleculeBackbone->writeOutput(replicaId, system.components, cycle);
+  }
+  // sampled every cycle (System::sampleProperties) as in MonteCarlo, which writes it in writeSampledPropertiesMC
+  if (system.propertyMSD.has_value())
+  {
+    system.propertyMSD->writeOutput(replicaId, system.components, cycle);
   }
 }
 
@@ -146,7 +158,10 @@ HyperParallelTempering::HyperParallelTempering(InputReader& reader)
       {
         // A component without critical constants has no Peng-Robinson to take a coefficient from:
         // the one it was given (or the ideal gas's one) is kept, the same at every state point.
-        if (!EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
+        // A given coefficient is kept on a single state point, where it is unambiguous (as ParallelTMMC does on
+        // a single temperature).
+        if ((component.fugacityCoefficientGiven && numberOfReplicas == 1uz) ||
+            !EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
         {
           continue;
         }
@@ -158,14 +173,14 @@ HyperParallelTempering::HyperParallelTempering(InputReader& reader)
       // the log partition functions given as species, at the replica temperature
       for (Component& component : system.components) component.updateLnPartitionFunction(T);
 
-      // the CBMC ideal-gas conformation reservoirs are Boltzmann samples at the system temperature
-      system.buildConformationReservoirs();
-      // so is the recoil-growth openness reference (a no-op when recoil growth is off)
-      system.buildRecoilReferenceConformations();
-
       randoms.emplace_back(random.seed + replicaId + 1);
     }
   }
+
+  // what belongs to the temperature of each replica: the conformations of the isolated molecules, the ideal-gas
+  // Rosenbluth weight of a flexible molecule and the normalization that lets configurations with different molecule
+  // counts be exchanged between temperatures
+  Preparation::prepareReplicas(systems, {.ladderTemperatures = temperatures});
 
   stepsPerReplica.assign(numberOfReplicas, 0uz);
   swapAttemptsPerTemperaturePair.assign(numberOfTemperatures > 0uz ? numberOfTemperatures - 1uz : 0uz, 0uz);
@@ -188,6 +203,8 @@ void HyperParallelTempering::setup()
 {
   for (System& system : systems)
   {
+    if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))
+      throw std::runtime_error(std::format("HyperParallelTempering: {}\n", reason.value()));
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
   }
@@ -293,26 +310,34 @@ void HyperParallelTempering::setup()
       std::print(replicaStream, "{}", system.writeNumberOfPseudoAtoms());
     }
 
+    // a resume keeps the JSON of the start of the run (restored from the checkpoint)
+    if (!resumedFromBinaryRestart)
+    {
 #ifdef VERSION
-    replicaJsons[replicaId]["version"] = EXPAND_AND_QUOTE(VERSION);
+      replicaJsons[replicaId]["version"] = EXPAND_AND_QUOTE(VERSION);
 #endif
-    replicaJsons[replicaId]["seed"] = randoms[replicaId].seed;
-    replicaJsons[replicaId]["replicaId"] = replicaId;
-    replicaJsons[replicaId]["temperature"] = system.temperature;
-    replicaJsons[replicaId]["pressure"] = system.input_pressure;
-    replicaJsons[replicaId]["initialization"]["initialConditions"] = system.jsonSystemStatus();
-    replicaJsons[replicaId]["initialization"]["components"] = system.jsonComponentStatus();
+      replicaJsons[replicaId]["seed"] = randoms[replicaId].seed;
+      replicaJsons[replicaId]["replicaId"] = replicaId;
+      replicaJsons[replicaId]["temperature"] = system.temperature;
+      replicaJsons[replicaId]["pressure"] = system.input_pressure;
+      replicaJsons[replicaId]["initialization"]["initialConditions"] = system.jsonSystemStatus();
+      replicaJsons[replicaId]["initialization"]["components"] = system.jsonComponentStatus();
+    }
 
     std::ofstream replicaJson(replicaJsonFileNames[replicaId]);
     replicaJson << replicaJsons[replicaId].dump(4);
   }
 
   // interpolation grids are computed once and shared (copied) between the replicas
+  // (with gradients when a gradient-based move is on: the default polynomial scheme has none, and the hybrid
+  // and smart Monte Carlo moves ran without the forces of the framework)
+  for (System& system : systems) system.upgradeInterpolationSchemeForGradientMoves();
   systems.front().createExternalFieldInterpolationGrid(stream, 0);
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
   {
-    systems[replicaId].copyInterpolationGridsFrom(systems.front());
+    // (a replica whose temperature-dependent potential differs from that of the first builds its own)
+    systems[replicaId].shareOrCreateInterpolationGrids(systems.front(), stream);
   }
 }
 
@@ -559,9 +584,36 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
     std::flush(stream);
   }
 
+  // the stage wall time is added up to every checkpoint the barrier completion writes, so that a mid-stage or
+  // shutdown restart file holds the time spent so far (it was only added once the stage loop had returned)
+  std::chrono::steady_clock::time_point stageTimeMark = t1;
+  auto accumulateStageTime = [this, stage, &stageTimeMark]() noexcept
+  {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    switch (stage)
+    {
+      case SimulationStage::PreInitialization:
+        totalPreInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Initialization:
+        totalInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Equilibration:
+        totalEquilibrationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Production:
+        totalProductionSimulationTime += (now - stageTimeMark);
+        break;
+      default:
+        break;
+    }
+    totalSimulationTime += (now - stageTimeMark);
+    stageTimeMark = now;
+  };
+
   // one worker thread per replica; the barrier completion performs the swap sweeps and writes the
   // periodic binary restart file (all worker threads are parked, so the state is consistent)
-  auto onAllArrived = [this, stage, numberOfCycles]() noexcept
+  auto onAllArrived = [this, &accumulateStageTime, stage, numberOfCycles]() noexcept
   {
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
     if (parallelTemperingSwapEvery != 0uz && completedCycles % parallelTemperingSwapEvery == 0uz)
@@ -574,6 +626,7 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
         (completedCycles % writeBinaryRestartEvery == 0uz || completedCycles == numberOfCycles);
     if (binaryRestartDue || stopRequested)
     {
+      accumulateStageTime();
       writeBinaryRestartFile(completedCycles);
     }
     // all worker threads are parked on this barrier, so the checkpoint just written is a
@@ -658,8 +711,15 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
                   system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
                   freshPressureTime = std::chrono::steady_clock::now() - start;
                 }
-                // (the pressure is sampled in the cycles its tensor was computed for)
-                system.sampleProperties(replicaId, estimation.currentBin, cycle, false, freshPressure.has_value());
+                system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
+                // The pressure is sampled on the schedule, whose cycles the tensor is computed for. The tensor
+                // recomputed after an accepted swap is not a sample: taken as one, the pressure average held an
+                // extra sample for every accepted swap and none for a rejected one, a selection of the
+                // configurations by the outcome of the swap.
+                const bool scheduledPressureSample = cycle % 10uz == 0uz || cycle % printEvery == 0uz;
+                system.sampleProperties(replicaId, estimation.currentBin, cycle, false, scheduledPressureSample);
+                // the force-based RDF needs the full gradients, which the moves leave out: sampled as in MonteCarlo
+                if (system.forceBasedRDFSampleDue(cycle)) system.sampleForceBasedRDFWithFullGradients(cycle, estimation.currentBin);
 
                 // analysis-property files (RDFs, density grid, histograms, molecule properties);
                 // the writers gate on their own 'writeEvery'
@@ -669,8 +729,6 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
                 if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
                 {
                   const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
-
-                  system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
                   system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
                 }
               }
@@ -735,7 +793,12 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
               const bool binaryRestartDue =
                   writeBinaryRestartEvery != 0uz &&
                   ((cycle + 1uz) % writeBinaryRestartEvery == 0uz || cycle + 1uz == numberOfCycles);
-              if (swapDue || binaryRestartDue)
+              // and a fixed poll of a shutdown signal, the same cycles for every thread (a thread that went by the
+              // signal itself could reach the barrier alone): without swaps and restart files there was no
+              // synchronization in the whole stage, and SIGINT / SIGTERM went unanswered until its end
+              constexpr std::size_t shutdownPollEvery = 100uz;
+              const bool shutdownPollDue = (cycle + 1uz) % shutdownPollEvery == 0uz;
+              if (swapDue || binaryRestartDue || shutdownPollDue)
               {
                 if (replicaId == 0uz)
                 {
@@ -751,25 +814,7 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
 
   absoluteCycleOffset += numberOfCycles;
 
-  std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
-  switch (stage)
-  {
-    case SimulationStage::PreInitialization:
-      totalPreInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Initialization:
-      totalInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Equilibration:
-      totalEquilibrationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Production:
-      totalProductionSimulationTime += (t2 - t1);
-      break;
-    default:
-      break;
-  }
-  totalSimulationTime += (t2 - t1);
+  accumulateStageTime();
 }
 
 void HyperParallelTempering::output()
@@ -1012,10 +1057,17 @@ void HyperParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
                                                               system.components, system.usesMBX()));
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
     }
+    // (sampled every cycle like the other averages, and written by the Monte Carlo driver: they were left out here)
+    std::print(
+        replicaStream, "{}",
+        system.averageEnthalpiesOfAdsorption.writeAveragesStatistics(system.swappableComponents, system.components));
+    std::print(
+        replicaStream, "{}",
+        system.averagePartialMolarProperties.writeAveragesStatistics(system.swappableComponents, system.components));
     std::print(replicaStream, "{}",
                system.averageLoadings.writeAveragesStatistics(
                    system.components, system.frameworkMass(),
@@ -1059,6 +1111,11 @@ void HyperParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>
     replicaJsons[replicaId]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
+    // (as the text report of the driver and the JSON of the Monte Carlo driver)
+    replicaJsons[replicaId]["properties"]["averageEnthalpy"] =
+        system.averageEnthalpiesOfAdsorption.jsonAveragesStatistics(system.swappableComponents, system.components);
+    replicaJsons[replicaId]["properties"]["averagePartialMolarProperties"] =
+        system.averagePartialMolarProperties.jsonAveragesStatistics(system.swappableComponents, system.components);
 
     std::ofstream json(replicaJsonFileNames[replicaId]);
     json << replicaJsons[replicaId].dump(4);
@@ -1114,7 +1171,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const HyperP
   archive << hpt.swapAttemptsPerPressurePair;
   archive << hpt.swapAcceptedPerPressurePair;
 
-  // version 2: the fixed number of steps of a production cycle, per replica
+  // the fixed number of steps of a production cycle, per replica
   archive << static_cast<std::uint64_t>(hpt.productionCycleLengths.size());
   for (const ProductionCycleLength& cycleLength : hpt.productionCycleLengths)
   {
@@ -1129,6 +1186,11 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const HyperP
   archive << hpt.totalEquilibrationSimulationTime;
   archive << hpt.totalProductionSimulationTime;
   archive << hpt.totalSimulationTime;
+  // the output JSON of every replica, with the initial conditions of the start of the run: rebuilt on a resume, it
+  // held the state of the checkpoint under 'initialConditions'
+  std::vector<std::string> jsons;
+  for (const nlohmann::json& json : hpt.replicaJsons) jsons.push_back(json.dump());
+  archive << jsons;
 
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
@@ -1139,7 +1201,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, HyperParalle
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > hpt.versionNumber)
+  archive.preOfficialMerge = versionNumber == 2;
+  if (versionNumber > hpt.versionNumber && !archive.preOfficialMerge)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'HyperParallelTempering' at line {} in file {}\n",
@@ -1184,20 +1247,16 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, HyperParalle
   archive >> hpt.swapAttemptsPerPressurePair;
   archive >> hpt.swapAcceptedPerPressurePair;
 
-  // older restart files did not store it: a resumed production fixes its cycle lengths at its first cycle
+  std::uint64_t numberOfCycleLengths{0};
+  archive >> numberOfCycleLengths;
   hpt.productionCycleLengths.clear();
-  if (versionNumber >= 2)
+  hpt.productionCycleLengths.resize(numberOfCycleLengths);
+  for (ProductionCycleLength& cycleLength : hpt.productionCycleLengths)
   {
-    std::uint64_t numberOfCycleLengths{0};
-    archive >> numberOfCycleLengths;
-    hpt.productionCycleLengths.resize(numberOfCycleLengths);
-    for (ProductionCycleLength& cycleLength : hpt.productionCycleLengths)
-    {
-      archive >> cycleLength.moleculeCountSum;
-      archive >> cycleLength.numberOfSamples;
-      archive >> cycleLength.stepsPerCycle;
-      archive >> cycleLength.fixed;
-    }
+    archive >> cycleLength.moleculeCountSum;
+    archive >> cycleLength.numberOfSamples;
+    archive >> cycleLength.stepsPerCycle;
+    archive >> cycleLength.fixed;
   }
 
   archive >> hpt.totalPreInitializationSimulationTime;
@@ -1205,6 +1264,13 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, HyperParalle
   archive >> hpt.totalEquilibrationSimulationTime;
   archive >> hpt.totalProductionSimulationTime;
   archive >> hpt.totalSimulationTime;
+  if (!archive.preOfficialMerge)
+  {
+    std::vector<std::string> jsons;
+    archive >> jsons;
+    hpt.replicaJsons.clear();
+    for (const std::string& json : jsons) hpt.replicaJsons.push_back(nlohmann::json::parse(json));
+  }
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

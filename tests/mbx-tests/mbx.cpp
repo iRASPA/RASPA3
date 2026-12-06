@@ -60,6 +60,8 @@ nlohmann::json energyTermsInput()
 {
   nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
   input["SimulationType"] = "MonteCarlo";
+  // MC reinsertion generates a new position; the shared MD fixture requests a trajectory MSD.
+  input["Systems"][0]["ComputeMSD"] = false;
   input["Components"][0]["CreateNumberOfMolecules"] = 1;
   return input;
 }
@@ -275,7 +277,7 @@ TEST(run_control, Test_write_restart_every_parser_and_driver_propagation)
 
   SimulationSchedule schedule;
   schedule.writeRestartEvery = 23;
-  MonteCarlo scheduledMonteCarlo(schedule, {}, 42uz, 5, false);
+  MonteCarlo scheduledMonteCarlo(schedule, configuredMonteCarlo.systems, 42uz, configuredReader.numberOfBlocks, false);
   EXPECT_EQ(23uz, scheduledMonteCarlo.writeRestartEvery);
 
   TemporaryDirectory archiveWorkspace;

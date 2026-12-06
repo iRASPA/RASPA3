@@ -60,6 +60,25 @@ void MCMoveStatistics::optimizeMCMoves()
   }
 }
 
+void MCMoveStatistics::countPairedMovesOnce(std::initializer_list<Move::Types> moves)
+{
+  for (const Move::Types move : moves)
+  {
+    std::visit(
+        [](auto&& s)
+        {
+          s.allCounts /= 2uz;
+          s.counts = 0.5 * s.counts;
+          s.constructed = 0.5 * s.constructed;
+          s.accepted = 0.5 * s.accepted;
+          s.totalCounts = 0.5 * s.totalCounts;
+          s.totalConstructed = 0.5 * s.totalConstructed;
+          s.totalAccepted = 0.5 * s.totalAccepted;
+        },
+        stats[std::to_underlying(move)]);
+  }
+}
+
 void MCMoveStatistics::addAllCounts(const Move::Types& move)
 {
   std::visit([](auto&& s){ s.allCounts += 1; }, stats[std::to_underlying(move)]);

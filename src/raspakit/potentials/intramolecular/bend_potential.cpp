@@ -240,26 +240,37 @@ static double sampleBendAngleRejection(const Potentials::PotentialTag &tag, Rand
                                        EnergyFunction energy)
 {
   // the envelope depends on the potential and the temperature only: estimated once per thread
-  const double envelope = Potentials::cachedEnvelope(
+  // (as a logarithm, like the bond sampler: an attractive bend some seven hundred kT deep has a Boltzmann factor
+  // at its minimum that a double does not hold, which made the envelope infinite, rejected every finite
+  // proposal and accepted inf/inf)
+  const double logEnvelope = Potentials::cachedEnvelope(
       tag, beta, 0.0, std::numbers::pi,
       [&]
       {
         constexpr std::size_t numberOfGridPoints = 1024;
-        double maximum = 0.0;
+        double maximum = -std::numeric_limits<double>::max();
         for (std::size_t i = 0; i != numberOfGridPoints; ++i)
         {
           double t = std::numbers::pi * (static_cast<double>(i) + 0.5) / static_cast<double>(numberOfGridPoints);
-          maximum = std::max(maximum, std::sin(t) * std::exp(-beta * energy(t)));
+          maximum = std::max(maximum, std::log(std::sin(t)) - beta * energy(t));
         }
-        return 1.1 * maximum;
+        return std::log(1.1) + maximum;
       });
 
-  double theta, density;
-  do
+  // the same draws as before: one uniform for the angle and one for the acceptance per trial
+  double theta;
+  for (;;)
   {
     theta = std::numbers::pi * random.uniform();
-    density = std::sin(theta) * std::exp(-beta * energy(theta));
-  } while (random.uniform() > density / envelope);
+    const double sinTheta = std::sin(theta);
+    const double uniform = random.uniform();
+    if (!(sinTheta > 0.0)) continue;  // zero density at the pole
+    // an angle of zero density (an infinite energy) is never accepted, also not by a uniform draw of exactly zero,
+    // whose logarithm would compare equal to the logarithm of that density
+    const double logDensity = std::log(sinTheta) - beta * energy(theta);
+    if (!(logDensity > -std::numeric_limits<double>::max())) continue;
+    if (!(uniform > 0.0) || std::log(uniform) <= logDensity - logEnvelope) break;
+  }
   return theta;
 }
 
@@ -285,8 +296,10 @@ double BendPotential::generateBendAngle(RandomNumber &random, double beta) const
       // to (0, pi), accepted with the sin(theta) solid-angle Jacobian (a valid envelope: sin <= 1).
       // Soft or zero-strength bends (sigma not well below pi, where Gaussian proposals rarely land
       // inside the interval; for k = 0 never) use the generic grid-envelope sampler instead.
-      sigma = std::sqrt(1.0 / (beta * parameters[0]));
-      if (!(sigma < 1.0))
+      // (a term of no strength has no width: taken through the soft branch on its strength, not on a
+      // comparison with the infinity of 1/0, which the finite-math build may fold away)
+      sigma = (parameters[0] > 0.0) ? std::sqrt(1.0 / (beta * parameters[0])) : 0.0;
+      if (!(parameters[0] > 0.0) || !(sigma < 1.0))
       {
         return sampleBendAngleRejection(tag, random, beta,
             [&](double t) { return 0.5 * parameters[0] * (t - parameters[1]) * (t - parameters[1]); });
@@ -374,7 +387,13 @@ double BendPotential::logBoltzmannConeNormalization(double beta) const
   {
     case BendType::Fixed:
     case BendType::Rigid:
-      return std::log(2.0 * std::numbers::pi * std::sin(parameters[0]));
+    {
+      // a fixed angle of 0 or 180 degrees is a single direction, not a cone: no measure and no factor (the
+      // logarithm of sin was minus infinity at 0, and -34.8, the rounding of sin(pi), for a linear bend)
+      const double sine = std::sin(parameters[0]);
+      if (!(sine > 1.0e-12)) return 0.0;
+      return std::log(2.0 * std::numbers::pi * sine);
+    }
     default:
       break;
   }
@@ -389,14 +408,24 @@ double BendPotential::logBoltzmannConeNormalization(double beta) const
   const double3 posA{1.0, 0.0, 0.0};
   const double3 posB{0.0, 0.0, 0.0};
   const double h = std::numbers::pi / static_cast<double>(numberOfGridPoints);
-  double integral = 0.0;
+  // summed with the largest exponent taken out (as for the bond): the Boltzmann factor at the bottom of a deep
+  // well is beyond a double, and the logarithm of the integral is not
+  std::vector<double> exponents(numberOfGridPoints);
+  double largest = -std::numeric_limits<double>::max();
   for (std::size_t i = 0; i != numberOfGridPoints; ++i)
   {
     const double theta = (static_cast<double>(i) + 0.5) * h;
     const double3 posC{std::cos(theta), std::sin(theta), 0.0};
-    integral += std::sin(theta) * std::exp(-beta * calculateEnergy(posA, posB, posC, std::nullopt));
+    exponents[i] = -beta * calculateEnergy(posA, posB, posC, std::nullopt);
+    largest = std::max(largest, exponents[i]);
   }
-  const double result = std::log(2.0 * std::numbers::pi * integral * h);
+  double integral = 0.0;
+  for (std::size_t i = 0; i != numberOfGridPoints; ++i)
+  {
+    const double theta = (static_cast<double>(i) + 0.5) * h;
+    integral += std::sin(theta) * std::exp(exponents[i] - largest);
+  }
+  const double result = std::log(2.0 * std::numbers::pi * integral * h) + largest;
 
   cache[key] = result;
   return result;

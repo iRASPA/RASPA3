@@ -33,6 +33,8 @@ import property_widom;
 import property_simulationbox;
 import property_energy;
 import mc_moves;
+import system_preparation;
+import ideal_gas_reference;
 import mc_moves_hybridmc;
 import mc_moves_probabilities;
 import mc_moves_cputime;
@@ -70,6 +72,7 @@ MonteCarlo::MonteCarlo(InputReader& reader) noexcept
       outputJsons(systems.size()),
       estimation(reader.numberOfBlocks, reader.numberOfProductionCycles)
 {
+  mbxBlockClock.wasteRecycling.enabled = reader.mbxBlockWasteRecycling.value_or(false);
 }
 
 MonteCarlo::MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
@@ -89,6 +92,8 @@ MonteCarlo::MonteCarlo(const SimulationSchedule &schedule, const std::vector<Sys
       outputJsons(systems.size()),
       estimation(numberOfBlocks, schedule.numberOfProductionCycles)
 {
+  // every stage reads the components of the first system
+  if (this->systems.empty()) throw std::invalid_argument("MonteCarlo: no systems given\n");
   // the block of a sample comes from 'estimation': the systems must hold as many blocks of averages
   for (const System& system : this->systems)
   {
@@ -101,6 +106,15 @@ MonteCarlo::MonteCarlo(const SimulationSchedule &schedule, const std::vector<Sys
   }
 }
 
+// the phases write to the streams that 'setup' opens: called before it they indexed an empty vector
+static void requireOpenedOutput(bool outputToFiles, std::size_t numberOfStreams, std::size_t numberOfSystems)
+{
+  if (outputToFiles && numberOfStreams < numberOfSystems)
+  {
+    throw std::runtime_error("[Monte Carlo]: output not opened, did you forget to call 'setup'?\n");
+  }
+}
+
 System& MonteCarlo::randomSystem()
 {
   return systems[std::size_t(random.uniform() * static_cast<double>(systems.size()))];
@@ -108,6 +122,8 @@ System& MonteCarlo::randomSystem()
 
 void MonteCarlo::run()
 {
+  if (mbxBlockClock.wasteRecycling.enabled && (systems.empty() || !configuredGrandBlockLength(systems.front())))
+    throw std::invalid_argument("MBXBlockWasteRecycling requires a positive MBXCBMCBlockLength");
   for (const System& system : systems) system.validateMBXMonteCarloConfiguration();
   if (!systems.empty() && (mbxBlockClock.candidate || configuredGrandBlockLength(systems.front())))
     validateGrandBlock(systems);
@@ -144,6 +160,81 @@ continueProductionStage:
 
 void MonteCarlo::setup()
 {
+  // The input reader refuses these; a set of systems put together in code reaches the driver without the checks.
+  // The Gibbs moves pair a system with a neighbour in the list (see randomPairAdjacentIntegers): with one system
+  // the pair is that system twice. The volume moves scale the molecules and leave every framework atom in place.
+  for (std::size_t i = 0uz; i < systems.size(); ++i)
+  {
+    const System& system = systems[i];
+    const bool volumeExchange = system.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
+    const bool transfer = std::ranges::any_of(
+        system.components,
+        [](const Component& component)
+        {
+          return std::ranges::any_of(
+              std::array{Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC, Move::Types::GibbsSwapCFCMC,
+                         Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,
+                         Move::Types::GibbsConventionalCBCFCMC, Move::Types::GibbsIdentityChangeCBMC},
+              [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+        });
+    if ((volumeExchange || transfer) && systems.size() < 2uz)
+    {
+      throw std::runtime_error(
+          std::format("[Monte Carlo]: system {} enables a Gibbs move, which needs a second system\n", i));
+    }
+    if (system.framework.has_value() &&
+        (system.mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+         system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0))
+    {
+      throw std::runtime_error(
+          std::format("[Monte Carlo]: system {} has a framework, which the volume move would not scale\n", i));
+    }
+    // the MSD, VACF and end-to-end ACF follow the molecules by their index within a component (as the input reader)
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
+    {
+      throw std::runtime_error(std::format("[Monte Carlo]: system {}: {}\n", i, reason.value()));
+    }
+    if (volumeExchange)
+    {
+      for (std::size_t j : {i - 1uz, i + 1uz})
+      {
+        if (j >= systems.size()) continue;
+        if (system.framework.has_value() || systems[j].framework.has_value())
+        {
+          throw std::runtime_error(std::format(
+              "[Monte Carlo]: the Gibbs volume move of system {} would scale a framework (systems {} and {})\n", i, i,
+              j));
+        }
+      }
+    }
+  }
+  // The Gibbs CFCMC moves index the fractional molecule of a component in both boxes of a pair, and every system is
+  // paired with its neighbours: a box without the slot (the move not enabled on that component there) was indexed
+  // out of bounds, and without the slot in the first box, where the serial swap starts its active fractional
+  // molecule, no box held it.
+  for (const auto& [slots, name] :
+       {std::pair{&System::numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC, "serial Gibbs CFCMC swap"},
+        std::pair{&System::numberOfGibbsFractionalMoleculesPerComponent_CFCMC, "conventional Gibbs CFCMC move"}})
+  {
+    for (std::size_t i = 0uz; i < systems.size(); ++i)
+    {
+      const std::vector<std::size_t>& slotsOfSystem = systems[i].*slots;
+      for (std::size_t componentId = 0uz; componentId < slotsOfSystem.size(); ++componentId)
+      {
+        if (slotsOfSystem[componentId] == 0uz) continue;
+        for (std::size_t j = 0uz; j < systems.size(); ++j)
+        {
+          const std::vector<std::size_t>& slotsOfOther = systems[j].*slots;
+          if (componentId < slotsOfOther.size() && slotsOfOther[componentId] > 0uz) continue;
+          throw std::runtime_error(std::format(
+              "[Monte Carlo]: component {} is transferred by the {} in system {} but not in system {}; the move "
+              "needs its fractional molecule in every box it pairs\n",
+              componentId, name, i, j));
+        }
+      }
+    }
+  }
+
   // this case only happens at first run, not when using a binary-restart file
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -185,26 +276,34 @@ void MonteCarlo::setup()
       system.runningEnergies = system.computeTotalEnergies();
     }
 
-    // if a gradient-based move is on (MC/MD hybrid or translation/rotation smart MC), make sure that the
-    // interpolation method includes gradients
-    bool usesGradientMove = system.mc_moves_probabilities.getProbability(Move::Types::HybridMC) > 0.0 ||
-                            system.mc_moves_probabilities.getProbability(Move::Types::TranslationSmartMCAll) > 0.0 ||
-                            system.mc_moves_probabilities.getProbability(Move::Types::RotationSmartMCAll) > 0.0;
-    for (const Component& component : system.components)
-    {
-      usesGradientMove |=
-          component.mc_moves_probabilities.getProbability(Move::Types::TranslationSmartMC) > 0.0 ||
-          component.mc_moves_probabilities.getProbability(Move::Types::RotationSmartMC) > 0.0 ||
-          component.mc_moves_probabilities.getProbability(Move::Types::TranslationRotationSmartMC) > 0.0;
-    }
-    if (usesGradientMove &&
-        system.forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Polynomial)
-    {
-      system.forceField.settings.interpolationScheme = ForceFieldSettings::InterpolationScheme::Tricubic;
-    }
+    // a gradient-based move (MC/MD hybrid, smart MC) needs an interpolation method with gradients
+    system.upgradeInterpolationSchemeForGradientMoves();
 
     ++system_id;
   }
+
+  // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
+  // that are inserted, deleted or probed with configurational bias and were given none
+  // Systems that exchange their configurations by the parallel-tempering move are replicas of one system: across
+  // temperatures the swap of a flexible molecule that is inserted and deleted needs the ratio of its configuration
+  // integrals, which the replica drivers prepare and this one did not. Without it the swap refuses every such pair,
+  // and the move was a silent no-op (nothing constructed, nothing accepted).
+  const bool temperingSwaps =
+      systems.size() > 1uz &&
+      std::ranges::any_of(systems,
+                          [](const System& system)
+                          { return system.mc_moves_probabilities.getProbability(Move::Types::ParallelTempering) > 0.0; }) &&
+      std::ranges::all_of(systems, [&](const System& system)
+                          { return system.components.size() == systems.front().components.size(); });
+  if (temperingSwaps)
+  {
+    Preparation::prepareIdealGasReferences(systems);
+  }
+  else
+  {
+    Preparation::prepareSystems(systems);
+  }
+
   if (outputToFiles)
   {
     createOutputFiles();
@@ -218,6 +317,7 @@ void MonteCarlo::tearDown()
 {
   if (outputToFiles)
   {
+    requireOpenedOutput(outputToFiles, streams.size(), systems.size());
     output();
     for (const System& system : systems) system.flushEnergyTermsLog();
   }
@@ -230,6 +330,9 @@ void MonteCarlo::createOutputFiles()
   const std::ios::openmode mode =
       (simulationStage != SimulationStage::Uninitialized) ? std::ios::app : std::ios::out;
 
+  // a second call (a restart after setup) replaces the streams: appended ones were never indexed
+  streams.clear();
+  outputJsonFileNames.clear();
   std::filesystem::create_directories("output");
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -250,7 +353,7 @@ void MonteCarlo::checkpointIfDue(std::size_t currentCycle)
 {
   const bool finalPendingBlock = simulationStage == SimulationStage::Production &&
                                  currentCycle + 1 == numberOfProductionCycles && mbxBlockClock.candidate.has_value();
-  if (outputToFiles && writeBinaryRestartEvery && (currentCycle % writeBinaryRestartEvery == 0uz || finalPendingBlock))
+  if (outputToFiles && writeBinaryRestartEvery && ((currentCycle + 1uz) % writeBinaryRestartEvery == 0uz || finalPendingBlock))
   {
     writeBinaryRestartFile(*this);
   }
@@ -578,7 +681,7 @@ void MonteCarlo::preInitialize(std::function<void()> call_back_function, std::si
 
     for (std::size_t system_id{0}; System& system : systems)
     {
-      system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
+      if (outputToFiles) system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
 
       ++system_id;
     }
@@ -691,7 +794,7 @@ void MonteCarlo::initialize(std::function<void()> call_back_function, std::size_
 
     for (std::size_t system_id{0}; System& system : systems)
     {
-      system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
+      if (outputToFiles) system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
 
       ++system_id;
     }
@@ -723,6 +826,7 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
 {
   std::chrono::steady_clock::time_point t1, t2;
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Equilibration) goto continueEquilibrationStage;
   simulationStage = SimulationStage::Equilibration;
   productionCycleLength.clear();
@@ -853,7 +957,7 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
 
     for (std::size_t system_id{0}; System& system : systems)
     {
-      system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
+      if (outputToFiles) system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
 
       ++system_id;
     }
@@ -948,6 +1052,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
 {
   std::chrono::steady_clock::time_point t1, t2;
 
+  requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
   simulationStage = SimulationStage::Production;
 
@@ -1067,14 +1172,14 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
 
     for (std::size_t system_id{0}; System& system : systems)
     {
-      system.writeSampledPropertiesMC(system_id, currentCycle);
+      if (outputToFiles) system.writeSampledPropertiesMC(system_id, currentCycle);
 
       ++system_id;
     }
 
     for (std::size_t system_id{0}; System& system : systems)
     {
-      system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
+      if (outputToFiles) system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
 
       ++system_id;
     }
@@ -1145,7 +1250,9 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
       std::print(stream, "{}", system.writeProductionStatusReportMC(status_line));
       std::flush(stream);
 
-      system.writeSampledPropertiesMC(system_id, currentCycle);
+      // (cycle 0 passes the 'writeEvery' gate of every writer: with the number of the last cycle the final state
+      // was written only when the number of production cycles was a multiple of each 'writeEvery')
+      system.writeSampledPropertiesMC(system_id, 0uz);
       system.writePropertiesEvolution(system_id, absoluteCurrentCycle, true);
 
       ++system_id;
@@ -1166,6 +1273,9 @@ void MonteCarlo::output()
       countTotal += component.mc_moves_statistics;
     }
   }
+  // (booked on both of its systems, and so in these sums twice)
+  total.countPairedMovesOnce({Move::Types::GibbsVolume});
+  countTotal.countPairedMovesOnce({Move::Types::GibbsVolume});
 
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -1223,7 +1333,7 @@ void MonteCarlo::output()
         system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components,
                                                      system.usesMBX()));
 
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
     }
@@ -1247,6 +1357,20 @@ void MonteCarlo::output()
           {"selectedMoves", numberOfSteps}, {"completedBlocks", mbxBlockClock.completed},
           {"pendingAttempts", mbxBlockClock.attempted}, {"activeBlockLength", mbxBlockClock.length}};
 
+    const auto& wr = mbxBlockClock.wasteRecycling;
+    if (wr.enabled || wr.samples)
+    {
+      auto& report = outputJsons[system_id]["output"]["MBXBlockWasteRecycling"];
+      report = {{"enabled", wr.enabled}, {"completedBlockSamples", wr.samples},
+                {"meanLoading [molecules/simulation box]", nullptr},
+                {"meanPotentialEnergy [internal energy units]", nullptr}, {"meanPotentialEnergy [K]", nullptr}};
+      if (wr.samples)
+      {
+        report["meanLoading [molecules/simulation box]"] = wr.meanLoading;
+        report["meanPotentialEnergy [internal energy units]"] = wr.meanPotentialEnergy;
+        report["meanPotentialEnergy [K]"] = wr.meanPotentialEnergy * Units::EnergyToKelvin;
+      }
+    }
     outputJsons[system_id]["output"]["runningEnergies"] = system.runningEnergies.jsonMC();
     outputJsons[system_id]["output"]["recomputedEnergies"] = recomputedEnergies.jsonMC();
     outputJsons[system_id]["output"]["drift"] = drift.jsonMC();
@@ -1337,12 +1461,12 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
 
   archive << mc.estimation;
 
-  // version 2: the overall cycle number that indexes the property-evolution samples
+  // the overall cycle number that indexes the property-evolution samples
   archive << mc.absoluteCurrentCycle;
 
   // not written: totalGridCreationTime
 
-  // version 3: the fixed number of steps of a production cycle
+  // the fixed number of steps of a production cycle
   archive << mc.productionCycleLength.moleculeCountSum;
   archive << mc.productionCycleLength.numberOfSamples;
   archive << mc.productionCycleLength.stepsPerCycle;
@@ -1368,6 +1492,11 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
   }
 
 
+  archive << clock.wasteRecycling.enabled;
+  archive << clock.wasteRecycling.samples;
+  archive << clock.wasteRecycling.meanLoading;
+  archive << clock.wasteRecycling.meanPotentialEnergy;
+
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
   return archive;
@@ -1377,6 +1506,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
+  if (versionNumber != 1 && versionNumber != 6 && versionNumber != 7)
+    throw std::runtime_error("Unsupported Monte Carlo checkpoint format (official v1, pre-merge v6 or integrated v7 required)");
+  archive.preOfficialMerge = versionNumber == 6;
   if (versionNumber > mc.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
@@ -1411,34 +1543,14 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
 
   archive >> mc.estimation;
 
-  if (versionNumber >= 2)
-  {
-    archive >> mc.absoluteCurrentCycle;
-  }
-  else
-  {
-    // older restart files did not store it; the best available estimate is the cycle count of the stages
-    // that were completed before the one being resumed plus the position within the current stage
-    mc.absoluteCurrentCycle = mc.currentCycle;
-    if (mc.simulationStage > MonteCarlo::SimulationStage::PreInitialization)
-      mc.absoluteCurrentCycle += mc.numberOfPreInitializationCycles;
-    if (mc.simulationStage > MonteCarlo::SimulationStage::Initialization)
-      mc.absoluteCurrentCycle += mc.numberOfInitializationCycles;
-    if (mc.simulationStage > MonteCarlo::SimulationStage::Equilibration)
-      mc.absoluteCurrentCycle += mc.numberOfEquilibrationCycles;
-  }
+  archive >> mc.absoluteCurrentCycle;
 
   // not written: totalGridCreationTime
 
-  // older restart files did not store it: a resumed production fixes its cycle length at its first cycle
-  mc.productionCycleLength.clear();
-  if (versionNumber >= 3)
-  {
-    archive >> mc.productionCycleLength.moleculeCountSum;
-    archive >> mc.productionCycleLength.numberOfSamples;
-    archive >> mc.productionCycleLength.stepsPerCycle;
-    archive >> mc.productionCycleLength.fixed;
-  }
+  archive >> mc.productionCycleLength.moleculeCountSum;
+  archive >> mc.productionCycleLength.numberOfSamples;
+  archive >> mc.productionCycleLength.stepsPerCycle;
+  archive >> mc.productionCycleLength.fixed;
 
   archive >> mc.totalPreInitializationSimulationTime;
   archive >> mc.totalInitializationSimulationTime;
@@ -1466,6 +1578,14 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
     }
     else if (clock.length)
       throw std::runtime_error("Invalid empty MBX block in restart");
+  }
+
+  if (versionNumber >= 7)
+  {
+    archive >> clock.wasteRecycling.enabled;
+    archive >> clock.wasteRecycling.samples;
+    archive >> clock.wasteRecycling.meanLoading;
+    archive >> clock.wasteRecycling.meanPotentialEnergy;
   }
 
   std::uint64_t magicNumber;

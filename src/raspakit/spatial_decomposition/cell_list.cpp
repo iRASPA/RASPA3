@@ -4,6 +4,7 @@ module spatial_decomposition_cell_list;
 
 import std;
 
+import finite_value;
 import int3;
 import double3;
 import double3x3;
@@ -129,11 +130,24 @@ int3 CellList::cellGridFor(const SimulationBox& box, int cellsPerCutoff) const
   const double3 widths = box.perpendicularWidths();
   auto count = [&](double width) -> std::int32_t
   {
+    // without a list cut-off (no pair interaction and no skin) there is nothing to resolve: one cell (the
+    // quotient was infinite, and held at the maximum that made 1024^3 cells)
+    if (!(listCutoff > 0.0) || !(width > 0.0)) return 1;
     const double n = std::floor(width * static_cast<double>(cellsPerCutoff) / listCutoff);
     // at most 1024 per axis: the cell index (cz ny + cy) nx + cx is formed in 32-bit arithmetic
     return static_cast<std::int32_t>(std::clamp(n, 1.0, 1024.0));
   };
-  return int3(count(widths.x), count(widths.y), count(widths.z));
+  int3 cells(count(widths.x), count(widths.y), count(widths.z));
+  // The offsets into the stencil are 32-bit as well: (2 r + 1)^3 / 2 entries per cell (171 for cells of a third of
+  // the list cut-off) pass 2^32 from 25 million cells on. The grid is coarsened to at most 2^24 cells, the largest
+  // count first (wider cells than needed are exact; the stencil follows the widths).
+  constexpr std::int64_t maximumNumberOfCells = std::int64_t{1} << 24;
+  while (static_cast<std::int64_t>(cells.x) * cells.y * cells.z > maximumNumberOfCells)
+  {
+    std::int32_t& largest = cells.x >= cells.y && cells.x >= cells.z ? cells.x : (cells.y >= cells.z ? cells.y : cells.z);
+    largest = std::max(1, largest - std::max(1, largest / 16));
+  }
+  return cells;
 }
 
 double3 CellList::wrappedFractional(const SimulationBox& box, const double3& position)
@@ -285,6 +299,16 @@ void CellList::bin(const SimulationBox& box, std::span<const Atom> atoms, std::s
   std::vector<std::uint32_t> cellOfOriginal(numberOfAtoms);
   for (std::size_t i = 0; i < numberOfAtoms; ++i)
   {
+    // before any conversion to an integer: a position that is not finite has no cell (and with -ffast-math the
+    // clamps below do not catch it)
+    if (!isFiniteValue(atoms[i].position.x) || !isFiniteValue(atoms[i].position.y) ||
+        !isFiniteValue(atoms[i].position.z))
+    {
+      throw std::runtime_error(std::format(
+          "[Spatial decomposition]: the position of atom {} is not finite; the dynamics diverged (check the time "
+          "step, overlapping atoms and the force field)\n",
+          i));
+    }
     const double3 s = wrappedFractional(box, atoms[i].position);
     fractional[i] = s;
     const int cx = std::clamp(static_cast<int>(s.x * static_cast<double>(numberOfCells.x)), 0, numberOfCells.x - 1);

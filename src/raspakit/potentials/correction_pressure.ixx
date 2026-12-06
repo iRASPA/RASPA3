@@ -5,6 +5,7 @@ export module potential_correction_pressure;
 import std;
 
 import vdwparameters;
+import potential_correction_vdw;
 import double4;
 
 export namespace Potentials
@@ -53,7 +54,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double C6 = parameters.parameters.z;
       double br = b * rc;
       return (2.0 * C6) / (rc * rc * rc) -
-             (A * (6.0 + br * (6.0 + br * (3.0 + br)))) / (b * b * b * std::exp(br));
+             exponentialTailTerm(A, b, (6.0 + br * (6.0 + br * (3.0 + br))) * std::exp(-br));
     }
     case VDWParameters::Type::Morse:
     {
@@ -61,10 +62,12 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double a = parameters.parameters.y;
       double r0 = parameters.parameters.z;
       double ar = a * rc;
-      return (D * std::exp(a * (r0 - 2.0 * rc)) *
-              (8.0 * std::exp(ar) * (6.0 + ar * (6.0 + ar * (3.0 + ar))) -
-               std::exp(a * r0) * (3.0 + 2.0 * ar * (3.0 + ar * (3.0 + 2.0 * ar))))) /
-             (4.0 * a * a * a);
+      // exp(a (r0 - 2 rc)) exp(a rc) and exp(a (r0 - 2 rc)) exp(a r0) combined: the factors apart were 0 * inf
+      // once a rc passed 709.78
+      double decay = std::exp(a * (r0 - rc));
+      return exponentialTailTerm(D, a,
+                                 0.25 * (8.0 * decay * (6.0 + ar * (6.0 + ar * (3.0 + ar))) -
+                                         decay * decay * (3.0 + 2.0 * ar * (3.0 + ar * (3.0 + 2.0 * ar)))));
     }
     case VDWParameters::Type::MM3:
     {
@@ -75,8 +78,10 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double sigma6 = sigma3 * sigma3;
       double rc3 = rc * rc * rc;
       return (2.0 * epsilon * sigma6 * 2.25) / rc3 -
-             (1.84e5 * epsilon * (sigma3 + 12.0 * sigma2 * rc + 72.0 * sigma * rc * rc + 288.0 * rc3)) /
-                 (288.0 * std::exp((12.0 * rc) / sigma));
+             // (times the decaying exponential, as the energy tail and the other exponential forms take it: divided
+             // by exp(12 rc / sigma) it was a division by an overflow beyond rc / sigma = 59)
+             (1.84e5 * epsilon * (sigma3 + 12.0 * sigma2 * rc + 72.0 * sigma * rc * rc + 288.0 * rc3)) *
+                 std::exp(-(12.0 * rc) / sigma) / 288.0;
     }
     case VDWParameters::Type::BornHugginsMeyer:
     {
@@ -89,7 +94,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double rc3 = rc * rc * rc;
       double rc5 = rc3 * rc * rc;
       return (8.0 * C8) / (5.0 * rc5) + (2.0 * C6) / rc3 -
-             (A * std::exp(b * (sigma - rc)) * (6.0 + br * (6.0 + br * (3.0 + br)))) / (b * b * b);
+             exponentialTailTerm(A, b, std::exp(b * (sigma - rc)) * (6.0 + br * (6.0 + br * (3.0 + br))));
     }
     case VDWParameters::Type::Potential12_6:
     {
@@ -128,12 +133,10 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double b = parameters.parameters.w;
       double ar = a * rc;
       double br = b * rc;
-      double a3 = a * a * a;
-      double b3 = b * b * b;
-      return (std::exp((-a - b) * rc) *
-              (-(A * b3 * std::exp(br) * (6.0 + ar * (6.0 + ar * (3.0 + ar)))) -
-               a3 * B * std::exp(ar) * (6.0 + br * (6.0 + br * (3.0 + br))))) /
-             (a3 * b3);
+      // exp(-(a + b) rc) multiplied into each term: kept apart, exp(-(a + b) rc) exp(b rc) was 0 * inf once a rc or
+      // b rc passed 709.78
+      return -exponentialTailTerm(A, a, std::exp(-ar) * (6.0 + ar * (6.0 + ar * (3.0 + ar)))) -
+             exponentialTailTerm(B, b, std::exp(-br) * (6.0 + br * (6.0 + br * (3.0 + br))));
     }
     case VDWParameters::Type::Generic:
     {
@@ -147,7 +150,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double rc3 = rc * rc * rc;
       double rc5 = rc3 * rc * rc;
       double rc7 = rc5 * rc * rc;
-      return -(A * (6.0 + br * (6.0 + br * (3.0 + br))) * std::exp(-br)) / (b * b * b) + (4.0 * C4) / rc +
+      return -exponentialTailTerm(A, b, (6.0 + br * (6.0 + br * (3.0 + br))) * std::exp(-br)) + (4.0 * C4) / rc +
              (2.0 * C6) / rc3 + (8.0 * C8) / (5.0 * rc5) + (10.0 * C10) / (7.0 * rc7);
     }
     case VDWParameters::Type::PellenqNicholson:
@@ -162,28 +165,33 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double rc5 = rc3 * rc * rc;
       double rc7 = rc5 * rc * rc;
       double expTerm = std::exp(-br);
-      double term1 = -A * (6.0 + br * (6.0 + br * (3.0 + br))) * expTerm / (b * b * b);
-      double term2 = (C6 * (1440.0 - 1440.0 * std::exp(br) +
-                            br * (1440.0 + br * (720.0 + br * (234.0 + br * (54.0 + br * (9.0 + br))))))) /
+      double term1 = -exponentialTailTerm(A, b, (6.0 + br * (6.0 + br * (3.0 + br))) * expTerm);
+      // exp(-b rc) multiplied into the brackets of the damped dispersion terms: kept apart, exp(-b rc) exp(b rc)
+      // was 0 * inf once b rc passed 709.78
+      double term2 = (C6 * (expTerm * (1440.0 + br * (1440.0 + br * (720.0 + br * (234.0 + br * (54.0 + br * (9.0 +
+                                                                                                         br)))))) -
+                            1440.0)) /
                      (720.0 * rc3);
       double term3 =
           (C8 *
-           (64512.0 - 64512.0 * std::exp(br) +
-            br * (64512.0 +
-                  br * (32256.0 +
-                        br * (10752.0 + br * (2688.0 + br * (534.0 + br * (86.0 + br * (11.0 + br))))))))) /
+           (expTerm * (64512.0 +
+                       br * (64512.0 +
+                             br * (32256.0 +
+                                   br * (10752.0 + br * (2688.0 + br * (534.0 + br * (86.0 + br * (11.0 + br)))))))) -
+            64512.0)) /
           (40320.0 * rc5);
       double term4 =
           (C10 *
-           (5184000.0 - 5184000.0 * std::exp(br) +
-            br * (5184000.0 +
-                  br * (2592000.0 +
-                        br * (864000.0 +
-                              br * (216000.0 +
-                                    br * (43200.0 +
-                                          br * (7200.0 + br * (1026.0 + br * (126.0 + br * (13.0 + br))))))))))) /
+           (expTerm * (5184000.0 +
+                       br * (5184000.0 +
+                             br * (2592000.0 +
+                                   br * (864000.0 +
+                                         br * (216000.0 +
+                                               br * (43200.0 +
+                                                     br * (7200.0 + br * (1026.0 + br * (126.0 + br * (13.0 + br)))))))))) -
+            5184000.0)) /
           (3.6288e6 * rc7);
-      return term1 - expTerm * (term2 + term3 + term4);
+      return term1 - (term2 + term3 + term4);
     }
     case VDWParameters::Type::HydratedIonWater:
     {
@@ -196,7 +204,7 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double rc3 = rc * rc * rc;
       double rc9 = rc3 * rc3 * rc3;
       return (4.0 * C12) / (3.0 * rc9) + (2.0 * C6) / rc3 + (4.0 * C4) / rc -
-             std::exp(-br) * (A * (6.0 + br * (6.0 + br * (3.0 + br)))) / (b * b * b);
+             exponentialTailTerm(A, b, std::exp(-br) * (6.0 + br * (6.0 + br * (3.0 + br))));
     }
     case VDWParameters::Type::Mie:
     {
@@ -204,7 +212,10 @@ inline double potentialCorrectionPressure(const VDWParameters &parameters, doubl
       double n = parameters.parameters.y;
       double p2 = parameters.parameters.z;
       double m = parameters.parameters.w;
-      return (p2 * m * std::pow(rc, 3.0 - m)) / (m - 3.0) - (p0 * n * std::pow(rc, 3.0 - n)) / (n - 3.0);
+      // (a term of no strength adds nothing, whatever its exponent: 0 / 0 at an exponent of 3; an exponent of 3 or
+      // less on a term with strength is refused by ForceField::preComputeTailCorrection)
+      return (p2 != 0.0 ? (p2 * m * std::pow(rc, 3.0 - m)) / (m - 3.0) : 0.0) -
+             (p0 != 0.0 ? (p0 * n * std::pow(rc, 3.0 - n)) / (n - 3.0) : 0.0);
     }
     case VDWParameters::Type::LennardJonesSwitched:
     case VDWParameters::Type::LennardJonesForceSwitched:

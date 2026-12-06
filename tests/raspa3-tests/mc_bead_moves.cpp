@@ -17,6 +17,7 @@ import move_statistics;
 import mc_moves_probabilities;
 import mc_moves_bead_displacement;
 import mc_moves_bead_flip;
+import urey_bradley_potential;
 
 // Tests for the single-bead moves: the bead displacement (random Cartesian displacement of one
 // flexible bead) and the bead flip (bond-length-preserving rotation of one bead: kink jump for an
@@ -360,6 +361,39 @@ TEST(MC_BEAD_MOVES, rotation_move_enumeration_respects_constraints)
   EXPECT_FALSE(free.crankshaftUnits().empty());
   EXPECT_FALSE(free.concertedRotationWindows().empty());
   EXPECT_FALSE(free.bridgingTopology().sites.empty());
+}
+
+// A FIXED Urey-Bradley distance is kept by a concerted rotation and by a rebridging only where it is the distance
+// over one backbone bend with held bonds. Any two backbone atoms were let through: the distance between the second
+// and the sixth atom of a chain, which every such move across them changes.
+TEST(MC_BEAD_MOVES, fixed_urey_bradley_distances_across_the_backbone_block_the_closure_moves)
+{
+  const ForceField forceField = makeForceField(0.0, 0.0);
+  const auto withFixedDistance = [&](std::size_t x, std::size_t y, double distance)
+  {
+    Component component =
+        makeComponent(forceField, "decane-fixed-distance", fixedBondDecaneJson("\"HARMONIC\", [0.0, 114.0]"));
+    component.intraMolecularPotentials.ureyBradleys.push_back(
+        UreyBradleyPotential({x, y}, UreyBradleyType::Fixed, {distance}));
+    component.concertedRotationWindowsCache.reset();
+    component.bridgingTopologyCache.reset();
+    return component;
+  };
+
+  // across four bonds: no window with both atoms in it, and no bridging site (every trimer lies between them or
+  // moves one of them)
+  const Component far = withFixedDistance(1, 5, 4.0);
+  for (const Component::ConcertedRotationWindow& window : far.concertedRotationWindows())
+  {
+    EXPECT_FALSE(std::ranges::contains(window.backbone, 1uz) && std::ranges::contains(window.backbone, 5uz));
+  }
+  EXPECT_TRUE(far.bridgingTopology().sites.empty());
+
+  // over one bend with FIXED bonds: the closure keeps it
+  const Component near = withFixedDistance(2, 4, 2.58);
+  EXPECT_FALSE(near.bridgingTopology().sites.empty());
+  EXPECT_TRUE(std::ranges::any_of(near.concertedRotationWindows(), [](const Component::ConcertedRotationWindow& w)
+  { return std::ranges::contains(w.backbone, 2uz) && std::ranges::contains(w.backbone, 4uz); }));
 }
 
 TEST(MC_BEAD_MOVES, displacement_samples_harmonic_bond_distribution)

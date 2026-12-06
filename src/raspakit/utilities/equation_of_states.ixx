@@ -46,7 +46,8 @@ export struct EquationOfState
     SuperCriticalFluid = 1,  ///< Supercritical fluid state.
     Vapor = 2,               ///< Vapor state.
     Liquid = 3,              ///< Liquid state.
-    VaporLiquid = 4          ///< Vapor-liquid coexistence.
+    VaporLiquid = 4,         ///< Vapor-liquid coexistence.
+    Gas = 5                  ///< Gas above the critical temperature and below the critical pressure, or an ideal gas.
   };
 
   /**

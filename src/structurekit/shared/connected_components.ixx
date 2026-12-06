@@ -14,6 +14,19 @@ import double3;
 // its product with the plane's normal does not.
 export int latticeVectorRank(const std::vector<int3> &vectors);
 
+// The lattice a set of integer lattice vectors generates, as at most three vectors that generate the same one.
+export std::vector<int3> latticeBasis(const std::vector<int3>& vectors);
+
+// The index of that lattice in the lattice of all the integer vectors in the directions it spans (the product of
+// the invariant factors of its Smith normal form); one for no vectors at all.
+// The rank says in how many directions a pore closes on a translate of itself; this says on which translates. A
+// pore whose cycles generate every lattice vector of its directions (index one) is one pore in the crystal. One
+// whose cycles generate a sublattice of index m is m of them: its translates by the lattice vectors that are not
+// among its cycles are other pores, disjoint from it, that fall on the same points of the unit cell. Two
+// interpenetrating nets that close by (1,1,0), (1,0,1) and (0,1,1) only (index two), and a channel that returns to
+// itself after two cells and not after one, are each one connected piece of the cell and two in the crystal.
+export std::size_t latticeSublatticeIndex(const std::vector<int3>& vectors);
+
 // One connected piece of the region left open by a scalar field held at or above some level.
 //
 // The field is read as an openness, in the same sense as the percolation sweep next door: larger means more
@@ -32,8 +45,13 @@ export struct GridPore
   int dimensionality{0};
   std::size_t numberOfVoxels{0};
 
-  // Enough of the translations to fix the rank; a pore closing on itself in one direction has one.
+  // A basis of the lattice of the translations; a pore closing on itself in one direction has one.
   std::vector<int3> windingVectors;
+
+  // How many channels of the crystal this pore of the cell is: the index of that lattice (see
+  // 'latticeSublatticeIndex'). They are translates of each other and share the points of the cell, so they share
+  // this entry; 'numberOfChannels' counts each of them.
+  std::size_t multiplicity{1};
 
   // The most open point of this pore, which for a clearance field is the largest sphere a channel can hold.
   double largestOpenness{0.0};

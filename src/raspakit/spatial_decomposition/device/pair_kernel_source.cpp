@@ -331,7 +331,8 @@ void buildList(GLOBAL const float4* RESTRICT buildPosition,
   }
   if (id == 0) outerCount[I] = count;
 }
-
+)CLC"
+R"CLC(
 // The pair list of one i-cluster per work-group from its outer row at the current positions: work-item (a, b),
 // a = id / 4, b = id % 4, collects the j-clusters J of the listed pairs (8 I + a, 4 J + b) within the inner cutoff
 // into its own lane list (layout [I][k][lane], so that the 32 lanes read consecutive words). The count is exact;
@@ -532,7 +533,8 @@ void clusterPairs(GLOBAL const float4* RESTRICT position,      // x, y, z, q per
     sxy += g.x * dr.y;                                                                                        \
     syy += g.y * dr.y;                                                                                        \
     szy += g.z * dr.y;                                                                                        \
-    sxz += g.x * dr.z;                                                                                        \
+)CLC"
+R"CLC(    sxz += g.x * dr.z;                                                                                        \
     syz += g.y * dr.z;                                                                                        \
     szz += g.z * dr.z;                                                                                        \
   }

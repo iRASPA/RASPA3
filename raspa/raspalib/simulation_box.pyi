@@ -1,7 +1,8 @@
 from typing import overload
+import collections.abc
 import enum
 
-class SimulationBox:
+class SimulationBox():
     """
     Represent simulation-cell geometry used by RASPA.
 
@@ -42,7 +43,49 @@ class SimulationBox:
             gamma: Angle (degrees) between ``a`` and ``b``.
         """
 
+    @overload
+    def __init__(self, a: float, b: float, c: float, alpha: float, beta: float, gamma: float,
+                 type: 'SimulationBox.SimulationBoxType') -> None:
+        ...
+        """
+        Initialize a simulation box from lengths, angles (degrees) and its type.
+
+        A box whose angles are not 90 degrees can not be ``RECTANGULAR``.
+        """
+
+    @overload
+    def __init__(self, cell: collections.abc.Sequence[collections.abc.Sequence[float]],
+                 type: 'SimulationBox.SimulationBoxType') -> None:
+        ...
+        """
+        Initialize a simulation box from its cell, given as the three box
+        vectors a, b and c (each a sequence of three numbers), and its type.
+
+        A cell with off-diagonal elements can not be ``RECTANGULAR``; a cell
+        without volume, or with a value that is not finite, is refused.
+        """
+
     @property
     def volume(self) -> float:
         """Return the simulation-box volume."""
+        ...
+
+    @property
+    def length_a(self) -> float:
+        """The length of the first cell vector [Angstrom]."""
+        ...
+
+    @property
+    def length_b(self) -> float:
+        """The length of the second cell vector [Angstrom]."""
+        ...
+
+    @property
+    def length_c(self) -> float:
+        """The length of the third cell vector [Angstrom]."""
+        ...
+
+    @property
+    def type(self) -> 'SimulationBox.SimulationBoxType':
+        """Whether the box is rectangular or triclinic."""
         ...

@@ -1,7 +1,5 @@
 module;
 
-#include <string>
-
 export module forcefield;
 
 import std;
@@ -90,7 +88,7 @@ export struct ForceField
     RectangleZ = 16
   };
 
-  std::uint64_t versionNumber{2};  ///< Version number of the force field format (2: the mixing rule).
+  std::uint64_t versionNumber{1};  ///< Version number of the force field format.
 
   std::vector<VDWParameters>
       data{};  ///< Interaction parameters between pseudo-atoms; size is numberOfPseudoAtoms squared.
@@ -477,11 +475,7 @@ inline int SGA_stricmp(const char *a, const char *b) const {
      */
     bool operator()(const std::string &a, const std::string &b) const
     {
-#if defined(WIN32) || defined(_WIN32) || defined(__WIN32__) || defined(__NT__)
-      return _stricmp(a.c_str(), b.c_str()) < 0;
-#else
       return SGA_stricmp(a.c_str(), b.c_str()) < 0;
-#endif
     }
   };
 

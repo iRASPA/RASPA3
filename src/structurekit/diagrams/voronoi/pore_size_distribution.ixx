@@ -42,8 +42,16 @@ export void writePoreSizePeaks(const Crystal& framework, const std::string& diag
 // adsorption. `accessibilityRadius` is recorded as the blocking probe and `floorRadius`, below it, as the
 // floor the blocked sweep was flattened under. Without a floor the bare curve is mirrored into the primary
 // columns; with one, the primary columns already hold the flattened curve and are kept.
+// `frameworkVoidVolume` is the bare void of the framework before anything was blocked, for the report.
 export PoreSizeDistributionCurve hybridFromBlockedCurve(PoreSizeDistributionCurve blocked,
-                                                        double accessibilityRadius, double floorRadius = 0.0);
+                                                        double accessibilityRadius, double floorRadius = 0.0,
+                                                        double frameworkVoidVolume = 0.0);
 
 // Whether a curve is the hybrid: a blocking probe, and a floor short of it.
 export bool hybridCurve(const PoreSizeDistributionCurve& curve);
+
+// The hybrid curve of a structure in which the blocking probe has no channel anywhere: nothing is reachable, so
+// every volume, weight and row is zero (the framework's own void is kept for the report). The blocked sweep at a
+// vanishing probe would otherwise count the void narrower than the probe that still runs through the crystal,
+// and the rooms of it no position of the probe is anywhere near, as probe-accessible pores.
+export PoreSizeDistributionCurve hybridWithNothingReachable(PoreSizeDistributionCurve curve);

@@ -264,8 +264,27 @@ SKSymmetryCell SKSymmetryCell::idealized(std::size_t pointGroupNumber, std::stri
                                                           double3(_c * cb, _c * (ca - cb * cg) / sg, temp)));
     }
     case Holohedry::monoclinic:
+    {
+      // The free angle is that of the unique axis of the setting, the first letter of its qualifier ("a1",
+      // "-c2", ...; none: b). Taken as beta for all of them, a cell with unique axis a or c (beta = 90 degrees)
+      // was idealized to an orthorhombic one.
+      const std::size_t letter = (!qualifier.empty() && qualifier.front() == '-') ? 1uz : 0uz;
+      const char uniqueAxis = letter < qualifier.size() ? qualifier[letter] : 'b';
+      if (uniqueAxis == 'a')
+      {
+        return SKSymmetryCell::createFromUnitCell(
+            double3x3(double3(_a, 0.0, 0.0), double3(0.0, _b, 0.0),
+                      double3(0.0, _c * std::cos(_alpha), _c * std::sin(_alpha))));
+      }
+      if (uniqueAxis == 'c')
+      {
+        return SKSymmetryCell::createFromUnitCell(
+            double3x3(double3(_a, 0.0, 0.0), double3(_b * std::cos(_gamma), _b * std::sin(_gamma), 0.0),
+                      double3(0.0, 0.0, _c)));
+      }
       return SKSymmetryCell::createFromUnitCell(double3x3(double3(_a, 0.0, 0.0), double3(0.0, _b, 0.0),
                                                           double3(_c * std::cos(_beta), 0.0, _c * std::sin(_beta))));
+    }
     case Holohedry::orthorhombic:
       return SKSymmetryCell::createFromUnitCell(
           double3x3(double3(_a, 0.0, 0.0), double3(0.0, _b, 0.0), double3(0.0, 0.0, _c)));
@@ -280,7 +299,8 @@ SKSymmetryCell SKSymmetryCell::idealized(std::size_t pointGroupNumber, std::stri
         double angle = std::acos(std::clamp((std::cos(_gamma) + std::cos(_beta) + std::cos(_alpha)) / 3.0, -1.0, 1.0));
         // Reference, https://homepage.univie.ac.at/michael.leitner/lattice/struk/rgr.html
         double ahex = 2.0 * avg * std::sin(0.5 * angle);
-        double chex = (_a + _b + _c) / 3.0 * std::sqrt(3.0 * (1.0 + 2.0 * std::cos(angle)));
+        // (clamped: for a flat cell, angle near 120 degrees, rounding puts the radicand below zero)
+        double chex = (_a + _b + _c) / 3.0 * std::sqrt(std::max(0.0, 3.0 * (1.0 + 2.0 * std::cos(angle))));
         return SKSymmetryCell::createFromUnitCell(
             double3x3(double3(ahex / 2.0, -ahex / (2.0 * std::sqrt(3.0)), chex / 3.0),
                       double3(0.0, ahex / std::sqrt(3.0), chex / 3.0),
@@ -587,7 +607,10 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell(double3x3 un
         std::make_tuple(1, 2, 0, 3), std::make_tuple(1, 3, 0, 2), std::make_tuple(2, 3, 0, 1)};
     for (const auto& [i, j, k, l] : basisIndices)
     {
-      if (double3::dot(extendedBasis[i], extendedBasis[j]) > symmetryPrecision)
+      // (the precision is a length: for vectors shorter than the unit length the product of two is compared with
+      // the precision scaled by their lengths, so that a small cell is reduced like a large one)
+      if (double3::dot(extendedBasis[i], extendedBasis[j]) >
+          symmetryPrecision * std::min(1.0, extendedBasis[i].length() * extendedBasis[j].length()))
       {
         extendedBasis[k] += extendedBasis[i];
         extendedBasis[l] += extendedBasis[i];
@@ -618,7 +641,9 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell(double3x3 un
     double3x3 trialUnitCell = double3x3(b[0], b[1], b[i]);
     double volume = trialUnitCell.determinant();
 
-    if (std::fabs(volume) > symmetryPrecision)
+    // (a volume against a length: scaled for vectors shorter than the unit length, where a valid cubic cell of
+    // edge 0.2 has a volume of 0.008 and was refused as flat, and with it every space-group search on it)
+    if (std::fabs(volume) > symmetryPrecision * std::min(1.0, b[0].length() * b[1].length() * b[i].length()))
     {
       return (volume > 0) ? trialUnitCell : -trialUnitCell;
     }
@@ -645,7 +670,10 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell2D(double3x3 
         std::make_tuple(0, 1, 2), std::make_tuple(0, 2, 1), std::make_tuple(1, 2, 0)};
     for (auto& [i, j, k] : basisIndices)
     {
-      if (double3::dot(extendedBasis[i], extendedBasis[j]) > symmetryPrecision)
+      // (the precision is a length: for vectors shorter than the unit length the product of two is compared with
+      // the precision scaled by their lengths, so that a small cell is reduced like a large one)
+      if (double3::dot(extendedBasis[i], extendedBasis[j]) >
+          symmetryPrecision * std::min(1.0, extendedBasis[i].length() * extendedBasis[j].length()))
       {
         extendedBasis[k] += 2.0 * extendedBasis[i];
         extendedBasis[i] = -extendedBasis[i];
@@ -665,7 +693,8 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell2D(double3x3 
   {
     double3x3 tmpmat = double3x3(b[0], unitCell[1], b[i]);
 
-    if (std::fabs(tmpmat.determinant()) > symmetryPrecision)
+    if (std::fabs(tmpmat.determinant()) >
+        symmetryPrecision * std::min(1.0, b[0].length() * unitCell[1].length() * b[i].length()))
     {
       extendedBasis[0] = b[0];
       extendedBasis[1] = b[i];
@@ -680,7 +709,8 @@ std::optional<double3x3> SKSymmetryCell::computeDelaunayReducedCell2D(double3x3 
 
   double volume = basis.determinant();
 
-  if (std::fabs(volume) < symmetryPrecision)
+  if (std::fabs(volume) <
+      symmetryPrecision * std::min(1.0, basis[0].length() * basis[1].length() * basis[2].length()))
   {
     return std::nullopt;
   }
@@ -882,13 +912,22 @@ SKSymmetryCell::computeReducedNiggliCellAndChangeOfBasisMatrix()
 
   // Every branch condition below is homogeneous of degree one in (A, B, C, xi, eta, zeta), so scaling all six
   // quantities by a common positive factor leaves the chosen integer change-of-basis matrices unchanged. We
-  // normalize by a characteristic squared length (the geometric mean of A, B, C) so that the fixed absolute
-  // tolerance `epsilon` behaves as a relative tolerance. This follows the recommendation of Grosse-Kunstleve
-  // et al. (2004) to scale the tolerance by (a b c)^(1/3), which in squared-length units equals (A B C)^(1/3).
+  // normalize by a characteristic squared length so that the fixed absolute tolerance `epsilon` behaves as a
+  // relative tolerance. Grosse-Kunstleve et al. (2004) take that length from the cell volume, V^(2/3), which is
+  // the same for every basis of the lattice. The geometric mean (A B C)^(1/3) of the basis handed in is not: on a
+  // skewed basis (long vectors that span a small volume, a reciprocal cell of the band path for one) it is far
+  // larger than V^(2/3), and the reduced cell normalized by it shrinks to the size of epsilon, where every
+  // comparison is a tie. V^2 is the determinant of the metric tensor.
   // The scale is only used for the comparisons; the metric quantities are restored to absolute units before
   // constructing the reduced cell, and the returned change-of-basis matrix is unaffected.
-  double scale = std::cbrt(A * B * C);
-  if (!(scale > 0.0))
+  // the determinant is a difference of terms of the size A B C: what is left of it below their rounding error (a
+  // basis skewed beyond what the cell lengths and angles resolve) is replaced by that error, the largest V^2 the
+  // basis can still have
+  const double volumeSquared =
+      std::max(A * B * C + 0.25 * (xi * eta * zeta - A * xi * xi - B * eta * eta - C * zeta * zeta),
+               16.0 * std::numeric_limits<double>::epsilon() * A * B * C);
+  double scale = std::cbrt(volumeSquared);
+  if (!(scale > 0.0) || !std::isfinite(scale))
   {
     scale = 1.0;
   }
@@ -899,13 +938,31 @@ SKSymmetryCell::computeReducedNiggliCellAndChangeOfBasisMatrix()
   eta /= scale;
   zeta /= scale;
 
+  // The change-of-basis matrix is a product of integer matrices held in 32-bit integers: a reduction that does not
+  // converge grows its entries without bound. Each factor below has entries in {-1, 0, 1}, so a product stays in
+  // range as long as the entries of the matrix it multiplies are below a third of the largest integer.
+  const auto entriesInRange = [](const SKTransformationMatrix& matrix)
+  {
+    const int limit = std::numeric_limits<int>::max() / 4;
+    for (int entry : matrix.transformation.m)
+    {
+      if (entry > limit || entry < -limit) return false;
+    }
+    return true;
+  };
+
   SKTransformationMatrix changeOfBasisMatrix = SKTransformationMatrix::identity;
 
 algorithmStart:
 {
   counter += 1;
-  if (counter > 10000)
+  if (counter > 10000 || !entriesInRange(changeOfBasisMatrix))
   {
+    return std::nullopt;
+  }
+  if (!(A > 0.0) || !(B > 0.0) || !(C > 0.0))
+  {
+    // a squared length that is not positive: the metric lost its meaning to rounding
     return std::nullopt;
   }
 
@@ -957,9 +1014,10 @@ algorithmStart:
     // assert(matrixC.determinant() == 1);
     changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
 
-    xi = std::fabs(xi);
-    eta = std::fabs(eta);
-    zeta = std::fabs(zeta);
+    // the metric of the basis with the flipped vectors (a congruence): xi = 2 b.c picks up the signs of b and c
+    xi *= f[1] * f[2];
+    eta *= f[0] * f[2];
+    zeta *= f[0] * f[1];
   }
   else  // step 4:
   {
@@ -997,9 +1055,12 @@ algorithmStart:
     // assert(matrixC.determinant() == 1);
     changeOfBasisMatrix = changeOfBasisMatrix * matrixC;
 
-    xi = -std::fabs(xi);
-    eta = -std::fabs(eta);
-    zeta = -std::fabs(zeta);
+    // the metric of the basis with the flipped vectors (a congruence). Taking -|xi|, -|eta|, -|zeta| instead
+    // turned an entry in (0, epsilon], one that counts as zero and whose vectors were not flipped, negative
+    // without a change of basis behind it: the metric then no longer belonged to the matrix that is returned
+    xi *= f[1] * f[2];
+    eta *= f[0] * f[2];
+    zeta *= f[0] * f[1];
   }
 
   // step 5

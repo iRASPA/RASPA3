@@ -4,6 +4,8 @@ module forcefield;
 
 import std;
 
+import finite_value;
+
 import archive;
 import json;
 import skelement;
@@ -70,12 +72,29 @@ ForceField::ForceField(std::vector<PseudoAtom> pseudoAtoms, std::vector<VDWParam
   cutOffMoleculeVDWAutomatic = false;
   cutOffCoulombAutomatic = false;
 
+  // a cut-off that is not positive is a division by zero in the shifts, tail corrections and Ewald tables
+  for (const auto& [name, cutOff] : {std::pair{"framework-molecule van der Waals", cutOffFrameworkVDW},
+                                     std::pair{"molecule-molecule van der Waals", cutOffMoleculeVDW},
+                                     std::pair{"Coulomb", cutOffCoulomb}})
+  {
+    if (!isFiniteValue(cutOff) || !(cutOff > 0.0))
+    {
+      throw std::invalid_argument(std::format("[ForceField]: the {} cut-off must be positive (got {})\n", name, cutOff));
+    }
+  }
+
   //PseudoAtom unitPseudoAtom("unit", false, 1.0, 1.0, 0.0, 0, false);
   //this->pseudoAtoms.push_back(unitPseudoAtom);
 
   //VDWParameters unitVDWParameters(double4(1.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::LennardJones);
   //selfInteractions.push_back(unitVDWParameters);
 
+  // (one self interaction per pseudo-atom at most: more of them were written past the end of the table)
+  if (selfInteractions.size() > numberOfPseudoAtoms)
+  {
+    throw std::invalid_argument(std::format("[ForceField]: {} self interactions for {} pseudo-atoms\n",
+                                            selfInteractions.size(), numberOfPseudoAtoms));
+  }
   for (std::size_t i = 0; i < selfInteractions.size(); ++i)
   {
     data[i + i * numberOfPseudoAtoms] = selfInteractions[i];
@@ -142,7 +161,10 @@ ForceField::ForceField(std::string filePath)
     double jsonMass = item.value("mass", 0.0);
     std::string jsonElement = item.value("element", "C");
     double jsonCharge = item.value("charge", 0.0);
-    double jsonPolarizibility = item.value("polarizibility", 0.0);
+    // ("polarizability", as everywhere else; the key read here was the misspelt "polarizibility" alone, so that the
+    // polarizabilities of a force-field file were all zero. The misspelling is still read, for the files that
+    // were written to it.)
+    double jsonPolarizibility = item.value("polarizability", item.value("polarizibility", 0.0));
     bool jsonPrintToOutput = item.value("print_to_output", true);
     std::string jsonSource = item.value("source", "");
 
@@ -377,6 +399,14 @@ ForceField::ForceField(std::string filePath)
       if (item.contains("parameters"))
       {
         VDWParameters binaryInteraction = VDWParameters(type, scannedJsonParameters);
+        // a pair of a zero epsilon or sigma has no interaction, as a pseudo-atom of one has (mixTable): an override
+        // [0.0, 0.0] between two interacting atoms stayed Lennard-Jones with a sigma of zero (1 / sigma^2 in the
+        // kernels)
+        if (VDWParameters::isLennardJonesForm(binaryInteraction.type) &&
+            (binaryInteraction.parameters.x == 0.0 || binaryInteraction.parameters.y == 0.0))
+        {
+          binaryInteraction.type = VDWParameters::Type::None;
+        }
         data[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction;
         data[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction;
         // the 1-4 table was mixed from the regular pairs: an override of the regular pair is also the 1-4 pair,
@@ -404,6 +434,12 @@ ForceField::ForceField(std::string filePath)
       try
       {
         VDWParameters binaryInteraction14 = VDWParameters(type, item["parameters14"].get<std::vector<double>>());
+        // (as for 'parameters': a 1-4 pair of a zero epsilon or sigma has no interaction)
+        if (VDWParameters::isLennardJonesForm(binaryInteraction14.type) &&
+            (binaryInteraction14.parameters.x == 0.0 || binaryInteraction14.parameters.y == 0.0))
+        {
+          binaryInteraction14.type = VDWParameters::Type::None;
+        }
         ensurePair14Table();
         data14[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction14;
         data14[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction14;
@@ -498,6 +534,16 @@ ForceField::ForceField(std::string filePath)
         throw std::runtime_error(
             std::format("[ForceField reader]: key '{}', value {} should be array of one floaying point number and 3 "
                         "integer numbers\n",
+                        "EwaldParameters", parsed_data["EwaldParameters"].dump()));
+      }
+
+      // (a negative number of wave vectors wrapped to a huge loop count, and an alpha of zero made the
+      // reciprocal-space prefactor infinite)
+      if (!isFiniteValue(alpha) || !(alpha > 0.0) || value.x < 0 || value.y < 0 || value.z < 0)
+      {
+        throw std::runtime_error(
+            std::format("[ForceField reader]: key '{}', value {}: alpha should be positive and finite and the "
+                        "numbers of wave vectors non-negative\n",
                         "EwaldParameters", parsed_data["EwaldParameters"].dump()));
       }
 
@@ -606,6 +652,22 @@ ForceField::ForceField(std::string filePath)
       cutOffCoulombAutomatic = false;
       cutOffCoulomb = parsed_data["CutOffCoulomb"].get<double>();
     }
+  }
+
+  // a cut-off that was given is a positive length: zero, a negative number or a value outside the range of a double
+  // went into the shifts and tail corrections as 1/0 and NaN
+  {
+    const auto requireCutOff = [](const char* key, bool automatic, double value)
+    {
+      if (!automatic && (!isFiniteValue(value) || !(value > 0.0)))
+      {
+        throw std::runtime_error(
+            std::format("[ForceField reader]: '{}' should be positive and finite (or \"auto\"), not {}\n", key, value));
+      }
+    };
+    requireCutOff("CutOffFrameworkVDW", cutOffFrameworkVDWAutomatic, cutOffFrameworkVDW);
+    requireCutOff("CutOffMoleculeVDW", cutOffMoleculeVDWAutomatic, cutOffMoleculeVDW);
+    requireCutOff("CutOffCoulomb", cutOffCoulombAutomatic, cutOffCoulomb);
   }
 
   if (parsed_data.contains("ShiftedPotentialPairs"))
@@ -956,10 +1018,14 @@ void ForceField::mixTable(std::vector<VDWParameters>& table) const
   {
     const VDWParameters& self = table[i * numberOfPseudoAtoms + i];
     if (!isEpsilonSigmaForm(self.type) || (self.parameters.x != 0.0 && self.parameters.y != 0.0)) continue;
+    // (the whole entry of no interaction, as the pairs of a pseudo-atom of type None: with the mixed parameters
+    // left in place, the interpolation grids, which read the parameters and not the type, tabulated a
+    // Lennard-Jones energy for a pair that has none)
+    const VDWParameters none(double4(0.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::None);
     for (std::size_t j = 0; j < numberOfPseudoAtoms; ++j)
     {
-      table[i * numberOfPseudoAtoms + j].type = VDWParameters::Type::None;
-      table[j * numberOfPseudoAtoms + i].type = VDWParameters::Type::None;
+      table[i * numberOfPseudoAtoms + j] = none;
+      table[j * numberOfPseudoAtoms + i] = none;
     }
   }
 }
@@ -1088,6 +1154,18 @@ void ForceField::preComputeTailCorrection()
 
       if (tailCorrections[i * numberOfPseudoAtoms + j])
       {
+        // the Mie tail integral of p r^-n beyond the cutoff converges only for n > 3: the closed form divided by
+        // n - 3 (inf at n = 3, a finite number of the wrong sign below)
+        const VDWParameters& mie = data[i * numberOfPseudoAtoms + j];
+        if (mie.type == VDWParameters::Type::Mie &&
+            ((mie.parameters.x != 0.0 && !(mie.parameters.y > 3.0)) ||
+             (mie.parameters.z != 0.0 && !(mie.parameters.w > 3.0))))
+        {
+          throw std::runtime_error(std::format(
+              "[ForceField]: the Mie pair {} - {} has an exponent of 3 or less (n = {}, m = {}), for which the "
+              "tail correction diverges; switch off the tail correction for this pair\n",
+              pseudoAtoms[i].name, pseudoAtoms[j].name, mie.parameters.y, mie.parameters.w));
+        }
         double cut_off_vdw = cutOffVDW(i, j);
         data[i * numberOfPseudoAtoms + j].tailCorrectionEnergy =
             Potentials::potentialCorrectionVDW(data[i * numberOfPseudoAtoms + j], cut_off_vdw);
@@ -1211,6 +1289,7 @@ std::vector<nlohmann::json> ForceField::jsonPseudoAtomStatus() const
     jsonPseudoAtoms[i]["name"] = pseudoAtoms[i].name;
     jsonPseudoAtoms[i]["mass"] = pseudoAtoms[i].mass;
     jsonPseudoAtoms[i]["charge"] = pseudoAtoms[i].charge;
+    jsonPseudoAtoms[i]["polarizability"] = pseudoAtoms[i].polarizability;
 
     if (!pseudoAtoms[i].source.empty())
     {
@@ -1535,12 +1614,48 @@ void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
     // compute the alpha-parameter and max k-vectors from the relative precision
     double eps = std::min(std::fabs(EwaldPrecision), 0.5);
 
-    double tol = std::sqrt(std::abs(std::log(eps * cutOffCoulomb)));
+    // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
+    // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
+    // the last logarithm passes one and its root is that of a negative number.
+    // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
+    // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
+    const double tolArgument = eps * cutOffCoulomb;
+    double tol{0.0};
+    double alphaTimesCutOff{0.0};
+    double tol1Argument{0.0};
+    bool validArguments = (cutOffCoulomb > 0.0) && (tolArgument > 0.0) && (tolArgument < 1.0);
+    if (validArguments)
+    {
+      tol = std::sqrt(std::abs(std::log(tolArgument)));
+      const double alphaArgument = tolArgument * tol;
+      validArguments = (alphaArgument > 0.0) && (alphaArgument < 1.0);
+      if (validArguments)
+      {
+        alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
+        tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
+                       (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
+        validArguments = (tol1Argument > 0.0) && (tol1Argument < 1.0);
+      }
+    }
+    if (!validArguments)
+    {
+      // (a force field that does not use the Ewald summation keeps the parameters it has)
+      if (useCharge && chargeMethod == ChargeMethod::Ewald)
+      {
+        throw std::runtime_error(std::format(
+            "[ForceField]: an 'EwaldPrecision' of {} is too loose for a Coulomb cut-off of {} Angstrom to derive "
+            "the Ewald parameters from; use a smaller precision (the default is 1e-6) or give 'EwaldParameters'\n",
+            EwaldPrecision, cutOffCoulomb));
+      }
+    }
+    else
+    {
+      EwaldAlpha = alphaTimesCutOff / cutOffCoulomb;
 
-    EwaldAlpha = std::sqrt(std::abs(std::log(eps * cutOffCoulomb * tol))) / cutOffCoulomb;
-    double tol1 = std::sqrt(-std::log(eps * cutOffCoulomb * (2.0 * tol * EwaldAlpha) * (2.0 * tol * EwaldAlpha)));
+      const double tol1 = std::sqrt(-std::log(tol1Argument));
 
-    setAutomaticEwaldWaveVectors(simulationBox, tol1);
+      setAutomaticEwaldWaveVectors(simulationBox, tol1);
+    }
   }
 
   updateEwaldRealSpaceTable();
@@ -1548,7 +1663,7 @@ void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
 
 void ForceField::updateEwaldRealSpaceTable()
 {
-  if (!useEwaldRealSpaceTable || !(EwaldAlpha > 0.0) || !(cutOffCoulomb > 0.0) || !std::isfinite(cutOffCoulomb))
+  if (!useEwaldRealSpaceTable || !(EwaldAlpha > 0.0) || !(cutOffCoulomb > 0.0) || !isFiniteValue(cutOffCoulomb))
   {
     ewaldRealSpaceTable = EwaldRealSpaceTable{};
     return;
@@ -1563,17 +1678,23 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
 
   double smallest_perpendicular_width = std::min({perpendicularWidths.x, perpendicularWidths.y, perpendicularWidths.z});
 
+  // Just under half the smallest width, so that a pair at exactly half a width (two sites half a lattice vector
+  // apart) is outside it for both of its images. The next double below: subtracting the machine epsilon, the
+  // spacing of the doubles at one, changed nothing for a width above four Angstrom, where the spacing is larger,
+  // and such a pair was in or out by the rounding of its separation.
+  const double automaticCutOff = std::nextafter(0.5 * smallest_perpendicular_width, 0.0);
+
   const double oldCutOffFrameworkVDW = cutOffFrameworkVDW;
   const double oldCutOffMoleculeVDW = cutOffMoleculeVDW;
 
   if (cutOffFrameworkVDWAutomatic)
   {
-    cutOffFrameworkVDW = 0.5 * smallest_perpendicular_width - std::numeric_limits<double>::epsilon();
+    cutOffFrameworkVDW = automaticCutOff;
   }
 
   if (cutOffMoleculeVDWAutomatic)
   {
-    cutOffMoleculeVDW = 0.5 * smallest_perpendicular_width - std::numeric_limits<double>::epsilon();
+    cutOffMoleculeVDW = automaticCutOff;
   }
 
   // the shifts, tail corrections and switching constants were evaluated at the previous cut-offs
@@ -1584,7 +1705,7 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
 
   if (cutOffCoulombAutomatic)
   {
-    cutOffCoulomb = 0.5 * smallest_perpendicular_width - std::numeric_limits<double>::epsilon();
+    cutOffCoulomb = automaticCutOff;
   }
 
   // explicitly given 'EwaldParameters' are kept, also with an automatic Coulomb cutoff
@@ -1593,13 +1714,48 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
     // compute the alpha-parameter and max k-vectors from the relative precision
     double eps = std::min(std::fabs(EwaldPrecision), 0.5);
 
-    double tol = std::sqrt(std::abs(std::log(eps * cutOffCoulomb)));
+    // The estimate holds for a precision well below 1 / r_c. At eps r_c = 1 the first logarithm is zero, alpha
+    // infinite and the wave-vector count the conversion of a NaN to an integer; a little below it the argument of
+    // the last logarithm passes one and its root is that of a negative number.
+    // Each argument is checked before its logarithm is taken: a zero precision or cut-off made the first one
+    // -inf and the product with it 0 * inf = NaN, which fast-math comparisons do not reliably catch.
+    const double tolArgument = eps * cutOffCoulomb;
+    double tol{0.0};
+    double alphaTimesCutOff{0.0};
+    double tol1Argument{0.0};
+    bool validArguments = (cutOffCoulomb > 0.0) && (tolArgument > 0.0) && (tolArgument < 1.0);
+    if (validArguments)
+    {
+      tol = std::sqrt(std::abs(std::log(tolArgument)));
+      const double alphaArgument = tolArgument * tol;
+      validArguments = (alphaArgument > 0.0) && (alphaArgument < 1.0);
+      if (validArguments)
+      {
+        alphaTimesCutOff = std::sqrt(std::abs(std::log(alphaArgument)));
+        tol1Argument = tolArgument * (2.0 * tol * alphaTimesCutOff / cutOffCoulomb) *
+                       (2.0 * tol * alphaTimesCutOff / cutOffCoulomb);
+        validArguments = (tol1Argument > 0.0) && (tol1Argument < 1.0);
+      }
+    }
+    if (!validArguments)
+    {
+      // (a force field that does not use the Ewald summation keeps the parameters it has)
+      if (useCharge && chargeMethod == ChargeMethod::Ewald)
+      {
+        throw std::runtime_error(std::format(
+            "[ForceField]: an 'EwaldPrecision' of {} is too loose for a Coulomb cut-off of {} Angstrom to derive "
+            "the Ewald parameters from; use a smaller precision (the default is 1e-6) or give 'EwaldParameters'\n",
+            EwaldPrecision, cutOffCoulomb));
+      }
+    }
+    else
+    {
+      EwaldAlpha = alphaTimesCutOff / cutOffCoulomb;
 
-    EwaldAlpha = std::sqrt(std::abs(std::log(eps * cutOffCoulomb * tol))) / cutOffCoulomb;
+      const double tol1 = std::sqrt(-std::log(tol1Argument));
 
-    double tol1 = std::sqrt(-std::log(eps * cutOffCoulomb * (2.0 * tol * EwaldAlpha) * (2.0 * tol * EwaldAlpha)));
-
-    setAutomaticEwaldWaveVectors(simulationBox, tol1);
+      setAutomaticEwaldWaveVectors(simulationBox, tol1);
+    }
   }
 
   updateEwaldRealSpaceTable();
@@ -1696,7 +1852,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
   archive << f.externalFieldGeometryParameters;
 
   archive << f.settings;
-  // version 2: the mixing rule, used again whenever the pair tables are re-mixed after a restart
+  // the mixing rule, used again whenever the pair tables are re-mixed after a restart
   archive << f.mixingRule;
 
 #if DEBUG_ARCHIVE
@@ -1710,7 +1866,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > f.versionNumber)
+  if (versionNumber > f.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'ForceField' at line {} in file {}\n",
@@ -1760,10 +1916,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
   archive >> f.externalFieldGeometryParameters;
 
   archive >> f.settings;
-  if (versionNumber >= 2)
-  {
-    archive >> f.mixingRule;
-  }
+  archive >> f.mixingRule;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
@@ -1870,8 +2023,8 @@ ForceField ForceField::makeZeoliteForceField(double rc, bool shifted, bool tailC
                      {"Si", true, 28.0855, 2.05, 0.0, 14, false},
                      {"Al", true, 26.982, 2.05, 0.0, 13, false},
                      {"O", true, 15.999, -1.025, 0.0, 8, false},
-                     {"Na+", false, 12.0, 1.0, 0.0, 6, false},
-                     {"Cl-", false, 15.9994, -1.0, 0.0, 8, false},
+                     {"Na+", false, 22.98976928, 1.0, 0.0, 11, false},
+                     {"Cl-", false, 35.453, -1.0, 0.0, 17, false},
                      {"CH4", false, 16.04246, 0.0, 0.0, 6, false},
                      {"C_co2", false, 12.0, 0.6512, 0.2, 6, false},
                      {"O_co2", false, 15.9994, -0.3256, 0.1, 8, false},
@@ -1881,7 +2034,7 @@ ForceField ForceField::makeZeoliteForceField(double rc, bool shifted, bool tailC
                      {"probe-He", false, 4.002602, 0.0, 0.0, 2, false},
                      {"probe-Ar", false, 39.948, 0.0, 0.0, 18, false},
                      {"probe-CH4", false, 16.04246, 0.0, 0.0, 6, false},
-                     {"probe-N2", false, 14.00674, 0.0, 0.0, 6, false},
+                     {"probe-N2", false, 28.0134, 0.0, 0.0, 7, false},
 
                      // Nitrogen as a molecule rather than as the united-atom probe above: two sites 0.55 Å
                      // either side of a massless one carrying the compensating charge, which is how the
@@ -1959,7 +2112,7 @@ static ForceField metalOrganicFrameworkForceFieldWithoutChargeCentres(double rc,
                      {"He", true, 4.002602, 0.0, 0.0, 2, false},      //   2
                      {"Li", true, 6.9421, 0.0, 0.0, 3, false},        //   3
                      {"Be", true, 9.012182, 0.0, 0.0, 4, false},      //   4
-                     {"B", true, 10.881, 0.0, 0.0, 5, false},         //   5
+                     {"B", true, 10.811, 0.0, 0.0, 5, false},         //   5
                      {"C", true, 12.0107, 0.0, 0.0, 6, false},        //   6
                      {"N", true, 14.0067, 0.0, 0.0, 7, false},        //   7
                      {"O", true, 15.9994, 0.0, 0.0, 8, false},        //   8
@@ -1979,7 +2132,7 @@ static ForceField metalOrganicFrameworkForceFieldWithoutChargeCentres(double rc,
                      {"Ti", true, 47.867, 0.0, 0.0, 22, false},       //  22
                      {"V", true, 50.9415, 0.0, 0.0, 23, false},       //  23
                      {"Cr", true, 51.9961, 0.0, 0.0, 24, false},      //  24
-                     {"Mn", true, 54.939045, 0.0, 0.0, 25, false},    //  25
+                     {"Mn", true, 54.938045, 0.0, 0.0, 25, false},    //  25
                      {"Fe", true, 55.845, 0.0, 0.0, 26, false},       //  26
                      {"Co", true, 58.933195, 0.0, 0.0, 27, false},    //  27
                      {"Ni", true, 58.6934, 0.0, 0.0, 28, false},      //  28
@@ -1999,7 +2152,7 @@ static ForceField metalOrganicFrameworkForceFieldWithoutChargeCentres(double rc,
                      {"Mo", true, 95.96, 0.0, 0.0, 42, false},        //  42
                      {"Tc", true, 98.0, 0.0, 0.0, 43, false},         //  43
                      {"Ru", true, 101.07, 0.0, 0.0, 44, false},       //  44
-                     {"Rh", true, 102.59055, 0.0, 0.0, 45, false},    //  45
+                     {"Rh", true, 102.9055, 0.0, 0.0, 45, false},    //  45
                      {"Pd", true, 106.42, 0.0, 0.0, 46, false},       //  46
                      {"Ag", true, 107.8682, 0.0, 0.0, 47, false},     //  47
                      {"Cd", true, 112.411, 0.0, 0.0, 48, false},      //  48
@@ -2076,7 +2229,7 @@ static ForceField metalOrganicFrameworkForceFieldWithoutChargeCentres(double rc,
                      {"probe-He", false, 4.002602, 0.0, 0.0, 2, false},
                      {"probe-Ar", false, 39.948, 0.0, 0.0, 18, false},
                      {"probe-CH4", false, 16.04246, 0.0, 0.0, 6, false},
-                     {"probe-N2", false, 14.00674, 0.0, 0.0, 6, false},
+                     {"probe-N2", false, 28.0134, 0.0, 0.0, 7, false},
                      {"N_n2", false, 14.00674, -0.405, 0.0, 7, false},
                      {"N_com", false, 0.0, 0.810, 0.0, 0, false}},
                     {{1.0, 1.0},
@@ -2225,124 +2378,124 @@ ForceField ForceField::makeZeoPlusPlusForceField(double rc, bool shifted, bool t
 {
   return ForceField(
       {{"-", false, 0.0, 0.0, 0.0, 0, false},
-       {"H", false, 1.0, 0.0, 0.0, 1, false},
-       {"D", false, 1.0, 0.0, 0.0, 1, false},
-       {"He", false, 1.0, 0.0, 0.0, 1, false},
-       {"Li", false, 1.0, 0.0, 0.0, 1, false},
-       {"Be", false, 1.0, 0.0, 0.0, 1, false},
-       {"B", false, 1.0, 0.0, 0.0, 1, false},
-       {"C", false, 1.0, 0.0, 0.0, 1, false},
-       {"N", false, 1.0, 0.0, 0.0, 1, false},
-       {"O", false, 15.999, 0.0, 0.0, 1, false},
-       {"F", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ne", false, 1.0, 0.0, 0.0, 1, false},
-       {"Na", false, 1.0, 0.0, 0.0, 1, false},
-       {"Mg", false, 1.0, 0.0, 0.0, 1, false},
-       {"Al", false, 1.0, 0.0, 0.0, 1, false},
-       {"Si", false, 28.0855, 0.0, 0.0, 1, false},
-       {"P", false, 1.0, 0.0, 0.0, 1, false},
-       {"S", false, 1.0, 0.0, 0.0, 1, false},
-       {"Cl", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ar", false, 1.0, 0.0, 0.0, 1, false},
-       {"K", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ca", false, 1.0, 0.0, 0.0, 1, false},
-       {"Sc", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ti", false, 1.0, 0.0, 0.0, 1, false},
-       {"V", false, 1.0, 0.0, 0.0, 1, false},
-       {"Cr", false, 1.0, 0.0, 0.0, 1, false},
-       {"Mn", false, 1.0, 0.0, 0.0, 1, false},
-       {"Fe", false, 1.0, 0.0, 0.0, 1, false},
-       {"Co", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ni", false, 1.0, 0.0, 0.0, 1, false},
-       {"Cu", false, 1.0, 0.0, 0.0, 1, false},
-       {"Zn", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ga", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ge", false, 1.0, 0.0, 0.0, 1, false},
-       {"As", false, 1.0, 0.0, 0.0, 1, false},
-       {"Se", false, 1.0, 0.0, 0.0, 1, false},
-       {"Br", false, 1.0, 0.0, 0.0, 1, false},
-       {"Kr", false, 1.0, 0.0, 0.0, 1, false},
-       {"Rb", false, 1.0, 0.0, 0.0, 1, false},
-       {"Sr", false, 1.0, 0.0, 0.0, 1, false},
-       {"Y", false, 1.0, 0.0, 0.0, 1, false},
-       {"Zr", false, 1.0, 0.0, 0.0, 1, false},
-       {"Nb", false, 1.0, 0.0, 0.0, 1, false},
-       {"Mo", false, 1.0, 0.0, 0.0, 1, false},
-       {"Tc", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ru", false, 1.0, 0.0, 0.0, 1, false},
-       {"Rh", false, 1.0, 0.0, 0.0, 1, false},
-       {"Pd", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ag", false, 1.0, 0.0, 0.0, 1, false},
-       {"Cd", false, 1.0, 0.0, 0.0, 1, false},
-       {"In", false, 1.0, 0.0, 0.0, 1, false},
-       {"Sn", false, 1.0, 0.0, 0.0, 1, false},
-       {"Sb", false, 1.0, 0.0, 0.0, 1, false},
-       {"Te", false, 1.0, 0.0, 0.0, 1, false},
-       {"I", false, 1.0, 0.0, 0.0, 1, false},
-       {"Xe", false, 1.0, 0.0, 0.0, 1, false},
-       {"Cs", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ba", false, 1.0, 0.0, 0.0, 1, false},
-       {"La", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ce", false, 1.0, 0.0, 0.0, 1, false},
-       {"Pr", false, 1.0, 0.0, 0.0, 1, false},
-       {"Nd", false, 1.0, 0.0, 0.0, 1, false},
-       {"Pm", false, 1.0, 0.0, 0.0, 1, false},
-       {"Sm", false, 1.0, 0.0, 0.0, 1, false},
-       {"Eu", false, 1.0, 0.0, 0.0, 1, false},
-       {"Gd", false, 1.0, 0.0, 0.0, 1, false},
-       {"Tb", false, 1.0, 0.0, 0.0, 1, false},
-       {"Dy", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ho", false, 1.0, 0.0, 0.0, 1, false},
-       {"Er", false, 1.0, 0.0, 0.0, 1, false},
-       {"Tm", false, 1.0, 0.0, 0.0, 1, false},
-       {"Yb", false, 1.0, 0.0, 0.0, 1, false},
-       {"Lu", false, 1.0, 0.0, 0.0, 1, false},
-       {"Hf", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ta", false, 1.0, 0.0, 0.0, 1, false},
-       {"W", false, 1.0, 0.0, 0.0, 1, false},
-       {"Re", false, 1.0, 0.0, 0.0, 1, false},
-       {"Os", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ir", false, 1.0, 0.0, 0.0, 1, false},
-       {"Pt", false, 1.0, 0.0, 0.0, 1, false},
-       {"Au", false, 1.0, 0.0, 0.0, 1, false},
-       {"Hg", false, 1.0, 0.0, 0.0, 1, false},
-       {"Tl", false, 1.0, 0.0, 0.0, 1, false},
-       {"Pb", false, 1.0, 0.0, 0.0, 1, false},
-       {"Bi", false, 1.0, 0.0, 0.0, 1, false},
-       {"Po", false, 1.0, 0.0, 0.0, 1, false},
-       {"At", false, 1.0, 0.0, 0.0, 1, false},
-       {"Rn", false, 1.0, 0.0, 0.0, 1, false},
-       {"Fr", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ra", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ac", false, 1.0, 0.0, 0.0, 1, false},
-       {"Th", false, 1.0, 0.0, 0.0, 1, false},
-       {"Pa", false, 1.0, 0.0, 0.0, 1, false},
-       {"U", false, 1.0, 0.0, 0.0, 1, false},
-       {"Np", false, 1.0, 0.0, 0.0, 1, false},
-       {"Pu", false, 1.0, 0.0, 0.0, 1, false},
-       {"Am", false, 1.0, 0.0, 0.0, 1, false},
-       {"Cm", false, 1.0, 0.0, 0.0, 1, false},
-       {"Bk", false, 1.0, 0.0, 0.0, 1, false},
-       {"Cf", false, 1.0, 0.0, 0.0, 1, false},
-       {"Es", false, 1.0, 0.0, 0.0, 1, false},
-       {"Fm", false, 1.0, 0.0, 0.0, 1, false},
-       {"Md", false, 1.0, 0.0, 0.0, 1, false},
-       {"No", false, 1.0, 0.0, 0.0, 1, false},
-       {"Lr", false, 1.0, 0.0, 0.0, 1, false},
-       {"Rf", false, 1.0, 0.0, 0.0, 1, false},
-       {"Db", false, 1.0, 0.0, 0.0, 1, false},
-       {"Sg", false, 1.0, 0.0, 0.0, 1, false},
-       {"Bh", false, 1.0, 0.0, 0.0, 1, false},
-       {"Hs", false, 1.0, 0.0, 0.0, 1, false},
-       {"Mt", false, 1.0, 0.0, 0.0, 1, false},
-       {"Ds", false, 1.0, 0.0, 0.0, 1, false},
+       {"H", false, 1.00794, 0.0, 0.0, 1, false},
+       {"D", false, 2.01410178, 0.0, 0.0, 1, false},
+       {"He", false, 4.002602, 0.0, 0.0, 2, false},
+       {"Li", false, 6.9421, 0.0, 0.0, 3, false},
+       {"Be", false, 9.012182, 0.0, 0.0, 4, false},
+       {"B", false, 10.811, 0.0, 0.0, 5, false},
+       {"C", false, 12.0107, 0.0, 0.0, 6, false},
+       {"N", false, 14.0067, 0.0, 0.0, 7, false},
+       {"O", false, 15.9994, 0.0, 0.0, 8, false},
+       {"F", false, 18.9984032, 0.0, 0.0, 9, false},
+       {"Ne", false, 20.1797, 0.0, 0.0, 10, false},
+       {"Na", false, 22.98976928, 0.0, 0.0, 11, false},
+       {"Mg", false, 24.305, 0.0, 0.0, 12, false},
+       {"Al", false, 26.9815386, 0.0, 0.0, 13, false},
+       {"Si", false, 28.0855, 0.0, 0.0, 14, false},
+       {"P", false, 30.973762, 0.0, 0.0, 15, false},
+       {"S", false, 32.065, 0.0, 0.0, 16, false},
+       {"Cl", false, 35.453, 0.0, 0.0, 17, false},
+       {"Ar", false, 39.948, 0.0, 0.0, 18, false},
+       {"K", false, 39.0983, 0.0, 0.0, 19, false},
+       {"Ca", false, 40.078, 0.0, 0.0, 20, false},
+       {"Sc", false, 44.955912, 0.0, 0.0, 21, false},
+       {"Ti", false, 47.867, 0.0, 0.0, 22, false},
+       {"V", false, 50.9415, 0.0, 0.0, 23, false},
+       {"Cr", false, 51.9961, 0.0, 0.0, 24, false},
+       {"Mn", false, 54.938045, 0.0, 0.0, 25, false},
+       {"Fe", false, 55.845, 0.0, 0.0, 26, false},
+       {"Co", false, 58.933195, 0.0, 0.0, 27, false},
+       {"Ni", false, 58.6934, 0.0, 0.0, 28, false},
+       {"Cu", false, 63.546, 0.0, 0.0, 29, false},
+       {"Zn", false, 65.38, 0.0, 0.0, 30, false},
+       {"Ga", false, 69.723, 0.0, 0.0, 31, false},
+       {"Ge", false, 72.64, 0.0, 0.0, 32, false},
+       {"As", false, 74.9216, 0.0, 0.0, 33, false},
+       {"Se", false, 78.96, 0.0, 0.0, 34, false},
+       {"Br", false, 79.904, 0.0, 0.0, 35, false},
+       {"Kr", false, 83.798, 0.0, 0.0, 36, false},
+       {"Rb", false, 85.4678, 0.0, 0.0, 37, false},
+       {"Sr", false, 87.62, 0.0, 0.0, 38, false},
+       {"Y", false, 88.90585, 0.0, 0.0, 39, false},
+       {"Zr", false, 91.224, 0.0, 0.0, 40, false},
+       {"Nb", false, 92.90638, 0.0, 0.0, 41, false},
+       {"Mo", false, 95.96, 0.0, 0.0, 42, false},
+       {"Tc", false, 98.0, 0.0, 0.0, 43, false},
+       {"Ru", false, 101.07, 0.0, 0.0, 44, false},
+       {"Rh", false, 102.9055, 0.0, 0.0, 45, false},
+       {"Pd", false, 106.42, 0.0, 0.0, 46, false},
+       {"Ag", false, 107.8682, 0.0, 0.0, 47, false},
+       {"Cd", false, 112.411, 0.0, 0.0, 48, false},
+       {"In", false, 114.818, 0.0, 0.0, 49, false},
+       {"Sn", false, 118.71, 0.0, 0.0, 50, false},
+       {"Sb", false, 121.76, 0.0, 0.0, 51, false},
+       {"Te", false, 127.6, 0.0, 0.0, 52, false},
+       {"I", false, 126.90447, 0.0, 0.0, 53, false},
+       {"Xe", false, 131.293, 0.0, 0.0, 54, false},
+       {"Cs", false, 132.9054519, 0.0, 0.0, 55, false},
+       {"Ba", false, 137.327, 0.0, 0.0, 56, false},
+       {"La", false, 138.90547, 0.0, 0.0, 57, false},
+       {"Ce", false, 140.116, 0.0, 0.0, 58, false},
+       {"Pr", false, 140.90765, 0.0, 0.0, 59, false},
+       {"Nd", false, 144.242, 0.0, 0.0, 60, false},
+       {"Pm", false, 145.0, 0.0, 0.0, 61, false},
+       {"Sm", false, 150.36, 0.0, 0.0, 62, false},
+       {"Eu", false, 151.964, 0.0, 0.0, 63, false},
+       {"Gd", false, 157.25, 0.0, 0.0, 64, false},
+       {"Tb", false, 158.92535, 0.0, 0.0, 65, false},
+       {"Dy", false, 162.5, 0.0, 0.0, 66, false},
+       {"Ho", false, 164.93032, 0.0, 0.0, 67, false},
+       {"Er", false, 167.259, 0.0, 0.0, 68, false},
+       {"Tm", false, 168.93421, 0.0, 0.0, 69, false},
+       {"Yb", false, 173.054, 0.0, 0.0, 70, false},
+       {"Lu", false, 174.9668, 0.0, 0.0, 71, false},
+       {"Hf", false, 178.49, 0.0, 0.0, 72, false},
+       {"Ta", false, 180.94788, 0.0, 0.0, 73, false},
+       {"W", false, 183.84, 0.0, 0.0, 74, false},
+       {"Re", false, 186.207, 0.0, 0.0, 75, false},
+       {"Os", false, 190.23, 0.0, 0.0, 76, false},
+       {"Ir", false, 192.217, 0.0, 0.0, 77, false},
+       {"Pt", false, 195.084, 0.0, 0.0, 78, false},
+       {"Au", false, 196.966569, 0.0, 0.0, 79, false},
+       {"Hg", false, 200.59, 0.0, 0.0, 80, false},
+       {"Tl", false, 204.3833, 0.0, 0.0, 81, false},
+       {"Pb", false, 207.2, 0.0, 0.0, 82, false},
+       {"Bi", false, 208.9804, 0.0, 0.0, 83, false},
+       {"Po", false, 210.0, 0.0, 0.0, 84, false},
+       {"At", false, 210.8, 0.0, 0.0, 85, false},
+       {"Rn", false, 222.0, 0.0, 0.0, 86, false},
+       {"Fr", false, 223.0, 0.0, 0.0, 87, false},
+       {"Ra", false, 226.0, 0.0, 0.0, 88, false},
+       {"Ac", false, 227.0, 0.0, 0.0, 89, false},
+       {"Th", false, 232.03806, 0.0, 0.0, 90, false},
+       {"Pa", false, 231.03588, 0.0, 0.0, 91, false},
+       {"U", false, 238.02891, 0.0, 0.0, 92, false},
+       {"Np", false, 237.0, 0.0, 0.0, 93, false},
+       {"Pu", false, 244.0, 0.0, 0.0, 94, false},
+       {"Am", false, 243.0, 0.0, 0.0, 95, false},
+       {"Cm", false, 247.0, 0.0, 0.0, 96, false},
+       {"Bk", false, 247.0, 0.0, 0.0, 97, false},
+       {"Cf", false, 251.0, 0.0, 0.0, 98, false},
+       {"Es", false, 252.0, 0.0, 0.0, 99, false},
+       {"Fm", false, 257.0, 0.0, 0.0, 100, false},
+       {"Md", false, 258.0, 0.0, 0.0, 101, false},
+       {"No", false, 259.0, 0.0, 0.0, 102, false},
+       {"Lr", false, 262.0, 0.0, 0.0, 103, false},
+       {"Rf", false, 261.0, 0.0, 0.0, 104, false},
+       {"Db", false, 268.0, 0.0, 0.0, 105, false},
+       {"Sg", false, 269.0, 0.0, 0.0, 106, false},
+       {"Bh", false, 270.0, 0.0, 0.0, 107, false},
+       {"Hs", false, 269.0, 0.0, 0.0, 108, false},
+       {"Mt", false, 278.0, 0.0, 0.0, 109, false},
+       {"Ds", false, 281.0, 0.0, 0.0, 110, false},
        // The probes of the other force fields, unchanged. What this set substitutes is the radii of the atoms
        // of a framework, and a probe is not one of those: it is the molecule the framework is measured with,
        // and its size is its own whichever table the framework's radii were read from.
        {"probe-He", false, 4.002602, 0.0, 0.0, 2, false},
        {"probe-Ar", false, 39.948, 0.0, 0.0, 18, false},
        {"probe-CH4", false, 16.04246, 0.0, 0.0, 6, false},
-       {"probe-N2", false, 14.00674, 0.0, 0.0, 6, false}},
+       {"probe-N2", false, 28.0134, 0.0, 0.0, 7, false}},
       {{1.0, 2.0 * 1.00},  // custom
        {1.0, 2.0 * 1.09}, {1.0, 2.0 * 1.09}, {1.0, 2.0 * 1.40}, {1.0, 2.0 * 1.82}, {1.0, 2.0 * 2.00}, {1.0, 2.0 * 2.00},
        {1.0, 2.0 * 1.70}, {1.0, 2.0 * 1.55}, {1.0, 2.0 * 1.52}, {1.0, 2.0 * 1.47}, {1.0, 2.0 * 1.54}, {1.0, 2.0 * 2.27},

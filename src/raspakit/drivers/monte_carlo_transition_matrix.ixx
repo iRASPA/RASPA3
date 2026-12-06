@@ -71,7 +71,7 @@ export struct MonteCarloTransitionMatrix
   MonteCarloTransitionMatrix(const SimulationSchedule &schedule, std::vector<System> &systems,
                              RandomNumber &randomSeed, std::size_t numberOfBlocks);
 
-  std::uint64_t versionNumber{2};  ///< Version number for serialization (2: productionCycleLength).
+  std::uint64_t versionNumber{1};  ///< Version number for serialization.
 
   std::size_t numberOfProductionCycles;                   ///< Number of production cycles.
   std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
@@ -128,7 +128,10 @@ export struct MonteCarloTransitionMatrix
   /**
    * \brief Writes the periodic binary restart file and services a pending shutdown signal.
    */
-  void checkpointIfDue(std::size_t cycle);
+  void checkpointIfDue(std::size_t currentCycle);
+  /// Samples and writes the time-evolution properties (number of molecules, volume) of every system at the cycle
+  /// 'absoluteCycle' counted over all stages; the writers gate on their own 'writeEvery'.
+  void sampleEvolution(std::size_t absoluteCycle);
 
 
   /**

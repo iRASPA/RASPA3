@@ -25,6 +25,6 @@ class LoadingData():
         ...
 
     @property
-    def number_of_molecules(self) -> collections.abc.Sequence[int]:
+    def number_of_molecules(self) -> list[float]:
         """Return component-wise molecule counts."""
         ...

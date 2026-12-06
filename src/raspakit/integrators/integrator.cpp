@@ -46,6 +46,12 @@ RunningEnergy Integrators::velocityVerlet(
     std::pair<double, double> scaling = thermostat->NoseHooverNVT(UKineticTranslation, UKineticRotation);
     scaleVelocities(moleculeData, moleculeAtomPositions, moleculeDynamics, components, scaling, framework,
                     frameworkDynamics, groupData, frameworkGroupData);
+    if (thermostat->isLangevin())
+    {
+      langevinVelocityStep(*thermostat, 0.5 * dt, moleculeData, moleculeAtomPositions, moleculeDynamics, components,
+                           framework, frameworkAtomPositions, frameworkDynamics, &forceField, groupData,
+                           frameworkGroupData);
+    }
   }
 
   // Start timing the integration step
@@ -59,6 +65,9 @@ RunningEnergy Integrators::velocityVerlet(
   // evolve the positions a full timestep
   updatePositions(moleculeData, moleculeAtomPositions, moleculeDynamics, components, dt, framework,
                   frameworkAtomPositions, frameworkDynamics, groupData, frameworkGroupData);
+
+  // SHAKE: bring the constrained distances of flexible molecules back to their lengths
+  applyPositionConstraints(moleculeData, moleculeAtomPositions, moleculeDynamics, components, dt);
 
   // evolve the part of rigid bodies involving free rotation
   noSquishFreeRotorOrderTwo(moleculeData, components, dt, groupData, framework, frameworkGroupData);
@@ -82,6 +91,9 @@ RunningEnergy Integrators::velocityVerlet(
   updateVelocities(moleculeData, moleculeAtomPositions, moleculeDynamics, components, dt, framework,
                    frameworkAtomPositions, frameworkDynamics, &forceField, groupData, frameworkGroupData);
 
+  // RATTLE: remove the velocities along the constrained distances
+  applyVelocityConstraints(moleculeData, moleculeAtomPositions, moleculeDynamics, components);
+
   // apply thermo for temperature control
   if (thermostat.has_value())
   {
@@ -94,6 +106,12 @@ RunningEnergy Integrators::velocityVerlet(
     std::pair<double, double> scaling = thermostat->NoseHooverNVT(UKineticTranslation, UKineticRotation);
     scaleVelocities(moleculeData, moleculeAtomPositions, moleculeDynamics, components, scaling, framework,
                     frameworkDynamics, groupData, frameworkGroupData);
+    if (thermostat->isLangevin())
+    {
+      langevinVelocityStep(*thermostat, 0.5 * dt, moleculeData, moleculeAtomPositions, moleculeDynamics, components,
+                           framework, frameworkAtomPositions, frameworkDynamics, &forceField, groupData,
+                           frameworkGroupData);
+    }
   }
 
   // Update the running energies with current kinetic energies

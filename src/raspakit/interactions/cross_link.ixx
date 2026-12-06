@@ -62,6 +62,23 @@ struct CrossLinkAtomLayout
   }
 };
 
+/// The pairs of atoms (indices in the molecule-atom span) whose non-bonded interaction the cross-link terms take
+/// out of the inter-molecular sum again: the linked pair and the 1-3 pairs across every link, and the two
+/// partners of a site with two links when they are on different molecules. Each pair once. They stand at bond
+/// distances, far above the overlap criterion, and a sum that tests for an overlap has to pass them by.
+std::vector<std::array<std::uint32_t, 2>> crossLinkExcludedPairs(
+    const std::vector<Component> &components, const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+    const CrossLinkTable &table);
+
+/// Adds to 'potential' (per molecule atom) the electrostatic potential of the pairs 'crossLinkExcludedPairs' gives:
+/// the pair potential the inter-molecular potential sum counted for them taken off, their exclusion term added (as
+/// the energy, 'computeCrossLinkEnergy', does). The potential at a site carries the scaling of its partner.
+void computeCrossLinkElectrostaticPotential(const ForceField &forceField, const SimulationBox &simulationBox,
+                                            const std::vector<Component> &components,
+                                            const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                            std::span<const Atom> moleculeAtoms, const CrossLinkTable &table,
+                                            std::span<double> potential);
+
 /// Total cross-link energy of the current configuration.
 RunningEnergy computeCrossLinkEnergy(const ForceField &forceField, const SimulationBox &simulationBox,
                                      const std::vector<Component> &components,
@@ -97,6 +114,26 @@ RunningEnergy computeCrossLinkEnergyDifference(const ForceField &forceField, con
                                                std::span<const Atom> moleculeAtoms, const CrossLinkTable &table,
                                                std::size_t componentId, std::size_t moleculeIndex,
                                                std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms);
+
+/// Whether an atom of 'trialAtoms' (the whole molecule 'moleculeIndex' of 'componentId', local atom order) stands
+/// above the overlap criterion with an atom of another molecule. The pairs the links exclude
+/// ('crossLinkExcludedPairs') are passed by, and only those: a linked molecule meets every other atom at the same
+/// hard wall as an unlinked one, which is the wall the total energy and a regrowth test.
+bool crossLinkedMoleculeOverlaps(const ForceField &forceField, const SimulationBox &simulationBox,
+                                 const std::vector<Component> &components,
+                                 const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                 std::span<const Atom> moleculeAtoms, const CrossLinkTable &table,
+                                 std::size_t componentId, std::size_t moleculeIndex,
+                                 std::span<const Atom> trialAtoms);
+
+/// Whether replacing the links 'removed' by the links 'added' leaves a pair above the overlap criterion that no
+/// link excludes any more: the state a coordinate move could leave but never enter. The other links of the table
+/// are taken as they are, whether or not 'removed' are still in it.
+bool crossLinkTopologyChangeOverlaps(const ForceField &forceField, const SimulationBox &simulationBox,
+                                     const std::vector<Component> &components,
+                                     const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                     std::span<const Atom> moleculeAtoms, const CrossLinkTable &table,
+                                     std::span<const CrossLink> removed, std::span<const CrossLink> added);
 
 /// The tethers of molecule 'moleculeIndex' of 'componentId': one per link of the molecule, with the
 /// partner side frozen at its current positions (see CrossLinkTether). Empty for an unlinked molecule.

@@ -2,7 +2,11 @@
 
 import std;
 
+#if !(defined(__has_include) && __has_include(<mdspan>))
+import mdspan;
+#endif
 import bool3;
+import int128;
 import double3;
 import float3;
 import double4;
@@ -15,10 +19,12 @@ import simd_quatd;
 import ring;
 import ringmatrix;
 import cubic;
+import polint;
 import randomnumbers;
 import marching_cubes;
 import special_functions;
 import entity_hessian_layout;
+import symmetric_matrix_layout;
 
 TEST(MATHKIT_FIXES, normalise_divides_by_the_four_dimensional_length)
 {
@@ -374,6 +380,60 @@ TEST(MATHKIT_FIXES, hermite_and_smith_normal_forms_transform_the_matrix)
   }
 }
 
+// The transformation of the Hermite normal form is unimodular: an integer matrix of determinant +1 or -1, a change
+// of basis of the lattice. T A = H alone does not say so (a row of T that belongs to a zero row of H can be replaced
+// by any vector of the left null space, or scaled, and T A = H still holds): the extraction that left out the row
+// of the border pivot and took the last row of the padded transformation instead gave such a T for most inputs.
+TEST(MATHKIT_FIXES, hermite_normal_form_transformation_is_unimodular)
+{
+  // fraction-free (Bareiss) determinant in 128 bits
+  const auto determinant = [](const RingMatrix& matrix)
+  {
+    const std::size_t n = matrix.rows();
+    std::vector<int128> m(n * n);
+    for (std::size_t i = 0; i < n; ++i)
+      for (std::size_t j = 0; j < n; ++j) m[i * n + j] = matrix(i, j);
+    int128 previous = 1;
+    int sign = 1;
+    for (std::size_t k = 0; k + 1 < n; ++k)
+    {
+      if (m[k * n + k] == 0)
+      {
+        std::size_t swap = k + 1;
+        while (swap < n && m[swap * n + k] == 0) ++swap;
+        if (swap == n) return static_cast<long long>(0);
+        for (std::size_t j = 0; j < n; ++j) std::swap(m[k * n + j], m[swap * n + j]);
+        sign = -sign;
+      }
+      for (std::size_t i = k + 1; i < n; ++i)
+        for (std::size_t j = k + 1; j < n; ++j)
+          m[i * n + j] = (m[i * n + j] * m[k * n + k] - m[i * n + k] * m[k * n + j]) / previous;
+      previous = m[k * n + k];
+    }
+    return static_cast<long long>(sign * m[n * n - 1]);
+  };
+
+  std::srand(23);
+  std::vector<RingMatrix> inputs{RingMatrix(3, 2, {{2, 4}, {1, 2}, {3, 6}}), RingMatrix(3, 3, {{1, 2, 3}, {2, 4, 6}, {0, 0, 0}}),
+                                 RingMatrix(2, 2, {{0, 0}, {0, 0}})};
+  for (std::size_t trial = 0; trial < 300; ++trial)
+  {
+    inputs.push_back(RingMatrix::createRandomRingMatrix(3, 3, 4));
+    inputs.push_back(RingMatrix::createRandomRingMatrix(9, 3, 3));
+    inputs.push_back(RingMatrix::createRandomRingMatrix(3, 5, 3));
+  }
+  std::size_t notUnimodular = 0;
+  for (const RingMatrix& input : inputs)
+  {
+    RingMatrix A = input;
+    const auto [T, H, rankProfile] = A.HermiteNormalForm();
+    ASSERT_EQ(T * input, H);
+    const long long det = determinant(T);
+    if (det != 1 && det != -1) ++notUnimodular;
+  }
+  EXPECT_EQ(notUnimodular, 0uz) << "of " << inputs.size() << " matrices";
+}
+
 TEST(MATHKIT_FIXES, random_ring_matrix_spans_both_signs)
 {
   std::srand(7);
@@ -423,8 +483,9 @@ TEST(MATHKIT_FIXES, ring_floor_division_and_modulo_round_down_and_accept_a_zero_
   EXPECT_EQ(Ring::floorDivision(-8, 2), -4);
   EXPECT_EQ(Ring::modulo(7, 2), 1);
   EXPECT_EQ(Ring::modulo(-7, 2), 1);
-  EXPECT_EQ(Ring::modulo(7, -2), -1);
-  EXPECT_EQ(Ring::modulo(-7, -2), -1);
+  // (the remainder is the least non-negative one for a divisor of either sign)
+  EXPECT_EQ(Ring::modulo(7, -2), 1);
+  EXPECT_EQ(Ring::modulo(-7, -2), 1);
   EXPECT_EQ(Ring::modulo(-8, 2), 0);
 
   // a zero divisor used to cast an infinite double to int; it gives 0, as divisionModulo does
@@ -599,4 +660,326 @@ TEST(MATHKIT_FIXES, hypergeometric_2F1_converges_for_every_z_below_one)
     EXPECT_NEAR(hypergeometric2F1(0.3, -1.2, 2.9, z) / hypergeometric(0.3, -1.2, 2.9, z), 1.0, 1e-10) << z;
     EXPECT_NEAR(hypergeometric2F1(1.5, 2.5, 2.0, z) / hypergeometric(1.5, 2.5, 2.0, z), 1.0, 1e-10) << z;
   }
+}
+
+// A negative weight makes the running sums fall, which the search for the draw assumes they never do (it could step
+// back past the first category); refused.
+TEST(MATHKIT_FIXES, categorical_distribution_refuses_a_negative_weight)
+{
+  RandomNumber random(std::size_t{17});
+  const std::array<double, 3> weights{1.0, -0.5, 1.0};
+  EXPECT_THROW(static_cast<void>(random.categoricalDistribution(weights)), std::invalid_argument);
+}
+
+// The eigenvalues in ascending order for every matrix: a matrix whose eigenvectors came out as an improper
+// orthogonal matrix had the last two swapped (about every other matrix), with the eigenvectors swapped along.
+TEST(MATHKIT_FIXES, symmetric_eigensystem_is_ascending_and_a_rotation)
+{
+  RandomNumber random(std::size_t{29});
+  for (std::size_t trial = 0; trial < 200; ++trial)
+  {
+    double3x3 matrix{};
+    matrix.ax = random.uniform();
+    matrix.by = 2.0 + random.uniform();
+    matrix.cz = 4.0 + random.uniform();
+    matrix.ay = matrix.bx = 0.3 * (random.uniform() - 0.5);
+    matrix.az = matrix.cx = 0.3 * (random.uniform() - 0.5);
+    matrix.bz = matrix.cy = 0.3 * (random.uniform() - 0.5);
+    double3 eigenvalues{};
+    double3x3 eigenvectors{};
+    matrix.EigenSystemSymmetric(eigenvalues, eigenvectors);
+    EXPECT_LE(eigenvalues.x, eigenvalues.y);
+    EXPECT_LE(eigenvalues.y, eigenvalues.z);
+    EXPECT_NEAR(eigenvectors.determinant(), 1.0, 1.0e-10);
+    // each column is the eigenvector of the eigenvalue at its place
+    const double3 v3 = eigenvectors * double3(0.0, 0.0, 1.0);
+    EXPECT_NEAR((matrix * v3 - eigenvalues.z * v3).length(), 0.0, 1.0e-10);
+  }
+}
+
+// The zero quaternion (a default-constructed one) is no rotation: the identity, and not 0 / 0 in every entry.
+TEST(MATHKIT_FIXES, the_zero_quaternion_is_the_identity_rotation)
+{
+  const double3x3 matrix(simd_quatd{});
+  EXPECT_EQ(matrix.ax, 1.0);
+  EXPECT_EQ(matrix.by, 1.0);
+  EXPECT_EQ(matrix.cz, 1.0);
+  EXPECT_EQ(matrix.ay, 0.0);
+  EXPECT_EQ(matrix.cx, 0.0);
+}
+
+// A cubic with one real root far from the complex pair, and a quadratic with a tiny root: the roots that were the
+// difference of two nearly equal numbers keep their relative precision.
+TEST(MATHKIT_FIXES, cubic_and_quadratic_roots_keep_their_precision)
+{
+  // (x + 1e-6) (x^2 + x + 1): the real root -1e-6, a complex pair of modulus one
+  double cubicCoefficients[4] = {1.0e-6, 1.0 + 1.0e-6, 1.0 + 1.0e-6, 1.0};
+  double roots[3]{};
+  int numberOfRoots = 0;
+  cubic(cubicCoefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0] / -1.0e-6, 1.0, 1.0e-9);
+
+  // x^2 + 1e8 x + 1: the roots -1e-8 and -1e8
+  double quadraticCoefficients[4] = {1.0, 1.0e8, 1.0, 0.0};
+  cubic(quadraticCoefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 2);
+  EXPECT_NEAR(roots[0] / -1.0e8, 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[1] / -1.0e-8, 1.0, 1.0e-9);
+}
+
+// The error estimate of the interpolation through a single point is zero; it was left unset.
+TEST(MATHKIT_FIXES, polynomial_interpolation_through_one_point_has_no_error)
+{
+  double y = 0.0;
+  double dy = 123.0;
+  Interpolation::polint<1>({2.0}, {5.0}, 3.0, &y, &dy);
+  EXPECT_EQ(y, 5.0);
+  EXPECT_EQ(dy, 0.0);
+}
+
+// For z < 0 the series alternates; with large positive a and b its terms reach 1e14 before they fall, and the sum of
+// 1.7e-10 came out as 0.025. Pfaff's transformation gives a series of positive terms.
+TEST(MATHKIT_FIXES, hypergeometric_series_of_a_negative_argument_does_not_cancel)
+{
+  const double value = hypergeometric2F1(60.0, 60.0, 65.0, -0.5);
+  EXPECT_NEAR(value, 1.71637e-10, 1.0e-14);
+  // continuous across z = -1/2, where the transformation was already taken
+  EXPECT_NEAR(hypergeometric2F1(60.0, 60.0, 65.0, -0.500001), value, 1.0e-3 * value);
+  // and unchanged where the series was accurate
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 2.0, -0.5), std::log(1.5) / 0.5, 1.0e-13);
+}
+
+// The remainder is an int, but b times the quotient need not be.
+TEST(MATHKIT_FIXES, division_modulo_forms_its_product_in_64_bits)
+{
+  const std::pair<int, int> result = Ring::divisionModulo(-1500000000, 1200000000);
+  EXPECT_EQ(result.first, -2);
+  EXPECT_EQ(result.second, 900000000);
+  EXPECT_EQ(Ring::modulo(std::numeric_limits<int>::min(), 3), 1);
+  EXPECT_EQ(Ring::divisionModulo(7, -2), std::make_pair(-3, 1));
+  EXPECT_EQ(Ring::divisionModulo(-7, -2), std::make_pair(4, 1));
+  // the smallest int by -1 is one past the largest: refused, where it was cut to the smallest int
+  EXPECT_THROW((void)Ring::divisionModulo(std::numeric_limits<int>::min(), -1), std::overflow_error);
+  EXPECT_EQ(Ring::divisionModulo(std::numeric_limits<int>::min(), 1),
+            std::make_pair(std::numeric_limits<int>::min(), 0));
+  EXPECT_EQ(Ring::divisionModulo(-7, 2), std::make_pair(-4, 1));
+}
+
+// With c at or below the larger of a and b the transformed series has a negative second parameter and was not
+// taken: the direct, alternating series returned -120 for a value of 3.6e-12.
+TEST(MATHKIT_FIXES, hypergeometric_series_of_a_negative_argument_with_a_small_c)
+{
+  const double value = hypergeometric2F1(60.0, 60.0, 55.5, -0.5);
+  EXPECT_GT(value, 0.0);
+  EXPECT_NEAR(value, hypergeometric2F1(60.0, 60.0, 55.5, -0.500001), 1.0e-3 * value);
+  EXPECT_NEAR(value, 3.6288e-12, 1.0e-15);
+}
+
+// Gamma(c) overflows beyond c = 171.6 while the product with 1 / Gamma(c - a) is of order one.
+TEST(MATHKIT_FIXES, hypergeometric_near_one_with_a_large_c_is_finite)
+{
+  // 2F1(1, 1; c; z) = sum_n n! z^n / (c)_n
+  double reference = 0.0;
+  double term = 1.0;
+  for (int n = 0; n < 200; ++n)
+  {
+    reference += term;
+    term *= static_cast<double>(n + 1) * 0.8 / (200.5 + static_cast<double>(n));
+  }
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 200.5, 0.8), reference, 1.0e-10);
+}
+
+// The remainder of the smallest int by -1 and the Bezout products are formed in 64 bits.
+TEST(MATHKIT_FIXES, greatest_common_divisors_of_the_smallest_int)
+{
+  const int smallest = std::numeric_limits<int>::min();
+  EXPECT_EQ(Ring::greatestCommonDivisor(smallest, -1), 1);
+  EXPECT_EQ(Ring::greatestCommonDivisor(smallest, 6), 2);
+  EXPECT_THROW(Ring::greatestCommonDivisor(smallest, 0), std::overflow_error);
+  const std::tuple<int, int, int> bezout = Ring::extendedGreatestCommonDivisor(1, smallest);
+  EXPECT_EQ(std::get<0>(bezout), 1);
+  EXPECT_EQ(static_cast<long long>(std::get<1>(bezout)) + static_cast<long long>(std::get<2>(bezout)) * smallest, 1);
+  EXPECT_EQ(Ring::extendedGreatestCommonDivisor(12, 18), std::make_tuple(6, -1, 1));
+}
+
+// A default-built mapping of static extents has the stride of those extents (every row was row 0).
+TEST(MATHKIT_FIXES, entity_hessian_layout_of_static_extents_has_their_stride)
+{
+  std::array<double, 9> buffer{};
+  std::mdspan<double, std::extents<std::size_t, 3, 3>, layout_entity_hessian> hessian(buffer.data());
+  EXPECT_EQ(hessian.mapping().required_span_size(), 9uz);
+  hessian[1, 2] = 5.0;
+  EXPECT_EQ(buffer[5], 5.0);
+  EXPECT_EQ(buffer[2], 0.0);
+
+  // extents that are not square stay inside their span
+  const layout_entity_hessian::mapping<std::dextents<std::size_t, 2>> rectangular(std::dextents<std::size_t, 2>(2, 3));
+  EXPECT_EQ(rectangular.required_span_size(), 6uz);
+  EXPECT_EQ(rectangular(1, 2), 5uz);
+}
+
+// With c - a - b an integer the logarithmic form is taken, whose gamma functions (Gamma(c) with the 1 / m! of the
+// sum) are beyond a double from c = 172 on while their product is not.
+TEST(MATHKIT_FIXES, hypergeometric_near_one_with_a_large_integer_difference_is_finite)
+{
+  // 2F1(1, 1; c; z) = sum_n n! z^n / (c)_n
+  double reference = 0.0;
+  double term = 1.0;
+  for (int n = 0; n < 400; ++n)
+  {
+    reference += term;
+    term *= static_cast<double>(n + 1) * 0.8 / (200.0 + static_cast<double>(n));
+  }
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 200.0, 0.8), reference, 1.0e-10);
+  // Pfaff: 2F1(1, 199; 200; z) = (1 - z)^-1 2F1(1, 1; 200; z / (z - 1))
+  EXPECT_NEAR(hypergeometric2F1(1.0, 199.0, 200.0, -4.0), 0.2 * reference, 1.0e-10);
+}
+
+// One negative and one large positive parameter at a negative argument: the transformation is taken with the
+// positive one (the direct series alternates with terms far above its sum).
+TEST(MATHKIT_FIXES, hypergeometric_of_a_negative_argument_with_one_negative_parameter)
+{
+  // 2F1(-1/2, 120; 1; z) = (1 - z)^-120 2F1(120, 3/2; 1; z / (z - 1)), a series of positive terms
+  const auto reference = [](double z)
+  {
+    const double x = z / (z - 1.0);
+    double sum = 0.0;
+    double term = 1.0;
+    for (int n = 0; n < 2000; ++n)
+    {
+      sum += term;
+      term *= (120.0 + n) * (1.5 + n) / ((1.0 + n) * (1.0 + n)) * x;
+    }
+    return std::pow(1.0 - z, -120.0) * sum;
+  };
+  for (const double z : {-0.3, -0.5, -0.7, -3.0})
+  {
+    const double expected = reference(z);
+    EXPECT_NEAR(hypergeometric2F1(-0.5, 120.0, 1.0, z), expected, 1.0e-9 * std::fabs(expected)) << z;
+    EXPECT_NEAR(hypergeometric2F1(120.0, -0.5, 1.0, z), expected, 1.0e-9 * std::fabs(expected)) << z;
+  }
+}
+
+// The quotient of the smallest int by -1 is not an int: refused, where the cast gave the smallest int back. The
+// multipliers of the Hermite normal form are negated in 64 bits.
+TEST(MATHKIT_FIXES, floor_division_of_the_smallest_int_and_its_hermite_normal_form)
+{
+  const int smallest = std::numeric_limits<int>::min();
+  EXPECT_THROW(Ring::floorDivision(smallest, -1), std::overflow_error);
+  EXPECT_EQ(Ring::floorDivision(smallest, 1), smallest);
+  EXPECT_EQ(Ring::floorDivision(-7, 2), -4);
+
+  // (an intermediate entry of this reduction is 2^31: refused, where the negation in 32 bits was undefined)
+  RingMatrix A(2, 2, std::vector<std::vector<int>>{{1, smallest}, {0, -1}});
+  EXPECT_THROW(A.HermiteNormalForm(), std::overflow_error);
+  RingMatrix B(2, 2, std::vector<std::vector<int>>{{1, smallest + 1}, {0, -1}});
+  const auto [T, H, rankProfile] = B.HermiteNormalForm();
+  EXPECT_EQ(rankProfile.size(), 2uz);
+  EXPECT_EQ(H(0, 0), 1);
+  EXPECT_EQ(H(1, 1), 1);
+  EXPECT_EQ(H(0, 1), 0);
+}
+
+// The members of a layout mapping, and a span that covers every index the extents allow.
+TEST(MATHKIT_FIXES, symmetric_matrix_layout_is_a_layout_mapping)
+{
+  std::array<double, 6> buffer{};
+  std::mdspan<double, std::extents<std::size_t, 3, 3>, layout_symmetric_matrix> matrix(buffer.data());
+  EXPECT_EQ(matrix.mapping().required_span_size(), 6uz);
+  matrix[2, 1] = 4.0;
+  EXPECT_EQ((matrix[1, 2]), 4.0);
+  EXPECT_EQ(buffer[4], 4.0);
+
+  using Mapping = layout_symmetric_matrix::mapping<std::dextents<std::size_t, 2>>;
+  EXPECT_TRUE(Mapping(std::dextents<std::size_t, 2>(3, 3)) == Mapping(std::dextents<std::size_t, 2>(3, 3)));
+  EXPECT_FALSE(Mapping(std::dextents<std::size_t, 2>(3, 3)) == Mapping(std::dextents<std::size_t, 2>(4, 4)));
+}
+
+// The discriminant of a cubic is of the sixth power of its roots: taken unscaled it left the range of a double for
+// roots beyond 1e51, and one NaN "root" was returned for a polynomial with three representable ones.
+TEST(MATHKIT_FIXES, cubic_with_large_roots_keeps_its_three_roots)
+{
+  const double a = 1.0e55, b = 2.0e55, c = 3.0e55;
+  double coefficients[4] = {-a * b * c, a * b + a * c + b * c, -(a + b + c), 1.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(coefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / a, 1.0, 1e-9);
+  EXPECT_NEAR(roots[1] / b, 1.0, 1e-9);
+  EXPECT_NEAR(roots[2] / c, 1.0, 1e-9);
+
+  // one real root of that size
+  double single[4] = {-a * a * a, 0.0, 0.0, 1.0};
+  cubic(single, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0] / a, 1.0, 1e-9);
+}
+
+// Two roots close together on the scale of the third: the discriminant of the depressed cubic, taken on the scale
+// of the largest root, was rounding noise for a separation below about 1e-7 of that root. It was read as a double
+// root at the mean of the two (x (x - 1) (x - 1e8) returned 0.5, 0.5, 1e8) or, by its sign, as three real roots
+// where the cubic has one.
+TEST(MATHKIT_FIXES, cubic_keeps_two_roots_that_are_close_on_the_scale_of_the_third)
+{
+  // x (x - 1) (x - 1e8) = x^3 - (1e8 + 1) x^2 + 1e8 x
+  double integerRoots[4] = {0.0, 1.0e8, -(1.0e8 + 1.0), 1.0};
+  double roots[3]{};
+  int numberOfRoots = 0;
+  cubic(integerRoots, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0], 0.0, 1.0e-12);
+  EXPECT_NEAR(roots[1], 1.0, 1.0e-12);
+  EXPECT_NEAR(roots[2] / 1.0e8, 1.0, 1.0e-12);
+
+  // the compressibilities of a cubic equation of state at low pressure: a vapour root at one, the liquid and the
+  // middle root nine orders of magnitude below it
+  const double liquid = 5.3e-10, middle = 3.1e-9, vapour = 1.0;
+  double lowPressure[4] = {-liquid * middle * vapour, liquid * middle + liquid * vapour + middle * vapour,
+                           -(liquid + middle + vapour), 1.0};
+  cubic(lowPressure, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / liquid, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[1] / middle, 1.0, 1.0e-6);
+  EXPECT_NEAR(roots[2] / vapour, 1.0, 1.0e-12);
+
+  // (x - 1) ((x - 1e-9)^2 + 1e-18): one real root, the complex pair is not turned into two real ones
+  double single[4] = {-2.0e-18, 2.0e-18 + 2.0e-9, -(1.0 + 2.0e-9), 1.0};
+  cubic(single, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0], 1.0, 1.0e-12);
+
+  // roots beyond the cube root of the largest double, and a leading coefficient far from one
+  const double a = 1.0e120, b = 2.0e120, c = 3.0e120, leading = 1.0e-150;
+  double large[4] = {-leading * a * b * c, leading * (a * b + a * c + b * c), -leading * (a + b + c), leading};
+  large[0] = -(leading * a) * b * c;
+  large[1] = (leading * a) * b + (leading * a) * c + (leading * b) * c;
+  cubic(large, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0] / a, 1.0, 1.0e-9);
+  EXPECT_NEAR(roots[1] / b, 1.0, 1.0e-9);
+  EXPECT_NEAR(roots[2] / c, 1.0, 1.0e-9);
+}
+
+// The poles of the Euler angles were taken from an attitude of 89.6 degrees on: an orientation within 0.36 degrees
+// of a pole came back as the pole itself, with a bank of zero.
+TEST(MATHKIT_FIXES, euler_angles_close_to_a_pole_are_not_snapped_to_it)
+{
+  const double toRadians = std::numbers::pi / 180.0;
+  for (const double attitude : {89.7, 89.9, 89.99, -89.7, -89.99})
+  {
+    const double3 angles(0.3, attitude * toRadians, -0.2);
+    simd_quatd q(angles);
+    const double3 found = q.EulerAngles();
+    EXPECT_NEAR(found.x, angles.x, 1.0e-8) << attitude;
+    EXPECT_NEAR(found.y, angles.y, 1.0e-8) << attitude;
+    EXPECT_NEAR(found.z, angles.z, 1.0e-8) << attitude;
+  }
+  // at the pole the heading and the bank are one angle, returned as the heading
+  simd_quatd pole(double3(0.3, 0.5 * std::numbers::pi, 0.0));
+  const double3 found = pole.EulerAngles();
+  EXPECT_NEAR(found.y, 0.5 * std::numbers::pi, 1.0e-12);
+  EXPECT_NEAR(found.x, 0.3, 1.0e-6);
+  EXPECT_EQ(found.z, 0.0);
 }

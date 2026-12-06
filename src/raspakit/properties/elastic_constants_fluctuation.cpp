@@ -162,22 +162,17 @@ ElasticFluctuationData ElasticFluctuationTerms::compositeProperty() const
     result.stiffness[index] = result.born[index] + result.kinetic[index] + result.fluctuation[index];
   symmetrizeElasticTensor(result.stiffness);
 
-  const double meanPressure = (configurationalStress[0] + kineticStress[0] + configurationalStress[1] +
-                               kineticStress[1] + configurationalStress[2] + kineticStress[2]) /
-                              3.0;
-  // Barron-Klein stress-strain coefficients from the Green-Lagrange stiffness at the hydrostatic stress -P:
-  // B = C + P (delta_ij delta_kl - delta_ik delta_jl - delta_il delta_jk), in Voigt notation -P on the normal diagonal,
-  // +P between different normal strains and -P on the shear diagonal. An ideal gas then has B = P on every normal entry
-  // and no shear stiffness (bulk modulus P); the former correction gave it P/3 and a shear modulus P/2.
-  for (std::size_t row = 0; row < 3; ++row)
+  // Stress-strain coefficients from the Green-Lagrange stiffness at the mean stress of the run, all six of its
+  // components ('elasticPrestressCorrection'). The trace alone was used, the stress taken as hydrostatic at the mean
+  // pressure: for a hydrostatic stress -P that is B = C + P (delta_ij delta_kl - delta_ik delta_jl - delta_il
+  // delta_jk), under which an ideal gas has B = P on every normal entry and no shear stiffness, but a crystal that
+  // is not cubic, or one held at a strain, has a deviatoric stress whose terms were left out.
+  std::array<double, 6> stress{};
+  for (std::size_t index = 0; index < elasticVoigtSize; ++index)
   {
-    for (std::size_t column = 0; column < 3; ++column)
-    {
-      elasticAt(result.pressureCorrection, row, column) = row == column ? -meanPressure : meanPressure;
-    }
+    stress[index] = -(configurationalStress[index] + kineticStress[index]);
   }
-  for (std::size_t shear = 3; shear < elasticVoigtSize; ++shear)
-    elasticAt(result.pressureCorrection, shear, shear) = -meanPressure;
+  result.pressureCorrection = elasticPrestressCorrection(stress, 0.5);
   for (std::size_t index = 0; index < result.tangentStiffness.size(); ++index)
     result.tangentStiffness[index] = result.stiffness[index] + result.pressureCorrection[index];
   return result;

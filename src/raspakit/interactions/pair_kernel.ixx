@@ -212,6 +212,9 @@ struct PolarizationFieldStrain
   std::span<std::array<double3, 9>> fieldStrain;  ///< dE_A[i]/dF[j][m] stored at [3*i+j][m].
   std::span<const double3> centerOfMassOffset;    ///< sigma_A = r_A - COM(molecule of A), per molecule atom.
   std::span<const double> polarizability;         ///< Internal units; zero skips the field point.
+  /// sigma_B = r_B - COM(rigid group of B) per framework atom; empty (or zero) where the framework atoms follow
+  /// the cell themselves (a fixed or flexible framework).
+  std::span<const double3> frameworkCenterOfMassOffset{};
 };
 
 /**

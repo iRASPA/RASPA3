@@ -133,18 +133,29 @@ void EnergyPoreVolume::run(const EnergyBackend &backend, const PairInteractions 
   this->minimumEnergyVoidVolume = this->minimumEnergyVoidFraction * volume;
 
   // The thermodynamic reading. Everything takes part, the wall included, where it contributes nothing.
-  double sum = 0.0;
-  if (temperature > 0.0)
+  // Summed relative to the deepest voxel, the mean taken in the logarithm: the mean of the factors fits in a
+  // double up to an exponent of 709 + ln(number of voxels), while each factor held at 690 on its own made a
+  // volume with one voxel at 700 kT four orders of magnitude too small. Only a mean beyond what a double holds
+  // is held back (one voxel far deeper than that, a charge at its floor by a bare cation, made it infinity).
+  double fraction = 0.0;
+  if (temperature > 0.0 && numberOfVoxels > 0)
   {
     const double beta = 1.0 / (Units::KB * temperature);
+    double deepest = -beta * static_cast<double>(this->grid.freeEnergy[0]);
+    for (std::size_t v = 1; v < numberOfVoxels; ++v)
+    {
+      deepest = std::max(deepest, -beta * static_cast<double>(this->grid.freeEnergy[v]));
+    }
+    double sum = 0.0;
     for (std::size_t v = 0; v < numberOfVoxels; ++v)
     {
-      // held below what a double holds: one voxel deeper than 709 kT (a charge at its floor by a bare cation)
-      // made the whole volume infinity
-      sum += std::exp(std::min(-beta * static_cast<double>(this->grid.freeEnergy[v]), 690.0));
+      sum += std::exp(-beta * static_cast<double>(this->grid.freeEnergy[v]) - deepest);
     }
+    // (held at 690, not at the 709 of the largest double: the fraction is multiplied by the volume of the cell
+    // and by the gravimetric factor below, which the largest double times anything above one does not survive)
+    fraction = std::exp(std::min(deepest + std::log(sum / total), 690.0));
   }
-  this->boltzmannFraction = sum / total;
+  this->boltzmannFraction = fraction;
   this->boltzmannVolume = this->boltzmannFraction * volume;
   this->readsAsFraction = this->boltzmannFraction <= 1.0;
 

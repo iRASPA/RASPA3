@@ -253,3 +253,54 @@ TEST(sampled_structure, queries_from_many_threads_after_a_change_all_see_the_str
 
   EXPECT_EQ(wrong, 0uz) << "of " << numberOfRounds * points.size() << " answers";
 }
+
+// A cell without volume (default constructed, or coplanar vectors) has bins of no width: the bin counts were an
+// integer conversion of x / 0 and the shell searches walked outward for ever. The queries refuse it, and the
+// density and the gravimetric factors stay finite.
+TEST(sampled_structure, a_cell_without_volume_is_refused)
+{
+  const double3 a(10.0, 0.0, 0.0);
+  const double3 b(0.0, 10.0, 0.0);
+  SampledStructure structure;
+  structure.name = "flat";
+  structure.unitCell = UnitCell(double3x3(a, b, a + b));
+  structure.positions = {double3(1.0, 2.0, 0.0), double3(5.0, 5.0, 0.0)};
+  structure.radii = {1.0, 1.0};
+  ASSERT_EQ(structure.unitCell.volume, 0.0);
+  EXPECT_THROW(static_cast<void>(structure.overlaps(double3(3.0, 3.0, 0.0), 2)), std::invalid_argument);
+  EXPECT_THROW(static_cast<void>(structure.clearance(double3(3.0, 3.0, 0.0))), std::invalid_argument);
+  EXPECT_EQ(std::to_string(structure.density()), std::to_string(0.0));
+  EXPECT_EQ(std::to_string(structure.gravimetricFactor()), std::to_string(0.0));
+}
+
+// A structure with no atoms has no surface at any distance. The segment bottleneck says so with the same quarter of
+// the largest number as the clearance, so that a caller doubling either into a diameter stays finite: the largest
+// number itself doubled to an infinity, which the fast-math build makes no promise about.
+TEST(sampled_structure, an_empty_structure_has_a_bottleneck_that_doubles_into_a_diameter)
+{
+  SampledStructure structure;
+  structure.name = "empty";
+  structure.unitCell = UnitCell(10.0, 10.0, 10.0);
+
+  const double clearance = structure.clearance(double3(1.0, 2.0, 3.0));
+  const SegmentBottleneck bottleneck = structure.segmentBottleneck(double3(1.0, 2.0, 3.0), double3(2.0, 0.0, 0.0));
+  EXPECT_EQ(bottleneck.radius, clearance);
+  EXPECT_EQ(structure.segmentClearance(double3(1.0, 2.0, 3.0), double3(2.0, 0.0, 0.0)), clearance);
+  EXPECT_LT(2.0 * bottleneck.radius, std::numeric_limits<double>::max());
+  EXPECT_GT(bottleneck.radius, 1.0e300);
+}
+
+// A cell without volume has no perpendicular widths: refused, where the widths came out as zero or NaN and the
+// image counts made of them as the conversion of infinity to an integer.
+TEST(sampled_structure, a_cell_without_volume_has_no_perpendicular_widths)
+{
+  EXPECT_THROW(UnitCell(double3x3(double3(10.0, 0.0, 0.0), double3(0.0, 10.0, 0.0), double3(10.0, 10.0, 0.0)))
+                   .perpendicularWidths(),
+               std::invalid_argument);
+  EXPECT_THROW(UnitCell(double3x3(double3(10.0, 0.0, 0.0), double3(0.0, 10.0, 0.0), double3(10.0, 10.0, 0.0)))
+                   .smallestNumberOfUnitCellsForMinimumImagesConvention(12.0),
+               std::invalid_argument);
+  const double3 widths = UnitCell(10.0, 20.0, 30.0).perpendicularWidths();
+  EXPECT_NEAR(widths.x, 10.0, 1.0e-12);
+  EXPECT_NEAR(widths.z, 30.0, 1.0e-12);
+}

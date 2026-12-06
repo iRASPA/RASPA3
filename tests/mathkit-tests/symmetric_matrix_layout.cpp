@@ -2,6 +2,9 @@
 
 import std;
 
+#if !(defined(__has_include) && __has_include(<mdspan>))
+import mdspan;
+#endif
 import symmetric_matrix_layout;
 
 TEST(symmetric_matrix_layout, Test_dynamic_extents)

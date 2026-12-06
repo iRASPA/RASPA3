@@ -41,12 +41,16 @@ export struct Units
   static constexpr double ElectronicChargeUnit = 1.60217733e-19;  // C/particle
   /// The molar gas constant in joules per mole per kelvin.
   static constexpr double MolarGasConstant = 8.314464919;  // J mol^-1 K^-1
-  /// The Boltzmann constant in joules per kelvin.
-  static constexpr double BoltzmannConstant = 1.380650324e-23;  // J K^-1
   /// The speed of light in meters per second.
   static constexpr double SpeedOfLight = 299792458.0;  // m s^-1
   /// Avogadro's constant in particles per mole.
   static constexpr double AvogadroConstant = 6.0221419947e23;  // mol^-1
+  /// The Boltzmann constant in joules per kelvin: the gas constant per particle.
+  // It was a literal of its own, 1.380650324e-23, that is 0.9 ppm above the quotient of the two constants here, so
+  // that a temperature turned into an energy by KB and back by EnergyToKelvin (which goes by the gas constant) came
+  // back as 1.000000887 times itself. The conversions between Kelvin and energy are left as they were; kT follows
+  // them.
+  static constexpr double BoltzmannConstant = MolarGasConstant / AvogadroConstant;  // J K^-1
   /// The electric constant (vacuum permittivity) in coulombs squared per newton square meters.
   static constexpr double ElectricConstant = 8.8541878176e-12;  // C^2/(N.m^2)
   /// Planck's constant in joule seconds.
@@ -74,23 +78,25 @@ export struct Units
   /// Conversion factor from pascals to bars.
   static constexpr double PatoBar = 0.00001;
   /// Conversion factor from pascals to torr.
-  static constexpr double PaToTorr = 0.0075;
+  // (760 Torr to the atmosphere of 101325 Pa; the rounded 0.0075 was 82 ppm off)
+  static constexpr double PaToTorr = 760.0 / 101325.0;
   /// Conversion factor from kilopascals to atmospheres.
   static constexpr double KPaToAtm = 1.0 / 101.325;
   /// Conversion factor from kilopascals to bars.
   static constexpr double KPaToBar = 0.01;
   /// Conversion factor from kilopascals to torr.
-  static constexpr double KPaToTorr = 7.5;
+  static constexpr double KPaToTorr = 760.0 / 101.325;
   /// Conversion factor from bars to torr.
-  static constexpr double BarToTorr = 750.062;
+  static constexpr double BarToTorr = 760.0e5 / 101325.0;
   /// Conversion factor from bars to atmospheres.
-  static constexpr double BarToAtm = 0.9869;
+  // (the rounded 0.9869 was 24 ppm off)
+  static constexpr double BarToAtm = 1.0e5 / 101325.0;
   /// Conversion factor from bars to kilopascals.
   static constexpr double BarTokPa = 100.0;
   /// Conversion factor from atmospheres to torr.
   static constexpr double AtmToTorr = 760;
   /// Conversion factor from atmospheres to bars.
-  static constexpr double AtmToBar = 1.0 / 0.9869;
+  static constexpr double AtmToBar = 1.01325;
   /// Conversion factor from atmospheres to kilopascals.
   static constexpr double AtmTokPa = 101.325;
   /// Conversion factor from atmospheres to pascals.

@@ -56,12 +56,14 @@ export std::array<double, 36> computeAffineBornTensor(const System& system);
 
 /**
  * The same in the Green-Lagrange strain eta = (F^T F - I) / 2: the Born term of the stress-fluctuation formula, whose
- * kinetic and fluctuation terms are Green-Lagrange as well.
+ * kinetic and fluctuation terms are Green-Lagrange as well. Its van der Waals tail is the Squire-Holt-Hoover term that
+ * belongs with the virial tail of the sampled stress, not the second derivative of the tail energy C/V.
  */
 export std::array<double, 36> computeGreenLagrangeBornTensor(const System& system);
 
-/// Elastic constants need cell derivatives, which mixed frameworks do not have; the drivers call this before a run.
-export void throwIfMixedFramework(const System& system);
+/// Elastic constants need cell derivatives, which mixed frameworks and bonds between molecules (cross-links, polymer
+/// bonds) do not have; the drivers call this before a run.
+export void throwIfElasticConstantsUnsupported(const System& system);
 
 /**
  * Mass, centre-of-mass position and centre-of-mass velocity of one molecule. A rigid molecule returns its
@@ -105,7 +107,7 @@ export double3x3 computeMolecularKineticVirial(const System& system, BarostatCou
  * rigid groups is not corrected. Uses the current atom positions and the stored total atom gradients.
  */
 export double3x3 computeBarostatVirial(const System& system, const double3x3& molecularVirial,
-                                       BarostatCoupling coupling);
+                                       BarostatCoupling coupling, bool symmetrize = true);
 
 /**
  * Number of translational degrees of freedom the barostat couples to (the 'N_f' of the MTK equations), the

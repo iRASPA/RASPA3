@@ -289,3 +289,49 @@ TEST(POSCARParser, UnnamedSpeciesPastTheTableOfElements)
   EXPECT_EQ(std::get<1>(atoms[118]), 0U);
   EXPECT_EQ(std::get<1>(atoms[124]), 0U);
 }
+
+// Three numbers on the second line scale the x, y and z components one by one (VASP): the first of them was taken
+// as the universal factor.
+TEST(POSCARParser, AppliesThreeScaleFactors)
+{
+  const std::string poscar = R"(three factors
+4.0 5.0 6.0
+1.0 0.0 0.0
+0.0 1.0 0.0
+0.0 0.0 1.0
+1
+Cartesian
+0.5 0.5 0.5
+)";
+
+  SKPOSCARParser parser(poscar);
+  parser.startParsing();
+
+  const double3x3 unitCell = parser.movies().front().front()->cell->unitCell();
+  EXPECT_DOUBLE_EQ(unitCell.ax, 4.0);
+  EXPECT_DOUBLE_EQ(unitCell.by, 5.0);
+  EXPECT_DOUBLE_EQ(unitCell.cz, 6.0);
+  // the Cartesian position is scaled with the cell: the same fraction of it
+  const auto atoms = parser.firstTestFrame();
+  ASSERT_EQ(atoms.size(), 1uz);
+  EXPECT_NEAR(std::get<0>(atoms.front()).x, 0.5, 1e-12);
+  EXPECT_NEAR(std::get<0>(atoms.front()).y, 0.5, 1e-12);
+  EXPECT_NEAR(std::get<0>(atoms.front()).z, 0.5, 1e-12);
+}
+
+// A species count beyond an int is a parse error like any other, not std::out_of_range.
+TEST(POSCARParser, RefusesAnOversizedSpeciesCount)
+{
+  const std::string poscar = R"(too many
+1.0
+1.0 0.0 0.0
+0.0 1.0 0.0
+0.0 0.0 1.0
+99999999999999999999
+Direct
+0.0 0.0 0.0
+)";
+
+  SKPOSCARParser parser(poscar);
+  EXPECT_THROW(parser.startParsing(), std::runtime_error);
+}

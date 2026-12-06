@@ -14,6 +14,10 @@ import running_energy;
 import energy_status;
 import energy_status_inter;
 import property_lambda_probability_histogram;
+import property_widom;
+import mc_moves_move_types;
+import mc_moves_probabilities;
+import potential_coulomb_real_space;
 import property_conventional_rdf;
 import property_density_grid;
 import int3;
@@ -23,39 +27,55 @@ import framework;
 // other fractional molecules, and the tail correction between two components is booked like their pair energies.
 
 // The histogram along one lambda and dU/dlambda per lambda are kept under the bias of that histogram, which the
-// results take out. The biases of the other fractional molecules in the box have to go with the sample: it
-// counts with the weight of the configuration over the factor of this histogram. Counted with one, the
-// distribution was that of a system whose other fractional molecules are biased.
+// results take out, and are sampled in the configurations in which the other fractional molecules are decoupled:
+// a sample counts with the weight of the others. The density of the fugacity identity is taken where every
+// fractional molecule is decoupled, this one included.
 TEST(PROPERTY_SAMPLING, a_lambda_histogram_counts_a_sample_with_the_weight_of_the_other_fractional_molecules)
 {
   PropertyLambdaProbabilityHistogram histogram(5, 3);
   histogram.biasFactor = {-2.0, 0.5, 1.0};
   histogram.setCurrentBin(0);
-  const double own = histogram.weight();
-  ASSERT_DOUBLE_EQ(own, std::exp(2.0));
 
-  // alone in the box: the weight of the configuration is the factor of this histogram, and the sample counts one
-  histogram.sampleHistogram(0, 1.0, 10.0, true, own);
+  // alone in the box, decoupled: the sample counts one, whatever the bias of its bin, and so does its density
+  histogram.sampleHistogram(0, 2.0, 10.0, true, 1.0, 1.0);
   EXPECT_DOUBLE_EQ(histogram.bookKeepingLambda[0][0], 1.0);
   EXPECT_DOUBLE_EQ(histogram.bookKeepingDUdlambda[0][0].first, 10.0);
   EXPECT_DOUBLE_EQ(histogram.bookKeepingDUdlambda[0][0].second, 1.0);
+  EXPECT_DOUBLE_EQ(histogram.density.averaged(0), 2.0);
 
-  // beside another fractional molecule whose bias gives the configuration a factor of 1/4
-  histogram.sampleHistogram(1, 1.0, 10.0, true, 0.25 * own);
-  EXPECT_NEAR(histogram.bookKeepingLambda[1][0], 0.25, 1.0e-14);
-  EXPECT_NEAR(histogram.bookKeepingDUdlambda[1][0].first, 2.5, 1.0e-13);
-  EXPECT_NEAR(histogram.bookKeepingDUdlambda[1][0].second, 0.25, 1.0e-14);
-  // the average dU/dlambda at that lambda is the weighted one
-  EXPECT_NEAR(histogram.bookKeepingDUdlambda[1][0].first / histogram.bookKeepingDUdlambda[1][0].second, 10.0, 1.0e-12);
+  // coupled: the lambda is counted, the density of that configuration is not
+  histogram.setCurrentBin(2);
+  histogram.sampleHistogram(0, 50.0, 10.0, true, 1.0, 0.0);
+  EXPECT_DOUBLE_EQ(histogram.bookKeepingLambda[0][2], 1.0);
+  EXPECT_DOUBLE_EQ(histogram.density.averaged(0), 2.0);
 
-  // a histogram whose bias is not in the weight (the lambda of an (N, lambda) transition-matrix chain) takes the
-  // weight as it is
-  histogram.sampleHistogram(2, 1.0, 10.0, true, 0.25, false);
-  EXPECT_DOUBLE_EQ(histogram.bookKeepingLambda[2][0], 0.25);
+  // beside another fractional molecule that is coupled: no sample of this lambda either
+  histogram.sampleHistogram(1, 1.0, 10.0, true, 0.0, 0.0);
+  EXPECT_DOUBLE_EQ(histogram.bookKeepingLambda[1][2], 0.0);
+  EXPECT_DOUBLE_EQ(histogram.bookKeepingDUdlambda[1][2].second, 0.0);
 
   // a box without the fractional molecule does not count
-  histogram.sampleHistogram(3, 1.0, 10.0, false, own);
-  EXPECT_DOUBLE_EQ(histogram.bookKeepingLambda[3][0], 0.0);
+  histogram.sampleHistogram(3, 1.0, 10.0, false, 1.0, 1.0);
+  EXPECT_DOUBLE_EQ(histogram.bookKeepingLambda[3][2], 0.0);
+}
+
+// The energy a finite-cutoff charge method gives the isolated molecule is in the free energy along lambda and in
+// the integral of dU/dlambda, and is no excess chemical potential: both estimates take it off.
+TEST(PROPERTY_SAMPLING, the_excess_chemical_potential_along_lambda_is_less_the_energy_of_the_isolated_molecule)
+{
+  const double beta = 1.0 / 300.0;
+  PropertyLambdaProbabilityHistogram histogram(1, 3);
+  for (std::size_t bin = 0; bin != 3; ++bin)
+  {
+    histogram.setCurrentBin(bin);
+    histogram.sampleHistogram(0, 1.0e-3, -240.0, true, 1.0, bin == 0 ? 1.0 : 0.0);
+  }
+  // equal visits and no bias: no free-energy difference; a constant dU/dlambda of -240 integrates to -240
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotential(beta), 0.0, 1.0e-12);
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(), -240.0, 1.0e-10);
+  histogram.isolatedMoleculeEnergy = -240.0;
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotential(beta), 240.0, 1.0e-10);
+  EXPECT_NEAR(histogram.averagedExcessChemicalPotentialDUdlambda(), 0.0, 1.0e-10);
 }
 
 // The pair energies of two components are booked half on (A, B) and half on (B, A), and the report of the pair
@@ -221,4 +241,100 @@ TEST(PROPERTY_SAMPLING, the_lambda_histogram_reports_no_fugacity_for_an_empty_bo
   histogram.bookKeepingDUdlambda[1][2] = {0.0, 0.0};
   EXPECT_TRUE(histogram.blockSampledAtEveryLambda(0));
   EXPECT_FALSE(histogram.blockSampledAtEveryLambda(1));
+}
+
+// With a fixed number of molecules the insertion gives F(N + 1) - F(N): the fugacity is (N + 1) / (beta <V W>),
+// with beta mu_ex = -ln(<V W> / <V>) where the volume fluctuates. Paired with <N / V> and <W>, the fugacity was
+// low by N / (N + 1) (none for an empty box), and off by the covariance of V and W.
+TEST(PROPERTY_SAMPLING, widom_insertions_into_a_fixed_number_of_molecules_use_one_molecule_more_and_the_volume_weight)
+{
+  const double beta = 1.0 / 300.0;
+  PropertyWidom closed(1);
+  // a box that breathes: no room in the small one
+  closed.addWidomSample(0, 0.0, 4, 800.0, 1.0, true);
+  closed.addWidomSample(0, 1.0, 4, 1600.0, 1.0, true);
+  const WidomData mu = closed.averagedChemicalPotential(beta);
+  // <V W> = 800, <V> = 1200, N + 1 = 5
+  EXPECT_NEAR(mu.excess, -std::log(800.0 / 1200.0) / beta, 1.0e-9);
+  EXPECT_NEAR(mu.idealGas, std::log(5.0 / 1200.0) / beta, 1.0e-9);
+  EXPECT_NEAR(mu.total, std::log(5.0 / 800.0) / beta, 1.0e-9);
+
+  // an empty box of a fixed number of molecules has an estimate: one molecule in the volume
+  PropertyWidom empty(1);
+  empty.addWidomSample(0, 0.5, 0, 1000.0, 1.0, true);
+  EXPECT_NEAR(empty.averagedChemicalPotential(beta).total, std::log(1.0 / 500.0) / beta, 1.0e-9);
+
+  // an open ensemble keeps <N / V> and <W>
+  PropertyWidom open(1);
+  open.addWidomSample(0, 0.5, 4, 1000.0, 1.0);
+  EXPECT_NEAR(open.averagedChemicalPotential(beta).idealGas, std::log(4.0 / 1000.0) / beta, 1.0e-9);
+  EXPECT_NEAR(open.averagedChemicalPotential(beta).excess, -std::log(0.5) / beta, 1.0e-9);
+}
+
+// The self term of the modified shifted force is half the limit of the pair term less 1/r at r = 0: for beta -> 0
+// it is that of the damped shifted force, and it has no pole in beta. The exponential term carried the derivative
+// of the long-range part in the place of that of the short-range part, which left exp(-beta r_c) / (2 beta r_c^2).
+TEST(PROPERTY_SAMPLING, the_self_energy_of_the_modified_shifted_force_goes_to_the_damped_shifted_force)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  forceField.EwaldAlpha = 0.2;
+  forceField.chargeMethod = ForceField::ChargeMethod::DampedShiftedForce;
+  const double dsf = Potentials::coulombSelfEnergyPrefactor(forceField);
+
+  forceField.chargeMethod = ForceField::ChargeMethod::ModifiedShiftedForce;
+  forceField.modifiedShiftedForceBeta = 1.0e-7;
+  EXPECT_NEAR(Potentials::coulombSelfEnergyPrefactor(forceField), dsf, 1.0e-7 * std::abs(dsf));
+
+  // closed form at a finite beta: -(1/2) [erfc(a rc)/rc + 2 a/sqrt(pi) + phi_sr'(rc) (exp(-beta rc) - 1) / beta]
+  forceField.modifiedShiftedForceBeta = 0.3;
+  const double alpha = 0.2, cutoff = forceField.cutOffCoulomb, b = 0.3;
+  const double erfc = std::erfc(alpha * cutoff);
+  const double shortRangePrime = -erfc / (cutoff * cutoff) - 2.0 * alpha * std::exp(-alpha * alpha * cutoff * cutoff) *
+                                                                 std::numbers::inv_sqrtpi / cutoff;
+  const double expected = -0.5 * (erfc / cutoff + 2.0 * alpha * std::numbers::inv_sqrtpi +
+                                  shortRangePrime * (std::exp(-b * cutoff) - 1.0) / b);
+  EXPECT_NEAR(Potentials::coulombSelfEnergyPrefactor(forceField), expected, 1.0e-14);
+  // of the size of the damped-shifted-force term, not exp(-beta r_c) / (2 beta r_c^2) away from it
+  EXPECT_NEAR(Potentials::coulombSelfEnergyPrefactor(forceField), dsf, 1.0e-3);
+}
+
+// The averages of a box with a fractional molecule are those of its integer molecules: taken where the
+// fractional molecule is decoupled, and, where the volume changes, less the factor V that a volume move gives the
+// scaled centre of mass of the fractional slot. A box of fixed volume has no such factor, and a pinned lambda is
+// the state point asked for.
+TEST(PROPERTY_SAMPLING, the_weight_of_a_configuration_is_that_of_the_integer_molecules)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, false, true, false);
+  const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("CH4"));
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::Translation, 1.0);
+  probabilities.setProbability(Move::Types::SwapCFCMC, 1.0);
+  const Component methane(forceField, "methane", 190.564, 4599200, 0.01142,
+                          {Atom({0, 0, 0}, 0.0, 1.0, 0, type, 0, false, false)}, {}, {}, 5, 21, probabilities,
+                          std::nullopt, false);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {7}, 5);
+  ASSERT_TRUE(system.usesGCLambda(0uz));
+  Component& component = system.components[0];
+  std::ranges::fill(component.lambdaGC.biasFactor, 3.0);
+
+  component.lambdaGC.setCurrentBin(0);
+  EXPECT_FALSE(system.volumeFluctuates());
+  EXPECT_DOUBLE_EQ(system.weight(), 1.0);
+  component.lambdaGC.setCurrentBin(10);
+  EXPECT_DOUBLE_EQ(system.weight(), 0.0);
+  // its own histogram is sampled at every lambda
+  EXPECT_DOUBLE_EQ(system.decoupledWeight(&component.lambdaGC), 1.0);
+
+  // a volume move: one V per fractional slot
+  system.mc_moves_probabilities.setProbability(Move::Types::VolumeChange, 1.0);
+  ASSERT_TRUE(system.volumeFluctuates());
+  component.lambdaGC.setCurrentBin(0);
+  EXPECT_NEAR(system.weight() * 27000.0, 1.0, 1.0e-12);
+  EXPECT_DOUBLE_EQ(system.decoupledWeight(nullptr), 1.0);
+
+  // the number of molecules of a component with a swap move is not fixed; without one it is
+  EXPECT_FALSE(system.numberOfMoleculesIsFixed(0uz));
+  component.mc_moves_probabilities.setProbability(Move::Types::SwapCFCMC, 0.0);
+  component.mc_moves_probabilities.setProbability(Move::Types::WidomCFCMC, 1.0);
+  EXPECT_TRUE(system.numberOfMoleculesIsFixed(0uz));
 }

@@ -15,6 +15,7 @@ module energy_opencl_void_fraction;
 import std;
 
 import opencl;
+import finite_value;
 import uint3;
 import float4;
 import double4;
@@ -43,57 +44,73 @@ EnergyOpenCLVoidFraction::EnergyOpenCLVoidFraction()
       throw std::runtime_error(std::format("OpenCL clCreateProgramWithSource failed at {}\n", __LINE__));
     }
 
-    err = clBuildProgram(energyGridProgram, 0, nullptr, nullptr, nullptr, nullptr);
-    if (err != CL_SUCCESS)
+    // a constructor that throws runs no destructor: what was made by then is released here
+    try
     {
-      size_t len;
-      char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
-      clGetProgramBuildInfo(energyGridProgram, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer,
-                            &len);
-      std::string message =
-          std::format("SKComputeIsosurface: OpenCL Failed to build program at {} (line {} error: {})\n", __FILE__,
-                      __LINE__, std::string(buffer));
-      throw std::runtime_error(message);
-    }
+      err = clBuildProgram(energyGridProgram, 0, nullptr, nullptr, nullptr, nullptr);
+      if (err != CL_SUCCESS)
+      {
+        size_t len;
+        char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
+        clGetProgramBuildInfo(energyGridProgram, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer,
+                              &len);
+        std::string message =
+            std::format("SKComputeIsosurface: OpenCL Failed to build program at {} (line {} error: {})\n", __FILE__,
+                        __LINE__, std::string(buffer));
+        throw std::runtime_error(message);
+      }
 
-    energyGridKernel = clCreateKernel(energyGridProgram, "ComputeEnergyGrid", &err);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error(std::format("OpenCL clCreateKernel failed {} : {}\n", __FILE__, __LINE__));
-    }
+      energyGridKernel = clCreateKernel(energyGridProgram, "ComputeEnergyGrid", &err);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error(std::format("OpenCL clCreateKernel failed {} : {}\n", __FILE__, __LINE__));
+      }
 
-    err = clGetKernelWorkGroupInfo(energyGridKernel, OpenCL::clDeviceId.value(), CL_KERNEL_WORK_GROUP_SIZE,
-                                   sizeof(size_t), &energyGridWorkGroupSize, nullptr);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error(std::format("OpenCL clGetKernelWorkGroupInfo failed at {} : {}\n", __FILE__, __LINE__));
-    }
+      err = clGetKernelWorkGroupInfo(energyGridKernel, OpenCL::clDeviceId.value(), CL_KERNEL_WORK_GROUP_SIZE,
+                                     sizeof(size_t), &energyGridWorkGroupSize, nullptr);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error(std::format("OpenCL clGetKernelWorkGroupInfo failed at {} : {}\n", __FILE__, __LINE__));
+      }
 
-    const char* energyVoidFractionShaderSourceCode = EnergyOpenCLVoidFraction::energyVoidFractionKernelSource;
-    energyVoidFractionProgram =
-        clCreateProgramWithSource(OpenCL::clContext.value(), 1, &energyVoidFractionShaderSourceCode, nullptr, &err);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error("clCreateProgramWithSource failed");
-    }
+      const char* energyVoidFractionShaderSourceCode = EnergyOpenCLVoidFraction::energyVoidFractionKernelSource;
+      energyVoidFractionProgram =
+          clCreateProgramWithSource(OpenCL::clContext.value(), 1, &energyVoidFractionShaderSourceCode, nullptr, &err);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error("clCreateProgramWithSource failed");
+      }
 
-    err = clBuildProgram(energyVoidFractionProgram, 0, nullptr, nullptr, nullptr, nullptr);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error("clBuildProgram failed");
-    }
+      err = clBuildProgram(energyVoidFractionProgram, 0, nullptr, nullptr, nullptr, nullptr);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error("clBuildProgram failed");
+      }
 
-    energyVoidFractionKernel = clCreateKernel(energyVoidFractionProgram, "ComputeVoidFraction", &err);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error("clCreateKernel failed");
-    }
+      energyVoidFractionKernel = clCreateKernel(energyVoidFractionProgram, "ComputeVoidFraction", &err);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error("clCreateKernel failed");
+      }
 
-    err = clGetKernelWorkGroupInfo(energyVoidFractionKernel, OpenCL::clDeviceId.value(), CL_KERNEL_WORK_GROUP_SIZE,
-                                   sizeof(size_t), &energyVoidFractionWorkGroupSize, nullptr);
-    if (err != CL_SUCCESS)
+      err = clGetKernelWorkGroupInfo(energyVoidFractionKernel, OpenCL::clDeviceId.value(), CL_KERNEL_WORK_GROUP_SIZE,
+                                     sizeof(size_t), &energyVoidFractionWorkGroupSize, nullptr);
+      if (err != CL_SUCCESS)
+      {
+        throw std::runtime_error("clGetKernelWorkGroupInfo failed");
+      }
+    }
+    catch (...)
     {
-      throw std::runtime_error("clGetKernelWorkGroupInfo failed");
+      if (energyGridKernel != nullptr) clReleaseKernel(energyGridKernel);
+      if (energyVoidFractionKernel != nullptr) clReleaseKernel(energyVoidFractionKernel);
+      if (energyGridProgram != nullptr) clReleaseProgram(energyGridProgram);
+      if (energyVoidFractionProgram != nullptr) clReleaseProgram(energyVoidFractionProgram);
+      energyGridKernel = nullptr;
+      energyVoidFractionKernel = nullptr;
+      energyGridProgram = nullptr;
+      energyVoidFractionProgram = nullptr;
+      throw;
     }
   }
 };
@@ -177,6 +194,13 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   const size_t paddingUnit = std::lcm(energyGridWorkGroupSize, energyVoidFractionWorkGroupSize);
   size_t numberOfGridPoints = ((temp + paddingUnit - 1) / paddingUnit) * paddingUnit;
   size_t global_work_size = numberOfGridPoints;
+  // the rounding up to whole work groups adds points: the index of the kernel is checked with them
+  if (numberOfGridPoints > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+  {
+    throw std::runtime_error(std::format(
+        "EnergyOpenCLVoidFraction: the grid of {} points (padded to whole work groups) exceeds the maximum of {}\n",
+        numberOfGridPoints, std::numeric_limits<std::int32_t>::max()));
+  }
 
   // A cell with no atoms in it is a field of nought everywhere, and an average of one. It goes the way every
   // other cell goes, with no batch of atoms to run: the device will not make a buffer of no size, so the
@@ -234,77 +258,36 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
     }
   }
 
-  cl_mem inputPos =
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(float4) * pos.size(), nullptr, &err);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  // what is made on the device below is released on leaving, by a return or a throw (it was released
+  // by hand at the end only, and an error on the way left it on the device)
+  OpenCL::Handles made;
+  cl_mem inputPos = made.keep(
+      OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(float4) * pos.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputPos, CL_TRUE, 0, sizeof(float4) * pos.size(),
-                             pos.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCommandQueue failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputPos, sizeof(float4) * pos.size(), pos.data());
 
-  cl_mem inputGridPos = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                       sizeof(cl_float4) * gridPositions.size(), nullptr, &err);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  cl_mem inputGridPos = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float4) * gridPositions.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputGridPos, CL_TRUE, 0,
-                             sizeof(cl_float4) * gridPositions.size(), gridPositions.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputGridPos, sizeof(cl_float4) * gridPositions.size(), gridPositions.data());
 
-  cl_mem inputEpsilon =
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(cl_float) * epsilon.size(), nullptr, &err);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  cl_mem inputEpsilon = made.keep(
+      OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * epsilon.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputEpsilon, CL_TRUE, 0,
-                             sizeof(cl_float) * epsilon.size(), epsilon.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputEpsilon, sizeof(cl_float) * epsilon.size(), epsilon.data());
 
-  cl_mem inputShift =
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(cl_float) * shift.size(), nullptr, &err);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  cl_mem inputShift = made.keep(
+      OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * shift.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputShift, CL_TRUE, 0, sizeof(cl_float) * shift.size(),
-                             shift.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputShift, sizeof(cl_float) * shift.size(), shift.data());
 
-  cl_mem inputSigma =
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(cl_float) * sigma.size(), nullptr, &err);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  cl_mem inputSigma = made.keep(
+      OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * sigma.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), inputSigma, CL_TRUE, 0, sizeof(cl_float) * sigma.size(),
-                             sigma.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCommandQueue failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(inputSigma, sizeof(cl_float) * sigma.size(), sigma.data());
 
-  size_t totalNumberOfReplicas = static_cast<size_t>(numberOfReplicas.x * numberOfReplicas.y * numberOfReplicas.z);
+  size_t totalNumberOfReplicas = static_cast<std::size_t>(numberOfReplicas.x) *
+                                 static_cast<std::size_t>(numberOfReplicas.y) *
+                                 static_cast<std::size_t>(numberOfReplicas.z);
   cl_int clNumberOfReplicas = cl_int(totalNumberOfReplicas);
   std::vector<cl_float4> replicaVector(totalNumberOfReplicas);
   index = 0;
@@ -322,33 +305,14 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
     }
   }
 
-  cl_mem replicaCellBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                            sizeof(cl_float4) * replicaVector.size(), nullptr, &err);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  cl_mem replicaCellBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float4) * replicaVector.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), replicaCellBuffer, CL_TRUE, 0,
-                             sizeof(cl_float4) * replicaVector.size(), replicaVector.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(replicaCellBuffer, sizeof(cl_float4) * replicaVector.size(), replicaVector.data());
 
-  cl_mem outputMemory =
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_WRITE, sizeof(cl_float) * output.size(), nullptr, &err);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  cl_mem outputMemory = made.keep(
+      OpenCL::createBuffer(CL_MEM_READ_WRITE, sizeof(cl_float) * output.size()));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), outputMemory, CL_TRUE, 0,
-                             sizeof(cl_float) * output.size(), output.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  OpenCL::writeBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
 
   double3x3 replicaCell =
       double3x3(double(numberOfReplicas.x) * unitCell[0], double(numberOfReplicas.y) * unitCell[1],
@@ -364,8 +328,9 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   cl_float clCutOffSquared = cl_float(cutoff * cutoff);
 
   // The ceiling every builder of an energy field holds an overlap at, so that this field is comparable with
-  // theirs and the pockets written onto it below are no higher than its own walls.
-  cl_float clCeiling = cl_float(probeEnergyCeilingInKelvin * Units::KelvinToEnergy);
+  // theirs and the pockets written onto it below are no higher than its own walls; the one asked for, so
+  // the walls and the pockets share it.
+  cl_float clCeiling = cl_float(ceiling);
 
   size_t unitsOfWorkDone = 0;
   size_t sizeOfWorkBatch = 4096;
@@ -406,20 +371,10 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   // The field is on the device, so it is fetched, marked and sent back; with no spheres it stays where it is.
   if (!blockingSpheres.empty())
   {
-    err = clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), outputMemory, CL_TRUE, 0,
-                              sizeof(cl_float) * output.size(), output.data(), 0, nullptr, nullptr);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error(std::format("OpenCL clEnqueueReadBuffer failed {} : {}\n", __FILE__, __LINE__));
-    }
+    OpenCL::readBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
     applyBlockingSpheresToEnergy(std::span(output).first(temp), gridSize, framework.unitCell, blockingSpheres,
                                  blockedEnergyPerAngstrom, ceiling);
-    err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), outputMemory, CL_TRUE, 0,
-                               sizeof(cl_float) * output.size(), output.data(), 0, nullptr, nullptr);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error(std::format("OpenCL clEnqueueWriteBuffer failed {} : {}\n", __FILE__, __LINE__));
-    }
+    OpenCL::writeBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
   }
 
   // Accumulation step
@@ -430,20 +385,35 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   // Every group writes its partial sum here and nothing is sent down beforehand, so the buffer is the
   // kernel's to write and starts empty.
   std::vector<float> sumReduction(nWorkGroups, 0.0f);
-  cl_mem reductionBuffer =
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY, nWorkGroups * sizeof(float), nullptr, &err);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("OpenCL clCreateBuffer failed {} : {}\n", __FILE__, __LINE__));
-  }
+  cl_mem reductionBuffer = made.keep(
+      OpenCL::createBuffer(CL_MEM_WRITE_ONLY, nWorkGroups * sizeof(float)));
 
   cl_int clNumberOfPoints = cl_int(temp);
   cl_float clBeta = cl_float(1.0 / (Units::KB * temperature));
+
+  // Each weight is held below e^700, as on the CPU, and not below e^80: a float holds no more than e^88.7, so
+  // a field whose deepest point is beyond e^80 has its weights summed relative to that point, e^(-βU - shift),
+  // and the shift put back in double precision at the end. Where no point is that deep the shift is nought
+  // and the weights are what they always were.
+  constexpr double exponentCeiling = 700.0;
+  if (blockingSpheres.empty()) OpenCL::readBuffer(outputMemory, sizeof(cl_float) * output.size(), output.data());
+  double largestExponent = 0.0;
+  for (std::size_t i = 0; i < temp; ++i)
+  {
+    const double exponent = -static_cast<double>(clBeta) * static_cast<double>(output[i]);
+    if (isFiniteValue(exponent)) largestExponent = std::max(largestExponent, exponent);
+  }
+  const double logShift = largestExponent > 80.0 ? std::min(largestExponent, exponentCeiling) : 0.0;
+  cl_float clExponentCeiling = cl_float(exponentCeiling);
+  cl_float clLogShift = cl_float(logShift);
+
   err = clSetKernelArg(energyVoidFractionKernel, 0, sizeof(cl_mem), &outputMemory);
   err |= clSetKernelArg(energyVoidFractionKernel, 1, sizeof(cl_mem), &reductionBuffer);
   err |= clSetKernelArg(energyVoidFractionKernel, 2, energyVoidFractionWorkGroupSize * sizeof(cl_float), nullptr);
   err |= clSetKernelArg(energyVoidFractionKernel, 3, sizeof(cl_float), &clBeta);
   err |= clSetKernelArg(energyVoidFractionKernel, 4, sizeof(cl_int), &clNumberOfPoints);
+  err |= clSetKernelArg(energyVoidFractionKernel, 5, sizeof(cl_float), &clExponentCeiling);
+  err |= clSetKernelArg(energyVoidFractionKernel, 6, sizeof(cl_float), &clLogShift);
   if (err != CL_SUCCESS)
   {
     throw std::runtime_error("SKComputeVoidFraction: error in clSetKernelArg");
@@ -457,19 +427,15 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   }
 
   // Read the buffer back to the array
-  err = clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), reductionBuffer, CL_TRUE, 0, nWorkGroups * sizeof(float),
-                            sumReduction.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error("SKComputeVoidFraction: error in clEnqueueReadBuffer");
-  }
+  OpenCL::readBuffer(reductionBuffer, nWorkGroups * sizeof(float), sumReduction.data());
 
   clFinish(OpenCL::clCommandQueue.value());
 
   // Final summation with CPU
   double fraction = 0.0;
   for (size_t i = 0; i < nWorkGroups; i++) fraction += double(sumReduction[i]);
-  this->voidFraction = fraction / static_cast<double>(temp);
+  // (the shift put back on the average, at most e^700, and not on the sum, which could pass what a double holds)
+  this->voidFraction = (fraction / static_cast<double>(temp)) * std::exp(logShift);
 
   time_end = std::chrono::steady_clock::now();
 
@@ -501,19 +467,9 @@ void EnergyOpenCLVoidFraction::run(const PairInteractions& interactions, const C
   std::print(myfile, "# Grid: {} x {} x {} points, sampled without the far face\n", gridSize.x, gridSize.y,
              gridSize.z);
   std::print(myfile, "# GPU Timing: {} [s]\n", timing.count());
-  myfile << fraction / (static_cast<double>(gridSize.x) * static_cast<double>(gridSize.y) *
-                        static_cast<double>(gridSize.z))
-         << std::endl;
+  myfile << this->voidFraction << std::endl;
   myfile.close();
 
-  clReleaseMemObject(inputPos);
-  clReleaseMemObject(inputGridPos);
-  clReleaseMemObject(inputEpsilon);
-  clReleaseMemObject(inputSigma);
-  clReleaseMemObject(inputShift);
-  clReleaseMemObject(replicaCellBuffer);
-  clReleaseMemObject(outputMemory);
-  clReleaseMemObject(reductionBuffer);
 }
 
 const char* EnergyOpenCLVoidFraction::energyGridKernelSource = R"foo(
@@ -534,7 +490,7 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
                                 const float ceiling,
                                 const int lastBatch)
 {
-  int igrid = get_global_id(0);
+  size_t igrid = get_global_id(0);
   int lsize = get_local_size(0);
   int lid = get_local_id(0);
 
@@ -571,7 +527,11 @@ __kernel void ComputeEnergyGrid(__global float4 *position,
         float rri3 = temp * temp * temp;
         // Each term is held down before it is added, so that none overflows to something a later addition
         // would turn into a value that is not a number.
-        value += min(epsilon[iatom]*(rri3*(rri3-1.0f)) - shift[iatom], ceiling);
+        // A pair at the ceiling is an overlap, and the voxel is then at the ceiling whatever the atoms around it
+        // add: the term is entered twice over, so that no attraction brings the sum back under the ceiling it
+        // is held to at the end (once was within the rounding of a float of it, and came out below).
+        float pairEnergy = epsilon[iatom]*(rri3*(rri3-1.0f)) - shift[iatom];
+        value += (pairEnergy >= ceiling) ? 2.0f * ceiling : pairEnergy;
       }
     }
   }
@@ -590,7 +550,9 @@ __kernel void ComputeVoidFraction (__global const float *input,
                            __global float *partialSums,
                            __local float *localSums,
                            const float beta,
-                           const int numberOfPoints)
+                           const int numberOfPoints,
+                           const float exponentCeiling,
+                           const float logShift)
 {
    size_t local_id = get_local_id(0);
    size_t global_id = get_global_id(0);
@@ -599,10 +561,13 @@ __kernel void ComputeVoidFraction (__global const float *input,
 
    // Copy from global memory to local memory. The range is padded out to whole groups; a point past the
    // end of the grid is padding and weighs nothing.
-   // The weight is held below e^80 (5.5e34): in single precision exp overflows past 88.7, and one voxel in an
-   // unshielded Coulomb well (a charged framework atom without dispersion) turned the whole void fraction into
-   // infinity; a group's sum of such weights stays within the float range.
-   localSums[local_id] = global_id < (size_t)numberOfPoints ? exp(fmin(-beta * input[global_id], 80.0f)) : 0.0f;
+   // The weight is held below e^exponentCeiling (e^700, as on the CPU) and taken relative to e^logShift, the
+   // deepest point of the field when that is beyond e^80: in single precision exp overflows past 88.7, and one
+   // voxel in an unshielded Coulomb well (a charged framework atom without dispersion) turned the whole void
+   // fraction into infinity. Relative to the deepest point no weight is above one, and a group's sum of them
+   // stays within the float range; the host puts the shift back.
+   localSums[local_id] = global_id < (size_t)numberOfPoints
+                             ? exp(fmin(-beta * input[global_id], exponentCeiling) - logShift) : 0.0f;
 
    // Fold the upper part of what is left onto the lower, until one sum is left. A group may be of any size,
    // so the part kept is the larger half, and the one in the middle of an odd count stays where it is to be

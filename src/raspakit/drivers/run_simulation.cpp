@@ -75,6 +75,8 @@ void runSimulation(InputReader& inputReader)
       {
         readBinaryRestartFile(mc, inputReader.restartFromBinaryFileName);
         applyInputDevices(mc.systems);
+        if (inputReader.mbxBlockWasteRecycling.has_value())
+          mc.mbxBlockClock.wasteRecycling.enabled = *inputReader.mbxBlockWasteRecycling;
         // the output files are opened in append mode (the header is already in the file), and
         // the interpolation grids are not stored in the restart file and must be rebuilt
         mc.createOutputFiles();

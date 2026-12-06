@@ -3,6 +3,7 @@ add_executable(unit_tests_raspa3
   mc_component_moves.cpp
   mc_moves_and_cbmc_engine_fixes.cpp
   ewald_and_electrostatics_fixes.cpp
+  simulation_setup_fixes.cpp
   property_sampling_fixes.cpp
   mc_fractional_molecule_order.cpp
   mc_gibbs_drift.cpp
@@ -29,6 +30,7 @@ add_executable(unit_tests_raspa3
   mc_cross_links.cpp
   md_parallel_tempering.cpp
   cbmc_api.cpp
+  ideal_gas_references.cpp
   cbmc_base_sampler.cpp
   cbmc_fixed_endpoint.cpp
   cbmc_recoil_growth.cpp
@@ -62,6 +64,7 @@ add_executable(unit_tests_raspa3
   parallel_tempering_unsupported.cpp
   wham_and_bet_setup_fixes.cpp
   wham_overlap_and_shared_slot_fixes.cpp
+  computed_property_fixes.cpp
   tmmc_bias_and_matrix_fixes.cpp
   tmmc_bias_guards_and_driver_checks.cpp
   tmmc_chain_ceiling_and_links.cpp
@@ -83,6 +86,7 @@ add_executable(unit_tests_raspa3
   foundationkit_fixes.cpp
   mathkit_fixes.cpp
   symmetry_structure_fixes.cpp
+  bug_report_fixes.cpp
   forcefield_mixing.cpp
   component_reader_fixes.cpp
   system_property_setters.cpp

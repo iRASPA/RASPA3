@@ -81,6 +81,10 @@ export struct PropertyRadicalWaitingTimes
   PropertyRadicalWaitingTimes(std::size_t binsPerDecade, std::size_t writeEvery)
       : binsPerDecade(binsPerDecade), writeEvery(writeEvery)
   {
+    // (no bins: the last bin of an empty histogram is written to; an interval of zero: a modulo by zero)
+    if (binsPerDecade == 0uz || writeEvery == 0uz)
+      throw std::invalid_argument("PropertyRadicalWaitingTimes: the bins per decade and the writing interval must be "
+                                  "at least 1\n");
   }
 
   std::uint64_t versionNumber{1};

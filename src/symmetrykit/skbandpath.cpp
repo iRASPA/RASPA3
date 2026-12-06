@@ -227,6 +227,61 @@ std::pair<std::string, double3x3> standardizeTriclinic(const double3x3& conventi
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// The HPKOT cell choices the tables below assume for the oF, mP and mC lattices, by a change of basis that keeps the
+// lattice, the centring and the handedness:
+// - oF: a shortest axis that dominates (1/b^2 > 1/a^2 + 1/c^2) is the a axis (a <-> b, c -> -c), so that the cell is
+//   oF1 (the tables have no case for a dominant b, and oF3 put its points outside the first Brillouin zone);
+// - mP: (a, c) Gauss-reduced in the plane perpendicular to the unique axis b (c -> c - n a, a -> a - m c until
+//   |a.c| <= a.a / 2 and |a.c| <= c.c / 2) and beta obtuse;
+// - mC: (a, c) reduced in that plane by the changes that keep the C centring (c -> c - n a, a -> a - 2 m c) until
+//   |a.c| <= a.a / 2 and |a.c| <= c.c, and beta obtuse.
+// Every other lattice, and a cell that is already in the choice, is returned as it is.
+// ---------------------------------------------------------------------------------------------------------------------
+double3x3 standardizeCellChoice(const std::string& bravais, const double3x3& conventionalCell)
+{
+  double3 a = conventionalCell[0];
+  double3 b = conventionalCell[1];
+  double3 c = conventionalCell[2];
+  if (bravais == "oF")
+  {
+    const double ia = 1.0 / double3::dot(a, a);
+    const double ib = 1.0 / double3::dot(b, b);
+    const double ic = 1.0 / double3::dot(c, c);
+    if (ib > ia + ic) return double3x3(b, a, -c);
+    return conventionalCell;
+  }
+  if (bravais != "mP" && bravais != "mC") return conventionalCell;
+
+  // a is changed by multiples of c that keep the centring: any for mP, even ones for mC
+  const double step = (bravais == "mC") ? 2.0 : 1.0;
+  // (a bounded number of steps: each one shortens a or c, and the reduction ends in a few)
+  for (std::size_t iteration = 0; iteration < 1000; ++iteration)
+  {
+    bool changed = false;
+    const double n = std::rint(double3::dot(a, c) / double3::dot(a, a));
+    if (n != 0.0)
+    {
+      c = c - n * a;
+      changed = true;
+    }
+    const double m = std::rint(double3::dot(a, c) / (step * double3::dot(c, c)));
+    if (m != 0.0)
+    {
+      a = a - (step * m) * c;
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  if (double3::dot(a, c) > 0.0)
+  {
+    // beta obtuse: a -> -a, b -> -b
+    a = -a;
+    b = -b;
+  }
+  return double3x3(a, b, c);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Determine the extended (case-specific) Bravais-lattice symbol.
 // ---------------------------------------------------------------------------------------------------------------------
 std::string extendedBravaisSymbol(const std::string& bravais, std::size_t number, const CellParameters& p,
@@ -803,6 +858,8 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 conventionalCell, std::s
   }
   else
   {
+    usedConventionalCell = standardizeCellChoice(bravais, conventionalCell);
+    params = cellParameters(usedConventionalCell);
     ext = extendedBravaisSymbol(bravais, spaceGroupNumber, params, threshold);
   }
   if (ext.empty()) return std::nullopt;
@@ -827,10 +884,12 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 conventionalCell, std::s
   result.primitiveCell = usedConventionalCell * P;
   result.primitiveReciprocalCell = (2.0 * std::numbers::pi) * reciprocalLattice(result.primitiveCell);
 
-  // Q maps the (possibly re-standardized) primitive cell back onto the conventional cell that was passed in;
-  // it equals P except for the triclinic case where the cell is re-standardized.
-  result.conventionalToPrimitiveTransformation = conventionalCell.inverse() * result.primitiveCell;
-  result.conventionalToAnalyzedTransformation = double3x3::identity();
+  // both maps are in the basis of the stored (for aP re-standardized) conventional cell, so that
+  // conventionalCell * Q = primitiveCell and conventionalCell * M = the analyzed cell; for aP, M first takes the
+  // standardized cell back onto the conventional cell that was passed in (Q in that old basis and the stored cell
+  // in the new one broke both relations)
+  result.conventionalToPrimitiveTransformation = P;
+  result.conventionalToAnalyzedTransformation = usedConventionalCell.inverse() * conventionalCell;
 
   return result;
 }
@@ -866,7 +925,8 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 unitCell,
   if (path)
   {
     // transformationMatrix maps the conventional cell onto the analyzed unit cell: unitCell = conventional * M.
-    path->conventionalToAnalyzedTransformation = found->transformationMatrix;
+    // (after the map from the stored, for aP re-standardized, conventional cell onto the one passed in)
+    path->conventionalToAnalyzedTransformation = path->conventionalToAnalyzedTransformation * found->transformationMatrix;
   }
   return path;
 }

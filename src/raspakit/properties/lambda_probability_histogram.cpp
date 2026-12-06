@@ -123,6 +123,20 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
 
   std::print(stream, "    Lambda statistics:\n");
   std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
+  // Without whole molecules (a single fractional molecule in an otherwise empty box) there is no density and no
+  // ideal-gas term, and without samples at both ends of the lambda path no excess term: the total chemical potential
+  // and the measured fugacity have no estimate and are printed as zero (the remaining terms alone were printed as if
+  // they were the whole).
+  if (!(averagedDensity() > 0.0))
+  {
+    std::print(stream, "    WARNING: the average density is zero (no whole molecules): the ideal-gas chemical potential,\n"
+                       "             the total chemical potential and the measured fugacity below are not defined (zero)\n");
+  }
+  else if (!sampledAtBothEnds())
+  {
+    std::print(stream, "    WARNING: lambda = 0 and lambda = 1 were not both sampled: the excess and total chemical\n"
+                       "             potentials and the measured fugacity below are not defined (zero)\n");
+  }
 
   // the profile is reported relative to its minimum; the minimum is kept in internal energy units and
   // converted with the profile (converting it alone, as was done, mixed units in the reduced-units branch)
@@ -138,6 +152,9 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       found = true;
     }
   }
+  // (an unsampled bin stays at zero, its stand-in, rather than minus the minimum)
+  auto shiftedFreeEnergy = [&](std::size_t bin)
+  { return histogram_avg.first[bin] > 0.0 ? freeEnergy.first[bin] - minimum_free_energy : 0.0; };
 
   switch (Units::unitSystem)
   {
@@ -146,7 +163,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
       {
         std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [K]\n", "    ", i,
-                   static_cast<double>(i) * delta, conv * (freeEnergy.first[i] - minimum_free_energy),
+                   static_cast<double>(i) * delta, conv * shiftedFreeEnergy(i),
                    conv * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
@@ -206,7 +223,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
       {
         std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [-]\n", "    ", i,
-                   static_cast<double>(i) * delta, beta * (freeEnergy.first[i] - minimum_free_energy),
+                   static_cast<double>(i) * delta, beta * shiftedFreeEnergy(i),
                    beta * freeEnergy.second[i]);
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
@@ -443,8 +460,10 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
   status["excessChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * excessChemicalPotential.second;
   status["idealGasChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * idealGasChemicalPotential.first;
   status["idealGasChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * idealGasChemicalPotential.second;
-  status["totalGasChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.first;
-  status["totalGasChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.second;
+  // (the key was "totalGasChemicalPotential": it is the total, the excess and the ideal-gas part together, and no
+  // property of a gas)
+  status["totalChemicalPotential"]["mean"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.first;
+  status["totalChemicalPotential"]["confidence"]["[K]"] = Units::EnergyToKelvin * totalChemicalPotential.second;
 
   status["excessChemicalPotential"]["mean"]["[kJ/mol]"] =
       Units::EnergyToKJPerMol * (excessChemicalPotential.first + excessChemicalPotentialBias);
@@ -453,8 +472,8 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
   status["idealGasChemicalPotential"]["mean"]["[kJ/mol]"] = Units::EnergyToKJPerMol * idealGasChemicalPotential.first;
   status["idealGasChemicalPotential"]["confidence"]["[kJ/mol]"] =
       Units::EnergyToKJPerMol * idealGasChemicalPotential.second;
-  status["totalGasChemicalPotential"]["mean"]["[kJ/mol]"] = Units::EnergyToKJPerMol * totalChemicalPotential.first;
-  status["totalGasChemicalPotential"]["confidence"]["[kJ/mol]"] =
+  status["totalChemicalPotential"]["mean"]["[kJ/mol]"] = Units::EnergyToKJPerMol * totalChemicalPotential.first;
+  status["totalChemicalPotential"]["confidence"]["[kJ/mol]"] =
       Units::EnergyToKJPerMol * totalChemicalPotential.second;
 
   if (imposedChemicalPotential)
@@ -568,6 +587,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
 
   archive << p.occupancyCount;
   archive << p.occupancyTotal;
+  archive << p.isolatedMoleculeEnergy;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -600,6 +620,10 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLamb
 
   archive >> p.occupancyCount;
   archive >> p.occupancyTotal;
+  if (archive.preOfficialMerge)
+    p.isolatedMoleculeEnergy = 0.0;
+  else
+    archive >> p.isolatedMoleculeEnergy;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

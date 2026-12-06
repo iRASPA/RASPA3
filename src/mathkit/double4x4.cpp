@@ -70,9 +70,11 @@ double4x4 const double4x4::inverse(const double4x4& a)
   const double cell12 = -(a.m12 * d12 - a.m22 * d02 + a.m32 * d01);
 
   const double determinant = a.m11 * cell0 + a.m21 * cell4 + a.m31 * cell8 + a.m41 * cell12;
-  if (std::fabs(determinant) < 1e-8)
+  // a singular matrix has no inverse: it printed "Error" and divided by the zero determinant all the same
+  // (exact zero only, as the absolute threshold that was printed for depends on the scale of the matrix)
+  if (!(std::fabs(determinant) > 0.0))
   {
-    std::cout << "Error";
+    throw std::runtime_error("4x4 matrix inverse: singular matrix");
   }
 
   inverse.m11 = cell0;
@@ -139,9 +141,11 @@ void double4x4::inverse()
   const double cell12 = -(m12 * d12 - m22 * d02 + m32 * d01);
 
   const double determinant = m11 * cell0 + m21 * cell4 + m31 * cell8 + m41 * cell12;
-  if (std::fabs(determinant) < 1e-8)
+  // a singular matrix has no inverse: it printed "Error" and divided by the zero determinant all the same
+  // (exact zero only, as the absolute threshold that was printed for depends on the scale of the matrix)
+  if (!(std::fabs(determinant) > 0.0))
   {
-    std::cout << "Error";
+    throw std::runtime_error("4x4 matrix inverse: singular matrix");
   }
 
   inverse.m11 = cell0;
@@ -288,6 +292,8 @@ double4x4 double4x4::Rotationdouble4x4FromQuaternion(simd_quatd q)
   double sqy = q.iy * q.iy;
   double sqz = q.iz * q.iz;
 
+  // the zero quaternion (a default-constructed one) is no rotation: the identity, and not 0 / 0 everywhere
+  if (sqx + sqy + sqz + sqw == 0.0) sqw = 1.0;
   // invs (inverse square length) is only required if quaternion is not already normalised
   double invs = 1 / (sqx + sqy + sqz + sqw);
   m.m11 = (sqx - sqy - sqz + sqw) * invs;  // since sqw + sqx + sqy + sqz =1/invs*invs

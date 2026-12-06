@@ -1,8 +1,10 @@
 module;
 
-class SKAtomCopy;
-
 export module skatom:skasymmetricatom;
+
+// (SKAtomCopy is a class of this module: a forward declaration in the global module fragment declared another class
+// of that name, of the global module, and the copies of an atom were then of a type nothing defines)
+import :skatomcopy;
 
 import std;
 
@@ -114,7 +116,7 @@ export class SKAsymmetricAtom
   void setCopies(std::vector<std::shared_ptr<SKAtomCopy>> copies) { _copies = copies; }
 
  private:
-  std::size_t _versionNumber{2};
+  std::size_t _versionNumber{1};
   std::size_t _asymmetricIndex = 0;
   std::string _displayName = std::string("Default");
   double3 _position = double3(0, 0, 0);

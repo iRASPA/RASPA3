@@ -242,6 +242,7 @@ struct Neighbourhood
 
     static thread_local std::vector<NearbyImage> nearby;
     nearby.clear();
+    bool overlap = false;
     this->forEachNearby(centre,
                         [&](double3 dr, std::size_t atom)
                         {
@@ -252,14 +253,19 @@ struct Neighbourhood
                           const double clamped = std::max(rr, 1.0e-8);
                           const double ratio = pair.sigma2 / clamped;
                           const double ratio3 = ratio * ratio * ratio;
-                          energy += std::min(pair.epsilon4 * ratio3 * (ratio3 - 1.0) - pair.shift, this->ceiling);
+                          const double pairEnergy = pair.epsilon4 * ratio3 * (ratio3 - 1.0) - pair.shift;
+                          if (pairEnergy >= this->ceiling) overlap = true;
+                          energy += std::min(pairEnergy, this->ceiling);
                           // a pair without dispersion has no wall: it sets no clearance
                           if (pair.epsilon4 > 0.0) clearance = std::min(clearance, std::sqrt(clamped) - pair.contact);
                         });
 
     // Each pair is held to the ceiling, and so is their sum, as the molecular route and the device both do:
     // a voxel on top of several atoms is at the ceiling, not several times it.
-    energy = std::min(energy, this->ceiling);
+    // A pair at the ceiling is an overlap, and the site is at the ceiling outright (the rule of the molecular
+    // route, of the device and of the vertex refinement): summed with the attraction of the atoms around it, a
+    // voxel inside an atom came out below the ceiling.
+    energy = overlap ? this->ceiling : std::min(energy, this->ceiling);
 
     if (!(clearance < 1.0e9) || clearance < -0.5)
     {
@@ -822,6 +828,8 @@ void refineVertices(std::vector<double3> &corners, std::vector<double> &energies
                  }
 
                  if (pocket < nearest) return;
+                 // no dispersing atom within the cut-off: the softmin would weigh against the 1e10 sentinel
+                 if (!(nearest < 1.0e9)) return;
 
                  double reliability = 0.0;
                  double3 direction = neighbourhood.softminDirection(nearby, bestOrientation, nearest, reliability);
@@ -938,6 +946,12 @@ WellField WellFieldCPU::compute(const PairInteractions &interactions, const Crys
   // no atoms, no field: flat, as the device builder has it
   if (framework.atoms.empty())
   {
+    // (flat for every orientation too: a field asked for orientation by orientation that came back without them
+    // was taken for one that did not fit in memory, built a second time, and modelled as a sphere)
+    if (field.numberOfOrientations > 1 && numberOfVoxels * field.numberOfOrientations <= 1'000'000'000)
+    {
+      field.orientationEnergy.assign(numberOfVoxels * field.numberOfOrientations, 0.0f);
+    }
     field.seconds = 0.0;
     return field;
   }

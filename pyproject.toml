@@ -1,10 +1,10 @@
 [build-system]
-requires = ["wheel", "scikit-build-core>=0.10", "setuptools-scm"]
+requires = ["wheel", "scikit-build-core>=0.11", "setuptools-scm"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "raspalib"
-version = "3.0.30"
+version = "3.1.0.post1"
 description = "A general purpose classical simulation package"
 authors = [
     { name = "Drs. Youri Ran, University of Amsterdam" },
@@ -17,12 +17,14 @@ authors = [
 ]
 dependencies = []
 requires-python = ">=3.9"
-license = { file = "LICENSE.md" }
+# RASPA itself is MIT. The wheels link FFTW statically, which is GPL, so a wheel as a whole is distributed under
+# the terms of the GPL.
+license = "MIT AND GPL-2.0-or-later"
+license-files = ["LICENSE.md", "licenses/FFTW-COPYING"]
 readme = "README.md"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     'Typing :: Typed',
     'Operating System :: Microsoft :: Windows',
     'Operating System :: POSIX',
@@ -68,7 +70,8 @@ py-api = "cp312"
 [tool.cibuildwheel]
 archs = ["arm64"]
 skip = ["*i686", "*musl*"]
-build = "cp312-*"
+# Regular wheels for Python 3.9 to 3.11, and one stable-ABI wheel (py-api) for 3.12 and later.
+build = "cp39-* cp310-* cp311-* cp312-*"
 
 
 [tool.cibuildwheel.macos]
@@ -95,6 +98,9 @@ select = "*-manylinux_aarch64"
 
 [tool.cibuildwheel.windows]
 environment = { CMAKE_ARGS = "-GNinja -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake"}
+# OpenCL belongs to the graphics driver of the user and is not bundled, as on Linux. On ARM64 the OpenCL.dll of
+# Windows depends on an API set of DirectX that is not a file, which the repair cannot find.
+repair-wheel-command = "delvewheel repair --exclude \"OpenCL.dll;ext-ms-win-dx-dxdbhelper-l1-1-0.dll\" -w {dest_dir} {wheel}"
 
 [[tool.scikit-build.overrides]]
 if.platform_system = "linux"

@@ -23,6 +23,7 @@ import double3;
 import double3x3;
 import property_lambda_probability_histogram;
 import mc_moves;
+import system_preparation;
 import mc_moves_cputime;
 import mc_moves_statistics;
 import json;
@@ -62,6 +63,10 @@ void ThermodynamicIntegration::setup()
     // every system carries its own fractional molecule, pinned at the fixed lambda
     system.setContainsTheFractionalMolecules(true);
   }
+
+  // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
+  // that are inserted, deleted or probed with configurational bias and were given none
+  Preparation::prepareSystems(systems);
 
   std::filesystem::create_directories("output");
   for (std::size_t system_id{0}; System& system : systems)
@@ -112,6 +117,8 @@ void ThermodynamicIntegration::setup()
   for (std::size_t system_id{0}; System& system : systems)
   {
     std::ostream stream(streams[system_id].rdbuf());
+    // (with gradients when a gradient-based move is on: the default polynomial scheme has none)
+    system.upgradeInterpolationSchemeForGradientMoves();
     system.createExternalFieldInterpolationGrid(stream, system_id);
     system.createFrameworkInterpolationGrids(stream);
 
@@ -380,6 +387,8 @@ void ThermodynamicIntegration::production()
       }
       // (the pressure is sampled in the cycles its tensor was computed for)
       system.sampleProperties(system_id, estimation.currentBin, currentCycle, false, freshPressure.has_value());
+      // the force-based RDF needs the full gradients, which the moves leave out: sampled as in MonteCarlo
+      if (system.forceBasedRDFSampleDue(currentCycle)) system.sampleForceBasedRDFWithFullGradients(currentCycle, estimation.currentBin);
 
       if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
       {
@@ -452,7 +461,9 @@ void ThermodynamicIntegration::production()
     std::print(stream, "{}", system.writeProductionStatusReportMC(status_line));
     std::flush(stream);
 
-    system.writeSampledPropertiesMC(system_id, numberOfProductionCycles);
+    // cycle zero writes whatever the interval: the number of production cycles wrote only when it is a multiple
+    // of the interval, and the samples since the last write (all of them in a run shorter than it) were lost
+    system.writeSampledPropertiesMC(system_id, 0uz);
 
     ++system_id;
   }
@@ -519,10 +530,17 @@ void ThermodynamicIntegration::output()
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
                                                               system.components, system.usesMBX()));
 
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
     }
+    // (sampled every cycle like the other averages, and written by the Monte Carlo driver: they were left out here)
+    std::print(
+        stream, "{}",
+        system.averageEnthalpiesOfAdsorption.writeAveragesStatistics(system.swappableComponents, system.components));
+    std::print(
+        stream, "{}",
+        system.averagePartialMolarProperties.writeAveragesStatistics(system.swappableComponents, system.components));
 
     std::print(stream, "{}",
                system.averageLoadings.writeAveragesStatistics(
@@ -555,6 +573,11 @@ void ThermodynamicIntegration::output()
     outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
+    // (as the text report of the driver and the JSON of the Monte Carlo driver)
+    outputJsons[system_id]["properties"]["averageEnthalpy"] =
+        system.averageEnthalpiesOfAdsorption.jsonAveragesStatistics(system.swappableComponents, system.components);
+    outputJsons[system_id]["properties"]["averagePartialMolarProperties"] =
+        system.averagePartialMolarProperties.jsonAveragesStatistics(system.swappableComponents, system.components);
     outputJsons[system_id]["properties"]["thermodynamicIntegration"] = jsonThermodynamicIntegrationPoint(system);
 
     for (const Component& component : system.components)

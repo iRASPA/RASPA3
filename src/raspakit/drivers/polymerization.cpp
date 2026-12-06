@@ -21,6 +21,7 @@ import reactive_group;
 import polymer_reactions;
 import polymerization_settings;
 import property_radical_waiting_times;
+import property_polymer_chains;
 import molecular_dynamics_spatial_decomposition;
 import force_engine;
 import lammps_io;
@@ -193,6 +194,15 @@ void Polymerization::writeSettings()
       std::print(stream, "    waiting times:                   dt = t(next) - t(last reaction) per active group, {} bins per decade, written every {} cycles\n",
                  system.propertyRadicalWaitingTimes->binsPerDecade, system.propertyRadicalWaitingTimes->writeEvery);
     }
+    if (system.propertyPolymerChains.has_value())
+    {
+      const PropertyPolymerChains& chains = system.propertyPolymerChains.value();
+      std::print(stream, "    polymer chains:                  size and shape per chain length, {}, after the ramp plus {} steps, written every {} cycles\n",
+                 chains.sampling == PropertyPolymerChains::Sampling::Periodic
+                     ? std::format("sampled every {} MD steps", chains.sampleEvery)
+                     : std::string("sampled before every reaction that changes a chain and at the end"),
+                 chains.lagSteps, chains.writeEvery);
+    }
     if (settings.tacticity != Tacticity::None)
     {
       std::print(stream, "    tacticity:                       {}{}, wrong-face candidates {}\n",
@@ -248,6 +258,7 @@ void Polymerization::writeSettings()
 
 void Polymerization::run()
 {
+  md.beforeSystemStep = [this](std::size_t systemId) { beforeStep(systemId); };
   md.afterSystemStep = [this](std::size_t systemId) { afterStep(systemId); };
   md.extraStatus = [this](std::size_t systemId) { return status(systemId); };
   md.checkpointWriter = [this]() { writeBinaryRestartFile(*this); };
@@ -290,6 +301,19 @@ void Polymerization::run()
       throw std::runtime_error("Polymerization::run(): no resume dispatch for the checkpointed simulation stage");
   }
 
+  // with 'BeforeReaction' every chain counts once more at the end: the dead chains never react again
+  for (std::size_t systemId = 0; System& system : md.systems)
+  {
+    if (system.propertyPolymerChains.has_value() &&
+        system.propertyPolymerChains->sampling == PropertyPolymerChains::Sampling::BeforeReaction)
+    {
+      md.engines[systemId].downloadResidentState(system);
+      system.propertyPolymerChains->sample(system.polymerLinks, system.forceField, system.components,
+                                           system.simulationBox, system.spanOfMoleculeAtoms());
+    }
+    ++systemId;
+  }
+
   if (md.outputToFiles)
   {
     for (std::size_t systemId = 0; System& system : md.systems)
@@ -307,6 +331,11 @@ void Polymerization::run()
       std::print(stream, "{}", system.polymerLinks.printStatus(system.simulationBox, system.components, system.spanOfMoleculeAtoms()));
       std::print(stream, "{}", waitingTimeText(systemId));
       writeWaitingTimes(systemId, true);
+      if (system.propertyPolymerChains.has_value())
+      {
+        std::print(stream, "{}", system.propertyPolymerChains->printStatus());
+        system.propertyPolymerChains->writeOutput(systemId, md.currentCycle, system.polymerLinks, true);
+      }
       std::flush(stream);
       writeTopology(systemId);
       ++systemId;
@@ -329,7 +358,8 @@ std::string Polymerization::status(std::size_t systemId)
   const System& system = md.systems[systemId];
   if (!system.polymerLinks.activated) return {};
   return system.polymerLinks.printStatus(system.simulationBox, system.components, system.spanOfMoleculeAtoms()) +
-         orientationText(systemId) + waitingTimeText(systemId);
+         orientationText(systemId) + waitingTimeText(systemId) +
+         (system.propertyPolymerChains.has_value() ? system.propertyPolymerChains->printStatus() : std::string{});
 }
 
 std::uint64_t Polymerization::waitingTimeReferenceStep(std::size_t systemId) const
@@ -354,6 +384,17 @@ void Polymerization::writeWaitingTimes(std::size_t systemId, bool force) const
                                                   waitingTimeReferenceStep(systemId), force);
 }
 
+void Polymerization::beforeStep(std::size_t systemId)
+{
+  // The step is counted before it is taken: the forces that the MD step evaluates are those of the new step, so the
+  // first step after a reaction (stamped with the step of its scan, at which its ramp is zero) integrates the first
+  // increment of the ramp. Counted after the step, the forces of that step were evaluated at the step of the scan
+  // still, and the first step after every reaction ran without any force of the new terms.
+  if (md.simulationStage != MolecularDynamicsSpatialDecomposition::SimulationStage::Production) return;
+  if (md.currentCycle < settings.startCycle) return;
+  ++md.systems[systemId].polymerLinks.currentStep;
+}
+
 void Polymerization::afterStep(std::size_t systemId)
 {
   if (md.simulationStage != MolecularDynamicsSpatialDecomposition::SimulationStage::Production) return;
@@ -368,8 +409,18 @@ void Polymerization::afterStep(std::size_t systemId)
     activate(systemId);
   }
 
-  ++table.currentStep;
   writeWaitingTimes(systemId, false);
+  if (system.propertyPolymerChains.has_value())
+  {
+    // sampled before the scan of the step, also after the reactions stopped (the chains keep relaxing)
+    PropertyPolymerChains& chains = system.propertyPolymerChains.value();
+    if (chains.sampling == PropertyPolymerChains::Sampling::Periodic && table.currentStep % chains.sampleEvery == 0)
+    {
+      md.engines[systemId].downloadResidentState(system);
+      chains.sample(table, system.forceField, system.components, system.simulationBox, system.spanOfMoleculeAtoms());
+    }
+    if (md.outputToFiles) chains.writeOutput(systemId, md.currentCycle, table, false);
+  }
   if (reactionsFinished[systemId]) return;
   if (table.currentStep % settings.scanEvery != 0) return;
 
@@ -401,6 +452,119 @@ void Polymerization::activate(std::size_t systemId)
 {
   System& system = md.systems[systemId];
   PolymerLinkTable& table = system.polymerLinks;
+
+  // A rigid molecule and a rigid fragment hold their masses in their body-fixed description (the centre of mass, the
+  // body-fixed positions and the principal moments of inertia of the component), which a reaction does not rebuild:
+  // a retyping to a pseudo atom of another mass would leave the dynamics of the body at the old masses while the
+  // atoms and the molecule carry the new ones. And a FIXED term of a monomer is a constraint of the dynamics
+  // (Component::distanceConstraints) that a reaction does not lift: a broken bond would stay held at its length, and
+  // a retyped atom would have the template terms of its new type on top of the constraint. Refused before the first
+  // reaction.
+  for (const Component& component : system.components)
+  {
+    const auto constrained = [&](std::size_t atom)
+    {
+      return std::ranges::any_of(component.distanceConstraints,
+                                 [&](const auto& constraint) { return constraint.a == atom || constraint.b == atom; });
+    };
+    for (const ReactiveGroup& group : component.reactiveGroups)
+    {
+      const auto type = std::ranges::find(table.scheme.types, group.type, &ReactionScheme::GroupType::name);
+      if (type == table.scheme.types.end()) continue;
+      const std::size_t typeIndex = static_cast<std::size_t>(std::distance(table.scheme.types.begin(), type));
+      for (const ReactionRule& rule : table.scheme.rules)
+      {
+        for (const std::array<RoleIndex, 2>& pair : rule.breakAtoms)
+        {
+          if (rule.reactantType[pair[0].reactant] != typeIndex) continue;
+          const std::optional<std::size_t> a = group.atomOf(type->roles[pair[0].role]);
+          const std::optional<std::size_t> b = group.atomOf(type->roles[pair[1].role]);
+          if (!a.has_value() || !b.has_value()) continue;
+          // (a rigid molecule and a rigid fragment hold the two atoms at their distance as well, with no
+          // constraint in the list to show for it, and so does a FIXED Urey-Bradley distance over an angle of
+          // which the bond is an arm, together with the other arm)
+          if (component.rigid ||
+              (component.rigidFragmentContaining(*a).has_value() &&
+               component.rigidFragmentContaining(*a) == component.rigidFragmentContaining(*b)))
+          {
+            throw std::runtime_error(std::format(
+                "[Polymerization]: reaction '{}' breaks the bond {}-{} of component '{}' inside a rigid body, which "
+                "holds the two atoms at their distance; make the atoms flexible with a stiff HARMONIC bond\n",
+                rule.name, *a, *b, component.name));
+          }
+          const auto bonded = [&](std::size_t x, std::size_t y)
+          {
+            return x < component.connectivityTable.numberOfBeads &&
+                   std::ranges::contains(component.connectivityTable.findAllNeighbors(x), y);
+          };
+          const auto overTheBond = [&](std::size_t x, std::size_t y)
+          {
+            for (const auto& [u, v] : {std::pair{x, y}, std::pair{y, x}})
+            {
+              for (const auto& [p, q] : {std::pair{*a, *b}, std::pair{*b, *a}})
+              {
+                if (u == p && v != q && bonded(q, v)) return true;
+              }
+            }
+            return false;
+          };
+          if (std::ranges::any_of(
+                  component.distanceConstraints, [&](const auto& constraint)
+                  {
+                    return (constraint.a == *a && constraint.b == *b) || (constraint.a == *b && constraint.b == *a) ||
+                           (!bonded(constraint.a, constraint.b) && overTheBond(constraint.a, constraint.b));
+                  }))
+          {
+            throw std::runtime_error(std::format(
+                "[Polymerization]: reaction '{}' breaks the FIXED bond {}-{} of component '{}', a constraint of the "
+                "dynamics that stays; use a stiff HARMONIC bond\n",
+                rule.name, *a, *b, component.name));
+          }
+        }
+        for (std::size_t i = 0; i < rule.reactants.size(); ++i)
+        {
+          if (rule.reactantType[i] != typeIndex) continue;
+          for (const auto& [role, newType] : rule.retype[i])
+          {
+            const std::optional<std::size_t> atom = group.atomOf(type->roles[role]);
+            if (!atom.has_value()) continue;
+            if (constrained(*atom) && component.definedAtoms[*atom].first.type != newType)
+            {
+              throw std::runtime_error(std::format(
+                  "[Polymerization]: reaction '{}' retypes atom {} of component '{}', which a FIXED term holds as a "
+                  "constraint of the dynamics; use stiff potentials for its terms\n",
+                  rule.name, *atom, component.name));
+            }
+            const bool inRigidBody =
+                component.rigid ||
+                std::ranges::any_of(component.fragmentGraph.fragments, [&](const auto& fragment)
+                                    { return fragment.isRigidBody() && std::ranges::contains(fragment.atoms, *atom); });
+            const auto& before = system.forceField.pseudoAtoms[component.definedAtoms[*atom].first.type];
+            const auto& after = system.forceField.pseudoAtoms[newType];
+            if (inRigidBody && before.mass != after.mass)
+            {
+              throw std::runtime_error(std::format(
+                  "[Polymerization]: reaction '{}' retypes atom {} of component '{}' from '{}' ({} u) to '{}' ({} u), "
+                  "an atom of a rigid {}; a rigid body keeps the masses it was set up with. Give the product pseudo "
+                  "atom the same mass, or make the atom flexible\n",
+                  rule.name, *atom, component.name, before.name, before.mass, after.name, after.mass,
+                  component.rigid ? "molecule" : "fragment"));
+            }
+            // a flexible atom without mass takes no kick and keeps no momentum (an inverse mass of zero), the
+            // site the molecular dynamics refuses at the start (System::masslessFlexibleSiteReason)
+            if (!inRigidBody && !(after.mass > 0.0))
+            {
+              throw std::runtime_error(std::format(
+                  "[Polymerization]: reaction '{}' retypes atom {} of component '{}' to '{}', a pseudo atom without "
+                  "mass; a flexible atom needs a positive mass\n",
+                  rule.name, *atom, component.name, after.name));
+            }
+          }
+        }
+      }
+    }
+  }
+
   table.activate(system.components, system.numberOfMoleculesPerComponent);
   table.relaxationSteps = settings.relaxationSteps;
   table.chiralForceConstant = settings.chiralForceConstant * Units::KelvinToEnergy;
@@ -532,6 +696,15 @@ Polymerization::ReactionEvent Polymerization::react(std::size_t systemId, std::s
     event.stereo = text;
   }
 
+  // the chains of the reactants in their last configuration before the reaction changes them (a chain changed by
+  // an earlier reaction of the same scan is still ramping and is skipped)
+  if (system.propertyPolymerChains.has_value() &&
+      system.propertyPolymerChains->sampling == PropertyPolymerChains::Sampling::BeforeReaction)
+  {
+    system.propertyPolymerChains->sample(table, system.forceField, components, system.simulationBox, atoms,
+                                         std::span<const std::uint32_t>(event.atoms.data(), groups.size()));
+  }
+
   const std::size_t brokenBefore = table.brokenBonds.size();
   PolymerLinkTable::ApplyResult applied =
       table.apply(ruleIndex, groups, chiralities, nextChiralities, system.forceField, components, atoms,
@@ -543,6 +716,22 @@ Polymerization::ReactionEvent Polymerization::react(std::size_t systemId, std::s
   event.radicalDied = applied.died;
   for (std::size_t i = brokenBefore; i < table.brokenBonds.size(); ++i) event.brokenBonds.push_back(i);
   completeRetyping(atoms, event);
+  // A retyped atom of another mass keeps its momentum, not its velocity: kept at its velocity it changed the total
+  // momentum by (m_after - m_before) v, a drift of the centre of mass the momentum constraint of the thermostat does
+  // not take back (the change of kinetic energy is the thermostat's to absorb). (A rigid body refuses a change of
+  // mass, see the check of the rules.)
+  {
+    const std::span<AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
+    for (const auto& [g, before, after] : event.retyped)
+    {
+      const double massBefore = system.forceField.pseudoAtoms[before].mass;
+      const double massAfter = system.forceField.pseudoAtoms[after].mass;
+      if (g < dynamics.size() && massBefore != massAfter && massAfter > 0.0)
+      {
+        dynamics[g].velocity = (massBefore / massAfter) * dynamics[g].velocity;
+      }
+    }
+  }
   logEvent(systemId, event);
   return event;
 }
@@ -701,13 +890,21 @@ std::vector<Polymerization::ReactionEvent> Polymerization::scan(std::size_t syst
     {
       for (const auto& [role, type] : rule.retype[i]) retyped[table.atomOf(groups[i], role, components)] = type;
     }
-    double strain = 0.0;
+    // (in the topology of the products: the bonds the rule breaks gone, all the bonds it forms in place)
+    std::vector<std::array<std::uint32_t, 2>> formed{};
     for (const std::array<RoleIndex, 2>& bond : rule.bondAtoms)
     {
-      strain += table.angularStrain(table.atomOf(groups[bond[0].reactant], bond[0].role, components),
-                                    table.atomOf(groups[bond[1].reactant], bond[1].role, components),
-                                    system.simulationBox, components, atoms, retyped);
+      formed.push_back({table.atomOf(groups[bond[0].reactant], bond[0].role, components),
+                        table.atomOf(groups[bond[1].reactant], bond[1].role, components)});
     }
+    std::vector<std::array<std::uint32_t, 2>> broken{};
+    for (const std::array<RoleIndex, 2>& bond : rule.breakAtoms)
+    {
+      broken.push_back({table.atomOf(groups[bond[0].reactant], bond[0].role, components),
+                        table.atomOf(groups[bond[1].reactant], bond[1].role, components)});
+    }
+    const double strain =
+        table.angularStrain(formed, broken, system.simulationBox, components, atoms, retyped);
     return strain * Units::EnergyToKelvin;
   };
 
@@ -960,7 +1157,8 @@ void Polymerization::writeEventFrame(std::size_t systemId, std::span<const React
     const LAMMPS::ExportFiles files =
         LAMMPS::exportSystem(system.components, system.atomData, system.atomTags, system.atomDynamics,
                              system.moleculeData, system.simulationBox, system.forceField,
-                             system.numberOfIntegerMoleculesPerComponent, system.framework, options, &table);
+                             system.numberOfIntegerMoleculesPerComponent, system.framework, options, &table,
+                             system.spanOfGroupData(), system.spanOfFrameworkGroupData());
     std::ofstream(directory / options.dataFile) << files.data;
     std::ofstream(directory / (stem + ".in")) << files.input;
     if (!files.table.empty()) std::ofstream(directory / options.tableFile) << files.table;

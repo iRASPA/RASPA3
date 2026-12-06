@@ -10,6 +10,26 @@ import double4;
 export namespace Potentials
 {
 /**
+ * \brief The tail integral of an exponential term: strength * integral / decay^3.
+ *
+ * A term without strength contributes nothing, whatever its decay: a potential that leaves the term out is
+ * commonly given as [0, 0], and 0 / 0^3 made the whole correction NaN. A term with strength needs a positive
+ * decay: with b <= 0 the term does not decay and its tail does not converge.
+ */
+inline double exponentialTailTerm(double strength, double decay, double integral)
+{
+  if (strength == 0.0) return 0.0;
+  if (!(decay > 0.0))
+  {
+    throw std::runtime_error(std::format(
+        "The exponential term of a pair potential has a decay constant of {}: it should be positive (the term "
+        "does not decay, and its tail correction does not converge)\n",
+        decay));
+  }
+  return strength * integral / (decay * decay * decay);
+}
+
+/**
  * \brief Calculates the energy tail-correction integral for van der Waals (VDW) interactions.
  *
  * Returns Integrate[U[r]*r^2, {r, rc, Infinity}] for the fully-coupled, unshifted potential.
@@ -53,7 +73,7 @@ inline double potentialCorrectionVDW(const VDWParameters &parameters, double cut
       double b = parameters.parameters.y;
       double C6 = parameters.parameters.z;
       double br = b * rc;
-      return A * std::exp(-br) * (2.0 + br * (2.0 + br)) / (b * b * b) - C6 / (3.0 * rc * rc * rc);
+      return exponentialTailTerm(A, b, std::exp(-br) * (2.0 + br * (2.0 + br))) - C6 / (3.0 * rc * rc * rc);
     }
     case VDWParameters::Type::Morse:
     {
@@ -61,10 +81,11 @@ inline double potentialCorrectionVDW(const VDWParameters &parameters, double cut
       double a = parameters.parameters.y;
       double r0 = parameters.parameters.z;
       double ar = a * rc;
-      return (D * std::exp(a * (r0 - 2.0 * rc)) *
-              (std::exp(a * r0) * (1.0 + 2.0 * ar * (1.0 + ar)) -
-               8.0 * std::exp(ar) * (2.0 + ar * (2.0 + ar)))) /
-             (4.0 * a * a * a);
+      // exp(a (r0 - 2 rc)) exp(a r0) and exp(a (r0 - 2 rc)) exp(a rc) combined: the factors apart were 0 * inf
+      // once a rc passed 709.78
+      double decay = std::exp(a * (r0 - rc));
+      return exponentialTailTerm(
+          D, a, 0.25 * (decay * decay * (1.0 + 2.0 * ar * (1.0 + ar)) - 8.0 * decay * (2.0 + ar * (2.0 + ar))));
     }
     case VDWParameters::Type::MM3:
     {
@@ -87,7 +108,7 @@ inline double potentialCorrectionVDW(const VDWParameters &parameters, double cut
       double br = b * rc;
       double rc2 = rc * rc;
       double rc5 = rc2 * rc2 * rc;
-      return (A * std::exp(b * (sigma - rc)) * (2.0 + br * (2.0 + br))) / (b * b * b) -
+      return exponentialTailTerm(A, b, std::exp(b * (sigma - rc)) * (2.0 + br * (2.0 + br))) -
              (3.0 * C8 + 5.0 * C6 * rc2) / (15.0 * rc5);
     }
     case VDWParameters::Type::Potential12_6:
@@ -128,8 +149,8 @@ inline double potentialCorrectionVDW(const VDWParameters &parameters, double cut
       double b = parameters.parameters.w;
       double ar = a * rc;
       double br = b * rc;
-      return A * std::exp(-ar) * (2.0 + ar * (2.0 + ar)) / (a * a * a) +
-             B * std::exp(-br) * (2.0 + br * (2.0 + br)) / (b * b * b);
+      return exponentialTailTerm(A, a, std::exp(-ar) * (2.0 + ar * (2.0 + ar))) +
+             exponentialTailTerm(B, b, std::exp(-br) * (2.0 + br * (2.0 + br)));
     }
     case VDWParameters::Type::Generic:
     {
@@ -143,7 +164,7 @@ inline double potentialCorrectionVDW(const VDWParameters &parameters, double cut
       double rc3 = rc * rc * rc;
       double rc5 = rc3 * rc * rc;
       double rc7 = rc5 * rc * rc;
-      return A * std::exp(-br) * (2.0 + br * (2.0 + br)) / (b * b * b) - C4 / rc - C6 / (3.0 * rc3) -
+      return exponentialTailTerm(A, b, std::exp(-br) * (2.0 + br * (2.0 + br))) - C4 / rc - C6 / (3.0 * rc3) -
              C8 / (5.0 * rc5) - C10 / (7.0 * rc7);
     }
     case VDWParameters::Type::PellenqNicholson:
@@ -157,24 +178,27 @@ inline double potentialCorrectionVDW(const VDWParameters &parameters, double cut
       double rc3 = rc * rc * rc;
       double rc5 = rc3 * rc * rc;
       double rc7 = rc5 * rc * rc;
+      // exp(-b rc) multiplied into the brackets of the damped dispersion terms: kept apart, exp(-b rc) exp(b rc)
+      // was 0 * inf once b rc passed 709.78
       double expTerm = std::exp(-br);
-      double term1 = A * expTerm * (2.0 + br * (2.0 + br)) / (b * b * b);
-      double term2 = (C6 * (-240.0 + 240.0 * std::exp(br) -
-                            br * (240.0 + br * (120.0 + br * (38.0 + br * (8.0 + br)))))) /
+      double term1 = exponentialTailTerm(A, b, expTerm * (2.0 + br * (2.0 + br)));
+      double term2 = (C6 * (240.0 - expTerm * (240.0 + br * (240.0 + br * (120.0 + br * (38.0 + br * (8.0 + br))))))) /
                      (720.0 * rc3);
       double term3 =
-          (C8 * (-8064.0 + 8064.0 * std::exp(br) -
-                 br * (8064.0 + br * (4032.0 + br * (1344.0 + br * (336.0 + br * (66.0 + br * (10.0 + br)))))))) /
+          (C8 * (8064.0 - expTerm * (8064.0 + br * (8064.0 + br * (4032.0 + br * (1344.0 + br * (336.0 + br * (66.0 +
+                                                                                     br * (10.0 + br))))))))) /
           (40320.0 * rc5);
       double term4 =
           (C10 *
-           (-518400.0 + 518400.0 * std::exp(br) -
-            br * (518400.0 +
-                  br * (259200.0 +
-                        br * (86400.0 +
-                              br * (21600.0 + br * (4320.0 + br * (720.0 + br * (102.0 + br * (12.0 + br)))))))))) /
+           (518400.0 -
+            expTerm *
+                (518400.0 +
+                 br * (518400.0 +
+                       br * (259200.0 +
+                             br * (86400.0 +
+                                   br * (21600.0 + br * (4320.0 + br * (720.0 + br * (102.0 + br * (12.0 + br))))))))))) /
           (3.6288e6 * rc7);
-      return term1 - expTerm * (term2 + term3 + term4);
+      return term1 - (term2 + term3 + term4);
     }
     case VDWParameters::Type::HydratedIonWater:
     {
@@ -186,7 +210,7 @@ inline double potentialCorrectionVDW(const VDWParameters &parameters, double cut
       double br = b * rc;
       double rc3 = rc * rc * rc;
       double rc9 = rc3 * rc3 * rc3;
-      return A * std::exp(-br) * (2.0 + br * (2.0 + br)) / (b * b * b) - C4 / rc - C6 / (3.0 * rc3) -
+      return exponentialTailTerm(A, b, std::exp(-br) * (2.0 + br * (2.0 + br))) - C4 / rc - C6 / (3.0 * rc3) -
              C12 / (9.0 * rc9);
     }
     case VDWParameters::Type::Mie:
@@ -195,7 +219,10 @@ inline double potentialCorrectionVDW(const VDWParameters &parameters, double cut
       double n = parameters.parameters.y;
       double p2 = parameters.parameters.z;
       double m = parameters.parameters.w;
-      return p0 * std::pow(rc, 3.0 - n) / (n - 3.0) - p2 * std::pow(rc, 3.0 - m) / (m - 3.0);
+      // (a term of no strength adds nothing, whatever its exponent: 0 / 0 at an exponent of 3; an exponent of 3 or
+      // less on a term with strength is refused by ForceField::preComputeTailCorrection)
+      return (p0 != 0.0 ? p0 * std::pow(rc, 3.0 - n) / (n - 3.0) : 0.0) -
+             (p2 != 0.0 ? p2 * std::pow(rc, 3.0 - m) / (m - 3.0) : 0.0);
     }
     case VDWParameters::Type::LennardJonesSwitched:
     case VDWParameters::Type::LennardJonesForceSwitched:

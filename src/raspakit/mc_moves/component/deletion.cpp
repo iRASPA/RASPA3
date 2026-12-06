@@ -174,19 +174,18 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
 
     // Calculate the acceptance probability
     double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
-    double preFactor = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]) /
-                       (system.beta * fugacity * system.simulationBox.volume);
+    // (a reservoir of no fugacity takes every deletion: see 'logSwapPrefactor')
+    const double logPreFactor =
+        MC_Moves::logSwapPrefactor(double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]),
+                                   system.beta * fugacity * system.simulationBox.volume);
     // the reverse insertion draws the conformation from the molecule's own ideal-gas distribution: the Ewald
     // compensation of its intramolecular pairs is not part of that generation probability (see
     // 'System::intraCoulombScalingEnergy')
     // The exponent is added to the logarithm of the prefactor and held to the range of a double: the Boltzmann
     // factor of a strongly bound ion underflowed to zero before the prefactor could bring it back.
-    double Pacc = MC_Moves::biasedAcceptance(
-                      preFactor,
-                      -system.beta * (energyDifference.potentialEnergy() -
-                                      (system.usesMBX() ? 0.0 : system.intraCoulombScalingEnergy(molecule))),
-                      0.0)
-                      .physical;
+    const double intraCorrection = system.usesMBX() ? 0.0 : system.intraCoulombScalingEnergy(molecule);
+    const double logPhysical = logPreFactor - system.beta * (energyDifference.potentialEnergy() - intraCorrection);
+    const double Pacc = MC_Moves::biasedAcceptance(logPhysical, 0.0).physical;
     std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
     // Check if TMMC is enabled and if new state is below minimum macrostate

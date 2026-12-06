@@ -4,6 +4,8 @@ module dctst_free_energy;
 
 import std;
 
+import finite_value;
+
 import mc_moves_acceptance;
 
 import stringutils;
@@ -27,6 +29,7 @@ import double3x3;
 import simd_quatd;
 import cbmc;
 import mc_moves;
+import system_preparation;
 import mc_moves_move_types;
 import move_statistics;
 import mc_moves_statistics;
@@ -301,6 +304,37 @@ void validateDcTSTSystem(const System& system, std::size_t taggedComponent, std:
   {
     throw std::runtime_error(std::format("dcTST: '{}' supports rigid frameworks only\n", driverName));
   }
+  // the bonds between molecules tie the tagged molecule to others (its moves and the occupancy constraint move one
+  // molecule) and change the topology the free-energy profile is taken in
+  if (!system.crossLinks.empty() || !system.polymerLinks.empty())
+  {
+    throw std::runtime_error(std::format(
+        "dcTST: '{}' does not support bonds between molecules (cross-links or polymer bonds)\n", driverName));
+  }
+  // The transmission coefficient takes the mean speed of the tagged bead from its effective mass along the normal,
+  // which a FIXED bond (held by RATTLE) changes: the bead and its constrained partners move together. That mass is
+  // the one of the free bead here, and k_TST came out too large against the projected kappa.
+  if (!system.components[taggedComponent].distanceConstraints.empty())
+  {
+    throw std::runtime_error(
+        std::format("dcTST: '{}': the tagged component '{}' has FIXED bonds (distance "
+                    "constraints), which are not supported; use stiff bond potentials\n",
+                    driverName, system.components[taggedComponent].name));
+  }
+  // the thermal speed of the reaction bead is taken from its inverse effective mass (beadInverseEffectiveMass): a
+  // massless bead outside a rigid group has none (the free-energy stages move it by Monte Carlo only, so the other
+  // massless sites are allowed here)
+  {
+    const Component& tagged = system.components[taggedComponent];
+    if (!tagged.rigid && tagged.startingBead < tagged.atoms.size() &&
+        !tagged.rigidFragmentContaining(tagged.startingBead).has_value() &&
+        !(tagged.atomMass(tagged.startingBead, tagged.atoms[tagged.startingBead]) > 0.0))
+    {
+      throw std::runtime_error(std::format("dcTST: '{}': the reaction bead {} of the tagged component '{}' has no "
+                                           "mass and is not part of a rigid group\n",
+                                           driverName, tagged.startingBead, tagged.name));
+    }
+  }
   if (!integratesTrajectories) return;
   if (system.forceField.computePolarization)
   {
@@ -404,7 +438,7 @@ DynamicallyCorrectedTSTFreeEnergy::DynamicallyCorrectedTSTFreeEnergy(System temp
   // the settings a programmatic construction can get wrong (the input reader checks the keywords it reads)
   auto requirePositive = [](double value, std::string_view name)
   {
-    if (!(value > 0.0) || !(value < 1.0e300))
+    if (!isFiniteValue(value) || !(value > 0.0) || !(value < 1.0e300))
     {
       throw std::runtime_error(std::format("dcTST: '{}' must be positive and finite (got {})\n", name, value));
     }
@@ -439,7 +473,8 @@ DynamicallyCorrectedTSTFreeEnergy::DynamicallyCorrectedTSTFreeEnergy(System temp
   }
   requirePositive(settings.windowSpacing, "WindowSpacing");
   requirePositive(settings.barrierFitRange, "BarrierFitRange");
-  if (!(settings.windowStiffness >= 0.0) || !(settings.windowStiffness < 1.0e300))
+  if (!isFiniteValue(settings.windowStiffness) || !(settings.windowStiffness >= 0.0) ||
+      !(settings.windowStiffness < 1.0e300))
   {
     throw std::runtime_error("dcTST: 'WindowStiffness' must be non-negative and finite\n");
   }
@@ -476,7 +511,7 @@ DynamicallyCorrectedTSTFreeEnergy::DynamicallyCorrectedTSTFreeEnergy(System temp
     const bool bounded = mirror || occupancyMode;
     auto requireOnGrid = [&](double x, std::string_view name)
     {
-      if (!(x > -1.0e300) || !(x < 1.0e300))
+      if (!isFiniteValue(x) || !(x > -1.0e300) || !(x < 1.0e300))
       {
         throw std::runtime_error(std::format("dcTST: '{}' must be finite\n", name));
       }
@@ -543,6 +578,10 @@ void DynamicallyCorrectedTSTFreeEnergy::setup()
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
   }
+
+  // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
+  // that are inserted, deleted or probed with configurational bias and were given none
+  Preparation::prepareSystems(systems);
 
   std::filesystem::create_directories("output");
   std::filesystem::create_directories("dctst");
@@ -651,6 +690,8 @@ void DynamicallyCorrectedTSTFreeEnergy::setup()
     std::flush(replicaStream);
   }
 
+  // (with gradients when a gradient-based move is on: the default polynomial scheme has none)
+  for (System& system : systems) system.upgradeInterpolationSchemeForGradientMoves();
   systems.front().createExternalFieldInterpolationGrid(stream, 0);
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
@@ -830,7 +871,7 @@ void DynamicallyCorrectedTSTFreeEnergy::runPilot()
               }
             }
             RunningEnergy recomputed = system.computeTotalEnergies();
-            std::print(replicaStream, "\n{}\n{}\n", recomputed.printMCDiff(system.runningEnergies),
+            std::print(replicaStream, "\n{}\n{}\n", system.runningEnergies.printMCDiff(recomputed),
                        system.writeMCMoveStatistics());
             std::flush(replicaStream);
           }));
@@ -1139,7 +1180,7 @@ void DynamicallyCorrectedTSTFreeEnergy::runWindows()
                 accumulator.endCoordinate = coordinate(system, state, atoms[component.startingBead].position);
               }
               RunningEnergy recomputed = system.computeTotalEnergies();
-              std::print(replicaStream, "\n{}\n", recomputed.printMCDiff(system.runningEnergies));
+              std::print(replicaStream, "\n{}\n", system.runningEnergies.printMCDiff(recomputed));
               std::flush(replicaStream);
             }
           }));
@@ -1303,6 +1344,9 @@ void DynamicallyCorrectedTSTFreeEnergy::startWindow(std::size_t replicaId, std::
                                     .moleculeId = static_cast<std::size_t>(moleculeAtoms.front().moleculeId)},
           CBMC::GrowRequest{.firstBead = CBMC::FirstBeadScheme::Pinned, .firstBeadPosition = point});
       if (!growData) continue;
+      // (as every other placement of a molecule has it: the growth refuses a bead above the overlap criterion, and
+      // the beads of a grown molecule can still add up to more than it)
+      if (growData->energies.potentialEnergy() > system.forceField.energyOverlapCriteria) continue;
       if (system.insideBlockedPockets(c, growData->atoms)) continue;
       if (cageLattice.cageOf(growData->atoms[c.startingBead].position) != targetCage) continue;
       for (std::size_t i = 0; i < moleculeAtoms.size(); ++i) moleculeAtoms[i].position = growData->atoms[i].position;
@@ -2050,6 +2094,7 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
     std::vector<double> density;  ///< P per fine bin (normalized over the cage), 0 where undefined.
     std::vector<double> logDensity;  ///< ln P per fine bin (finite where defined, also where P underflows).
     std::vector<bool> defined;
+    std::vector<bool> reachable;  ///< A state with samples allows the bin: without a sample its density is zero.
     double barrierProbabilityBin{0.0};
     double logBarrierProbabilityBin{0.0};
     double logBarrierProbability{0.0};  ///< ln P(q*), finite also when P(q*) underflows
@@ -2081,6 +2126,15 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
     solution.density.assign(numberOfBins, 0.0);
     solution.logDensity.assign(numberOfBins, DcTSTWham::logZero);
     solution.defined.assign(numberOfBins, false);
+    solution.reachable.assign(numberOfBins, false);
+    for (std::size_t k = 0; k < counts.size(); ++k)
+    {
+      if (!(std::accumulate(counts[k].begin(), counts[k].end(), 0.0) > 0.0)) continue;
+      for (std::size_t b = 0; b < numberOfBins; ++b)
+      {
+        if (-reducedPotential[k][b] > DcTSTWham::forbiddenLogWeight) solution.reachable[b] = true;
+      }
+    }
     double largest = DcTSTWham::logZero;
     for (std::size_t b = 0; b < numberOfBins; ++b)
     {
@@ -2145,6 +2199,7 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
     // the parabolic fit of ln P over |x - x*| <= fit range
     {
       std::vector<double> t, y, w;
+      bool below{false}, above{false};
       for (std::size_t b = 0; b < numberOfBins; ++b)
       {
         const double dx = grid.center(b) - grid.barrier;
@@ -2152,8 +2207,14 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
         t.push_back(dx);
         y.push_back(solution.logDensity[b]);
         w.push_back(fitWeights.empty() ? 1.0 : fitWeights[b]);
+        below = below || dx <= 0.0;
+        above = above || dx >= 0.0;
       }
       solution.fit = fitQuadratic(t, y, w);
+      // The value at the plane is read off the parabola where the points are on both sides of it, or next to it
+      // (the bin estimate above). With three bins at one edge of the fit range and none at the plane, the fit was
+      // an extrapolation over the unsampled top of the barrier, reported as a defined ln P(q*).
+      if (solution.fit.valid && !solution.barrierDefined && !(below && above)) solution.fit.valid = false;
       if (solution.fit.valid)
       {
         solution.barrierProbability = std::exp(solution.fit.a);
@@ -2190,6 +2251,7 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
   // the normalization is common)
   std::vector<double> fineError(numberOfBins, 0.0);
   std::vector<double> fitWeights(numberOfBins, 1.0);
+  std::vector<bool> hasError(numberOfBins, false);
   for (std::size_t b = 0; b < numberOfBins; ++b)
   {
     std::vector<double> values;
@@ -2198,7 +2260,32 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
       if (s.defined[b]) values.push_back(-s.logDensity[b]);
     }
     fineError[b] = meanAndError(values).second;
-    if (values.size() >= 2 && fineError[b] > 0.0) fitWeights[b] = 1.0 / (fineError[b] * fineError[b]);
+    hasError[b] = values.size() >= 2 && fineError[b] > 0.0;
+  }
+  // The error of a few blocks is itself uncertain: two blocks that agree on a bin by chance (an error of 1e-12)
+  // gave it a weight of 1e24, which made the normal equations of the fit singular to double precision. The
+  // errors are bounded from below by a tenth of the median error of the bins of the fit.
+  {
+    std::vector<double> errors;
+    for (std::size_t b = 0; b < numberOfBins; ++b)
+    {
+      if (hasError[b] && std::abs(grid.center(b) - grid.barrier) <= settings.barrierFitRange)
+      {
+        errors.push_back(fineError[b]);
+      }
+    }
+    double floor = 0.0;
+    if (!errors.empty())
+    {
+      std::ranges::nth_element(errors, errors.begin() + static_cast<std::ptrdiff_t>(errors.size() / 2uz));
+      floor = 0.1 * errors[errors.size() / 2uz];
+    }
+    for (std::size_t b = 0; b < numberOfBins; ++b)
+    {
+      if (!hasError[b]) continue;
+      const double error = std::max(fineError[b], floor);
+      fitWeights[b] = 1.0 / (error * error);
+    }
   }
   full = solveFor(allCounts, full.freeEnergies, fitWeights);
   // re-solve the blocks with the same weights for the fit
@@ -2315,9 +2402,12 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
                                 : barrier.binCenter(i, numberOfReportBins);
   }
   {
-    // ln of the mean density over the defined fine bins of each report bin (divided by the width they cover,
-    // not by the report width: when the fine bins do not divide evenly, report bins hold 11 or 12 of them and a
-    // constant width put a ln(12/11) sawtooth into the profile), from the log densities (no underflow)
+    // ln of the mean density over the fine bins of each report bin (divided by the width they cover, not by the
+    // report width: when the fine bins do not divide evenly, report bins hold 11 or 12 of them and a constant
+    // width put a ln(12/11) sawtooth into the profile), from the log densities (no underflow). A fine bin without
+    // a sample that the sampled states can reach has the density zero and counts in the width, as it does in the
+    // profile of the pilot below: the mean over the occupied bins alone was too high by the ratio of the two
+    // numbers, up to ln(12) in beta F where a block has a single hit in a report bin at the barrier.
     auto coarseFreeEnergies = [&](const Solution& solution) -> std::vector<std::optional<double>>
     {
       std::vector<double> largest(numberOfReportBins, DcTSTWham::logZero);
@@ -2334,12 +2424,15 @@ DynamicallyCorrectedTSTFreeEnergy::ProfileResult DynamicallyCorrectedTSTFreeEner
         if (!solution.defined[b]) continue;
         const std::size_t i = reportBin(grid.center(b));
         sum[i] += std::exp(solution.logDensity[b] - largest[i]);
-        ++count[i];
+      }
+      for (std::size_t b = 0; b < numberOfBins; ++b)
+      {
+        if (solution.defined[b] || solution.reachable[b]) ++count[reportBin(grid.center(b))];
       }
       std::vector<std::optional<double>> freeEnergy(numberOfReportBins);
       for (std::size_t i = 0; i < numberOfReportBins; ++i)
       {
-        if (count[i] > 0uz) freeEnergy[i] = -(largest[i] + std::log(sum[i] / static_cast<double>(count[i])));
+        if (sum[i] > 0.0) freeEnergy[i] = -(largest[i] + std::log(sum[i] / static_cast<double>(count[i])));
       }
       return freeEnergy;
     };
@@ -2549,21 +2642,23 @@ DynamicallyCorrectedTSTFreeEnergy::OccupancyDistribution DynamicallyCorrectedTST
       occupancyMode ? std::optional<std::size_t>(DcTSTPilotAccumulator::occupancyIndex(
                           settings.cageOccupancies->first, settings.cageOccupancies->second))
                     : std::nullopt;
-  for (const DcTSTPilotAccumulator& accumulator : pilot)
+  // a block is the pool of the replicas, as for the histograms ('pooledPilotHistogram'): one entry per replica
+  // and block made the error too small by the square root of the number of replicas
+  for (std::size_t b = 0; b < numberOfBlocks; ++b)
   {
-    for (std::size_t b = 0; b < accumulator.numberOfBlocks; ++b)
+    double blockTotal{0.0};
+    double blockCount{0.0};
+    for (const DcTSTPilotAccumulator& accumulator : pilot)
     {
-      double blockTotal{0.0};
+      if (b >= accumulator.numberOfBlocks) continue;
       for (std::size_t i = 0; i < result.joint.size(); ++i)
       {
         result.joint[i] += accumulator.occupancyPairs[b][i];
         blockTotal += accumulator.occupancyPairs[b][i];
       }
-      if (blockTotal > 0.0 && requestedIndex.has_value())
-      {
-        blockRequested.push_back(accumulator.occupancyPairs[b][requestedIndex.value()] / blockTotal);
-      }
+      if (requestedIndex.has_value()) blockCount += accumulator.occupancyPairs[b][requestedIndex.value()];
     }
+    if (blockTotal > 0.0 && requestedIndex.has_value()) blockRequested.push_back(blockCount / blockTotal);
   }
   result.total = std::accumulate(result.joint.begin(), result.joint.end(), 0.0);
   if (result.total <= 0.0) return result;

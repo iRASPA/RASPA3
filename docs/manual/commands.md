@@ -1358,7 +1358,15 @@ reported separately at the end of the simulation.
     directory containing `simulation.json`, and `.json` may be omitted. Any molecules requested with
     `"CreateNumberOfMolecules"` are created *in addition* to, and after, the
     positions read from this file. This is convenient for loading a fixed set of
-    positions (for example cations) and then creating adsorbates on top of them.
+    positions (for example cations) and then creating adsorbates on top of them.\
+    The file may also hold `"Velocities"`: per component name a velocity for every
+    position, in the same order, in Å/ps. Molecular dynamics then starts the
+    molecules read from the file with those velocities instead of drawing them
+    at the temperature of the run (molecules created next to them are still
+    drawn). A rigid molecule takes the translation and rotation with the
+    momentum and angular momentum of its atomic velocities; a molecule with
+    `FIXED` bonds loses the part of the velocities along its constraints; the
+    drift of the centre of mass is removed as for drawn velocities.
     When `"EnergyEvaluation"` uses a `"RestartFileName"`, every
     `"CreateNumberOfMolecules"` value must be `0`, because generated molecules
     would change the snapshot being compared. The restart must contain exactly
@@ -1686,6 +1694,31 @@ reported separately at the end of the simulation.
     The collection matrix and the visit histogram are always restarted at
     the start of production (the bias is kept), so that ln Π is built from
     production configurations only. Default: `false`.
+
+-   `"Thermostat" : string`\
+    How molecular dynamics holds the temperature in the thermostatted
+    ensembles (`"NVT"`, `"NPT"`, `"NPTPR"` and their particle-exchange
+    variants). `"NoseHoover"` (the default) attaches a Nosé-Hoover chain,
+    which is deterministic and conserves the momentum of the system.
+    `"Langevin"` applies friction and random kicks to every thermostatted
+    velocity (centres of mass and angular velocities of rigid molecules and
+    rigid groups, flexible atoms, the mobile atoms of a framework): an exact
+    Ornstein-Uhlenbeck step over half a time step before and after each
+    step of the dynamics. It thermalizes every degree of freedom on its own,
+    which helps for stiff or weakly coupled modes, at the price of
+    dynamics that are no longer those of the isolated system: diffusion
+    coefficients and time correlation functions depend on the friction. The
+    momentum of the system is not conserved, so the centre-of-mass drift is
+    not removed and its three degrees of freedom count in the temperature.
+    The conserved energy reported is the energy of the system less the heat
+    taken from the bath. With a barostat the cell keeps its Nosé-Hoover
+    chain. The integrator that keeps the whole step on a GPU is not used
+    with a Langevin thermostat; the forces still are.
+
+-   `"LangevinFriction" : floating-point-number`\
+    The friction coefficient of the Langevin thermostat in 1/ps, the
+    inverse of the time over which a velocity is forgotten (the `damp`
+    time of the LAMMPS `fix langevin`). Default: `1.0`.
 
 -   `"ThermostatChainLength" : integer`\
     The length of the Nosé-Hoover chain used to thermostat the system. Default:
@@ -2187,7 +2220,9 @@ centre is then held by the restraint
 \f$U = \tfrac{1}{2} k (\hat V - \chi \hat V_0)^2\f$ (\f$\chi = \pm 1\f$),
 ramped in with the bond, because nothing else in a united-atom model prevents
 a CH bead from inverting through the planar configuration (the barrier of the
-three bends alone is a few \f$k_B T\f$). \f$\hat V_0\f$ is 0.61 for three
+three bends alone is a few \f$k_B T\f$). The alternative is a model with
+the hydrogen of the centre as an explicit site, as in the HDDA examples: a
+centre with four substituents keeps its configuration without a restraint. \f$\hat V_0\f$ is 0.61 for three
 substituents at 114° and 0.77 for a tetrahedral centre. Without
 `"Tacticity"` no configuration is selected or restrained; the dyad statistics
 of the chains are reported in either case.
@@ -2549,7 +2584,10 @@ of molecules or the volume fluctuates a sample counts by its pairs. Under a
 biased walk (CFCMC) every sample carries the weight of its configuration. The
 gradient routines evaluate no external-field and no polarization forces, so
 `"ComputeRDF"` is refused with an external field or with polarization; use the
-conventional RDF there. A restart file with a force-based RDF written by an
+conventional RDF there. It is also refused for a molecule with fixed bond lengths
+or angles outside a rigid group: the constraint forces are not part of the forces
+the estimator uses (a rigid group carries the total force of its body, in which
+they cancel). A restart file with a force-based RDF written by an
 older version cannot be continued.
 
 -   `"SampleRDFEvery" : integer`\
@@ -2646,6 +2684,54 @@ Requires `"SimulationType" : "Polymerization"`.
 
 -   `"BinsPerDecadeRadicalWaitingTimes" : integer`\
     The number of histogram bins per decade of time. Default: `10`.
+
+#### Chains per chain length (polymerization) <a name="polymer-chains"></a>
+
+`"ComputePolymerChains" : boolean`
+
+Whether to measure, in a `"Polymerization"` run, the size and shape of the
+chains per chain length (the number of molecules of a chain), its topology
+(linear, branched, cyclic), whether it is living, and the conversion at the
+sample. A chain is measured only when its topology has been constant for the
+force ramp (`"RelaxationSteps"`) plus `"LagStepsPolymerChains"` steps. Chains
+spanning the periodic boundaries are skipped. Output is written to the
+directory `polymer_chains`:
+
+- `polymer_chains.s<i>.txt`: the averages per length and topology;
+- `polymer_chains_resolved.s<i>.txt`: the averages per length, topology,
+  state and conversion bin;
+- `polymer_chains.s<i>.json`: the raw sums, which
+  `raspalib.polymer_chains.combine` adds over independent runs, taking the
+  errors from the scatter between them.
+
+The status report gives the number of chain samples and lengths and the
+number of skipped chains. Requires `"SimulationType" : "Polymerization"`.
+See [Chains per chain length](properties.md#property-polymer-chains).
+
+-   `"SamplingPolymerChains" : string`\
+    `"Periodic"`: every chain every `"SamplePolymerChainsEvery"` MD steps.
+    `"BeforeReaction"`: a chain just before a reaction changes it, and every
+    chain once more at the end of the run. Default: `"Periodic"`.
+
+-   `"SamplePolymerChainsEvery" : integer`\
+    The sampling interval in MD steps (`"Periodic"`). Default: `1000`.
+
+-   `"WritePolymerChainsEvery" : integer`\
+    Write the output every `int` cycles (MD steps). Default: `5000`.
+
+-   `"LagStepsPolymerChains" : integer`\
+    The MD steps after the force ramp before a changed chain is measured
+    again. Default: `0`.
+
+-   `"ConversionBinsPolymerChains" : integer`\
+    The number of equal conversion bins over [0, 1]. Default: `10`.
+
+-   `"MinimumLengthPolymerChains" : integer`\
+    Shorter chains (in molecules) are not sampled. Default: `2`.
+
+-   `"MassWeightedPolymerChains" : boolean`\
+    Use mass weights instead of uniform bead weights for the gyration
+    tensor. Default: `false`.
 
 #### Velocity Auto-Correlation Function (VACF) <a name="velocity-auto-correlation-function-vacf"></a>
 
@@ -3084,6 +3170,71 @@ not improved by it.
     Rosenbluth weight shifts the chemical-potential reference, and the chemical
     potential follows directly from the fugacity). For equimolar mixtures this is
     essential.
+
+    The key is optional. A rigid molecule and a single atom have the weight 1.
+    For a flexible molecule that is inserted, deleted, probed (`Widom`) or
+    converted with configurational bias and has no weight given, the weight is
+    computed at the start of the run, at the temperature of the system and
+    with the growth settings and force field of the run: at least 20,000
+    grows of the isolated molecule, doubled up to 1,280,000 until the standard
+    error of the mean weight is below 0.5%. The grows are divided over the
+    threads of `NumberOfThreads`; the result does not depend on their number.
+    The component section of the output gives the computed weight, the number
+    of grows and the error, and warns when the tolerance was not reached. A
+    binary restart keeps the weight. A given value is used as it is (also
+    `1.0`, to run a flexible molecule without the correction).
+
+    A list gives one value per system, `[w1, w2, ...]`. With the drivers that
+    replicate the one declared system over a ladder of temperatures
+    (`ParallelTempering`, `HyperParallelTempering`, `ReweightedHistogram`,
+    `ParallelTMMC`) the list has one value per temperature of
+    `ExternalTemperatures`, in its order. For a flexible molecule on such a
+    ladder a single number is refused (it is the weight of one temperature);
+    when the key is left out the weights are computed at the start of the run,
+    from grows of the isolated molecule at each temperature. The same grows
+    give the ratio of the intramolecular configuration integrals of the
+    temperatures, which the exchange of configurations with different numbers
+    of molecules between two temperatures, and the reweighting between them,
+    need next to the weights.
+
+-   `"IdealGasRosenbluthWeightTolerance" : floating-point-number`\
+    The relative standard error to which an ideal-gas Rosenbluth weight that
+    is not given is computed. Default: `0.005` (0.5%). The error is a
+    systematic shift of the chemical potential of the component for the whole
+    run. Halving the tolerance takes four times the grows; the number of
+    grows stops at 1,280,000, where the output warns when the tolerance was
+    not reached. Without effect for a component whose weight is given or
+    needs none.
+
+-   `"ConstraintTolerance" : floating-point-number`\
+    Molecular dynamics holds the `FIXED` terms of a flexible or semi-flexible
+    molecule as distance constraints with SHAKE (positions) and RATTLE
+    (velocities), as Monte Carlo holds them through its moves. (The two are
+    not the same ensemble to the last digit: constrained dynamics samples
+    rigid bonds, the moves the limit of infinitely stiff ones, which differ
+    by the metric factor of the constraints, the Fixman term; it is not
+    corrected for.)
+    This is the relative error to which a constrained length is restored
+    every step, and to which the velocity along it is removed. Default:
+    `1e-8`. The constraints are: `FIXED` bonds, `FIXED` Urey-Bradley
+    distances, and `FIXED` or `RIGID` bends between two `FIXED` bonds (held
+    as the 1-3 distance). Each independent constraint takes one degree of
+    freedom off the molecule, which the thermostat and the reported
+    temperature follow. Other fixed terms cannot be held and the dynamics
+    refuse the component with a message that lists them: a fixed bend with
+    an arm that is not a `FIXED` bond, a `FIXED` torsion, and a fixed term
+    between a rigid group and an atom outside it; use stiff potentials for
+    those, or make the atoms one rigid group. With a barostat, constrained
+    molecules need the (default) molecular coupling, `"BarostatCoupling" :
+    "Molecular"`. The domain-decomposed dynamics apply the constraints on
+    the processor: the integrator that keeps the whole step on a GPU is
+    not used for a system with constrained molecules, the forces still are.
+
+-   `"ConstraintMaximumIterations" : integer`\
+    The number of SHAKE (and of RATTLE) iterations after which a molecule
+    that has not reached `"ConstraintTolerance"` stops the run with an
+    error. Default: `500`. A molecule that does not converge usually points
+    at a time step that is too large.
 
 -   `"IdealGasEnergy" : floating-point-number`\
     The mean intramolecular energy of a single molecule in the ideal gas at the

@@ -323,6 +323,36 @@ TEST(latent_api_fixes, framework_scaled_14_coulomb_is_the_molecule_pair)
   }
 }
 
+// Under 'omitInterInteractions' the Fourier sum holds no molecule charge pair and the self energies and exclusions
+// are left out (Interactions::computeEwaldFourierEnergy): a non-excluded intramolecular pair is the bare scaled
+// f C qq / r, the same for every alpha and coupling, without a dU/dlambda. It still took off the Ewald exclusion
+// lambda_A lambda_B C qq erf(alpha r)/r (or the shifted completion), an alpha-dependent pair and a dU/dlambda that
+// nothing cancelled.
+TEST(latent_api_fixes, intramolecular_coulomb_is_bare_under_omit_inter_interactions)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  forceField.omitInterInteractions = true;
+  const double f = 0.5;
+  const double qA = 0.4;
+  const double qB = -0.6;
+  const double r = 3.0;
+  const double C = Units::CoulombicConversionFactor * qA * qB;
+  for (const ForceField::ChargeMethod method : {ForceField::ChargeMethod::Ewald, ForceField::ChargeMethod::Wolf})
+  {
+    forceField.chargeMethod = method;
+    for (const double alpha : {0.2, 0.35})
+    {
+      forceField.EwaldAlpha = alpha;
+      const auto pair = Potentials::intraMolecularCoulomb<2>(forceField, f, 0.7, 0.3, r, qA, qB);
+      EXPECT_NEAR(pair.energy, f * C / r, 1e-12 * std::abs(C)) << "alpha " << alpha;
+      EXPECT_EQ(pair.dUdlambda, 0.0) << "alpha " << alpha;
+      EXPECT_NEAR(pair.firstDerivativeFactor, -f * C / (r * r * r), 1e-12 * std::abs(C)) << "alpha " << alpha;
+      EXPECT_NEAR(pair.secondDerivativeFactor, 3.0 * f * C / (r * r * r * r * r), 1e-12 * std::abs(C))
+          << "alpha " << alpha;
+    }
+  }
+}
+
 // A Rigid bend takes its angle in degrees, as a Fixed one: the growth places the bead at that angle (in radians) and
 // the cone normalization is log(2 pi sin theta0). The degrees were kept, the cone was at 109.47 rad and a bend at 180
 // degrees had the logarithm of a negative sine.

@@ -60,7 +60,9 @@ export class HDF5Writer
     H5::Group group = file.openGroup(groupName.c_str());
     std::vector<hsize_t> vec_hsize_t(dimensions.begin(), dimensions.end());
     H5::DataSpace dataspace(static_cast<int>(vec_hsize_t.size()), vec_hsize_t.data());
-    H5::StrType strtype(H5::PredType::C_S1, maxLength);
+    // room for the terminator of a null-terminated string type (the default pad): a string of 'maxLength' characters
+    // lost its last one in a type of that size (and a type of no length is refused by HDF5)
+    H5::StrType strtype(H5::PredType::C_S1, maxLength + 1);
     H5::DataSet dataset = group.createDataSet(datasetName.c_str(), strtype, dataspace);
   }
 
@@ -192,6 +194,8 @@ void HDF5Writer::writeVector(const std::string& groupName, const std::string& da
   H5::DataSpace dataspace = dataset.getSpace();
   H5::PredType datatype = getH5Type<T>();
   checkElementCount(groupName, datasetName, dataspace, data.size());
+  // nothing to write into an empty dataset (and an empty vector may have no buffer at all, which HDF5 refuses)
+  if (data.empty()) return;
   dataset.write(data.data(), datatype);
 }
 
@@ -203,6 +207,7 @@ void HDF5Writer::writeVector<bool>(const std::string& groupName, const std::stri
   H5::DataSpace dataspace = dataset.getSpace();
   H5::PredType datatype = getH5Type<bool>();
   checkElementCount(groupName, datasetName, dataspace, data.size());
+  if (data.empty()) return;
 
   // the memory type is NATIVE_HBOOL, so the buffer holds hbool_t, whatever its size in this HDF5 build (an array,
   // since hbool_t may be bool, whose std::vector has no contiguous buffer)
@@ -221,11 +226,15 @@ void HDF5Writer::writeVector<std::string>(const std::string& groupName, const st
   H5::StrType strtype = dataset.getStrType();
   size_t maxLength = strtype.getSize();
   checkElementCount(groupName, datasetName, dataspace, data.size());
+  if (data.empty()) return;
 
+  // a null-terminated type keeps the last byte of each slot for the terminator: a string of 'maxLength' or more
+  // characters filled its slot without one
+  const size_t copyLength = (strtype.getStrpad() == H5T_STR_NULLTERM && maxLength > 0) ? maxLength - 1 : maxLength;
   std::vector<char> buffer(data.size() * maxLength, '\0');
   for (size_t i = 0; i < data.size(); ++i)
   {
-    std::strncpy(&buffer[i * maxLength], data[i].c_str(), maxLength);
+    std::memcpy(&buffer[i * maxLength], data[i].data(), std::min(data[i].size(), copyLength));
   }
 
   dataset.write(buffer.data(), strtype);

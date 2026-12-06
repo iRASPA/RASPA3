@@ -376,6 +376,12 @@ std::string writeInputScript(const Topology &topology)
     std::print(out, "read_data {}\n", topology.options.dataFile);
   }
 
+  // the zero style has no coefficients, but LAMMPS wants every pair set ("All pair coeffs are not set")
+  if (pairStyle.starts_with("zero "))
+  {
+    std::print(out, "\npair_coeff * *\n");
+  }
+
   // ---- pair coefficients (when not in the data file) -----------------------------------------------
   if (!pairCoefficientsInDataFile(topology))
   {
@@ -536,17 +542,21 @@ ExportFiles exportSystem(std::span<const Component> components, std::span<const 
                          const ForceField& forceField,
                          std::span<const std::size_t> numberOfIntegerMoleculesPerComponent,
                          const std::optional<Framework>& framework, ExportOptions options,
-                         const PolymerLinkTable* polymerLinks)
+                         const PolymerLinkTable* polymerLinks, std::span<const GroupState> groupData,
+                         std::span<const GroupState> frameworkGroupData)
 {
   Topology topology =
       buildTopology(components, atomData, atomTags, atomDynamics, moleculeData, simulationBox, forceField,
-                    numberOfIntegerMoleculesPerComponent, framework, std::move(options), polymerLinks);
+                    numberOfIntegerMoleculesPerComponent, framework, std::move(options), polymerLinks, groupData,
+                    frameworkGroupData);
   ExportFiles files{};
   files.data = writeDataFile(topology);
   files.input = writeInputScript(topology);
   files.table = writeTableFile(topology);
   files.pairList = writePairListFile(topology);
   files.warnings = topology.warnings;
+  // (the note of the input script on a charge method without a pair style is a warning of the export as well)
+  if (topology.useCharge) coulombStyle(topology, files.warnings);
   return files;
 }
 }  // namespace LAMMPS

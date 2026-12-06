@@ -209,6 +209,11 @@ export struct MCMoveStatistics
   void optimizeMCMoves();
 
   void addAllCounts(const Move::Types& move);
+
+  /// A move of two systems that is booked on both (the Gibbs volume move, the lambda exchange of the parallel
+  /// thermodynamic integration) is in a sum over the systems twice: this halves its counts in such a sum, so that
+  /// the sum lists every move once.
+  void countPairedMovesOnce(std::initializer_list<Move::Types> moves);
   void addTrial(const Move::Types& move);
   void addTrial(const Move::Types& move, std::size_t direction);
   void addConstructed(const Move::Types& move);

@@ -209,7 +209,9 @@ double BondBendPotential::calculateEnergy(const double3& posA, const double3& po
   dr_cb /= r_cb;
 
   double cos_theta = std::clamp(double3::dot(dr_ab, dr_cb), -1.0, 1.0);
-  double theta = std::acos(cos_theta);
+  // the angle from the sine and the cosine: the arc cosine resolves an angle near 0 or 180 degrees only to 1.5e-8 rad
+  const double3 normal = double3::cross(dr_ab, dr_cb);
+  double theta = std::atan2(std::sqrt(double3::dot(normal, normal)), cos_theta);
 
   switch (type)
   {
@@ -257,9 +259,15 @@ double BondBendPotential::calculateEnergy(const double3& posA, const double3& po
       // p_1     [degrees]
       // p_2     [A]
       // p_3     [A]
-      temp = (parameters[1] - std::numbers::pi) * (parameters[1] - std::numbers::pi) -
-             (theta - std::numbers::pi) * (theta - std::numbers::pi);
-      return (parameters[0] / (8.0 * (theta - std::numbers::pi) * (theta - std::numbers::pi))) * temp * temp *
+      temp2 = (theta - std::numbers::pi) * (theta - std::numbers::pi);
+      // p_1 = 180 degrees: (t^2)^2 / t^2 = t^2, smooth through the straight angle (it was 0/0 = NaN there)
+      if ((parameters[1] - std::numbers::pi) == 0.0)
+      {
+        return (parameters[0] / 8.0) * temp2 * std::exp(-(r_ab / parameters[2] + r_cb / parameters[3]));
+      }
+      temp = (parameters[1] - std::numbers::pi) * (parameters[1] - std::numbers::pi) - temp2;
+      // (the wall of the form at the straight angle: held off the division by zero, a very large energy and a number)
+      return (parameters[0] / (8.0 * std::max(temp2, 1.0e-16))) * temp * temp *
              std::exp(-(r_ab / parameters[2] + r_cb / parameters[3]));
     case BondBendType::TruncatedVessal:
       // p_0*[pow(theta,p_2)*(theta-p_1)^2*(theta+p_1-2.0*PI)^2-0.5*p_2*pow(PI,p_2-1.0)*(theta-p_1)^2*pow(PI-p_1,3)]
@@ -297,8 +305,11 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
   double3 Rbc = Rbc_vec / rbc;
 
   double cos_theta = std::clamp(double3::dot(Rab, Rbc), -1.0, 1.0);
-  double theta = std::acos(cos_theta);
-  double sin_theta = std::max(1.0e-8, std::sqrt(1.0 - cos_theta * cos_theta));
+  // the sine from the cross product and the angle from the two together, as 'calculateEnergy' takes them
+  const double3 normal = double3::cross(Rab, Rbc);
+  const double sin_true = std::sqrt(double3::dot(normal, normal));
+  double theta = std::atan2(sin_true, cos_theta);
+  double sin_theta = std::max(1.0e-8, sin_true);
 
   switch (type)
   {
@@ -333,9 +344,31 @@ std::tuple<double, std::array<double3, 3>, double3x3> BondBendPotential::potenti
       gamsc = pterm / parameters[3];
       break;
     case BondBendType::ScreenedVessal:
+      exp_term = std::exp(-(rab / parameters[2] + rbc / parameters[3]));
+      if ((parameters[1] - std::numbers::pi) == 0.0)
+      {
+        // p_1 = 180 degrees: U = p_0 t^2 / 8 exp(..), dU/dtheta = p_0 t / 4 exp(..), smooth through the straight
+        // angle t = 0, where the general form below is 0/0 = NaN
+        pterm = (parameters[0] / 8.0) * (theta - std::numbers::pi) * (theta - std::numbers::pi) * exp_term;
+        gamma = ((parameters[0] / 4.0) * (theta - std::numbers::pi) * exp_term) / sin_theta;
+        gamsa = pterm / parameters[2];
+        gamsc = pterm / parameters[3];
+        break;
+      }
+      if ((theta - std::numbers::pi) == 0.0)
+      {
+        // p_1 != 180 degrees at the straight angle itself: the wall of the form is infinite there and has no
+        // direction; the energy of 'calculateEnergy' there (very large, held off the division by zero) but no
+        // force, instead of infinity times a zero (NaN)
+        temp = (parameters[1] - std::numbers::pi) * (parameters[1] - std::numbers::pi);
+        pterm = (parameters[0] / (8.0 * 1.0e-16)) * temp * temp * exp_term;
+        gamma = 0.0;
+        gamsa = 0.0;
+        gamsc = 0.0;
+        break;
+      }
       temp = (parameters[1] - std::numbers::pi) * (parameters[1] - std::numbers::pi) -
              (theta - std::numbers::pi) * (theta - std::numbers::pi);
-      exp_term = std::exp(-(rab / parameters[2] + rbc / parameters[3]));
       pterm = (parameters[0] / (8.0 * (theta - std::numbers::pi) * (theta - std::numbers::pi))) * temp * temp *
               exp_term;
       // dU/dtheta with t = theta - pi, a = (p_1 - pi)^2:  U = p_0 (a - t^2)^2 / (8 t^2) exp(..)
@@ -418,7 +451,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, BondBendPote
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > b.versionNumber)
+  if (versionNumber > b.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'BondBendPotential' at line {} in file {}\n",
@@ -426,17 +459,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, BondBendPote
   }
 
   archive >> b.type;
-  if (versionNumber < 2)
-  {
-    // version 1 stored a fourth identifier that the three-body term never used
-    std::array<std::size_t, 4> identifiers{};
-    archive >> identifiers;
-    b.identifiers = {identifiers[0], identifiers[1], identifiers[2]};
-  }
-  else
-  {
-    archive >> b.identifiers;
-  }
+  archive >> b.identifiers;
   archive >> b.parameters;
 
 #if DEBUG_ARCHIVE

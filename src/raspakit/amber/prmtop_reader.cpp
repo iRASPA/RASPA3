@@ -121,12 +121,15 @@ std::map<std::string, Section> readSections(const std::filesystem::path& file)
       // fixed-width strings, kept untrimmed (a title keeps its blanks; names are trimmed on use). The blank slots
       // after the last name of a line are padding, however many there are (only the very last one was taken for
       // padding, and the others were read as blank names); a blank slot before a name is a name.
-      const std::size_t first = section.fields.size();
+      // The padding is that of the last line of the section, and is taken off when the section is complete (below):
+      // taken off every line, a blank name in the last slot of a full line went with it and every later name moved
+      // up one atom. Blanks beyond the last whole slot of a line are no slot.
       for (std::size_t offset = 0; offset < line.size(); offset += section.width)
       {
-        section.fields.push_back(line.substr(offset, section.width));
+        std::string field = line.substr(offset, section.width);
+        if (field.size() < section.width && trim(field).empty()) continue;
+        section.fields.push_back(std::move(field));
       }
-      while (section.fields.size() > first && trim(section.fields.back()).empty()) section.fields.pop_back();
     }
     else
     {
@@ -137,6 +140,11 @@ std::map<std::string, Section> readSections(const std::filesystem::path& file)
         section.fields.push_back(field);
       }
     }
+  }
+  for (auto& [flag, section] : sections)
+  {
+    if (section.kind != 'a') continue;
+    while (!section.fields.empty() && trim(section.fields.back()).empty()) section.fields.pop_back();
   }
   return sections;
 }
@@ -206,6 +214,22 @@ std::string joinedText(const std::map<std::string, Section>& sections, const std
 // ---------------------------------------------------------------------------------------------------
 // topology helpers
 // ---------------------------------------------------------------------------------------------------
+
+// Whether each field of an integer section is written with a minus sign. The sign of a dihedral's third and fourth
+// atom is a flag, and for atom 0 the number does not hold it: '-0' reads as 0.
+std::vector<char> minusSigns(const std::map<std::string, Section>& sections, const std::string& flag)
+{
+  std::vector<char> result{};
+  auto it = sections.find(flag);
+  if (it == sections.end()) return result;
+  result.reserve(it->second.fields.size());
+  for (const std::string& field : it->second.fields)
+  {
+    const std::size_t first = field.find_first_not_of(" \t");
+    result.push_back(first != std::string::npos && field[first] == '-');
+  }
+  return result;
+}
 
 std::string elementSymbol(std::int64_t atomicNumber, double mass)
 {
@@ -401,11 +425,23 @@ Prmtop parsePrmtop(const std::filesystem::path& file)
   prmtop.anglesWithoutHydrogen = integers(sections, "ANGLES_WITHOUT_HYDROGEN");
   prmtop.dihedralsIncHydrogen = integers(sections, "DIHEDRALS_INC_HYDROGEN");
   prmtop.dihedralsWithoutHydrogen = integers(sections, "DIHEDRALS_WITHOUT_HYDROGEN");
+  prmtop.dihedralsIncHydrogenMinus = minusSigns(sections, "DIHEDRALS_INC_HYDROGEN");
+  prmtop.dihedralsWithoutHydrogenMinus = minusSigns(sections, "DIHEDRALS_WITHOUT_HYDROGEN");
   prmtop.excludedAtomsList = integers(sections, "EXCLUDED_ATOMS_LIST");
   prmtop.amberAtomTypes = strings(sections, "AMBER_ATOM_TYPE");
   prmtop.solventPointers = integers(sections, "SOLVENT_POINTERS");
   prmtop.atomsPerMolecule = integers(sections, "ATOMS_PER_MOLECULE");
   prmtop.boxDimensions = reals(sections, "BOX_DIMENSIONS");
+  // a CHAMBER (CHARMM) topology also holds Urey-Bradley terms and harmonic impropers, which are not converted: read
+  // without them, the energy of the molecules would lack those terms
+  for (const char* section : {"CHARMM_UREY_BRADLEY", "CHARMM_IMPROPERS"})
+  {
+    if (!integers(sections, section).empty())
+    {
+      throw std::runtime_error(std::format(
+          "[prmtop reader] the CHAMBER section '{}' holds terms that the converter does not support", section));
+    }
+  }
 
   // CMAP (ff19SB: CMAP_*; CHAMBER: CHARMM_CMAP_*)
   {
@@ -652,7 +688,25 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
   {
     periodic = true;
     boxLengths = {prmtop.boxDimensions[1], prmtop.boxDimensions[2], prmtop.boxDimensions[3]};
-    boxAngles = {prmtop.boxDimensions[0], prmtop.boxDimensions[0], prmtop.boxDimensions[0]};
+    // BOX_DIMENSIONS holds a single angle (OLDBETA). IFBOX = 1 is the standard box, rectangular or monoclinic
+    // with beta between a and c; IFBOX = 2 is the truncated octahedron, a triclinic cell with all three angles
+    // equal to beta (109.47). A general triclinic cell (IFBOX = 3) cannot be rebuilt from one angle: refuse it.
+    const std::int64_t ifbox = prmtop.pointers[27];
+    if (ifbox == 1)
+    {
+      boxAngles = {90.0, prmtop.boxDimensions[0], 90.0};
+    }
+    else if (ifbox == 2)
+    {
+      boxAngles = {prmtop.boxDimensions[0], prmtop.boxDimensions[0], prmtop.boxDimensions[0]};
+    }
+    else
+    {
+      throw std::runtime_error(std::format(
+          "[prmtop reader] '{}': IFBOX = {} (a general triclinic box) has only one angle in BOX_DIMENSIONS; give "
+          "the coordinates as an inpcrd/rst7 file with a box line",
+          prmtopFile.string(), ifbox));
+    }
   }
 
   // bonded lists as (atoms..., type)
@@ -669,22 +723,63 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
   for (const std::vector<std::int64_t>* list : {&prmtop.anglesIncHydrogen, &prmtop.anglesWithoutHydrogen})
     for (std::size_t i = 0; i + 3 < list->size(); i += 4)
       angleList.push_back({(*list)[i] / 3, (*list)[i + 1] / 3, (*list)[i + 2] / 3, (*list)[i + 3]});
+  // The sign of the third atom says that the term carries no 1-4 interaction and that of the fourth that it is an
+  // improper, and the first atom of the file has no sign to give: its index is 0. LEaP keeps it out of both places
+  // by writing such a term backwards; a file that does not either writes '-0', which reads as the number 0, or
+  // drops the flag. An improper about atom 0 was then taken for a proper torsion, which no chain of bonds carries,
+  // and left out, while its scale factors went into those of the 1-4 interactions.
+  // The minus sign is read from the field, and where the flag is gone it is taken from what the term is: a term
+  // whose third atom is bonded to the three others, the first two of which are not bonded, is an improper; a
+  // second term over the same four atoms carries no 1-4 interaction, the first one having carried it.
+  std::set<std::pair<std::size_t, std::size_t>> bonded{};
+  for (const std::array<std::size_t, 2>& bond : allBonds)
+  {
+    bonded.insert({bond[0], bond[1]});
+    bonded.insert({bond[1], bond[0]});
+  }
   std::vector<std::array<std::int64_t, 6>> dihedralList{};
-  for (const std::vector<std::int64_t>* list : {&prmtop.dihedralsIncHydrogen, &prmtop.dihedralsWithoutHydrogen})
+  std::set<std::array<std::int64_t, 4>> seenQuadruples{};
+  std::size_t recoveredImpropers = 0;
+  for (const auto& [list, minus] :
+       {std::pair{&prmtop.dihedralsIncHydrogen, &prmtop.dihedralsIncHydrogenMinus},
+        std::pair{&prmtop.dihedralsWithoutHydrogen, &prmtop.dihedralsWithoutHydrogenMinus}})
     for (std::size_t i = 0; i + 4 < list->size(); i += 5)
     {
-      std::int64_t flags = ((*list)[i + 2] < 0 ? 1 : 0) | ((*list)[i + 3] < 0 ? 2 : 0);
-      dihedralList.push_back({std::abs((*list)[i]) / 3, std::abs((*list)[i + 1]) / 3, std::abs((*list)[i + 2]) / 3,
-                              std::abs((*list)[i + 3]) / 3, (*list)[i + 4], flags});
+      const auto written = [&](std::size_t k)
+      { return (*list)[k] < 0 || ((*list)[k] == 0 && k < minus->size() && (*minus)[k] != 0); };
+      const std::array<std::int64_t, 4> atoms{std::abs((*list)[i]) / 3, std::abs((*list)[i + 1]) / 3,
+                                              std::abs((*list)[i + 2]) / 3, std::abs((*list)[i + 3]) / 3};
+      bool without14 = written(i + 2);
+      bool improper = written(i + 3);
+      const auto isBonded = [&](std::int64_t a, std::int64_t b)
+      { return bonded.contains({static_cast<std::size_t>(a), static_cast<std::size_t>(b)}); };
+      if (!improper && (*list)[i + 3] == 0 && isBonded(atoms[0], atoms[2]) && isBonded(atoms[1], atoms[2]) &&
+          isBonded(atoms[3], atoms[2]) && !isBonded(atoms[0], atoms[1]))
+      {
+        improper = true;
+        ++recoveredImpropers;
+      }
+      if (!without14 && (*list)[i + 2] == 0 && seenQuadruples.contains(atoms)) without14 = true;
+      seenQuadruples.insert(atoms);
+      // (an improper carries no 1-4 interaction, whatever the sign of its third atom)
+      const std::int64_t flags = ((without14 || improper) ? 1 : 0) | (improper ? 2 : 0);
+      dihedralList.push_back({atoms[0], atoms[1], atoms[2], atoms[3], (*list)[i + 4], flags});
     }
+  if (recoveredImpropers > 0)
+    result.warnings.push_back(std::format(
+        "[prmtop reader] {} dihedral term(s) with atom 1 in the fourth place carry no improper flag (the index 0 "
+        "has no sign) and are impropers by their bonds; they are read as impropers",
+        recoveredImpropers));
 
-  // 1-4 scaling (uniform in RASPA; AMBER allows it per dihedral type). Without scale factors in the file AMBER
-  // takes 1.2 and 2.0; a CHAMBER topology takes 1 and 1 (CHARMM scales no 1-4 Coulomb, and its 1-4 table already
-  // holds the 1-4 Lennard-Jones parameters).
-  double scee = has14Table ? 1.0 : 1.2, scnb = has14Table ? 1.0 : 2.0;
+  // 1-4 scaling (uniform per component in RASPA; AMBER allows it per dihedral type), from the dihedrals of each
+  // component: one value over the whole file put the factors of one force field on the molecules of another (GLYCAM
+  // and ff14SB in one file). Without scale factors in the file AMBER takes 1.2 and 2.0; a CHAMBER topology takes 1
+  // and 1 (CHARMM scales no 1-4 Coulomb, and its 1-4 table already holds the 1-4 Lennard-Jones parameters).
+  auto scaleFactorsOf = [&](std::span<const std::array<std::int64_t, 6>> dihedrals, std::string_view name)
   {
+    double scee = has14Table ? 1.0 : 1.2, scnb = has14Table ? 1.0 : 2.0;
     std::set<double> sceeValues{}, scnbValues{};
-    for (const std::array<std::int64_t, 6>& dihedral : dihedralList)
+    for (const std::array<std::int64_t, 6>& dihedral : dihedrals)
     {
       if (dihedral[5] != 0) continue;  // only terms that carry the 1-4 interaction
       std::size_t type = static_cast<std::size_t>(dihedral[4] - 1);
@@ -697,10 +792,11 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
     if (!scnbValues.empty()) scnb = *scnbValues.begin();
     if (sceeValues.size() > 1 || scnbValues.size() > 1)
       result.warnings.push_back(std::format(
-          "[prmtop reader] non-uniform 1-4 scale factors (SCEE {} values, SCNB {} values); RASPA applies one pair of "
-          "factors per component, using 1/{} and 1/{}",
-          sceeValues.size(), scnbValues.size(), scee, scnb));
-  }
+          "[prmtop reader] component '{}': non-uniform 1-4 scale factors (SCEE {} values, SCNB {} values); RASPA "
+          "applies one pair of factors per component, using 1/{} and 1/{}",
+          name, sceeValues.size(), scnbValues.size(), scee, scnb));
+    return std::pair{scee, scnb};
+  };
 
   // molecules
   std::vector<std::vector<std::size_t>> molecules = findMolecules(numberOfAtoms, allBonds);
@@ -718,6 +814,79 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
       result.warnings.push_back(std::format(
           "[prmtop reader] ATOMS_PER_MOLECULE lists {} molecules, the bond graph has {}; using the bond graph",
           prmtop.atomsPerMolecule.size(), molecules.size()));
+  }
+
+  // The exclusions of the file against those of the bonds. RASPA leaves out the pairs one and two bonds apart and
+  // scales those three bonds apart, which is what EXCLUDED_ATOMS_LIST holds for a molecule of atoms; the list was
+  // read and not looked at. Where it holds more (an extra point or a lone pair is excluded from everything its
+  // parent is) those pairs interact in full here, and where it holds less a pair of AMBER is left out or scaled:
+  // either is said, a component having no list of exclusions of its own to take them.
+  if (prmtop.numberExcludedAtoms.size() == numberOfAtoms)
+  {
+    std::size_t listed = 0;
+    for (std::int64_t n : prmtop.numberExcludedAtoms) listed += static_cast<std::size_t>(std::max<std::int64_t>(n, 0));
+    if (listed == prmtop.excludedAtomsList.size())
+    {
+      std::vector<std::vector<std::size_t>> neighbours(numberOfAtoms);
+      for (const std::array<std::size_t, 2>& bond : allBonds)
+      {
+        neighbours[bond[0]].push_back(bond[1]);
+        neighbours[bond[1]].push_back(bond[0]);
+      }
+      std::size_t beyond = 0, absent = 0, offset = 0;
+      std::optional<std::pair<std::size_t, std::size_t>> firstBeyond{}, firstAbsent{};
+      for (std::size_t atom = 0; atom < numberOfAtoms; ++atom)
+      {
+        std::set<std::size_t> withinThreeBonds{};
+        std::vector<std::size_t> shell{atom};
+        std::set<std::size_t> visited{atom};
+        for (int depth = 0; depth < 3; ++depth)
+        {
+          std::vector<std::size_t> next{};
+          for (std::size_t a : shell)
+            for (std::size_t b : neighbours[a])
+              if (visited.insert(b).second)
+              {
+                next.push_back(b);
+                if (b > atom) withinThreeBonds.insert(b);
+              }
+          shell = std::move(next);
+        }
+        std::set<std::size_t> excluded{};
+        const std::size_t count = static_cast<std::size_t>(std::max<std::int64_t>(prmtop.numberExcludedAtoms[atom], 0));
+        for (std::size_t k = 0; k < count; ++k)
+        {
+          // (1-based; 0 fills the entry of an atom that excludes none)
+          const std::int64_t other = prmtop.excludedAtomsList[offset + k];
+          if (other > 0 && static_cast<std::size_t>(other) <= numberOfAtoms)
+            excluded.insert(static_cast<std::size_t>(other - 1));
+        }
+        offset += count;
+        for (std::size_t other : excluded)
+          if (other > atom && !withinThreeBonds.contains(other))
+          {
+            if (!firstBeyond.has_value()) firstBeyond = {atom + 1, other + 1};
+            ++beyond;
+          }
+        for (std::size_t other : withinThreeBonds)
+          if (!excluded.contains(other))
+          {
+            if (!firstAbsent.has_value()) firstAbsent = {atom + 1, other + 1};
+            ++absent;
+          }
+      }
+      if (beyond > 0)
+        result.warnings.push_back(std::format(
+            "[prmtop reader] EXCLUDED_ATOMS_LIST excludes {} pair(s) that are more than three bonds apart or not "
+            "bonded at all (the first: atoms {} and {}; extra points and lone pairs are of this kind). RASPA excludes "
+            "by the bonds, so these pairs interact in full",
+            beyond, firstBeyond->first, firstBeyond->second));
+      if (absent > 0)
+        result.warnings.push_back(std::format(
+            "[prmtop reader] {} pair(s) within three bonds are not in EXCLUDED_ATOMS_LIST (the first: atoms {} and "
+            "{}). RASPA excludes or scales them by the bonds, where AMBER has them interact in full",
+            absent, firstAbsent->first, firstAbsent->second));
+    }
   }
 
   // per-molecule topology, keyed on the first atom of the molecule
@@ -841,6 +1010,71 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
         "[prmtop reader] no box: built a {:.1f} Å vacuum box with direct Coulomb and a {:.1f} Å cut-off spanning "
         "every atom pair",
         length, cutOff));
+  }
+  else if (!positions.empty())
+  {
+    // A molecule that straddles a periodic boundary is broken in two when the coordinates were wrapped atom by
+    // atom (a restart imaged by another program, or converted from one): its centre of mass and internal geometry
+    // come out wrong, a bond across the box as long as the box. As the LAMMPS reader, its atoms are joined along
+    // the bonds, each put at the nearest image of the atom it is bonded to (a bond is far shorter than half the
+    // box), which leaves a molecule written whole as it is.
+    const double toRadians = std::numbers::pi / 180.0;
+    const double cosAlpha = std::cos(boxAngles[0] * toRadians);
+    const double cosBeta = std::cos(boxAngles[1] * toRadians);
+    const double cosGamma = std::cos(boxAngles[2] * toRadians);
+    const double sinGamma = std::sin(boxAngles[2] * toRadians);
+    // the cell vectors a = (lx, 0, 0), b = (xy, ly, 0), c = (xz, yz, lz)
+    const double lx = boxLengths[0];
+    const double xy = boxLengths[1] * cosGamma;
+    const double ly = boxLengths[1] * sinGamma;
+    const double xz = boxLengths[2] * cosBeta;
+    const double yz = ly != 0.0 ? boxLengths[2] * (cosAlpha - cosBeta * cosGamma) / sinGamma : 0.0;
+    const double lzSquared = boxLengths[2] * boxLengths[2] - xz * xz - yz * yz;
+    const double lz = lzSquared > 0.0 ? std::sqrt(lzSquared) : 0.0;
+    if (lx > 0.0 && ly > 0.0 && lz > 0.0)
+    {
+      auto nearestImage = [&](std::array<double, 3> d)
+      {
+        const double sz = std::round(d[2] / lz);
+        d[0] -= sz * xz;
+        d[1] -= sz * yz;
+        d[2] -= sz * lz;
+        const double sy = std::round(d[1] / ly);
+        d[0] -= sy * xy;
+        d[1] -= sy * ly;
+        d[0] -= std::round(d[0] / lx) * lx;
+        return d;
+      };
+      std::vector<std::vector<std::size_t>> neighbours(positions.size());
+      for (const std::array<std::size_t, 2>& bond : allBonds)
+      {
+        if (bond[0] >= positions.size() || bond[1] >= positions.size()) continue;
+        neighbours[bond[0]].push_back(bond[1]);
+        neighbours[bond[1]].push_back(bond[0]);
+      }
+      std::vector<bool> visited(positions.size(), false);
+      std::vector<std::size_t> queue;
+      for (std::size_t start = 0; start < positions.size(); ++start)
+      {
+        if (visited[start]) continue;
+        visited[start] = true;
+        queue.assign(1, start);
+        for (std::size_t head = 0; head < queue.size(); ++head)
+        {
+          const std::size_t atom = queue[head];
+          for (std::size_t next : neighbours[atom])
+          {
+            if (visited[next]) continue;
+            visited[next] = true;
+            const std::array<double, 3> d = nearestImage({positions[next][0] - positions[atom][0],
+                                                          positions[next][1] - positions[atom][1],
+                                                          positions[next][2] - positions[atom][2]});
+            for (std::size_t k = 0; k < 3; ++k) positions[next][k] = positions[atom][k] + d[k];
+            queue.push_back(next);
+          }
+        }
+      }
+    }
   }
   result.boxLengths = boxLengths;
   result.boxAngles = boxAngles;
@@ -1017,6 +1251,14 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
         }
       }
     }
+    // a rigid body is its geometry: without coordinates only the three-site water has one (a four- or five-site water
+    // such as TIP4P-Ew or OPC was a body with every site at the origin)
+    if (positions.empty() && rigid && n > 1 && !idealWater)
+    {
+      throw std::runtime_error(std::format(
+          "[prmtop reader] component '{}' is rigid and has no geometry of its own; give the coordinates (--inpcrd)",
+          component.name));
+    }
     std::array<double, 3> com = centreOfMass(geometry, masses);
     for (std::array<double, 3>& p : geometry)
       for (std::size_t k = 0; k < 3; ++k) p[k] -= com[k];
@@ -1129,7 +1371,8 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
             if (a == c) continue;
             for (std::size_t d : neighbours[c])
             {
-              if (d == b) continue;
+              // (on a three-membered ring the far neighbour is the first atom: no torsion)
+              if (d == b || d == a) continue;
               graphTorsions.insert(canonical({a, b, c, d}));
             }
           }
@@ -1199,6 +1442,7 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
         }
       }
 
+      const auto [scee, scnb] = scaleFactorsOf(tpl.dihedrals, component.name);
       definition["Intra14VanDerWaalsScalingValue"] = 1.0 / scnb;
       definition["Intra14ChargeChargeScalingValue"] = 1.0 / scee;
     }
@@ -1230,6 +1474,25 @@ ReadResult readPrmtop(const std::filesystem::path& prmtopFile,
           list.push_back({p[0], p[1], p[2]});
         }
       restart[component.name] = list;
+    }
+    // The velocities of a restart file, in the same order, next to the positions: molecular dynamics starts from
+    // them (they were read and dropped). AMBER has them in Angstrom per 1/20.455 ps.
+    if (coordinates && coordinates->velocities.size() == positions.size())
+    {
+      constexpr double perPicosecond = 20.455;
+      nlohmann::json velocities = nlohmann::json::object();
+      for (const ReadComponent& component : result.components)
+      {
+        nlohmann::json list = nlohmann::json::array();
+        for (std::size_t first : component.firstAtoms)
+          for (std::size_t k = 0; k < component.atomsPerMolecule; ++k)
+          {
+            const std::array<double, 3>& v = coordinates->velocities[first + k];
+            list.push_back({v[0] * perPicosecond, v[1] * perPicosecond, v[2] * perPicosecond});
+          }
+        velocities[component.name] = list;
+      }
+      restart["Velocities"] = velocities;
     }
     result.restart = restart;
   }

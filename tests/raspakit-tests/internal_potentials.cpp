@@ -15,6 +15,7 @@ import bond_bend_potential;
 import bond_torsion_potential;
 import bend_bend_potential;
 import bend_torsion_potential;
+import randomnumbers;
 
 // Parity tests for the internal (intramolecular) potentials against the functional forms in
 // RASPA2 'internal_energy.c'. The reference values below are computed with independent
@@ -871,4 +872,72 @@ TEST(internal_potentials, the_inversion_bend_gradient_follows_a_small_lift_out_o
   ASSERT_GT(std::abs(reference), 0.0);
   EXPECT_NEAR(liftGradient(1.0e-8) / reference, 1.0e-3, 1.0e-7);
   EXPECT_NEAR(liftGradient(1.0e-10) / reference, 1.0e-5, 1.0e-9);
+}
+
+// An inversion angle of 90 degrees (A on the normal of the plane B-C-D): |r_AB|^2 - e^2 / c is zero there and comes
+// out a roundoff either side. The energy took its root unclamped (NaN, which the clamp of cos(chi) after it does not
+// catch) and the gradient divided by the root of it; chi has a cusp there, and the gradient is taken as zero.
+TEST(internal_potentials, inversion_bend_at_ninety_degrees_is_finite)
+{
+  std::size_t trials = 0;
+  for (std::size_t k = 0; k < 400; ++k)
+  {
+    const double phase = 0.0137 * static_cast<double>(k);
+    const double3 B(0.3 * std::sin(3.1 * phase), -0.7 + 0.2 * std::cos(phase), 1.1 * std::sin(phase));
+    const double3 C = B + double3(1.0 + 0.3 * std::cos(2.0 * phase), 0.2 * std::sin(5.0 * phase), 0.4 * phase);
+    const double3 D = B + double3(0.1 * std::sin(phase), 1.3 + 0.2 * std::cos(7.0 * phase), -0.3 * std::cos(phase));
+    const double3 normal = double3::normalize(double3::cross(C - B, D - B));
+    const double3 A = B + (1.0 + 0.37 * std::sin(11.0 * phase)) * normal;
+    for (const InversionBendType type : {InversionBendType::Harmonic, InversionBendType::HarmonicCosine,
+                                         InversionBendType::Planar, InversionBendType::MM3})
+    {
+      const std::vector<double> parameters =
+          type == InversionBendType::Planar ? std::vector<double>{30000.0} : std::vector<double>{30000.0, 10.0};
+      const InversionBendPotential inversion({0, 1, 2, 3}, type, parameters);
+      EXPECT_EQ(std::to_string(inversion.calculateEnergy(A, B, C, D)).find("nan"), std::string::npos) << k;
+      const auto [energy, gradient, strain] = inversion.potentialEnergyGradientStrain(A, B, C, D);
+      EXPECT_EQ(std::to_string(energy).find("nan"), std::string::npos) << k;
+      for (const double3& g : gradient)
+      {
+        for (const double value : {g.x, g.y, g.z})
+        {
+          EXPECT_EQ(std::to_string(value).find("nan"), std::string::npos) << k;
+          EXPECT_EQ(std::to_string(value).find("inf"), std::string::npos) << k;
+        }
+      }
+      ++trials;
+    }
+  }
+  EXPECT_EQ(trials, 1600uz);
+}
+
+// An attractive bend far deeper than seven hundred kT: the Boltzmann factor at its minimum is beyond a double. The
+// rejection sampler had an infinite envelope (every finite proposal rejected, inf/inf accepted) and the cone
+// normalization was the logarithm of infinity. Cosine p_0 (1 + cos theta) with p_0 < 0 has its minimum at theta = 0;
+// with a = -beta p_0 the cone integral is 2 pi (exp(2a) - 1) / a and the angle is Rayleigh with sigma = 1/sqrt(a).
+TEST(internal_potentials, deep_attractive_bend_samples_and_normalizes_without_overflow)
+{
+  const double temperature = 300.0;
+  const double beta = 1.0 / (temperature * Units::KelvinToEnergy);
+  const BendPotential bend({0, 1, 2}, BendType::Cosine, {-300000.0, 1.0, 0.0});
+  const double a = 300000.0 / temperature;  // 1000: exp(2a) overflows a double
+
+  const double logNormalization = bend.logBoltzmannConeNormalization(beta);
+  const double expected = std::log(2.0 * std::numbers::pi) + 2.0 * a - std::log(a);
+  EXPECT_EQ(std::to_string(logNormalization).find("n"), std::string::npos);  // neither nan nor inf
+  EXPECT_NEAR(logNormalization, expected, 1e-3);
+
+  RandomNumber random(29);
+  double sum = 0.0;
+  constexpr std::size_t numberOfSamples = 2000;
+  for (std::size_t i = 0; i != numberOfSamples; ++i)
+  {
+    const double theta = bend.generateBendAngle(random, beta);
+    ASSERT_EQ(std::to_string(theta).find("n"), std::string::npos) << i;
+    ASSERT_GE(theta, 0.0) << i;
+    ASSERT_LE(theta, std::numbers::pi) << i;
+    sum += theta;
+  }
+  const double sigma = 1.0 / std::sqrt(a);
+  EXPECT_NEAR(sum / static_cast<double>(numberOfSamples), sigma * std::sqrt(0.5 * std::numbers::pi), 0.1 * sigma);
 }

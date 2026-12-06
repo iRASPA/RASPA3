@@ -139,6 +139,12 @@ export struct Component
    * \param systemProbabilities Move probabilities for the Monte Carlo simulation.
    * \param fugacityCoefficient Optional fugacity coefficient.
    * \param thermodynamicIntegration Flag indicating if thermodynamic integration is used.
+   * \param blockingPockets Blocking pockets of the component.
+   * \param rigidBodies The atoms that move as one rigid unit, as 'RigidBodies' of a molecule file: every atom that
+   *        is not listed is a flexible fragment of its own. Without rigid bodies a component without bond
+   *        potentials is a single rigid body, and one with bond potentials is fully flexible.
+   * \param intra14VanDerWaalsScaling Scaling of the van der Waals interaction of the 1-4 pairs.
+   * \param intra14ChargeChargeScaling Scaling of the Coulomb interaction of the 1-4 pairs.
    *
    * \throws std::runtime_error If pseudo-atoms are not recognized or data is invalid.
    */
@@ -147,9 +153,11 @@ export struct Component
             const Potentials::IntraMolecularPotentials &intraMolecularPotentials, std::size_t numberOfBlocks,
             std::size_t numberOfLambdaBins, const MCMoveProbabilities &particleProbabilities = MCMoveProbabilities(),
             std::optional<double> fugacityCoefficient = std::nullopt,
-            bool thermodynamicIntegration = false, std::vector<double4> blockingPockets = {}) noexcept(false);
+            bool thermodynamicIntegration = false, std::vector<double4> blockingPockets = {},
+            std::vector<std::vector<std::size_t>> rigidBodies = {}, double intra14VanDerWaalsScaling = 0.0,
+            double intra14ChargeChargeScaling = 0.0) noexcept(false);
 
-  std::uint64_t versionNumber{2};  ///< Version number for serialization.
+  std::uint64_t versionNumber{1};  ///< Version number for serialization.
 
   Type type{0};  ///< Type of the component (Adsorbate or Cation).
 
@@ -161,6 +169,34 @@ export struct Component
   bool rigid{true};                             ///< Flag indicating if the component is rigid.
   std::size_t translationalDegreesOfFreedom{};  ///< Number of translational degrees of freedom.
   std::size_t rotationalDegreesOfFreedom{};     ///< Number of rotational degrees of freedom.
+
+  /// A holonomic distance constraint of molecular dynamics: beads 'a' and 'b' are kept 'length' apart.
+  struct DistanceConstraint
+  {
+    std::size_t a{};
+    std::size_t b{};
+    double length{};
+  };
+  /// The distance constraints that molecular dynamics imposes with SHAKE/RATTLE: the FIXED bonds, the FIXED
+  /// Urey-Bradley distances, and the FIXED or RIGID bends between two FIXED bonds (as the 1-3 distance that closes
+  /// the triangle). Terms inside one rigid fragment are held by the rigid body and are not listed. Built by
+  /// 'buildDistanceConstraints'; Monte Carlo keeps the same terms through its moves and does not read the list.
+  std::vector<DistanceConstraint> distanceConstraints{};
+  /// The FIXED and RIGID terms that are no distance constraint between flexible atoms (a bend with a flexible arm,
+  /// a torsion, a term between a rigid fragment and an atom outside it): molecular dynamics cannot hold them and
+  /// refuses the component, see 'requireSupportedDynamicsConstraints'.
+  std::vector<std::string> unsupportedDynamicsConstraints{};
+  /// The number of degrees of freedom the distance constraints remove (subtracted from the translational ones):
+  /// the number of independent constraints, the rank of their Jacobian at a generic conformation.
+  std::size_t numberOfConstrainedDegreesOfFreedom{};
+  double constraintTolerance{1.0e-8};            ///< Relative tolerance of the constrained lengths (and velocities).
+  std::size_t constraintMaximumIterations{500};  ///< Iteration limit of SHAKE and of RATTLE per molecule and step.
+
+  /// Derives 'distanceConstraints' from the intramolecular potentials and the fragment graph, and sets the
+  /// degrees of freedom of a non-rigid component (those of its atoms and rigid fragments, less the constraints).
+  void buildDistanceConstraints();
+  /// Throws when the component has FIXED or RIGID terms that molecular dynamics cannot hold as constraints.
+  void requireSupportedDynamicsConstraints() const;
 
   double criticalTemperature{0.0};  ///< Critical temperature of the component [K].
   double criticalPressure{0.0};     ///< Critical pressure of the component [Pa].
@@ -176,7 +212,56 @@ export struct Component
   double compressibility{0.0};                  ///< Compressibility of the component [-].
 
   std::optional<double> idealGasRosenbluthWeight{};  ///< Optional ideal gas Rosenbluth weight [-].
+  /// How an ideal-gas Rosenbluth weight that was not given but computed was got: from grows of the isolated
+  /// molecule at the start of the run ('Preparation::prepareIdealGasRosenbluthWeights'). Empty for a weight that
+  /// was given. A computed weight belongs to its temperature and is computed again at another.
+  struct IdealGasRosenbluthWeightEstimate
+  {
+    double temperature{0.0};       ///< The temperature the weight was computed at [K].
+    /// The logarithm of the weight. The weight of a long chain or a low temperature is not a double (ln W beyond
+    /// -745 or 709): 'idealGasRosenbluthWeight' is then zero or infinite, and the moves use this.
+    double logRosenbluthWeight{0.0};
+    double relativeError{0.0};     ///< The standard error of the mean weight over the mean weight [-].
+    std::size_t numberOfGrows{0};  ///< The number of grows the weight is the mean of.
+    bool converged{false};         ///< Whether the error came below the tolerance.
+  };
+  std::optional<IdealGasRosenbluthWeightEstimate> idealGasRosenbluthWeightEstimate{};
+  /// The logarithm of the ideal-gas Rosenbluth weight, zero without one: what the acceptance rules add and subtract.
+  /// A computed weight gives the logarithm it was computed as (the weight itself may have under- or overflowed);
+  /// a weight that was given, or set after it was computed, gives its own logarithm.
+  double logIdealGasRosenbluthWeight() const
+  {
+    if (!idealGasRosenbluthWeight.has_value()) return 0.0;
+    // (compared as bits: for a chain whose weight overflows both sides are infinite, and a comparison of
+    // infinities is not defined under the fast-math flags)
+    if (idealGasRosenbluthWeightEstimate.has_value() &&
+        std::bit_cast<std::uint64_t>(idealGasRosenbluthWeight.value()) ==
+            std::bit_cast<std::uint64_t>(std::exp(idealGasRosenbluthWeightEstimate->logRosenbluthWeight)))
+    {
+      return idealGasRosenbluthWeightEstimate->logRosenbluthWeight;
+    }
+    return std::log(idealGasRosenbluthWeight.value());
+  }
+  /// The standard error of the mean over the mean to which a weight that is not given is computed
+  /// ('IdealGasRosenbluthWeightTolerance'); without it, that of 'Preparation::IdealGasSettings'.
+  std::optional<double> idealGasRosenbluthWeightTolerance{};
+  /// The ideal-gas Rosenbluth weights of a temperature ladder, one per temperature of the ladder (in its order):
+  /// the weight is the average over the intramolecular Boltzmann distribution and depends on the temperature. A
+  /// driver that replicates one system over a ladder gives each replica its own
+  /// ('Preparation::prepareIdealGasReferences').
+  std::vector<double> idealGasRosenbluthWeightLadder{};
+  /// The logarithm of what divides beta f in the activity the insertions of a flexible molecule sample in
+  /// configuration space, pi ~ (beta f e^{-L})^N e^{-beta U}: the ideal-gas Rosenbluth weight times the
+  /// normalization of the bonded distributions the growth draws from, which is the intramolecular configuration
+  /// integral of the molecule when the weight is the right one. Known up to a constant that the temperatures of
+  /// one ladder share; it is what an exchange of configurations with different molecule counts, and a reweighting,
+  /// between two temperatures need. Set by 'Preparation::prepareIdealGasReferences'.
+  std::optional<double> logInsertionNormalization{};
   std::optional<double> idealGasEnergy{};            ///< Optional ideal gas energy [J].
+  /// The ideal-gas energies of a temperature ladder [J], one per temperature of the ladder (in its order): the mean
+  /// intramolecular energy of a flexible molecule in the ideal gas depends on the temperature. A driver that
+  /// replicates one system over a ladder gives each replica its own ('Preparation::prepareIdealGasEnergies').
+  std::vector<double> idealGasEnergyLadder{};
 
   /// Probe cross-section for BET surface area [Å²]. Required with 'ComputeBET'.
   std::optional<double> crossSection{};
@@ -960,6 +1045,13 @@ export struct Component
    *
    * \return A string representing the Component.
    */
+  /// The number of blocks the statistics of the component are kept in.
+  std::size_t numberOfBlocks() const { return lambdaGC.numberOfBlocks; }
+
+  /// Sizes the statistics of the component (the lambda histograms and the Rosenbluth weights) for another number of
+  /// blocks. The samples taken so far are dropped; the settings and the biasing factors are kept.
+  void setNumberOfBlocks(std::size_t numberOfBlocks);
+
   std::string repr() const;
 
   static Component makeMethane(const ForceField &forceField, std::size_t id = 0);

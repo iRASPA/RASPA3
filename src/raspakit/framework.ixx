@@ -17,6 +17,8 @@ import simulationbox;
 import property_widom;
 import connectivity_table;
 import intra_molecular_potentials;
+import van_der_waals_potential;
+import coulomb_potential;
 import molecule;
 export import fragment;
 import json;
@@ -70,6 +72,18 @@ export struct FrameworkIntraMolecularImageShifts
   std::vector<std::array<int3, 4>> improperTorsions{};
   std::vector<std::array<int3, 2>> vanDerWaals{};
   std::vector<std::array<int3, 2>> coulombs{};
+  /// Whether the non-bonded pairs are listed at every periodic image inside the cutoff (regenerateVanDerWaalsImageList,
+  /// in a cell narrower than twice the cutoff). Otherwise each pair is at its minimum image, which follows the atoms
+  /// (Framework::nonBondedPairImages); the shifts above are those of the positions the list was made for.
+  bool vanDerWaalsReplicated{false};
+  bool coulombsReplicated{false};
+  /// The minimum-image pair lists (and shifts) the replicated lists replaced, restored when the cell is again at
+  /// least twice the cutoff (a variable-cell minimization that grows past it kept the pruned list of a compressed
+  /// step otherwise).
+  std::vector<VanDerWaalsPotential> unreplicatedVanDerWaals{};
+  std::vector<std::array<int3, 2>> unreplicatedVanDerWaalsImages{};
+  std::vector<CoulombPotential> unreplicatedCoulombs{};
+  std::vector<std::array<int3, 2>> unreplicatedCoulombImages{};
 };
 
 /**
@@ -144,8 +158,7 @@ export struct Framework
             std::size_t spaceGroupHallNumber, const std::vector<Atom>& definedAtoms,
             int3 numberOfUnitCells) noexcept(false);
 
-  std::uint64_t versionNumber{3};  ///< Version number for serialization purposes (2: unit-cell mass and atoms;
-                                   ///< 3: intra-framework exclusions, 1-4 scalings, and potential definitions).
+  std::uint64_t versionNumber{1};  ///< Version number for serialization purposes.
 
   SimulationBox simulationBox;          ///< Simulation box defining the unit cell dimensions.
   std::size_t spaceGroupHallNumber{1};  ///< Space group number according to the Hall notation.
@@ -174,6 +187,10 @@ export struct Framework
   std::vector<FrameworkGroup> groups{};
   std::vector<std::size_t> atomGroupIds{};  ///< Per-atom index into groups (empty when no Groups).
   std::size_t fixedAtomCount{0};
+  /// The leading atoms that were the Fixed atoms of a mixed framework flattened into independent Cartesian sites
+  /// (the copy of computeGeneralizedDispersion): their derivatives are projected out afterwards, so the reciprocal
+  /// field of their charges is that of lab-fixed hosts, as in the mixed framework. Not archived (zero elsewhere).
+  std::size_t flattenedFixedAtomCount{0};
   std::size_t rigidGroupAtomCount{0};
   std::size_t flexibleAtomCount{0};
   std::size_t rigidGroupCount{0};
@@ -239,10 +256,38 @@ export struct Framework
   void regenerateVanDerWaalsImageList(const ForceField& forceField, const SimulationBox& box,
                                       double cutOffFrameworkVDW, std::span<const Atom> currentAtoms = {});
 
+  /// The image shifts of the non-bonded van der Waals ('coulombs' false) or Coulomb pairs for the atoms at 'atoms':
+  /// a replicated list as listed, and otherwise the minimum image of every pair at these positions (an atom that
+  /// moved across the half-box plane of its partner is evaluated at its nearest image, not at the one it had when
+  /// the list was made).
+  std::vector<std::array<int3, 2>> nonBondedPairImages(bool coulombs, const SimulationBox& box,
+                                                       std::span<const Atom> atoms) const;
+
+  /// Whether every bonded 1-2, 1-3 and 1-4 path of the connectivity (the sum of the minimum-image bond vectors along
+  /// it) is shorter than half the smallest perpendicular width of \p box. The exclusions and the 1-4 scaling are
+  /// keyed on the pair of atoms and applied at its minimum image; that is the image the path reaches only when the
+  /// path is that short. In a cell of a few atoms a longer path can end at another image of its partner, at another
+  /// image of its own start (a ring through the boundary), or two paths can end at two images of one atom, and the
+  /// true covalent partner was then counted as a full non-bonded pair while a non-bonded image was excluded.
+  bool bondedPathsAreShorterThanHalfTheCell(const SimulationBox& box) const;
+
+  /// Whether every 1-3 and 1-4 path of the connectivity ends at the nearest periodic image of its last atom (and no
+  /// ring closes through the boundary): the exact condition for the exclusions and the 1-4 scaling, which are applied
+  /// at the minimum image of a pair. Weaker than 'bondedPathsAreShorterThanHalfTheCell', which bounds every path by
+  /// the narrowest width of the cell whatever its direction.
+  bool bondedPartnersAreNearestImages(const SimulationBox& box) const;
+
   /**
    * Reads type-based intramolecular definitions and expands them over the framework supercell.
    */
   void readFrameworkDefinition(const ForceField& forceField, const std::string& definitionName);
+
+  /**
+   * Applies a framework definition that is already parsed: the content of a definition file, with its keys
+   * ('Type', 'Bonds', 'Bends', 'Torsions', 'ImproperTorsions', 'Groups', the exclusion options and the 1-4
+   * scalings). 'readFrameworkDefinition' reads the file and applies it with this.
+   */
+  void applyFrameworkDefinition(const ForceField& forceField, const nlohmann::basic_json<nlohmann::raspa_map>& data);
 
   /**
    * \brief Reads Fixed/Rigid/Flexible Groups from a framework definition and reorders atoms Fixed-first.
@@ -264,6 +309,15 @@ export struct Framework
   std::size_t numberOfMobileAtoms() const;
 
   bool hasMobileAtoms() const { return numberOfMobileAtoms() > 0; }
+
+  /// Whether the non-bonded pairs are a periodic-image list (regenerateVanDerWaalsImageList) for a cell narrower than
+  /// twice a cutoff. That list holds the images inside the cutoff at the geometry it was made for, and is exact for
+  /// the minimization, which rebuilds it after every step; the dynamics (MD, hybrid MC) does not, and a pair that
+  /// came inside the cutoff later was missing from the energy and the forces.
+  bool hasReplicatedNonBondedPairs() const
+  {
+    return intraMolecularImageShifts.vanDerWaalsReplicated || intraMolecularImageShifts.coulombsReplicated;
+  }
 
   std::size_t numberOfRigidGroups() const { return rigidGroupCount; }
 

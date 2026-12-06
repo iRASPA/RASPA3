@@ -190,11 +190,11 @@ bool hasPeriodicShift(const std::array<int3, N>& shifts)
 }
 
 template <std::size_t N>
-void addFrameworkTermCellCorrection(GeneralizedHessian& hessian, const MinimizationDofLayout& layout,
-                                    const CellMinimizationLayout& cellLayout, const std::array<std::size_t, N>& atomIds,
-                                    const std::array<double3, N>& positions,
-                                    const std::array<double3, N>& shiftedPositions,
-                                    const std::array<double3, N>& gradients, const GeneralizedHessian& localHessian)
+void addPeriodicTermCellCorrection(GeneralizedHessian& hessian, const MinimizationDofLayout& layout,
+                                   const CellMinimizationLayout& cellLayout, const std::array<std::size_t, N>& dofBases,
+                                   const std::array<double3, N>& positions,
+                                   const std::array<double3, N>& shiftedPositions,
+                                   const std::array<double3, N>& gradients, const GeneralizedHessian& localHessian)
 {
   if (cellLayout.empty()) return;
   std::array<double3, N> shift{};
@@ -221,7 +221,7 @@ void addFrameworkTermCellCorrection(GeneralizedHessian& hessian, const Minimizat
 
     for (std::size_t i = 0; i < N; ++i)
     {
-      const std::size_t globalBase = *layout.frameworkAtomDof(atomIds[i], MinimizationDofAxis::X);
+      const std::size_t globalBase = dofBases[i];
       for (std::size_t axisI = 0; axisI < 3; ++axisI)
       {
         double value = 0.0;
@@ -264,6 +264,16 @@ void addFrameworkTermCellCorrection(GeneralizedHessian& hessian, const Minimizat
     }
   }
 }
+
+// Whether a minimum-image separation differs from the stored one by a lattice vector. The difference is either a
+// lattice vector or the round-off of the triclinic wrap (cell * (inverseCell * dr) returns dr only to a few ULP when
+// no image is taken), so it is decided in lattice coordinates rather than by comparing to zero: an exact comparison
+// reported every pair in a cell whose lengths are not powers of two as an image pair.
+bool isPeriodicImageShift(const SimulationBox& simulationBox, const double3& difference)
+{
+  const double3 s = simulationBox.inverseCell * difference;
+  return std::abs(s.x) > 0.5 || std::abs(s.y) > 0.5 || std::abs(s.z) > 0.5;
+}
 }  // namespace
 
 RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
@@ -292,6 +302,12 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
                                                                static_cast<double>(shift.z));
   };
   const auto dofBase = [&](std::size_t atom) { return *layout.frameworkAtomDof(atom, MinimizationDofAxis::X); };
+  // a lab-fixed atom carries no gradient, as in the gradient routine (computeFrameworkIntraMolecularGradient): the
+  // gradients written here on fixed atoms disagreed with it
+  const auto addMobileGradient = [&](std::size_t atom, const double3& gradient)
+  {
+    if (!framework.isFixedAtom(atom)) dynamics[atom].gradient += gradient;
+  };
   // The single isotropic strain: every flexible framework atom and every periodic image scales with exp(epsilon),
   // so a radial term couples as a flexible pair (bends and torsions are scale invariant).
   const auto addRadialIsotropicStrain = [&](std::size_t A, std::size_t B, double f1, double f2, const double3& dr)
@@ -314,8 +330,8 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     const double3 dr = positionA - positionB;
     const double3 gradientA = f1 * dr;
     energyAccumulator += energy;
-    dynamics[A].gradient += gradientA;
-    dynamics[B].gradient -= gradientA;
+    addMobileGradient(A, gradientA);
+    addMobileGradient(B, -gradientA);
     hessian.strainGradient().ax += dr.x * gradientA.x;
     hessian.strainGradient().bx += dr.y * gradientA.x;
     hessian.strainGradient().cx += dr.z * gradientA.x;
@@ -338,15 +354,18 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     {
       GeneralizedHessian localHessian(6, 0);
       Minimization::scatterAtomicPositionPositionByDof(localHessian, 0, 3, f1, f2, dr);
-      addFrameworkTermCellCorrection(hessian, layout, cellLayout, std::array<std::size_t, 2>{A, B},
-                                     std::array<double3, 2>{atoms[A].position, atoms[B].position},
-                                     std::array<double3, 2>{positionA, positionB},
-                                     std::array<double3, 2>{gradientA, -gradientA}, localHessian);
+      addPeriodicTermCellCorrection(hessian, layout, cellLayout, std::array<std::size_t, 2>{dofBase(A), dofBase(B)},
+                                    std::array<double3, 2>{atoms[A].position, atoms[B].position},
+                                    std::array<double3, 2>{positionA, positionB},
+                                    std::array<double3, 2>{gradientA, -gradientA}, localHessian);
     }
   };
 
   const auto& potentials = framework.intraMolecularPotentials;
   const auto& images = framework.intraMolecularImageShifts;
+  // a pair at its minimum image follows the atoms (a replicated list is evaluated as listed)
+  const std::vector<std::array<int3, 2>> vanDerWaalsImages = framework.nonBondedPairImages(false, simulationBox, atoms);
+  const std::vector<std::array<int3, 2>> coulombImages = framework.nonBondedPairImages(true, simulationBox, atoms);
   std::set<std::array<std::size_t, 2>> pairs12And13;
   std::set<std::array<std::size_t, 2>> pairs14;
   if (!framework.connectivityTable.table.empty())
@@ -374,8 +393,8 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     const double3 positionB = shiftedPosition(B, images.bonds[index][1]);
     auto [energy, gradient, strain, f1, f2] = bond.potentialEnergyGradientHessianStrain(positionA, positionB);
     energies.bond += energy;
-    dynamics[A].gradient += gradient[0];
-    dynamics[B].gradient += gradient[1];
+    addMobileGradient(A, gradient[0]);
+    addMobileGradient(B, gradient[1]);
     hessian.strainGradient() += strain;
     if (mixed)
     {
@@ -391,9 +410,9 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     {
       GeneralizedHessian localHessian(6, 0);
       Minimization::scatterAtomicPositionPositionByDof(localHessian, 0, 3, f1, f2, positionA - positionB);
-      addFrameworkTermCellCorrection(hessian, layout, cellLayout, std::array<std::size_t, 2>{A, B},
-                                     std::array<double3, 2>{atoms[A].position, atoms[B].position},
-                                     std::array<double3, 2>{positionA, positionB}, gradient, localHessian);
+      addPeriodicTermCellCorrection(hessian, layout, cellLayout, std::array<std::size_t, 2>{dofBase(A), dofBase(B)},
+                                    std::array<double3, 2>{atoms[A].position, atoms[B].position},
+                                    std::array<double3, 2>{positionA, positionB}, gradient, localHessian);
     }
   }
 
@@ -407,7 +426,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     auto [energy, gradient, strain, geometry] = Potentials::Internal::bendPotentialEnergyGradientHessianStrain(
         bend.type, bend.parameters, shifted[0], shifted[1], shifted[2]);
     energies.bend += energy;
-    for (std::size_t i = 0; i < 3; ++i) dynamics[ids[i]].gradient += gradient[i];
+    for (std::size_t i = 0; i < 3; ++i) addMobileGradient(ids[i], gradient[i]);
     hessian.strainGradient() += strain;
     if (mixed)
     {
@@ -422,8 +441,8 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     {
       GeneralizedHessian localHessian(9, 0);
       Minimization::scatterBendHessianByDof(localHessian, {0, 3, 6}, geometry);
-      addFrameworkTermCellCorrection(
-          hessian, layout, cellLayout, ids,
+      addPeriodicTermCellCorrection(
+          hessian, layout, cellLayout, std::array<std::size_t, 3>{dofBase(ids[0]), dofBase(ids[1]), dofBase(ids[2])},
           std::array<double3, 3>{atoms[ids[0]].position, atoms[ids[1]].position, atoms[ids[2]].position}, shifted,
           gradient, localHessian);
     }
@@ -443,7 +462,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
       auto [energy, gradient, strain, geometry] = Potentials::Internal::torsionPotentialEnergyGradientHessianStrain(
           torsion.type, torsion.parameters, shifted[0], shifted[1], shifted[2], shifted[3]);
       energies.*energyMember += energy;
-      for (std::size_t i = 0; i < 4; ++i) dynamics[ids[i]].gradient += gradient[i];
+      for (std::size_t i = 0; i < 4; ++i) addMobileGradient(ids[i], gradient[i]);
       hessian.strainGradient() += strain;
       if (mixed)
       {
@@ -460,10 +479,12 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
       {
         GeneralizedHessian localHessian(12, 0);
         Minimization::scatterTorsionHessianByDof(localHessian, {0, 3, 6, 9}, geometry);
-        addFrameworkTermCellCorrection(hessian, layout, cellLayout, ids,
-                                       std::array<double3, 4>{atoms[ids[0]].position, atoms[ids[1]].position,
-                                                              atoms[ids[2]].position, atoms[ids[3]].position},
-                                       shifted, gradient, localHessian);
+        addPeriodicTermCellCorrection(
+            hessian, layout, cellLayout,
+            std::array<std::size_t, 4>{dofBase(ids[0]), dofBase(ids[1]), dofBase(ids[2]), dofBase(ids[3])},
+            std::array<double3, 4>{atoms[ids[0]].position, atoms[ids[1]].position, atoms[ids[2]].position,
+                                   atoms[ids[3]].position},
+            shifted, gradient, localHessian);
       }
     }
   };
@@ -476,7 +497,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
     const std::size_t A = potential.identifiers[0];
     const std::size_t B = potential.identifiers[1];
     const double3 dr =
-        shiftedPosition(A, images.vanDerWaals[index][0]) - shiftedPosition(B, images.vanDerWaals[index][1]);
+        shiftedPosition(A, vanDerWaalsImages[index][0]) - shiftedPosition(B, vanDerWaalsImages[index][1]);
     const double rr = double3::dot(dr, dr);
     // the 1-4 pair (at its bonded, minimum image; whatever its scaling) takes the 1-4 parameters of the force field,
     // and like every pair (and the 1-4 pairs of a molecule) it ends at the cutoff
@@ -491,7 +512,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
       const Potentials::PairDerivatives<2> factors = Potentials::potentialVDW<2>(
           forceField.pair(static_cast<std::size_t>(atoms[A].type), static_cast<std::size_t>(atoms[B].type), is14), 1.0,
           1.0, rr);
-      accumulateRadial(A, B, images.vanDerWaals[index], potential.scaling * factors.energy,
+      accumulateRadial(A, B, vanDerWaalsImages[index], potential.scaling * factors.energy,
                        potential.scaling * factors.firstDerivativeFactor,
                        potential.scaling * factors.secondDerivativeFactor, energies.intraVDW);
     }
@@ -504,7 +525,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
       const CoulombPotential& potential = potentials.coulombs[index];
       const std::size_t A = potential.identifiers[0];
       const std::size_t B = potential.identifiers[1];
-      const double3 dr = shiftedPosition(A, images.coulombs[index][0]) - shiftedPosition(B, images.coulombs[index][1]);
+      const double3 dr = shiftedPosition(A, coulombImages[index][0]) - shiftedPosition(B, coulombImages[index][1]);
       const double rr = double3::dot(dr, dr);
       bool scaled14 = potential.scaling != 1.0 && pairs14.contains({std::min(A, B), std::max(A, B)});
       if (scaled14)
@@ -517,7 +538,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
       {
         const Potentials::PairDerivatives<2> factors = Potentials::frameworkScaledPairCoulomb<2>(
             forceField, potential.scaling, std::sqrt(rr), potential.chargeA, potential.chargeB);
-        accumulateRadial(A, B, images.coulombs[index], factors.energy, factors.firstDerivativeFactor,
+        accumulateRadial(A, B, coulombImages[index], factors.energy, factors.firstDerivativeFactor,
                          factors.secondDerivativeFactor, energies.intraCoul);
       }
       else if (rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
@@ -525,7 +546,7 @@ RunningEnergy Interactions::computeFrameworkIntraMolecularHessian(
         const double r = std::sqrt(rr);
         const Potentials::PairDerivatives<2> factors =
             Potentials::potentialCoulomb<2>(forceField, 1.0, 1.0, r, potential.chargeA, potential.chargeB);
-        accumulateRadial(A, B, images.coulombs[index], potential.scaling * factors.energy,
+        accumulateRadial(A, B, coulombImages[index], potential.scaling * factors.energy,
                          potential.scaling * factors.firstDerivativeFactor,
                          potential.scaling * factors.secondDerivativeFactor, energies.intraCoul);
       }
@@ -724,7 +745,7 @@ RunningEnergy Interactions::computeIntraMolecularUreyBradleyHessian(
 RunningEnergy Interactions::computeIntraMolecularVanDerWaalsHessian(
     const ForceField& forceField, const SimulationBox& simulationBox, std::span<const Molecule> moleculeData,
     std::span<const Atom> atoms, std::span<const Component> components, const MinimizationDofLayout& layout,
-    GeneralizedHessian& hessian, std::span<AtomDynamics> dynamics)
+    GeneralizedHessian& hessian, std::span<AtomDynamics> dynamics, const CellMinimizationLayout& cellLayout)
 {
   RunningEnergy energies{};
 
@@ -775,8 +796,18 @@ RunningEnergy Interactions::computeIntraMolecularVanDerWaalsHessian(
       strain.cz = dr.z * gradientA.z;
       hessian.strainGradient() += strain;
 
+      // The pair is at the minimum image, which for a molecule reaching past half the box is another image of B
+      // than the stored one: the affine cell derivatives, built from the stored positions, miss that shift.
+      const double3 storedSeparation = atom_molecule_span[A].position - atom_molecule_span[B].position;
+      const bool shifted = !cellLayout.empty() && isPeriodicImageShift(simulationBox, dr - storedSeparation);
       if (semiFlexible)
       {
+        if (shifted)
+        {
+          throw std::runtime_error(
+              "[Hessian]: a non-bonded pair of a semi-flexible molecule that interacts through a periodic image (the "
+              "molecule reaches past half the box) is not supported with cell degrees of freedom\n");
+        }
         removeRigidOffsetStrainGradient<2>(hessian, layout, rigidCache, moleculeIndex, atom_molecule_span, {A, B},
                                            {gradientA, -1.0 * gradientA});
         Minimization::scatterRadialHessianSites(
@@ -788,6 +819,18 @@ RunningEnergy Interactions::computeIntraMolecularVanDerWaalsHessian(
         return;
       }
       Minimization::scatterAtomicPositionPosition(hessian, layout, moleculeIndex, A, moleculeIndex, B, f1, f2, dr);
+      if (shifted)
+      {
+        GeneralizedHessian localHessian(6, 0);
+        Minimization::scatterAtomicPositionPositionByDof(localHessian, 0, 3, f1, f2, dr);
+        addPeriodicTermCellCorrection(
+            hessian, layout, cellLayout,
+            std::array<std::size_t, 2>{layout.flexibleAtomDofBase(moleculeIndex, A),
+                                       layout.flexibleAtomDofBase(moleculeIndex, B)},
+            std::array<double3, 2>{atom_molecule_span[A].position, atom_molecule_span[B].position},
+            std::array<double3, 2>{atom_molecule_span[A].position, atom_molecule_span[A].position - dr},
+            std::array<double3, 2>{gradientA, -1.0 * gradientA}, localHessian);
+      }
       if (hessian.numStrain() == 1)
       {
         Minimization::scatterAtomicPositionStrainIsotropic(hessian, layout, moleculeIndex, A, moleculeIndex, B, f1, f2,
@@ -805,7 +848,7 @@ RunningEnergy Interactions::computeIntraMolecularVanDerWaalsHessian(
 RunningEnergy Interactions::computeIntraMolecularCoulombHessian(
     const ForceField& forceField, const SimulationBox& simulationBox, std::span<const Molecule> moleculeData,
     std::span<const Atom> atoms, std::span<const Component> components, const MinimizationDofLayout& layout,
-    GeneralizedHessian& hessian, std::span<AtomDynamics> dynamics)
+    GeneralizedHessian& hessian, std::span<AtomDynamics> dynamics, const CellMinimizationLayout& cellLayout)
 {
   RunningEnergy energies{};
   if (!forceField.useCharge) return energies;
@@ -857,8 +900,18 @@ RunningEnergy Interactions::computeIntraMolecularCoulombHessian(
       strain.cz = dr.z * gradientA.z;
       hessian.strainGradient() += strain;
 
+      // The pair is at the minimum image, which for a molecule reaching past half the box is another image of B
+      // than the stored one: the affine cell derivatives, built from the stored positions, miss that shift.
+      const double3 storedSeparation = atom_molecule_span[A].position - atom_molecule_span[B].position;
+      const bool shifted = !cellLayout.empty() && isPeriodicImageShift(simulationBox, dr - storedSeparation);
       if (semiFlexible)
       {
+        if (shifted)
+        {
+          throw std::runtime_error(
+              "[Hessian]: a non-bonded pair of a semi-flexible molecule that interacts through a periodic image (the "
+              "molecule reaches past half the box) is not supported with cell degrees of freedom\n");
+        }
         removeRigidOffsetStrainGradient<2>(hessian, layout, rigidCache, moleculeIndex, atom_molecule_span, {A, B},
                                            {gradientA, -1.0 * gradientA});
         Minimization::scatterRadialHessianSites(
@@ -870,6 +923,18 @@ RunningEnergy Interactions::computeIntraMolecularCoulombHessian(
         return;
       }
       Minimization::scatterAtomicPositionPosition(hessian, layout, moleculeIndex, A, moleculeIndex, B, f1, f2, dr);
+      if (shifted)
+      {
+        GeneralizedHessian localHessian(6, 0);
+        Minimization::scatterAtomicPositionPositionByDof(localHessian, 0, 3, f1, f2, dr);
+        addPeriodicTermCellCorrection(
+            hessian, layout, cellLayout,
+            std::array<std::size_t, 2>{layout.flexibleAtomDofBase(moleculeIndex, A),
+                                       layout.flexibleAtomDofBase(moleculeIndex, B)},
+            std::array<double3, 2>{atom_molecule_span[A].position, atom_molecule_span[B].position},
+            std::array<double3, 2>{atom_molecule_span[A].position, atom_molecule_span[A].position - dr},
+            std::array<double3, 2>{gradientA, -1.0 * gradientA}, localHessian);
+      }
       if (hessian.numStrain() == 1)
       {
         Minimization::scatterAtomicPositionStrainIsotropic(hessian, layout, moleculeIndex, A, moleculeIndex, B, f1, f2,

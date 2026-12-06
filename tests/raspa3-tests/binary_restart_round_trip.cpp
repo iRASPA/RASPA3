@@ -22,6 +22,7 @@ import json;
 import monte_carlo;
 import transition_matrix;
 import molecular_dynamics;
+import property_partial_molar_properties;
 
 // Binary restart round trips of the state that a restart read used to lose: the unit-cell data of a framework,
 // the mixing rule of a force field, the source of a pseudo-atom, the file and frame bookkeeping of the movie and
@@ -215,5 +216,19 @@ TEST(BINARY_RESTART_ROUND_TRIP, transition_matrix_keeps_its_lambda_bin)
   TransitionMatrix restored;
   roundTrip(original, restored, "transition_matrix");
   EXPECT_EQ(restored.currentLambdaBin, 3uz);
+  EXPECT_TRUE(restored == original);
+}
+
+// The partial molar properties keep whether the volume fluctuates: archived as a plain block average, a restart of
+// an isobaric run reported its partial molar energy at constant volume and its partial molar volume as undefined.
+TEST(BINARY_RESTART_ROUND_TRIP, partial_molar_properties_keep_their_variable_volume)
+{
+  PropertyPartialMolarProperties original(5, 2);
+  original.variableVolume = true;
+  original.addSample(0, PartialMolarPropertiesTerms({0, 1}, {3, 4}, -120.0, 8000.0), 1.0);
+
+  PropertyPartialMolarProperties restored;
+  roundTrip(original, restored, "partial_molar_properties");
+  EXPECT_TRUE(restored.variableVolume);
   EXPECT_TRUE(restored == original);
 }

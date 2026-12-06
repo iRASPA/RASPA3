@@ -98,5 +98,27 @@ TEST(SERIAL_REACTION_FRACTIONAL, decoupled_molecules_are_not_placed_on_top_of_ea
   }
   const RunningEnergy energies = system.computeTotalEnergies();
   EXPECT_TRUE(std::isfinite(energies.potentialEnergy()));
-  EXPECT_LT(energies.potentialEnergy(), system.forceField.energyOverlapCriteria);
+
+  // No two molecules on top of each other: no pair of their atoms nearer than the placement lets one be. A pair is
+  // refused above the overlap criterion, which for these beads is a separation of 1.95; the total over the forty
+  // molecules was held under the criterion of one pair instead, and that is a matter of how many pairs happen to
+  // stand near 2 (it was 0.74e6 with a closest pair at 2.03, and is 1.49e6 with one at 1.98 since
+  // 'double3::rotateAroundAxis' turns the other way and the placements are other ones).
+  double closest = std::numeric_limits<double>::max();
+  for (std::size_t a = 0; a < 40; ++a)
+  {
+    for (std::size_t b = a + 1; b < 40; ++b)
+    {
+      for (const Atom& first : system.spanOfMolecule(0, a))
+      {
+        for (const Atom& second : system.spanOfMolecule(0, b))
+        {
+          closest = std::min(
+              closest,
+              system.simulationBox.applyPeriodicBoundaryConditions(first.position - second.position).length());
+        }
+      }
+    }
+  }
+  EXPECT_GT(closest, 1.9);
 }

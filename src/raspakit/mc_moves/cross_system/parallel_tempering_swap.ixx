@@ -39,7 +39,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> ParallelTemperingSwap(Ran
 ///    framework configuration with the partner's energies;
 ///  - a temperature-dependent pair potential (Feynman-Hibbs): the replicas then have different Hamiltonians,
 ///    and the acceptance rule needs the energy of each configuration under the partner's potential;
-///  - solute tempering with polarization: the solute Hamiltonian change has no polarization term.
+///  - solute tempering with polarization: the solute Hamiltonian change has no polarization term;
+///  - solute tempering with a flexible molecule in an open ensemble: the intramolecular configuration integral
+///    of the scaled Hamiltonians is not known. (Across temperatures it is computed, see
+///    'Preparation::prepareIdealGasReferences'; the swap refuses a pair of temperatures that was not prepared.)
 std::optional<std::string> parallelTemperingUnsupportedReason(const System& system, bool soluteTempering);
 
 /// Log acceptance ratio for X_A ↔ X_B. Empty when the pair is incompatible

@@ -105,28 +105,13 @@ std::vector<float> poreRadiusFieldOpenCL(uint3 gridSize, const UnitCell &unitCel
   std::vector<cl_float> field(numberOfVoxels);
   for (std::size_t v = 0; v < numberOfVoxels; ++v) field[v] = distance[v];
 
-  cl_int centreError, distanceError, poreError;
-  cl_mem centreBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                 sizeof(cl_int) * centres.size(), nullptr, &centreError));
-  cl_mem distanceBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                                   sizeof(cl_float) * numberOfVoxels, nullptr, &distanceError));
-  cl_mem poreBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_WRITE,
-                                               sizeof(cl_float) * numberOfVoxels, nullptr, &poreError));
-  if (centreError != CL_SUCCESS || distanceError != CL_SUCCESS || poreError != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("poreRadiusFieldOpenCL: OpenCL clCreateBuffer failed at {}\n", __LINE__));
-  }
+  cl_mem centreBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_int) * centres.size()));
+  cl_mem distanceBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * numberOfVoxels));
+  cl_mem poreBuffer = made.keep(OpenCL::createBuffer(CL_MEM_READ_WRITE, sizeof(cl_float) * numberOfVoxels));
 
-  err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), centreBuffer, CL_TRUE, 0, sizeof(cl_int) * centres.size(),
-                             centres.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), distanceBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * numberOfVoxels, field.data(), 0, nullptr, nullptr);
-  err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), poreBuffer, CL_TRUE, 0,
-                              sizeof(cl_float) * numberOfVoxels, poreRadius.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("poreRadiusFieldOpenCL: OpenCL clEnqueueWriteBuffer failed at {}\n", __LINE__));
-  }
+  OpenCL::writeBuffer(centreBuffer, sizeof(cl_int) * centres.size(), centres.data());
+  OpenCL::writeBuffer(distanceBuffer, sizeof(cl_float) * numberOfVoxels, field.data());
+  OpenCL::writeBuffer(poreBuffer, sizeof(cl_float) * numberOfVoxels, poreRadius.data());
 
   const double3x3 cell = unitCell.cell;
   cl_float4 cellRow0 = {{cl_float(cell[0][0]), cl_float(cell[1][0]), cl_float(cell[2][0]), 0.0f}};
@@ -169,12 +154,7 @@ std::vector<float> poreRadiusFieldOpenCL(uint3 gridSize, const UnitCell &unitCel
         std::format("poreRadiusFieldOpenCL: OpenCL clEnqueueNDRangeKernel failed at {}\n", __LINE__));
   }
 
-  err = clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), poreBuffer, CL_TRUE, 0, sizeof(cl_float) * numberOfVoxels,
-                            poreRadius.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("poreRadiusFieldOpenCL: OpenCL clEnqueueReadBuffer failed at {}\n", __LINE__));
-  }
+  OpenCL::readBuffer(poreBuffer, sizeof(cl_float) * numberOfVoxels, poreRadius.data());
 
   clFinish(OpenCL::clCommandQueue.value());
 

@@ -1,4 +1,9 @@
 #include <gtest/gtest.h>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "../test_support.hpp"
 
@@ -290,6 +295,185 @@ TEST(thermobarostat, projects_all_monoclinic_shear_modes)
   }
 }
 
+// An upper-triangular cell driven by hdot = V_g h has the compressibility 3 v11 + 2 v22 + v33 (not the 3 Tr V_g of
+// the full cell): the QR-Jacobian measure force diag(2, 0, -2) k_B T (monoclinic: +-k_B T on the shear plane) and
+// its potential -k_B T sum_i c_i ln h_ii restore the full-cell distribution. Only the upper-triangular modes carry
+// the term, its trace vanishes, and the force is minus the derivative of the potential along hdot = V_g h, so the
+// conserved energy stays conserved.
+TEST(thermobarostat, upper_triangular_cells_carry_the_qr_measure_force_and_potential)
+{
+  const double temperature = 300.0;
+  const double thermalEnergy = Units::KB * temperature;
+
+  const double3x3 regular =
+      cellMeasureStress(CellMinimizationType::RegularUpperTriangle, MonoclinicAngleType::Beta, temperature);
+  EXPECT_NEAR(regular.ax, 2.0 * thermalEnergy, 1.0e-12);
+  EXPECT_NEAR(regular.by, 0.0, 1.0e-12);
+  EXPECT_NEAR(regular.cz, -2.0 * thermalEnergy, 1.0e-12);
+  EXPECT_DOUBLE_EQ(regular.bx, 0.0);
+  EXPECT_DOUBLE_EQ(regular.cx, 0.0);
+  EXPECT_DOUBLE_EQ(regular.cy, 0.0);
+
+  struct MonoclinicCase
+  {
+    MonoclinicAngleType angle;
+    double3 coefficients;
+  };
+  for (const MonoclinicCase& test : {MonoclinicCase{MonoclinicAngleType::Alpha, double3(0.0, 1.0, -1.0)},
+                                     MonoclinicCase{MonoclinicAngleType::Beta, double3(1.0, 0.0, -1.0)},
+                                     MonoclinicCase{MonoclinicAngleType::Gamma, double3(1.0, -1.0, 0.0)}})
+  {
+    const double3x3 stress =
+        cellMeasureStress(CellMinimizationType::MonoclinicUpperTriangle, test.angle, temperature);
+    EXPECT_NEAR(stress.ax, test.coefficients.x * thermalEnergy, 1.0e-12);
+    EXPECT_NEAR(stress.by, test.coefficients.y * thermalEnergy, 1.0e-12);
+    EXPECT_NEAR(stress.cz, test.coefficients.z * thermalEnergy, 1.0e-12);
+    EXPECT_NEAR(stress.trace(), 0.0, 1.0e-12);
+  }
+
+  // the full-cell, symmetric, isotropic and anisotropic modes are left as they are
+  for (CellMinimizationType type : {CellMinimizationType::Regular, CellMinimizationType::Monoclinic,
+                                    CellMinimizationType::Isotropic, CellMinimizationType::Anisotropic})
+  {
+    for (MonoclinicAngleType angle :
+         {MonoclinicAngleType::Alpha, MonoclinicAngleType::Beta, MonoclinicAngleType::Gamma})
+    {
+      const double3x3 stress = cellMeasureStress(type, angle, temperature);
+      for (std::size_t column = 0; column != 3; ++column)
+        for (std::size_t row = 0; row != 3; ++row) EXPECT_DOUBLE_EQ(stress.mm[column][row], 0.0);
+      EXPECT_DOUBLE_EQ(cellMeasurePotential(double3x3(20.0, 25.0, 30.0), type, angle, temperature), 0.0);
+    }
+  }
+
+  // cellForce adds the measure force (and only it) to the restricted modes
+  const double3x3 virial(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
+  const double3x3 kinetic(0.5, 0.7, 0.9);
+  const double3x3 withMeasure =
+      cellForce(virial, kinetic, 1000.0, 0.01, 2.0, temperature, CellMinimizationType::RegularUpperTriangle);
+  const double3x3 withoutMeasure =
+      cellForce(virial, kinetic, 1000.0, 0.01, 2.0, 0.0, CellMinimizationType::RegularUpperTriangle);
+  EXPECT_NEAR(withMeasure.ax - withoutMeasure.ax, thermalEnergy, 1.0e-12);
+  EXPECT_NEAR(withMeasure.by - withoutMeasure.by, 0.0, 1.0e-12);
+  EXPECT_NEAR(withMeasure.cz - withoutMeasure.cz, -thermalEnergy, 1.0e-12);
+  EXPECT_DOUBLE_EQ(withMeasure.bx, withoutMeasure.bx);
+  EXPECT_DOUBLE_EQ(withMeasure.ay, 0.0);
+  const double3x3 regularForce =
+      cellForce(virial, kinetic, 1000.0, 0.01, 2.0, temperature, CellMinimizationType::Regular);
+  const double3x3 regularReference =
+      cellForce(virial, kinetic, 1000.0, 0.01, 2.0, 0.0, CellMinimizationType::Regular);
+  for (std::size_t column = 0; column != 3; ++column)
+    for (std::size_t row = 0; row != 3; ++row)
+      EXPECT_DOUBLE_EQ(regularForce.mm[column][row], regularReference.mm[column][row]);
+
+  // d Phi / dt along hdot = V_g h equals - sum_ij V_ij G_ij: the work of the measure force balances the potential
+  const double3x3 cell(22.0, 0.0, 0.0, 3.5, 19.0, 0.0, -2.0, 4.0, 26.0);
+  struct ConservationCase
+  {
+    CellMinimizationType type;
+    MonoclinicAngleType angle;
+    double3x3 cellMatrix;
+  };
+  const double3x3 cellAlpha(22.0, 0.0, 0.0, 0.0, 19.0, 0.0, 0.0, 4.0, 26.0);
+  const double3x3 cellBeta(22.0, 0.0, 0.0, 0.0, 19.0, 0.0, -2.0, 0.0, 26.0);
+  const double3x3 cellGamma(22.0, 0.0, 0.0, 3.5, 19.0, 0.0, 0.0, 0.0, 26.0);
+  const double3x3 rate(0.03, 0.0, 0.0, 0.011, -0.02, 0.0, -0.007, 0.013, 0.025);
+  for (const ConservationCase& test :
+       {ConservationCase{CellMinimizationType::RegularUpperTriangle, MonoclinicAngleType::Beta, cell},
+        ConservationCase{CellMinimizationType::MonoclinicUpperTriangle, MonoclinicAngleType::Alpha, cellAlpha},
+        ConservationCase{CellMinimizationType::MonoclinicUpperTriangle, MonoclinicAngleType::Beta, cellBeta},
+        ConservationCase{CellMinimizationType::MonoclinicUpperTriangle, MonoclinicAngleType::Gamma, cellGamma}})
+  {
+    const double3x3 velocity = projectCellTensor(rate, test.type, test.angle);
+    const double3x3 stress = projectCellTensor(cellMeasureStress(test.type, test.angle, temperature), test.type,
+                                               test.angle);
+    const double step = 1.0e-4;
+    const double3x3 forward = matrixExponential(step * velocity) * test.cellMatrix;
+    const double3x3 backward = matrixExponential(-step * velocity) * test.cellMatrix;
+    const double potentialRate = (cellMeasurePotential(forward, test.type, test.angle, temperature) -
+                                  cellMeasurePotential(backward, test.type, test.angle, temperature)) /
+                                 (2.0 * step);
+    double power{};
+    for (std::size_t column = 0; column != 3; ++column)
+      for (std::size_t row = 0; row != 3; ++row) power += velocity.mm[column][row] * stress.mm[column][row];
+    EXPECT_NEAR(potentialRate, -power, 1.0e-9 * thermalEnergy);
+    EXPECT_GT(std::abs(power), 1.0e-3 * thermalEnergy);
+  }
+
+  // the conserved energy of the restricted modes includes the potential
+  Thermobarostat state(MolecularDynamicsEnsemble::NPTPR, CellMinimizationType::RegularUpperTriangle,
+                       MonoclinicAngleType::Beta, temperature, 2.5, 0.001, 12, 3, 1, 0.5);
+  RandomNumber random(77);
+  state.initialize(random);
+  EXPECT_NEAR(state.energy(cell.determinant(), cell) - state.energy(cell.determinant()),
+              -2.0 * thermalEnergy * std::log(22.0 / 26.0), 1.0e-10);
+}
+
+// A rigid molecule without any mass has its velocity drawn with, and kicked by, a division by its mass: molecular
+// dynamics refuses it like a massless atom outside a rigid group (it was let through, and the infinite velocity went
+// into every energy and pressure of the system). A massless component that is defined but not present is no obstacle.
+TEST(molecular_dynamics, massless_rigid_molecules_are_refused)
+{
+  ForceField forceField({{"M", false, 0.0, 0.0, 0.0, 1, false}, {"O", false, 16.0, 0.0, 0.0, 8, false}},
+                        {{10.0, 2.5}, {80.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false,
+                        false, false);
+  const auto dimer = [&](const std::string& name, std::uint16_t type)
+  {
+    return Component(forceField, name, 64.0, 1.0e6, 0.02,
+                     {Atom({-0.5, 0.0, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                      Atom({0.5, 0.0, 0.0}, 0.0, 1.0, 0, type, 0, false, false)},
+                     ConnectivityTable(2), Potentials::IntraMolecularPotentials{}, 5, 21);
+  };
+  const Component massless = dimer("probe", 0);
+  const Component massive = dimer("oxygen", 1);
+  ASSERT_TRUE(massless.rigid);
+
+  const System present(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {massless, massive},
+                       {}, {1, 2}, 5);
+  ASSERT_TRUE(present.masslessFlexibleSiteReason().has_value());
+  EXPECT_NE(present.masslessFlexibleSiteReason()->find("probe"), std::string::npos);
+
+  const System absent(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {massless, massive},
+                      {}, {0, 2}, 5);
+  EXPECT_FALSE(absent.masslessFlexibleSiteReason().has_value());
+}
+
+// Without a coupled degree of freedom there is no kinetic energy, and the MTK term (3 / N_f) 2K that gives the
+// volume element of x = ln V (it averages to 3 k_B T for every N_f > 0) is identically zero: an empty box in MuPT
+// sampled V^-1 exp(-beta P V) dV and collapsed, one molecule with its centre of mass held V^0 instead of V^1. The
+// mean of the term is then applied as a force on the strain, with its potential -k_B T ln V in the conserved energy.
+TEST(thermobarostat, volume_measure_force_without_coupled_degrees_of_freedom)
+{
+  const double temperature = 320.0;
+  const double thermalEnergy = Units::KB * temperature;
+  const auto make = [&](std::size_t degreesOfFreedom, std::size_t constraint)
+  {
+    Thermobarostat state(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic, MonoclinicAngleType::Beta,
+                         temperature, 0.0, 0.002, degreesOfFreedom, 3, 1, 0.4);
+    state.centerOfMassConstraint = constraint;
+    return state;
+  };
+
+  // the usual cases are as they were: nothing without a constraint, d k_B T with one
+  EXPECT_DOUBLE_EQ(make(12, 0).centerOfMassConstraintForce(), 0.0);
+  EXPECT_DOUBLE_EQ(make(9, 3).centerOfMassConstraintForce(), 3.0 * thermalEnergy);
+  // an empty box: V^0 exp(-beta P V) dV in x = ln V needs the force 3 k_B T on the strain
+  EXPECT_DOUBLE_EQ(make(0, 0).centerOfMassConstraintForce(), 3.0 * thermalEnergy);
+  // one molecule, its centre of mass held: V^1
+  EXPECT_DOUBLE_EQ(make(0, 3).centerOfMassConstraintForce(), 6.0 * thermalEnergy);
+
+  // the conserved energy holds the potential of the force: G_epsilon = -dPhi/dEpsilon with V = V_0 exp(3 epsilon)
+  for (const auto& [degreesOfFreedom, constraint] :
+       {std::pair{0uz, 0uz}, std::pair{0uz, 3uz}, std::pair{9uz, 3uz}, std::pair{12uz, 0uz}})
+  {
+    const Thermobarostat state = make(degreesOfFreedom, constraint);
+    const double volume = 1234.0;
+    const double step = 1.0e-5;
+    const double derivative =
+        (state.energy(volume * std::exp(3.0 * step)) - state.energy(volume * std::exp(-3.0 * step))) / (2.0 * step);
+    EXPECT_NEAR(-derivative, state.centerOfMassConstraintForce(), 1.0e-6 * thermalEnergy);
+  }
+}
+
 TEST(thermobarostat, initialization_recomputes_mass_after_dof_constraint)
 {
   Thermobarostat state(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic,
@@ -336,7 +520,10 @@ TEST(thermobarostat, isotropic_kinetic_energy_uses_the_mass_of_ln_volume)
   EXPECT_NEAR(variance / expected, 1.0, 0.05);
 }
 
-TEST(thermobarostat, refreshing_degrees_of_freedom_keeps_the_live_cell_momentum)
+// The mass of the cell follows the number of degrees of freedom. A change of that number between two stretches
+// of dynamics keeps the canonical distribution of the cell velocity only if it keeps W v^2: the velocity goes
+// with sqrt(W_old / W_new). Left as it was, the kinetic energy of the cell jumped with its mass.
+TEST(thermobarostat, refreshing_degrees_of_freedom_keeps_the_kinetic_energy_of_the_cell)
 {
   Thermobarostat state(MolecularDynamicsEnsemble::MuPTPR, CellMinimizationType::Regular, MonoclinicAngleType::Beta,
                        300.0, 1.0, 0.001, 12, 3, 1, 0.5);
@@ -347,8 +534,15 @@ TEST(thermobarostat, refreshing_degrees_of_freedom_keeps_the_live_cell_momentum)
   state.cellVelocity = cellVelocity;
   state.logVolumeVelocity = 0.25;
   const std::vector<double> chainVelocity = state.chainVelocity;
+  const double oldLogVolumeMass = state.logVolumeMass;
+  const double oldCellMass = state.cellMass;
 
   state.refreshDegreesOfFreedom(24, 0, 8000.0);
+  const double scale = std::sqrt(15.0 / 27.0);
+  EXPECT_NEAR(state.logVolumeMass * state.logVolumeVelocity * state.logVolumeVelocity, oldLogVolumeMass * 0.25 * 0.25,
+              1.0e-12 * oldLogVolumeMass);
+  EXPECT_NEAR(state.cellMass * state.cellVelocity.mm[1][1] * state.cellVelocity.mm[1][1],
+              oldCellMass * cellVelocity.mm[1][1] * cellVelocity.mm[1][1], 1.0e-12 * oldCellMass);
 
   EXPECT_EQ(state.translationalDegreesOfFreedom, 24u);
   EXPECT_NEAR(state.logVolumeMass, 27.0 * Units::KB * 300.0 * 0.25, 1.0e-12);
@@ -356,9 +550,14 @@ TEST(thermobarostat, refreshing_degrees_of_freedom_keeps_the_live_cell_momentum)
   EXPECT_DOUBLE_EQ(state.logVolumePosition, std::log(8000.0));
   for (std::size_t column = 0; column != 3; ++column)
     for (std::size_t row = 0; row != 3; ++row)
-      EXPECT_DOUBLE_EQ(state.cellVelocity.mm[column][row], cellVelocity.mm[column][row]);
-  EXPECT_DOUBLE_EQ(state.logVolumeVelocity, 0.25);
+      EXPECT_NEAR(state.cellVelocity.mm[column][row], scale * cellVelocity.mm[column][row], 1.0e-14);
+  EXPECT_NEAR(state.logVolumeVelocity, scale * 0.25, 1.0e-14);
   EXPECT_EQ(state.chainVelocity, chainVelocity);
+
+  // the same number of degrees of freedom: nothing changes
+  const double logVolumeVelocity = state.logVolumeVelocity;
+  state.refreshDegreesOfFreedom(24, 0, 8000.0);
+  EXPECT_DOUBLE_EQ(state.logVolumeVelocity, logVolumeVelocity);
 }
 
 TEST(thermostat, initialization_sets_the_chain_forces_consistent_with_the_drawn_velocities)
@@ -424,6 +623,27 @@ TEST(thermostat, chain_is_inert_when_the_centre_of_mass_constraint_removes_all_t
   }
 }
 
+// An open ensemble may start from an empty box: its chain is drawn all the same (with the stand-in mass of the
+// first element), and the kinetic energy of the first element is what the first molecules find. Set to zero, the
+// whole chain started at rest when they came.
+TEST(thermostat, the_chain_of_an_empty_box_is_drawn_and_carried_over_to_the_first_molecules)
+{
+  Thermostat state(300.0, 0.0005, 0, 0, 3, 1, 0.15);
+  RandomNumber random(31);
+  state.initialize(random);
+  for (std::size_t i = 0; i != state.thermostatChainLength; ++i)
+  {
+    EXPECT_NE(state.thermostatVelocityTranslation[i], 0.0);
+    EXPECT_TRUE(std::isfinite(state.thermostatVelocityTranslation[i]));
+  }
+  const double kinetic =
+      state.thermostatMassTranslation[0] * state.thermostatVelocityTranslation[0] * state.thermostatVelocityTranslation[0];
+  state.refreshDegreesOfFreedom(30, 0, 3);
+  EXPECT_NEAR(
+      state.thermostatMassTranslation[0] * state.thermostatVelocityTranslation[0] * state.thermostatVelocityTranslation[0],
+      kinetic, 1.0e-12 * kinetic);
+}
+
 TEST(system, sampled_temperatures_are_finite_without_translational_degrees_of_freedom)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(11.8, false, false, false);
@@ -452,13 +672,20 @@ TEST(thermostat, refreshes_variable_particle_degrees_of_freedom_without_resettin
   state.initialize(random);
   state.thermostatPositionTranslation[0] = 1.25;
   state.thermostatVelocityTranslation[0] = -0.75;
+  const double oldMass = state.thermostatMassTranslation[0];
+  const double secondVelocity = state.thermostatVelocityTranslation[1];
 
   state.refreshDegreesOfFreedom(12, 6, 3);
 
   EXPECT_EQ(state.translationalDegreesOfFreedom, 12u);
   EXPECT_EQ(state.rotationalDegreesOfFreedom, 6u);
   EXPECT_DOUBLE_EQ(state.thermostatPositionTranslation[0], 1.25);
-  EXPECT_DOUBLE_EQ(state.thermostatVelocityTranslation[0], -0.75);
+  // the first element is carried over at its kinetic energy Q_0 v_0^2 / 2 (its mass follows the number of degrees
+  // of freedom; at the old velocity its kinetic energy jumped with the mass); the others keep mass and velocity
+  const double newMass = state.thermostatMassTranslation[0];
+  ASSERT_GT(newMass, oldMass);
+  EXPECT_NEAR(state.thermostatVelocityTranslation[0], -0.75 * std::sqrt(oldMass / newMass), 1.0e-14);
+  EXPECT_DOUBLE_EQ(state.thermostatVelocityTranslation[1], secondVelocity);
   EXPECT_NEAR(state.thermostatDegreesOfFreedomTranslation[0], 9.0 * Units::KB * 300.0, 1.0e-14);
 }
 
@@ -1045,8 +1272,9 @@ TEST(hybrid_mc, flexible_molecule_in_rigid_framework_does_not_throw)
 TEST(hybrid_mc, rigid_molecule_in_flexible_framework_does_not_throw)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(8.0, false, false, false);
-  std::vector<Atom> atoms{Atom({5.0, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true),
-                          Atom({6.0, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true)};
+  // (oxygen atoms: a mobile framework atom needs a mass, the trajectory refuses one without)
+  std::vector<Atom> atoms{Atom({5.0, 5.0, 5.0}, 0.0, 1.0, 0, 3, 0, 0, true),
+                          Atom({6.0, 5.0, 5.0}, 0.0, 1.0, 0, 3, 0, 0, true)};
   Framework framework(forceField, "two-atom-framework", SimulationBox(20.0, 20.0, 20.0), 1, atoms, atoms,
                       int3(1, 1, 1));
   framework.rigid = false;
@@ -1065,8 +1293,9 @@ TEST(hybrid_mc, flexible_molecule_in_flexible_framework_does_not_throw)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(8.0, false, false, false);
   // Keep the flexible framework tiny so the Hybrid MC trial stays a cheap unit test.
-  std::vector<Atom> atoms{Atom({5.0, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true),
-                          Atom({6.0, 5.0, 5.0}, 0.0, 1.0, 0, 0, 0, 0, true)};
+  // (oxygen atoms: a mobile framework atom needs a mass, the trajectory refuses one without)
+  std::vector<Atom> atoms{Atom({5.0, 5.0, 5.0}, 0.0, 1.0, 0, 3, 0, 0, true),
+                          Atom({6.0, 5.0, 5.0}, 0.0, 1.0, 0, 3, 0, 0, true)};
   Framework framework(forceField, "two-atom-framework", SimulationBox(20.0, 20.0, 20.0), 1, atoms, atoms,
                       int3(1, 1, 1));
   framework.rigid = false;
@@ -1115,8 +1344,8 @@ TEST(hybrid_mc, mixed_framework_rigid_group_does_not_throw)
 }
 
 // A single molecule has degrees of freedom to propagate: in a rigid framework the lab frame is pinned, so even a
-// single atom translates; in a free lab frame a polyatomic molecule still rotates (and flexes). Only a single
-// atom in a free lab frame has nothing left once its centre-of-mass velocity is removed.
+// single atom translates; in a free lab frame a single atom or a single rigid molecule keeps its centre-of-mass
+// velocity (the system counts its three translational degrees of freedom), so it translates as well.
 TEST(hybrid_mc, single_molecules_are_propagated)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
@@ -1153,12 +1382,57 @@ TEST(hybrid_mc, single_molecules_are_propagated)
     EXPECT_GT(displacement, 1.0e-6);
   }
 
-  // a single atom in a free lab frame: nothing to propagate
-  System lone(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {1}, 5);
-  lone.runningEnergies = lone.computeTotalEnergies();
-  lone.numberOfHybridMCSteps = 5;
-  RandomNumber random(3);
-  EXPECT_FALSE(MC_Moves::hybridMCMove(random, lone).has_value());
+  // a single atom and a single rigid molecule in a free lab frame: no centre-of-mass constraint is counted, so the
+  // centre-of-mass velocity is kept and the molecule translates (it was zeroed, freezing it at 0 K)
+  for (const Component& component : {methane, co2})
+  {
+    System lone(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {component}, {}, {1}, 5);
+    EXPECT_EQ(lone.translationalCenterOfMassConstraint, 0uz);
+    lone.runningEnergies = lone.computeTotalEnergies();
+    lone.numberOfHybridMCSteps = 5;
+    lone.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 1.0e-3);
+    const double3 before = lone.moleculeData.front().centerOfMassPosition;
+    RandomNumber random(3);
+    std::size_t accepted = 0;
+    for (std::size_t i = 0; i != 20; ++i)
+    {
+      const std::optional<RunningEnergy> energy = MC_Moves::hybridMCMove(random, lone);
+      if (!energy.has_value()) continue;
+      ++accepted;
+      EXPECT_GT(energy->translationalKineticEnergy, 0.0);
+    }
+    EXPECT_GT(accepted, 0uz);
+    EXPECT_GT((lone.moleculeData.front().centerOfMassPosition - before).length(), 1.0e-6);
+  }
+}
+
+// The centre-of-mass constraint follows the molecule count through insertions and deletions (as the open-ensemble
+// Monte Carlo moves change it), and the detaching of a Langevin thermostat.
+TEST(hybrid_mc, center_of_mass_constraint_follows_insertions_deletions_and_thermostat)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
+  Component co2 = Component::makeCO2(forceField, 0, false);
+  System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {co2}, {}, {2}, 5);
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 3uz);
+
+  // delete one: a single rigid molecule keeps its three translational degrees of freedom
+  const Molecule kept = system.moleculeData.back();
+  const std::span<const Atom> last = system.spanOfMolecule(0, 1);
+  const std::vector<Atom> lastAtoms(last.begin(), last.end());
+  system.deleteMolecule(0, 1, system.spanOfMolecule(0, 1));
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 0uz);
+
+  // and insert it again: two molecules, the constraint is back
+  system.insertMolecule(0, kept, lastAtoms);
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 3uz);
+
+  // a Langevin thermostat removes the constraint, and detaching it restores it
+  Thermostat langevin(3, 1, 0.15);
+  langevin.type = Thermostat::Type::Langevin;
+  system.setThermostat(langevin);
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 0uz);
+  system.setThermostat(std::nullopt);
+  EXPECT_EQ(system.translationalCenterOfMassConstraint, 3uz);
 }
 
 TEST(hybrid_mc, rejects_when_molecule_is_inside_blocked_pocket)
@@ -1510,6 +1784,7 @@ TEST(molecular_dynamics, accepted_particle_exchange_refreshes_barostat_with_mole
                                                    system.thermobarostat->cellType,
                                                    system.thermobarostat->monoclinicAngle);
   system.thermobarostat->cellVelocity = cellVelocity;
+  const double oldCellMass = system.thermobarostat->cellMass;
 
   MC_Moves::ParticleExchangeResult result = MC_Moves::ParticleExchangeResult::Rejected;
   for (std::size_t attempt = 0; attempt != 200 && result != MC_Moves::ParticleExchangeResult::Inserted; ++attempt)
@@ -1523,9 +1798,12 @@ TEST(molecular_dynamics, accepted_particle_exchange_refreshes_barostat_with_mole
   EXPECT_EQ(system.thermobarostat->translationalDegreesOfFreedom,
             barostatTranslationalDegreesOfFreedom(system, system.thermobarostat->coupling));
   EXPECT_EQ(system.thermostat->translationalDegreesOfFreedom, system.translationalDegreesOfFreedom);
+  // (the cell velocity carried over at its kinetic energy, see refreshDegreesOfFreedom)
+  ASSERT_GT(system.thermobarostat->cellMass, oldCellMass);
+  const double scale = std::sqrt(oldCellMass / system.thermobarostat->cellMass);
   for (std::size_t column = 0; column != 3; ++column)
     for (std::size_t row = 0; row != 3; ++row)
-      EXPECT_DOUBLE_EQ(system.thermobarostat->cellVelocity.mm[column][row], cellVelocity.mm[column][row]);
+      EXPECT_NEAR(system.thermobarostat->cellVelocity.mm[column][row], scale * cellVelocity.mm[column][row], 1.0e-14);
 }
 
 TEST(integrators, semi_flexible_molecule_velocity_matches_group_and_atom_com)
@@ -2160,6 +2438,59 @@ TEST(molecular_dynamics, barostat_pressure_ideal_part_counts_the_coupled_points)
   }
 }
 
+// A particle exchange changes the Hamiltonian (the swap energy, the momentum of the molecule): the jump shifts the
+// drift reference instead of being counted as integration drift, and the running energies hold the kinetic energy
+// of the new state. An empty start (a reference of zero) gave a drift of 0 / 0.
+TEST(molecular_dynamics, particle_exchange_shifts_the_drift_reference_by_its_jump)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(11.8, false, false, false);
+  Component methane = Component::makeMethane(forceField, 0);
+  methane.fugacityCoefficient = 1.0;
+  methane.idealGasRosenbluthWeight = 1.0;
+  methane.mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+
+  System empty(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1.0e12, 1.0, std::nullopt, {methane}, {}, {0},
+               5);
+  empty.runningEnergies = empty.computeTotalEnergies();
+  empty.resetConservedEnergyBookkeeping();
+  ASSERT_EQ(empty.referenceEnergy, 0.0);
+  empty.accountConservedEnergy();
+  EXPECT_EQ(std::to_string(empty.accumulatedDrift), std::to_string(0.0));
+
+  System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1.0e12, 1.0, std::nullopt, {methane}, {},
+                {4}, 5);
+  system.molecularDynamicsEnsemble = MolecularDynamicsEnsemble::MuVT;
+  system.initializeGroupData();
+  RandomNumber random(211);
+  Integrators::initializeVelocities(random, system.moleculeData, system.spanOfMoleculeAtoms(),
+                                    system.spanOfMoleculeDynamics(), system.components, system.temperature);
+  Integrators::removeCenterOfMassVelocityDrift(system.moleculeData, system.spanOfMoleculeAtoms(),
+                                               system.spanOfMoleculeDynamics(), system.components);
+  system.runningEnergies = system.computeTotalEnergies();
+  system.runningEnergies.translationalKineticEnergy = Integrators::computeTranslationalKineticEnergy(
+      system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components);
+  system.resetConservedEnergyBookkeeping();
+
+  for (const MC_Moves::ParticleExchangeResult wanted :
+       {MC_Moves::ParticleExchangeResult::Inserted, MC_Moves::ParticleExchangeResult::Deleted})
+  {
+    system.pressure = wanted == MC_Moves::ParticleExchangeResult::Inserted ? 1.0e12 : 1.0e-12;
+    const double before = system.conservedEnergy;
+    MC_Moves::ParticleExchangeResult result = MC_Moves::ParticleExchangeResult::Rejected;
+    for (std::size_t attempt = 0; attempt != 100 && result != wanted; ++attempt)
+    {
+      result = attemptParticleExchange(random, system);
+    }
+    ASSERT_EQ(result, wanted);
+    EXPECT_GT(std::abs(system.conservedEnergy - before), 1.0);
+    EXPECT_NEAR(system.conservedEnergy - system.referenceEnergy, 0.0, 1e-9 * std::abs(system.referenceEnergy));
+    RunningEnergy recomputed = system.computeTotalEnergies();
+    recomputed.translationalKineticEnergy = Integrators::computeTranslationalKineticEnergy(
+        system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components);
+    EXPECT_NEAR(system.conservedEnergy, recomputed.conservedEnergy(), 1e-6 * std::abs(recomputed.conservedEnergy()));
+  }
+}
+
 // The constraint on the centre-of-mass degrees of freedom holds through a particle exchange: an inserted molecule
 // brings thermal momentum and a deleted one takes its momentum with it, so the rest has to be brought back to P = 0.
 // Without a conserved momentum (here: an external field) the velocities are left alone.
@@ -2347,4 +2678,43 @@ TEST(system, group_data_follows_inserted_and_deleted_molecules)
   system.deleteMolecule(0, 0, system.spanOfMolecule(0, 0));
   ASSERT_EQ(system.groupData.size(), 2uz);
   EXPECT_EQ(system.groupData[0].velocity.y, 2.0);
+}
+
+// The forces on the chain beyond its first element, G_k = (Q_(k-1) v_(k-1)^2 - k_B T) / Q_k, are carried between the
+// sweeps, and the first inward half step applies them before they are formed again. A change of the degrees of
+// freedom (an exchanged molecule, a polymer bond) changes Q_0; G_1 kept the value of the old mass. A chain of no
+// thermostats indexed its first element and is refused.
+TEST(thermostat, a_change_of_the_degrees_of_freedom_refreshes_the_chain_forces)
+{
+  Thermostat thermostat(300.0, 0.0005, 300, 120, 3, 3, 0.15);
+  RandomNumber random(31);
+  thermostat.initialize(random);
+  thermostat.refreshDegreesOfFreedom(900, 240, 3);
+  for (std::size_t k = 1; k < 3; ++k)
+  {
+    const double translation =
+        (thermostat.thermostatMassTranslation[k - 1] * thermostat.thermostatVelocityTranslation[k - 1] *
+             thermostat.thermostatVelocityTranslation[k - 1] -
+         thermostat.thermostatDegreesOfFreedomTranslation[k]) /
+        thermostat.thermostatMassTranslation[k];
+    const double rotation = (thermostat.thermostatMassRotation[k - 1] * thermostat.thermostatVelocityRotation[k - 1] *
+                                 thermostat.thermostatVelocityRotation[k - 1] -
+                             thermostat.thermostatDegreesOfFreedomRotation[k]) /
+                            thermostat.thermostatMassRotation[k];
+    EXPECT_NEAR(thermostat.thermostatForceTranslation[k], translation, 1e-12 * std::abs(translation)) << k;
+    EXPECT_NEAR(thermostat.thermostatForceRotation[k], rotation, 1e-12 * std::abs(rotation)) << k;
+  }
+  EXPECT_THROW(Thermostat(300.0, 0.0005, 300, 0, 0, 3, 0.15), std::runtime_error);
+}
+
+// The barostat refuses a pressure that is no number: its test was std::isfinite, which the fast-math flags of the
+// build compile to true. (The infinity is made from its bit pattern: the compiler may assume a computation gives none.)
+TEST(thermobarostat, an_infinite_pressure_is_refused)
+{
+  const double infinity = std::bit_cast<double>(0x7ff0000000000000ull);
+  EXPECT_THROW(Thermobarostat(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic,
+                              MonoclinicAngleType::Beta, 300.0, infinity, 1.0e-3, 300, 3, 1, 0.5),
+               std::runtime_error);
+  EXPECT_NO_THROW(Thermobarostat(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic,
+                                 MonoclinicAngleType::Beta, 300.0, 1.0e5, 1.0e-3, 300, 3, 1, 0.5));
 }

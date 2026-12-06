@@ -325,3 +325,41 @@ TEST(BandPath, ThePathOfAStructureIsInTheFrameOfItsCell)
     EXPECT_LT(worstOutside(*path, &which), 1.0e-9) << c.name << " " << which;
   }
 }
+
+// A conventional cell outside the cell choice of the tables is brought into it first: an oF cell whose shortest axis
+// b dominates (1/b^2 > 1/a^2 + 1/c^2) was taken for oF3, and a monoclinic cell with an acute or a non-reduced beta
+// was used as it was; their labelled points fell outside the first Brillouin zone. The map back onto the given cell
+// is reported.
+TEST(BandPath, CellsOutsideTheTableChoiceAreStandardizedFirst)
+{
+  struct Case
+  {
+    const char* name;
+    double3x3 cell;
+    std::size_t number;
+    const char* extended;
+  };
+  for (const Case& c : {Case{"F m m m, b shortest", cell(10, 3, 10, 90, 90, 90), 69, "oF1"},
+                        Case{"F m m 2, b shortest", cell(10, 3, 9, 90, 90, 90), 42, "oF1"},
+                        Case{"P 21/c, acute beta", cell(4, 7, 9, 90, 80, 90), 14, "mP1"},
+                        Case{"P 21/c, non-reduced beta", cell(4, 7, 9, 90, 150, 90), 14, "mP1"},
+                        Case{"C 2/c, acute beta", cell(4, 3, 5, 90, 75, 90), 15, nullptr},
+                        Case{"C 2/c, non-reduced beta", cell(10.35, 6.42, 11.81, 90, 150, 90), 15, nullptr}})
+  {
+    const auto path = SKBrillouinZonePath(c.cell, c.number, true);
+    ASSERT_TRUE(path.has_value()) << c.name;
+    if (c.extended) EXPECT_EQ(path->extendedBravaisLattice, c.extended) << c.name;
+    expectConsistentPath(*path);
+    std::string which;
+    EXPECT_LT(worstOutside(*path, &which), 1.0e-9) << c.name << " " << path->extendedBravaisLattice << " " << which;
+
+    const double3x3 rebuilt = path->conventionalCell * path->conventionalToAnalyzedTransformation;
+    for (int i = 0; i < 3; ++i)
+    {
+      EXPECT_LT((rebuilt[i] - c.cell[i]).length(), 1.0e-9) << c.name << ", cell vector " << i;
+    }
+    // the change of basis keeps the handedness and the volume
+    EXPECT_NEAR(path->conventionalCell.determinant(), c.cell.determinant(), 1.0e-9 * std::abs(c.cell.determinant()))
+        << c.name;
+  }
+}

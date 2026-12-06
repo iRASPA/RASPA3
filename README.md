@@ -11,7 +11,7 @@ optional MBX path for supported Monte Carlo calculations, Morse-potential
 inputs, accepted-move and Widom-trial energy diagnostics, configurable coordinate restarts,
 and one-shot evaluation of coordinate snapshots.
 
-Use `main` or `mbx` for the combined rigid-MBX and two-component TMMC implementation.
+The local `feature/mbx-cbmc-cache-block` branch combines official RASPA3 with the fork’s rigid-MBX, corrected induction blocks and two-component TMMC implementation.
 The [standalone 2d-tmmc branch](https://github.com/Chung-Research-Group/RASPA3-MBX/tree/2d-tmmc)
 provides the force-field implementation on the v3.0.30 release base. For the Linux
 executable, start with the [branch installation guide](INSTALLATION.md). The version printed in simulation output identifies the upstream release. Record the fork commit (`git rev-parse HEAD`) alongside it to identify the MBX and TMMC code used.
@@ -21,13 +21,16 @@ executable, start with the [branch installation guide](INSTALLATION.md). The ver
 | Capability | RASPA3-MBX behavior |
 |---|---|
 | MBX guest energy | Enabled per system with `"UseMBX": true` and an `MBXSettingsFile` |
+| Rigid-framework MBX acceleration | Enable the host-field and configuration caches separately. In ordinary fixed-volume single-component production, set a fixed number of selected moves per induction correction. See [MBX block settings and supported moves](docs/mbx-cbmc-block.md). |
+| Block waste recycling | Set `MBXBlockWasteRecycling` to `true` for additional two-endpoint means of population and potential energy. The default is off. |
+| Binary-mixture 2D-NVT+W | Run the [CALF-20 fixed-population window](examples/advanced/2d_nvt_w_calf20/README.md) for virtual exchange statistics. The [notebook](mpd.ipynb) uses adjacent integer windows to reconstruct their relative probabilities. |
 | Two-component TMMC | Set per-component population windows for force-field or rigid MBX exchange. See the [input reference](docs/manual/commands.md#joint-particle-number-windows-for-transition-matrix-monte-carlo). |
 | Morse potential | Supported by the current native RASPA3 force-field implementation and retained in the MOF-74 inputs |
 | Energy-term logs | Opt in with `PrintEnergyTerms: true` to write accepted moves to `output/energy_terms.s<id>.csv` and conventional Widom trials to `output/widom_energy_terms.s<id>.csv` |
 | Zero-loading heat | `ComputeZeroLoadingHeatOfAdsorption` reports energy-weighted conventional-Widom (Q_{st}^0) statistics |
 | Coordinate restart cadence | Top-level `WriteRestartEvery` replaces the previous hard-coded interval of 5000 cycles |
 | Snapshot comparison | `SimulationType: EnergyEvaluation` reads a coordinate-restart JSON, evaluates it once, and exits without a Monte Carlo move |
-| Upstream maintenance | The official repository is kept as the `upstream` remote and integrated through reviewable synchronization branches |
+| Binary restart | Ordinary fixed-volume MC and joint TMMC can read supported pre-merge native checkpoints. The [SG migration guide](tools/sg-v3-restart/README.md) covers equilibration files from the pinned SG executable. |
 
 The retained MBX total is
 
@@ -36,7 +39,7 @@ U = U_external-field + U_framework-guest-VDW + U_framework-tail + U_MBX
 ```
 
 Raw MBX values are received in kcal/mol and converted to RASPA's internal
-kelvin energy convention. The raw MBX one-body term is reported for diagnosis
+energy units (10 J/mol per unit). Energy outputs labeled in K report the energy divided by the Boltzmann constant. The raw MBX one-body term is reported for diagnosis
 but is deliberately excluded from the retained RASPA3-MBX total, matching the
 established model in this fork. See the
 [energy-definition section](docs/mbx-upstream-sync.md#mbx-energy-definition)

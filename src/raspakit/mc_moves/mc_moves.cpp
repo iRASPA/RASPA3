@@ -1397,6 +1397,13 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
       if (energy)
       {
         selectedSystem.runningEnergies = energy.value();
+        // The move returns the kinetic energy of its trajectory with the energy of the new configuration. The
+        // momenta are drawn anew for every trajectory and are no part of the state of the chain: kept here, that
+        // kinetic energy stayed in the running energies through every other move (insertions and deletions among
+        // them) until the next accepted trajectory, was printed and averaged as the kinetic energy of the system,
+        // and came out as a drift at the end, where the recomputed energy has none.
+        selectedSystem.runningEnergies.translationalKineticEnergy = 0.0;
+        selectedSystem.runningEnergies.rotationalKineticEnergy = 0.0;
       }
       break;
     }
@@ -2404,6 +2411,9 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
       if (energy)
       {
         selectedSystem.runningEnergies = energy.value();
+        // (without the kinetic energy of the trajectory: see the first of these)
+        selectedSystem.runningEnergies.translationalKineticEnergy = 0.0;
+        selectedSystem.runningEnergies.rotationalKineticEnergy = 0.0;
       }
       break;
     }
@@ -3346,6 +3356,15 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         selectedSecondSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
         selectedSecondSystem.mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
       }
+      else
+      {
+        // With three or more boxes the fractional molecule can be in a box that is not one of the two drawn: the
+        // move does nothing, but it was drawn. Uncounted, the step was missing from the counts and the timings.
+        selectedSystem.components[selectedComponent].mc_moves_statistics.addAllCounts(moveType);
+        std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
+        selectedSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
+        selectedSystem.mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
+      }
       break;
     }
     case Move::Types::GibbsConventionalCFCMC:
@@ -3426,8 +3445,9 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       std::size_t N = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
       double V = selectedSystem.simulationBox.volume;
 
-      selectedSystem.components[selectedComponent].averageRosenbluthWeights.addWidomSample(currentBlock, value, N, V,
-                                                                                           selectedSystem.weight());
+      selectedSystem.components[selectedComponent].averageRosenbluthWeights.addWidomSample(
+          currentBlock, value, N, V, selectedSystem.weight(),
+          selectedSystem.numberOfMoleculesIsFixed(selectedComponent));
       selectedSystem.components[selectedComponent].averageGibbsRosenbluthWeights.addWidomSample(
           currentBlock, value, N, V, selectedSystem.weight());
       break;
@@ -3487,6 +3507,9 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       if (energy)
       {
         selectedSystem.runningEnergies = energy.value();
+        // (without the kinetic energy of the trajectory: see the first of these)
+        selectedSystem.runningEnergies.translationalKineticEnergy = 0.0;
+        selectedSystem.runningEnergies.rotationalKineticEnergy = 0.0;
       }
       break;
     }
@@ -3602,8 +3625,10 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       selectedSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::Total] += (t2 - t1);
       selectedSystem.components[selectedComponent].mc_moves_statistics.addAllCounts(moveType);
     }
-    else
+    else if (moveType != Move::Types::ParallelTempering)
     {
+      // (the replica-exchange swap counts its own calls, for the drivers that call it outside this routine: counted
+      // here as well, every swap of a Monte Carlo run was listed twice)
       selectedSystem.mc_moves_statistics.addAllCounts(moveType);
     }
     // the Gibbs volume move is a move of both boxes (it counts its trials in both): so are its call count and

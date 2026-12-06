@@ -202,3 +202,58 @@ TEST(pore_accessibility, a_cell_without_volume_is_refused)
   EXPECT_THROW(PoreAccessibility::createFromNetwork(network, PoreAccessibility::Metric::Power, 0.0),
                std::invalid_argument);
 }
+
+// A component of the network whose cycles generate a sublattice is several channels of the crystal: two
+// interpenetrating nets that close by (1,1,0), (1,0,1) and (0,1,1) only, and two helices that return to themselves
+// after two cells and not after one. Each was counted as one channel.
+TEST(channel_analysis, a_component_that_closes_on_a_sublattice_is_that_many_channels)
+{
+  const auto nodeOf = [](double radius)
+  {
+    VoronoiNode node{};
+    node.radius = radius;
+    return node;
+  };
+  const auto addEdge = [](VoronoiNetwork& network, std::size_t from, std::size_t to, int3 delta)
+  {
+    VoronoiEdge forward{};
+    forward.from = from;
+    forward.to = to;
+    forward.delta = delta;
+    forward.radius = 2.0;
+    VoronoiEdge backward = forward;
+    backward.from = to;
+    backward.to = from;
+    backward.delta = int3(-delta.x, -delta.y, -delta.z);
+    network.edges.push_back(forward);
+    network.edges.push_back(backward);
+  };
+
+  VoronoiNetwork nets;
+  nets.nodes = {nodeOf(2.0)};
+  for (const int3& delta : {int3(1, 1, 0), int3(1, 0, 1), int3(0, 1, 1)}) addEdge(nets, 0, 0, delta);
+  const ChannelAnalysis interpenetrating = ChannelAnalysis::compute(nets, 1.0);
+  ASSERT_EQ(interpenetrating.pores.size(), 1uz);
+  EXPECT_EQ(interpenetrating.pores[0].dimensionality, 3);
+  EXPECT_EQ(interpenetrating.pores[0].multiplicity, 2uz);
+  EXPECT_EQ(interpenetrating.numberOfChannels, 2uz);
+
+  VoronoiNetwork helices;
+  helices.nodes = {nodeOf(2.0), nodeOf(2.0)};
+  addEdge(helices, 0, 1, int3(1, 0, 0));
+  addEdge(helices, 1, 0, int3(1, 0, 0));
+  const ChannelAnalysis doubled = ChannelAnalysis::compute(helices, 1.0);
+  ASSERT_EQ(doubled.pores.size(), 1uz);
+  EXPECT_EQ(doubled.pores[0].dimensionality, 1);
+  EXPECT_EQ(doubled.pores[0].multiplicity, 2uz);
+  EXPECT_EQ(doubled.numberOfChannels, 2uz);
+
+  VoronoiNetwork straight;
+  straight.nodes = {nodeOf(2.0), nodeOf(2.0)};
+  addEdge(straight, 0, 1, int3(0, 0, 0));
+  addEdge(straight, 1, 0, int3(1, 0, 0));
+  const ChannelAnalysis single = ChannelAnalysis::compute(straight, 1.0);
+  ASSERT_EQ(single.pores.size(), 1uz);
+  EXPECT_EQ(single.pores[0].multiplicity, 1uz);
+  EXPECT_EQ(single.numberOfChannels, 1uz);
+}

@@ -297,7 +297,7 @@ export struct ChiralVolume
  */
 export struct PolymerLinkTable
 {
-  std::uint64_t versionNumber{2};
+  std::uint64_t versionNumber{1};
 
   PolymerTemplates templates{};
   ReactionScheme scheme{};
@@ -593,6 +593,13 @@ export struct PolymerLinkTable
    * Polymerization driver: p = p0 exp(-strain / k_B T*).
    */
   double angularStrain(std::uint32_t a, std::uint32_t b, const SimulationBox &simulationBox,
+                       const std::vector<Component> &components, std::span<const Atom> atoms,
+                       const std::map<std::uint32_t, std::uint16_t> &retyped) const;
+
+  /// The same for a reaction as a whole: the bends and torsions through any of the bonds it forms, each once, in
+  /// the topology of the products (the bonds in 'broken' gone, every bond of 'formed' in place).
+  double angularStrain(std::span<const std::array<std::uint32_t, 2>> formed,
+                       std::span<const std::array<std::uint32_t, 2>> broken, const SimulationBox &simulationBox,
                        const std::vector<Component> &components, std::span<const Atom> atoms,
                        const std::map<std::uint32_t, std::uint16_t> &retyped) const;
 

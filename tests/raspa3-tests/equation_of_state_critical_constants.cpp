@@ -203,3 +203,23 @@ TEST(EQUATION_OF_STATE, a_mixture_takes_one_compressibility_root_for_all_its_com
     EXPECT_GT(results[0].compressibility, 0.5);
   }
 }
+
+// A fluid with one root is classified from the critical point of the whole fluid. Methane at 300 K and 1 bar is above
+// its critical temperature and below its critical pressure: a gas, which was left unknown. A fluid without critical
+// constants is an ideal gas, which was taken for a supercritical fluid (T > 0 and P > 0).
+TEST(EQUATION_OF_STATE, a_single_root_fluid_is_classified_as_a_whole)
+{
+  auto state = [](double criticalTemperature, double criticalPressure, double temperature, double pressure)
+  {
+    const std::vector<EquationOfState::FluidInput> inputs = {
+        {criticalTemperature, criticalPressure, methaneAcentricFactor, 1.0, true}};
+    return EquationOfState::computeFluidProperties(temperature, pressure, inputs, EquationOfState::Type::PengRobinson,
+                                                   EquationOfState::MixingRules::VanDerWaals)
+        .front()
+        .fluidState;
+  };
+  EXPECT_EQ(state(methaneCriticalTemperature, methaneCriticalPressure, 300.0, 1.0e5), EquationOfState::FluidState::Gas);
+  EXPECT_EQ(state(methaneCriticalTemperature, methaneCriticalPressure, 300.0, 1.0e7),
+            EquationOfState::FluidState::SuperCriticalFluid);
+  EXPECT_EQ(state(0.0, 0.0, 300.0, 1.0e5), EquationOfState::FluidState::Gas);
+}

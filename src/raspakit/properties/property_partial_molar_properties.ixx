@@ -292,6 +292,10 @@ export struct PropertyPartialMolarProperties : BlockAverage<PartialMolarProperti
 
   bool operator==(PropertyPartialMolarProperties const &) const = default;
 
+  /// Whether the volume fluctuates (an isobaric ensemble), set with every sample: the partial molar volume is
+  /// defined only then, and the energy derivative is at constant pressure rather than at constant volume.
+  bool variableVolume{false};
+
   void resize(std::size_t newNumberOfComponents)
   {
     BlockAverage<PartialMolarPropertiesTerms>::resize(PartialMolarPropertiesTerms(newNumberOfComponents));
@@ -301,4 +305,9 @@ export struct PropertyPartialMolarProperties : BlockAverage<PartialMolarProperti
                                       std::vector<Component> &components) const;
   nlohmann::json jsonAveragesStatistics(std::vector<std::size_t> &swappableComponents,
                                         std::vector<Component> &components) const;
+
+  /// The block averages and 'variableVolume': archived as a plain BlockAverage, a restart lost the flag and wrote
+  /// the partial molar energy of an isobaric run as one at constant volume, and its partial molar volume as undefined.
+  friend Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const PropertyPartialMolarProperties &p);
+  friend Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyPartialMolarProperties &p);
 };

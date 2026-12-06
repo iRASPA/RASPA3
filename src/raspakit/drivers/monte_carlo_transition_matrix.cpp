@@ -32,6 +32,7 @@ import property_widom;
 import property_simulationbox;
 import property_energy;
 import mc_moves;
+import system_preparation;
 import mc_moves_move_types;
 import mc_moves_cputime;
 import mc_moves_statistics;
@@ -113,6 +114,19 @@ MonteCarloTransitionMatrix::MonteCarloTransitionMatrix(const SimulationSchedule&
       outputJsons(systems.size()),
       estimation(numberOfBlocks, schedule.numberOfProductionCycles)
 {
+  // as MonteCarlo: every stage reads the components of the first system, and the block of a sample comes from
+  // 'estimation', so the systems must hold as many blocks of averages
+  if (this->systems.empty()) throw std::invalid_argument("MonteCarloTransitionMatrix: no systems given\n");
+  for (const System& system : this->systems)
+  {
+    if (system.averageEnergies.numberOfBlocks != numberOfBlocks)
+    {
+      throw std::invalid_argument(
+          std::format("MonteCarloTransitionMatrix: number_of_blocks {} differs from the {} blocks of a system\n",
+                      numberOfBlocks, system.averageEnergies.numberOfBlocks));
+    }
+  }
+
   // What the input reader sets up for a TMMC system, for systems put together in code as well. A CFCMC swap on
   // several lambda bins walks the (N, lambda) chain: left on the plain N chain the move refuses itself
   // (System::cfcmcSwapFitsTMMC). And each box writes its own statistics file: under the one default name the
@@ -189,6 +203,80 @@ continueProductionStage:
 
 void MonteCarloTransitionMatrix::setup()
 {
+  // The input reader refuses these; a set of systems put together in code reaches the driver without the checks (as
+  // MonteCarlo::setup). The Gibbs moves pair a system with a neighbour in the list (see randomPairAdjacentIntegers):
+  // with one system the pair is that system twice. The volume moves scale the molecules and leave every framework
+  // atom in place.
+  for (std::size_t i = 0uz; i < systems.size(); ++i)
+  {
+    const System& system = systems[i];
+    const bool volumeExchange = system.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0;
+    const bool transfer = std::ranges::any_of(
+        system.components,
+        [](const Component& component)
+        {
+          return std::ranges::any_of(
+              std::array{Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC, Move::Types::GibbsSwapCFCMC,
+                         Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,
+                         Move::Types::GibbsConventionalCBCFCMC, Move::Types::GibbsIdentityChangeCBMC},
+              [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+        });
+    if ((volumeExchange || transfer) && systems.size() < 2uz)
+    {
+      throw std::runtime_error(
+          std::format("[MonteCarloTransitionMatrix]: system {} enables a Gibbs move, which needs a second system\n", i));
+    }
+    if (system.framework.has_value() &&
+        (system.mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+         system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0))
+    {
+      throw std::runtime_error(std::format(
+          "[MonteCarloTransitionMatrix]: system {} has a framework, which the volume move would not scale\n", i));
+    }
+    // the MSD, VACF and end-to-end ACF follow the molecules by their index within a component (as the input reader)
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
+    {
+      throw std::runtime_error(std::format("[MonteCarloTransitionMatrix]: system {}: {}\n", i, reason.value()));
+    }
+    if (volumeExchange)
+    {
+      for (std::size_t j : {i - 1uz, i + 1uz})
+      {
+        if (j >= systems.size()) continue;
+        if (system.framework.has_value() || systems[j].framework.has_value())
+        {
+          throw std::runtime_error(std::format("[MonteCarloTransitionMatrix]: the Gibbs volume move of system {} "
+                                               "would scale a framework (systems {} and {})\n",
+                                               i, i, j));
+        }
+      }
+    }
+  }
+  // The Gibbs CFCMC moves index the fractional molecule of a component in both boxes of a pair, and every system is
+  // paired with its neighbours: a box without the slot was indexed out of bounds (as MonteCarlo::setup).
+  for (const auto& [slots, name] :
+       {std::pair{&System::numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC, "serial Gibbs CFCMC swap"},
+        std::pair{&System::numberOfGibbsFractionalMoleculesPerComponent_CFCMC, "conventional Gibbs CFCMC move"}})
+  {
+    for (std::size_t i = 0uz; i < systems.size(); ++i)
+    {
+      const std::vector<std::size_t>& slotsOfSystem = systems[i].*slots;
+      for (std::size_t componentId = 0uz; componentId < slotsOfSystem.size(); ++componentId)
+      {
+        if (slotsOfSystem[componentId] == 0uz) continue;
+        for (std::size_t j = 0uz; j < systems.size(); ++j)
+        {
+          const std::vector<std::size_t>& slotsOfOther = systems[j].*slots;
+          if (componentId < slotsOfOther.size() && slotsOfOther[componentId] > 0uz) continue;
+          throw std::runtime_error(std::format(
+              "[MonteCarloTransitionMatrix]: component {} is transferred by the {} in system {} but not in system "
+              "{}; the move needs its fractional molecule in every box it pairs\n",
+              componentId, name, i, j));
+        }
+      }
+    }
+  }
+
   // this case only happens at first run, not when using a binary-restart file (same as MonteCarlo::setup)
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -216,32 +304,29 @@ void MonteCarloTransitionMatrix::setup()
 
     if (system.usesGibbsConventionalCFCMC())
     {
+      // one shared lambda pairs two boxes only (see the input reader and MonteCarlo::setup)
+      if (systems.size() != 2uz)
+      {
+        throw std::runtime_error(std::format(
+            "[MonteCarloTransitionMatrix]: the conventional Gibbs CFCMC moves need exactly two systems, {} were "
+            "given\n",
+            systems.size()));
+      }
       // the second box holds the complementary lambda (lambda_A + lambda_B = 1)
       system.initializeGibbsConventionalFractionalMolecules(system_id != 0uz);
       system.precomputeTotalRigidEnergy();
       system.runningEnergies = system.computeTotalEnergies();
     }
 
-    // if a gradient-based move is on (MC/MD hybrid or translation/rotation smart MC), make sure that the
-    // interpolation method includes gradients
-    bool usesGradientMove = system.mc_moves_probabilities.getProbability(Move::Types::HybridMC) > 0.0 ||
-                            system.mc_moves_probabilities.getProbability(Move::Types::TranslationSmartMCAll) > 0.0 ||
-                            system.mc_moves_probabilities.getProbability(Move::Types::RotationSmartMCAll) > 0.0;
-    for (const Component& component : system.components)
-    {
-      usesGradientMove |=
-          component.mc_moves_probabilities.getProbability(Move::Types::TranslationSmartMC) > 0.0 ||
-          component.mc_moves_probabilities.getProbability(Move::Types::RotationSmartMC) > 0.0 ||
-          component.mc_moves_probabilities.getProbability(Move::Types::TranslationRotationSmartMC) > 0.0;
-    }
-    if (usesGradientMove &&
-        system.forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Polynomial)
-    {
-      system.forceField.settings.interpolationScheme = ForceFieldSettings::InterpolationScheme::Tricubic;
-    }
+    // a gradient-based move (MC/MD hybrid, smart MC) needs an interpolation method with gradients
+    system.upgradeInterpolationSchemeForGradientMoves();
 
     ++system_id;
   }
+
+  // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
+  // that are inserted, deleted or probed with configurational bias and were given none
+  Preparation::prepareSystems(systems);
 
   createOutputFiles();
   writeOutputHeader();
@@ -305,6 +390,8 @@ void MonteCarloTransitionMatrix::createInterpolationGrids()
 void MonteCarloTransitionMatrix::createOutputFiles(bool append)
 {
   const std::ios::openmode mode = append ? std::ios::app : std::ios::out;
+  streams.clear();
+  outputJsonFileNames.clear();
   std::filesystem::create_directories("output");
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -332,7 +419,10 @@ void MonteCarloTransitionMatrix::checkpointIfDue(std::size_t currentCycle)
     }
   }
   // periodic binary restart file
-  if (writeBinaryRestartEvery != 0uz && currentCycle % writeBinaryRestartEvery == 0uz)
+  // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
+  // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
+  // never at the end of a stage of exactly that many cycles.
+  if (writeBinaryRestartEvery != 0uz && (currentCycle + 1uz) % writeBinaryRestartEvery == 0uz)
   {
     writeBinaryRestartFile(*this);
   }
@@ -345,6 +435,18 @@ void MonteCarloTransitionMatrix::checkpointIfDue(std::size_t currentCycle)
     for (std::ofstream& outputStream : streams) std::flush(outputStream);
     for (const System& system : systems) system.flushEnergyTermsLog();
     GracefulShutdown::exitAfterCheckpoint();
+  }
+}
+
+// (The time-evolution properties were not sampled by this driver: asked for in the input, their files were never
+// written.)
+void MonteCarloTransitionMatrix::sampleEvolution(std::size_t absoluteCycle)
+{
+  for (std::size_t system_id{0}; System& system : systems)
+  {
+    system.samplePropertiesEvolution(absoluteCycle);
+    system.writePropertiesEvolution(system_id, absoluteCycle);
+    ++system_id;
   }
 }
 
@@ -526,7 +628,7 @@ void MonteCarloTransitionMatrix::preInitialize()
     ++system_id;
   };
 
-  for (currentCycle = 0uz; currentCycle != numberOfPreInitializationCycles; currentCycle++)
+  for (currentCycle = 0uz; currentCycle < numberOfPreInitializationCycles; currentCycle++)
   {
     t1 = std::chrono::steady_clock::now();
 
@@ -555,6 +657,8 @@ void MonteCarloTransitionMatrix::preInitialize()
         system.optimizeMCMoves();
       }
     }
+
+    sampleEvolution(currentCycle);
 
     checkpointIfDue(currentCycle);
 
@@ -590,7 +694,7 @@ void MonteCarloTransitionMatrix::initialize()
     ++system_id;
   };
 
-  for (currentCycle = 0uz; currentCycle != numberOfInitializationCycles; currentCycle++)
+  for (currentCycle = 0uz; currentCycle < numberOfInitializationCycles; currentCycle++)
   {
     t1 = std::chrono::steady_clock::now();
 
@@ -618,6 +722,8 @@ void MonteCarloTransitionMatrix::initialize()
         system.optimizeMCMoves();
       }
     }
+
+    sampleEvolution(numberOfPreInitializationCycles + currentCycle);
 
     checkpointIfDue(currentCycle);
 
@@ -667,7 +773,7 @@ void MonteCarloTransitionMatrix::equilibrate()
     ++system_id;
   };
 
-  for (currentCycle = 0uz; currentCycle != numberOfEquilibrationCycles; ++currentCycle)
+  for (currentCycle = 0uz; currentCycle < numberOfEquilibrationCycles; ++currentCycle)
   {
     t1 = std::chrono::steady_clock::now();
 
@@ -731,6 +837,8 @@ void MonteCarloTransitionMatrix::equilibrate()
             PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
       }
     }
+
+    sampleEvolution(numberOfPreInitializationCycles + numberOfInitializationCycles + currentCycle);
 
     checkpointIfDue(currentCycle);
 
@@ -812,7 +920,10 @@ void MonteCarloTransitionMatrix::production()
   }
 
   numberOfSteps = 0uz;
-  for (currentCycle = 0uz; currentCycle != numberOfProductionCycles; ++currentCycle)
+  // (The stage loops end at 'currentCycle < n': a stage that is entered again from a restart file comes in at the
+  // bottom of the body, where the counter is advanced before it is tested. With '!=', a restart file that was
+  // already at or past the number of cycles of the input, lowered since, counted on until the counter wrapped.)
+  for (currentCycle = 0uz; currentCycle < numberOfProductionCycles; ++currentCycle)
   {
     t1 = std::chrono::steady_clock::now();
 
@@ -872,6 +983,9 @@ void MonteCarloTransitionMatrix::production()
       }
     }
 
+    sampleEvolution(numberOfPreInitializationCycles + numberOfInitializationCycles +
+                    numberOfEquilibrationCycles + currentCycle);
+
     checkpointIfDue(currentCycle);
 
     t2 = std::chrono::steady_clock::now();
@@ -890,7 +1004,14 @@ void MonteCarloTransitionMatrix::production()
     // production for a shorter run, next to the final collection matrix
     if (system.tmmc.doTMMC && !system.tmmc.joint) system.tmmc.recomputeLnPiAndBias();
     system.tmmc.writeStatistics();
-    system.writeSampledPropertiesMC(system_id, currentCycle);
+    // cycle 0 passes the 'writeEvery' gate of every writer: with the number of the last cycle the final state was
+    // written only when the number of production cycles was a multiple of each 'writeEvery' (with the default of
+    // 5000 a run of 1000 cycles left the file of its first cycle, of one sample)
+    system.writeSampledPropertiesMC(system_id, 0uz);
+    system.writePropertiesEvolution(system_id,
+                                    numberOfPreInitializationCycles + numberOfInitializationCycles +
+                                        numberOfEquilibrationCycles + numberOfProductionCycles,
+                                    true);
     ++system_id;
   }
 }
@@ -908,6 +1029,9 @@ void MonteCarloTransitionMatrix::output()
       countTotal += component.mc_moves_statistics;
     }
   }
+  // (booked on both of its systems, and so in these sums twice)
+  total.countPairedMovesOnce({Move::Types::GibbsVolume});
+  countTotal.countPairedMovesOnce({Move::Types::GibbsVolume});
 
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -1008,7 +1132,7 @@ void MonteCarloTransitionMatrix::output()
     std::print(
         stream, "{}",
         system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components));
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
     }
@@ -1101,7 +1225,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
 
   archive << mc.estimation;
 
-  // version 2: the fixed number of steps of a production cycle
+  // the fixed number of steps of a production cycle
   archive << mc.productionCycleLength.moleculeCountSum;
   archive << mc.productionCycleLength.numberOfSamples;
   archive << mc.productionCycleLength.stepsPerCycle;
@@ -1122,7 +1246,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarloTr
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > mc.versionNumber)
+  archive.preOfficialMerge = versionNumber == 2;
+  if (versionNumber > mc.versionNumber && !archive.preOfficialMerge)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'MonteCarloTransitionMatrix' at line {} in file {}\n",
@@ -1156,15 +1281,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarloTr
 
   archive >> mc.estimation;
 
-  // older restart files did not store it: a resumed production fixes its cycle length at its first cycle
-  mc.productionCycleLength.clear();
-  if (versionNumber >= 2)
-  {
-    archive >> mc.productionCycleLength.moleculeCountSum;
-    archive >> mc.productionCycleLength.numberOfSamples;
-    archive >> mc.productionCycleLength.stepsPerCycle;
-    archive >> mc.productionCycleLength.fixed;
-  }
+  archive >> mc.productionCycleLength.moleculeCountSum;
+  archive >> mc.productionCycleLength.numberOfSamples;
+  archive >> mc.productionCycleLength.stepsPerCycle;
+  archive >> mc.productionCycleLength.fixed;
 
   archive >> mc.totalPreInitializationSimulationTime;
   archive >> mc.totalInitializationSimulationTime;

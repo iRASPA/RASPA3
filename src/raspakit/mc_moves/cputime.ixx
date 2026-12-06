@@ -132,6 +132,16 @@ export struct MCMoveCpuTime
 
   MCMoveCpuTime& operator=(const MCMoveCpuTime& b) = default;
 
+  /// A move of two systems whose time is booked on both (the Gibbs volume move, the lambda exchange of the parallel
+  /// thermodynamic integration) is in a sum over the systems twice: this halves it in such a sum.
+  void countPairedMovesOnce(std::initializer_list<Move::Types> moves)
+  {
+    for (const Move::Types move : moves)
+    {
+      for (std::chrono::duration<double>& time : timingMap[std::to_underlying(move)]) time *= 0.5;
+    }
+  }
+
   inline MCMoveCpuTime& operator+=(const MCMoveCpuTime& b)
   {
     propertySampling += b.propertySampling;

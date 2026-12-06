@@ -4,6 +4,8 @@ module mc_moves_parallel_tempering_swap;
 
 import std;
 
+import finite_value;
+
 import ewald_structure_factor;
 
 import component;
@@ -39,6 +41,8 @@ import integrators_compute;
 import integrators_update;
 import thermobarostat;
 import elastic_constants;
+import units;
+import ideal_gas_reference;
 
 namespace
 {
@@ -54,7 +58,6 @@ bool sameHamiltonian(const ForceField& forceFieldA, const ForceField& forceField
   // ForceField::temperature is likewise the state point used to derive the pair coefficients;
   // temperature-dependent Hamiltonians still compare unequal through those derived coefficients.
   ForceField normalizedB = forceFieldB;
-  normalizedB.temperature = forceFieldA.temperature;
   if (forceFieldA.automaticEwald && forceFieldB.automaticEwald)
   {
     normalizedB.EwaldAlpha = forceFieldA.EwaldAlpha;
@@ -81,7 +84,12 @@ bool sameHamiltonian(const ForceField& forceFieldA, const ForceField& forceField
     vdwCutOffNormalized = vdwCutOffNormalized || normalizedB.cutOffFrameworkVDW != forceFieldA.cutOffFrameworkVDW;
     normalizedB.cutOffFrameworkVDW = forceFieldA.cutOffFrameworkVDW;
   }
+  // The parameters at the cut-off of A are derived at the temperature of B, and the temperature is taken out of the
+  // comparison only afterwards: derived at the temperature of A, the Feynman-Hibbs coefficients of B became those
+  // of A whenever the automatic cut-offs differed, and the swap of two different Hamiltonians was accepted with the
+  // rule for one.
   if (vdwCutOffNormalized) normalizedB.preComputeCutOffDependentParameters();
+  normalizedB.temperature = forceFieldA.temperature;
   return forceFieldA == normalizedB;
 }
 
@@ -206,13 +214,49 @@ bool sameExternalField(const System& systemA, const System& systemB)
 {
   if (systemA.hasExternalField != systemB.hasExternalField) return false;
   if (!systemA.hasExternalField) return true;
-  return systemA.externalFieldInterpolationGrid.has_value() == systemB.externalFieldInterpolationGrid.has_value() &&
-         !(systemA.simulationBox != systemB.simulationBox);
+  if (systemA.externalFieldInterpolationGrid.has_value() != systemB.externalFieldInterpolationGrid.has_value())
+  {
+    return false;
+  }
+  if (!(systemA.simulationBox != systemB.simulationBox)) return true;
+
+  // Two boxes. For replicas whose box is fixed that is the field laid out in another box, another Hamiltonian.
+  // Replicas that sample their volume are another matter: the box is then a coordinate of the state like the
+  // positions, the field that is evaluated (not tabulated) is a function of both, and the box travels with the
+  // configuration where there is no framework, so the energy of each configuration is the same before the
+  // exchange and after. Their boxes differ from the first accepted volume change on, and held to one box the
+  // replicas of an isobaric ladder in such a field stopped exchanging there, and went on without a word.
+  auto samplesItsVolume = [](const System& system)
+  {
+    return system.mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+           system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0;
+  };
+  return !systemA.externalFieldInterpolationGrid.has_value() && !systemA.framework.has_value() &&
+         !systemB.framework.has_value() && samplesItsVolume(systemA) && samplesItsVolume(systemB);
+}
+
+// Without a framework the box travels with the configuration, which is an exchange of states only where the box
+// is a coordinate of the state: replicas that sample their volume. Two fixed boxes of different volume (NVT or
+// muVT fluids) are two ensembles of different V: the exchange handed each replica a volume it does not sample,
+// with a p dV work term taken from the reservoir pressure of the fugacities.
+bool sameBoxUnlessSampled(const System& systemA, const System& systemB)
+{
+  if (systemA.framework.has_value() || systemB.framework.has_value()) return true;
+  if (!(systemA.simulationBox != systemB.simulationBox)) return true;
+  auto samplesItsVolume = [](const System& system)
+  {
+    return system.mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+           system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0 ||
+           system.mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0 ||
+           system.thermobarostat.has_value();
+  };
+  return samplesItsVolume(systemA) && samplesItsVolume(systemB);
 }
 
 bool compatibleMobileTopology(const System& systemA, const System& systemB)
 {
   if (!sameSoluteTempering(systemA, systemB)) return false;
+  if (!sameBoxUnlessSampled(systemA, systemB)) return false;
   if (!sameHamiltonianUpToSoluteTempering(systemA, systemB) || !sameExternalField(systemA, systemB) ||
       systemA.components.size() != systemB.components.size() ||
       systemA.numberOfFrameworkAtoms != systemB.numberOfFrameworkAtoms ||
@@ -360,17 +404,48 @@ std::optional<double> soluteHamiltonianChange(const System& holder, const System
 
   // pair interactions of the solute molecules with all other molecules; the solute-solute pairs are
   // counted twice in the molecule-by-molecule sum and corrected with the solute-only pair sum
-  auto soluteInterEnergy = [&](const ForceField& forceField, std::span<const Atom> all,
-                               std::span<const Atom> solute) -> std::optional<double>
+  auto soluteInterEnergy = [&](const ForceField& forceField, std::span<const Atom> all, std::span<const Atom> solute,
+                               bool testOverlap) -> std::optional<double>
   {
-    std::optional<RunningEnergy> withAll =
-        Interactions::computeInterMolecularEnergyDifference(forceField, holder.simulationBox, all, solute, {});
+    // Under the target Hamiltonian the configuration is a trial: softened in the holder, a pair can stand above
+    // the overlap criterion of the target, a state the target gives no weight (its moves reject at that wall and a
+    // regrowth cannot retrace it). The pairs the cross-links exclude are passed by, and only those.
+    if (testOverlap)
+    {
+      if (holder.crossLinks.empty())
+      {
+        if (!Interactions::computeInterMolecularEnergyDifference(forceField, holder.simulationBox, all, solute, {},
+                                                                 true)
+                 .has_value())
+        {
+          return std::nullopt;
+        }
+      }
+      else
+      {
+        const std::size_t size = holder.components[componentId].atoms.size();
+        for (std::size_t m = 0; m < numberOfSoluteMolecules && (m + 1) * size <= solute.size(); ++m)
+        {
+          if (Interactions::crossLinkedMoleculeOverlaps(forceField, holder.simulationBox, holder.components,
+                                                        holder.numberOfMoleculesPerComponent, all, holder.crossLinks,
+                                                        componentId, m, solute.subspan(m * size, size)))
+          {
+            return std::nullopt;
+          }
+        }
+      }
+    }
+    // Without the test for an overlap: the configuration is one the replica holds, not a trial, and the pair a
+    // cross-link joins stands at its bond length, far above the criterion, until the cross-link terms below take
+    // it out again. Tested, every exchange of a cross-linked solute was refused as an overlap.
+    std::optional<RunningEnergy> withAll = Interactions::computeInterMolecularEnergyDifference(
+        forceField, holder.simulationBox, all, solute, {}, false);
     if (!withAll.has_value()) return std::nullopt;
     RunningEnergy soluteSolute = Interactions::computeInterMolecularEnergy(forceField, holder.simulationBox, solute);
     return withAll->potentialEnergy() - soluteSolute.potentialEnergy();
   };
-  const std::optional<double> interTarget = soluteInterEnergy(targetForceField, atomsTarget, soluteTarget);
-  const std::optional<double> interHolder = soluteInterEnergy(holder.forceField, atoms, soluteHolder);
+  const std::optional<double> interTarget = soluteInterEnergy(targetForceField, atomsTarget, soluteTarget, true);
+  const std::optional<double> interHolder = soluteInterEnergy(holder.forceField, atoms, soluteHolder, false);
   if (!interTarget.has_value() || !interHolder.has_value()) return std::nullopt;
   double change = interTarget.value() - interHolder.value();
 
@@ -486,7 +561,8 @@ void rebuildMolecularDynamicsState(System& system, double velocityScaling)
     system.thermobarostat->refreshDegreesOfFreedom(
         barostatTranslationalDegreesOfFreedom(system, system.thermobarostat->coupling),
         system.translationalCenterOfMassConstraint, system.simulationBox.volume);
-    system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
+    system.runningEnergies.thermobarostatEnergy =
+        system.thermobarostat->energy(system.simulationBox.volume, system.simulationBox.cell);
   }
 
   // the conserved (extended-system) energy is discontinuous across a swap: restart the drift
@@ -502,10 +578,11 @@ namespace
 // the insertions of a flexible molecule draw (or grow) its conformation from the intramolecular Boltzmann
 // distribution, so a replica samples the activity beta f / Z_intra(beta); the swap knows beta f only and the
 // ratio Z_intra(beta_B) / Z_intra(beta_A) per molecule exchanged is missing from its acceptance
+using Preparation::isFlexibleOpenComponent;
+
 bool hasFlexibleOpenComponent(const System& system)
 {
-  return std::ranges::any_of(system.components, [](const Component& component)
-                             { return component.swappable && !component.rigid && component.atoms.size() > 1uz; });
+  return std::ranges::any_of(system.components, isFlexibleOpenComponent);
 }
 
 std::optional<std::string> unsupportedReason(const System& system, bool soluteTempering, bool checkFlexible)
@@ -517,6 +594,20 @@ std::optional<std::string> unsupportedReason(const System& system, bool soluteTe
         "exchanges the adsorbates only, and a replica would keep its own framework configuration "
         "with the energies of its partner");
   }
+  // (refused here rather than at every exchange: a ladder of such replicas ran to the end without one accepted
+  // swap and without a word about it)
+  if (!system.reactions.list.empty())
+  {
+    return std::string(
+        "reactions are not supported: the acceptance of the replica-exchange swap has no term for the "
+        "stoichiometric and standard-state factors of a reaction ensemble");
+  }
+  if (hasUnsupportedFractionalSlots(system))
+  {
+    return std::string(
+        "the fractional molecules of the pair-swap, group-swap, Gibbs and reaction CFCMC moves are not supported: "
+        "the replica-exchange swap handles the fractional molecules of 'SwapCFCMC' and 'SwapCBCFCMC' only");
+  }
   for (const VDWParameters& parameter : system.forceField.data)
   {
     if (parameter.type == VDWParameters::Type::FeynmannHibbs)
@@ -527,24 +618,17 @@ std::optional<std::string> unsupportedReason(const System& system, bool soluteTe
           "energy of each configuration under the potential of the other temperature");
     }
   }
-  if (std::ranges::any_of(system.components,
-                          [](const Component& component)
-                          {
-                            return component.idealGasRosenbluthWeight.has_value() &&
-                                   component.idealGasRosenbluthWeight.value() != 1.0;
-                          }))
-  {
-    return std::string(
-        "an 'IdealGasRosenbluthWeight' is the intramolecular partition function at one temperature and one "
-        "Hamiltonian: copied to every replica of a temperature or solute-tempering ladder it is wrong at the "
-        "others, and the insertions and the swaps then sample the wrong chemical potentials");
-  }
+  // An 'IdealGasRosenbluthWeight' is no ground for a refusal: the acceptance divides the activity of each replica
+  // by its own weight, which is the activity its insertions and deletions sample, at any temperature. For a
+  // flexible molecule the normalization of the bonded distributions its growth draws from is in the activity as
+  // well: across temperatures it is computed ('Preparation::prepareIdealGasReferences'), for the scaled Hamiltonians of solute
+  // tempering it is not.
   if (checkFlexible && hasFlexibleOpenComponent(system))
   {
     return std::string(
-        "an open ensemble with a flexible molecule is not supported: a replica samples the activity beta f over "
-        "the intramolecular partition function at its own temperature, which the swap of configurations with "
-        "different molecule counts does not know");
+        "solute tempering of an open ensemble with a flexible molecule is not supported: a replica samples the "
+        "activity beta f over the intramolecular configuration integral of its own Hamiltonian, which the swap of "
+        "configurations with different molecule counts does not know");
   }
   if (soluteTempering && system.forceField.computePolarization)
   {
@@ -558,20 +642,34 @@ std::optional<std::string> unsupportedReason(const System& system, bool soluteTe
 
 std::optional<std::string> MC_Moves::parallelTemperingUnsupportedReason(const System& system, bool soluteTempering)
 {
-  return unsupportedReason(system, soluteTempering, true);
+  return unsupportedReason(system, soluteTempering, soluteTempering);
 }
 
 std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& systemA, const System& systemB)
 {
-  // the cases the drivers refuse up front (see parallelTemperingUnsupportedReason). A flexible molecule is
-  // refused only across temperatures or Hamiltonians: between two replicas at one temperature and one
-  // Hamiltonian (a pressure ladder) both sample beta f / Z_intra(beta) with the same Z_intra, which cancels.
+  // the cases the drivers refuse up front (see parallelTemperingUnsupportedReason). Between two replicas at one
+  // temperature and one Hamiltonian (a pressure ladder) a flexible molecule samples beta f / q(beta) with the
+  // same intramolecular configuration integral q, which cancels. Across temperatures the ratio of the two is
+  // needed, which the replicas carry once they were prepared ('Preparation::prepareIdealGasReferences'); a pair that was not
+  // is refused.
   const bool soluteTempering = temperedComponent(systemA, systemB).has_value();
-  const bool checkFlexible = soluteTempering || systemA.beta != systemB.beta;
-  if (unsupportedReason(systemA, soluteTempering, checkFlexible).has_value() ||
-      unsupportedReason(systemB, soluteTempering, checkFlexible).has_value())
+  if (unsupportedReason(systemA, soluteTempering, soluteTempering).has_value() ||
+      unsupportedReason(systemB, soluteTempering, soluteTempering).has_value())
   {
     return std::nullopt;
+  }
+  if (systemA.beta != systemB.beta)
+  {
+    for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
+    {
+      const Component& componentA = systemA.components[componentId];
+      if (!isFlexibleOpenComponent(componentA)) continue;
+      if (componentId >= systemB.components.size() || !componentA.logInsertionNormalization.has_value() ||
+          !systemB.components[componentId].logInsertionNormalization.has_value())
+      {
+        return std::nullopt;
+      }
+    }
   }
   if (!compatibleMobileTopology(systemA, systemB))
   {
@@ -607,27 +705,64 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
     logR -= systemA.beta * changeAOfB.value() + systemB.beta * changeBOfA.value();
   }
 
+  // The pressure of a replica is a factor of the fugacity of every component, and its term is
+  // (sum_i (N_B,i - N_A,i)) (ln p_A - ln p_B): nothing where the total count is the same, as between two
+  // configurations of a fixed-N semi-grand ensemble, which runs without an external pressure (zero) and whose identity
+  // changes take the ratio of the fugacities without it. There the pressure is left out (it was in, and ln 0
+  // refused every exchange of configurations of different composition); a change of the total count needs it.
+  const bool withPressure = systemA.pressure > 0.0 && systemB.pressure > 0.0;
+  std::ptrdiff_t totalMoleculeDifference = 0;
   for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
   {
     const std::ptrdiff_t moleculeDifference =
         static_cast<std::ptrdiff_t>(systemB.numberOfIntegerMoleculesPerComponent[componentId]) -
         static_cast<std::ptrdiff_t>(systemA.numberOfIntegerMoleculesPerComponent[componentId]);
     if (moleculeDifference == 0) continue;
+    totalMoleculeDifference += moleculeDifference;
 
     const Component& componentA = systemA.components[componentId];
     const Component& componentB = systemB.components[componentId];
-    const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) * systemA.pressure;
-    const double fugacityB = componentB.molFraction * componentB.fugacityCoefficient.value_or(1.0) * systemB.pressure;
+    const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) *
+                             (withPressure ? systemA.pressure : 1.0);
+    const double fugacityB = componentB.molFraction * componentB.fugacityCoefficient.value_or(1.0) *
+                             (withPressure ? systemB.pressure : 1.0);
     // the activity the insertions sample: beta f over the ideal-gas Rosenbluth weight <W_IG>(beta) of the
-    // component (its intramolecular partition function), with which the insertions and deletions normalise
-    const double activityA = systemA.beta * fugacityA / componentA.idealGasRosenbluthWeight.value_or(1.0);
-    const double activityB = systemB.beta * fugacityB / componentB.idealGasRosenbluthWeight.value_or(1.0);
-    if (!(activityA > 0.0) || !(activityB > 0.0))
+    // component, with which the insertions and deletions normalise, and for a flexible molecule on a temperature
+    // ladder over the normalization of its growth as well ('Component::logInsertionNormalization' holds both).
+    // Insertions that do not grow the molecule do not divide by the weight: one that was given for such a
+    // component is in neither distribution, and in the acceptance it shifted the loadings of the two replicas.
+    auto logNormalization = [componentId](const System& system)
+    {
+      const Component& component = system.components[componentId];
+      if (component.logInsertionNormalization.has_value()) return component.logInsertionNormalization.value();
+      if (!Preparation::insertionsDivideByIdealGasRosenbluthWeight(system, componentId))
+      {
+        // The insertions that do not grow the molecule take the energy a finite-cutoff charge method gives it in
+        // isolation off their acceptance ('System::intraCoulombScalingEnergy'), which for a molecule of one
+        // conformation is a division by the same Boltzmann factor the growing ones divide by as a weight.
+        if (!(component.rigid || component.atoms.size() <= 1uz) || component.atoms.empty()) return 0.0;
+        std::vector<Atom> atoms(component.atoms.begin(), component.atoms.end());
+        for (Atom& atom : atoms)
+        {
+          atom.componentId = static_cast<decltype(atom.componentId)>(componentId);
+          atom.moleculeId = 0;
+        }
+        return -system.beta * system.isolatedChargeCorrectionEnergy(atoms);
+      }
+      return component.logIdealGasRosenbluthWeight();
+    };
+    const double betaFugacityA = systemA.beta * fugacityA;
+    const double betaFugacityB = systemB.beta * fugacityB;
+    if (!(betaFugacityA > 0.0) || !(betaFugacityB > 0.0) || !isFiniteValue(componentA.logIdealGasRosenbluthWeight()) ||
+        !isFiniteValue(componentB.logIdealGasRosenbluthWeight()))
     {
       return std::nullopt;
     }
-    logR += static_cast<double>(moleculeDifference) * (std::log(activityA) - std::log(activityB));
+    logR += static_cast<double>(moleculeDifference) * (std::log(betaFugacityA) - logNormalization(systemA) -
+                                                       std::log(betaFugacityB) + logNormalization(systemB));
   }
+  // (a change of the total count at a pressure of zero: the activity of the replica is zero)
+  if (!withPressure && totalMoleculeDifference != 0) return std::nullopt;
 
   // Volume travels with the configuration only when there is no framework. The PV term
   // belongs to an isobaric ensemble; a fixed-framework μVT box keeps its cell.
@@ -641,9 +776,13 @@ std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& sys
   {
     auto pressureWork = [](const System& system, const SimulationBox& oldBox, const SimulationBox& newBox)
     {
-      return system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0
-                 ? MC_Moves::anisotropicPressureWork(system, oldBox, newBox)
-                 : system.pressure * (newBox.volume - oldBox.volume);
+      // by the tensor, as the volume move chooses its work, and not by whether the anisotropic move is on:
+      // under 'ExternalPressureX/Y/Z' the isotropic move weighs its boxes with the tensor too, and a replica
+      // with that move alone was exchanged by p dV, another distribution than the one it samples
+      const double3& tensor = system.pressureTensorDiagonal;
+      const bool hydrostatic = tensor.x == tensor.y && tensor.y == tensor.z;
+      return hydrostatic ? system.pressure * (newBox.volume - oldBox.volume)
+                         : MC_Moves::anisotropicPressureWork(system, oldBox, newBox);
     };
     logR -= systemA.beta * pressureWork(systemA, systemA.simulationBox, systemB.simulationBox) +
             systemB.beta * pressureWork(systemB, systemB.simulationBox, systemA.simulationBox);
@@ -689,6 +828,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperi
     return std::nullopt;
   }
 
+  // (counted as a move that was called: the statistics list only the moves with a count)
+  systemA.mc_moves_statistics.addAllCounts(move);
   systemA.mc_moves_statistics.addTrial(move);
 
   const std::optional<double> logAcceptance =

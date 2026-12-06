@@ -38,6 +38,7 @@ export struct LoadingData
       : size(size), numberOfMolecules(size), numberDensities(size), inverseNumberDensities(size)
   {
     double inverseVolume = 1.0 / box.volume;
+    volume = box.volume;
 
     totalNumberOfMolecules = 0.0;
     totalDensity = 0.0;
@@ -59,12 +60,16 @@ export struct LoadingData
                           std::optional<int3> numberOfUnitCells) const;
   std::string printStatus(std::size_t componentId, const std::string &componentName, double componentTotalMass,
                           double componentAmountOfExcessMolecules, const LoadingData& average, const LoadingData& error,
-                          std::optional<double> frameworkMass, std::optional<int3> numberOfUnitCells) const;
+                          std::optional<double> frameworkMass, std::optional<int3> numberOfUnitCells,
+                          std::optional<std::pair<double, double>> moleFraction = std::nullopt,
+                          std::optional<double> instantaneousExcessMolecules = std::nullopt,
+                          std::optional<std::pair<double, double>> excessLoading = std::nullopt) const;
 
   inline LoadingData& operator+=(const LoadingData& b)
   {
     totalNumberOfMolecules += b.totalNumberOfMolecules;
     totalDensity += b.totalDensity;
+    volume += b.volume;
     for (std::size_t i = 0; i < this->numberOfMolecules.size(); ++i)
     {
       numberOfMolecules[i] += b.numberOfMolecules[i];
@@ -77,6 +82,8 @@ export struct LoadingData
   std::uint64_t versionNumber{1};
 
   std::size_t size{};
+  /// The volume of the box: the excess molecules scale with it where it fluctuates (see 'PropertyLoading').
+  double volume{0.0};
   double totalNumberOfMolecules{0.0};
   double totalDensity{0.0};
   std::vector<double> numberOfMolecules;
@@ -93,6 +100,7 @@ export inline LoadingData operator+(const LoadingData& a, const LoadingData& b)
 
   m.totalNumberOfMolecules = a.totalNumberOfMolecules + b.totalNumberOfMolecules;
   m.totalDensity = a.totalDensity + b.totalDensity;
+  m.volume = a.volume + b.volume;
   for (std::size_t i = 0; i != a.numberOfMolecules.size(); ++i)
   {
     m.numberOfMolecules[i] = a.numberOfMolecules[i] + b.numberOfMolecules[i];
@@ -108,6 +116,7 @@ export inline LoadingData operator-(const LoadingData& a, const LoadingData& b)
 
   m.totalNumberOfMolecules = a.totalNumberOfMolecules - b.totalNumberOfMolecules;
   m.totalDensity = a.totalDensity - b.totalDensity;
+  m.volume = a.volume - b.volume;
   for (std::size_t i = 0; i != a.numberOfMolecules.size(); ++i)
   {
     m.numberOfMolecules[i] = a.numberOfMolecules[i] - b.numberOfMolecules[i];
@@ -123,6 +132,7 @@ export inline LoadingData operator*(const LoadingData& a, const LoadingData& b)
 
   m.totalNumberOfMolecules = a.totalNumberOfMolecules * b.totalNumberOfMolecules;
   m.totalDensity = a.totalDensity * b.totalDensity;
+  m.volume = a.volume * b.volume;
   for (std::size_t i = 0; i != a.numberOfMolecules.size(); ++i)
   {
     m.numberOfMolecules[i] = a.numberOfMolecules[i] * b.numberOfMolecules[i];
@@ -138,6 +148,7 @@ export inline LoadingData operator*(const double& a, const LoadingData& b)
 
   m.totalNumberOfMolecules = a * b.totalNumberOfMolecules;
   m.totalDensity = a * b.totalDensity;
+  m.volume = a * b.volume;
   for (std::size_t i = 0; i != b.numberOfMolecules.size(); ++i)
   {
     m.numberOfMolecules[i] = a * b.numberOfMolecules[i];
@@ -154,6 +165,7 @@ export inline LoadingData operator/(const LoadingData& a, const double& b)
   double temp = 1.0 / b;
   m.totalNumberOfMolecules = a.totalNumberOfMolecules * temp;
   m.totalDensity = a.totalDensity * temp;
+  m.volume = a.volume * temp;
   for (std::size_t i = 0; i != a.numberOfMolecules.size(); ++i)
   {
     m.numberOfMolecules[i] = a.numberOfMolecules[i] * temp;
@@ -169,6 +181,7 @@ export inline LoadingData sqrt(const LoadingData& a)
 
   m.totalNumberOfMolecules = std::sqrt(a.totalNumberOfMolecules);
   m.totalDensity = std::sqrt(a.totalDensity);
+  m.volume = std::sqrt(a.volume);
   for (std::size_t i = 0; i != a.numberOfMolecules.size(); ++i)
   {
     m.numberOfMolecules[i] = std::sqrt(a.numberOfMolecules[i]);
@@ -189,7 +202,29 @@ export struct PropertyLoading : BlockAverage<LoadingData>
 
   bool operator==(PropertyLoading const &) const = default;
 
+  /// The volume of the box the excess molecules of the components were computed for (the helium void volume of
+  /// that box filled with the bulk fluid). Where the volume fluctuates (an isobaric ensemble, a breathing
+  /// framework) the excess of an average scales with its average volume: the excess of the first box was taken off
+  /// at every volume. Zero: not set, the excess is taken as computed.
+  double excessReferenceVolume{0.0};
+
+  /// The excess molecules of a component for an average (a block, the run) or a sample of the loading.
+  double excessMolecules(double amountOfExcessMolecules, const LoadingData &average) const
+  {
+    if (!(excessReferenceVolume > 0.0)) return amountOfExcessMolecules;
+    // (an average without samples has no volume and no fluid in it: its excess loading is zero, not minus the
+    // excess of the reference volume)
+    if (!(average.volume > 0.0)) return 0.0;
+    return amountOfExcessMolecules * average.volume / excessReferenceVolume;
+  }
+
   std::pair<double, double> averageLoadingNumberOfMolecules(std::size_t comp) const;
+
+  /// The excess loading of a component (molecules) with its error over the blocks: the excess of each block at its
+  /// own volume (excessMolecules). Where the volume fluctuates the error of the absolute loading is not that of the
+  /// excess (zero at a fixed number of molecules, whatever the spread of the volume).
+  std::pair<double, double> averageExcessLoadingNumberOfMolecules(std::size_t comp,
+                                                                  double amountOfExcessMolecules) const;
 
   /// The mole fraction of a component in the fluid, <N_i> / <N>, with the error of that ratio over the blocks.
   std::pair<double, double> averageMoleFraction(std::size_t comp) const;
@@ -211,3 +246,23 @@ export struct PropertyLoading : BlockAverage<LoadingData>
    */
   std::string repr() const;
 };
+// The archive of the property with its reference volume. The archive of a block average holds the blocks alone, and
+// that is what a PropertyLoading was written with: the volume its excess loadings scale by was left out, and came
+// back as zero (unless the owner wrote it next to the property, as the system did). The bytes are those the system
+// wrote: the blocks, then the volume.
+export inline Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const PropertyLoading &p)
+{
+  archive << static_cast<const BlockAverage<LoadingData> &>(p);
+  archive << p.excessReferenceVolume;
+  return archive;
+}
+
+export inline Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLoading &p)
+{
+  archive >> static_cast<BlockAverage<LoadingData> &>(p);
+  if (archive.preOfficialMerge)
+    p.excessReferenceVolume = 0.0;
+  else
+    archive >> p.excessReferenceVolume;
+  return archive;
+}

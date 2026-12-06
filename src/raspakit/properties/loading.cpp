@@ -16,6 +16,14 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
                                                      std::optional<int3> numberOfUnitCells) const
 {
   std::ostringstream stream;
+  // the averages hold one entry per component the property was made for (more components than that read past
+  // the end of them)
+  if (components.size() > zeroSample.numberOfMolecules.size())
+  {
+    throw std::invalid_argument(std::format(
+        "PropertyLoading: {} components were given, the loadings were sampled for {}\n", components.size(),
+        zeroSample.numberOfMolecules.size()));
+  }
 
   if (frameworkMass.has_value())
   {
@@ -33,6 +41,8 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
     for (std::size_t i = 0; i < components.size(); ++i)
     {
       const double toMgPerG = 1000.0 * components[i].totalMass / frameworkMass.value();
+      const std::pair<double, double> excessLoading =
+          averageExcessLoadingNumberOfMolecules(i, components[i].amountOfExcessMolecules);
 
       std::print(stream, "Component {} ({})\n", i, components[i].name);
 
@@ -70,7 +80,8 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
       {
         LoadingData blockAverage = averaged(j);
         std::print(stream, "    Block[ {:2d}] {: .6e}\n", j,
-                   blockAverage.numberOfMolecules[i] - components[i].amountOfExcessMolecules);
+                   blockAverage.numberOfMolecules[i] -
+                       excessMolecules(components[i].amountOfExcessMolecules, blockAverage));
       }
       std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
 
@@ -78,23 +89,18 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
       {
         case Units::System::RASPA:
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [molecules/cell]\n",
-                     loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules,
-                     loadingAverage.second.numberOfMolecules[i]);
+                     excessLoading.first, excessLoading.second);
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [molecules/uc]\n",
-                     to_molecules_per_unit_cell *
-                         (loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules),
-                     to_molecules_per_unit_cell * loadingAverage.second.numberOfMolecules[i]);
+                     to_molecules_per_unit_cell * excessLoading.first,
+                     to_molecules_per_unit_cell * excessLoading.second);
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [mol/kg-framework]\n",
-                     toMolePerKg * (loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules),
-                     toMolePerKg * loadingAverage.second.numberOfMolecules[i]);
+                     toMolePerKg * excessLoading.first, toMolePerKg * excessLoading.second);
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [mg/g-framework]\n",
-                     toMgPerG * (loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules),
-                     toMgPerG * loadingAverage.second.numberOfMolecules[i]);
+                     toMgPerG * excessLoading.first, toMgPerG * excessLoading.second);
           break;
         case Units::System::ReducedUnits:
           std::print(stream, "    Excess loading average  {: .6e} +/- {: .6e} [molecules/cell]\n",
-                     loadingAverage.first.numberOfMolecules[i] - components[i].amountOfExcessMolecules,
-                     loadingAverage.second.numberOfMolecules[i]);
+                     excessLoading.first, excessLoading.second);
           break;
       }
 
@@ -167,9 +173,17 @@ std::string PropertyLoading::writeAveragesStatistics(std::vector<Component> comp
 
 std::pair<double, double> PropertyLoading::averageMoleFraction(std::size_t comp) const
 {
+  if (comp >= zeroSample.numberOfMolecules.size())
+  {
+    throw std::out_of_range("PropertyLoading: no such component\n");
+  }
+  // (a block of an empty box has no mole fraction: left out of the error, where a zero was a sample of it)
   return statistics(
-      [comp](const LoadingData &data)
-      { return data.totalNumberOfMolecules > 0.0 ? data.numberOfMolecules[comp] / data.totalNumberOfMolecules : 0.0; });
+      [comp](const LoadingData &data) -> std::optional<double>
+      {
+        if (!(data.totalNumberOfMolecules > 0.0)) return std::nullopt;
+        return data.numberOfMolecules[comp] / data.totalNumberOfMolecules;
+      });
 }
 
 // The loadings (with a framework) or the densities (without one) of the text statistics, per component.
@@ -177,6 +191,14 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
                                                        std::optional<double> frameworkMass,
                                                        std::optional<int3> numberOfUnitCells) const
 {
+  // the averages hold one entry per component the property was made for (more components than that read past
+  // the end of them)
+  if (components.size() > zeroSample.numberOfMolecules.size())
+  {
+    throw std::invalid_argument(std::format(
+        "PropertyLoading: {} components were given, the loadings were sampled for {}\n", components.size(),
+        zeroSample.numberOfMolecules.size()));
+  }
   nlohmann::json status;
   const std::pair<LoadingData, LoadingData> loadingAverage = average();
   const bool reduced = Units::unitSystem == Units::System::ReducedUnits;
@@ -195,9 +217,10 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
 
     if (frameworkMass.has_value())
     {
-      const double excess = components[i].amountOfExcessMolecules;
-      component["excess"]["mean"]["[molecules/cell]"] = mean - excess;
-      component["excess"]["confidence"]["[molecules/cell]"] = error;
+      const std::pair<double, double> excessLoading =
+          averageExcessLoadingNumberOfMolecules(i, components[i].amountOfExcessMolecules);
+      component["excess"]["mean"]["[molecules/cell]"] = excessLoading.first;
+      component["excess"]["confidence"]["[molecules/cell]"] = excessLoading.second;
       if (!reduced)
       {
         const int3 cells = numberOfUnitCells.value_or(int3{1, 1, 1});
@@ -211,8 +234,8 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
         {
           component["mean"][unit] = factor * mean;
           component["confidence"][unit] = factor * error;
-          component["excess"]["mean"][unit] = factor * (mean - excess);
-          component["excess"]["confidence"][unit] = factor * error;
+          component["excess"]["mean"][unit] = factor * excessLoading.first;
+          component["excess"]["confidence"][unit] = factor * excessLoading.second;
         }
       }
     }
@@ -237,8 +260,23 @@ nlohmann::json PropertyLoading::jsonAveragesStatistics(const std::vector<Compone
   return status;
 }
 
+std::pair<double, double> PropertyLoading::averageExcessLoadingNumberOfMolecules(std::size_t comp,
+                                                                                double amountOfExcessMolecules) const
+{
+  if (comp >= zeroSample.numberOfMolecules.size())
+  {
+    throw std::out_of_range("PropertyLoading: no such component\n");
+  }
+  return statistics([this, comp, amountOfExcessMolecules](const LoadingData &data)
+                    { return data.numberOfMolecules[comp] - excessMolecules(amountOfExcessMolecules, data); });
+}
+
 std::pair<double, double> PropertyLoading::averageLoadingNumberOfMolecules(std::size_t comp) const
 {
+  if (comp >= zeroSample.numberOfMolecules.size())
+  {
+    throw std::out_of_range("PropertyLoading: no such component\n");
+  }
   std::pair<LoadingData, LoadingData> loadingAverage = average();
   if (comp >= loadingAverage.first.numberOfMolecules.size())
     throw std::out_of_range(std::format("PropertyLoading: component {} out of range ({})", comp,
@@ -324,7 +362,10 @@ std::string LoadingData::printStatus(std::size_t componentId, const std::string 
 
 std::string LoadingData::printStatus(std::size_t componentId, const std::string &componentName, double componentTotalMass,
                                   double componentAmountOfExcessMolecules, const LoadingData &average, const LoadingData &error,
-                                  std::optional<double> frameworkMass, std::optional<int3> numberOfUnitCells) const
+                                  std::optional<double> frameworkMass, std::optional<int3> numberOfUnitCells,
+                                  std::optional<std::pair<double, double>> moleFraction,
+                                  std::optional<double> instantaneousExcessMolecules,
+                                  std::optional<std::pair<double, double>> excessLoading) const
 {
   std::ostringstream stream;
 
@@ -343,9 +384,17 @@ std::string LoadingData::printStatus(std::size_t componentId, const std::string 
     double loading_avg = average.numberOfMolecules[componentId];
     double loading_error = error.numberOfMolecules[componentId];
 
-    double excess_loading = numberOfMolecules[componentId] - componentAmountOfExcessMolecules;
-    double excess_loading_avg = average.numberOfMolecules[componentId] - componentAmountOfExcessMolecules;
-    double excess_loading_error = error.numberOfMolecules[componentId];
+    // The excess loading of this state is taken at its own volume, and the average and its error from the excess
+    // loadings of the blocks, where the caller has them: in a cell that changes volume the fluid displaced by the
+    // pore changes with it, so the error of the absolute loading is not that of the excess (a closed system, whose
+    // absolute loading has no error at all, was printed with an exact excess loading).
+    double excess_loading =
+        numberOfMolecules[componentId] - instantaneousExcessMolecules.value_or(componentAmountOfExcessMolecules);
+    double excess_loading_avg = excessLoading.has_value()
+                                    ? excessLoading->first
+                                    : average.numberOfMolecules[componentId] - componentAmountOfExcessMolecules;
+    double excess_loading_error =
+        excessLoading.has_value() ? excessLoading->second : error.numberOfMolecules[componentId];
 
     switch (Units::unitSystem)
     {
@@ -400,8 +449,15 @@ std::string LoadingData::printStatus(std::size_t componentId, const std::string 
         if (totalNumberOfMolecules > 0.0 && average.totalNumberOfMolecules > 0.0)
         {
           const double molFraction = numberOfMolecules[componentId] / totalNumberOfMolecules;
-          const double averageMolFraction = average.numberOfMolecules[componentId] / average.totalNumberOfMolecules;
-          const double errorMolFraction = error.numberOfMolecules[componentId] / average.totalNumberOfMolecules;
+          // The mole fraction and its error from the mole fractions of the blocks, where the caller has them. The
+          // error of the number of molecules over the total says nothing of the fraction: a pure fluid, whose
+          // fraction is one in every block, was given the relative error of its loading.
+          const double averageMolFraction =
+              moleFraction.has_value() ? moleFraction->first
+                                       : average.numberOfMolecules[componentId] / average.totalNumberOfMolecules;
+          const double errorMolFraction =
+              moleFraction.has_value() ? moleFraction->second
+                                       : error.numberOfMolecules[componentId] / average.totalNumberOfMolecules;
           std::print(stream, "    mol-fraction:   {:.6e} [-]        ({:.6e} +/- {:.6e})\n", molFraction,
                      averageMolFraction, errorMolFraction);
         }
@@ -416,8 +472,15 @@ std::string LoadingData::printStatus(std::size_t componentId, const std::string 
         if (totalNumberOfMolecules > 0.0 && average.totalNumberOfMolecules > 0.0)
         {
           const double molFraction = numberOfMolecules[componentId] / totalNumberOfMolecules;
-          const double averageMolFraction = average.numberOfMolecules[componentId] / average.totalNumberOfMolecules;
-          const double errorMolFraction = error.numberOfMolecules[componentId] / average.totalNumberOfMolecules;
+          // The mole fraction and its error from the mole fractions of the blocks, where the caller has them. The
+          // error of the number of molecules over the total says nothing of the fraction: a pure fluid, whose
+          // fraction is one in every block, was given the relative error of its loading.
+          const double averageMolFraction =
+              moleFraction.has_value() ? moleFraction->first
+                                       : average.numberOfMolecules[componentId] / average.totalNumberOfMolecules;
+          const double errorMolFraction =
+              moleFraction.has_value() ? moleFraction->second
+                                       : error.numberOfMolecules[componentId] / average.totalNumberOfMolecules;
           std::print(stream, "    mol-fraction:   {:.6e} [-]        ({:.6e} +/- {:.6e})\n", molFraction,
                      averageMolFraction, errorMolFraction);
         }
@@ -438,6 +501,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Loadin
   archive << l.numberOfMolecules;
   archive << l.numberDensities;
   archive << l.inverseNumberDensities;
+  archive << l.volume;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -463,6 +527,10 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, LoadingData 
   archive >> l.numberOfMolecules;
   archive >> l.numberDensities;
   archive >> l.inverseNumberDensities;
+  if (archive.preOfficialMerge)
+    l.volume = 0.0;
+  else
+    archive >> l.volume;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

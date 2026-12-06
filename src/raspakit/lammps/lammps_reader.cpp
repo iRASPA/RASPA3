@@ -46,6 +46,27 @@ std::vector<std::string> tokens(std::string_view line)
 
 double toDouble(const std::string &s) { return std::stod(s); }
 
+// An id, a type or a count: a non-negative integer. 'std::stoul' takes a minus sign and wraps the value around
+// (-1 became 2^64 - 1, an index far past every table).
+std::size_t toIndex(const std::string &s)
+{
+  long long value = 0;
+  try
+  {
+    value = std::stoll(s);
+  }
+  catch (const std::exception &)
+  {
+    throw std::runtime_error(std::format("[LAMMPS reader]: '{}' is not an integer\n", s));
+  }
+  // (what follows the digits is left as 'std::stoul' left it)
+  if (value < 0)
+  {
+    throw std::runtime_error(std::format("[LAMMPS reader]: '{}' is not a non-negative integer\n", s));
+  }
+  return static_cast<std::size_t>(value);
+}
+
 bool isNumber(const std::string &s)
 {
   if (s.empty()) return false;
@@ -128,6 +149,7 @@ struct DataFile
   double xy{}, xz{}, yz{};
   bool triclinic{false};
   std::string atomStyle{"full"};
+  std::map<std::size_t, std::array<double, 3>> velocities{};  ///< 'Velocities' section: by atom id, units of the file
   std::map<std::size_t, double> masses{};
   std::map<std::size_t, std::string> typeNames{};
   std::map<std::size_t, CoefficientLine> pairCoefficients{};
@@ -141,6 +163,7 @@ struct DataFile
 struct InputScript
 {
   std::string units{"real"};
+  std::optional<std::string> atomStyle{};  ///< 'atom_style': the columns of the Atoms section without a style comment
   StyleSpec bond{}, angle{}, dihedral{}, improper{}, pair{};
   bool haveBond{false}, haveAngle{false}, haveDihedral{false}, haveImproper{false}, havePair{false};
   std::string mixing{};  ///< geometric (LAMMPS default), arithmetic, sixthpower
@@ -153,6 +176,34 @@ struct InputScript
   std::map<std::pair<std::size_t, std::size_t>, CoefficientLine> pairCoefficients{};
   std::map<std::size_t, CoefficientLine> bondCoefficients{}, angleCoefficients{}, dihedralCoefficients{},
       improperCoefficients{};
+
+  /// 'fix shake' (or 'fix rattle'): the bonds and angles LAMMPS holds as constraints. They become FIXED terms,
+  /// which the molecular dynamics of RASPA holds with SHAKE/RATTLE and its Monte Carlo through its moves.
+  struct Shake
+  {
+    double tolerance{};
+    std::size_t iterations{};
+    std::set<std::size_t> bondTypes{}, angleTypes{}, atomTypes{};
+    std::vector<double> masses{};
+  };
+  std::optional<Shake> shake{};
+
+  /// The run the script asks for: 'timestep', 'run' and the fixes that integrate, thermostat and barostat. Times,
+  /// temperatures and pressures are in the units of the script, converted when the simulation is written.
+  struct Dynamics
+  {
+    std::optional<double> timeStep{};
+    std::vector<std::size_t> runs{};  ///< the steps of every 'run' with at least one step, in order
+    std::string integrator{};         ///< "nve", "nvt" or "npt": the fix that moves the atoms; empty without one
+    std::optional<double> temperature{}, temperatureDamping{};
+    std::optional<double> pressure{}, pressureDamping{};
+    bool flexibleCell{false};  ///< 'aniso', 'tri' or separate 'x', 'y', 'z' of fix npt
+    std::optional<std::size_t> thermostatChain{}, barostatChain{};
+    std::optional<double> langevinTemperature{}, langevinDamping{};
+  };
+  Dynamics dynamics{};
+  /// 'velocity ... create': the script draws new velocities, so those of the data file are not what it starts from
+  bool createsVelocities{false};
 };
 
 CoefficientLine parseCoefficientLine(const std::vector<std::string> &words, std::size_t firstValue)
@@ -181,10 +232,108 @@ StyleSpec parseStyle(const std::vector<std::string> &words)
   {
     for (const std::string &word : spec.arguments)
     {
-      if (!isNumber(word)) spec.hybridStyles.push_back(word);
+      if (isNumber(word)) continue;
+      // (the interpolation keyword of a table style is an argument of it, not a sub-style)
+      if (!spec.hybridStyles.empty() && spec.hybridStyles.back() == "table" &&
+          (word == "linear" || word == "spline" || word == "lookup" || word == "bitmap"))
+      {
+        continue;
+      }
+      spec.hybridStyles.push_back(word);
     }
   }
   return spec;
+}
+
+// The fixes that integrate the equations of motion and hold the temperature and the pressure: 'fix nve', 'fix nvt',
+// 'fix npt' and 'fix langevin' (with an accelerator suffix or without). Returns whether 'words' is such a fix (or one
+// of their kind that is not converted, which is reported).
+bool readDynamicsFix(const std::vector<std::string> &words, InputScript::Dynamics &dynamics,
+                     std::vector<std::string> &warnings)
+{
+  std::string style = words[3];
+  for (const std::string_view suffix : {"/omp", "/kk", "/gpu", "/intel", "/opt"})
+  {
+    if (style.ends_with(suffix)) style.erase(style.size() - suffix.size());
+  }
+  const auto number = [&](std::size_t i) -> std::optional<double>
+  {
+    if (i < words.size() && isNumber(words[i])) return toDouble(words[i]);
+    return std::nullopt;
+  };
+  // three numbers after a keyword: the start and stop values (a ramp is not converted) and the damping time
+  const auto triple = [&](std::size_t i, std::string_view what, std::optional<double> &value,
+                          std::optional<double> &damping)
+  {
+    const std::optional<double> start = number(i), stop = number(i + 1), damp = number(i + 2);
+    if (!start || !stop || !damp)
+    {
+      warnings.push_back(std::format("[LAMMPS reader] fix {}: the {} is not given by numbers and is not converted",
+                                     words[3], what));
+      return;
+    }
+    if (*start != *stop)
+    {
+      warnings.push_back(std::format("[LAMMPS reader] fix {}: the {} ramp from {} to {} is not converted, {} is used",
+                                     words[3], what, *start, *stop, *stop));
+    }
+    value = *stop;
+    damping = *damp;
+  };
+
+  if (style != "nve" && style != "nvt" && style != "npt" && style != "langevin")
+  {
+    const bool ofTheirKind = style.starts_with("nve/") || style.starts_with("nvt/") || style.starts_with("npt/") ||
+                             style.starts_with("nph") || style.starts_with("temp/") ||
+                             style.starts_with("press/") || style == "gld" || style == "nvk";
+    if (ofTheirKind)
+    {
+      warnings.push_back(std::format(
+          "[LAMMPS reader] fix {} is not converted (the integrators read are nve, nvt and npt, the thermostat next "
+          "to them langevin)",
+          words[3]));
+    }
+    return ofTheirKind;
+  }
+  if (words[2] != "all")
+  {
+    warnings.push_back(std::format(
+        "[LAMMPS reader] fix {} acts on group '{}': it is converted as acting on all atoms", words[3], words[2]));
+  }
+
+  if (style == "langevin")
+  {
+    triple(4, "temperature", dynamics.langevinTemperature, dynamics.langevinDamping);
+    return true;
+  }
+  if (!dynamics.integrator.empty() && dynamics.integrator != style)
+  {
+    warnings.push_back(std::format("[LAMMPS reader] fix {} after fix {}: the last one is converted", words[3],
+                                   dynamics.integrator));
+  }
+  dynamics.integrator = style;
+  for (std::size_t i = 4; i < words.size(); ++i)
+  {
+    if (words[i] == "temp")
+    {
+      triple(i + 1, "temperature", dynamics.temperature, dynamics.temperatureDamping);
+    }
+    else if (words[i] == "iso" || words[i] == "aniso" || words[i] == "tri" || words[i] == "x" || words[i] == "y" ||
+             words[i] == "z")
+    {
+      if (words[i] != "iso") dynamics.flexibleCell = true;
+      triple(i + 1, "pressure", dynamics.pressure, dynamics.pressureDamping);
+    }
+    else if (words[i] == "tchain" && number(i + 1))
+    {
+      dynamics.thermostatChain = static_cast<std::size_t>(*number(i + 1));
+    }
+    else if (words[i] == "pchain" && number(i + 1))
+    {
+      dynamics.barostatChain = static_cast<std::size_t>(*number(i + 1));
+    }
+  }
+  return true;
 }
 
 InputScript readInputScript(const std::filesystem::path &path, std::vector<std::string> &warnings)
@@ -192,6 +341,7 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
   InputScript script;
   std::ifstream file(path);
   if (!file) throw std::runtime_error(std::format("[LAMMPS reader] cannot open input script '{}'", path.string()));
+  std::map<std::string, std::string> variables;
 
   std::string raw;
   std::string logical;
@@ -207,7 +357,64 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
     std::vector<std::string> words = tokens(logical);
     logical.clear();
     if (words.empty()) continue;
+    // 'variable name equal|index|string value' with one value, used as ${name} or v_name further on
+    for (std::size_t i = 1; i < words.size(); ++i)
+    {
+      for (const auto &[name, value] : variables)
+      {
+        if (words[i] == "v_" + name) words[i] = value;
+        // the search goes on after the value put in: a value that holds the reference itself ('${dir}/out' for
+        // 'dir') was expanded forever. A variable of one letter is also referenced as '$x'.
+        for (const std::string& reference :
+             name.size() == 1 ? std::vector<std::string>{"${" + name + "}", "$" + name}
+                              : std::vector<std::string>{"${" + name + "}"})
+        {
+          for (std::size_t at = words[i].find(reference); at != std::string::npos;
+               at = words[i].find(reference, at + value.size()))
+          {
+            words[i].replace(at, reference.size(), value);
+          }
+        }
+      }
+    }
     const std::string &command = words[0];
+    if (command == "variable" && words.size() == 4 &&
+        (words[2] == "equal" || words[2] == "index" || words[2] == "string"))
+    {
+      variables[words[1]] = words[3];
+      continue;
+    }
+    if (command == "atom_style" && words.size() > 1)
+    {
+      script.atomStyle = words[1];
+      continue;
+    }
+    if (command == "timestep" && words.size() > 1 && isNumber(words[1]))
+    {
+      script.dynamics.timeStep = toDouble(words[1]);
+      continue;
+    }
+    if (command == "run" && words.size() > 1 && isNumber(words[1]))
+    {
+      // 'run 0' evaluates the energy of the configuration: no step of a run
+      if (toDouble(words[1]) >= 1.0) script.dynamics.runs.push_back(static_cast<std::size_t>(toDouble(words[1])));
+      continue;
+    }
+    if (command == "fix" && words.size() > 3 && readDynamicsFix(words, script.dynamics, warnings)) continue;
+    if (command == "velocity" && words.size() > 2)
+    {
+      if (words[2] == "create")
+      {
+        script.createsVelocities = true;
+      }
+      else if (words[2] != "zero")  // RASPA takes the drift of the centre of mass out itself
+      {
+        warnings.push_back(std::format(
+            "[LAMMPS reader] 'velocity {} {}' is not applied: the velocities of the data file are kept as they are",
+            words[1], words[2]));
+      }
+      continue;
+    }
 
     if (command == "units" && words.size() > 1)
     {
@@ -290,6 +497,49 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
         }
       }
     }
+    else if (command == "fix" && words.size() > 6 && (words[3] == "shake" || words[3] == "rattle"))
+    {
+      // fix ID group shake|rattle tolerance iterations N keyword values ... (b: bond types, a: angle types,
+      // t: atom types, m: masses)
+      if (script.shake) warnings.push_back("[LAMMPS reader] more than one 'fix shake': their constraints are merged");
+      InputScript::Shake shake = script.shake.value_or(InputScript::Shake{});
+      shake.tolerance = toDouble(words[4]);
+      shake.iterations = toIndex(words[5]);
+      char keyword{};
+      for (std::size_t i = 7; i < words.size(); ++i)
+      {
+        if (!isNumber(words[i]))
+        {
+          keyword = words[i].size() == 1 ? words[i][0] : '\0';
+          // 'mol template' and other keywords carry no constraint list
+          if (keyword != 'b' && keyword != 'a' && keyword != 't' && keyword != 'm')
+          {
+            keyword = '\0';
+            if (words[i] != "mol")
+              warnings.push_back(std::format("[LAMMPS reader] fix {}: keyword '{}' is not read", words[3], words[i]));
+          }
+          continue;
+        }
+        switch (keyword)
+        {
+          case 'b':
+            shake.bondTypes.insert(toIndex(words[i]));
+            break;
+          case 'a':
+            shake.angleTypes.insert(toIndex(words[i]));
+            break;
+          case 't':
+            shake.atomTypes.insert(toIndex(words[i]));
+            break;
+          case 'm':
+            shake.masses.push_back(toDouble(words[i]));
+            break;
+          default:
+            break;
+        }
+      }
+      script.shake = shake;
+    }
     else if (command == "kspace_style" && words.size() > 1)
     {
       script.kspace = words[1];
@@ -302,9 +552,21 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
         warnings.push_back(std::format("[LAMMPS reader] pair_coeff with wildcard '{}' is not expanded", raw));
         continue;
       }
-      std::size_t i = static_cast<std::size_t>(std::stoul(words[1]));
-      std::size_t j = static_cast<std::size_t>(std::stoul(words[2]));
-      script.pairCoefficients[{std::min(i, j), std::max(i, j)}] = parseCoefficientLine(words, 3);
+      std::size_t i = toIndex(words[1]);
+      std::size_t j = toIndex(words[2]);
+      // 'pair_style hybrid/overlay' gives a pair one line per sub-style: the Van der Waals line and a Coulomb line
+      // ('pair_coeff 1 1 coul/long') that carries no coefficients. One entry per pair kept the last of them, and a
+      // Coulomb line after the Lennard-Jones one left the pair without its Lennard-Jones parameters (epsilon zero).
+      // The Coulomb sub-style is taken from the pair style itself: its line never replaces another.
+      CoefficientLine line = parseCoefficientLine(words, 3);
+      const std::pair<std::size_t, std::size_t> key{std::min(i, j), std::max(i, j)};
+      const auto existing = script.pairCoefficients.find(key);
+      if (existing != script.pairCoefficients.end() && line.style.starts_with("coul") &&
+          !existing->second.style.starts_with("coul"))
+      {
+        continue;
+      }
+      script.pairCoefficients[key] = std::move(line);
     }
     else if ((command == "bond_coeff" || command == "angle_coeff" || command == "dihedral_coeff" ||
               command == "improper_coeff") &&
@@ -315,7 +577,7 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
         warnings.push_back(std::format("[LAMMPS reader] {} with wildcard '{}' is not expanded", command, raw));
         continue;
       }
-      std::size_t type = static_cast<std::size_t>(std::stoul(words[1]));
+      std::size_t type = toIndex(words[1]);
       CoefficientLine line = parseCoefficientLine(words, 2);
       if (command == "bond_coeff") script.bondCoefficients[type] = line;
       if (command == "angle_coeff") script.angleCoefficients[type] = line;
@@ -326,9 +588,12 @@ InputScript readInputScript(const std::filesystem::path &path, std::vector<std::
   return script;
 }
 
-DataFile readData(const std::filesystem::path &path, std::vector<std::string> &warnings)
+DataFile readData(const std::filesystem::path &path, std::vector<std::string> &warnings,
+                  const std::optional<std::string> &atomStyle)
 {
   DataFile data;
+  // the style of the script, unless the Atoms section names its own
+  if (atomStyle.has_value()) data.atomStyle = *atomStyle;
   std::ifstream file(path);
   if (!file) throw std::runtime_error(std::format("[LAMMPS reader] cannot open data file '{}'", path.string()));
 
@@ -366,7 +631,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       continue;
     if (words.size() >= 3 && words[2] == "types")
     {
-      std::size_t n = static_cast<std::size_t>(std::stoul(words[0]));
+      std::size_t n = toIndex(words[0]);
       if (words[1] == "atom") data.numberOfAtomTypes = n;
       if (words[1] == "bond") data.numberOfBondTypes = n;
       if (words[1] == "angle") data.numberOfAngleTypes = n;
@@ -429,7 +694,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       nextSection = readSection(section, sectionComment,
                                 [&](const std::vector<std::string> &words, const std::string &original)
                                 {
-                                  std::size_t type = static_cast<std::size_t>(std::stoul(words[0]));
+                                  std::size_t type = toIndex(words[0]);
                                   data.masses[type] = toDouble(words[1]);
                                   std::string name = trailingComment(original);
                                   if (!name.empty()) data.typeNames[type] = tokens(name)[0];
@@ -440,7 +705,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       nextSection = readSection(section, sectionComment,
                                 [&](const std::vector<std::string> &words, const std::string &)
                                 {
-                                  std::size_t type = static_cast<std::size_t>(std::stoul(words[0]));
+                                  std::size_t type = toIndex(words[0]);
                                   data.pairCoefficients[type] = parseCoefficientLine(words, 1);
                                 });
     }
@@ -449,8 +714,8 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       nextSection = readSection(section, sectionComment,
                                 [&](const std::vector<std::string> &words, const std::string &)
                                 {
-                                  std::size_t i = static_cast<std::size_t>(std::stoul(words[0]));
-                                  std::size_t j = static_cast<std::size_t>(std::stoul(words[1]));
+                                  std::size_t i = toIndex(words[0]);
+                                  std::size_t j = toIndex(words[1]);
                                   data.pairIJCoefficients[{std::min(i, j), std::max(i, j)}] =
                                       parseCoefficientLine(words, 2);
                                 });
@@ -466,7 +731,7 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
       nextSection = readSection(section, sectionComment,
                                 [&](const std::vector<std::string> &words, const std::string &)
                                 {
-                                  std::size_t type = static_cast<std::size_t>(std::stoul(words[0]));
+                                  std::size_t type = toIndex(words[0]);
                                   target[type] = parseCoefficientLine(words, 1);
                                 });
     }
@@ -478,18 +743,18 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
           [&](const std::vector<std::string> &words, const std::string &)
           {
             DataAtom atom;
-            atom.id = static_cast<std::size_t>(std::stoul(words[0]));
+            atom.id = toIndex(words[0]);
             std::size_t k = 1;
             if (data.atomStyle == "full" || data.atomStyle == "molecular" || data.atomStyle == "bond" ||
                 data.atomStyle == "angle")
             {
-              atom.molecule = static_cast<std::size_t>(std::stoul(words[k++]));
+              atom.molecule = toIndex(words[k++]);
             }
             else
             {
               atom.molecule = atom.id;  // atomic / charge styles: every atom its own molecule
             }
-            atom.type = static_cast<std::size_t>(std::stoul(words[k++]));
+            atom.type = toIndex(words[k++]);
             if (data.atomStyle == "full" || data.atomStyle == "charge") atom.charge = toDouble(words[k++]);
             if (k + 2 >= words.size())
               throw std::runtime_error(
@@ -515,16 +780,26 @@ DataFile readData(const std::filesystem::path &path, std::vector<std::string> &w
                                 {
                                   if (words.size() < 2 + count) return;
                                   DataBonded entry;
-                                  entry.type = static_cast<std::size_t>(std::stoul(words[1]));
+                                  entry.type = toIndex(words[1]);
                                   for (std::size_t i = 0; i < count; ++i)
-                                    entry.atoms.push_back(static_cast<std::size_t>(std::stoul(words[2 + i])));
+                                    entry.atoms.push_back(toIndex(words[2 + i]));
                                   target.push_back(entry);
+                                });
+    }
+    else if (section == "Velocities")
+    {
+      // 'id vx vy vz', followed by the angular velocities of the extended particles of some atom styles
+      nextSection = readSection(section, sectionComment,
+                                [&](const std::vector<std::string> &words, const std::string &)
+                                {
+                                  if (words.size() < 4) return;
+                                  data.velocities[toIndex(words[0])] = {
+                                      toDouble(words[1]), toDouble(words[2]), toDouble(words[3])};
                                 });
     }
     else
     {
-      if (section != "Velocities")
-        warnings.push_back(std::format("[LAMMPS reader] section '{}' is ignored", section));
+      warnings.push_back(std::format("[LAMMPS reader] section '{}' is ignored", section));
       nextSection = readSection(section, sectionComment, [](const std::vector<std::string> &, const std::string &) {});
     }
     section = nextSection.first;
@@ -579,6 +854,7 @@ struct Template
   std::vector<std::array<double, 3>> positions{};  // first instance, unwrapped
   std::size_t count{};
   std::vector<std::size_t> firstAtomIds{};  // global id of the first atom of every instance
+  std::vector<std::vector<std::size_t>> instances{};  // the atoms (indices in the data file) of every instance
 
   auto key() const { return std::tie(pseudoAtomIndex, chargeKeys, bonds, angles, dihedrals, impropers); }
 };
@@ -598,7 +874,7 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   ReadResult result;
   InputScript script;
   if (inputScript) script = readInputScript(*inputScript, result.warnings);
-  DataFile data = readData(dataFile, result.warnings);
+  DataFile data = readData(dataFile, result.warnings, script.atomStyle);
 
   const double unitFactor = energyToKelvinFactor(script.units, result.warnings);
 
@@ -611,8 +887,9 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
     double c = std::sqrt(lz * lz + data.xz * data.xz + data.yz * data.yz);
     result.boxLengths = {lx, b, c};
     const double toDeg = 180.0 / std::numbers::pi;
-    result.boxAngles = {std::acos((data.xy * data.xz + ly * data.yz) / (b * c)) * toDeg,
-                        std::acos(data.xz / c) * toDeg, std::acos(data.xy / b) * toDeg};
+    result.boxAngles = {std::acos(std::clamp((data.xy * data.xz + ly * data.yz) / (b * c), -1.0, 1.0)) * toDeg,
+                        std::acos(std::clamp(data.xz / c, -1.0, 1.0)) * toDeg,
+                        std::acos(std::clamp(data.xy / b, -1.0, 1.0)) * toDeg};
   }
 
   // default styles
@@ -835,6 +1112,8 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   std::optional<double> dampingAlpha{};
   std::optional<double> styleCutOffVDW{};
   std::optional<double> styleCutOffCoulomb{};
+  std::optional<double> charmmInnerRadius{};
+  bool charmmForceSwitch = false;
   for (auto [style, numbers] : pairStyleNumbers)
   {
     if (style == "table" || numbers.empty()) continue;
@@ -848,6 +1127,19 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
     if (style.starts_with("coul"))
     {
       if (!styleCutOffCoulomb) styleCutOffCoulomb = numbers[0];
+    }
+    else if (style.starts_with("lj/charmm") && numbers.size() >= 2)
+    {
+      // lj/charmm/coul/...: inner and outer radius of the switching, then the Coulomb cutoff ('coul/long': one
+      // number; 'coul/charmm': its inner and outer radius). The cutoff is the outer radius; the inner one, where the
+      // switching starts, was taken for it, and a third number was dropped.
+      if (!styleCutOffVDW)
+      {
+        styleCutOffVDW = numbers[1];
+        charmmInnerRadius = numbers[0];
+        charmmForceSwitch = style.starts_with("lj/charmmfsw");
+      }
+      if (!styleCutOffCoulomb) styleCutOffCoulomb = numbers.size() > 2 ? numbers.back() : numbers[1];
     }
     else if (style.contains("coul"))
     {
@@ -864,6 +1156,22 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   if (!styleCutOffVDW && styleCutOffCoulomb) cutOffVDW = *styleCutOffCoulomb;
   forceField["CutOffVDW"] = cutOffVDW;
   forceField["CutOffCoulomb"] = cutOffCoulomb;
+  // The lj/charmm styles switch the Lennard-Jones interaction off between their inner and outer radius. The inner
+  // radius was read and dropped, and the pairs were truncated (or shifted) at the outer one, a step in the energy
+  // the deck does not have. 'lj/charmmfsw' is the CHARMM force switch, RASPA's 'force-switched'; the other
+  // lj/charmm styles switch the energy with the CHARMM polynomial in r^2, for which RASPA has the quintic switch
+  // of OpenMM and GROMACS over the same interval: the same range and end points, not the same curve in between.
+  if (charmmInnerRadius.has_value() && *charmmInnerRadius < cutOffVDW)
+  {
+    forceField["TruncationMethod"] = charmmForceSwitch ? "force-switched" : "switched";
+    forceField["SwitchingDistance"] = *charmmInnerRadius;
+    if (!charmmForceSwitch)
+      result.warnings.push_back(std::format(
+          "[LAMMPS reader] the lj/charmm switching between {} and {} A is read as RASPA's 'switched' truncation "
+          "over that interval, which is another switching polynomial: the energies inside the interval are not "
+          "those of the deck",
+          *charmmInnerRadius, cutOffVDW));
+  }
 
   std::string pairStyleName = script.pair.name;
   bool anyCharge = std::any_of(data.atoms.begin(), data.atoms.end(), [](const DataAtom &a) { return a.charge != 0.0; });
@@ -873,6 +1181,17 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
                                                                    [](const std::string &s) { return s.contains("coul"); });
   if (anyCharge && !coulomb)
     result.warnings.push_back("[LAMMPS reader] atoms carry charges but the pair style has no Coulomb part");
+  // Only a long-range Coulomb style (coul/long, coul/msm and their fused variants) solved by a kspace_style is an
+  // Ewald sum; a plain cut-off style (coul/cut, lj/cut/coul/cut, coul/debye, ...) is RASPA's direct 'Coulomb'.
+  const auto isLongRangeCoulomb = [](const std::string &s)
+  { return s.contains("coul/long") || s.contains("coul/msm"); };
+  bool longRangeCoulomb = script.pair.hybrid() ? std::any_of(script.pair.hybridStyles.begin(),
+                                                             script.pair.hybridStyles.end(), isLongRangeCoulomb)
+                                               : isLongRangeCoulomb(pairStyleName);
+  bool kspaceSolver = script.kspace.has_value() && *script.kspace != "none";
+  if (coulomb && anyCharge && longRangeCoulomb && !kspaceSolver)
+    result.warnings.push_back(
+        "[LAMMPS reader] long-range Coulomb pair style without a kspace_style: taken as an Ewald sum");
 
   forceField["PseudoAtoms"] = nlohmann::json::array();
   for (const PseudoAtomDefinition &definition : pseudoAtoms)
@@ -967,7 +1286,14 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
       }
       // a FIXED term holds a length or an angle and no energy: the energy units (eV under 'units metal') do not apply,
       // and scaling turned a 1.54 A bond into 35.5 A
-      if (term->type != "FIXED") scaleEnergies(*term, energyIndices, unitFactor);
+      // (the quartic form of bond_style class2 has three force constants, K2 K3 K4 at 0, 2 and 3: with the first
+      // alone, as for a harmonic bond, its cubic and quartic constants stayed in eV)
+      static constexpr std::array<std::size_t, 3> quarticEnergy{0, 2, 3};
+      if (term->type != "FIXED")
+      {
+        scaleEnergies(*term, term->type == "CFF_QUARTIC" ? std::span<const std::size_t>(quarticEnergy) : energyIndices,
+                      unitFactor);
+      }
       if (!term->note.empty()) result.warnings.push_back(std::format("[LAMMPS reader] {} type {}: {}", label, type, term->note));
       converted[type] = *term;
     }
@@ -1097,6 +1423,7 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
       {
         existing.count++;
         existing.firstAtomIds.push_back(data.atoms[atomIndices[0]].id);
+        existing.instances.push_back(atomIndices);
         found = true;
         break;
       }
@@ -1105,6 +1432,7 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
     {
       candidate.count = 1;
       candidate.firstAtomIds.push_back(data.atoms[atomIndices[0]].id);
+      candidate.instances.push_back(atomIndices);
       templates.push_back(std::move(candidate));
     }
   }
@@ -1112,6 +1440,49 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   // components
   double lj14 = script.specialLJ ? (*script.specialLJ)[2] : 0.0;
   double coul14 = script.specialCoulomb ? (*script.specialCoulomb)[2] : 0.0;
+  // 'dihedral_style charmm' computes the 1-4 pairs itself, each dihedral with the weight of its fourth coefficient,
+  // and the deck sets the 1-4 special_bonds factors to zero for it ('special_bonds charmm'): read as they stand,
+  // every 1-4 interaction was gone. One weight for all dihedrals that have one (those of weight zero share their
+  // 1-4 pair with another dihedral) is the 1-4 scaling of RASPA.
+  if (lj14 == 0.0 && coul14 == 0.0)
+  {
+    std::optional<double> weight{};
+    bool uniform = true;
+    for (const auto &[type, line] : data.dihedralCoefficients)
+    {
+      const std::string style = styleFor(script.dihedral, line);
+      if (!style.starts_with("charmm") || line.values.size() < 4 || line.values[3] == 0.0) continue;
+      if (weight.has_value() && weight.value() != line.values[3]) uniform = false;
+      if (!weight.has_value()) weight = line.values[3];
+    }
+    if (weight.has_value() && uniform)
+    {
+      lj14 = weight.value();
+      const bool charmmCoulomb =
+          script.pair.name.starts_with("lj/charmm") ||
+          std::ranges::any_of(script.pair.hybridStyles, [](const std::string &s) { return s.starts_with("lj/charmm"); });
+      if (charmmCoulomb) coul14 = weight.value();
+    }
+    else if (weight.has_value())
+    {
+      result.warnings.push_back(
+          "[LAMMPS reader] the charmm dihedrals carry different 1-4 weights, which one 1-4 scaling cannot "
+          "represent; the 1-4 interactions are left out");
+    }
+    if (weight.has_value() && uniform)
+    {
+      for (const auto &[type, line] : data.pairCoefficients)
+      {
+        if (line.values.size() >= 4 && (line.values[2] != line.values[0] || line.values[3] != line.values[1]))
+        {
+          result.warnings.push_back(
+              "[LAMMPS reader] special 1-4 Lennard-Jones parameters (eps14, sigma14) are not represented; the 1-4 "
+              "pairs use the regular parameters");
+          break;
+        }
+      }
+    }
+  }
   if ((script.specialLJ && ((*script.specialLJ)[0] != 0.0 || (*script.specialLJ)[1] != 0.0)) ||
       (script.specialCoulomb && ((*script.specialCoulomb)[0] != 0.0 || (*script.specialCoulomb)[1] != 0.0)))
     result.warnings.push_back(
@@ -1176,6 +1547,18 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
       return term;
     };
 
+    // 'fix shake' constrains a bond by its type, or by the type or the mass of either of its atoms (LAMMPS matches
+    // a mass to within 0.1), and an angle by its type when its two bonds are constrained. The constrained length
+    // and angle are the equilibrium values of the harmonic term, as in LAMMPS, or else those of the geometry.
+    std::set<std::pair<std::size_t, std::size_t>> shakenBonds;
+    const auto shakenAtom = [&](std::size_t local)
+    {
+      const std::size_t type = pseudoAtoms[tpl.pseudoAtomIndex[local]].type;
+      if (script.shake->atomTypes.contains(type)) return true;
+      if (!data.masses.contains(type)) return false;
+      return std::ranges::any_of(script.shake->masses,
+                                 [&](double mass) { return std::abs(mass - data.masses.at(type)) <= 0.1; });
+    };
     if (!tpl.bonds.empty())
     {
       definition["Connectivity"] = nlohmann::json::array();
@@ -1184,8 +1567,19 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
       {
         definition["Connectivity"].push_back({bond[0], bond[1]});
         auto it = bondTerms.find(bond[2]);
-        if (it == bondTerms.end()) continue;
         const std::array<double, 3> r = separation(bond[0], bond[1]);
+        if (script.shake &&
+            (script.shake->bondTypes.contains(bond[2]) || shakenAtom(bond[0]) || shakenAtom(bond[1])))
+        {
+          const bool harmonic = it != bondTerms.end() && it->second.type == "HARMONIC" && it->second.parameters.size() > 1;
+          const bool fixed = it != bondTerms.end() && it->second.type == "FIXED" && !it->second.parameters.empty();
+          const double length =
+              harmonic ? it->second.parameters[1] : fixed ? it->second.parameters[0] : std::sqrt(dot(r, r));
+          definition["Bonds"].push_back({{bond[0], bond[1]}, "FIXED", {length}});
+          shakenBonds.insert(std::minmax(bond[0], bond[1]));
+          continue;
+        }
+        if (it == bondTerms.end()) continue;
         const RaspaTerm term = fixedReference(it->second, std::sqrt(dot(r, r)));
         definition["Bonds"].push_back({{bond[0], bond[1]}, term.type, term.parameters});
       }
@@ -1212,6 +1606,24 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
           continue;
         }
         const std::array<double, 3> u = separation(angle[1], angle[0]), v = separation(angle[1], angle[2]);
+        if (script.shake && script.shake->angleTypes.contains(angle[3]))
+        {
+          if (shakenBonds.contains(std::minmax(angle[0], angle[1])) &&
+              shakenBonds.contains(std::minmax(angle[1], angle[2])))
+          {
+            const bool harmonic = it->second.type == "HARMONIC" && it->second.parameters.size() > 1;
+            const bool fixed = it->second.type == "FIXED" && !it->second.parameters.empty();
+            const double theta =
+                harmonic ? it->second.parameters[1]
+                         : fixed ? it->second.parameters[0]
+                                 : degrees * std::acos(std::clamp(dot(u, v) / std::sqrt(dot(u, u) * dot(v, v)), -1.0, 1.0));
+            definition["Bends"].push_back({{angle[0], angle[1], angle[2]}, "FIXED", {theta}});
+            continue;
+          }
+          result.warnings.push_back(std::format(
+              "[LAMMPS reader] fix shake: angle {}-{}-{} of type {} is not constrained, its two bonds are not both",
+              angle[0], angle[1], angle[2], angle[3]));
+        }
         const RaspaTerm term =
             fixedReference(it->second, degrees * std::acos(std::clamp(dot(u, v) / std::sqrt(dot(u, u) * dot(v, v)),
                                                                       -1.0, 1.0)));
@@ -1222,26 +1634,63 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
     {
       // RASPA takes one torsion per quadruple: the terms of a multi-term LAMMPS dihedral (several dihedral types on
       // one quadruple, as CHARMM/AMBER files write them) are summed into one cosine series c_0 + sum_n c_n cos(n phi)
-      // (TRAPPE_EXTENDED, n <= 4) when every term is one (TRAPPE_EXTENDED, or CVFF with a phase of 0 or 180 degrees)
-      auto cosineSeries = [](const RaspaTerm &term) -> std::optional<std::array<double, 5>>
+      // (TRAPPE_EXTENDED for n <= 4, POLYNOMIAL for n = 5) for the terms that are one (TRAPPE_EXTENDED, POLYNOMIAL,
+      // or CVFF with n = 0, or n <= 5 and a phase of 0 or 180 degrees). The other terms (a general phase, n >= 6)
+      // are kept as improper torsions on the same four atoms, which RASPA evaluates as additional torsions.
+      auto cosineSeries = [](const RaspaTerm &term) -> std::optional<std::array<double, 6>>
       {
-        std::array<double, 5> c{};
+        std::array<double, 6> c{};
         if (term.type == "TRAPPE_EXTENDED")
         {
           for (std::size_t n = 0; n < 5 && n < term.parameters.size(); ++n) c[n] = term.parameters[n];
+          return c;
+        }
+        if (term.type == "POLYNOMIAL" && term.parameters.size() <= 6)
+        {
+          // sum_k p_k cos^k(phi), with cos^k(phi) expanded in cos(n phi)
+          static constexpr std::array<std::array<double, 6>, 6> powerToCosine{{{1.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+                                                                              {0.0, 1.0, 0.0, 0.0, 0.0, 0.0},
+                                                                              {0.5, 0.0, 0.5, 0.0, 0.0, 0.0},
+                                                                              {0.0, 0.75, 0.0, 0.25, 0.0, 0.0},
+                                                                              {0.375, 0.0, 0.5, 0.0, 0.125, 0.0},
+                                                                              {0.0, 0.625, 0.0, 0.3125, 0.0, 0.0625}}};
+          for (std::size_t k = 0; k < term.parameters.size(); ++k)
+            for (std::size_t n = 0; n < 6; ++n) c[n] += term.parameters[k] * powerToCosine[k][n];
           return c;
         }
         if (term.type == "CVFF" && term.parameters.size() >= 3)
         {
           const long n = std::lround(term.parameters[1]);
           const double phase = std::remainder(term.parameters[2], 360.0);
-          if (n < 1 || n > 4 || std::abs(term.parameters[1] - static_cast<double>(n)) > 1e-9) return std::nullopt;
+          if (n < 0 || n > 5 || std::abs(term.parameters[1] - static_cast<double>(n)) > 1e-9) return std::nullopt;
+          if (n == 0)
+          {
+            // K [1 + cos(-d)] is a constant for any phase
+            c[0] = term.parameters[0] * (1.0 + std::cos(phase * std::numbers::pi / 180.0));
+            return c;
+          }
           if (std::abs(phase) > 1e-9 && std::abs(std::abs(phase) - 180.0) > 1e-9) return std::nullopt;
           c[0] = term.parameters[0];
           c[static_cast<std::size_t>(n)] = std::abs(phase) < 1e-9 ? term.parameters[0] : -term.parameters[0];
           return c;
         }
         return std::nullopt;
+      };
+      // c_0 + sum_n c_n cos(n phi) as a RASPA torsion: TRAPPE_EXTENDED up to n = 4, else the polynomial
+      // sum_k p_k cos^k(phi) through the Chebyshev polynomials cos(n phi) = T_n(cos phi)
+      auto seriesTerm = [](const std::array<double, 6> &c) -> RaspaTerm
+      {
+        if (c[5] == 0.0) return RaspaTerm{"TRAPPE_EXTENDED", std::vector<double>(c.begin(), c.begin() + 5)};
+        static constexpr std::array<std::array<double, 6>, 6> chebyshev{{{1.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+                                                                         {0.0, 1.0, 0.0, 0.0, 0.0, 0.0},
+                                                                         {-1.0, 0.0, 2.0, 0.0, 0.0, 0.0},
+                                                                         {0.0, -3.0, 0.0, 4.0, 0.0, 0.0},
+                                                                         {1.0, 0.0, -8.0, 0.0, 8.0, 0.0},
+                                                                         {0.0, 5.0, 0.0, -20.0, 0.0, 16.0}}};
+        std::vector<double> p(6, 0.0);
+        for (std::size_t n = 0; n < 6; ++n)
+          for (std::size_t k = 0; k < 6; ++k) p[k] += c[n] * chebyshev[n][k];
+        return RaspaTerm{"POLYNOMIAL", p};
       };
       std::map<std::array<std::size_t, 4>, std::vector<RaspaTerm>> termsOfQuadruple;
       std::vector<std::array<std::size_t, 4>> quadruples;
@@ -1260,27 +1709,50 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
         RaspaTerm term = terms.front();
         if (terms.size() > 1)
         {
-          std::array<double, 5> sum{};
-          bool summable = true;
+          const bool anyFixed = std::ranges::any_of(terms, [](const RaspaTerm &part) { return part.type == "FIXED"; });
+          std::array<double, 6> sum{};
+          std::size_t numberOfSummed = 0;
+          std::vector<RaspaTerm> others{};
           for (const RaspaTerm &part : terms)
           {
-            std::optional<std::array<double, 5>> c = cosineSeries(part);
+            std::optional<std::array<double, 6>> c = anyFixed ? std::nullopt : cosineSeries(part);
             if (!c)
             {
-              summable = false;
-              break;
+              others.push_back(part);
+              continue;
             }
-            for (std::size_t n = 0; n < 5; ++n) sum[n] += (*c)[n];
+            for (std::size_t n = 0; n < 6; ++n) sum[n] += (*c)[n];
+            ++numberOfSummed;
           }
-          if (summable)
+          if (anyFixed)
           {
-            term = RaspaTerm{"TRAPPE_EXTENDED", std::vector<double>(sum.begin(), sum.end())};
+            term = *std::ranges::find_if(terms, [](const RaspaTerm &part) { return part.type == "FIXED"; });
+            result.warnings.push_back(std::format(
+                "[LAMMPS reader] dihedral {}-{}-{}-{}: fixed dihedral with {} terms; only the constraint is kept",
+                quadruple[0], quadruple[1], quadruple[2], quadruple[3], terms.size()));
           }
           else
           {
-            result.warnings.push_back(std::format(
-                "[LAMMPS reader] dihedral {}-{}-{}-{}: {} terms that do not sum to one cosine series; the first is kept",
-                quadruple[0], quadruple[1], quadruple[2], quadruple[3], terms.size()));
+            if (numberOfSummed > 0)
+            {
+              term = seriesTerm(sum);
+            }
+            else
+            {
+              term = others.front();
+              others.erase(others.begin());
+            }
+            if (!others.empty())
+            {
+              if (!definition.contains("ImproperTorsions")) definition["ImproperTorsions"] = nlohmann::json::array();
+              for (const RaspaTerm &other : others)
+                definition["ImproperTorsions"].push_back(
+                    {{quadruple[0], quadruple[1], quadruple[2], quadruple[3]}, other.type, other.parameters});
+              result.warnings.push_back(std::format(
+                  "[LAMMPS reader] dihedral {}-{}-{}-{}: {} term(s) that are not one cosine series kept as improper "
+                  "torsions on the same atoms",
+                  quadruple[0], quadruple[1], quadruple[2], quadruple[3], others.size()));
+            }
           }
         }
         // IUPAC: the angle between the planes (a, b, c) and (b, c, d), positive clockwise looking along b -> c
@@ -1294,13 +1766,119 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
             {{quadruple[0], quadruple[1], quadruple[2], quadruple[3]}, term.type, term.parameters});
       }
     }
+    // The component reader asks a potential of every bend and torsion of the bond graph; LAMMPS has none for an
+    // angle or dihedral the file leaves out, which is no force at all. Those get a potential without energy (left
+    // out, the component of the file was refused).
+    if (!tpl.bonds.empty())
+    {
+      std::vector<std::set<std::size_t>> neighbours(tpl.pseudoAtomIndex.size());
+      for (const std::array<std::size_t, 3> &bond : tpl.bonds)
+      {
+        neighbours[bond[0]].insert(bond[1]);
+        neighbours[bond[1]].insert(bond[0]);
+      }
+      const auto defined = [&](const char *key)
+      {
+        std::set<std::vector<std::size_t>> listed;
+        if (definition.contains(key))
+        {
+          for (const auto &item : definition[key])
+          {
+            std::vector<std::size_t> ids = item[0].get<std::vector<std::size_t>>();
+            listed.insert(ids);
+            std::ranges::reverse(ids);
+            listed.insert(ids);
+          }
+        }
+        return listed;
+      };
+      const std::set<std::vector<std::size_t>> bends = defined("Bends");
+      for (std::size_t b = 0; b < neighbours.size(); ++b)
+      {
+        for (std::size_t a : neighbours[b])
+        {
+          for (std::size_t c : neighbours[b])
+          {
+            if (a >= c || bends.contains({a, b, c})) continue;
+            if (!definition.contains("Bends")) definition["Bends"] = nlohmann::json::array();
+            definition["Bends"].push_back({{a, b, c}, "HARMONIC", {0.0, 0.0}});
+          }
+        }
+      }
+      const std::set<std::vector<std::size_t>> torsions = defined("Torsions");
+      for (const std::array<std::size_t, 3> &bond : tpl.bonds)
+      {
+        const std::size_t b = bond[0], c = bond[1];
+        for (std::size_t a : neighbours[b])
+        {
+          for (std::size_t d : neighbours[c])
+          {
+            if (a == c || d == b || a == d || torsions.contains({a, b, c, d})) continue;
+            if (!definition.contains("Torsions")) definition["Torsions"] = nlohmann::json::array();
+            definition["Torsions"].push_back({{a, b, c, d}, "THREE_COSINE", {0.0, 0.0, 0.0}});
+          }
+        }
+      }
+    }
     if (!tpl.bonds.empty())
     {
       if (lj14 != 0.0) definition["Intra14VanDerWaalsScalingValue"] = lj14;
       if (coul14 != 0.0) definition["Intra14ChargeChargeScalingValue"] = coul14;
     }
     component.definition = definition;
+    // The configuration of the data file: the positions of the atoms of every molecule of the component, molecule
+    // after molecule in the atom order of the template, each molecule in one piece, relative to the origin of the
+    // box. It is what the simulation starts from ('RestartFileName').
+    nlohmann::json positions = nlohmann::json::array();
+    for (const std::vector<std::size_t> &instance : tpl.instances)
+    {
+      for (const std::size_t atom : instance)
+      {
+        positions.push_back({result.positions[atom][0] - data.low[0], result.positions[atom][1] - data.low[1],
+                             result.positions[atom][2] - data.low[2]});
+      }
+    }
+    result.configuration[component.name] = std::move(positions);
+
     result.components.push_back(component);
+  }
+
+  // The velocities of the data file, in the same order, next to the positions: molecular dynamics starts from
+  // them. LAMMPS 'real' units have Angstrom per femtosecond, 'metal' units Angstrom per picosecond, as RASPA.
+  if (!data.velocities.empty())
+  {
+    const bool complete = std::ranges::all_of(
+        data.atoms, [&](const DataAtom &atom) { return data.velocities.contains(atom.id); });
+    if (script.createsVelocities)
+    {
+      result.warnings.push_back(
+          "[LAMMPS reader] the script draws new velocities ('velocity ... create'): those of the data file are not "
+          "carried over, molecular dynamics draws them at the temperature of the run");
+    }
+    else if (!complete)
+    {
+      result.warnings.push_back(
+          "[LAMMPS reader] the 'Velocities' section does not list every atom: the velocities are not carried over");
+    }
+    else
+    {
+      const double perPicosecond = script.units == "metal" ? 1.0 : 1.0e3;
+      nlohmann::json velocities = nlohmann::json::object();
+      for (std::size_t c = 0; c < templates.size(); ++c)
+      {
+        nlohmann::json list = nlohmann::json::array();
+        for (const std::vector<std::size_t> &instance : templates[c].instances)
+        {
+          for (const std::size_t atom : instance)
+          {
+            const std::array<double, 3> &v = data.velocities.at(data.atoms[atom].id);
+            list.push_back({v[0] * perPicosecond, v[1] * perPicosecond, v[2] * perPicosecond});
+          }
+        }
+        velocities[result.components[c].name] = std::move(list);
+      }
+      result.configuration["Velocities"] = std::move(velocities);
+    }
   }
 
   // simulation skeleton
@@ -1315,16 +1893,86 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
   system["BoxLengths"] = result.boxLengths;
   if (data.triclinic) system["BoxAngles"] = result.boxAngles;
   system["ExternalTemperature"] = 300.0;
+  system["RestartFileName"] = "initial_configuration";
   system["ChargeMethod"] = !(coulomb && anyCharge) ? "None"
                            : wolf                  ? "Wolf"
                            : dampedShiftedForce    ? "DampedShiftedForce"
-                                                   : "Ewald";
+                           : longRangeCoulomb || kspaceSolver ? "Ewald"
+                                                              : "Coulomb";
   if (dampingAlpha && coulomb && anyCharge)
   {
     // the damping parameter of Wolf and DSF is the Ewald alpha of the force field
     result.forceField["EwaldParameters"] = nlohmann::json::array({*dampingAlpha, 1, 1, 1});
   }
-  if (script.kspaceAccuracy && coulomb && anyCharge) result.forceField["EwaldPrecision"] = *script.kspaceAccuracy;
+  if (script.kspaceAccuracy && coulomb && anyCharge && !wolf && !dampedShiftedForce &&
+      (longRangeCoulomb || kspaceSolver))
+    result.forceField["EwaldPrecision"] = *script.kspaceAccuracy;
+  // The run of the script: molecular dynamics in the ensemble of its integrating fix. LAMMPS 'real' units have
+  // femtoseconds and atmospheres, 'metal' units picoseconds and bar; RASPA takes picoseconds and Pascal.
+  const InputScript::Dynamics &dynamics = script.dynamics;
+  if (!dynamics.integrator.empty())
+  {
+    const bool metal = script.units == "metal";
+    const double picoseconds = metal ? 1.0 : 1.0e-3;
+    const double pascal = metal ? 1.0e5 : 101325.0;
+    const bool langevin = dynamics.langevinTemperature.has_value();
+
+    simulation["SimulationType"] = "MolecularDynamics";
+    simulation["PrintEvery"] = 1000;
+    if (!dynamics.runs.empty())
+    {
+      // the last run is the production, those before it the equilibration
+      simulation["NumberOfProductionCycles"] = dynamics.runs.back();
+      simulation["NumberOfEquilibrationCycles"] =
+          std::accumulate(dynamics.runs.begin(), dynamics.runs.end() - 1, std::size_t{0});
+    }
+    system["TimeStep"] = dynamics.timeStep.value_or(metal ? 0.001 : 1.0) * picoseconds;
+
+    if (dynamics.integrator == "nve")
+    {
+      system["Ensemble"] = langevin ? "NVT" : "NVE";
+    }
+    else
+    {
+      system["Ensemble"] = dynamics.integrator == "nvt" ? "NVT" : dynamics.flexibleCell ? "NPTPR" : "NPT";
+      if (dynamics.temperature) system["ExternalTemperature"] = *dynamics.temperature;
+      if (dynamics.temperatureDamping)
+        system["TimeScaleParameterThermostat"] = *dynamics.temperatureDamping * picoseconds;
+      if (dynamics.thermostatChain) system["ThermostatChainLength"] = *dynamics.thermostatChain;
+      if (dynamics.integrator == "npt")
+      {
+        if (dynamics.pressure) system["ExternalPressure"] = *dynamics.pressure * pascal;
+        if (dynamics.pressureDamping) system["TimeScaleParameterBarostat"] = *dynamics.pressureDamping * picoseconds;
+        if (dynamics.barostatChain) system["BarostatChainLength"] = *dynamics.barostatChain;
+        if (dynamics.flexibleCell)
+        {
+          result.warnings.push_back(
+              "[LAMMPS reader] fix npt with aniso, tri or separate x, y, z is converted to the flexible cell of "
+              "'NPTPR': check the cell degrees of freedom it should have");
+        }
+      }
+      if (langevin)
+      {
+        result.warnings.push_back(std::format(
+            "[LAMMPS reader] fix langevin next to fix {}: the Langevin thermostat replaces the Nose-Hoover chain "
+            "of the particles",
+            dynamics.integrator));
+      }
+    }
+    if (langevin)
+    {
+      // the 'damp' of fix langevin is the time over which a velocity is forgotten: the inverse of the friction
+      system["Thermostat"] = "Langevin";
+      system["ExternalTemperature"] = *dynamics.langevinTemperature;
+      if (*dynamics.langevinDamping > 0.0)
+        system["LangevinFriction"] = 1.0 / (*dynamics.langevinDamping * picoseconds);
+    }
+  }
+  else if (dynamics.langevinTemperature.has_value())
+  {
+    result.warnings.push_back(
+        "[LAMMPS reader] fix langevin without a fix that integrates (nve, nvt, npt): no dynamics is converted");
+  }
   simulation["Systems"] = nlohmann::json::array({system});
   simulation["Components"] = nlohmann::json::array();
   for (const ReadComponent &component : result.components)
@@ -1334,7 +1982,17 @@ ReadResult readDataFile(const std::filesystem::path &dataFile, const std::option
     entry["TranslationProbability"] = 1.0;
     entry["RotationProbability"] = 1.0;
     if (component.definition.contains("Bonds")) entry["ReinsertionProbability"] = 0.5;
-    entry["CreateNumberOfMolecules"] = component.count;
+    // the molecules are those of the data file, read from the configuration: none are created next to them
+    entry["CreateNumberOfMolecules"] = 0;
+    if (script.shake)
+    {
+      const bool constrained = component.definition.contains("Bonds") &&
+                               std::ranges::any_of(component.definition["Bonds"],
+                                                   [](const nlohmann::json &bond) { return bond[1] == "FIXED"; });
+      if (constrained && script.shake->tolerance > 0.0) entry["ConstraintTolerance"] = script.shake->tolerance;
+      if (constrained && script.shake->iterations > 0)
+        entry["ConstraintMaximumIterations"] = script.shake->iterations;
+    }
     simulation["Components"].push_back(entry);
   }
   result.simulation = simulation;
@@ -1357,6 +2015,10 @@ void writeRaspaInput(const ReadResult &result, const std::filesystem::path &dire
   {
     std::ofstream file(directory / "simulation.json");
     file << result.simulation.dump(2) << '\n';
+  }
+  {
+    std::ofstream file(directory / "initial_configuration.json");
+    file << result.configuration.dump() << '\n';
   }
   if (!result.warnings.empty())
   {

@@ -62,4 +62,9 @@ bool withinCaptureRadius(const System &system, const CrossLinkSite &a, const Cro
 /// configuration; the links may share excluded pairs with each other and with the other links of the table.
 RunningEnergy linkChangeEnergy(const System &system, std::span<const CrossLink> removed,
                                std::span<const CrossLink> added);
+
+/// Whether the same replacement leaves a pair above the overlap criterion of the force field that no link excludes
+/// any more. Such a state is one no coordinate move enters (they reject at the wall) and a regrowth cannot retrace,
+/// so a topology move may not enter it either.
+bool linkChangeOverlaps(const System &system, std::span<const CrossLink> removed, std::span<const CrossLink> added);
 }  // namespace MC_Moves::CrossLinkCommon

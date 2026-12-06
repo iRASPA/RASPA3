@@ -67,9 +67,11 @@ void inTemporaryDirectory(F&& body)
 }
 }  // namespace
 
-// The insertions of a flexible molecule sample the activity beta f / Z_intra(beta): the swap of configurations between
-// temperatures does not know Z_intra, so an open ensemble with a flexible molecule is refused (a rigid one is not).
-TEST(driver_property_fixes, parallel_tempering_refuses_an_open_ensemble_of_flexible_molecules)
+// The insertions of a flexible molecule sample the activity beta f / Z_intra(beta). Across temperatures the ratio of
+// the two Z_intra is computed when the replicas are made ('Preparation::prepareIdealGasReferences'); for the scaled
+// Hamiltonians of solute tempering it is not known, and an open ensemble with a flexible molecule is refused there
+// (a rigid one is not).
+TEST(driver_property_fixes, solute_tempering_refuses_an_open_ensemble_of_flexible_molecules)
 {
   const ForceField forceField = makeZeroForceField();
   for (const bool flexible : {false, true})
@@ -79,7 +81,8 @@ TEST(driver_property_fixes, parallel_tempering_refuses_an_open_ensemble_of_flexi
     component.mc_moves_probabilities.setProbability(Move::Types::Swap, 1.0);
     const System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {component}, {}, {0},
                         5);
-    EXPECT_EQ(MC_Moves::parallelTemperingUnsupportedReason(system, false).has_value(), flexible);
+    EXPECT_FALSE(MC_Moves::parallelTemperingUnsupportedReason(system, false).has_value());
+    EXPECT_EQ(MC_Moves::parallelTemperingUnsupportedReason(system, true).has_value(), flexible);
   }
 }
 
@@ -278,6 +281,19 @@ TEST(driver_property_fixes, energy_histogram_prints_its_range_in_kelvin)
   const std::size_t position = settings.find("valueRange: (");
   ASSERT_NE(position, std::string::npos);
   EXPECT_NEAR(std::stod(settings.substr(position + 13)), -1000.0, 1e-9);
+}
+
+// The bins are returned in the unit the range was given in (they were in internal energy units), and a histogram
+// without bins is refused.
+TEST(driver_property_fixes, energy_histogram_returns_its_bins_in_kelvin)
+{
+  const PropertyEnergyHistogram histogram(1, 10, {-1000.0, 500.0}, 1, std::nullopt);
+  const std::vector<double> bins = histogram.bins();
+  ASSERT_EQ(bins.size(), 10uz);
+  EXPECT_NEAR(bins.front(), -1000.0, 1e-9);
+  EXPECT_NEAR(bins[1] - bins[0], 150.0, 1e-9);
+  EXPECT_NEAR(std::get<0>(histogram.result()).back(), 350.0, 1e-9);
+  EXPECT_THROW(PropertyEnergyHistogram(1, 0, {-1000.0, 500.0}, 1, std::nullopt), std::invalid_argument);
 }
 
 // Out-of-range indices are refused (they aliased the next row of channels or read past the averages).

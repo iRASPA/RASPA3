@@ -41,6 +41,21 @@ struct MBXGrandBlockClock
   double oldInduction{};
   // Derived from a full endpoint calculation. Rebuilt on demand after a checkpoint.
   std::optional<double> retainedInduction;
+
+  struct WasteRecycling
+  {
+    bool enabled{};
+    std::size_t samples{};
+    double meanLoading{}, meanPotentialEnergy{};
+
+    void observe(double alpha, std::size_t oldN, std::size_t trialN, double oldEnergy, double trialEnergy)
+    {
+      const double weight = 1.0 / static_cast<double>(++samples);
+      const double loading = std::lerp(static_cast<double>(oldN), static_cast<double>(trialN), alpha);
+      meanLoading = std::lerp(meanLoading, loading, weight);
+      meanPotentialEnergy = std::lerp(meanPotentialEnergy, std::lerp(oldEnergy, trialEnergy, alpha), weight);
+    }
+  } wasteRecycling;
 };
 
 
@@ -105,7 +120,7 @@ export struct MonteCarlo
   MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
-  std::uint64_t versionNumber{6};  ///< Upstream layout with complete fixed-move MBX blocks.
+  std::uint64_t versionNumber{7};  ///< Upstream layout with complete fixed-move MBX blocks.
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.

@@ -17,6 +17,8 @@ import skelement;
 SampleMovie::SampleMovie(std::size_t systemId, std::size_t sampleEvery, bool restrictToBox, std::optional<std::string> tag) : 
                          sampleEvery(sampleEvery), restrictToBox(restrictToBox), tag(tag)
 {
+  // an interval of zero is a division by zero at the first frame
+  if (sampleEvery == 0uz) throw std::runtime_error("SampleMovie: the sampling interval must be at least 1\n");
   // the file is started afresh with the first frame (see 'update'), not here: a run resumed from a binary restart
   // constructs the writer before the restart is read, and truncating here wiped the frames recorded so far
   std::filesystem::create_directory("movies");
@@ -40,6 +42,16 @@ void SampleMovie::update(const ForceField &forceField, std::size_t systemId, con
                simulationBox.lengthB, simulationBox.lengthC, simulationBox.angleAlpha * 180.0 / std::numbers::pi,
                simulationBox.angleBeta * 180.0 / std::numbers::pi, simulationBox.angleGamma * 180.0 / std::numbers::pi);
 
+    // an atomic number past the table of elements (a pseudo-atom given a wrong one) is written without a symbol
+    const auto chemicalSymbol = [](std::size_t atomicNumber) -> std::string
+    {
+      return atomicNumber < PredefinedElements::predefinedElements.size()
+                 ? PredefinedElements::predefinedElements[atomicNumber]._chemicalSymbol
+                 : std::string{};
+    };
+    // the serial number has five columns: it wraps around past 99999, as is the custom for large PDB files
+    const auto pdbSerial = [](std::size_t serial) { return serial % 100000uz; };
+
     std::size_t serialNumber{1};
     for (const Atom &atom : frameworkAtoms)
     {
@@ -50,13 +62,14 @@ void SampleMovie::update(const ForceField &forceField, std::size_t systemId, con
       }
       std::size_t atomicNumber = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].atomicNumber;
       std::string name = std::format("{:<4}", forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].name);
-      std::string chemicalElement = PredefinedElements::predefinedElements[atomicNumber]._chemicalSymbol;
+      std::string chemicalElement = chemicalSymbol(atomicNumber);
       bool print_to_output = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].printToPDB;
       if (print_to_output)
       {
         std::print(stream,
                    "ATOM  {:>5} {:4}{:1}{:>3} {:1}{:>4}{:1}   {:8.3f}{:8.3f}{:8.3f}{:6.2f}{:6.2f}      {:<4}{:>2}\n",
-                   serialNumber, name.substr(0, 4), ' ', " ", ' ', 0, ' ', position.x, position.y, position.z, 1.0,
+                   pdbSerial(serialNumber), name.substr(0, 4), ' ', " ", ' ', 0, ' ', position.x, position.y,
+                   position.z, 1.0,
                    0.0, ' ', chemicalElement);
         ++serialNumber;
       }
@@ -69,7 +82,12 @@ void SampleMovie::update(const ForceField &forceField, std::size_t systemId, con
 
       for (std::size_t m = 0; m != numberOfMoleculesPerComponent[l]; ++m)
       {
-        std::span<Atom> span = std::span(&moleculeAtomPositions[index], size);
+        // '&moleculeAtomPositions[index]' was formed past the end for a molecule of no atoms or a short span
+        if (index + size > moleculeAtomPositions.size())
+        {
+          throw std::runtime_error("SampleMovie: fewer atoms than the molecules of the components hold\n");
+        }
+        std::span<Atom> span = moleculeAtomPositions.subspan(index, size);
 
         double3 shift_to_unit_box{};
         if(restrictToBox)
@@ -86,14 +104,19 @@ void SampleMovie::update(const ForceField &forceField, std::size_t systemId, con
           double3 position = atom.position - shift_to_unit_box;
           std::size_t atomicNumber = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].atomicNumber;
           std::string name = std::format("{:<4}", forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].name);
-          std::string chemicalElement = PredefinedElements::predefinedElements[atomicNumber]._chemicalSymbol;
+          std::string chemicalElement = chemicalSymbol(atomicNumber);
           bool print_to_output = forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].printToPDB;
           if(print_to_output)
           {
+            // The occupancy of an atom of a fractional molecule is its coupling to the system. Such a molecule was
+            // written as any other, and one that is switched off sits where it pleases, inside the framework or on
+            // top of another molecule, with nothing in the frame to tell it apart.
+            const double occupancy = atom.isFractional ? std::clamp(atom.scalingVDW, 0.0, 1.0) : 1.0;
             std::print(stream,
                        "ATOM  {:>5} {:4}{:1}{:>3} {:1}{:>4}{:1}   {:8.3f}{:8.3f}{:8.3f}{:6.2f}{:6.2f}      {:<4}{:>2}\n",
-                       serialNumber, name.substr(0, 4), ' ', " ", ' ', 0, ' ', position.x, position.y, position.z,
-                       1.0, 0.0, ' ', chemicalElement);
+                       pdbSerial(serialNumber), name.substr(0, 4), ' ', " ", ' ', 0, ' ', position.x, position.y,
+                       position.z,
+                       occupancy, 0.0, ' ', chemicalElement);
             ++serialNumber;
           }
         }
@@ -127,7 +150,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Sample
   archive << m.versionNumber;
 
   archive << m.sampleEvery;
-  // version 2: the file name and the frame numbering continue where the interrupted run left off
+  // the file name and the frame numbering continue where the interrupted run left off
   archive << m.restrictToBox;
   archive << m.tag;
   archive << m.modelNumber;
@@ -143,7 +166,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, SampleMovie 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > m.versionNumber)
+  if (versionNumber > m.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'SampleMovie' at line {} in file {}\n",
@@ -151,12 +174,9 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, SampleMovie 
   }
 
   archive >> m.sampleEvery;
-  if (versionNumber >= 2)
-  {
-    archive >> m.restrictToBox;
-    archive >> m.tag;
-    archive >> m.modelNumber;
-  }
+  archive >> m.restrictToBox;
+  archive >> m.tag;
+  archive >> m.modelNumber;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

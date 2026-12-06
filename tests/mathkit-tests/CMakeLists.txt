@@ -5,12 +5,14 @@ add_executable(unit_tests_mathkit
   float4x4.cpp
   free_operators.cpp
   int3.cpp
+  int128.cpp
   marchingcubes.cpp
   polint.cpp
   symmetric_eigensolver.cpp
   symmetric_matrix_layout.cpp
   random.cpp
   random_archive.cpp
+  special_functions.cpp
   main.cpp)
 
 raspa_target_link_libraries(unit_tests_mathkit)

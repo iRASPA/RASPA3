@@ -23,6 +23,15 @@ import interactions_ewald;
 import interactions_external_field;
 import interactions_external_field_grid;
 
+// The test statistics are ratios of sums that are zero for a neutral atom on the Coulomb grid, a dummy site without
+// van der Waals interactions or no test points: no error rather than 0 / 0. And the Boltzmann weight of a strongly
+// attractive point is bounded: exp(-beta U) overflowed past -beta U = 709.78.
+static double gridTestRatio(double numerator, double denominator)
+{
+  return denominator > 0.0 ? numerator / denominator : 0.0;
+}
+static double gridTestBoltzmannWeight(double exponent) { return std::exp(std::min(exponent, 700.0)); }
+
 // System interpolation grids: external-field and framework energy grid setup/validation.
 
 void System::createExternalFieldInterpolationGrid(std::ostream& stream, std::size_t systemId)
@@ -157,7 +166,7 @@ void System::createExternalFieldInterpolationGrid(std::ostream& stream, std::siz
             break;
           }
 
-          double boltzmann_weight_value = std::exp(-beta * analytical_energy * Units::KelvinToEnergy);
+          double boltzmann_weight_value = gridTestBoltzmannWeight(-beta * analytical_energy * Units::KelvinToEnergy);
           double difference = analytical_energy - interpolated_energy;
 
           summed_errors += std::fabs(difference);
@@ -172,10 +181,9 @@ void System::createExternalFieldInterpolationGrid(std::ostream& stream, std::siz
         std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
         std::print(stream, "(Using {} points for testing)\n\n", numberOfGridTestPoints);
 
-        std::print(stream, "Absolute error energy:                  {}\n\n", summed_errors / count);
+        std::print(stream, "Absolute error energy:                  {}\n\n", gridTestRatio(summed_errors, count));
         std::print(stream, "Boltzmann weighted error energy:        {}\n\n",
-                          std::sqrt(boltzmann_weighted_difference_squared_summed / 
-                                    boltzmann_weighted_full_squared_summed));
+                          std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed, boltzmann_weighted_full_squared_summed)));
       }
     }
   }
@@ -203,6 +211,19 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
       std::print(stream,
                  "Framework interpolation grids are not used with 'ComputePolarization': the framework-molecule\n"
                  "interaction is evaluated pairwise together with the electric field.\n\n");
+      return;
+    }
+
+    // The Coulomb grid tabulates the real-space Ewald term, and with charges on an atom reads its Van der Waals and
+    // its Coulomb grid together (Interactions::computeFrameworkMoleculeEnergy, CBMC): under another charge method no
+    // grid is read at all, and the grids, the Ewald one among them, were built (and tested) for nothing.
+    if (forceField.useCharge && forceField.chargeMethod != ForceField::ChargeMethod::Ewald &&
+        !forceField.settings.gridPseudoAtomIndices.empty())
+    {
+      std::print(stream,
+                 "Framework interpolation grids are not used with the charge method '{}': the grids hold the real-space\n"
+                 "Ewald term, and the framework-molecule interaction is evaluated pairwise.\n\n",
+                 ForceField::chargeMethodName(forceField.chargeMethod));
       return;
     }
 
@@ -405,7 +426,7 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
           break;
         }
 
-        double boltzmann_weight_vdw = std::exp(-beta * analytical_vdw_energy * Units::KelvinToEnergy);
+        double boltzmann_weight_vdw = gridTestBoltzmannWeight(-beta * analytical_vdw_energy * Units::KelvinToEnergy);
 
         boltzmann_weight_summed_vdw += boltzmann_weight_vdw;
 
@@ -585,7 +606,7 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
             break;
           }
 
-          double boltzmann_weight_real_ewald = std::exp(-beta * analytical_vdw_energy * Units::KelvinToEnergy);
+          double boltzmann_weight_real_ewald = gridTestBoltzmannWeight(-beta * analytical_vdw_energy * Units::KelvinToEnergy);
 
           boltzmann_weight_summed_real_ewald += boltzmann_weight_real_ewald;
 
@@ -699,90 +720,81 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
       std::print(stream, "(Using {} points for testing)\n\n", numberOfGridTestPoints);
 
       std::print(stream, "Boltzmann average energy VDW (table):      {}\n",
-                 boltzmann_weighted_energy_interpolated_summed_vdw / boltzmann_weight_summed_vdw);
+                 gridTestRatio(boltzmann_weighted_energy_interpolated_summed_vdw, boltzmann_weight_summed_vdw));
       std::print(stream, "Boltzmann average energy VDW (full):       {}\n",
-                 boltzmann_weighted_energy_full_summed_vdw / boltzmann_weight_summed_vdw);
+                 gridTestRatio(boltzmann_weighted_energy_full_summed_vdw, boltzmann_weight_summed_vdw));
       std::print(
           stream, "Boltzmann relative error:                  {}\n\n",
-          std::sqrt(boltzmann_weighted_difference_squared_summed_vdw / boltzmann_weighted_full_squared_summed_vdw));
+          std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw, boltzmann_weighted_full_squared_summed_vdw)));
 
       if (forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Tricubic ||
           forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Triquintic)
       {
         std::print(stream, "Boltzmann average gradient(x) VDW (table): {}\n",
-                   boltzmann_weighted_gradient_interpolated_summed_vdw.x / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_gradient_interpolated_summed_vdw.x, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann average gradient(x) VDW (full):  {}\n",
-                   boltzmann_weighted_gradient_full_summed_vdw.x / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_gradient_full_summed_vdw.x, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann relative error:                  {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_vdw_gradient.x /
-                             boltzmann_weighted_full_squared_summed_vdw_gradient.x));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw_gradient.x, boltzmann_weighted_full_squared_summed_vdw_gradient.x)));
 
         std::print(stream, "Boltzmann average gradient(y) VDW (table): {}\n",
-                   boltzmann_weighted_gradient_interpolated_summed_vdw.y / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_gradient_interpolated_summed_vdw.y, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann average gradient(y) VDW (full):  {}\n",
-                   boltzmann_weighted_gradient_full_summed_vdw.y / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_gradient_full_summed_vdw.y, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann relative error:                  {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_vdw_gradient.y /
-                             boltzmann_weighted_full_squared_summed_vdw_gradient.y));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw_gradient.y, boltzmann_weighted_full_squared_summed_vdw_gradient.y)));
 
         std::print(stream, "Boltzmann average gradient(z) VDW (table): {}\n",
-                   boltzmann_weighted_gradient_interpolated_summed_vdw.z / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_gradient_interpolated_summed_vdw.z, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann average gradient(z) VDW (full):  {}\n",
-                   boltzmann_weighted_gradient_full_summed_vdw.z / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_gradient_full_summed_vdw.z, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann relative error:                  {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_vdw_gradient.z /
-                             boltzmann_weighted_full_squared_summed_vdw_gradient.z));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw_gradient.z, boltzmann_weighted_full_squared_summed_vdw_gradient.z)));
       }
 
       if (forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Triquintic)
       {
         std::print(stream, "Boltzmann average hessian(ax) VDW (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_vdw.ax / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_vdw.ax, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann average hessian(ax) VDW (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_vdw.ax / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_vdw.ax, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann relative error:                  {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_vdw_hessian.ax /
-                             boltzmann_weighted_full_squared_summed_vdw_hessian.ax));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw_hessian.ax, boltzmann_weighted_full_squared_summed_vdw_hessian.ax)));
 
         std::print(stream, "Boltzmann average hessian(ay) VDW (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_vdw.ay / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_vdw.ay, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann average hessian(ay) VDW (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_vdw.ay / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_vdw.ay, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann relative error:                  {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_vdw_hessian.ay /
-                             boltzmann_weighted_full_squared_summed_vdw_hessian.ay));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw_hessian.ay, boltzmann_weighted_full_squared_summed_vdw_hessian.ay)));
 
         std::print(stream, "Boltzmann average hessian(az) VDW (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_vdw.az / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_vdw.az, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann average hessian(az) VDW (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_vdw.az / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_vdw.az, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann relative error:                  {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_vdw_hessian.az /
-                             boltzmann_weighted_full_squared_summed_vdw_hessian.az));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw_hessian.az, boltzmann_weighted_full_squared_summed_vdw_hessian.az)));
 
         std::print(stream, "Boltzmann average hessian(by) VDW (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_vdw.by / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_vdw.by, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann average hessian(by) VDW (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_vdw.by / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_vdw.by, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann relative error:                  {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_vdw_hessian.by /
-                             boltzmann_weighted_full_squared_summed_vdw_hessian.by));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw_hessian.by, boltzmann_weighted_full_squared_summed_vdw_hessian.by)));
 
         std::print(stream, "Boltzmann average hessian(bz) VDW (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_vdw.bz / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_vdw.bz, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann average hessian(bz) VDW (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_vdw.bz / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_vdw.bz, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann relative error:                  {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_vdw_hessian.bz /
-                             boltzmann_weighted_full_squared_summed_vdw_hessian.bz));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw_hessian.bz, boltzmann_weighted_full_squared_summed_vdw_hessian.bz)));
 
         std::print(stream, "Boltzmann average hessian(cz) VDW (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_vdw.cz / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_vdw.cz, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann average hessian(cz) VDW (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_vdw.cz / boltzmann_weight_summed_vdw);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_vdw.cz, boltzmann_weight_summed_vdw));
         std::print(stream, "Boltzmann relative error:                  {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_vdw_hessian.cz /
-                             boltzmann_weighted_full_squared_summed_vdw_hessian.cz));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_vdw_hessian.cz, boltzmann_weighted_full_squared_summed_vdw_hessian.cz)));
       }
 
       if (!forceField.useCharge)
@@ -798,90 +810,80 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
       std::print(stream, "(Using {} points for testing)\n\n", numberOfGridTestPoints);
 
       std::print(stream, "Boltzmann average energy Real Ewald (table):      {}\n",
-                 boltzmann_weighted_energy_interpolated_summed_real_ewald / boltzmann_weight_summed_real_ewald);
+                 gridTestRatio(boltzmann_weighted_energy_interpolated_summed_real_ewald, boltzmann_weight_summed_real_ewald));
       std::print(stream, "Boltzmann average energy Real Ewald (full):       {}\n",
-                 boltzmann_weighted_energy_full_summed_real_ewald / boltzmann_weight_summed_real_ewald);
+                 gridTestRatio(boltzmann_weighted_energy_full_summed_real_ewald, boltzmann_weight_summed_real_ewald));
       std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                 std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald /
-                           boltzmann_weighted_full_squared_summed_real_ewald));
+                 std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald, boltzmann_weighted_full_squared_summed_real_ewald)));
 
       if (forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Tricubic ||
           forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Triquintic)
       {
         std::print(stream, "Boltzmann average gradient(x) Real Ewald (table): {}\n",
-                   boltzmann_weighted_gradient_interpolated_summed_real_ewald.x / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_gradient_interpolated_summed_real_ewald.x, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann average gradient(x) Real Ewald (full):  {}\n",
-                   boltzmann_weighted_gradient_full_summed_real_ewald.x / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_gradient_full_summed_real_ewald.x, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald_gradient.x /
-                             boltzmann_weighted_full_squared_summed_real_ewald_gradient.x));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald_gradient.x, boltzmann_weighted_full_squared_summed_real_ewald_gradient.x)));
 
         std::print(stream, "Boltzmann average gradient(y) Real Ewald (table): {}\n",
-                   boltzmann_weighted_gradient_interpolated_summed_real_ewald.y / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_gradient_interpolated_summed_real_ewald.y, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann average gradient(y) Real Ewald (full):  {}\n",
-                   boltzmann_weighted_gradient_full_summed_real_ewald.y / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_gradient_full_summed_real_ewald.y, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald_gradient.y /
-                             boltzmann_weighted_full_squared_summed_real_ewald_gradient.y));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald_gradient.y, boltzmann_weighted_full_squared_summed_real_ewald_gradient.y)));
 
         std::print(stream, "Boltzmann average gradient(z) Real Ewald (table): {}\n",
-                   boltzmann_weighted_gradient_interpolated_summed_real_ewald.z / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_gradient_interpolated_summed_real_ewald.z, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann average gradient(z) Real Ewald (full):  {}\n",
-                   boltzmann_weighted_gradient_full_summed_real_ewald.z / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_gradient_full_summed_real_ewald.z, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald_gradient.z /
-                             boltzmann_weighted_full_squared_summed_real_ewald_gradient.z));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald_gradient.z, boltzmann_weighted_full_squared_summed_real_ewald_gradient.z)));
       }
 
       if (forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Triquintic)
       {
         std::print(stream, "Boltzmann average Hessian(ax) Real Ewald (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_real_ewald.ax / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_real_ewald.ax, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann average Hessian(ax) Real Ewald (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_real_ewald.ax / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_real_ewald.ax, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.ax /
-                             boltzmann_weighted_full_squared_summed_real_ewald_hessian.ax));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.ax, boltzmann_weighted_full_squared_summed_real_ewald_hessian.ax)));
 
         std::print(stream, "Boltzmann average Hessian(ay) Real Ewald (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_real_ewald.ay / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_real_ewald.ay, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann average Hessian(ay) Real Ewald (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_real_ewald.ay / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_real_ewald.ay, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.ay /
-                             boltzmann_weighted_full_squared_summed_real_ewald_hessian.ay));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.ay, boltzmann_weighted_full_squared_summed_real_ewald_hessian.ay)));
 
         std::print(stream, "Boltzmann average Hessian(az) Real Ewald (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_real_ewald.az / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_real_ewald.az, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann average Hessian(az) Real Ewald (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_real_ewald.az / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_real_ewald.az, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.az /
-                             boltzmann_weighted_full_squared_summed_real_ewald_hessian.az));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.az, boltzmann_weighted_full_squared_summed_real_ewald_hessian.az)));
 
         std::print(stream, "Boltzmann average Hessian(by) Real Ewald (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_real_ewald.by / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_real_ewald.by, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann average Hessian(by) Real Ewald (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_real_ewald.by / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_real_ewald.by, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.by /
-                             boltzmann_weighted_full_squared_summed_real_ewald_hessian.by));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.by, boltzmann_weighted_full_squared_summed_real_ewald_hessian.by)));
 
         std::print(stream, "Boltzmann average Hessian(bz) Real Ewald (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_real_ewald.bz / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_real_ewald.bz, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann average Hessian(bz) Real Ewald (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_real_ewald.bz / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_real_ewald.bz, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.bz /
-                             boltzmann_weighted_full_squared_summed_real_ewald_hessian.bz));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.bz, boltzmann_weighted_full_squared_summed_real_ewald_hessian.bz)));
 
         std::print(stream, "Boltzmann average Hessian(cz) Real Ewald (table): {}\n",
-                   boltzmann_weighted_hessian_interpolated_summed_real_ewald.cz / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_interpolated_summed_real_ewald.cz, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann average Hessian(cz) Real Ewald (full):  {}\n",
-                   boltzmann_weighted_hessian_full_summed_real_ewald.cz / boltzmann_weight_summed_real_ewald);
+                   gridTestRatio(boltzmann_weighted_hessian_full_summed_real_ewald.cz, boltzmann_weight_summed_real_ewald));
         std::print(stream, "Boltzmann relative error:                         {}\n\n",
-                   std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.cz /
-                             boltzmann_weighted_full_squared_summed_real_ewald_hessian.cz));
+                   std::sqrt(gridTestRatio(boltzmann_weighted_difference_squared_summed_real_ewald_hessian.cz, boltzmann_weighted_full_squared_summed_real_ewald_hessian.cz)));
       }
 
       std::print(stream, "\n");

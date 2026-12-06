@@ -511,7 +511,9 @@ TEST(MC_SEMI_FLEXIBLE_CBMC, basic_example_biphenyl_nvt_partial_reinsertion_recoi
     ASSERT_EQ(conformation.size(), 16uz);
     ASSERT_GT((conformation[0].position - conformation[1].position).length(), 0.0);
     ASSERT_GT((conformation[14].position - conformation[15].position).length(), 0.0);
-    ASSERT_TRUE(isFiniteDouble(component.intraMolecularPotentials.computeInternalEnergies(conformation).potentialEnergy()));
+    const RunningEnergy energy = component.intraMolecularPotentials.computeInternalEnergies(
+        system.forceField, system.simulationBox, conformation);
+    ASSERT_TRUE(isFiniteDouble(energy.potentialEnergy()));
   }
 
   MonteCarlo mc = makeShortMonteCarlo({system});

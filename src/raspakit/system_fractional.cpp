@@ -17,6 +17,7 @@ import forcefield;
 import simulationbox;
 import framework;
 import cbmc;
+import cbmc_external_energy;
 import interpolation_energy_grid;
 import interactions_external_field;
 import interactions_framework_molecule;
@@ -72,6 +73,81 @@ static void appendAtFullCoupling(std::vector<Atom>& placed, std::span<const Atom
 static bool pinsFixedLambda(const Component &component, Component::FixedLambdaCoordinate coordinate)
 {
   return component.fixedLambdaBin.has_value() && component.fixedLambdaCoordinate == coordinate;
+}
+
+std::optional<std::string> System::missingFractionalMoleculeReason() const
+{
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    const MCMoveProbabilities &moves = components[i].mc_moves_probabilities;
+    auto enabled = [&](Move::Types move) { return moves.getProbability(move) > 0.0; };
+    const bool missingGC = (enabled(Move::Types::SwapCFCMC) || enabled(Move::Types::WidomCFCMC) ||
+                            enabled(Move::Types::SwapCBCFCMC) || enabled(Move::Types::WidomCBCFCMC)) &&
+                           numberOfGCFractionalMoleculesPerComponent_CFCMC[i] == 0;
+    const bool missingGibbsSwap = (enabled(Move::Types::GibbsSwapCFCMC) || enabled(Move::Types::GibbsSwapCBCFCMC)) &&
+                                  numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[i] == 0;
+    const bool missingGibbs =
+        (enabled(Move::Types::GibbsConventionalCFCMC) || enabled(Move::Types::GibbsConventionalCBCFCMC)) &&
+        numberOfGibbsFractionalMoleculesPerComponent_CFCMC[i] == 0;
+    // the pair and group moves: the slots of the component that drives the move and of its partners
+    const bool missingPair =
+        (enabled(Move::Types::PairSwapCFCMC) && numberOfPairSwapFractionalMoleculesPerComponent_CFCMC[i] == 0) ||
+        (enabled(Move::Types::PairSwapCBCFCMC) && numberOfPairSwapCBFractionalMoleculesPerComponent_CFCMC[i] == 0);
+    const auto missingAmong = [&](const std::vector<std::size_t> &counts, std::span<const std::size_t> partners)
+    {
+      return counts[i] == 0 || std::ranges::any_of(partners, [&](std::size_t partner)
+                                                   { return partner >= components.size() || counts[partner] == 0; });
+    };
+    const std::vector<std::size_t> pairPartner =
+        components[i].pairComponentId.has_value() ? std::vector<std::size_t>{components[i].pairComponentId.value()}
+                                                  : std::vector<std::size_t>{};
+    const bool missingPairPartner =
+        (enabled(Move::Types::PairSwapCFCMC) &&
+         missingAmong(numberOfPairSwapFractionalMoleculesPerComponent_CFCMC, pairPartner)) ||
+        (enabled(Move::Types::PairSwapCBCFCMC) &&
+         missingAmong(numberOfPairSwapCBFractionalMoleculesPerComponent_CFCMC, pairPartner));
+    const bool missingGroup =
+        (enabled(Move::Types::GroupSwapCFCMC) &&
+         missingAmong(numberOfGroupSwapFractionalMoleculesPerComponent_CFCMC, components[i].groupComponentIds)) ||
+        (enabled(Move::Types::GroupSwapCBCFCMC) &&
+         missingAmong(numberOfGroupSwapCBFractionalMoleculesPerComponent_CFCMC, components[i].groupComponentIds));
+    if (missingGC || missingGibbsSwap || missingGibbs || missingPair || missingPairPartner || missingGroup)
+    {
+      return std::format(
+          "component '{}' enables a fractional-molecule (CFCMC) move, but the system was built without its "
+          "fractional molecule: set the move probabilities of a component before the system is created",
+          components[i].name);
+    }
+  }
+  // the reaction moves: the fractional molecules of every participant of every reaction, as
+  // 'precomputeReactionFractionalLayout' lays them out for the moves that are enabled now
+  const bool useSerial = usesSerialReactionCFCMC();
+  const bool useParallel = usesParallelReactionCFCMC();
+  for (std::size_t reactionId = 0; (useSerial || useParallel) && reactionId < reactions.list.size(); ++reactionId)
+  {
+    const Reaction &reaction = reactions.list[reactionId];
+    for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+    {
+      if (componentId >= reaction.reactantStoichiometry.size() || componentId >= reaction.productStoichiometry.size())
+        continue;
+      std::size_t count = 0;
+      if (reaction.isSerialRxCFC() && useSerial)
+        count = std::max(reaction.reactantStoichiometry[componentId], reaction.productStoichiometry[componentId]);
+      else if (reaction.isParallelRxCFC() && useParallel)
+        count = reaction.reactantStoichiometry[componentId] + reaction.productStoichiometry[componentId];
+      const bool laidOut = reactionId < numberOfReactionFractionalMoleculesPerComponent_CFCMC.size() &&
+                           componentId < numberOfReactionFractionalMoleculesPerComponent_CFCMC[reactionId].size() &&
+                           numberOfReactionFractionalMoleculesPerComponent_CFCMC[reactionId][componentId] >= count;
+      if (count > 0 && !laidOut)
+      {
+        return std::format(
+            "reaction {} enables a fractional-molecule (CFCMC) reaction move, but the system was built without "
+            "the fractional molecules of component '{}': set the reaction moves before the system is created",
+            reactionId, components[componentId].name);
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 void System::determineFractionalComponents()
@@ -593,8 +669,10 @@ void System::initializeGibbsConventionalFractionalMolecules(bool complementaryBo
     }
   }
   // the fractional molecules were created switched off: the effective pseudo-atom counts of the tail corrections and
-  // the net charge (refreshed with them) follow their scaling
+  // the net charge (refreshed with them) follow their scaling; so do the copies of the atoms in the cell list, which
+  // held them at the scaling they were created with
   computeTailCorrectionCounts();
+  moleculeCellList.invalidate();
 }
 
 // Fixed-lambda thermodynamic integration: pin the fractional molecule(s) of each component with a
@@ -612,11 +690,15 @@ void System::initializeFixedLambdaFractionalMolecules()
     }
 
     // The slot was created switched off ('createInitialMolecules' grows every fractional molecule at scaling
-    // zero, where the pocket radius is zero), or pinned before at a smaller lambda: the molecule may lie inside a
-    // blocked pocket at the pinned lambda. Grow it anew at that scaling; the grow filters every trial position
-    // against the pockets with the radius of the scaling it is grown with, so the result needs no further check.
+    // zero, where the pocket radius is zero and it feels nothing), or pinned before at a smaller lambda: at the
+    // pinned lambda the molecule may lie inside a blocked pocket, or overlap with the framework or another
+    // molecule (above lambda = 0.5 the soft core is gone and the overlap is the full repulsion). Grow it anew at
+    // that scaling; the grow filters every trial position against the pockets with the radius of the scaling it
+    // is grown with and refuses overlaps, so the result needs no further check.
     const Component& component = components[componentId];
-    if (!insideBlockedPockets(component, molecule))
+    if (!insideBlockedPockets(component, molecule) &&
+        CBMC::computeExternalNonOverlappingEnergy(makeGrowContext(CBMC::CutOffMode::Full), component, molecule)
+            .has_value())
     {
       return;
     }
@@ -629,17 +711,28 @@ void System::initializeFixedLambdaFractionalMolecules()
                                              .groupId = groupId,
                                              .isFractional = true};
 
-    // The molecule is regrown under its own id, so it is excluded from its own background by the grow.
+    // The molecule is regrown under its own id, so it is excluded from its own background by the grow. Retried until
+    // it is placed, but not for ever (as 'createInitialMolecules'): a solute pinned at a lambda that fits nowhere in
+    // a dense or narrow pore kept the start of the run in this loop.
+    constexpr std::size_t maximumNumberOfAttempts = 1'000'000uz;
     std::optional<CBMC::GrowResult> growData = std::nullopt;
-    do
+    for (std::size_t attempt = 0uz;
+         !growData.has_value() || growData->energies.potentialEnergy() > forceField.energyOverlapCriteria; ++attempt)
     {
+      if (attempt == maximumNumberOfAttempts)
+      {
+        throw std::runtime_error(std::format(
+            "[System]: no room was found for the fractional molecule of component '{}' at its fixed lambda {} in {} "
+            "attempts\n",
+            component.name, lambda, maximumNumberOfAttempts));
+      }
       growData = CBMC::growNewMolecule(
           random,
           makeGrowContext(CBMC::CutOffMode::Full)
               .withChainScheme(CBMC::ChainScheme::ConfigurationalBias)
               .forPlacement(),
           component, identity);
-    } while (!growData.has_value() || growData->energies.potentialEnergy() > forceField.energyOverlapCriteria);
+    }
 
     std::copy(growData->atoms.begin(), growData->atoms.end(), molecule.begin());
     for (Atom& atom : molecule)
@@ -699,6 +792,12 @@ void System::initializeFixedLambdaFractionalMolecules()
       }
     }
   }
+  // the pinned scalings and group ids of the slots: the copies of their atoms in the cell list held the switched-off
+  // ones they were created with, and the effective pseudo-atom counts of the tail corrections (and the net charge
+  // refreshed with them) were those of the switched-off slots, as the other initializers of the fractional
+  // molecules recount them
+  computeTailCorrectionCounts();
+  moleculeCellList.invalidate();
 }
 
 // Serial Gibbs CFCMC: only the system that owns the active fractional molecule contributes dUdlambda.
@@ -724,8 +823,10 @@ void System::initializeGibbsSwapFractionalMoleculeGroupIds() noexcept
   }
   // The tail-correction counts per dU/dlambda group follow the group ids. Left as they were, the inactive box kept
   // the counts of the group its placeholder was created in, and its total energy started with a tail dU/dlambda of
-  // a fractional molecule it does not hold (until the first accepted transfer recounted them).
+  // a fractional molecule it does not hold (until the first accepted transfer recounted them). The copies of the
+  // atoms in the cell list carry the group ids as well.
   computeTailCorrectionCounts();
+  moleculeCellList.invalidate();
 }
 
 bool System::hasReactionFractionalMolecules() const noexcept
@@ -1432,7 +1533,7 @@ void System::pairSwapLambdaWriteBiasingFiles(std::size_t systemId)
   }
 }
 
-void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex, double weight) noexcept
+void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex) noexcept
 {
   if (reactions.list.empty() || !usesReactionConventionalCFCMC())
   {
@@ -1440,7 +1541,11 @@ void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex, do
   }
 
   const bool hasFractionals = hasReactionFractionalMolecules();
-  const double totalDensity = static_cast<double>(numberOfIntegerMolecules()) / simulationBox.volume;
+  // The lambda path of a reaction gives the excess part of its reaction free energy, sum_i nu_i mu_ex,i: the ideal
+  // part is sum_i nu_i k_B T ln rho_i over its participants, not k_B T ln of the density of the whole box (inert
+  // spectators included), so the histogram is sampled without a density and reports no total chemical potential or
+  // fugacity.
+  const double totalDensity = 0.0;
 
   for (Reaction& reaction : reactions.list)
   {
@@ -1449,7 +1554,8 @@ void System::reactionLambdaSampleProductionHistograms(std::size_t blockIndex, do
     PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
     syncReactionLambdaBin(reaction);
     const double dudlambda = reactionDUdlambda(reaction);
-    histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals, weight);
+    histogram.sampleHistogram(blockIndex, totalDensity, dudlambda, hasFractionals, decoupledWeight(&histogram),
+                              decoupledWeight(nullptr));
   }
 }
 
@@ -1548,8 +1654,17 @@ void System::createParallelReactionFractionalMolecules()
       for (std::size_t k = 0; k < reaction.reactantStoichiometry[componentId]; ++k)
       {
         std::optional<CBMC::GrowResult> growData = std::nullopt;
+        // (bounded, as the creation of the initial molecules: a reactant that fits nowhere looped forever)
+        std::size_t placementAttempts = 0;
         do
         {
+          if (++placementAttempts > 100000uz)
+          {
+            throw std::runtime_error(std::format(
+                "[System]: no place was found for the fractional molecule of component '{}' in 100000 "
+                "attempts (the box is too full or too small)\n",
+                components[componentId].name));
+          }
           if (useCBMC)
           {
             growData = CBMC::growNewMolecule(random, makeGrowContext(CBMC::CutOffMode::Full).forPlacement(),
@@ -1590,8 +1705,17 @@ void System::createParallelReactionFractionalMolecules()
       for (std::size_t k = 0; k < reaction.productStoichiometry[componentId]; ++k)
       {
         std::optional<CBMC::GrowResult> growData = std::nullopt;
+        // (bounded, as the creation of the initial molecules: a reactant that fits nowhere looped forever)
+        std::size_t placementAttempts = 0;
         do
         {
+          if (++placementAttempts > 100000uz)
+          {
+            throw std::runtime_error(std::format(
+                "[System]: no place was found for the fractional molecule of component '{}' in 100000 "
+                "attempts (the box is too full or too small)\n",
+                components[componentId].name));
+          }
           if (useCBMC)
           {
             growData = CBMC::growNewMolecule(random, makeGrowContext(CBMC::CutOffMode::Full).forPlacement(),
@@ -1668,8 +1792,17 @@ void System::createSerialReactionFractionalMolecules()
       for (std::size_t k = 0; k < reaction.reactantStoichiometry[componentId]; ++k)
       {
         std::optional<CBMC::GrowResult> growData = std::nullopt;
+        // (bounded, as the creation of the initial molecules: a reactant that fits nowhere looped forever)
+        std::size_t placementAttempts = 0;
         do
         {
+          if (++placementAttempts > 100000uz)
+          {
+            throw std::runtime_error(std::format(
+                "[System]: no place was found for the fractional molecule of component '{}' in 100000 "
+                "attempts (the box is too full or too small)\n",
+                components[componentId].name));
+          }
           // grow at full coupling so that the overlap check below is meaningful: at the actual initial
           // coupling (lambda = 0) the molecule is invisible and could be placed on top of another
           // molecule, which produces an astronomically high energy as soon as lambda is raised

@@ -1,0 +1,60 @@
+# Surface area using energy-based method
+# Crystal: opencl_grid_limits_test
+# Space-group Hall-number: 1
+# Space-group Hall-symbol:  P 1
+# Space-group HM-symbol: P 1
+# Space-group IT number: 1
+# Number of framework atoms: 1
+# Crystal volume: 1000 [Å³]
+# Crystal mass: 16 [g/mol]
+# Crystal density: 26.568619627503583 [kg/m³]
+# Probe atom: X iso-value: 0 sigma: 3
+# Grid size: 16x16x16
+# Blocking spheres: 0
+# Triangles: 2368 (discarded as implausibly large: 0)
+# GPU Timing: 0.001947125 [s]
+359.68 [A^2]
+135378 [m^2/g]
+3596.8 [m^2/cm^3]
+#
+# How that area divides by the shape of the surface.
+#
+# Marching cubes places each vertex where the field crosses the iso-value along a cube edge
+# and records the field's gradient there, which is the normal of the level set. Three of
+# those to a triangle fix how the normal turns across it, and that is the two principal
+# curvatures. The energy grows into the wall, so the outward normal is minus the gradient,
+# and with the normal that way round a curvature is positive where the wall bulges out into
+# the void: both positive is convex, both negative is the inside of a pocket and concave,
+# one of each is a saddle.
+#
+# On an energy field these are properties of the surface and not of the grid. The field is a
+# sum over the atoms, so it is smooth everywhere: the walls of neighbouring atoms blend into
+# one another over a distance set by how fast the repulsion climbs, and the saddle between
+# two of them is a genuine saddle with a curvature of its own. Refining the grid sharpens
+# the estimate rather than moving the answer. The clearance-grid route is not like this and
+# its own report says so: that field is a minimum over the atoms rather than a sum, so it
+# creases wherever two are equally near, and there the split does move with the spacing.
+#
+# It is also not Richards's convex/saddle/concave split of the solvent-excluded surface. That
+# one counts how many atoms a hard probe touches at once, on a surface built out of spheres
+# and tori. This surface is a contour of a continuous energy and has no such construction
+# behind it, so the two are not comparable even where both are trustworthy.
+#
+# A curvature below 0.01000 [1/Å], a radius of 100.0 [Å] and longer, is reported as flat
+# rather than given a sign it does not have. One above 1.60000 [1/Å] is a radius shorter than
+# a voxel, which the grid cannot carry, and is held out of the columns but not of the
+# integrals. A large unresolved share means the grid is too coarse for this question.
+#
+# The first four fractions are of the classified area and add to one; the last is the
+# unresolved share of the whole.
+#                              area [Å²]     convex     saddle    concave       flat unresolved
+Curvature split:               351.40647   0.341941   0.085561   0.492463   0.080036   0.023003
+# Triangles: 704 convex, 144 saddle, 560 concave, 144 flat, 144 unresolved, 0 of those
+# degenerate rather than too sharp.
+Integral of the mean curvature:     -9.202397669917735 [Å]
+Integral of the Gaussian curvature: 18.46917891743011 [-]
+# The second is 2 pi times the Euler characteristic over a closed surface, so it counts
+# rather than measures: negative on a network of channels, and the more negative the more
+# connected the network. It is the noisier of the two, the fit being a least-squares one
+# over three normals rather than the angle deficit that satisfies discrete Gauss-Bonnet
+# exactly, so read its sign and its size and not past the first digit or two.

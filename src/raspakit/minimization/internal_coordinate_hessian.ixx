@@ -35,6 +35,10 @@ InternalCoordinate distanceInternalCoordinate(const double3 &posI, const double3
 /** Bend angle theta between (A-B) and (C-B); slots {A, B, C}. */
 InternalCoordinate angleInternalCoordinate(const double3 &posA, const double3 &posB, const double3 &posC);
 
+/** cos(theta) of the bend angle between (A-B) and (C-B); slots {A, B, C}. Smooth through a straight angle, where
+ *  theta itself has no derivatives. */
+InternalCoordinate cosineAngleInternalCoordinate(const double3 &posA, const double3 &posB, const double3 &posC);
+
 /** Dihedral cos(phi) of A-B-C-D (protein convention); slots {A, B, C, D}. */
 InternalCoordinate dihedralInternalCoordinate(const double3 &posA, const double3 &posB, const double3 &posC,
                                               const double3 &posD);

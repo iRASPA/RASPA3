@@ -4,6 +4,8 @@ module minimization;
 
 import std;
 
+import finite_value;
+
 import archive;
 import graceful_shutdown;
 import input_reader;
@@ -14,6 +16,8 @@ import mc_moves;
 import property_lambda_probability_histogram;
 import component;
 import intra_molecular_potentials;
+import bond_potential;
+import bend_potential;
 import int3;
 import double3;
 import double3x3;
@@ -32,19 +36,7 @@ import normal_modes;
 import phonon_kpath;
 import phonon_dynamical_matrix;
 import units;
-
-namespace
-{
-// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
-// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
-// away with it.)
-[[maybe_unused]] bool isFiniteNumber(const double& value)
-{
-  std::uint64_t bits{};
-  std::memcpy(&bits, &value, sizeof(bits));
-  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
-}
-}  // namespace
+import system_preparation;
 
 namespace
 {
@@ -67,11 +59,11 @@ void clipCellStep(BakerStep& step, const MinimizationDofLayout& layout, const Ce
   }
   const double norm = std::sqrt(normSquared);
   if (norm <= maximumNorm || norm == 0.0) return;
+  // The whole step is shortened, not the cell part alone: the position part of a rational-function step answers
+  // the cell part (it takes back the affine deformation of the stiff bonds), and applied in full against a
+  // fraction of the strain it stretched or compressed those bonds by the inverse of that fraction.
   const double scale = maximumNorm / norm;
-  for (std::size_t a = 0; a < cellLayout.size(); ++a)
-  {
-    step.displacement[*layout.cellDof(a)] *= scale;
-  }
+  for (double& value : step.displacement) value *= scale;
   step.stepNorm =
       std::sqrt(std::inner_product(step.displacement.begin(), step.displacement.end(), step.displacement.begin(), 0.0));
 }
@@ -82,8 +74,12 @@ bool useNegativeModeEscape(BakerStep& step, std::span<const double> gradient, co
   {
     return false;
   }
+  // The step as the rational function gave it: the adaptive maximum holds the step to the rms gradient, which is
+  // below this threshold for every well-behaved step near a saddle of a large system, so the held norm said the
+  // step had collapsed, a valid step was thrown away and the fixed jump along the mode went back and forth across
+  // the saddle.
   const double collapseThreshold = std::min(1.0e-2, 0.1 * options.maximumStepLength);
-  if (step.stepNorm >= collapseThreshold)
+  if (step.unclampedStepNorm >= collapseThreshold)
   {
     return false;
   }
@@ -107,7 +103,7 @@ bool useNegativeModeEscape(BakerStep& step, std::span<const double> gradient, co
 // high-symmetry points can be expressed in the simulation-cell reciprocal basis without any extra supercell
 // bookkeeping. Returns an empty list when no framework is present or the symmetry could not be detected, in
 // which case the caller falls back to a simple reciprocal-axis star.
-std::vector<PhononPathNode> symmetryDefaultPhononPath(const System& system)
+std::vector<PhononPathNode> symmetryDefaultPhononPath(const System& system, double symmetryPrecision)
 {
   std::vector<PhononPathNode> nodes;
   if (!system.framework.has_value()) return nodes;
@@ -117,15 +113,22 @@ std::vector<PhononPathNode> symmetryDefaultPhononPath(const System& system)
   std::vector<std::tuple<double3, std::size_t, double>> atoms;
   std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
   atoms.reserve(frameworkAtoms.size());
+  // The species is the pair (type, charge) and the precision the configured one, as the reduction to the primitive
+  // cell just before takes them: keyed on the type alone (and at a fixed 1e-4), a structure whose partial charges
+  // break the symmetry of one pseudo-atom type was given the path of a supergroup, the high-symmetry points of
+  // another Brillouin zone than that of the cell the phonons are computed in.
+  std::map<std::pair<std::size_t, std::int64_t>, std::size_t> speciesForTypeAndCharge;
   for (const Atom& atom : frameworkAtoms)
   {
     double3 fractional = box.inverseCell * atom.position;
-    atoms.emplace_back(fractional, static_cast<std::size_t>(atom.type), 1.0);
+    const auto [entry, inserted] = speciesForTypeAndCharge.try_emplace(
+        {static_cast<std::size_t>(atom.type), std::llround(atom.charge * 1.0e6)}, speciesForTypeAndCharge.size());
+    atoms.emplace_back(fractional, entry->second, 1.0);
   }
   if (atoms.empty()) return nodes;
 
   std::optional<SKBandPath> bandPath =
-      SKBrillouinZonePath(box.cell, atoms, /*allowPartialOccupancies=*/true, /*symmetryPrecision=*/1e-4);
+      SKBrillouinZonePath(box.cell, atoms, /*allowPartialOccupancies=*/false, symmetryPrecision);
   if (!bandPath) return nodes;
 
   auto toNode = [&](const std::string& label) -> std::optional<PhononPathNode>
@@ -218,8 +221,11 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
     atoms.emplace_back(box.inverseCell * atom.position, entry->second, 1.0);
   }
 
+  // Species-aware: with partial occupancies allowed the translations are searched over all positions regardless of
+  // species, and an ordered structure whose sites form a finer lattice (A-B-C along a chain, an Si/Al ordering) was
+  // reduced to a cell with atoms of different species stacked on one site.
   std::optional<SKSpaceGroup::FoundPrimitiveCellInfo> primitive =
-      SKSpaceGroup::SKFindPrimitive(box.cell, atoms, /*allowPartialOccupancies=*/true, symmetryPrecision);
+      SKSpaceGroup::SKFindPrimitive(box.cell, atoms, /*allowPartialOccupancies=*/false, symmetryPrecision);
   if (!primitive || primitive->atoms.empty()) return false;
 
   const double3x3 primitiveCell = primitive->cell.unitCell();
@@ -275,7 +281,42 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
       {
         return false;
       }
+
+      // The same for the topology itself, which also decides the exclusions and the 1-4 pairs where no bonded term
+      // is defined: the number of 1-2, 1-3 and 1-4 paths (counted from the neighbours of each atom). A bond to an
+      // image of the atom itself, or two bonds to two images of one atom, are one bond or none in the reduced cell.
+      const auto pathCounts = [](const Framework& f) -> std::array<std::size_t, 3>
+      {
+        std::array<std::size_t, 3> counts{};
+        if (f.connectivityTable.table.empty()) return counts;
+        std::vector<std::size_t> degree(f.atoms.size());
+        for (std::size_t atom = 0; atom < f.atoms.size(); ++atom)
+        {
+          degree[atom] = f.connectivityTable.findAllNeighbors(atom).size();
+          counts[0] += degree[atom];
+          if (degree[atom] > 1uz) counts[1] += degree[atom] * (degree[atom] - 1uz) / 2uz;
+        }
+        for (const std::array<std::size_t, 2>& bond : f.connectivityTable.findAllBonds())
+        {
+          counts[2] += (degree[bond[0]] - 1uz) * (degree[bond[1]] - 1uz);
+        }
+        counts[0] /= 2uz;
+        return counts;
+      };
+      const std::array<std::size_t, 3> reducedPaths = pathCounts(primitiveFramework);
+      const std::array<std::size_t, 3> originalPaths = pathCounts(framework);
+      for (std::size_t order = 0; order < 3uz; ++order)
+      {
+        if (reducedPaths[order] * numberOfCells != originalPaths[order]) return false;
+      }
     }
+
+    // The exclusions and the 1-4 scaling are applied at the minimum image of a pair of atoms. In a primitive cell of
+    // a few atoms a 1-3 or 1-4 path can be longer than half the cell (the 1-3 paths of alpha-quartz, 2.6 and 3.1 A,
+    // in a cell of half-width 2.1 A): it then ends at another image than the nearest one, two paths end at two images
+    // of one atom, or a path ends at an image of its own start, and the covalent partner was counted as a full
+    // non-bonded pair while a non-bonded image was excluded. The simulation cell is kept.
+    if (!primitiveFramework.bondedPathsAreShorterThanHalfTheCell(primitiveBox)) return false;
 
     // Retarget the minimized system in place to the primitive cell. Keep the (finalized) van der Waals cutoff
     // so the force constants are computed at the same range; periodic-image replicas satisfy the minimum-image
@@ -283,7 +324,7 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
     // half-box (Ewald is exact for any box at a half-box real-space cutoff).
     const double3 primitiveWidths = primitiveBox.perpendicularWidths();
     const double halfSmallestWidth =
-        0.5 * std::min({primitiveWidths.x, primitiveWidths.y, primitiveWidths.z}) - std::numeric_limits<double>::epsilon();
+        std::nextafter(0.5 * std::min({primitiveWidths.x, primitiveWidths.y, primitiveWidths.z}), 0.0);
     // A shorter Coulomb cutoff leaves the Hamiltonian as it is only for Ewald with automatic parameters, which are
     // re-derived for the primitive box below: an explicit alpha would lose accuracy at the shorter cutoff, and the
     // Wolf, DSF and shifted methods are a different potential at another cutoff. Those keep the simulation cell.
@@ -292,14 +333,19 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
     {
       return false;
     }
-    system.forceField.cutOffFrameworkVDWAutomatic = false;
-    system.forceField.cutOffMoleculeVDWAutomatic = false;
-    system.forceField.cutOffCoulomb = std::min(system.forceField.cutOffCoulomb, halfSmallestWidth);
-    system.forceField.initializeEwaldParameters(primitiveBox);
+    // Retargeted on a copy and taken over whole: each of the steps below can throw (the Ewald parameters of a
+    // short cutoff, the image list of a narrow cell), and the caller then goes on with the simulation cell. Done
+    // in place, it went on with the cutoff of the primitive cell and the alpha of the simulation cell.
+    System reduced = system;
+    reduced.forceField.cutOffFrameworkVDWAutomatic = false;
+    reduced.forceField.cutOffMoleculeVDWAutomatic = false;
+    reduced.forceField.cutOffCoulomb = std::min(reduced.forceField.cutOffCoulomb, halfSmallestWidth);
+    reduced.forceField.initializeEwaldParameters(primitiveBox);
 
-    system.rebuildForFramework(primitiveFramework, primitiveBox);
-    system.framework->regenerateVanDerWaalsImageList(system.forceField, primitiveBox,
-                                                     system.forceField.cutOffFrameworkVDW);
+    reduced.rebuildForFramework(primitiveFramework, primitiveBox);
+    reduced.framework->regenerateVanDerWaalsImageList(reduced.forceField, primitiveBox,
+                                                      reduced.forceField.cutOffFrameworkVDW);
+    system = std::move(reduced);
     return true;
   }
   catch (const std::exception&)
@@ -354,6 +400,30 @@ void Minimization::setup()
   for (std::size_t systemIndex = 0; systemIndex < systems.size(); ++systemIndex)
   {
     System& system = systems[systemIndex];
+    // A FIXED term between flexible atoms has no energy, gradient or Hessian: the dynamics holds it as a constraint
+    // (SHAKE/RATTLE), and the minimizer, the normal modes and the elastic constants, which move every flexible atom
+    // freely, would pull the bond apart and count it as a mode of zero frequency.
+    for (const Component& component : system.components)
+    {
+      if (!component.distanceConstraints.empty())
+      {
+        throw std::runtime_error(std::format(
+            "Minimization: component '{}' has FIXED bonds, Urey-Bradley distances or bends between flexible atoms, "
+            "which the minimization does not hold; use stiff potentials for these terms, or make the atoms one rigid "
+            "group\n",
+            component.name));
+      }
+    }
+    if (system.framework.has_value() && !system.framework->rigid &&
+        (std::ranges::any_of(system.framework->intraMolecularPotentials.bonds,
+                             [](const auto& bond) { return bond.type == BondType::Fixed; }) ||
+         std::ranges::any_of(system.framework->intraMolecularPotentials.bends, [](const auto& bend)
+                             { return bend.type == BendType::Fixed || bend.type == BendType::Rigid; })))
+    {
+      throw std::runtime_error(
+          "Minimization: the flexible framework has FIXED bonds or FIXED/RIGID bends, which the minimization does not "
+          "hold; use stiff potentials for these terms, or make the atoms a rigid group\n");
+    }
     // A variable-cell minimization keeps the cut-offs and Ewald parameters of the starting cell while the cell
     // changes (the energy surface stays one surface); on a resume they are those of the checkpoint, and deriving
     // them again from the partly minimized cell changed the Hamiltonian in the middle of the minimization.
@@ -417,6 +487,10 @@ void Minimization::setup()
                  options.phononDispersionPointsPerSegment);
     }
   }
+
+  // what the Monte Carlo stages before the minimization need worked out: the ideal-gas Rosenbluth weight of the
+  // flexible molecules that are inserted, deleted or probed with configurational bias and were given none
+  Preparation::prepareSystems(systems);
 }
 
 void Minimization::performCycle()
@@ -523,6 +597,16 @@ void Minimization::preInitialize()
 {
   if (simulationStage == SimulationStage::PreInitialization) goto continuePreInitializationStage;
   simulationStage = SimulationStage::PreInitialization;
+
+  // As MonteCarlo does at the start of this stage: the running energies, the stored structure factor and the
+  // electric field of the starting configuration. Left as constructed (zero, empty) until the equilibration, the
+  // Monte Carlo stages before it took their Ewald differences against an empty structure factor and their volume
+  // and polarization differences against zero.
+  for (System& system : systems)
+  {
+    system.precomputeTotalRigidEnergy();
+    system.runningEnergies = system.computeTotalEnergies();
+  }
 
   for (currentCycle = 0uz; currentCycle != numberOfPreInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
   {
@@ -711,7 +795,7 @@ void Minimization::runPhase()
           "Minimization does not support cross-links or polymer links: the derivative evaluation has no link "
           "bonded terms or link exclusions");
     }
-    if (options.computeElasticConstants) throwIfMixedFramework(system);
+    if (options.computeElasticConstants) throwIfElasticConstantsUnsupported(system);
     const MinimizationDofLayout layout = buildMinimizationDofLayout(
         system.moleculeData, system.components, numberOfFrameworkAtoms, cellLayout.size(), frameworkPtr);
     // Seed the authoritative rigid-group state once (single Procrustes fit); afterwards
@@ -732,6 +816,15 @@ void Minimization::runPhase()
     // cutoff only while the cell is at least twice the cutoff across. The cutoffs are held while the cell is
     // stepped, so a cell that shrinks can come to be narrower than that, and the pairs between half a width and
     // the cutoff are then silently one image short. A run whose cell was wide enough is stopped when it is not.
+    // The periodic-image pair list of a flexible framework in a narrow cell is that of the positions it was built
+    // at (the set-up); Monte Carlo stages ahead of the minimization have moved on from there, and the first
+    // evaluation would take the stale list.
+    if (system.framework.has_value() && !system.framework->rigid)
+    {
+      system.framework->regenerateVanDerWaalsImageList(system.forceField, system.simulationBox,
+                                                       system.forceField.cutOffFrameworkVDW,
+                                                       system.spanOfFrameworkAtoms());
+    }
     const auto minimumImageHolds = [&]()
     {
       if (system.moleculeData.empty()) return true;
@@ -745,7 +838,7 @@ void Minimization::runPhase()
     for (std::size_t iteration = startIteration; iteration < options.maximumNumberOfSteps; ++iteration)
     {
       evaluateDerivatives(system, layout, capabilities, derivatives);
-      if (!isFiniteNumber(derivatives.energy))
+      if (!isFiniteValue(derivatives.energy))
       {
         throw std::runtime_error(std::format("Minimization system {} produced a non-finite energy", systemIndex));
       }
@@ -777,10 +870,20 @@ void Minimization::runPhase()
       }
       if (minimumImageHeldAtStart && !minimumImageHolds())
       {
+        // an automatic cutoff is half the width of the starting cell, and held from there: the first step that
+        // narrows the cell undercuts it, which the advice of a shorter cutoff did not tell
+        const bool automatic =
+            system.forceField.cutOffMoleculeVDWAutomatic ||
+            (system.framework.has_value() && system.forceField.cutOffFrameworkVDWAutomatic) ||
+            (system.forceField.useCharge && system.forceField.cutOffCoulombAutomatic);
         throw std::runtime_error(std::format(
             "Minimization system {}: the cell has become narrower than twice the cutoff at step {}; the pairs of "
-            "the molecules are summed over one image only. Use more unit cells or a shorter cutoff.\n",
-            systemIndex, iteration));
+            "the molecules are summed over one image only. {}\n",
+            systemIndex, iteration,
+            automatic ? "An automatic cutoff is half the width of the starting cell, which leaves a variable cell "
+                        "no room to contract: give the cutoffs explicitly (shorter than half the width the cell "
+                        "can reach), or use more unit cells."
+                      : "Use more unit cells or a shorter cutoff."));
       }
 
       if (iteration % std::max<std::size_t>(1, options.printEvery) == 0 || step.converged)
@@ -800,7 +903,8 @@ void Minimization::runPhase()
 
       // periodic binary-restart checkpoint: the displacement of this iteration has been applied,
       // so a resumed run continues at 'iteration + 1' from the stored system state
-      if (writeBinaryRestartEvery != 0uz && (iteration + 1uz) % writeBinaryRestartEvery == 0uz && !step.converged)
+      if (writeBinaryRestartEvery != 0uz && (iteration + 1uz) % writeBinaryRestartEvery == 0uz && !step.converged &&
+          outputToFiles)
       {
         runSystemIndex = systemIndex;
         runIteration = iteration + 1uz;
@@ -841,15 +945,18 @@ void Minimization::runPhase()
       {
         // The phonon post-processing is the final step: the elastic constants and normal modes above are
         // already computed and stored, so the minimized conventional cell is no longer needed and can be
-        // consumed here. Optionally reduce it in place to the primitive cell so both the dispersion and the
+        // consumed here. Optionally reduce a copy of it to the primitive cell so both the dispersion and the
         // density of states describe the true unfolded spectrum over the primitive Brillouin zone (no zone
         // folding). The reduction is a no-op (system left unchanged) when it is unavailable (rigid/no
         // framework, no retained definition, or symmetry detection fails). An explicit dispersion path is
         // given in the simulation-cell reciprocal basis, so it is only meaningful on the simulation cell;
         // primitive reduction is used only together with the default symmetry-derived path.
+        // (on a copy: reduced in place, the minimized conventional cell was gone from 'systems' for whoever reads
+        // it after the run, the Python interface, and the binary restart written next)
+        System phononSystem = system;
         if (options.phononUsePrimitiveCell && options.phononDispersionPath.empty())
         {
-          reduceSystemToPrimitiveFramework(system, options.phononPrimitiveCellSymmetryPrecision);
+          reduceSystemToPrimitiveFramework(phononSystem, options.phononPrimitiveCellSymmetryPrecision);
         }
 
         if (options.computePhononDispersion)
@@ -858,7 +965,7 @@ void Minimization::runPhase()
           if (nodes.empty())
           {
             // Prefer a symmetry-aware HPKOT path derived from the framework's space group.
-            nodes = symmetryDefaultPhononPath(system);
+            nodes = symmetryDefaultPhononPath(phononSystem, options.phononPrimitiveCellSymmetryPrecision);
           }
           if (nodes.empty())
           {
@@ -867,13 +974,13 @@ void Minimization::runPhase()
                      {double3(0.0, 0.5, 0.0), "Y"}, {double3(0.0, 0.0, 0.0), "G"}, {double3(0.0, 0.0, 0.5), "Z"}};
           }
           systemResult.phononDispersion =
-              computePhononDispersionAlongPath(system, nodes, options.phononDispersionPointsPerSegment);
+              computePhononDispersionAlongPath(phononSystem, nodes, options.phononDispersionPointsPerSegment);
         }
 
         if (options.computePhononDensityOfStates)
         {
           systemResult.phononDensityOfStates = computePhononDensityOfStates(
-              system, options.phononDOSMesh, options.phononDOSNumberOfBins, options.phononDOSBroadening);
+              phononSystem, options.phononDOSMesh, options.phononDOSNumberOfBins, options.phononDOSBroadening);
         }
       }
     }
@@ -1120,7 +1227,11 @@ void Minimization::writeBinaryRestartFile() noexcept
 void Minimization::checkpointIfDue(std::size_t currentCycle)
 {
   // periodic binary restart file
-  if (writeBinaryRestartEvery != 0uz && currentCycle % writeBinaryRestartEvery == 0uz)
+  // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
+  // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
+  // never at the end of a stage of exactly that many cycles.
+  // (and only where the run writes files at all, as the other drivers)
+  if (writeBinaryRestartEvery != 0uz && (currentCycle + 1uz) % writeBinaryRestartEvery == 0uz && outputToFiles)
   {
     writeBinaryRestartFile();
   }

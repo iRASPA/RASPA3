@@ -4,6 +4,8 @@ module phonon_dynamical_matrix;
 
 import std;
 
+import finite_value;
+
 import archive;
 import units;
 import int3;
@@ -31,22 +33,9 @@ import minimization_evaluate_derivatives;
 
 namespace
 {
-// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
-// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
-// away with it.)
-[[maybe_unused]] bool isFiniteNumber(const double& value)
-{
-  std::uint64_t bits{};
-  std::memcpy(&bits, &value, sizeof(bits));
-  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
-}
-}  // namespace
-
-namespace
-{
 double checkedInverseSqrtMass(double mass, std::string_view what)
 {
-  if (!(mass > 0.0) || !isFiniteNumber(mass))
+  if (!(mass > 0.0) || !isFiniteValue(mass))
   {
     throw std::runtime_error(std::format("Phonon analysis requires positive masses, but {} has mass {}", what, mass));
   }
@@ -295,10 +284,44 @@ std::vector<std::complex<double>> ewaldReciprocalCartesianMatrix(const System& s
           }
         }
 
-        // --- Pair term (uses q = k + G).
+      }
+    }
+  }
+
+
+  // The pair term, over q = k + G. Its set of wave vectors is that of the Fourier sum taken in q, not in G: the
+  // bounds of the sum centred on Gamma (|n_i| <= n_max,i, n^2 <= the integer cut-off, |G| below the cut-off) are
+  // applied to the indices n + k of q. Applied to G, they left out the shells of q the sum admits on the far side
+  // of k and kept those beyond it on the near side, so that D(k + b) was not D(k) and the two directions +q and -q
+  // differed at a zone boundary (most on a mesh or a path that is not folded into the first zone). At k = 0 the
+  // set is that of the self term, as the acoustic sum rule needs.
+  const double integerCutOff = static_cast<double>(reciprocalIntegerCutOffSquared);
+  const auto firstIndex = [](int maximum, double shift) { return static_cast<int>(std::ceil(-maximum - shift)); };
+  const auto lastIndex = [](int maximum, double shift) { return static_cast<int>(std::floor(maximum - shift)); };
+  for (int kx = firstIndex(kxMax, kFractional.x); !omitInter && kx <= lastIndex(kxMax, kFractional.x); ++kx)
+  {
+    for (int ky = firstIndex(kyMax, kFractional.y); ky <= lastIndex(kyMax, kFractional.y); ++ky)
+    {
+      for (int kz = firstIndex(kzMax, kFractional.z); kz <= lastIndex(kzMax, kFractional.z); ++kz)
+      {
+        const double nx = static_cast<double>(kx) + kFractional.x;
+        const double ny = static_cast<double>(ky) + kFractional.y;
+        const double nz = static_cast<double>(kz) + kFractional.z;
+        // (a relative margin: an index sum that is the integer cut-off itself at Gamma stays in)
+        if (nx * nx + ny * ny + nz * nz > integerCutOff * (1.0 + 1.0e-12))
+        {
+          continue;
+        }
+
+        const double3 gVector = twoPi * (static_cast<double>(kx) * aStar + static_cast<double>(ky) * bStar +
+                                         static_cast<double>(kz) * cStar);
         const double3 qVector = kCartesian + gVector;
         const double qSquared = double3::dot(qVector, qVector);
-        if (omitInter || qSquared < 1.0e-12 || qSquared >= reciprocalCutOffSquared)
+        // q = 0 (Gamma, or k on a reciprocal lattice vector) has no term. Asked of the indices, within rounding:
+        // the term of a small k is of order one, whatever its length (it is the macroscopic field that splits
+        // the longitudinal from the transverse optical modes), and an absolute bound of 1e-12 on |q|^2 dropped
+        // it for every k below 1e-6 per Angstrom.
+        if (nx * nx + ny * ny + nz * nz < 1.0e-24 || !(qSquared > 0.0) || qSquared >= reciprocalCutOffSquared)
         {
           continue;
         }
@@ -444,6 +467,7 @@ std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std:
     cartesianSystem.framework->groups.clear();
     cartesianSystem.framework->atomGroupIds.clear();
     cartesianSystem.framework->mixed = false;
+    cartesianSystem.framework->flattenedFixedAtomCount = system.framework->numberOfFixedAtoms();
     cartesianSystem.framework->fixedAtomCount = 0;
     cartesianSystem.frameworkGroupData.clear();
     cartesianSystem.numberOfRigidFrameworkAtoms = 0;
@@ -965,7 +989,15 @@ PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 me
   double maximumFrequency = *std::ranges::max_element(frequencies);
 
   // Pad the range by a few broadenings so the Gaussian tails at the extreme modes are captured.
-  const double padding = 3.0 * std::max(broadening, 0.0);
+  // Without a broadening the width is that of a bin, which follows from the padded range itself:
+  // bins * width = span + 6 width. (Padded by nothing then, half of the Gaussian of the lowest and of the highest
+  // mode fell outside the range, and the density integrated to less than its 3 N modes.)
+  double padding = 3.0 * std::max(broadening, 0.0);
+  if (!(broadening > 0.0))
+  {
+    const double span = maximumFrequency - minimumFrequency;
+    padding = 3.0 * (span > 0.0 ? span : 1.0) / static_cast<double>(bins > 6 ? bins - 6 : bins);
+  }
   minimumFrequency -= padding;
   maximumFrequency += padding;
   if (!(maximumFrequency > minimumFrequency)) maximumFrequency = minimumFrequency + 1.0;

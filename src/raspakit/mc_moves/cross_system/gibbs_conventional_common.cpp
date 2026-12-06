@@ -303,6 +303,11 @@ RunningEnergy retraceEwaldTailDifference(
 std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConventionalCommon::gibbsConventionalMove(
     RandomNumber& random, System& systemA, System& systemB, std::size_t selectedComponent, bool useCBMC)
 {
+  // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
+  if (&systemA == &systemB) return std::nullopt;
+  // the transfers move molecules between the boxes without the induced-dipole terms (the input reader refuses the
+  // mix up front; a system built in code is held here)
+  if (systemA.forceField.computePolarization || systemB.forceField.computePolarization) return std::nullopt;
   const Move::Types move = useCBMC ? Move::Types::GibbsConventionalCBCFCMC : Move::Types::GibbsConventionalCFCMC;
   Component& componentA = systemA.components[selectedComponent];
   Component& componentB = systemB.components[selectedComponent];
@@ -310,6 +315,14 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   // crossings of a walk over (N, k) biased by the Wang-Landau factors of the Gibbs lambda, which an N-chain matrix
   // does not see, and with a single bin the move has no crossing at all.
   if (systemA.tmmcTracks(selectedComponent) || systemB.tmmcTracks(selectedComponent))
+  {
+    return std::nullopt;
+  }
+  // each box must hold its fractional molecule of the pair (the input reader and the driver refuse a pair of which
+  // one box does not enable the move for this component; a system built in code is held here: with a single lambda
+  // bin the sum rule below holds as well, and the missing molecule was indexed)
+  if (systemA.numberOfGibbsFractionalMoleculesPerComponent_CFCMC[selectedComponent] == 0uz ||
+      systemB.numberOfGibbsFractionalMoleculesPerComponent_CFCMC[selectedComponent] == 0uz)
   {
     return std::nullopt;
   }
@@ -602,9 +615,13 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
         // box deletes in the other, both boxes are at one temperature, and the true weights cancel (as in the
         // other Gibbs transfers). Read per box, two slightly different input values left their ratio behind as
         // a spurious fugacity ratio on every transfer.
+        // What does not cancel is the part of the weight that depends on the box: the ideal-gas weight a
+        // finite-cutoff charge method gives the molecule at the Coulomb cut-off of this box
+        // ('System::logIsolatedChargeWeightOfRigidComponent'), which the conventional variant takes off as well.
         // Rosenbluth weight through its exact logarithm (raw weights of long chains underflow to zero).
         trial.logAcceptanceFactor = trial.cbmcInsert->logRosenbluthWeight -
-                                    system.beta * ewaldTail.potentialEnergy() +
+                                    system.beta * ewaldTail.potentialEnergy() -
+                                    system.logIsolatedChargeWeightOfRigidComponent(selectedComponent) +
                                     std::log(volume / (integerCount + 1.0));
         return true;
       }
@@ -691,7 +708,9 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
       // Rosenbluth weight through its exact logarithm (raw weights of long chains underflow to zero,
       // which would turn this quotient into +inf). The ideal-gas weight cancels against that of the
       // insertion in the partner box and is left out of both (see 'constructBoundaryTrial').
-      return -prelude.logRosenbluthWeight - system.beta * prelude.retraceEwaldTail.potentialEnergy();
+      // (but for its part of the Coulomb cut-off of this box, 'System::logIsolatedChargeWeightOfRigidComponent')
+      return -prelude.logRosenbluthWeight - system.beta * prelude.retraceEwaldTail.potentialEnergy() +
+             system.logIsolatedChargeWeightOfRigidComponent(selectedComponent);
     }
     return -system.beta * (energyFirstStep.potentialEnergy() - prelude.intraCoulombScaling);
   };

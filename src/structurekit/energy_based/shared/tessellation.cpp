@@ -4,6 +4,8 @@ module energy_shared_tessellation;
 
 import std;
 
+import finite_value;
+
 import uint3;
 import double3;
 import double3x3;
@@ -115,7 +117,7 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
     const double3 pb = cell * b;
     const double3 pc = cell * c;
     const double area = 0.5 * double3::cross(pb - pa, pc - pa).length();
-    if (!std::isfinite(area)) continue;
+    if (!isFiniteValue(area)) continue;
 
     // A triangle is confined to a single voxel, so anything larger is numerical debris rather than surface.
     if (area > largestPlausible)
@@ -128,9 +130,16 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
     tessellation.totalArea += area;
 
     const double3 centre((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0, (a.z + b.z + c.z) / 3.0);
-    const std::size_t i0 = static_cast<std::size_t>(centre.x * static_cast<double>(gridSize.x)) % gridSize.x;
-    const std::size_t j0 = static_cast<std::size_t>(centre.y * static_cast<double>(gridSize.y)) % gridSize.y;
-    const std::size_t k0 = static_cast<std::size_t>(centre.z * static_cast<double>(gridSize.z)) % gridSize.z;
+    // A triangle on the far face of the cell (a coordinate of exactly one) belongs to the last cube, which made it:
+    // taken modulo the grid it went to the first one, and its area to the atom that owns that voxel.
+    const auto voxelOf = [](double coordinate, std::size_t n)
+    {
+      const double scaled = std::max(0.0, coordinate) * static_cast<double>(n);
+      return std::min(static_cast<std::size_t>(scaled), n - 1uz);
+    };
+    const std::size_t i0 = voxelOf(centre.x, gridSize.x);
+    const std::size_t j0 = voxelOf(centre.y, gridSize.y);
+    const std::size_t k0 = voxelOf(centre.z, gridSize.z);
 
     const std::int32_t atom = division.label[voxelIndex(i0, j0, k0)];
     if (atom >= 0 && static_cast<std::size_t>(atom) < numberOfAtoms)

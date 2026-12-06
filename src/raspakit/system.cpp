@@ -4,6 +4,8 @@ module system;
 
 import std;
 
+import finite_value;
+
 import archive;
 import randomnumbers;
 import stringutils;
@@ -51,6 +53,7 @@ import threadpool;
 // import multi_site_isotherm;
 // import pressure_range;
 import bond_potential;
+import bend_potential;
 import move_statistics;
 import mc_moves_probabilities;
 import mc_moves_move_types;
@@ -61,6 +64,7 @@ import cross_links;
 import polymer_links;
 import intra_molecular_exclusions;
 import property_radical_waiting_times;
+import property_polymer_chains;
 import cbmc;
 import interactions_framework_molecule;
 import interactions_framework_molecule_grid;
@@ -158,6 +162,45 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
       averageSimulationBox(numberOfBlocks),
       interpolationGrids(forceField.pseudoAtoms.size() + 1, std::nullopt)
 {
+  // What a system built in code (the Python interface, the tests) can get wrong and the input reader checks for
+  // a file. A temperature of zero made beta infinite; the molecule counts were indexed per component whatever
+  // their number (none given, the default of the Python interface, read past the end of an empty vector); and an
+  // atom of a pseudo-atom the force field does not have indexed past its tables.
+  if (!isFiniteValue(T) || !(T > 0.0))
+  {
+    throw std::runtime_error(std::format("[System]: the temperature ({} K) must be positive and finite\n", T));
+  }
+  if (this->initialNumberOfMolecules.empty()) this->initialNumberOfMolecules.assign(components.size(), 0uz);
+  // (more counts than components are left as they are: only the first of them are read)
+  if (this->initialNumberOfMolecules.size() < components.size())
+  {
+    throw std::runtime_error(std::format(
+        "[System]: {} initial numbers of molecules for {} components (one per component, or none)\n",
+        this->initialNumberOfMolecules.size(), components.size()));
+  }
+  auto checkTypes = [&](std::span<const Atom> atoms, std::string_view owner)
+  {
+    for (const Atom& atom : atoms)
+    {
+      if (static_cast<std::size_t>(atom.type) >= forceField.pseudoAtoms.size())
+      {
+        throw std::runtime_error(std::format(
+            "[System]: an atom of {} has pseudo-atom type {}, but the force field has {} pseudo-atoms\n", owner,
+            static_cast<std::size_t>(atom.type), forceField.pseudoAtoms.size()));
+      }
+    }
+  };
+  for (const Component& component : components)
+  {
+    checkTypes(component.atoms, std::format("component '{}'", component.name));
+  }
+  if (framework.has_value())
+  {
+    checkTypes(framework->definedAtoms, "the framework");
+    checkTypes(framework->unitCellAtoms, "the framework");
+    checkTypes(framework->atoms, "the framework");
+  }
+
   input_pressureTensorDiagonal = double3(input_pressure, input_pressure, input_pressure);
   setContainsTheFractionalMolecules(true);
   pressureTensorDiagonal = double3(pressure, pressure, pressure);
@@ -201,6 +244,14 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
   // energy evaluation, including the initial chain growth.
   forceField.initializeAutomaticCutOff(simulationBox);
   forceField.initializeEwaldParameters(simulationBox);
+  assignFrameworkPseudoAtoms();
+  // In a cell narrower than twice the cutoff a flexible framework interacts with the periodic images of its own atoms
+  // (and each atom with its own images) that the construction-time minimum-image pair list leaves out
+  if (framework.has_value() && !framework->rigid)
+  {
+    framework->regenerateVanDerWaalsImageList(forceField, simulationBox, forceField.cutOffFrameworkVDW,
+                                              spanOfFrameworkAtoms());
+  }
   checkPairAndGroupDistances();
 
   CoulombicFourierEnergySingleIon = Interactions::computeEwaldFourierEnergySingleIon(
@@ -295,6 +346,8 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
 
   equationOfState = EquationOfState(EquationOfState::Type::PengRobinson, EquationOfState::MixingRules::VanDerWaals, T,
                                     P.value_or(0.0), simulationBox, heliumVoidFraction, components);
+  // the excess molecules are those of this box: they scale with the volume where it fluctuates
+  averageLoadings.excessReferenceVolume = simulationBox.volume;
 
   averageEnthalpiesOfAdsorption.resize(swappableComponents.size());
   averagePartialMolarProperties.resize(swappableComponents.size());
@@ -321,6 +374,53 @@ void System::createFrameworks()
     netCharge += framework->netCharge;
   }
   resetAtomTags();
+}
+
+void System::assignFrameworkPseudoAtoms()
+{
+  for (auto& pseudoAtom : forceField.pseudoAtoms) pseudoAtom.framework = false;
+  if (framework.has_value())
+  {
+    for (const Atom& atom : framework->atoms) forceField.pseudoAtoms[atom.type].framework = true;
+  }
+  forceField.preComputeCutOffDependentParameters();
+
+  // The Ewald reciprocal field of the induced-dipole model holds the framework through the structure factor of its
+  // lab-fixed atoms (the Monte Carlo differences, the analytic derivatives and the pressure): the charges of mobile
+  // (flexible or rigid-group) framework atoms would be missing from the differences, so that the field drifted
+  // with every move, and the derivatives refuse them. The input reader refuses the mix; a system built in code
+  // (or from Python) is held here.
+  if (forceField.computePolarization && forceField.usesEwaldFourier() && framework.has_value() &&
+      framework->hasMobileAtoms())
+  {
+    const std::span<const Atom> mobile =
+        std::span<const Atom>(framework->atoms)
+            .subspan(std::min(framework->atoms.size(), framework->numberOfFixedAtoms()));
+    if (std::ranges::any_of(mobile, [](const Atom& atom) { return atom.scalingCoulomb * atom.charge != 0.0; }))
+    {
+      throw std::runtime_error(
+          "[System]: polarization with the Ewald summation is not supported for a framework with charged mobile "
+          "(flexible or rigid-group) atoms; use a rigid framework, uncharged mobile atoms, or a real-space charge "
+          "method\n");
+    }
+  }
+
+  if (forceField.cutOffFrameworkVDW == forceField.cutOffMoleculeVDW) return;
+  for (const Component& component : components)
+  {
+    for (const auto& [atom, mass] : component.definedAtoms)
+    {
+      if (forceField.pseudoAtoms[atom.type].framework)
+      {
+        throw std::runtime_error(std::format(
+            "System: pseudo atom '{}' is in the framework and in component '{}', and the framework and molecule "
+            "cut-offs differ ({} and {} Angstrom); the shift, switching and tail correction of its pairs would be "
+            "those of one cut-off for both. Give the framework atoms a type of their own or use one cut-off\n",
+            forceField.pseudoAtoms[atom.type].name, component.name, forceField.cutOffFrameworkVDW,
+            forceField.cutOffMoleculeVDW));
+      }
+    }
+  }
 }
 
 void System::rebuildForFramework(const Framework& newFramework, const SimulationBox& newSimulationBox)
@@ -395,6 +495,14 @@ void System::rebuildForFramework(const Framework& newFramework, const Simulation
 
   forceField.initializeAutomaticCutOff(simulationBox);
   forceField.initializeEwaldParameters(simulationBox);
+  assignFrameworkPseudoAtoms();
+  // as the constructor: in a cell narrower than twice the cutoff a flexible framework interacts with the periodic
+  // images of its own atoms, which the minimum-image pair list of its construction leaves out
+  if (framework.has_value() && !framework->rigid)
+  {
+    framework->regenerateVanDerWaalsImageList(forceField, simulationBox, forceField.cutOffFrameworkVDW,
+                                              spanOfFrameworkAtoms());
+  }
   CoulombicFourierEnergySingleIon = Interactions::computeEwaldFourierEnergySingleIon(
       eik_x, eik_y, eik_z, eik_xy, forceField, simulationBox, double3(0.0, 0.0, 0.0), 1.0);
 
@@ -411,16 +519,17 @@ void System::rebuildForFramework(const Framework& newFramework, const Simulation
   if (usesMBX()) refreshMBXFrameworkEnergy();
 }
 
-void System::determineSwappableComponents()
+std::vector<bool> System::swappableFromMoves() const
 {
+  std::vector<bool> swappable(components.size(), false);
   // A component whose molecule count a move of another component changes is swappable even when it
   // carries no swap probability itself: the satellites of a group swap, the partner of a pair swap (the
   // move may be configured on one ion of the pair only) and the targets of an identity change. Its count
   // then fluctuates (enthalpy and partial molar properties), and its mole fraction is normalized together
   // with the others (the pair fugacity product and the identity-change fugacity ratio use it).
-  auto markSwappable = [this](std::size_t targetComponentId)
+  auto markSwappable = [&](std::size_t targetComponentId)
   {
-    if (targetComponentId < components.size()) components[targetComponentId].swappable = true;
+    if (targetComponentId < components.size()) swappable[targetComponentId] = true;
   };
   for (const Component& component : components)
   {
@@ -449,7 +558,7 @@ void System::determineSwappableComponents()
     }
   }
 
-  for (std::size_t componentId{0}; Component& component : components)
+  for (std::size_t componentId{0}; const Component& component : components)
   {
     if (component.mc_moves_probabilities.getProbability(Move::Types::Swap) > 0.0 ||
         component.mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) > 0.0 ||
@@ -466,7 +575,7 @@ void System::determineSwappableComponents()
         component.mc_moves_probabilities.getProbability(Move::Types::SwapCBCFCMC) > 0.0 ||
         component.mc_moves_probabilities.getProbability(Move::Types::IdentityChangeCBMC) > 0.0)
     {
-      component.swappable = true;
+      swappable[componentId] = true;
     }
 
     if (component.mc_moves_probabilities.getProbability(Move::Types::GibbsSwapCBMC) > 0.0 ||
@@ -477,8 +586,20 @@ void System::determineSwappableComponents()
         component.mc_moves_probabilities.getProbability(Move::Types::GibbsConventionalCBCFCMC) > 0.0 ||
         component.mc_moves_probabilities.getProbability(Move::Types::GibbsIdentityChangeCBMC) > 0.0)
     {
-      component.swappable = true;
+      swappable[componentId] = true;
     }
+
+    ++componentId;
+  }
+  return swappable;
+}
+
+void System::determineSwappableComponents()
+{
+  const std::vector<bool> swappable = swappableFromMoves();
+  for (std::size_t componentId{0}; Component& component : components)
+  {
+    if (swappable[componentId]) component.swappable = true;
 
     if (component.swappable)
     {
@@ -487,6 +608,48 @@ void System::determineSwappableComponents()
 
     ++componentId;
   }
+}
+
+std::optional<std::string> System::staleMoveSetupReason() const
+{
+  // What the constructor derives from the move tables (the system moves joined into the tables of the components,
+  // the swappable components with their normalized mole fractions, the equation of state over them, the sizes of
+  // the enthalpy and partial-molar averages) is not derived again when a table is changed afterwards: the tables
+  // of a system built in code or from Python are live objects. A change that the derived state does not hold is
+  // refused where the system is taken into a run, rather than run with half of it.
+  const auto hasMoves = [](const Component& component)
+  { return std::ranges::any_of(component.mc_moves_probabilities.probabilities, [](double p) { return p > 0.0; }); };
+  const bool anyComponentMoves = std::ranges::any_of(components, hasMoves);
+  for (std::size_t move = 0; move != static_cast<std::size_t>(Move::Types::Count); ++move)
+  {
+    const double probability = mc_moves_probabilities.probabilities[move];
+    if (!(probability > 0.0)) continue;
+    for (const Component& component : components)
+    {
+      if (anyComponentMoves && !hasMoves(component)) continue;
+      if (component.mc_moves_probabilities.probabilities[move] != probability)
+      {
+        return std::format(
+            "the probability of a move of the system (move {}) was changed after the system was constructed: the "
+            "moves of a system are drawn through the tables of its components, which were filled when it was "
+            "constructed; give the probabilities to the constructor",
+            move);
+      }
+    }
+  }
+  const std::vector<bool> swappable = swappableFromMoves();
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    if (swappable[componentId] && !components[componentId].swappable)
+    {
+      return std::format(
+          "a move that inserts or deletes molecules of component {} ('{}') was switched on after the system was "
+          "constructed: the mole fractions, the equation of state and the averages of the system were set up "
+          "without it; give the probabilities of the component before the system is constructed",
+          componentId, components[componentId].name);
+    }
+  }
+  return std::nullopt;
 }
 
 // determine the required number of fractional molecules
@@ -533,7 +696,7 @@ void System::optimizeMCMoves()
   }
 }
 
-void System::rescaleMolarFractions()
+std::vector<std::optional<std::size_t>> System::pairSwapDriverOf(std::span<const Component> components)
 {
   // The partner ion of a pair swap is one species with its driver (the salt): the pair moves use the product
   // f_A f_B, and both carry the salt's fraction. The partner therefore takes the driver's fraction and does
@@ -564,6 +727,81 @@ void System::rescaleMolarFractions()
       pairDriverOf[partner] = componentId;
     }
   }
+  return pairDriverOf;
+}
+
+std::vector<std::optional<double>> System::imposedLogFugacities(std::span<const Component> components, double beta)
+{
+  // ln(beta f) of each component that has a chemical potential, f = kT exp(mu / kT). A pair-swap salt is one
+  // species: its moves take the product f_A f_B, so both ions carry sqrt(f_A f_B), the mean of the chemical
+  // potentials given for them.
+  const std::vector<std::optional<std::size_t>> pairDriverOf = pairSwapDriverOf(components);
+  std::vector<std::optional<double>> logFugacity(components.size());
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    if (components[i].chemicalPotential.has_value()) logFugacity[i] = beta * components[i].chemicalPotential.value();
+  }
+  for (std::size_t partner = 0; partner < components.size(); ++partner)
+  {
+    if (!pairDriverOf[partner].has_value()) continue;
+    const std::size_t driver = pairDriverOf[partner].value();
+    std::optional<double> salt{};
+    if (logFugacity[driver].has_value() && logFugacity[partner].has_value())
+    {
+      salt = 0.5 * (logFugacity[driver].value() + logFugacity[partner].value());
+    }
+    else if (logFugacity[driver].has_value())
+    {
+      salt = logFugacity[driver];
+    }
+    else if (logFugacity[partner].has_value())
+    {
+      salt = logFugacity[partner];
+    }
+    logFugacity[driver] = salt;
+    logFugacity[partner] = salt;
+  }
+  return logFugacity;
+}
+
+double System::imposeChemicalPotentials(std::vector<Component>& components, double temperature)
+{
+  const double beta = 1.0 / (Units::KB * temperature);
+  const std::vector<std::optional<std::size_t>> pairDriverOf = pairSwapDriverOf(components);
+  const std::vector<std::optional<double>> logFugacity = imposedLogFugacities(components, beta);
+
+  // relative to the largest one, so that a strongly negative chemical potential does not underflow every
+  // exp(mu / kT) to zero and leave 0 / 0 mole fractions (started from the first one that is given, not from minus
+  // infinity: the kits are compiled with -ffast-math)
+  std::optional<double> largest{};
+  for (const std::optional<double>& value : logFugacity)
+  {
+    if (value.has_value() && (!largest.has_value() || value.value() > largest.value())) largest = value;
+  }
+  if (!largest.has_value()) return 0.0;
+
+  // the reservoir is the ideal-gas mixture of these fugacities, P = sum_i f_i and y_i = f_i / P, over the
+  // components the system normalizes its mole fractions over: a salt counts once (its partner ion takes the
+  // fraction of the driver). Counted twice, the system's normalization doubled the fugacity of each ion.
+  double relativeFugacitySum = 0.0;
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    if (!logFugacity[i].has_value()) continue;
+    components[i].molFraction = std::exp(logFugacity[i].value() - largest.value());
+    components[i].fugacityCoefficient = 1.0;
+    if (!pairDriverOf[i].has_value()) relativeFugacitySum += components[i].molFraction;
+  }
+  if (!(relativeFugacitySum > 0.0)) return 0.0;
+  for (std::size_t i = 0; i < components.size(); ++i)
+  {
+    if (logFugacity[i].has_value()) components[i].molFraction /= relativeFugacitySum;
+  }
+  return Units::KB * temperature * std::exp(largest.value()) * relativeFugacitySum;
+}
+
+void System::rescaleMolarFractions()
+{
+  const std::vector<std::optional<std::size_t>> pairDriverOf = pairSwapDriverOf(components);
   auto normalizes = [&](std::size_t componentId)
   { return components[componentId].swappable && !pairDriverOf[componentId].has_value(); };
 
@@ -739,18 +977,49 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   const bool isobaric = thermobarostat.has_value() ||
                         mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
                         mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0;
-  const double enthalpy = runningEnergies.potentialEnergy() + (isobaric ? pressure * simulationBox.volume : 0.0);
+  // the potential energy of adsorption: the energy of the molecules in the box less that of the isolated molecules
+  double adsorptionPotentialEnergy = runningEnergies.potentialEnergy();
+  // A finite-cutoff charge method gives every molecule an energy of its own in the box (its self term and excluded
+  // pairs), which the ideal-gas molecule of the reservoir has as well: it is no energy of adsorption, and left in it
+  // shifted the enthalpy of adsorption by that energy, an ideal gas included. Taken off for the molecules of one
+  // conformation, where it is the same for every molecule ('logIsolatedChargeWeightOfRigidComponent').
+  if (forceField.usesRealSpaceChargeCorrections())
+  {
+    for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+    {
+      if (numberOfIntegerMoleculesPerComponent[componentId] == 0) continue;
+      adsorptionPotentialEnergy += static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId]) *
+                                   logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
+    }
+  }
+  const double enthalpy = adsorptionPotentialEnergy + (isobaric ? pressure * simulationBox.volume : 0.0);
   EnthalpyOfAdsorptionTerms enthalpyTerms =
       EnthalpyOfAdsorptionTerms(swappableComponents, numberOfIntegerMoleculesPerComponent, enthalpy, temperature);
   averageEnthalpiesOfAdsorption.addSample(currentBlock, enthalpyTerms, w);
 
   PartialMolarPropertiesTerms partialMolarTerms =
       PartialMolarPropertiesTerms(swappableComponents, numberOfIntegerMoleculesPerComponent,
-                                  runningEnergies.potentialEnergy(), simulationBox.volume);
+                                  adsorptionPotentialEnergy, simulationBox.volume);
+  averagePartialMolarProperties.variableVolume = isobaric;
   averagePartialMolarProperties.addSample(currentBlock, partialMolarTerms, w);
 
   // the mobile framework points count with the molecules (an empty flexible framework reported only its virial)
-  double currentIdealPressure = static_cast<double>(numberOfIdealGasPressurePoints()) / (beta * simulationBox.volume);
+  // (A fractional molecule at a pinned lambda is a particle of the state point as well: it moves, its centre of
+  // mass is scaled with the box and the barostat counts its kinetic energy. Left out here, the sampled pressure
+  // was k_B T / V per such molecule below the pressure the barostat holds.)
+  std::size_t pinnedFractionalMolecules{};
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    const Component& component = components[componentId];
+    if (component.hasFractionalMolecule && component.fixedLambdaBin.has_value() &&
+        component.fixedLambdaCoordinate == Component::FixedLambdaCoordinate::GC &&
+        gcFractionalMoleculeIsActive(componentId))
+    {
+      ++pinnedFractionalMolecules;
+    }
+  }
+  double currentIdealPressure =
+      static_cast<double>(numberOfIdealGasPressurePoints() + pinnedFractionalMolecules) / (beta * simulationBox.volume);
 
   // The excess pressure tensor is that of the configuration it was computed for. The drivers compute it every few
   // cycles; sampled every cycle, a tensor up to nine cycles old was paired with the ideal-gas pressure and the
@@ -765,67 +1034,86 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   {
     double componentDensity =
         static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId]) / simulationBox.volume;
+    // The density of the fugacity identity, taken where every fractional molecule is decoupled and without the
+    // factor 1 / V of 'weight' (the identities are those of the ensemble the volume moves sample, with a factor V
+    // for the fractional slot). Where the component is exchanged, beta f = <N / V> P(0) / P(1). Where its number
+    // of molecules is fixed the path adds a molecule to N of them, and beta f = (N + 1) <1 / V> P(0) / P(1): with
+    // N / V an ideal gas of one molecule at constant pressure reported half its pressure, and an empty box none.
+    const double lambdaDensity =
+        (usesGCLambda(componentId) && numberOfMoleculesIsFixed(componentId))
+            ? static_cast<double>(numberOfIntegerMoleculesPerComponent[componentId] + 1uz) / simulationBox.volume
+            : componentDensity;
+    const double decoupled = decoupledWeight(nullptr);
+    // (zero for the Ewald summation and for a flexible molecule, whose reference is its ideal-gas conformations)
+    const double isolatedMoleculeEnergy = -logIsolatedChargeWeightOfRigidComponent(componentId) / beta;
 
     double lambda = component.lambdaGC.lambdaValue();
     double dudlambda = currentDUdlambda(lambda, component.lambdaGC.dUdlambdaGroupId);
     // (active per component: only the fractional molecules of the serial Gibbs swaps follow the flag of the box)
-    // (the bias of this histogram is a factor of 'w' under the gating of System::weight)
-    component.lambdaGC.sampleHistogram(
-        currentBlock, componentDensity, dudlambda, gcFractionalMoleculeIsActive(componentId), w,
-        component.hasFractionalMolecule && gcFractionalMoleculeIsActive(componentId) && usesGCLambda(componentId) &&
-            !tmmcOwnsGCLambda(componentId));
+    component.lambdaGC.isolatedMoleculeEnergy = isolatedMoleculeEnergy;
+    component.lambdaGC.sampleHistogram(currentBlock, lambdaDensity, dudlambda,
+                                       gcFractionalMoleculeIsActive(componentId),
+                                       decoupledWeight(&component.lambdaGC), decoupled);
 
     if (component.usesGibbsConventionalCFCMC())
     {
       const double gibbsLambda = component.lambdaGibbs.lambdaValue();
       const double gibbsDudlambda = currentDUdlambda(gibbsLambda, component.lambdaGibbs.dUdlambdaGroupId);
-      component.lambdaGibbs.sampleHistogram(currentBlock, componentDensity, gibbsDudlambda, true, w);
+      component.lambdaGibbs.isolatedMoleculeEnergy = isolatedMoleculeEnergy;
+      component.lambdaGibbs.sampleHistogram(currentBlock, componentDensity, gibbsDudlambda, true,
+                                            decoupledWeight(&component.lambdaGibbs), decoupled);
     }
 
     // the pair and group fractional molecules are box-local: they do not follow the serial Gibbs flag of the box
+    // The lambda path of a pair or a group inserts all of its species, and its free energy is the sum of their
+    // excess chemical potentials: it has no ideal-gas partner in the density of the driving species alone (the
+    // partners' k_B T ln rho were missing), and so no total chemical potential or fugacity of one species. Sampled
+    // without a density, the histogram reports the excess term of the group only.
+    constexpr double noSingleSpeciesDensity = 0.0;
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
     {
       const double pairLambda = component.lambdaPairSwap.lambdaValue();
       component.lambdaPairSwap.sampleHistogram(
-          currentBlock, componentDensity, currentDUdlambda(pairLambda, component.lambdaPairSwap.dUdlambdaGroupId),
-          true, w);
+          currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwap.dUdlambdaGroupId),
+          true, decoupledWeight(&component.lambdaPairSwap), decoupled);
     }
 
     if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC))
     {
       const double pairLambda = component.lambdaPairSwapCB.lambdaValue();
       component.lambdaPairSwapCB.sampleHistogram(
-          currentBlock, componentDensity, currentDUdlambda(pairLambda, component.lambdaPairSwapCB.dUdlambdaGroupId),
-          true, w);
+          currentBlock, noSingleSpeciesDensity, currentDUdlambda(pairLambda, component.lambdaPairSwapCB.dUdlambdaGroupId),
+          true, decoupledWeight(&component.lambdaPairSwapCB), decoupled);
     }
 
     if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCFCMC))
     {
       const double groupLambda = component.lambdaGroupSwap.lambdaValue();
       component.lambdaGroupSwap.sampleHistogram(
-          currentBlock, componentDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwap.dUdlambdaGroupId),
-          true, w);
+          currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwap.dUdlambdaGroupId),
+          true, decoupledWeight(&component.lambdaGroupSwap), decoupled);
     }
 
     if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCBCFCMC))
     {
       const double groupLambda = component.lambdaGroupSwapCB.lambdaValue();
       component.lambdaGroupSwapCB.sampleHistogram(
-          currentBlock, componentDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwapCB.dUdlambdaGroupId),
-          true, w);
+          currentBlock, noSingleSpeciesDensity, currentDUdlambda(groupLambda, component.lambdaGroupSwapCB.dUdlambdaGroupId),
+          true, decoupledWeight(&component.lambdaGroupSwapCB), decoupled);
     }
 
     ++componentId;
   }
 
-  reactionLambdaSampleProductionHistograms(currentBlock, w);
+  reactionLambdaSampleProductionHistograms(currentBlock);
 
   updateSamplePDBMovie(systemId, currentCycle);
 
   if (writeLammpsData.has_value())
   {
-    writeLammpsData->update(currentCycle, components, atomData, atomTags, atomDynamics, moleculeData, simulationBox,
-                            forceField, numberOfIntegerMoleculesPerComponent, framework);
+    writeLammpsData->update(systemId, currentCycle, components, atomData, atomTags, atomDynamics, moleculeData,
+                            spanOfGroupData(), spanOfFrameworkGroupData(), simulationBox, forceField,
+                            numberOfIntegerMoleculesPerComponent, framework, &polymerLinks);
   }
 
   if (propertyConventionalRadialDistributionFunction.has_value())
@@ -860,9 +1148,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   {
     averageEnergyHistogram->addSample(
         currentBlock, currentCycle,
-        {runningEnergies.potentialEnergy(), runningEnergies.frameworkMoleculeVDW + runningEnergies.moleculeMoleculeVDW,
-         runningEnergies.frameworkMoleculeCharge + runningEnergies.moleculeMoleculeCharge +
-             runningEnergies.ewald_fourier + runningEnergies.ewald_self + runningEnergies.ewald_exclusion,
+        {runningEnergies.potentialEnergy(), runningEnergies.VanDerWaalsEnergy(), runningEnergies.CoulombEnergy(),
          runningEnergies.polarization},
         w);
   }
@@ -874,7 +1160,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
 
   if (propertyMSD.has_value())
   {
-    propertyMSD->addSample(currentCycle, moleculeData);
+    propertyMSD->addSample(currentCycle, moleculeData, simulationBox.cell);
   }
 
   if (propertyVACF.has_value())
@@ -938,7 +1224,10 @@ void System::accountConservedEnergy()
   }
   polymerRampWasActive = ramping;
 
-  accumulatedDrift += std::abs((conservedEnergy - referenceEnergy) / referenceEnergy);
+  // relative to the reference; a reference of zero (an empty start, no molecules and no kinetic energy) takes the
+  // scale of the conserved energy, and there is no drift while both are zero (it was 0 / 0)
+  const double scale = referenceEnergy != 0.0 ? std::abs(referenceEnergy) : std::abs(conservedEnergy);
+  if (scale > 0.0) accumulatedDrift += std::abs(conservedEnergy - referenceEnergy) / scale;
 }
 
 void System::accountTopologyChange()
@@ -1034,8 +1323,103 @@ void System::refreshStoredEwaldStructureFactors() noexcept
                                           spanOfFrameworkAtoms());
 }
 
+void System::reconcileDegreesOfFreedom()
+{
+  std::size_t translational{};
+  std::size_t rotational{};
+  if (framework && framework->hasMobileAtoms())
+  {
+    if (framework->isMixed())
+    {
+      translational += 3 * framework->flexibleAtomCount + 3 * framework->numberOfRigidGroups();
+      for (const FrameworkGroup& group : framework->groups)
+      {
+        if (group.isRigidBody()) rotational += group.rotationalDegreesOfFreedom;
+      }
+    }
+    else
+    {
+      translational += 3 * numberOfFrameworkAtoms;
+    }
+  }
+  for (const Molecule& molecule : moleculeData)
+  {
+    translational += components[molecule.componentId].translationalDegreesOfFreedom;
+    rotational += components[molecule.componentId].rotationalDegreesOfFreedom;
+  }
+  if (translational == translationalDegreesOfFreedom && rotational == rotationalDegreesOfFreedom) return;
+
+  translationalDegreesOfFreedom = translational;
+  rotationalDegreesOfFreedom = rotational;
+  updateCenterOfMassConstraint();
+}
+
+void System::requireSupportedFrameworkDynamicsConstraints() const
+{
+  // A flexible framework is integrated atom by atom without SHAKE/RATTLE: a FIXED bond or a FIXED/RIGID bend that
+  // moves one of its flexible atoms has no energy and no force, and its atoms drifted apart (inside a rigid group or
+  // between lab-fixed atoms such a term is held by the group or the frame, and is no concern)
+  if (framework.has_value() && framework->hasMobileAtoms())
+  {
+    const auto touchesFlexibleAtom = [&](const auto& identifiers)
+    { return std::ranges::any_of(identifiers, [&](std::size_t atom) { return framework->isFlexibleAtom(atom); }); };
+    const bool unheld =
+        std::ranges::any_of(framework->intraMolecularPotentials.bonds, [&](const auto& bond)
+                            { return bond.type == BondType::Fixed && touchesFlexibleAtom(bond.identifiers); }) ||
+        std::ranges::any_of(framework->intraMolecularPotentials.bends,
+                            [&](const auto& bend)
+                            {
+                              return (bend.type == BendType::Fixed || bend.type == BendType::Rigid) &&
+                                     touchesFlexibleAtom(bend.identifiers);
+                            });
+    if (unheld)
+    {
+      throw std::runtime_error(
+          "[Molecular dynamics]: the flexible framework has FIXED bonds or FIXED/RIGID bends between flexible atoms, "
+          "which the integrator does not hold; use stiff potentials for these terms, or make the atoms a rigid "
+          "group\n");
+    }
+    // In a cell narrower than twice the cutoff the framework pairs are listed at the periodic images inside the
+    // cutoff at the starting positions, and the list is not rebuilt as the atoms move: a pair that comes inside the
+    // cutoff later has no energy and no force (the energy jumps, the NVE energy drifts).
+    if (framework->hasReplicatedNonBondedPairs())
+    {
+      throw std::runtime_error(
+          "[Molecular dynamics]: the cell of the flexible framework is narrower than twice the van der Waals or "
+          "Coulomb cutoff; the dynamics needs a cell of at least twice the cutoffs, use more unit cells\n");
+    }
+  }
+}
+
+void System::requireSupportedDynamicsConstraints() const
+{
+  requireSupportedFrameworkDynamicsConstraints();
+
+  bool constrained = false;
+  for (const Component& component : components)
+  {
+    component.requireSupportedDynamicsConstraints();
+    constrained = constrained || !component.distanceConstraints.empty();
+  }
+  if (!constrained) return;
+  if (thermobarostat.has_value() && thermobarostat->coupling == BarostatCoupling::Atomic)
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: molecules with FIXED (constrained) bonds need 'BarostatCoupling' : \"Molecular\" "
+        "(the atomic virial leaves the constraint forces out)\n");
+  }
+  if (propertyElasticConstantsFluctuation.has_value())
+  {
+    throw std::runtime_error(
+        "[Molecular dynamics]: the stress-fluctuation elastic constants are not available for molecules with FIXED "
+        "(constrained) bonds (the atomic stress leaves the constraint forces out)\n");
+  }
+}
+
 bool System::conservesCenterOfMassMomentum() const noexcept
 {
+  // the random kicks and the friction of a Langevin thermostat act on every atom on its own
+  if (thermostat.has_value() && thermostat->isLangevin()) return false;
   if (hasExternalField) return false;
   if (framework.has_value())
   {
@@ -1143,6 +1527,25 @@ static RunningEnergy interMolecularEnergyWithPolymerLinks(const ForceField& forc
       [](std::size_t, std::size_t, const Atom&, const Atom&, const Potentials::PairDerivatives<0>&, const double3&) {});
   if (realOverlap) *overlap = true;
   return energy;
+}
+
+// The pairs an overlap is not looked for in: those the polymer topology leaves out of the pair lists, and those a
+// cross-link takes out of the sum again. The second were not among them: with one cross-link in the system the
+// pair it joins, at its bond length, was an overlap in every configuration, and every move that takes the whole
+// energy (a volume change, a hybrid MC trajectory, the smart moves of all molecules) was refused.
+static PairListExclusions overlapExemptPairs(const PairListExclusions& unlisted, std::size_t numberOfAtoms,
+                                             std::span<const std::array<std::uint32_t, 2>> crossLinked)
+{
+  if (crossLinked.empty()) return unlisted;
+  std::vector<std::array<std::uint32_t, 2>> pairs(crossLinked.begin(), crossLinked.end());
+  for (std::uint32_t atom = 0; atom + 1 < unlisted.start.size(); ++atom)
+  {
+    for (std::uint32_t slot = unlisted.start[atom]; slot < unlisted.start[atom + 1]; ++slot)
+    {
+      if (atom < unlisted.partner[slot]) pairs.push_back({atom, unlisted.partner[slot]});
+    }
+  }
+  return PairListExclusions::fromPairs(numberOfAtoms, pairs);
 }
 
 void System::validateMBX() const
@@ -1320,6 +1723,15 @@ RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxE
                                                                  polymerLinks, true);
   }
 
+  std::optional<PairListExclusions> withCrossLinks{};
+  if (overlap != nullptr && !crossLinks.empty())
+  {
+    const std::vector<std::array<std::uint32_t, 2>> crossLinked =
+        Interactions::crossLinkExcludedPairs(components, numberOfMoleculesPerComponent, crossLinks);
+    withCrossLinks = overlapExemptPairs(polymerLinks.unlisted, moleculeAtomPositions.size(), crossLinked);
+  }
+  const PairListExclusions& overlapExempt = withCrossLinks.has_value() ? withCrossLinks.value() : polymerLinks.unlisted;
+
   if (forceField.computePolarization)
   {
     std::span<double3> moleculeElectricField = spanOfMoleculeElectricField();
@@ -1337,12 +1749,21 @@ RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxE
     if (forceField.omitInterPolarization)
     {
       intermolecularEnergy = interMolecularEnergyWithPolymerLinks(
-          forceField, simulationBox, pairCellList, moleculeAtomPositions, polymerLinks.unlisted, overlap);
+          forceField, simulationBox, pairCellList, moleculeAtomPositions, overlapExempt, overlap);
     }
     else
     {
+      // With bonds between molecules (which the input refuses together with polarization: the field does not exclude
+      // the linked pairs) the pair energy and the overlap are those of the bonds' exclusions and overlap exemptions,
+      // as without polarization; the field routine knows neither.
+      const bool linked = !crossLinks.empty() || !polymerLinks.empty();
       intermolecularEnergy = Interactions::computeInterMolecularElectricField(
-          forceField, simulationBox, moleculeElectricField, moleculeAtomPositions, overlap);
+          forceField, simulationBox, moleculeElectricField, moleculeAtomPositions, linked ? nullptr : overlap);
+      if (linked)
+      {
+        intermolecularEnergy = interMolecularEnergyWithPolymerLinks(
+            forceField, simulationBox, pairCellList, moleculeAtomPositions, overlapExempt, overlap);
+      }
     }
 
     RunningEnergy tailEnergy = computeTailCorrectionEnergies();
@@ -1367,7 +1788,7 @@ RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxE
         forceField, simulationBox, interpolationGrids, framework, frameworkAtomPositions, moleculeAtomPositions,
         overlap);
     RunningEnergy intermolecularEnergy = interMolecularEnergyWithPolymerLinks(
-        forceField, simulationBox, pairCellList, moleculeAtomPositions, polymerLinks.unlisted, overlap);
+        forceField, simulationBox, pairCellList, moleculeAtomPositions, overlapExempt, overlap);
 
     RunningEnergy tailEnergy = computeTailCorrectionEnergies();
 
@@ -1399,6 +1820,15 @@ RunningEnergy System::crossLinkEnergyDifference(std::size_t selectedComponent, s
                                                         numberOfMoleculesPerComponent, spanOfMoleculeAtoms(),
                                                         crossLinks, selectedComponent, selectedMolecule, newAtoms,
                                                         oldAtoms);
+}
+
+bool System::crossLinkedMoleculeOverlaps(std::size_t selectedComponent, std::size_t selectedMolecule,
+                                         std::span<const Atom> trialAtoms) const
+{
+  if (crossLinks.empty() || !crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule)) return false;
+  return Interactions::crossLinkedMoleculeOverlaps(forceField, simulationBox, components,
+                                                   numberOfMoleculesPerComponent, spanOfMoleculeAtoms(), crossLinks,
+                                                   selectedComponent, selectedMolecule, trialAtoms);
 }
 
 std::vector<std::size_t> System::crossLinkedSiteAtoms(std::size_t selectedComponent, std::size_t selectedMolecule) const
@@ -1436,6 +1866,19 @@ std::optional<std::vector<std::size_t>> System::crossLinkRegrowthPlacedSet(
   std::ranges::sort(placed);
   placed.erase(std::ranges::unique(placed).begin(), placed.end());
   if (placed.size() >= components[selectedComponent].atoms.size()) return std::nullopt;
+  // The links of the molecule pin its linked sites, and a pinned set can be one no growth plan regrows from (a rigid
+  // group or ring between two linked sites, a FIXED bend left unheld by a bridge closure): the plan builder refuses
+  // it, and the exception ended the simulation. Whether the set is constructible does not change while the links
+  // stand, so refusing the move keeps detailed balance among the moves at the present links. (A plan that can be
+  // built is cached by the component and taken by the regrowth.)
+  try
+  {
+    static_cast<void>(components[selectedComponent].growthPlan(placed));
+  }
+  catch (const std::runtime_error&)
+  {
+    return std::nullopt;
+  }
   return placed;
 }
 
@@ -1497,13 +1940,28 @@ void System::computeTotalElectrostaticPotential() noexcept
           {
             const double3 dr = simulationBox.applyPeriodicBoundaryConditions(atoms[A].position - atoms[B].position);
             const double r = dr.length();
-            potential[A] += Potentials::intraMolecularCoulomb<0>(forceField, scaling, atoms[A].scalingCoulomb,
-                                                                 atoms[B].scalingCoulomb, r, 1.0, atoms[B].charge)
-                                .energy;
-            potential[B] += Potentials::intraMolecularCoulomb<0>(forceField, scaling, atoms[A].scalingCoulomb,
-                                                                 atoms[B].scalingCoulomb, r, atoms[A].charge, 1.0)
-                                .energy;
+            // the potential at A is that of the other sites: the exclusion part carries the scaling of B, as the
+            // Fourier part does, and not that of A as well
+            potential[A] += Potentials::intraMolecularCoulombPotential(
+                forceField, scaling, atoms[A].scalingCoulomb, atoms[B].scalingCoulomb, r, atoms[B].charge);
+            potential[B] += Potentials::intraMolecularCoulombPotential(
+                forceField, scaling, atoms[B].scalingCoulomb, atoms[A].scalingCoulomb, r, atoms[A].charge);
           });
+    }
+
+    // The pairs of two molecules that cross-links and polymer bonds make bonded pairs: the inter-molecular sum
+    // above counted them as any other pair, and the energy takes that out again and adds their exclusion.
+    if (!crossLinks.empty())
+    {
+      Interactions::computeCrossLinkElectrostaticPotential(forceField, simulationBox, components,
+                                                           numberOfMoleculesPerComponent, moleculeAtomPositions,
+                                                           crossLinks, moleculeElectrostaticPotential);
+    }
+    if (!polymerLinks.empty())
+    {
+      Interactions::computePolymerLinkElectrostaticPotential(forceField, simulationBox, components,
+                                                             numberOfMoleculesPerComponent, moleculeAtomPositions,
+                                                             polymerLinks, moleculeElectrostaticPotential);
     }
   }
 }
@@ -1533,7 +1991,7 @@ void System::computeTotalElectricField() noexcept
                                                  netChargeFramework, framework, frameworkAtomPositions);
 }
 
-std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
+std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetrize)
 {
   // Scratch buffer so molecular-pressure sampling does not mutate live MD site gradients.
   // Strain-derivative routines write intermolecular/framework forces here for the atomic-to-molecular
@@ -1555,6 +2013,7 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
   std::vector<std::array<double3, 9>> polarizationFieldStrain;
   std::vector<double3> polarizationComOffset;
   std::vector<double> polarizationPolarizability;
+  std::vector<double3> polarizationFrameworkComOffset;
   Interactions::PolarizationFieldStrain polarizationGather{};
   const Interactions::PolarizationFieldStrain* frameworkGather = nullptr;
   const Interactions::PolarizationFieldStrain* interGather = nullptr;
@@ -1608,6 +2067,31 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
                           std::span<std::array<double3, 9>>(polarizationFieldStrain),
                           std::span<const double3>(polarizationComOffset),
                           std::span<const double>(polarizationPolarizability)};
+    // the arms of the sources in the rigid groups of a mixed framework (the centre of mass as taken for the
+    // virial of those groups below)
+    if (framework && framework->isMixed())
+    {
+      const std::span<const Atom> frameworkAtoms = spanOfFrameworkAtoms();
+      polarizationFrameworkComOffset.assign(frameworkAtoms.size(), double3(0.0, 0.0, 0.0));
+      for (const FrameworkGroup& group : framework->groups)
+      {
+        if (!group.isRigidBody() || group.atoms.empty()) continue;
+        double3 com{};
+        if (group.mass > 0.0)
+        {
+          for (std::size_t k = 0; k != group.atoms.size(); ++k)
+            com += group.atomMasses[k] * frameworkAtoms[group.atoms[k]].position;
+          com = com / group.mass;
+        }
+        else
+        {
+          for (std::size_t atom : group.atoms) com += frameworkAtoms[atom].position;
+          com = com / static_cast<double>(group.atoms.size());
+        }
+        for (std::size_t atom : group.atoms) polarizationFrameworkComOffset[atom] = frameworkAtoms[atom].position - com;
+      }
+      polarizationGather.frameworkCenterOfMassOffset = std::span<const double3>(polarizationFrameworkComOffset);
+    }
     frameworkGather = &polarizationGather;
     // The inter-molecular field obeys the omit flags of the polarization model; the routine's own
     // omitInterInteractions early-out covers the remaining case.
@@ -1693,6 +2177,47 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
     pressureInfo.second += polymerStrain;
   }
 
+  // The non-excluded intramolecular pairs (Van der Waals and Coulomb, at the minimum image, as the intramolecular
+  // energy takes them): their atomic virial dr (x) g_A and its correction about the center of mass,
+  // (r_A - r_B) (x) g_A, leave (dr - (r_A - r_B)) (x) g_A. That is zero unless the molecule reaches past half the box
+  // and the pair interacts through another image of B, which the center-of-mass scaling of the box does stretch (as
+  // the volume moves see it); it was left out with the cancelling part.
+  for (const Molecule& molecule : moleculeData)
+  {
+    const Component& component = components[molecule.componentId];
+    if (component.rigid) continue;
+    const std::span<const Atom> atoms = moleculeAtoms.subspan(molecule.atomIndex, molecule.numberOfAtoms);
+    component.intraMolecularPotentials.forEachVanDerWaalsPair(
+        [&](std::size_t A, std::size_t B, double scaling, bool pair14)
+        {
+          const double3 stored = atoms[A].position - atoms[B].position;
+          const double3 dr = simulationBox.applyPeriodicBoundaryConditions(stored);
+          const double3 shift = dr - stored;
+          if (double3::dot(shift, shift) == 0.0) return;
+          const Potentials::PairDerivatives<1> factors = Potentials::intraMolecularVDW<1>(
+              forceField, scaling, double3::dot(dr, dr), static_cast<std::size_t>(atoms[A].type),
+              static_cast<std::size_t>(atoms[B].type), pair14);
+          // (the arm, the lattice vector of the image, in the rows and the gradient in the columns, as the
+          // centre-of-mass correction below: the two orders differ in the unsymmetrized tensor only)
+          Interactions::accumulateStrainDerivative(pressureInfo.second, shift, factors.firstDerivativeFactor * dr);
+        });
+    if (!forceField.useCharge) continue;
+    component.intraMolecularPotentials.forEachCoulombPair(
+        [&](std::size_t A, std::size_t B, double scaling)
+        {
+          const double3 stored = atoms[A].position - atoms[B].position;
+          const double3 dr = simulationBox.applyPeriodicBoundaryConditions(stored);
+          const double3 shift = dr - stored;
+          if (double3::dot(shift, shift) == 0.0) return;
+          const Potentials::PairDerivatives<1> factors = Potentials::intraMolecularCoulomb<1>(
+              forceField, scaling, atoms[A].scalingCoulomb, atoms[B].scalingCoulomb, dr.length(), atoms[A].charge,
+              atoms[B].charge);
+          // (the arm, the lattice vector of the image, in the rows and the gradient in the columns, as the
+          // centre-of-mass correction below: the two orders differ in the unsymmetrized tensor only)
+          Interactions::accumulateStrainDerivative(pressureInfo.second, shift, factors.firstDerivativeFactor * dr);
+        });
+  }
+
   std::size_t molecule_index = 0;
   for (std::size_t i = 0; i < components.size(); ++i)
   {
@@ -1751,7 +2276,8 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
         *this, polarizationField, polarizationFieldStrain, polarizationComOffset, polarizationPolarizability);
 
     pressureInfo.first.polarizationEnergy = EnergyDuDlambda(polarizationEnergy, 0.0);
-    pressureInfo.second += polarizationStrain;
+    // (the routine stores dU/dF[j][m] with the moved coordinate j in the columns; the tensor here has it in the rows)
+    pressureInfo.second += polarizationStrain.transpose();
   }
 
   if (usesMBX())
@@ -1865,7 +2391,17 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
       {
         com += group.atomMasses[k] * frameworkAtoms[group.atoms[k]].position;
       }
-      com = com / group.mass;
+      if (group.mass > 0.0)
+      {
+        com = com / group.mass;
+      }
+      else
+      {
+        // a group without mass (dummy sites): the centroid, as the rigid-body helpers take it
+        com = double3{};
+        for (std::size_t atom : group.atoms) com += frameworkAtoms[atom].position;
+        if (!group.atoms.empty()) com = com / static_cast<double>(group.atoms.size());
+      }
       for (std::size_t atom : group.atoms)
       {
         const double3 arm = frameworkAtoms[atom].position - com;
@@ -1884,6 +2420,12 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure()
   }
 
   pressureInfo.second = -(pressureInfo.second - correctionTerm);
+
+  // The cell rate V_g of an upper-triangular cell mode (hdot = V_g h, Rdot = V_g R at fixed orientations) has
+  // no (y, x) partner of its (x, y) entry, and its force is the entry of this tensor itself: the average with the
+  // transposed one differs from it by half the torque on the molecules, the work of which the conserved energy
+  // then lacks.
+  if (!symmetrize) return pressureInfo;
 
   double temp = 0.5 * (pressureInfo.second.ay + pressureInfo.second.bx);
   pressureInfo.second.ay = pressureInfo.second.bx = temp;
@@ -1928,6 +2470,113 @@ void System::checkCartesianPositions()
   }
 }
 
+bool System::hasNumberOfBlocks(std::size_t blocks) const
+{
+  return averageEnergies.numberOfBlocks == blocks &&
+         std::ranges::all_of(components, [&](const Component& component)
+                             {
+                               return component.numberOfBlocks() == blocks &&
+                                      component.averageRosenbluthWeights.numberOfBlocks == blocks &&
+                                      component.averageGibbsRosenbluthWeights.numberOfBlocks == blocks;
+                             }) &&
+         std::ranges::all_of(reactions.list, [&](const Reaction& reaction)
+                             {
+                               // (a histogram without sample points is not in use)
+                               auto sized = [&](const PropertyLambdaProbabilityHistogram& histogram)
+                               { return histogram.numberOfSamplePoints == 0uz || histogram.numberOfBlocks == blocks; };
+                               return sized(reaction.lambda) && sized(reaction.lambdaProductSide);
+                             }) &&
+         (!propertyElasticConstantsFluctuation.has_value() ||
+          propertyElasticConstantsFluctuation->numberOfBlocks == blocks) &&
+         // every property that is written by block: one of fewer blocks is indexed past its end by the sampling
+         (!propertyMoleculeProperties.has_value() || propertyMoleculeProperties->numberOfBlocks == blocks) &&
+         (!propertyMoleculeShape.has_value() || propertyMoleculeShape->numberOfBlocks == blocks) &&
+         (!propertyMoleculeBackbone.has_value() || propertyMoleculeBackbone->numberOfBlocks == blocks) &&
+         (!averageNumberOfMoleculesHistogram.has_value() || averageNumberOfMoleculesHistogram->numberOfBlocks == blocks) &&
+         (!averageEnergyHistogram.has_value() || averageEnergyHistogram->histogram.numberOfBlocks == blocks) &&
+         (!propertyConventionalRadialDistributionFunction.has_value() ||
+          propertyConventionalRadialDistributionFunction->histogram.numberOfBlocks == blocks) &&
+         (!propertyRadialDistributionFunction.has_value() ||
+          propertyRadialDistributionFunction->histogram.numberOfBlocks == blocks);
+}
+
+void System::setNumberOfBlocks(std::size_t blocks)
+{
+  if (blocks == 0uz) throw std::invalid_argument("System: the number of blocks must be positive");
+
+  for (Component& component : components) component.setNumberOfBlocks(blocks);
+  if (propertyElasticConstantsFluctuation.has_value() && propertyElasticConstantsFluctuation->numberOfBlocks != blocks)
+    propertyElasticConstantsFluctuation = PropertyElasticConstantsFluctuation(blocks);
+  for (Reaction& reaction : reactions.list)
+  {
+    if (reaction.lambda.numberOfSamplePoints != 0uz) reaction.lambda.setNumberOfBlocks(blocks);
+    if (reaction.lambdaProductSide.numberOfSamplePoints != 0uz) reaction.lambdaProductSide.setNumberOfBlocks(blocks);
+  }
+  // the per-molecule properties keep blocks of their own (they were left at the blocks they were made with, and a
+  // driver of another number of blocks indexed past them)
+  if (propertyMoleculeProperties.has_value() && propertyMoleculeProperties->numberOfBlocks != blocks)
+    propertyMoleculeProperties = PropertyMoleculeProperties(blocks, components);
+  if (propertyMoleculeShape.has_value() && propertyMoleculeShape->numberOfBlocks != blocks)
+    propertyMoleculeShape = PropertyMoleculeShape(blocks, forceField, components);
+  if (propertyMoleculeBackbone.has_value() && propertyMoleculeBackbone->numberOfBlocks != blocks)
+    propertyMoleculeBackbone = PropertyMoleculeBackbone(blocks, components);
+
+  // the sampled properties that keep blocks: their setters size them for the blocks of the system (given a copy,
+  // as a setter clears the property before it reads the settings). Also where the system itself has the blocks
+  // already: one that was assigned with other blocks is made anew, the others are left with their samples.
+  const auto resizeBlockHistograms = [&](bool all)
+  {
+    if (averageNumberOfMoleculesHistogram.has_value() &&
+        (all || averageNumberOfMoleculesHistogram->numberOfBlocks != blocks))
+      setNumberOfMoleculesHistogram(std::optional(*averageNumberOfMoleculesHistogram));
+    if (averageEnergyHistogram.has_value() && (all || averageEnergyHistogram->histogram.numberOfBlocks != blocks))
+      setAverageEnergyHistogram(std::optional(*averageEnergyHistogram));
+    if (propertyConventionalRadialDistributionFunction.has_value() &&
+        (all || propertyConventionalRadialDistributionFunction->histogram.numberOfBlocks != blocks))
+      setPropertyConventionalRDF(std::optional(*propertyConventionalRadialDistributionFunction));
+    if (propertyRadialDistributionFunction.has_value() &&
+        (all || propertyRadialDistributionFunction->histogram.numberOfBlocks != blocks))
+      setPropertyRDF(std::optional(*propertyRadialDistributionFunction));
+  };
+  if (averageEnergies.numberOfBlocks == blocks)
+  {
+    resizeBlockHistograms(false);
+    return;
+  }
+
+  averageEnergies = PropertyEnergy(blocks, 1, framework.has_value() ? 1 : 0, components.size());
+  // (the reference volume of the excess loadings is of the system, not of the blocks: made anew without it, the
+  // excess adsorption no longer followed the volume of a variable cell)
+  const auto excessReferenceVolume = averageLoadings.excessReferenceVolume;
+  averageLoadings = PropertyLoading(blocks, components.size());
+  averageLoadings.excessReferenceVolume = excessReferenceVolume;
+  averageEnthalpiesOfAdsorption = PropertyEnthalpy(blocks, components.size());
+  averagePartialMolarProperties = PropertyPartialMolarProperties(blocks, components.size());
+  // (as the constructor leaves them: over the components that can be exchanged)
+  averageEnthalpiesOfAdsorption.resize(swappableComponents.size());
+  averagePartialMolarProperties.resize(swappableComponents.size());
+  averageTemperature = PropertyTemperature(blocks);
+  averageTranslationalTemperature = PropertyTemperature(blocks);
+  averageRotationalTemperature = PropertyTemperature(blocks);
+  averagePressure = PropertyPressure(blocks);
+  averageSimulationBox = PropertySimulationBox(blocks);
+
+  resizeBlockHistograms(true);
+}
+
+void System::setTimeStep(double dt)
+{
+  if (!(dt > 0.0) || !isFiniteValue(dt)) throw std::invalid_argument("System: the time step must be positive");
+  timeStep = dt;
+  if (thermostat.has_value()) thermostat->timeStep = dt;
+  if (thermobarostat.has_value()) thermobarostat->timeStep = dt;
+  // (a time step of zero makes the MSD report its lags in cycles, the Monte Carlo drivers)
+  if (propertyMSD.has_value() && propertyMSD->timeStep > 0.0) propertyMSD->timeStep = dt;
+  if (propertyVACF.has_value()) propertyVACF->timeStep = dt;
+  // (a time step of zero makes the end-to-end autocorrelation function report its lags in cycles)
+  if (propertyEndToEndACF.has_value() && propertyEndToEndACF->timeStep > 0.0) propertyEndToEndACF->timeStep = dt;
+}
+
 void System::setThermostat(const std::optional<Thermostat>& thermo)
 {
   thermostat.reset();  // None clears the property
@@ -1936,7 +2585,12 @@ void System::setThermostat(const std::optional<Thermostat>& thermo)
     thermostat = Thermostat(temperature, timeStep, translationalDegreesOfFreedom, rotationalDegreesOfFreedom,
                             thermo->thermostatChainLength, thermo->numberOfYoshidaSuzukiSteps,
                             thermo->timeScaleParameterThermostat);
+    thermostat->type = thermo->type;
+    thermostat->langevinFriction = thermo->langevinFriction;
   }
+  // a Langevin thermostat does not conserve the momentum of the system: the count of its constraint follows, also
+  // when one is detached (None)
+  updateCenterOfMassConstraint();
 }
 
 void System::setThermobarostat(const std::optional<Thermobarostat>& barostat)
@@ -1944,6 +2598,15 @@ void System::setThermobarostat(const std::optional<Thermobarostat>& barostat)
   if (!barostat.has_value())
   {
     thermobarostat.reset();
+    // the ensemble loses its barostat with it (as 'set_thermostat' gives back NVE): the cell stays fixed
+    if (molecularDynamicsUsesIsotropicBarostat(molecularDynamicsEnsemble) ||
+        molecularDynamicsUsesFlexibleBarostat(molecularDynamicsEnsemble))
+    {
+      molecularDynamicsEnsemble = molecularDynamicsHasParticleExchange(molecularDynamicsEnsemble)
+                                      ? MolecularDynamicsEnsemble::MuVT
+                                      : (thermostat.has_value() ? MolecularDynamicsEnsemble::NVT
+                                                                : MolecularDynamicsEnsemble::NVE);
+    }
     return;
   }
   molecularDynamicsEnsemble = barostat->ensemble;
@@ -1988,6 +2651,8 @@ void System::setAverageEnergyHistogram(const std::optional<PropertyEnergyHistogr
   {
     if (averageEnergyHistogram->sampleEvery == 0uz)
       throw std::invalid_argument("PropertyEnergyHistogram: sample_every must be positive");
+    if (averageEnergyHistogram->numberOfBins == 0uz)
+      throw std::invalid_argument("PropertyEnergyHistogram: the number of bins must be positive");
     averageEnergyHistogram->histogram =
         BlockHistogram<AverageEnergyType>(averageEnergies.numberOfBlocks, 1, averageEnergyHistogram->numberOfBins);
   }
@@ -2059,6 +2724,18 @@ void System::setPropertyRDF(const std::optional<PropertyRadialDistributionFuncti
   propertyRadialDistributionFunction.reset();
   if (rdf.has_value())
   {
+    // as the input reader: an atom held by a fixed bond length or angle outside a rigid group has a constraint
+    // force of its own, which the gradients the estimator uses do not hold (its g(r) then has another limit
+    // than one)
+    for (const Component& component : components)
+    {
+      if (component.rigid || component.distanceConstraints.empty()) continue;
+      throw std::runtime_error(std::format(
+          "[System]: the force-based RDF is not available with the distance constraints of component '{}': the "
+          "constraint forces are not part of the forces it uses; use the conventional RDF, or make the constrained "
+          "atoms a rigid group\n",
+          component.name));
+    }
     propertyRadialDistributionFunction =
         PropertyRadialDistributionFunction(averageEnergies.numberOfBlocks, forceField.pseudoAtoms.size(),
                                            rdf->numberOfBins, rdf->range, rdf->sampleEvery, rdf->writeEvery);
@@ -2174,6 +2851,17 @@ void System::setPropertyRadicalWaitingTimes(const std::optional<PropertyRadicalW
   if (property.has_value())
   {
     propertyRadicalWaitingTimes = PropertyRadicalWaitingTimes(property->binsPerDecade, property->writeEvery);
+  }
+}
+
+void System::setPropertyPolymerChains(const std::optional<PropertyPolymerChains>& property)
+{
+  propertyPolymerChains.reset();  // None clears the property
+  if (property.has_value())
+  {
+    propertyPolymerChains =
+        PropertyPolymerChains(property->sampleEvery, property->writeEvery, property->sampling, property->lagSteps,
+                              property->numberOfConversionBins, property->minimumLength, property->massWeighted);
   }
 }
 
@@ -2500,7 +3188,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
 {
   const bool extended = s.usesMBX() || s.writeEnergyLog || s.computeZeroLoadingHeatOfAdsorption ||
                         s.mbxCacheFrameworkField || s.mbxReuseStateEnergy || s.mbxCBMCBlockLength;
-  const std::uint64_t version = extended ? s.versionNumber : 4;
+  const std::uint64_t version = extended ? s.versionNumber : 2;
   archive << version;
 
   archive << s.temperature;
@@ -2647,11 +3335,11 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.forceEngineSettings;
   archive << s.propertyRadicalWaitingTimes;
 
-  // version 2
   archive << s.referenceSimulationBox;
-
-  // version 3
   archive << s.atomTags;
+  archive << s.initialVelocities;
+  archive << s.propertyPolymerChains;
+  archive << s.printMoveStatistics;  // (version 2)
 
   // 'interpolationGrids' and 'externalFieldInterpolationGrid' are intentionally not serialized:
   // they are derived data that can dominate the checkpoint size and are rebuilt deterministically
@@ -2680,6 +3368,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
+  if ((archive.preOfficialMerge && versionNumber != 4 && versionNumber != 6) ||
+      (!archive.preOfficialMerge && versionNumber != 1 && versionNumber != 2 && versionNumber != 7))
+    throw std::runtime_error("System checkpoint version does not match its enclosing driver format");
+  archive.systemLayoutKnown = true;
   if (versionNumber > s.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
@@ -2755,17 +3447,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   archive >> s.timeStep;
 
   archive >> s.simulationBox;
-  if (versionNumber >= 4)
-  {
-    archive >> s.containsTheFractionalMoleculeOfComponent;
-  }
-  else
-  {
-    // an older restart has one flag for the box: the fractional molecules of all components were in the same box
-    bool containsTheFractionalMolecule;
-    archive >> containsTheFractionalMolecule;
-    s.setContainsTheFractionalMolecules(containsTheFractionalMolecule);
-  }
+  archive >> s.containsTheFractionalMoleculeOfComponent;
 
   archive >> s.atomData;
   archive >> s.atomDynamics;
@@ -2852,27 +3534,19 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   // the engine itself is derived state, rebuilt by the first hybrid MC move
   s.hybridMCForceEngine.reset();
 
-  if (versionNumber >= 2)
-  {
-    archive >> s.referenceSimulationBox;
-  }
-  else
-  {
-    // an older restart: the constant-stress reference cell is the box at the restart point
-    s.referenceSimulationBox = s.simulationBox;
-  }
+  archive >> s.referenceSimulationBox;
 
-  if (versionNumber >= 3)
+  archive >> s.atomTags;
+  s.rebuildAtomIndexOfTag();
+  s.checkAtomTags();
+
+  if (!archive.preOfficialMerge)
   {
-    archive >> s.atomTags;
-    s.rebuildAtomIndexOfTag();
-    s.checkAtomTags();
+    archive >> s.initialVelocities;
+    archive >> s.propertyPolymerChains;
   }
-  else
-  {
-    // an older restart carries no tags: the atoms are numbered in storage order
-    s.resetAtomTags();
-  }
+  // (version 2; a run continued from a restart printed the move statistics it was told to leave out)
+  if (!archive.preOfficialMerge && versionNumber >= 2) archive >> s.printMoveStatistics;
 
   // archive >> s.columnNumberOfGridPoints;
   // archive >> s.columnTotalPressure;
@@ -2906,6 +3580,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   // builds use fixed seeds and isolated molecules, so they give back the conformations of the original run.
   s.buildConformationReservoirs();
   s.buildRecoilReferenceConformations();
+  // The components were rebuilt on reading, with the distance constraints of their FIXED bonds: a file written
+  // before these has the degrees of freedom of the unconstrained molecules in its totals and in its thermostat.
+  s.reconcileDegreesOfFreedom();
   // An activated polymerization table stores its state only: the per-group types and initial states and the
   // derived term lists are rebuilt from the components and the restored atoms (as the Polymerization driver
   // does on its restart path), so a System read on its own evaluates its polymer terms.
@@ -2939,6 +3616,39 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     archive >> s.writeEnergyLog;
     archive >> s.computeZeroLoadingHeatOfAdsorption;
   }
+  // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
+  // system read into one that was in use (with as many atoms in the same box) kept the list of its old positions
+  if (archive.preOfficialMerge)
+  {
+    if (s.volumeFluctuates())
+      throw std::runtime_error("A pre-merge variable-volume checkpoint lacks the volume-weighted observable history");
+    const double volume = s.simulationBox.volume;
+    s.averageLoadings.excessReferenceVolume = volume;
+    s.loadings.volume = volume;
+    for (auto& [sum, weight] : s.averageLoadings.bookKeeping) sum.volume = volume * weight;
+    for (std::size_t i = 0; i < s.components.size(); ++i)
+    {
+      auto& component = s.components[i];
+      const double isolated = -s.logIsolatedChargeWeightOfRigidComponent(i) / s.beta;
+      component.lambdaGC.isolatedMoleculeEnergy = isolated;
+      component.lambdaGibbs.isolatedMoleculeEnergy = isolated;
+      auto& widom = component.averageRosenbluthWeights;
+      // At fixed volume, the missing V*W is recoverable block by block, including weighted samples.
+      widom.volumeRosenbluthWeight = widom.rosenbluthWeight;
+      for (auto& [sum, weight] : widom.volumeRosenbluthWeight.bookKeeping) sum *= volume;
+      if (s.numberOfMoleculesIsFixed(i))
+      {
+        for (auto& [terms, weight] : widom.chemicalPotentialTerms.bookKeeping)
+        {
+          terms.total = volume * weight;
+          terms.excess *= volume;
+          terms.idealGas = volume * terms.idealGas + weight;
+        }
+      }
+    }
+  }
+  s.invalidateCellList();
+  s.invalidateFrameworkCellList();
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
@@ -2950,6 +3660,40 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
 #endif
 
   return archive;
+}
+
+bool System::applyInitialVelocities()
+{
+  bool applied{false};
+  std::vector<std::size_t> moleculeOfComponent(components.size(), 0uz);
+  std::span<const Atom> atoms = spanOfMoleculeAtoms();
+  std::span<AtomDynamics> dynamics = spanOfMoleculeDynamics();
+  std::size_t index{};
+  std::size_t groupIndex{};
+  for (Molecule& molecule : moleculeData)
+  {
+    const std::size_t componentId = molecule.componentId;
+    const Component& component = components[componentId];
+    // the molecules read from the file are the first integer molecules of their component
+    const std::size_t slot = moleculeOfComponent[componentId]++;
+    const std::size_t numberOfFractional = numberOfFractionalMoleculesPerComponent[componentId];
+    if (componentId < initialVelocities.size() && slot >= numberOfFractional)
+    {
+      const std::size_t first = (slot - numberOfFractional) * molecule.numberOfAtoms;
+      if (first + molecule.numberOfAtoms <= initialVelocities[componentId].size())
+      {
+        Integrators::setMoleculeVelocities(
+            molecule, atoms.subspan(index, molecule.numberOfAtoms), dynamics.subspan(index, molecule.numberOfAtoms),
+            component, spanOfGroupData(), groupIndex,
+            std::span<const double3>(initialVelocities[componentId]).subspan(first, molecule.numberOfAtoms));
+        applied = true;
+      }
+    }
+    if (component.isSemiFlexible()) groupIndex += component.numberOfRigidFragments();
+    index += molecule.numberOfAtoms;
+  }
+  initialVelocities.clear();
+  return applied;
 }
 
 void System::writeRestartFile(std::size_t systemId)

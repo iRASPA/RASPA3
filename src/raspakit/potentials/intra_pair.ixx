@@ -87,44 +87,58 @@ template <std::size_t Order>
   if (prefactor == 0.0) return {};
 
   const double scalingTotal = scalingA * scalingB;
+  // The bare pair f/r is taken only when it is there: a pair of zero scaling is carried for its exclusion term
+  // alone and may sit at r = 0 (a shell on its core, a virtual site), where 0 * (1/r) is not zero.
   const double rr = r * r;
-  const double inverseR = 1.0 / r;
-  const double inverseR3 = inverseR / rr;
-  const double inverseR5 = inverseR3 / rr;
+  const double inverseR = pairScaling == 0.0 ? 0.0 : pairScaling / r;
+  const double inverseR3 = pairScaling == 0.0 ? 0.0 : inverseR / rr;
+  const double inverseR5 = pairScaling == 0.0 ? 0.0 : inverseR3 / rr;
 
   PairDerivatives<Order> result{};
+  // Under 'omitInterInteractions' the Fourier sum holds no molecule charge pair (only the cross term with the
+  // framework), and the self energies and the exclusions are left out: there is no Fourier part to remove and no
+  // shifted pair sum to complete, and the pair is the bare scaled f C q_A q_B / r inside the cutoff, independent of
+  // alpha and lambda (as the Ewald and shifted forms give it when the corrections are in place).
+  if (forceField.omitInterInteractions &&
+      (forceField.usesEwaldFourier() || forceField.usesRealSpaceChargeCorrections()))
+  {
+    if (pairScaling == 0.0) return {};
+    result.energy = prefactor * inverseR;
+    result.dUdlambda = 0.0;
+    if constexpr (Order >= 1) result.firstDerivativeFactor = -prefactor * inverseR3;
+    if constexpr (Order >= 2) result.secondDerivativeFactor = 3.0 * prefactor * inverseR5;
+    return result;
+  }
   if (forceField.usesEwaldFourier())
   {
     const EwaldExclusionFactors exclusion = ewaldExclusionFactors(forceField.EwaldAlpha, scalingTotal, r);
-    result.energy = prefactor * (pairScaling * inverseR - scalingTotal * exclusion.potential);
+    result.energy = prefactor * (inverseR - scalingTotal * exclusion.potential);
     result.dUdlambda = -prefactor * exclusion.dUdlambda;
     if constexpr (Order >= 1)
     {
-      result.firstDerivativeFactor = -prefactor * (pairScaling * inverseR3 + scalingTotal * exclusion.firstDerivativeFactor);
+      result.firstDerivativeFactor = -prefactor * (inverseR3 + scalingTotal * exclusion.firstDerivativeFactor);
     }
     if constexpr (Order >= 2)
     {
       result.secondDerivativeFactor =
-          prefactor * (3.0 * pairScaling * inverseR5 - scalingTotal * exclusion.secondDerivativeFactor);
+          prefactor * (3.0 * inverseR5 - scalingTotal * exclusion.secondDerivativeFactor);
     }
     return result;
   }
 
   if (forceField.usesRealSpaceChargeCorrections())
   {
-    const CoulombRealSpaceFactors factors = coulombRealSpaceFactors(forceField, r);
-    const double completion = factors.potential - inverseR;
-    result.energy = prefactor * (pairScaling * inverseR + scalingTotal * completion);
-    result.dUdlambda = prefactor * completion;
+    // the completion V(r) - 1/r in its pole-free form: finite at r = 0 and without the cancellation of 1/r
+    const CoulombRealSpaceFactors completion = coulombRealSpaceCompletionFactors(forceField, r);
+    result.energy = prefactor * (inverseR + scalingTotal * completion.potential);
+    result.dUdlambda = prefactor * completion.potential;
     if constexpr (Order >= 1)
     {
-      result.firstDerivativeFactor =
-          prefactor * (-pairScaling * inverseR3 + scalingTotal * (factors.firstDerivativeFactor + inverseR3));
+      result.firstDerivativeFactor = prefactor * (-inverseR3 + scalingTotal * completion.firstDerivativeFactor);
     }
     if constexpr (Order >= 2)
     {
-      result.secondDerivativeFactor =
-          prefactor * (3.0 * pairScaling * inverseR5 + scalingTotal * (factors.secondDerivativeFactor - 3.0 * inverseR5));
+      result.secondDerivativeFactor = prefactor * (3.0 * inverseR5 + scalingTotal * completion.secondDerivativeFactor);
     }
     return result;
   }
@@ -136,6 +150,57 @@ template <std::size_t Order>
   if constexpr (Order >= 1) result.firstDerivativeFactor *= pairScaling;
   if constexpr (Order >= 2) result.secondDerivativeFactor *= pairScaling;
   return result;
+}
+
+/**
+ * \brief The electrostatic potential at site A due to site B of an excluded pair: the exclusion term alone.
+ *
+ * The potential is the derivative of the energy with respect to the scaled charge s_A q_A of site A, the way the
+ * Fourier part takes it (Interactions::computeEwaldFourierElectrostaticPotential): the exclusion energy
+ * -s_A s_B C q_A q_B erf(alpha s)/s (Ewald, at the offset separation s of the product s_A s_B) gives
+ * -s_B C q_B erf(alpha s)/s, the completion s_A s_B C q_A q_B (V(r) - 1/r) of a shifted pair sum gives
+ * s_B C q_B (V(r) - 1/r). The scaling of A itself enters only through the offset. Zero under
+ * 'omitInterInteractions' (no exclusion is taken) and for the plain cut-off method.
+ */
+inline double excludedPairCoulombPotential(const ForceField &forceField, double scalingA, double scalingB, double r,
+                                           double chargeB)
+{
+  if (forceField.omitInterInteractions) return 0.0;
+  const double prefactor = Units::CoulombicConversionFactor * scalingB * chargeB;
+  if (prefactor == 0.0) return 0.0;
+  if (forceField.usesEwaldFourier())
+  {
+    return -prefactor * ewaldExclusionFactors(forceField.EwaldAlpha, scalingA * scalingB, r).potential;
+  }
+  if (forceField.usesRealSpaceChargeCorrections() && r < forceField.cutOffCoulomb)
+  {
+    return prefactor * (coulombRealSpaceCompletionFactors(forceField, r).potential);
+  }
+  return 0.0;
+}
+
+/**
+ * \brief The electrostatic potential at site A due to site B of a non-excluded intramolecular pair.
+ *
+ * The counterpart of intraMolecularCoulomb at a unit charge of A: the bare pair s C q_B / r (not scaled with lambda,
+ * as the energy) and the exclusion term of the pair as excludedPairCoulombPotential gives it, with the scaling of B
+ * and not the product of the scalings of the pair (taken as the energy at a unit charge, the exclusion part of the
+ * potential at a fractional site was multiplied by the scaling of that site as well).
+ */
+inline double intraMolecularCoulombPotential(const ForceField &forceField, double pairScaling, double scalingA,
+                                             double scalingB, double r, double chargeB)
+{
+  if (r >= forceField.cutOffCoulomb) return 0.0;
+  const bool corrected = !forceField.omitInterInteractions &&
+                         (forceField.usesEwaldFourier() || forceField.usesRealSpaceChargeCorrections());
+  if (!corrected)
+  {
+    // the bare scaled pair: independent of the scalings of the sites
+    return intraMolecularCoulomb<0>(forceField, pairScaling, scalingA, scalingB, r, 1.0, chargeB).energy;
+  }
+  if (chargeB == 0.0) return 0.0;
+  const double bare = pairScaling == 0.0 ? 0.0 : Units::CoulombicConversionFactor * pairScaling * chargeB / r;
+  return bare + excludedPairCoulombPotential(forceField, scalingA, scalingB, r, chargeB);
 }
 
 /**
@@ -157,6 +222,9 @@ template <std::size_t Order>
   result.dUdlambda = 0.0;
   const double prefactor = Units::CoulombicConversionFactor * chargeA * chargeB;
   if (prefactor == 0.0) return result;
+  // under 'omitInterInteractions' the Ewald and real-space routines add no framework exclusion correction, and the
+  // pair above is already the bare scaled one
+  if (forceField.omitInterInteractions) return result;
   const double rr = r * r;
   if (forceField.usesEwaldFourier())
   {
@@ -167,11 +235,11 @@ template <std::size_t Order>
   }
   else if (forceField.usesRealSpaceChargeCorrections() && rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
   {
-    const CoulombRealSpaceFactors factors = coulombRealSpaceFactors(forceField, r);
-    result.energy -= prefactor * (factors.potential - 1.0 / r);
-    if constexpr (Order >= 1) result.firstDerivativeFactor -= prefactor * (factors.firstDerivativeFactor + 1.0 / (rr * r));
+    const CoulombRealSpaceFactors factors = coulombRealSpaceCompletionFactors(forceField, r);
+    result.energy -= prefactor * factors.potential;
+    if constexpr (Order >= 1) result.firstDerivativeFactor -= prefactor * factors.firstDerivativeFactor;
     if constexpr (Order >= 2)
-      result.secondDerivativeFactor -= prefactor * (factors.secondDerivativeFactor - 3.0 / (rr * rr * r));
+      result.secondDerivativeFactor -= prefactor * factors.secondDerivativeFactor;
   }
   return result;
 }

@@ -152,18 +152,26 @@ export union double3
 
   inline double3 rotateAroundAxis(const double3& coord, double angle) const
   {
+    // the zero axis (coincident points that were to define it) is no rotation, as in 'simd_quatd::fromAxisAngle';
+    // the matrix below scaled 'coord' by cos(angle) there
+    if (this->x == 0.0 && this->y == 0.0 && this->z == 0.0) return coord;
     double c = std::cos(angle);
     double w = 1.0 - c;
     // Use sin(angle) directly: 'sqrt(1 - c^2)' with a sign flip for negative angles only reproduces
     // sin(angle) on [-pi, pi] and gives the wrong sign for |angle| > pi (e.g. a roll angle in (pi, 2 pi)).
     double s = std::sin(angle);
 
-    double r1 = coord.x * (this->x * this->x * w + c) + coord.y * (this->x * this->y * w + this->z * s) +
-                coord.z * (this->x * this->z * w - this->y * s);
-    double r2 = coord.x * (this->x * this->y * w - this->z * s) + coord.y * (this->y * this->y * w + c) +
-                coord.z * (this->y * this->z * w + this->x * s);
-    double r3 = coord.x * (this->x * this->z * w + this->y * s) + coord.y * (this->y * this->z * w - this->x * s) +
-                coord.z * (this->z * this->z * w + c);
+    // The axis is taken as a direction: the matrix below is a rotation only for a unit vector (an axis of length
+    // two stretched the component along it fourfold).
+    const double norm = std::sqrt(this->x * this->x + this->y * this->y + this->z * this->z);
+    const double ux = this->x / norm, uy = this->y / norm, uz = this->z / norm;
+
+    // Rodrigues' rotation matrix, counter-clockwise by 'angle' looking down the axis (the right-hand rule), as
+    // 'simd_quatd::fromAxisAngle' turns. The sine terms had the opposite sign (the transposed matrix, the
+    // rotation by -angle).
+    double r1 = coord.x * (ux * ux * w + c) + coord.y * (ux * uy * w - uz * s) + coord.z * (ux * uz * w + uy * s);
+    double r2 = coord.x * (ux * uy * w + uz * s) + coord.y * (uy * uy * w + c) + coord.z * (uy * uz * w - ux * s);
+    double r3 = coord.x * (ux * uz * w - uy * s) + coord.y * (uy * uz * w + ux * s) + coord.z * (uz * uz * w + c);
 
     return {r1, r2, r3};
   }

@@ -4,6 +4,8 @@
 
 import std;
 
+import archive;
+import json;
 import double3;
 import double3x3;
 import simd_quatd;
@@ -27,6 +29,7 @@ import property_energy;
 import property_temperature;
 import property_widom;
 import property_loading;
+import potential_intra_pair;
 import energy_status;
 import framework;
 
@@ -334,4 +337,124 @@ TEST(PROPERTY_OUTPUT_FIXES, the_mole_fraction_of_a_single_component_has_no_error
   mixture.addSample(2, LoadingData(2, {3, 5}, box), 1.0);
   EXPECT_NEAR(mixture.averageMoleFraction(0).first, 9.0 / 24.0, 1e-12);
   EXPECT_GT(mixture.averageMoleFraction(0).second, 0.0);
+}
+
+// Where the volume fluctuates the excess loading of a block scales with the volume of that block: its error is the
+// spread of the block excesses, not the error of the absolute loading (zero at a fixed number of molecules).
+TEST(PROPERTY_OUTPUT_FIXES, the_excess_loading_error_is_that_of_the_block_excesses)
+{
+  PropertyLoading loading(3, 1);
+  loading.excessReferenceVolume = 8000.0;
+  loading.addSample(0, LoadingData(1, {10}, SimulationBox(20.0, 20.0, 20.0)), 1.0);
+  loading.addSample(1, LoadingData(1, {10}, SimulationBox(20.0, 20.0, 22.5)), 1.0);
+  loading.addSample(2, LoadingData(1, {10}, SimulationBox(20.0, 20.0, 25.0)), 1.0);
+
+  const double amountOfExcessMolecules = 2.0;
+  EXPECT_NEAR(loading.averageLoadingNumberOfMolecules(0).second, 0.0, 1e-12);
+  const std::pair<double, double> excess = loading.averageExcessLoadingNumberOfMolecules(0, amountOfExcessMolecules);
+  // the volumes 8000, 9000 and 10000 A^3: block excesses 8, 7.75 and 7.5, the mean at the mean volume
+  EXPECT_NEAR(excess.first, 10.0 - 2.0 * 9000.0 / 8000.0, 1e-9);
+  EXPECT_GT(excess.second, 0.0);
+  const double expectedError = blockErrorEstimate<double>({8.0, 7.75, 7.5}, excess.first);
+  EXPECT_NEAR(excess.second, expectedError, 1e-9);
+
+  // at a fixed volume the excess shares the error of the absolute loading
+  PropertyLoading fixed(3, 1);
+  fixed.excessReferenceVolume = 8000.0;
+  const SimulationBox box(20.0, 20.0, 20.0);
+  fixed.addSample(0, LoadingData(1, {3}, box), 1.0);
+  fixed.addSample(1, LoadingData(1, {5}, box), 1.0);
+  fixed.addSample(2, LoadingData(1, {4}, box), 1.0);
+  EXPECT_NEAR(fixed.averageExcessLoadingNumberOfMolecules(0, amountOfExcessMolecules).second,
+              fixed.averageLoadingNumberOfMolecules(0).second, 1e-9);
+}
+
+// The electrostatic potential at a site is that of the other sites: the exclusion part of a pair carries the scaling
+// of the partner, as the Fourier part does, and not the scaling of the site itself as well. Times the scaled charge
+// of the site it is the exclusion energy of the pair.
+TEST(PROPERTY_OUTPUT_FIXES, the_intramolecular_potential_carries_the_scaling_of_the_partner_only)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  forceField.EwaldAlpha = 0.25;
+  const double qA = 0.4;
+  const double qB = -0.6;
+  const double r = 3.0;
+  const double sA = 0.3;
+  const double sB = 0.8;
+  for (const ForceField::ChargeMethod method : {ForceField::ChargeMethod::Ewald, ForceField::ChargeMethod::Wolf})
+  {
+    forceField.chargeMethod = method;
+    // no bare pair: the exclusion term alone
+    const double exclusionEnergy = Potentials::intraMolecularCoulomb<0>(forceField, 0.0, sA, sB, r, qA, qB).energy;
+    ASSERT_NE(exclusionEnergy, 0.0);
+    EXPECT_NEAR(sA * qA * Potentials::intraMolecularCoulombPotential(forceField, 0.0, sA, sB, r, qB), exclusionEnergy,
+                1e-12 * std::abs(exclusionEnergy));
+    EXPECT_NEAR(sB * qB * Potentials::intraMolecularCoulombPotential(forceField, 0.0, sB, sA, r, qA), exclusionEnergy,
+                1e-12 * std::abs(exclusionEnergy));
+    // at full coupling the potential is the pair energy at a unit charge, as it was
+    const double full = Potentials::intraMolecularCoulomb<0>(forceField, 0.5, 1.0, 1.0, r, 1.0, qB).energy;
+    EXPECT_NEAR(Potentials::intraMolecularCoulombPotential(forceField, 0.5, 1.0, 1.0, r, qB), full,
+                1e-12 * std::abs(full));
+  }
+}
+
+// The JSON of the energy averages held the framework-molecule terms and the total; the molecule-molecule, the
+// intramolecular and the kinetic energies of the text report were not in it.
+TEST(PROPERTY_OUTPUT_FIXES, energy_json_holds_the_terms_of_the_text_report)
+{
+  PropertyEnergy energy(2, 0, 0, 2);
+  for (std::size_t block = 0; block != 2; ++block)
+  {
+    EnergyStatus sample(0, 0, 2);
+    // (the pair of two components is booked half on each of its two entries)
+    sample.componentEnergy(0, 1).VanDerWaals.energy = -50.0 * Units::KelvinToEnergy;
+    sample.componentEnergy(1, 0).VanDerWaals.energy = -50.0 * Units::KelvinToEnergy;
+    sample.componentEnergy(0, 0).VanDerWaals.energy = -30.0 * Units::KelvinToEnergy;
+    sample.intraComponentEnergies[1].bend = 7.0 * Units::KelvinToEnergy;
+    sample.intraComponentEnergies[1].cmap = 2.0 * Units::KelvinToEnergy;
+    sample.translationalKineticEnergy = 11.0 * Units::KelvinToEnergy;
+    sample.sumTotal();
+    energy.addSample(block, sample, 1.0);
+  }
+
+  const ForceField forceField({{"X", false, 16.0, 0.0, 0.0, 1, false}}, {{150.0, 3.7}},
+                              ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  const std::vector<Atom> atoms{Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)};
+  std::vector<Component> components{Component(forceField, "a", 190.0, 4.6e6, 0.0, atoms, {}, {}, 5, 21),
+                                    Component(forceField, "b", 190.0, 4.6e6, 0.0, atoms, {}, {}, 5, 21)};
+  std::optional<Framework> noFramework{};
+  const nlohmann::json json = energy.jsonAveragesStatistics(false, noFramework, components);
+
+  EXPECT_NEAR(json["Molecule-Molecule"]["a-b"]["vanDerWaals"]["mean"].get<double>(), -100.0, 1.0e-9);
+  EXPECT_NEAR(json["Molecule-Molecule"]["a-a"]["total"]["mean"].get<double>(), -30.0, 1.0e-9);
+  EXPECT_FALSE(json["Molecule-Molecule"].contains("b-a"));
+  EXPECT_NEAR(json["Intra-Molecule"]["b"]["bend"]["mean"].get<double>(), 7.0, 1.0e-9);
+  EXPECT_NEAR(json["Intra-Molecule"]["b"]["cmap"]["mean"].get<double>(), 2.0, 1.0e-9);
+  EXPECT_NEAR(json["Intra-Molecule"]["b"]["total"]["mean"].get<double>(), 9.0, 1.0e-9);
+  EXPECT_NEAR(json["translationalKineticEnergy"]["mean"].get<double>(), 11.0, 1.0e-9);
+  EXPECT_EQ(json["Molecule-Molecule"]["a-b"]["total"]["block"].size(), 2uz);
+  EXPECT_TRUE(json.contains("polarizationEnergy"));
+  EXPECT_TRUE(json.contains("frameworkEnergy"));
+}
+
+// A PropertyLoading archived on its own came back without the volume its excess loadings scale by.
+TEST(PROPERTY_OUTPUT_FIXES, loading_archive_keeps_the_excess_reference_volume)
+{
+  PropertyLoading original(3, 2);
+  original.excessReferenceVolume = 1234.5;
+  PropertyLoading restored(3, 2);
+  const std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                     std::format("raspa3_loading_{}.bin", std::random_device{}());
+  {
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << original;
+  }
+  {
+    std::ifstream stream(path, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> restored;
+  }
+  std::filesystem::remove(path);
+  EXPECT_EQ(restored.excessReferenceVolume, 1234.5);
 }

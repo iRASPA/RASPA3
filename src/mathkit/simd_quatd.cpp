@@ -25,6 +25,11 @@ simd_quatd::simd_quatd(double real, double3 imag)
 
 simd_quatd simd_quatd::fromAxisAngle(double angle, double3 axis)
 {
+  // a rotation about the direction of 'axis' (normalised: a non-unit axis used to give a quaternion that is no
+  // rotation); about the zero axis (coincident points that were to define it) there is no rotation: the identity
+  const double lengthSquared = double3::dot(axis, axis);
+  if (lengthSquared == 0.0) return simd_quatd(0.0, 0.0, 0.0, 1.0);
+  if (lengthSquared != 1.0) axis = axis / std::sqrt(lengthSquared);
   double s = std::sin(0.5 * angle);
   return simd_quatd(std::cos(0.5 * angle), double3{s * axis.x, s * axis.y, s * axis.z});
 }
@@ -103,12 +108,17 @@ double3 simd_quatd::EulerAngles()
   // the zero quaternion has no orientation: zero angles rather than the NaN of asin(0 / 0)
   if (unit == 0.0) return double3(0.0, 0.0, 0.0);
   double test = ix * iy + iz * r;
-  if (test > 0.49999 * unit)
+  // The poles are taken where the attitude is a right angle to rounding, and nowhere else: the limit was 0.49999,
+  // which is an attitude of 89.6 degrees, so that every orientation within 0.36 degrees of a pole came back as the
+  // pole with a bank of zero. Up to this limit the general formula below holds (its arguments are of the order of
+  // the cosine of the attitude, 1e-6 here, and far above their rounding).
+  constexpr double pole = 0.5 * (1.0 - 1.0e-12);
+  if (test > pole * unit)
   {
     // std::singularity at north pole
     return double3(2.0 * std::atan2(ix, r), std::numbers::pi / 2.0, 0.0);
   }
-  if (test < -0.49999 * unit)
+  if (test < -pole * unit)
   {
     // std::singularity at south pole
     return double3(-2.0 * std::atan2(ix, r), -std::numbers::pi / 2.0, 0.0);

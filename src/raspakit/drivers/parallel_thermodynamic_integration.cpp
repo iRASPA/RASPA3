@@ -24,7 +24,9 @@ import atom;
 import double3;
 import double3x3;
 import property_lambda_probability_histogram;
+import mc_moves_move_types;
 import mc_moves;
+import system_preparation;
 import mc_moves_cputime;
 import mc_moves_statistics;
 import mc_moves_lambda_exchange;
@@ -103,7 +105,20 @@ void ParallelThermodynamicIntegration::setup()
 
     // every replica carries its own fractional molecule(s), pinned at its lambda
     system.setContainsTheFractionalMolecules(true);
+
+    // The time-correlation properties stay with the replica while the lambda exchange moves its trajectory on,
+    // and each replica follows its pinned fractional molecule as a molecule of the ensemble (the input reader
+    // refuses them; systems built in code are held here).
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
+    {
+      throw std::runtime_error(std::format("[Parallel thermodynamic integration]: {}\n", *reason));
+    }
   }
+
+  // what the moves need worked out before the first cycle: the ideal-gas Rosenbluth weight of the flexible molecules
+  // that are inserted, deleted or probed with configurational bias and were given none
+  // (a resumed run has them in its restart file)
+  if (simulationStage == SimulationStage::Uninitialized) Preparation::prepareSystems(systems);
 
   std::filesystem::create_directories("output");
 
@@ -216,6 +231,9 @@ void ParallelThermodynamicIntegration::setup()
   }
 
   // interpolation grids are computed once and shared (copied) between the replicas
+  // (with gradients when a gradient-based move is on: the default polynomial scheme has none, and the hybrid
+  // and smart Monte Carlo moves ran without the forces of the framework)
+  for (System& system : systems) system.upgradeInterpolationSchemeForGradientMoves();
   systems.front().createExternalFieldInterpolationGrid(stream, 0);
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
@@ -363,14 +381,15 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
       }
       std::fill(stepsPerReplica.begin(), stepsPerReplica.end(), 0uz);
 
-      // the number of steps of a production cycle is fixed here, from the mean molecule count of the replicas
+      // the number of steps of a production cycle is fixed here, from the mean molecule count of the replicas over
+      // the second half of the equilibration (see the barrier completion), or from the current one without it
       const std::size_t totalNumberOfMolecules =
           std::transform_reduce(systems.begin(), systems.end(), 0uz, std::plus<>{},
                                 [](const System& system) { return system.numberOfMolecules(); });
-      productionCycleLength.clear();
       productionCycleLength.fix((totalNumberOfMolecules + systems.size() / 2uz) / systems.size(),
                                 systems.front().numerOfAdsorbateComponents());
     }
+    if (stage == SimulationStage::Equilibration) productionCycleLength.clear();
     sweepsThisStage = 0uz;
   }
   // a production resumed from a restart file that predates the fixed length fixes it from the counts it resumes with
@@ -401,14 +420,48 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
     std::flush(stream);
   }
 
+  // the stage wall time is added up to every checkpoint the barrier completion writes, so that a mid-stage or
+  // shutdown restart file holds the time spent so far (it was only added once the stage loop had returned)
+  std::chrono::steady_clock::time_point stageTimeMark = t1;
+  auto accumulateStageTime = [this, stage, &stageTimeMark]() noexcept
+  {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    switch (stage)
+    {
+      case SimulationStage::Initialization:
+        totalInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Equilibration:
+        totalEquilibrationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Production:
+        totalProductionSimulationTime += (now - stageTimeMark);
+        break;
+      default:
+        break;
+    }
+    totalSimulationTime += (now - stageTimeMark);
+    stageTimeMark = now;
+  };
+
   // one worker thread per replica; the barrier completion performs the lambda-exchange sweeps and
   // writes the periodic binary restart file (all worker threads are parked, so the state is consistent)
-  auto onAllArrived = [this, stage, numberOfCycles]() noexcept
+  auto onAllArrived = [this, &accumulateStageTime, stage, numberOfCycles]() noexcept
   {
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
     if (lambdaExchangeEvery != 0uz && completedCycles % lambdaExchangeEvery == 0uz)
     {
       performLambdaExchangeSweep(stage, numberOfCycles);
+    }
+    // The molecule count of the second half of the equilibration sets the length of a production cycle, as in the
+    // other drivers. It was never sampled here: the length came from the count at the single instant the
+    // production started. (The replicas are parked, and the samples are in the restart file written below.)
+    if (stage == SimulationStage::Equilibration && completedCycles >= numberOfCycles / 2uz)
+    {
+      const std::size_t totalNumberOfMolecules =
+          std::transform_reduce(systems.begin(), systems.end(), 0uz, std::plus<>{},
+                                [](const System& system) { return system.numberOfMolecules(); });
+      productionCycleLength.sample((totalNumberOfMolecules + systems.size() / 2uz) / systems.size());
     }
     const bool stopRequested = GracefulShutdown::requested();
     const bool binaryRestartDue =
@@ -416,6 +469,7 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
         (completedCycles % writeBinaryRestartEvery == 0uz || completedCycles == numberOfCycles);
     if (binaryRestartDue || stopRequested)
     {
+      accumulateStageTime();
       writeBinaryRestartFile(completedCycles);
     }
     // all worker threads are parked on this barrier, so the checkpoint just written is a
@@ -474,7 +528,12 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
                   freshPressureTime = std::chrono::steady_clock::now() - start;
                 }
                 // (the pressure is sampled in the cycles its tensor was computed for)
-                system.sampleProperties(replicaId, estimation.currentBin, cycle, false, freshPressure.has_value());
+                // (the movie and LAMMPS frames are named by the lambda-bin the replica holds, as the sampled
+                // properties below: named by the replica, one file mixed the frames of every lambda it visited)
+                system.sampleProperties(system.components[tiComponentId].fixedLambdaBin.value(), estimation.currentBin,
+                                        cycle, false, freshPressure.has_value());
+                // the force-based RDF needs the full gradients, which the moves leave out: sampled as in MonteCarlo
+                if (system.forceBasedRDFSampleDue(cycle)) system.sampleForceBasedRDFWithFullGradients(cycle, estimation.currentBin);
 
                 // energy/pressure averages for the per-replica final report
                 if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
@@ -552,27 +611,17 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
     // jthreads join on scope exit
   }
 
-  std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
-  switch (stage)
-  {
-    case SimulationStage::Initialization:
-      totalInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Equilibration:
-      totalEquilibrationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Production:
-      totalProductionSimulationTime += (t2 - t1);
-      break;
-    default:
-      break;
-  }
-  totalSimulationTime += (t2 - t1);
+  accumulateStageTime();
 }
 
 void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle, std::size_t numberOfCycles) const
 {
   const PropertyLambdaProbabilityHistogram stitched = stitchedHistogram();
+  // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
+  // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
+  // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
+  const double isolatedMoleculeEnergy =
+      -systems.front().logIsolatedChargeWeightOfRigidComponent(tiComponentId) / systems.front().beta;
   const std::vector<double> average = stitched.averagedDUdlambda();
 
   // Mid-run only the blocks reached so far contain samples; the confidence intervals are computed
@@ -590,15 +639,15 @@ void ParallelThermodynamicIntegration::writeDUdlambdaSnapshot(std::size_t cycle,
     if (blockSampleCount > 0.0)
     {
       filledBlockAverages.push_back(stitched.averagedDUdlambda(blockIndex));
-      filledBlockIntegrals.push_back(cubicSplineIntegral(filledBlockAverages.back(), stitched.delta));
+      filledBlockIntegrals.push_back((cubicSplineIntegral(filledBlockAverages.back(), stitched.delta) - isolatedMoleculeEnergy));
     }
   }
 
   const std::vector<double> errors = blockErrorEstimate(filledBlockAverages, average);
-  const double splineIntegral = cubicSplineIntegral(average, stitched.delta);
+  const double splineIntegral = (cubicSplineIntegral(average, stitched.delta) - isolatedMoleculeEnergy);
   const double splineError = blockErrorEstimate<double>(filledBlockIntegrals, splineIntegral);
-  const double simpsonIntegral = stitched.simpsonIntegral(average);
-  const double trapezoidalIntegral = trapezoidIntegral(average, stitched.delta);
+  const double simpsonIntegral = stitched.simpsonIntegral(average) - isolatedMoleculeEnergy;
+  const double trapezoidalIntegral = (trapezoidIntegral(average, stitched.delta) - isolatedMoleculeEnergy);
 
   std::ofstream snapshot(dudlambdaFileName, std::ios::trunc);
   std::print(snapshot, "# Parallel thermodynamic integration: stitched <dU/dlambda>(lambda) curve\n");
@@ -639,6 +688,9 @@ void ParallelThermodynamicIntegration::output()
       countTotal += component.mc_moves_statistics;
     }
   }
+  // (booked on both of its systems, and so in these sums twice)
+  total.countPairedMovesOnce({Move::Types::ParallelTempering});
+  countTotal.countPairedMovesOnce({Move::Types::ParallelTempering});
 
   std::print(stream, "\n");
   std::print(stream, "========================================================================================================================\n");
@@ -759,7 +811,9 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
     std::string status_line = std::format("Final state after {} cycles (ended at lambda-bin {})\n",
                                           numberOfProductionCycles, finalLambdaBin);
     std::print(replicaStream, "{}", system.writeProductionStatusReportMC(status_line));
-    system.writeSampledPropertiesMC(finalLambdaBin, numberOfProductionCycles);
+    // cycle zero writes whatever the interval: the number of production cycles wrote only when it is a multiple
+    // of the interval, and the samples since the last write (all of them in a run shorter than it) were lost
+    system.writeSampledPropertiesMC(finalLambdaBin, 0uz);
     std::print(replicaStream,
                "The averages below (energies, pressure, loadings) and the sampled property files with index {} are "
                "those of lambda-bin {}:\nthey follow the lambda through the exchanges, not the configuration of "
@@ -788,10 +842,17 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
                                                               system.components, system.usesMBX()));
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
     }
+    // (sampled every cycle like the other averages, and written by the Monte Carlo driver: they were left out here)
+    std::print(
+        replicaStream, "{}",
+        system.averageEnthalpiesOfAdsorption.writeAveragesStatistics(system.swappableComponents, system.components));
+    std::print(
+        replicaStream, "{}",
+        system.averagePartialMolarProperties.writeAveragesStatistics(system.swappableComponents, system.components));
     std::print(replicaStream, "{}",
                system.averageLoadings.writeAveragesStatistics(
                    system.components, system.frameworkMass(),
@@ -819,6 +880,11 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
     replicaJsons[replicaId]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
+    // (as the text report of the driver and the JSON of the Monte Carlo driver)
+    replicaJsons[replicaId]["properties"]["averageEnthalpy"] =
+        system.averageEnthalpiesOfAdsorption.jsonAveragesStatistics(system.swappableComponents, system.components);
+    replicaJsons[replicaId]["properties"]["averagePartialMolarProperties"] =
+        system.averagePartialMolarProperties.jsonAveragesStatistics(system.swappableComponents, system.components);
 
     // the replica's own per-bin dU/dlambda book-keeping (samples over the bins it visited)
     const PropertyLambdaProbabilityHistogram& histogram = system.components[tiComponentId].fixedLambdaHistogram();
@@ -965,6 +1031,11 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   std::ostringstream outStream;
 
   const PropertyLambdaProbabilityHistogram stitched = stitchedHistogram();
+  // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
+  // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
+  // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
+  const double isolatedMoleculeEnergy =
+      -systems.front().logIsolatedChargeWeightOfRigidComponent(tiComponentId) / systems.front().beta;
   const Component& component = systems.front().components[tiComponentId];
 
   std::print(outStream, "Parallel thermodynamic integration: stitched <dU/dlambda>(lambda) curve\n");
@@ -995,18 +1066,34 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
     const std::vector<double> blockAverage = stitched.averagedDUdlambda(blockIndex);
-    blockSplineIntegrals[blockIndex] = cubicSplineIntegral(blockAverage, stitched.delta);
-    blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage);
-    blockTrapezoidIntegrals[blockIndex] = trapezoidIntegral(blockAverage, stitched.delta);
+    blockSplineIntegrals[blockIndex] = (cubicSplineIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
+    blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage) - isolatedMoleculeEnergy;
+    blockTrapezoidIntegrals[blockIndex] = (trapezoidIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
     std::print(outStream, "        Block[ {:2d}] integral (spline): {: .6e} [K]\n", blockIndex,
                Units::EnergyToKelvin * blockSplineIntegrals[blockIndex]);
   }
-  const double splineIntegral = cubicSplineIntegral(dudlambda.first, stitched.delta);
-  const double splineError = blockErrorEstimate<double>(blockSplineIntegrals, splineIntegral);
-  const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first);
-  const double simpsonError = blockErrorEstimate<double>(blockSimpsonIntegrals, simpsonIntegral);
-  const double trapezoidalIntegral = trapezoidIntegral(dudlambda.first, stitched.delta);
-  const double trapezoidError = blockErrorEstimate<double>(blockTrapezoidIntegrals, trapezoidalIntegral);
+  // (the blocks that hold samples: an empty one is an integral of zero, not an estimate, and a run shorter than
+  // its number of blocks had them in the error of every rule, as 'writeDUdlambdaSnapshot' does not)
+  const auto filled = [&](const std::vector<double>& values)
+  {
+    std::vector<double> kept;
+    for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
+    {
+      double blockSampleCount = 0.0;
+      for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
+      {
+        blockSampleCount += stitched.bookKeepingDUdlambda[blockIndex][bin].second;
+      }
+      if (blockSampleCount > 0.0) kept.push_back(values[blockIndex]);
+    }
+    return kept;
+  };
+  const double splineIntegral = (cubicSplineIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
+  const double splineError = blockErrorEstimate<double>(filled(blockSplineIntegrals), splineIntegral);
+  const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first) - isolatedMoleculeEnergy;
+  const double simpsonError = blockErrorEstimate<double>(filled(blockSimpsonIntegrals), simpsonIntegral);
+  const double trapezoidalIntegral = (trapezoidIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
+  const double trapezoidError = blockErrorEstimate<double>(filled(blockTrapezoidIntegrals), trapezoidalIntegral);
 
   std::print(outStream, "    --------------------------------------------------------------------------------------------------------------------\n");
   std::print(outStream, "    excess chemical potential\n");
@@ -1034,6 +1121,11 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
   nlohmann::json status;
 
   const PropertyLambdaProbabilityHistogram stitched = stitchedHistogram();
+  // The energy a finite-cutoff charge method gives the molecule in isolation is in the integral of dU/dlambda (the
+  // path couples it with the charges) and is not excess: the ideal-gas molecule has it. Taken off every integral
+  // below, as the swap moves, the Widom insertions and the enthalpy take it off (zero for the Ewald summation).
+  const double isolatedMoleculeEnergy =
+      -systems.front().logIsolatedChargeWeightOfRigidComponent(tiComponentId) / systems.front().beta;
   const Component& component = systems.front().components[tiComponentId];
 
   std::pair<std::vector<double>, std::vector<double>> dudlambda = stitched.averageDuDlambda();
@@ -1055,17 +1147,33 @@ nlohmann::json ParallelThermodynamicIntegration::jsonStitchedThermodynamicIntegr
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
     const std::vector<double> blockAverage = stitched.averagedDUdlambda(blockIndex);
-    blockSplineIntegrals[blockIndex] = cubicSplineIntegral(blockAverage, stitched.delta);
-    blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage);
-    blockTrapezoidIntegrals[blockIndex] = trapezoidIntegral(blockAverage, stitched.delta);
+    blockSplineIntegrals[blockIndex] = (cubicSplineIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
+    blockSimpsonIntegrals[blockIndex] = stitched.simpsonIntegral(blockAverage) - isolatedMoleculeEnergy;
+    blockTrapezoidIntegrals[blockIndex] = (trapezoidIntegral(blockAverage, stitched.delta) - isolatedMoleculeEnergy);
     blockSplineIntegralsInKelvin[blockIndex] = Units::EnergyToKelvin * blockSplineIntegrals[blockIndex];
   }
-  const double splineIntegral = cubicSplineIntegral(dudlambda.first, stitched.delta);
-  const double splineError = blockErrorEstimate<double>(blockSplineIntegrals, splineIntegral);
-  const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first);
-  const double simpsonError = blockErrorEstimate<double>(blockSimpsonIntegrals, simpsonIntegral);
-  const double trapezoidalIntegral = trapezoidIntegral(dudlambda.first, stitched.delta);
-  const double trapezoidError = blockErrorEstimate<double>(blockTrapezoidIntegrals, trapezoidalIntegral);
+  // (the blocks that hold samples: an empty one is an integral of zero, not an estimate, and a run shorter than
+  // its number of blocks had them in the error of every rule, as 'writeDUdlambdaSnapshot' does not)
+  const auto filled = [&](const std::vector<double>& values)
+  {
+    std::vector<double> kept;
+    for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
+    {
+      double blockSampleCount = 0.0;
+      for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
+      {
+        blockSampleCount += stitched.bookKeepingDUdlambda[blockIndex][bin].second;
+      }
+      if (blockSampleCount > 0.0) kept.push_back(values[blockIndex]);
+    }
+    return kept;
+  };
+  const double splineIntegral = (cubicSplineIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
+  const double splineError = blockErrorEstimate<double>(filled(blockSplineIntegrals), splineIntegral);
+  const double simpsonIntegral = stitched.simpsonIntegral(dudlambda.first) - isolatedMoleculeEnergy;
+  const double simpsonError = blockErrorEstimate<double>(filled(blockSimpsonIntegrals), simpsonIntegral);
+  const double trapezoidalIntegral = (trapezoidIntegral(dudlambda.first, stitched.delta) - isolatedMoleculeEnergy);
+  const double trapezoidError = blockErrorEstimate<double>(filled(blockTrapezoidIntegrals), trapezoidalIntegral);
 
   status[component.name]["numberOfLambdaBins"] = numberOfLambdaBins;
   status[component.name]["lambda"] = lambdas;
@@ -1142,7 +1250,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
     archive << jsons;
   }
 
-  // version 2: the fixed number of steps of a production cycle
+  // the fixed number of steps of a production cycle
   archive << pti.productionCycleLength.moleculeCountSum;
   archive << pti.productionCycleLength.numberOfSamples;
   archive << pti.productionCycleLength.stepsPerCycle;
@@ -1157,7 +1265,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTher
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > pti.versionNumber)
+  archive.preOfficialMerge = versionNumber == 2;
+  if (versionNumber > pti.versionNumber && !archive.preOfficialMerge)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(
@@ -1209,15 +1318,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTher
     for (const std::string& replicaJson : jsons) pti.replicaJsons.push_back(nlohmann::json::parse(replicaJson));
   }
 
-  // older restart files did not store it: a resumed production fixes its cycle length at its first cycle
-  pti.productionCycleLength.clear();
-  if (versionNumber >= 2)
-  {
-    archive >> pti.productionCycleLength.moleculeCountSum;
-    archive >> pti.productionCycleLength.numberOfSamples;
-    archive >> pti.productionCycleLength.stepsPerCycle;
-    archive >> pti.productionCycleLength.fixed;
-  }
+  archive >> pti.productionCycleLength.moleculeCountSum;
+  archive >> pti.productionCycleLength.numberOfSamples;
+  archive >> pti.productionCycleLength.stepsPerCycle;
+  archive >> pti.productionCycleLength.fixed;
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

@@ -160,6 +160,55 @@ export struct SimulationBox
     }
   }
 
+  /// The square of half the smallest perpendicular width of the cell: up to that length the image
+  /// 'applyPeriodicBoundaryConditions' gives is the shortest one.
+  double minimumImageRangeSquared() const
+  {
+    const double3 widths = perpendicularWidths();
+    const double half = 0.5 * std::min({widths.x, widths.y, widths.z});
+    return half * half;
+  }
+
+  /// The squared length of the shortest periodic image of 'dr'. Rounding the fractional coordinates
+  /// (applyPeriodicBoundaryConditions) finds it only within half the smallest perpendicular width
+  /// ('rangeSquared', from minimumImageRangeSquared): beyond that a skewed cell can hold a shorter image in a
+  /// neighbouring cell (a hexagonal cell of 5 A has a range of 2.2 A, less than a contact radius), which the
+  /// images around the rounded one give.
+  /// An image n of the rounded one lies at least (|n_k| - 1/2) w_k away, with w_k the perpendicular width along
+  /// axis k, so the images that can be shorter than the rounded one of length R are those with
+  /// |n_k| <= floor(R / w_k + 1/2). In a reduced cell that is the shell of nearest neighbours; in a cell that is
+  /// not reduced (a long skewed axis over a small width) it reaches further, and the nearest shell alone missed
+  /// the shortest image there: a covalent bond or a blocked pocket across such a cell went unseen.
+  double shortestImageDistanceSquared(const double3& dr, double rangeSquared) const
+  {
+    const double3 wrapped = applyPeriodicBoundaryConditions(dr);
+    double shortest = double3::dot(wrapped, wrapped);
+    if (type == SimulationBox::Type::Rectangular || shortest <= rangeSquared) return shortest;
+    const double3 widths = perpendicularWidths();
+    const double length = std::sqrt(shortest);
+    const auto shells = [length](double width)
+    {
+      // (a cell without width has no shortest image to find; the nearest shell, as a cell that is reduced)
+      const double count = std::floor(length / width + 0.5);
+      return (width > 0.0 && std::isfinite(count)) ? static_cast<int>(std::clamp(count, 1.0, 1.0e3)) : 1;
+    };
+    const int3 n(shells(widths.x), shells(widths.y), shells(widths.z));
+    for (int i = -n.x; i <= n.x; ++i)
+    {
+      for (int j = -n.y; j <= n.y; ++j)
+      {
+        for (int k = -n.z; k <= n.z; ++k)
+        {
+          if (i == 0 && j == 0 && k == 0) continue;
+          const double3 image =
+              wrapped + cell * double3(static_cast<double>(i), static_cast<double>(j), static_cast<double>(k));
+          shortest = std::min(shortest, double3::dot(image, image));
+        }
+      }
+    }
+    return shortest;
+  }
+
   ALWAYS_INLINE inline double3 mapToBox(const double3& dr) const
   {
     double3 s = inverseCell * dr;
@@ -312,6 +361,34 @@ export struct SimulationBox
     }
   }
 
+  /// Whether 'cell' is rotated out of the orientation that 'formCellMatrix' builds from the lengths and the angles (a
+  /// along x, b in the xy-plane): a cell taken as a matrix, after a symmetric-strain cell minimization or under a
+  /// flexible barostat. The canonical cell also has a positive diagonal: a rotation by 180 degrees about x, y or z
+  /// (diag(1, -1, -1), diag(-1, 1, -1), diag(-1, -1, 1)) keeps the upper elements zero and turns two diagonal elements
+  /// negative, and was taken for no rotation.
+  bool rotated() const
+  {
+    return cell.ay != 0.0 || cell.az != 0.0 || cell.bz != 0.0 || cell.ax < 0.0 || cell.by < 0.0 || cell.cz < 0.0;
+  }
+
+  /// Multiplies the lengths of a, b and c by 'factors': a rotated cell by scaling its columns, which keeps its
+  /// orientation (rebuilt from the lengths and the angles it snapped into the canonical one, without the positions
+  /// of the framework or the molecules turning along), every other cell through 'formCellMatrix'.
+  void scaleLengths(double3 factors)
+  {
+    lengthA *= factors.x;
+    lengthB *= factors.y;
+    lengthC *= factors.z;
+    if (rotated())
+    {
+      cell = double3x3(factors.x * cell[0], factors.y * cell[1], factors.z * cell[2]);
+      inverseCell = cell.inverse();
+      volume = cell.determinant();
+      return;
+    }
+    formCellMatrix();
+  }
+
   /**
    * \brief Scales the simulation box by a scalar factor.
    *
@@ -320,13 +397,7 @@ export struct SimulationBox
    *
    * \param scale The scalar factor to scale the box by.
    */
-  void scale(double factor)
-  {
-    lengthA *= factor;
-    lengthB *= factor;
-    lengthC *= factor;
-    formCellMatrix();
-  }
+  void scale(double factor) { scaleLengths(double3(factor, factor, factor)); }
 
   /**
    * \brief Scales the simulation box by integer factors along each axis.
@@ -338,10 +409,7 @@ export struct SimulationBox
    */
   void scale(int3 scale)
   {
-    lengthA *= static_cast<double>(scale.x);
-    lengthB *= static_cast<double>(scale.y);
-    lengthC *= static_cast<double>(scale.z);
-    formCellMatrix();
+    scaleLengths(double3(static_cast<double>(scale.x), static_cast<double>(scale.y), static_cast<double>(scale.z)));
   }
 
   /**
@@ -355,17 +423,8 @@ export struct SimulationBox
    */
   SimulationBox scaled(double scale)
   {
-    SimulationBox v;
-
-    v.type = type;
-    v.lengthA = scale * lengthA;
-    v.lengthB = scale * lengthB;
-    v.lengthC = scale * lengthC;
-    v.angleAlpha = angleAlpha;
-    v.angleBeta = angleBeta;
-    v.angleGamma = angleGamma;
-    v.formCellMatrix();
-
+    SimulationBox v = *this;
+    v.scaleLengths(double3(scale, scale, scale));
     return v;
   }
 
@@ -380,17 +439,8 @@ export struct SimulationBox
    */
   SimulationBox scaled(double3 scale) const
   {
-    SimulationBox v;
-
-    v.type = type;
-    v.lengthA = scale.x * lengthA;
-    v.lengthB = scale.y * lengthB;
-    v.lengthC = scale.z * lengthC;
-    v.angleAlpha = angleAlpha;
-    v.angleBeta = angleBeta;
-    v.angleGamma = angleGamma;
-    v.formCellMatrix();
-
+    SimulationBox v = *this;
+    v.scaleLengths(scale);
     return v;
   }
 
@@ -405,17 +455,8 @@ export struct SimulationBox
    */
   SimulationBox scaled(int3 scale) const
   {
-    SimulationBox v;
-
-    v.type = type;
-    v.lengthA = static_cast<double>(scale.x) * lengthA;
-    v.lengthB = static_cast<double>(scale.y) * lengthB;
-    v.lengthC = static_cast<double>(scale.z) * lengthC;
-    v.angleAlpha = angleAlpha;
-    v.angleBeta = angleBeta;
-    v.angleGamma = angleGamma;
-    v.formCellMatrix();
-
+    SimulationBox v = *this;
+    v.scaleLengths(double3(static_cast<double>(scale.x), static_cast<double>(scale.y), static_cast<double>(scale.z)));
     return v;
   }
 
@@ -560,10 +601,22 @@ export void to_json(nlohmann::json& j, const SimulationBox& b)
                      {"angle-alpha", b.angleAlpha * Units::RadiansToDegrees},
                      {"angle-beta", b.angleBeta * Units::RadiansToDegrees},
                      {"angle-gamma", b.angleGamma * Units::RadiansToDegrees}};
+  // a rotated cell (see SimulationBox::rotated) is not the one its lengths and angles rebuild: its matrix, by columns
+  if (b.rotated())
+  {
+    j["cell"] = {{b.cell.ax, b.cell.ay, b.cell.az}, {b.cell.bx, b.cell.by, b.cell.bz}, {b.cell.cx, b.cell.cy, b.cell.cz}};
+  }
 }
 
 export void from_json(const nlohmann::json& j, SimulationBox& b)
 {
+  if (j.contains("cell"))
+  {
+    const auto column = [&](std::size_t i)
+    { return double3(j["cell"][i][0].get<double>(), j["cell"][i][1].get<double>(), j["cell"][i][2].get<double>()); };
+    b = SimulationBox(double3x3(column(0), column(1), column(2)));
+    return;
+  }
   j.at("length-a").get_to(b.lengthA);
   j.at("length-b").get_to(b.lengthB);
   j.at("length-c").get_to(b.lengthC);
@@ -575,9 +628,10 @@ export void from_json(const nlohmann::json& j, SimulationBox& b)
   b.angleGamma *= Units::DegreesToRadians;
 
   // the type was not stored: rectangular when every angle is a right angle (as the cell-matrix constructor decides)
-  const bool rightAngles = std::fabs(b.angleAlpha - 0.5 * std::numbers::pi) < 1e-5 &&
-                           std::fabs(b.angleBeta - 0.5 * std::numbers::pi) < 1e-5 &&
-                           std::fabs(b.angleGamma - 0.5 * std::numbers::pi) < 1e-5;
+  // (to the tolerance of the constructor from the lengths and the angles)
+  const bool rightAngles = std::fabs(b.angleAlpha - 0.5 * std::numbers::pi) < 1e-12 &&
+                           std::fabs(b.angleBeta - 0.5 * std::numbers::pi) < 1e-12 &&
+                           std::fabs(b.angleGamma - 0.5 * std::numbers::pi) < 1e-12;
   b.type = rightAngles ? SimulationBox::Type::Rectangular : SimulationBox::Type::Triclinic;
   b.formCellMatrix();
 }

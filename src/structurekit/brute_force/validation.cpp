@@ -101,6 +101,13 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
   // of this run alone (a second run added its checks to those of the first)
   this->checks.clear();
 
+  // A cell without atoms has no surface to compare and pores without a diameter: the clearance of its points is
+  // unbounded, and the largest diameter and the bins made from it were infinite and NaN.
+  if (framework.atoms.empty())
+  {
+    throw std::runtime_error("BruteForceValidation: the structure has no atoms\n");
+  }
+
   const double volume = framework.unitCell.volume;
   const std::size_t panels = std::max<std::size_t>(1, settings.subdivisions);
 
@@ -323,7 +330,9 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
         boundaryComponentVerdicts(surfaceClassifier.accessibility, components, &voidClassifier.accessibility);
     MeasuredPatches measured = exactAccessibleSurfaceAreaByComponent(
         surfaceClassifier.accessibility, components, verdicts, panels, SurfaceMoments::volume,
-        SurfaceSidePolicy::network);
+        // (the network rule only where the void probe is the smaller one: with one probe for both, the exact
+        // geometric sealing of closed pockets)
+        voidProbeRadius < surfaceProbeRadius - 1.0e-12 ? SurfaceSidePolicy::network : SurfaceSidePolicy::geometric);
 
     BruteForceStructure surfaceInflated =
         structureWith(framework, inflatedBy(bareRadii, surfaceProbeRadius));
@@ -462,7 +471,7 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
                                split.numberOfPockets, this->blockingPockets.pockets.size()),
           .applicable = false});
 
-      std::string refused = measuredSpheresRefused(split);
+      std::string refused = blockingSpheresRefused(split);
       if (refused.empty())
       {
         std::vector<BlockingSphere> spheres = exactBlockingSpheres(split);

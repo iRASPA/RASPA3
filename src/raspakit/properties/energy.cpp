@@ -979,6 +979,76 @@ nlohmann::json PropertyEnergy::jsonAveragesStatistics(bool externalField, std::o
     }
   }
 
+  // The terms the text report prints and this did not: the energies between the molecules, those inside them, the
+  // kinetic energies, and the polarization, cross-link and mobile-framework energies. A reader of the JSON had the
+  // framework-molecule terms and the total, and no way to the rest.
+  {
+    const double toKelvin = Units::EnergyToKelvin;
+    const auto put = [&](nlohmann::json &entry, double factor, auto &&valueOf)
+    {
+      std::vector<double> blocks(numberOfBlocks);
+      std::transform(blockEnergies.begin(), blockEnergies.end(), blocks.begin(),
+                     [&](EnergyStatus &block) { return factor * valueOf(block); });
+      entry["block"] = blocks;
+      entry["mean"] = factor * valueOf(computedAverage.first);
+      entry["confidence"] = factor * valueOf(computedAverage.second);
+    };
+
+    for (std::size_t k = 0; k < components.size(); k++)
+    {
+      for (std::size_t l = k; l < components.size(); l++)
+      {
+        // (the pair k-l and l-k together, as the text report has them)
+        const double factor = (k == l) ? toKelvin : 2.0 * toKelvin;
+        nlohmann::json &entry =
+            status["Molecule-Molecule"][std::format("{}-{}", components[k].name, components[l].name)];
+        put(entry["total"], factor, [k, l](EnergyStatus &e) { return e.componentEnergy(k, l).totalInter.energy; });
+        put(entry["vanDerWaals"], factor,
+            [k, l](EnergyStatus &e) { return e.componentEnergy(k, l).VanDerWaals.energy; });
+        put(entry["tailCorrection"], factor,
+            [k, l](EnergyStatus &e) { return e.componentEnergy(k, l).VanDerWaalsTailCorrection.energy; });
+        put(entry["coulombReal"], factor,
+            [k, l](EnergyStatus &e) { return e.componentEnergy(k, l).CoulombicReal.energy; });
+        put(entry["coulombFourier"], factor,
+            [k, l](EnergyStatus &e) { return e.componentEnergy(k, l).CoulombicFourier.energy; });
+      }
+    }
+
+    static constexpr std::array<std::pair<const char *, double EnergyIntra::*>, 15> intraTerms{{
+        {"bond", &EnergyIntra::bond},
+        {"ureyBradley", &EnergyIntra::ureyBradley},
+        {"bend", &EnergyIntra::bend},
+        {"inversionBend", &EnergyIntra::inversionBend},
+        {"outOfPlaneBend", &EnergyIntra::outOfPlaneBend},
+        {"torsion", &EnergyIntra::torsion},
+        {"improperTorsion", &EnergyIntra::improperTorsion},
+        {"bondBond", &EnergyIntra::bondBond},
+        {"bondBend", &EnergyIntra::bondBend},
+        {"bondTorsion", &EnergyIntra::bondTorsion},
+        {"bendBend", &EnergyIntra::bendBend},
+        {"bendTorsion", &EnergyIntra::bendTorsion},
+        {"cmap", &EnergyIntra::cmap},
+        {"vanDerWaals", &EnergyIntra::vanDerWaals},
+        {"coulomb", &EnergyIntra::coulomb},
+    }};
+    for (std::size_t k = 0; k < components.size(); k++)
+    {
+      nlohmann::json &entry = status["Intra-Molecule"][components[k].name];
+      put(entry["total"], toKelvin, [k](EnergyStatus &e) { return e.intraComponentEnergies[k].total().energy; });
+      for (const auto &[name, member] : intraTerms)
+      {
+        put(entry[name], toKelvin, [k, member](EnergyStatus &e) { return e.intraComponentEnergies[k].*member; });
+      }
+    }
+
+    put(status["translationalKineticEnergy"], toKelvin, [](EnergyStatus &e) { return e.translationalKineticEnergy; });
+    put(status["rotationalKineticEnergy"], toKelvin, [](EnergyStatus &e) { return e.rotationalKineticEnergy; });
+    put(status["noseHooverEnergy"], toKelvin, [](EnergyStatus &e) { return e.noseHooverEnergy; });
+    put(status["polarizationEnergy"], toKelvin, [](EnergyStatus &e) { return e.polarizationEnergy.energy; });
+    put(status["crossLinkEnergy"], toKelvin, [](EnergyStatus &e) { return e.crossLinkEnergy.energy; });
+    put(status["frameworkEnergy"], toKelvin, [](EnergyStatus &e) { return e.frameworkEnergy.energy; });
+  }
+
   double prefactor = Units::EnergyToKelvin;
   std::vector<double> tmp(numberOfBlocks);
   std::transform(blockEnergies.begin(), blockEnergies.end(), tmp.begin(),
@@ -994,7 +1064,8 @@ std::string PropertyEnergy::repr() const
 {
   std::ostringstream stream;
 
-  std::print(stream, "{}\n", bookKeeping[0].first.repr());
+  // the average over the blocks (the first block's raw sum was printed, and read past the end without blocks)
+  std::print(stream, "{}\n", averaged().repr());
 
   return stream.str();
 }

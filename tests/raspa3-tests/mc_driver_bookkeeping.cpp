@@ -105,13 +105,14 @@ TEST(MC_DRIVER_BOOKKEEPING, independent_boxes_keep_their_fractional_molecules_ac
   EXPECT_TRUE(serial.systems[0].containsTheFractionalMolecule(0));
   EXPECT_FALSE(serial.systems[1].containsTheFractionalMolecule(0));
 
-  // the GC lambda bias reweights the box that holds the active fractional molecule, not the placeholder's box
+  // a coupled GC lambda takes the box that holds the active fractional molecule out of the averages, not the
+  // placeholder's box
   for (System& system : serial.systems)
   {
-    system.components[0].lambdaGC.biasFactor[system.components[0].lambdaGC.currentBin] = 2.0;
+    system.components[0].lambdaGC.setCurrentBin(system.components[0].lambdaGC.numberOfSamplePoints - 1);
   }
-  EXPECT_NEAR(serial.systems[0].weight(), std::exp(-2.0), 1e-12);
-  EXPECT_NEAR(serial.systems[1].weight(), 1.0, 1e-12);
+  EXPECT_DOUBLE_EQ(serial.systems[0].weight(), 0.0);
+  EXPECT_DOUBLE_EQ(serial.systems[1].weight(), 1.0);
 }
 
 // The (deprecated) system-level move probabilities are merged into the components before the constructor decides
@@ -542,17 +543,16 @@ TEST(MC_DRIVER_BOOKKEEPING, box_local_cfcmc_component_stays_active_in_the_box_wi
   ASSERT_TRUE(system.usesGCLambda(0uz));
   ASSERT_TRUE(system.usesGCLambda(1uz));
 
-  system.components[0].lambdaGC.biasFactor[system.components[0].lambdaGC.currentBin] = -3.0;
-  system.components[1].lambdaGC.biasFactor[system.components[1].lambdaGC.currentBin] = -2.0;
-  const double gibbsWeight = system.components[0].lambdaGC.weight();
-  const double localWeight = system.components[1].lambdaGC.weight();
-  ASSERT_NE(localWeight, 1.0);
+  // (the weight of the box: one where every active fractional molecule is decoupled, zero otherwise)
+  const std::size_t coupled = system.components[0].lambdaGC.numberOfSamplePoints - 1;
+  system.components[0].lambdaGC.setCurrentBin(coupled);
+  system.components[1].lambdaGC.setCurrentBin(0);
 
   // the box that holds the Gibbs fractional molecule: both are active
   system.setContainsTheFractionalMolecules(true);
   EXPECT_TRUE(system.gcFractionalMoleculeIsActive(0uz));
   EXPECT_TRUE(system.gcFractionalMoleculeIsActive(1uz));
-  EXPECT_DOUBLE_EQ(system.weight(), gibbsWeight * localWeight);
+  EXPECT_DOUBLE_EQ(system.weight(), 0.0);
 
   // the other box: the Gibbs fractional molecule is a switched-off placeholder, the local one is as it was
   system.setContainsTheFractionalMolecules(false);
@@ -560,7 +560,9 @@ TEST(MC_DRIVER_BOOKKEEPING, box_local_cfcmc_component_stays_active_in_the_box_wi
   EXPECT_TRUE(system.gcFractionalMoleculeIsActive(1uz));
   EXPECT_FALSE(system.lambdaWangLandauIsActive(0uz));
   EXPECT_TRUE(system.lambdaWangLandauIsActive(1uz));
-  EXPECT_DOUBLE_EQ(system.weight(), localWeight);
+  EXPECT_DOUBLE_EQ(system.weight(), 1.0);
+  system.components[1].lambdaGC.setCurrentBin(coupled);
+  EXPECT_DOUBLE_EQ(system.weight(), 0.0);
 }
 
 // The inner cut-off of the dual cut-off scheme never exceeds the full one: an automatic full cut-off is only known

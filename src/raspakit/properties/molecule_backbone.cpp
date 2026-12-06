@@ -65,6 +65,12 @@ PropertyMoleculeBackbone::PropertyMoleculeBackbone(std::size_t numberOfBlocks, c
 
     MoleculeBackboneSettings settings = component.moleculeBackboneSettings.value();
     settings.sampleEvery = std::max<std::size_t>(1, settings.sampleEvery);
+    // a writing interval of zero was a modulo by zero at the first write
+    if (settings.writeEvery.has_value() && settings.writeEvery.value() == 0uz)
+    {
+      throw std::runtime_error(
+          std::format("[Molecule backbone]: component '{}': the writing interval must be at least 1\n", component.name));
+    }
     settings.numberOfWaveVectors = std::max<std::size_t>(1, settings.numberOfWaveVectors);
     if (settings.waveVectorLowerLimit <= 0.0 || settings.waveVectorUpperLimit <= settings.waveVectorLowerLimit)
     {

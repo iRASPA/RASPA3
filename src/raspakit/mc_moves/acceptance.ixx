@@ -21,6 +21,23 @@ inline double boundedExp(double exponent)
   return std::exp(std::min(exponent, limit));
 }
 
+/**
+ * \brief The logarithm of the prefactor of a swap move: beta f V / (N + 1) of an insertion from a reservoir of
+ * fugacity f, N / (beta f V) of a deletion into it.
+ *
+ * A reservoir of no fugacity (no external pressure, or a mole fraction of zero: a desorption into vacuum, a component
+ * loaded beforehand) gives no insertion and accepts every deletion. Its logarithm is held far beyond the range of the
+ * exponential ('boundedExp'), where the logarithm of 0 and the division by 0 gave -inf, +inf or NaN, which the
+ * fast-math flags of the build assume never occur (and NaN fails every comparison of the Metropolis test).
+ */
+inline double logSwapPrefactor(double numerator, double denominator)
+{
+  constexpr double beyondRange = 1.0e300;
+  if (!(numerator > 0.0)) return -beyondRange;
+  if (!(denominator > 0.0)) return beyondRange;
+  return std::log(numerator / denominator);
+}
+
 /// The acceptance probability of a move with and without the bias of its sampling.
 struct BiasedAcceptance
 {
@@ -36,12 +53,15 @@ struct BiasedAcceptance
  * their sum is of order one. Formed as exp(ln P) * exp(bias) the product is 0 * exp(bias) = 0 (a move that
  * is never accepted) or inf * 0 (not a number, which fails the comparison too). The sum is exponentiated
  * instead, and both exponents are held to the range of a double.
+ *
+ * Held by 'boundedExp', so that what is below the range is zero and not exp(-700). The physical probability
+ * goes into the collection matrix of a transition-matrix run, which takes a link for supported once anything
+ * above zero has been recorded on both sides of it: a move that can not happen then counted as one that had,
+ * and ln Pi took a step of 700 across the link where it is to be carried flat.
  */
 inline BiasedAcceptance biasedAcceptance(double logPhysical, double biasTerm)
 {
-  constexpr double limit = 700.0;
-  return {std::exp(std::clamp(logPhysical, -limit, limit)),
-          std::exp(std::clamp(logPhysical + biasTerm, -limit, limit))};
+  return {boundedExp(logPhysical), boundedExp(logPhysical + biasTerm)};
 }
 
 /// The same for a probability preFactor * exp(logRest); a prefactor of zero is a move that can not be accepted.

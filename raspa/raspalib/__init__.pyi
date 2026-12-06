@@ -35,9 +35,19 @@ from raspalib.property_density_grid import *
 from raspalib.property_lambda_probability_histogram import *
 from raspalib.property_widom import *
 from raspalib.property_conventional_radial_distribution_function import *
+from raspalib.property_radial_distribution_function import *
 from raspalib.property_mean_squared_displacement import *
 from raspalib.property_velocity_autocorrelation_function import *
 from raspalib.thermostat import *
+from raspalib.reaction import *
+from raspalib.molecule_analyses import *
+from raspalib.property_elastic_constants_fluctuation import *
+from raspalib.property_radical_waiting_times import *
+from raspalib.property_polymer_chains import *
+from raspalib.write_lammps_data import *
+from raspalib.thermobarostat import *
+from raspalib.property_temperature import *
+from raspalib.property_simulation_box import *
 from raspalib.simulation_box import *
 from raspalib.component import *
 from raspalib.framework import *
@@ -45,8 +55,13 @@ from raspalib.system import *
 from raspalib.monte_carlo import *
 from raspalib.molecular_dynamics import *
 from raspalib.equation_of_state import *
+from raspalib.utilities import *
 
 __all__ = [
+    "RandomNumber",
+    "CIFReader",
+    "MeanSquaredDisplacementData",
+    "VelocityAutoCorrelationFunctionData",
     "PseudoAtom",
     "VDWParameters",
     "Atom",
@@ -74,6 +89,7 @@ __all__ = [
     "PropertyDensityGrid",
     "PropertyLambdaProbabilityHistogram",
     "PropertyWidom",
+    "PropertyGibbsWidom",
     "PropertyPressure",
     "Move",
     "MoveStatisticsDouble3",
@@ -84,8 +100,78 @@ __all__ = [
     "PropertyConservedEnergyEvolution",
     "Thermostat",
     "PropertyConventionalRadialDistributionFunction",
+    "PropertyRadialDistributionFunction",
     "PropertyMeanSquaredDisplacement",
     "PropertyVelocityAutoCorrelationFunction",
     "PropertyEnthalpy",
     "EnthalpyOfAdsorptionData",
+    "Thermobarostat",
+    "MolecularDynamicsEnsemble",
+    "BarostatCoupling",
+    "CellType",
+    "MonoclinicAngleType",
+    "PropertyTemperature",
+    "PropertySimulationBox",
+    "BondPotential",
+    "BondType",
+    "UreyBradleyPotential",
+    "UreyBradleyType",
+    "BendPotential",
+    "BendType",
+    "InversionBendPotential",
+    "InversionBendType",
+    "TorsionPotential",
+    "TorsionType",
+    "BondBondPotential",
+    "BondBondType",
+    "BondBendPotential",
+    "BondBendType",
+    "BondTorsionPotential",
+    "BondTorsionType",
+    "BendBendPotential",
+    "BendBendType",
+    "BendTorsionPotential",
+    "BendTorsionType",
+    "VanDerWaalsPotential",
+    "CoulombPotential",
+    "CMAPMap",
+    "CMAPPotential",
+    "ChiralCenter",
+    "FrameworkDefinition",
+    "FrameworkGroupType",
+    "MoleculePropertiesSettings",
+    "MoleculeShapeSettings",
+    "MoleculeBackboneSettings",
+    "EndToEndACFSettings",
+    "PropertyMoleculeProperties",
+    "PropertyMoleculeShape",
+    "PropertyMoleculeBackbone",
+    "PropertyEndToEndAutoCorrelationFunction",
+    "EndToEndAutoCorrelationFunctionData",
+    "RelaxationTimeEstimates",
+    "ScalarRelaxation",
+    "EndToEndRelaxationTimes",
+    "PropertyElasticConstantsFluctuation",
+    "PropertyRadicalWaitingTimes",
+    "PropertyPolymerChains",
+    "WriteLammpsData",
+    "Reaction",
+    "ThermochemicalDatabase",
+    "ln_partition_function",
+    "has_thermochemical_data",
+    "set_number_of_threads",
+    "number_of_threads",
 ]
+
+def set_number_of_threads(number_of_threads: int) -> None:
+    """Set the number of threads of the thread pool of the process.
+
+    The pool is started once: a later call with another number keeps the
+    threads that are running; one thread switches to serial work.
+    """
+    ...
+
+def number_of_threads() -> int:
+    """Return the number of threads the thread pool works with."""
+    ...
+

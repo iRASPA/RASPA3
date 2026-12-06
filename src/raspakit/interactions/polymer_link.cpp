@@ -20,6 +20,7 @@ import torsion_potential;
 import potential_pair_derivatives;
 import potential_intra_pair;
 import potential_coulomb_real_space;
+import potential_electrostatics;
 import interactions_pair_kernel;
 
 namespace
@@ -100,15 +101,15 @@ PairValue pairValue(const ForceField &forceField, const Atom &a, const Atom &b, 
         value.exclusion -= scalingTotal * prefactor * exclusionFactors.potential;
         if constexpr (Order >= 1) value.factor -= scalingTotal * prefactor * exclusionFactors.firstDerivativeFactor;
       }
-      else if (forceField.usesRealSpaceChargeCorrections() && r > 0.0 &&
+      else if (forceField.usesRealSpaceChargeCorrections() &&
                rr < forceField.cutOffCoulomb * forceField.cutOffCoulomb)
       {
         // completion of the shifted pair sum of the finite-cutoff charge methods: q_i q_j (V(r) - 1/r)
-        const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
-        value.exclusion += scalingTotal * prefactor * (factors.potential - 1.0 / r);
+        const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
+        value.exclusion += scalingTotal * prefactor * factors.potential;
         if constexpr (Order >= 1)
         {
-          value.factor += scalingTotal * prefactor * (factors.firstDerivativeFactor + 1.0 / (rr * r));
+          value.factor += scalingTotal * prefactor * factors.firstDerivativeFactor;
         }
       }
       break;
@@ -168,7 +169,17 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
       com += mass * atoms[i].position;
       totalMass += mass;
     }
-    com = com / totalMass;
+    if (totalMass > 0.0)
+    {
+      com = com / totalMass;
+    }
+    else if (count > 0)
+    {
+      // a massless molecule has no centre of mass: the geometric centre (0 / 0 was a NaN)
+      com = double3(0.0, 0.0, 0.0);
+      for (std::size_t i = start; i < start + count; ++i) com += atoms[i].position;
+      com = com / static_cast<double>(count);
+    }
     centerOfMass.emplace(molecule, com);
     return com;
   };
@@ -192,6 +203,17 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
       positions[i] = positions[i - 1] +
                      simulationBox.applyPeriodicBoundaryConditions(atoms[ids[i]].position - positions[i - 1]);
     }
+    return positions;
+  };
+  // The bonded terms of the atoms of one molecule are those of its stored geometry, as the intramolecular
+  // potentials and the molecular virial see it (and not the minimum image): an override cancels the monomer term
+  // the intramolecular potentials evaluate. Once a broken bond has split a molecule into two fragments that drift
+  // more than half a box apart, the minimum image is another geometry. (The pair corrections below take the
+  // geometry of each pair sum.)
+  auto stored = [&](std::span<const std::uint32_t> ids)
+  {
+    std::array<double3, 4> positions{};
+    for (std::size_t i = 0; i < ids.size(); ++i) positions[i] = atoms[ids[i]].position;
     return positions;
   };
   auto lambdaOfBond = [&](std::uint32_t bondId) { return table.rampFactor(table.bonds[bondId].formedAtStep); };
@@ -292,21 +314,49 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
     const double countedWeight = supplied ? -lambda : 1.0 - lambda;
     const Atom &a = atoms[pair.atoms[0]];
     const Atom &b = atoms[pair.atoms[1]];
-    const double3 dr = simulationBox.applyPeriodicBoundaryConditions(a.position - b.position);
-    const double rr = double3::dot(dr, dr);
-    const PairValue wanted = pairValue<Order>(forceField, a, b, dr, rr, pair.wanted, pair.wantedScaling);
-    const PairValue counted = pairValue<Order>(forceField, a, b, dr, rr, pair.counted, pair.countedScaling);
+    // Each treatment at the separation its sum takes: the pair lists and the scaled pairs of the intramolecular
+    // potentials the minimum image, the exclusions of a molecule its stored geometry. (Two fragments of a molecule
+    // split by a broken bond, or the ends of a molecule closed into a ring, that are more than half a box apart in
+    // the stored geometry meet at the minimum image.)
+    const double3 imaged = simulationBox.applyPeriodicBoundaryConditions(a.position - b.position);
+    const bool sameMolecule = layout.ref(pair.atoms[0]).sameMolecule(layout.ref(pair.atoms[1]));
+    const double3 excluded = sameMolecule ? a.position - b.position : imaged;
+    // The wanted treatment follows the polymer bonds, which hold their atoms at the minimum image: an exclusion
+    // that a bond closing a molecule through the boundary asks for is that of the near image. Taken at the stored
+    // separation it removed the Fourier term of the far image and left that of the bonded one.
+    const double3 drWanted = imaged;
+    const double3 drCounted = pair.counted == PairState::Excluded ? excluded : imaged;
+    // A full pair within one molecule is not a pair of the inter-molecular sum: the intramolecular potentials of
+    // the component hold it at a scaling of one, also under 'omitInterInteractions', where the inter-molecular
+    // value is nothing. Taken as nothing there, a ring closure kept its non-bonded pair and a broken bond did not
+    // get it back.
+    const bool intraFull = forceField.omitInterInteractions && sameMolecule;
+    const PairScalingInfo unscaled{1.0, 1.0, false};
+    const bool wantedIntra = intraFull && pair.wanted == PairState::Full;
+    const bool countedIntra = intraFull && pair.counted == PairState::Full;
+    const PairValue wanted =
+        pairValue<Order>(forceField, a, b, drWanted, double3::dot(drWanted, drWanted),
+                         wantedIntra ? PairState::Scaled : pair.wanted, wantedIntra ? unscaled : pair.wantedScaling);
+    const PairValue counted =
+        pairValue<Order>(forceField, a, b, drCounted, double3::dot(drCounted, drCounted),
+                         countedIntra ? PairState::Scaled : pair.counted,
+                         countedIntra ? unscaled : pair.countedScaling);
     energy.moleculeMoleculeVDW += lambda * wanted.vdw + countedWeight * counted.vdw;
     energy.moleculeMoleculeCharge += lambda * wanted.coulomb + countedWeight * counted.coulomb;
     energy.ewald_exclusion += lambda * wanted.exclusion + countedWeight * counted.exclusion;
     if constexpr (Order >= 1)
     {
-      const double factor = lambda * wanted.factor + countedWeight * counted.factor;
-      if (factor == 0.0) continue;
-      const double3 gradient = factor * dr;
+      const double3 gradientWanted = (lambda * wanted.factor) * drWanted;
+      const double3 gradientCounted = (countedWeight * counted.factor) * drCounted;
+      const double3 gradient = gradientWanted + gradientCounted;
+      if (gradient.x == 0.0 && gradient.y == 0.0 && gradient.z == 0.0) continue;
       applyLink(pair.atoms[0], gradient);
       applyLink(pair.atoms[1], -gradient);
-      if (strain) Interactions::accumulateStrainDerivative(*strain, gradient, dr);
+      if (strain)
+      {
+        Interactions::accumulateStrainDerivative(*strain, gradientWanted, drWanted);
+        Interactions::accumulateStrainDerivative(*strain, gradientCounted, drCounted);
+      }
     }
   }
 
@@ -315,7 +365,7 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
   {
     const double lambda = table.rampFactor(term.step);
     if (lambda == 0.0) continue;
-    const std::array<double3, 4> p = chain(term.atoms);
+    const std::array<double3, 4> p = stored(term.atoms);
     if constexpr (Order == 0)
     {
       energy.bond +=
@@ -333,7 +383,7 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
   {
     const double lambda = table.rampFactor(term.step);
     if (lambda == 0.0) continue;
-    const std::array<double3, 4> p = chain(term.atoms);
+    const std::array<double3, 4> p = stored(term.atoms);
     if constexpr (Order == 0)
     {
       energy.bend += lambda * (term.replacement.calculateEnergy(p[0], p[1], p[2], std::nullopt) -
@@ -351,7 +401,7 @@ RunningEnergy evaluate(const ForceField &forceField, const SimulationBox &simula
   {
     const double lambda = table.rampFactor(term.step);
     if (lambda == 0.0) continue;
-    const std::array<double3, 4> p = chain(term.atoms);
+    const std::array<double3, 4> p = stored(term.atoms);
     if constexpr (Order == 0)
     {
       energy.torsion += lambda * (term.replacement.calculateEnergy(p[0], p[1], p[2], p[3]) -
@@ -419,4 +469,66 @@ std::pair<RunningEnergy, double3x3> Interactions::computePolymerLinkEnergyStrain
       evaluate<1>(forceField, simulationBox, moleculeAtoms, table, addGradient, noGradient, &strain, nullptr,
                   pairSumsCountUnlisted);
   return {energy, strain};
+}
+
+void Interactions::computePolymerLinkElectrostaticPotential(const ForceField &forceField,
+                                                            const SimulationBox &simulationBox,
+                                                            const std::vector<Component> &components,
+                                                            const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                                            std::span<const Atom> moleculeAtoms,
+                                                            PolymerLinkTable &table, std::span<double> potential)
+{
+  if (table.empty() || !forceField.useCharge) return;
+  ensureDerived(forceField, components, numberOfMoleculesPerComponent, moleculeAtoms, table);
+  const PolymerLinkTable::Layout &layout = table.layout;
+  const double cutOffChargeSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
+
+  // the potential at 'self' due to 'partner' of a pair in one of its three treatments, as the pair sums of the host
+  // take it: the inter-molecular sum (Full), the intramolecular pairs (Scaled) and the exclusions (Excluded)
+  auto pairPotential = [&](const Atom &self, const Atom &partner, double r, PairState state,
+                           const PairScalingInfo &scaling) -> double
+  {
+    switch (state)
+    {
+      case PairState::Full:
+        if (forceField.omitInterInteractions || !(r * r < cutOffChargeSquared)) return 0.0;
+        return partner.scalingCoulomb * partner.charge *
+               Potentials::potentialElectrostatics(forceField, 1.0, r, 1.0,
+                                                   self.scalingCoulomb * partner.scalingCoulomb);
+      case PairState::Scaled:
+        return Potentials::intraMolecularCoulombPotential(forceField, scaling.scalingCoulomb, self.scalingCoulomb,
+                                                          partner.scalingCoulomb, r, partner.charge);
+      case PairState::Excluded:
+        return Potentials::excludedPairCoulombPotential(forceField, self.scalingCoulomb, partner.scalingCoulomb, r,
+                                                        partner.charge);
+    }
+    return 0.0;
+  };
+
+  // (the host sums count every pair of two molecules: the overlay is lambda (wanted - counted), as for the energy
+  // with 'pairSumsCountUnlisted')
+  for (const PolymerLinkTable::PairCorrection &pair : table.pairCorrections)
+  {
+    const double lambda = table.rampFactor(pair.step);
+    if (lambda == 0.0) continue;
+    const Atom &a = moleculeAtoms[pair.atoms[0]];
+    const Atom &b = moleculeAtoms[pair.atoms[1]];
+    // the separations of the energy: the minimum image, and the stored geometry for an exclusion within a molecule
+    const double3 imaged = simulationBox.applyPeriodicBoundaryConditions(a.position - b.position);
+    const bool sameMolecule = layout.ref(pair.atoms[0]).sameMolecule(layout.ref(pair.atoms[1]));
+    const double3 excluded = sameMolecule ? a.position - b.position : imaged;
+    const double rWanted = imaged.length();
+    const double rCounted = (pair.counted == PairState::Excluded ? excluded : imaged).length();
+    // (a full pair within one molecule is the intramolecular pair at a scaling of one, as for the energy)
+    const bool intraFull = forceField.omitInterInteractions && sameMolecule;
+    const PairScalingInfo unscaled{1.0, 1.0, false};
+    const PairState wantedState = intraFull && pair.wanted == PairState::Full ? PairState::Scaled : pair.wanted;
+    const PairState countedState = intraFull && pair.counted == PairState::Full ? PairState::Scaled : pair.counted;
+    const PairScalingInfo &wantedScaling = wantedState == pair.wanted ? pair.wantedScaling : unscaled;
+    const PairScalingInfo &countedScaling = countedState == pair.counted ? pair.countedScaling : unscaled;
+    potential[pair.atoms[0]] += lambda * (pairPotential(a, b, rWanted, wantedState, wantedScaling) -
+                                          pairPotential(a, b, rCounted, countedState, countedScaling));
+    potential[pair.atoms[1]] += lambda * (pairPotential(b, a, rWanted, wantedState, wantedScaling) -
+                                          pairPotential(b, a, rCounted, countedState, countedScaling));
+  }
 }

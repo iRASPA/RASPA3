@@ -13,7 +13,6 @@ import blocking_spheres;
 import energy_shared_linear_probe;
 import energy_shared_electrostatic_potential_grid;
 import energy_shared_energy_backend;
-import energy_shared_well_field;
 
 export import energy_shared_well_field;
 

@@ -1822,3 +1822,198 @@ TEST(MC_CROSS_LINKS, displacing_a_linked_monomer_is_not_rejected_as_an_overlap)
   const RunningEnergy drift = system.runningEnergies - system.computeTotalEnergies();
   EXPECT_NEAR(drift.potentialEnergy(), 0.0, 1e-6 * std::max(1.0, std::abs(system.runningEnergies.potentialEnergy())));
 }
+
+
+// The whole energy with a test for an overlap, as the moves that take all of it ask for it (a volume change, a
+// hybrid MC trajectory): the pair a cross-link joins is at its bond length, with a Lennard-Jones energy far above
+// the criterion, and is no overlap, the cross-link terms taking it out of the sum again. It was reported as one,
+// in every configuration with a link, and each of those moves was refused. An unlinked pair that near is one.
+TEST(MC_CROSS_LINKS, the_total_energy_does_not_take_a_linked_pair_for_an_overlap)
+{
+  const ForceField forceField = makeForceField(100.0, 0.0, 0.0, false);
+  const double3 posA(10.0, 10.0, 10.0);
+  const double3 posB(10.0 + kBondLength, 10.0, 10.0);
+  Component monomerA = makeComponent(forceField, 0, "xl-monomer-a-total", monomerJson("A", "X"));
+  Component monomerB = makeComponent(forceField, 1, "xl-monomer-b-total", monomerJson("B", "Y"));
+
+  System unlinked = makeSystem(forceField, {monomerA, monomerB}, {{posA}, {posB}});
+  unlinked.crossLinks.bondTypes.push_back(harmonicBondType("X", "Y", kBondK, kBondLength, 3.0));
+  bool overlapUnlinked = false;
+  unlinked.computeTotalEnergies(&overlapUnlinked);
+  EXPECT_TRUE(overlapUnlinked) << "the bare pair at the bond length is above the criterion";
+
+  System linked = makeSystem(forceField, {monomerA, monomerB}, {{posA}, {posB}});
+  linked.crossLinks.bondTypes.push_back(harmonicBondType("X", "Y", kBondK, kBondLength, 3.0));
+  linked.crossLinks.addLink(CrossLink{site(0, 0, 0), site(1, 0, 0), 0});
+  bool overlapLinked = false;
+  const RunningEnergy tested = linked.computeTotalEnergies(&overlapLinked);
+  EXPECT_FALSE(overlapLinked);
+  // and the energy is the whole of it, not the sum broken off at the pair
+  const RunningEnergy untested = linked.computeTotalEnergies();
+  EXPECT_NEAR(tested.potentialEnergy(), untested.potentialEnergy(),
+              1e-9 * std::max(1.0, std::abs(untested.potentialEnergy())));
+}
+
+// A bond in a well some eight hundred kT deep: the Boltzmann factor at its minimum is beyond a double, and the
+// sampler formed it, an infinite density over an infinite envelope, and did not return. In logarithms the bond
+// comes out at its minimum, and so does the normalization of its density.
+TEST(MC_CROSS_LINKS, a_bond_in_a_well_deeper_than_a_double_holds_is_sampled)
+{
+  const double temperature = 50.0;
+  const double beta = 1.0 / (Units::KB * temperature);
+  const double wellDepth = 40000.0;  // K
+  const double reference = 1.2;
+  const BondPotential morse({0, 1}, BondType::Morse, {wellDepth, 2.0, reference});
+  ASSERT_GT(wellDepth / temperature, 710.0);
+  // the depth is what was given, in the units the potential keeps it in
+  ASSERT_NEAR(morse.calculateEnergy(double3(0.0, 0.0, 0.0), double3(reference, 0.0, 0.0)) * beta,
+              -wellDepth / temperature, 1e-6 * wellDepth / temperature);
+
+  RandomNumber random(7);
+  double sum = 0.0;
+  const std::size_t samples = 2000;
+  for (std::size_t i = 0; i != samples; ++i)
+  {
+    const double r = morse.generateBondLength(random, beta);
+    ASSERT_GT(r, reference - 0.2);
+    ASSERT_LT(r, reference + 0.2);
+    sum += r;
+  }
+  EXPECT_NEAR(sum / static_cast<double>(samples), reference, 0.01);
+
+  // ln of int r^2 exp(-beta u): the well depth in kT, and the width of the well next to it
+  const double logNormalization = morse.logBoltzmannVolumeNormalization(beta);
+  EXPECT_GT(logNormalization, wellDepth / temperature - 10.0);
+  EXPECT_LT(logNormalization, wellDepth / temperature + 1.0);
+}
+
+// A pinned set no growth plan regrows from: the same doubly linked chains with FIXED bends, which the bridge
+// closure between the two linked ends does not hold. The plan builder refuses the set, and the exception ended the
+// simulation in the first reinsertion; the move is refused instead (the set stays unconstructible while the links
+// stand), and the molecule keeps its positions.
+TEST(MC_CROSS_LINKS, regrowth_of_an_unconstructible_linked_set_is_refused)
+{
+  const ForceField forceField = makeForceField(40.0, 0.0, 0.0, false);
+  MCMoveProbabilities componentMoves;
+  componentMoves.setProbability(Move::Types::ReinsertionCBMC, 1.0);
+  const std::string json = R"({
+  "CriticalTemperature" : 190.6,
+  "CriticalPressure" : 4599200.0,
+  "AcentricFactor" : 0.011,
+  "pseudoAtoms" : [["B", [0.0, 0.0, 0.0]], ["A", [1.54, 0.0, 0.0]], ["A", [2.166, 1.407, 0.0]], ["B", [3.706, 1.407, 0.0]]],
+  "Connectivity" : [[0, 1], [1, 2], [2, 3]],
+  "Bonds" : [[["B", "A"], "HARMONIC", [96500.0, 1.54]], [["A", "A"], "HARMONIC", [96500.0, 1.54]]],
+  "Bends" : [[["B", "A", "A"], "FIXED", [114.0]]],
+  "Torsions" : [[["B", "A", "A", "B"], "TRAPPE", [0.0, 355.03, -68.19, 791.32]]],
+  "ReactiveSites" : [[0, "X"], [3, "X"]],
+  "VanDerWaals" : "auto",
+  "Coulomb" : "auto"
+}
+)";
+  TemporaryFile file("xl-fixed-bend-ring.json", json);
+  Component chain = Component(Component::Type::Adsorbate, 0, forceField, "xl-fixed-bend-ring", file.stemPath().string(),
+                              5, 21, componentMoves, std::nullopt, false);
+  const std::vector<double3> zigzag{double3(10.0, 10.0, 10.0), double3(11.54, 10.0, 10.0),
+                                    double3(12.166, 11.407, 10.0), double3(13.706, 11.407, 10.0)};
+  std::vector<double3> positions = zigzag;
+  for (const double3& p : zigzag) positions.push_back(p + double3(0.0, 0.0, 3.8));
+  System system = makeSystem(forceField, {chain}, {positions});
+  system.crossLinks.bondTypes.push_back(harmonicBondType("X", "X", 1000.0, 3.8, 6.0));
+  system.crossLinks.addLink(CrossLink{site(0, 0, 0), site(0, 1, 0), 0});
+  system.crossLinks.addLink(CrossLink{site(0, 0, 3), site(0, 1, 3), 0});
+  system.runningEnergies = system.computeTotalEnergies();
+
+  EXPECT_FALSE(system.crossLinkRegrowthPlacedSet(0, 0).has_value());
+  const std::vector<Atom> before(system.spanOfMolecule(0, 0).begin(), system.spanOfMolecule(0, 0).end());
+  RandomNumber random(5);
+  std::optional<RunningEnergy> energy{};
+  ASSERT_NO_THROW(energy = MC_Moves::reinsertionMove(random, system, 0, 0));
+  EXPECT_FALSE(energy.has_value());
+  for (std::size_t k = 0; k < before.size(); ++k)
+  {
+    EXPECT_EQ(system.spanOfMolecule(0, 0)[k].position.x, before[k].position.x);
+  }
+}
+
+// A FIXED or RIGID bend is a constraint without energy, and nothing holds one across a link: as the bend partner-site-
+// partner of a reactive site it had no force at all. Refused, as the polymer bends refuse it; a HARMONIC one is read.
+TEST(MC_CROSS_LINKS, a_fixed_link_bend_is_refused)
+{
+  const ForceField forceField = makeForceField(40.0, 0.0, 0.0, false);
+  for (const std::string bend : {"FIXED", "RIGID", "HARMONIC"})
+  {
+    const std::string parameters = bend == "HARMONIC" ? "[1000.0, 109.5]" : "[109.5]";
+    const std::string json = std::format(R"({{
+  "CriticalTemperature" : 190.6,
+  "CriticalPressure" : 4599200.0,
+  "AcentricFactor" : 0.011,
+  "pseudoAtoms" : [["B", [0.0, 0.0, 0.0]], ["A", [1.54, 0.0, 0.0]]],
+  "Connectivity" : [[0, 1]],
+  "Bonds" : [[["B", "A"], "HARMONIC", [96500.0, 1.54]]],
+  "ReactiveSites" : [{{"Atom" : 0, "Type" : "X", "Valence" : 2, "LinkBend" : ["{}", {}]}}]
+}}
+)",
+                                         bend, parameters);
+    TemporaryFile file(std::format("xl-link-bend-{}.json", bend), json);
+    const auto make = [&]
+    {
+      return Component(Component::Type::Adsorbate, 0, forceField, "xl-link-bend", file.stemPath().string(), 5, 21,
+                       MCMoveProbabilities(), std::nullopt, false);
+    };
+    if (bend == "HARMONIC")
+    {
+      EXPECT_NO_THROW(static_cast<void>(make()));
+    }
+    else
+    {
+      EXPECT_THROW(static_cast<void>(make()), std::runtime_error) << bend;
+    }
+  }
+}
+
+// A linked molecule meets every atom at the hard wall except the pairs its links exclude: the moves of a linked
+// molecule tested no pair at all, and a link was broken (or moved) onto a pair that stands above the overlap
+// criterion without it, a state no coordinate move enters.
+TEST(MC_CROSS_LINKS, linked_molecules_keep_the_hard_wall_for_the_pairs_their_links_do_not_exclude)
+{
+  const ForceField forceField = makeForceField(100.0, 0.0, 0.0, false);
+
+  Component dimer = makeComponent(forceField, 0, "xl-dimer-ba-wall", dimerBAJson(kBondK, kBondLength));
+  System system = makeSystem(
+      forceField, {dimer},
+      {{double3(10.0, 10.0, 10.0), double3(11.5, 10.2, 10.1), double3(12.9, 12.6, 11.5), double3(12.4, 11.4, 10.5),
+        double3(4.0, 4.0, 4.0), double3(5.5, 4.0, 4.0)}});
+  system.crossLinks.bondTypes.push_back(harmonicBondType("X", "X", kBondK, kBondLength, 3.0));
+  const CrossLink link{site(0, 0, 1), site(0, 1, 1), 0};
+  system.crossLinks.addLink(link);
+
+  // the linked pair stands at 1.55 A, above the criterion, and is passed by
+  std::span<Atom> molecule = system.spanOfMolecule(0, 1);
+  std::vector<Atom> trial(molecule.begin(), molecule.end());
+  EXPECT_FALSE(system.crossLinkedMoleculeOverlaps(0, 1, trial));
+
+  // on top of the third molecule, with which it shares no link, it overlaps
+  const double3 shift = system.spanOfMolecule(0, 2)[0].position + double3(0.5, 0.0, 0.0) - trial[0].position;
+  for (Atom& atom : trial) atom.position += shift;
+  EXPECT_TRUE(system.crossLinkedMoleculeOverlaps(0, 1, trial));
+
+  // an unlinked molecule is tested by the pair sums of its moves
+  std::span<Atom> free = system.spanOfMolecule(0, 2);
+  EXPECT_FALSE(system.crossLinkedMoleculeOverlaps(0, 2, std::vector<Atom>(free.begin(), free.end())));
+
+  // breaking the link leaves its pair above the criterion with nothing to exclude it
+  const auto overlaps = [&](std::span<const CrossLink> removed, std::span<const CrossLink> added)
+  {
+    return Interactions::crossLinkTopologyChangeOverlaps(system.forceField, system.simulationBox, system.components,
+                                                         system.numberOfMoleculesPerComponent,
+                                                         system.spanOfMoleculeAtoms(), system.crossLinks, removed,
+                                                         added);
+  };
+  EXPECT_TRUE(overlaps(std::span<const CrossLink>(&link, 1), {}));
+  // nothing is freed when the link is put back by the same change
+  EXPECT_FALSE(overlaps(std::span<const CrossLink>(&link, 1), std::span<const CrossLink>(&link, 1)));
+
+  // with the two sites apart the pair is an ordinary one, and the link can go
+  for (Atom& atom : system.spanOfMolecule(0, 1)) atom.position += double3(2.5, 0.0, 0.0);
+  EXPECT_FALSE(overlaps(std::span<const CrossLink>(&link, 1), {}));
+}

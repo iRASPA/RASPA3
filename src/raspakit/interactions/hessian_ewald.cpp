@@ -293,11 +293,11 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
         if (rr >= cutOffSquared) continue;
         const double r = std::sqrt(rr);
 
-        const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
+        const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
         const double chargeProduct = Units::CoulombicConversionFactor * span[i].scalingCoulomb *
                                      span[j].scalingCoulomb * span[i].charge * span[j].charge;
 
-        energySum.ewald_exclusion += chargeProduct * (factors.potential - 1.0 / r);
+        energySum.ewald_exclusion += chargeProduct * factors.potential;
 
         if (wholeRigid) continue;
         const EwaldSite siteI = makeExclusionSite(layout, rigidCache, moleculeIndex, i);
@@ -308,8 +308,8 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
           continue;
         }
 
-        const double f1 = chargeProduct * (factors.firstDerivativeFactor + 1.0 / (rr * r));
-        const double f2 = chargeProduct * (factors.secondDerivativeFactor - 3.0 / (rr * rr * r));
+        const double f1 = chargeProduct * factors.firstDerivativeFactor;
+        const double f2 = chargeProduct * factors.secondDerivativeFactor;
 
         const double3 gradientA = f1 * dr;
         dynamicsSpan[i].gradient += gradientA;
@@ -383,15 +383,15 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
       if (rr >= cutOffSquared) continue;
       const double r = std::sqrt(rr);
 
-      const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
+      const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
       const double chargeProduct = Units::CoulombicConversionFactor * frameworkAtoms[i].scalingCoulomb *
                                    frameworkAtoms[j].scalingCoulomb * frameworkAtoms[i].charge *
                                    frameworkAtoms[j].charge;
 
-      energySum.ewald_exclusion += chargeProduct * (factors.potential - 1.0 / r);
+      energySum.ewald_exclusion += chargeProduct * factors.potential;
 
-      const double f1 = chargeProduct * (factors.firstDerivativeFactor + 1.0 / (rr * r));
-      const double f2 = chargeProduct * (factors.secondDerivativeFactor - 3.0 / (rr * rr * r));
+      const double f1 = chargeProduct * factors.firstDerivativeFactor;
+      const double f2 = chargeProduct * factors.secondDerivativeFactor;
 
       const double3 gradientI = f1 * dr;
       if (frameworkDynamics.size() == frameworkAtoms.size())

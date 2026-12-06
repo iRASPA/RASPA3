@@ -383,6 +383,40 @@ TEST(energy_well_surface, a_periodic_slit_packs_on_the_midplane)
   EXPECT_LT(packingLength(surface), 0.20 * ly);
 }
 
+// A flat pancake that wraps no axis (10 Å by 10 Å across, 1.9 Å thick) is told apart from a file by the shape of
+// its midplane within 4 Å of each point of it, and that neighbourhood is a ball whatever the grid. Held to eight
+// voxels along every axis, on a grid of 0.375 Å along a and c and 0.167 Å along b it was a box of ±1.3 Å along b
+// and ±3 Å along c, in which the midplane looked a fifth as wide as it is long (l2/l1 below the 0.45 of a plane):
+// only a strip along its edges stayed planar, some 19 Å² of the 61 Å² of ridge.
+TEST(energy_well_surface, a_flat_pocket_on_an_anisotropic_grid_packs_as_a_midplane)
+{
+  const double lx = 12.0, ly = 16.0, lz = 16.0;
+  const uint3 gridSize{32, 96, 42};
+  PairInteractions interactions = oneType(sigma, epsilon);
+  Crystal framework = emptyBox(UnitCell(lx, ly, lz));
+  addAtom(framework, 0.5, 0.5, 0.5);
+
+  WellField field = blankField(gridSize, framework.unitCell);
+  field.probe = probeOf(interactions, "X");
+  for (std::size_t k = 8; k < 34; ++k)
+  {
+    for (std::size_t j = 18; j < 78; ++j)
+    {
+      for (std::size_t i = 14; i <= 18; ++i)
+      {
+        markFilament(field, field.voxelIndex(i, j, k));
+      }
+    }
+  }
+
+  WellSurface surface = wellSurfaceOfField(framework, interactions, field, 0.0, 0.001, 0.0, {});
+
+  const double face = (60.0 * ly / 96.0) * (26.0 * lz / 42.0);
+  EXPECT_GT(surface.filamentVolume, 0.0);
+  EXPECT_GT(surface.filamentMedialArea, 0.45 * face);
+  EXPECT_LT(surface.filamentMedialArea, 1.05 * face);
+}
+
 
 // A periodic square tube along z: packing is the cell edge, not a midplane, and not A²/(4πV) of the
 // voxelized overlay.

@@ -166,8 +166,8 @@ TEST(TMMC_BIAS_GUARDS, replica_swap_adds_the_unclamped_log_biases)
   EXPECT_NEAR(*biased - *unbiased, 15.0, 1e-9);
 }
 
-// On an (N, lambda) chain the moves leave the bias of the GC lambda histogram out; the weight of a configuration
-// must leave it out too.
+// The averages are taken where the fractional molecule is decoupled (lambda = 0), whatever the bias of that bin;
+// on an (N, lambda) chain the lambda is the chain's and every lambda counts.
 TEST(TMMC_BIAS_GUARDS, the_weight_leaves_out_a_lambda_bias_the_chain_does_not_apply)
 {
   System system = makeTMMCBox(3, 0, 10, Move::Types::SwapCFCMC);
@@ -176,9 +176,14 @@ TEST(TMMC_BIAS_GUARDS, the_weight_leaves_out_a_lambda_bias_the_chain_does_not_ap
   ASSERT_GT(component.lambdaGC.numberOfSamplePoints, 1uz);
   std::ranges::fill(component.lambdaGC.biasFactor, 2.0);
 
-  // a plain N chain: the histogram's bias is applied by the moves and removed by the weight
+  // a plain N chain: a configuration counts at lambda = 0, with one (the bias is a constant there), and not at
+  // another lambda. It counted at every lambda with the bias removed: the averages of the expanded ensemble,
+  // in which the integer molecules feel the fractional one.
   EXPECT_FALSE(system.tmmcOwnsGCLambda(0));
-  EXPECT_NEAR(system.weight(), std::exp(-2.0), 1e-12);
+  component.lambdaGC.setCurrentBin(0);
+  EXPECT_DOUBLE_EQ(system.weight(), 1.0);
+  component.lambdaGC.setCurrentBin(component.lambdaGC.numberOfSamplePoints - 1);
+  EXPECT_DOUBLE_EQ(system.weight(), 0.0);
 
   system.tmmc.numberOfLambdaBins = component.lambdaGC.numberOfSamplePoints;
   system.tmmc.initialize();
@@ -242,6 +247,10 @@ TEST(PARALLEL_TMMC_CHECKS, refuses_a_run_it_can_not_sample)
   System weighted = makeMethaneBox(0, 1e5);
   weighted.components[0].idealGasRosenbluthWeight = 0.5;
   EXPECT_EQ(refusalOfParallelTMMC(weighted, {300.0}, parameters), "");
+  // the weight of a molecule without conformations does not depend on the temperature; a list is one value per
+  // temperature of the ladder
+  EXPECT_EQ(refusalOfParallelTMMC(weighted, {300.0, 350.0}, parameters), "");
+  weighted.components[0].idealGasRosenbluthWeightLadder = {0.5, 0.4, 0.3};
   const std::string ladder = refusalOfParallelTMMC(weighted, {300.0, 350.0}, parameters);
   EXPECT_NE(ladder.find("IdealGasRosenbluthWeight"), std::string::npos) << ladder;
 }

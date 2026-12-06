@@ -60,4 +60,14 @@ std::pair<RunningEnergy, double3x3> computePolymerLinkEnergyStrainDerivative(
     const ForceField &forceField, const SimulationBox &simulationBox, const std::vector<Component> &components,
     const std::vector<std::size_t> &numberOfMoleculesPerComponent, std::span<const Atom> moleculeAtoms,
     std::span<AtomDynamics> pressureDynamics, PolymerLinkTable &table, bool pairSumsCountUnlisted);
+
+/// Adds to 'potential' (per molecule atom) the electrostatic potential of the pair corrections: for each pair the
+/// ramp times the difference of the potential of the wanted and of the counted treatment, as the energy takes it on
+/// top of the pair sums of the host (System::computeTotalElectrostaticPotential, which count every pair). The
+/// potential at a site carries the scaling of its partner.
+void computePolymerLinkElectrostaticPotential(const ForceField &forceField, const SimulationBox &simulationBox,
+                                              const std::vector<Component> &components,
+                                              const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                              std::span<const Atom> moleculeAtoms, PolymerLinkTable &table,
+                                              std::span<double> potential);
 }  // namespace Interactions

@@ -4,6 +4,8 @@ module input_reader;
 
 import std;
 
+import finite_value;
+
 import int3;
 import uint3;
 import stringutils;
@@ -44,6 +46,7 @@ import property_volume_evolution;
 import property_number_of_molecules_evolution;
 import property_msd;
 import property_radical_waiting_times;
+import property_polymer_chains;
 import property_vacf;
 import property_elastic_constants_fluctuation;
 import write_lammps_data;
@@ -766,8 +769,16 @@ void readCrossLinks(const nlohmann::basic_json<nlohmann::raspa_map>& value, Syst
           {
             throw std::runtime_error(std::format("unknown bend potential '{}'", bend[0].get<std::string>()));
           }
-          bondType.junctionBend = BendPotential({0, 1, 2}, BendPotential::definitionForString.at(bendName),
-                                                bend[1].get<std::vector<double>>());
+          // a FIXED or RIGID bend is a constraint without energy, which nothing holds across a link: it had no force
+          // at all (as the polymer bends, which refuse it)
+          const BendType junctionType = BendPotential::definitionForString.at(bendName);
+          if (junctionType == BendType::Fixed || junctionType == BendType::Rigid)
+          {
+            throw std::runtime_error(
+                "'JunctionBend' cannot be FIXED or RIGID (it would have no force); use a stiff "
+                "HARMONIC bend");
+          }
+          bondType.junctionBend = BendPotential({0, 1, 2}, junctionType, bend[1].get<std::vector<double>>());
         }
 
         if (item.contains("CaptureRadius")) bondType.captureRadius = item["CaptureRadius"].get<double>();
@@ -1069,6 +1080,69 @@ static std::size_t nonNegativeInteger(const nlohmann::basic_json<nlohmann::raspa
   return static_cast<std::size_t>(value);
 }
 
+
+// The keys that take a count (a number of cycles, molecules, bins, steps, an index). JSON has one number type, and a
+// count written as 1e5 or 100000.0 is parsed as a floating-point number: the tests on an unsigned integer then
+// skipped the key without a word, and the run went on with the default (no cycles). Such a value is taken as the
+// integer it is; one that is no non-negative integer is refused.
+const std::set<std::string_view> integerValuedKeys = {
+      "BETScoutMaximumCycles", "BarostatChainLength", "BinsPerDecadeRadicalWaitingTimes", "BufferLengthVACF",
+      "ConstraintMaximumIterations", "ConversionBinsPolymerChains", "CrankshaftMaxSegmentSize",
+      "CreateNumberOfMolecules", "ElasticConstantsSampleEvery", "HybridMCMoveNumberOfSteps", "InitialEvents",
+      "LagStepsPolymerChains", "LambdaBinIndex", "LambdaExchangeEvery", "LaunchTrajectoryEvery",
+      "LowerLimitNumberOfMoleculesHistogram", "MacroStateMaximumNumberOfMolecules",
+      "MacroStateMinimumNumberOfMolecules", "MaximumCollectiveShell", "MaximumNumberOfMinimizationSteps",
+      "MinimumLengthPolymerChains", "NLDFTGridSize", "NormalModeMoviePeriods", "NormalModeMoviePointsPerPeriod",
+      "NumberOfBinsConventionalRDF", "NumberOfBinsEnergyHistogram", "NumberOfBinsMoleculeProperties",
+      "NumberOfBinsMoleculeShape", "NumberOfBinsRDF", "NumberOfBlockElementsEndToEndACF",
+      "NumberOfBlockElementsMSD", "NumberOfBlocks", "NumberOfBuffersVACF", "NumberOfConstrainedEquilibrationCycles",
+      "NumberOfEquilibrationCycles", "NumberOfFreeEnergyBins", "NumberOfInitializationCycles", "NumberOfLambdaBins",
+      "NumberOfOrientations", "NumberOfPilotCycles", "NumberOfPreInitializationCycles", "NumberOfProductionCycles",
+      "NumberOfReplicas", "NumberOfRespaSteps", "NumberOfThreads", "NumberOfTransmissionCycles",
+      "NumberOfTrialMolecules", "NumberOfWaveVectorsMoleculeBackbone", "NumberOfWindowCycles",
+      "NumberOfWindowEquilibrationCycles", "NumberOfWindows", "NumberOfYoshidaSuzukiSteps", "OptimizeMCMovesEvery",
+      "PPPMInterpolationOrder", "PairComponent", "ParallelTemperingSwapEvery", "PhononDOSNumberOfBins",
+      "PhononDispersionPointsPerSegment", "PivotCBMCNumberOfTrialAngles", "PrintEvery", "RandomSeed",
+      "RescaleWangLandauEvery", "ReweightingNumberOfPressures", "SampleConventionalRDFEvery",
+      "SampleDensityGridEvery", "SampleEndToEndACFEvery", "SampleEnergyHistogramEvery", "SampleEvery",
+      "SampleMSDEvery", "SampleMoleculeBackboneEvery", "SampleMoleculePropertiesEvery", "SampleMoleculeShapeEvery",
+      "SampleMovieEvery", "SampleNumberOfMoleculesEvolutionEvery", "SampleNumberOfMoleculesHistogramEvery",
+      "SamplePolymerChainsEvery", "SampleRDFEvery", "SampleReweightingEvery", "SampleTrajectoryEvery",
+      "SampleVACFEvery", "SampleVolumeEvolutionEvery", "StartingBead", "TMMCUpdateEvery", "TerminationEvents",
+      "ThermostatChainLength", "TrajectoriesPerConfiguration", "UpperLimitNumberOfMoleculesHistogram",
+      "WHAMIterations", "WhamMaximumIterations", "WriteBinaryRestartEvery", "WriteConventionalRDFEvery",
+      "WriteDensityGridEvery", "WriteEndToEndACFEvery", "WriteEnergyHistogramEvery", "WriteLammpsDataEvery",
+      "WriteMSDEvery", "WriteMoleculeBackboneEvery", "WriteMoleculePropertiesEvery", "WriteMoleculeShapeEvery",
+      "WriteNumberOfMoleculesEvolutionEvery", "WriteNumberOfMoleculesHistogramEvery", "WritePolymerChainsEvery",
+      "WriteRDFEvery", "WriteRadicalWaitingTimesEvery", "WriteVACFEvery", "WriteVolumeEvolutionEvery",
+};
+
+static void normalizeIntegerValues(nlohmann::basic_json<nlohmann::raspa_map>& node, bool integerValued, const std::string& key)
+{
+  if (node.is_object())
+  {
+    for (auto item = node.begin(); item != node.end(); ++item)
+    {
+      normalizeIntegerValues(item.value(), integerValuedKeys.contains(item.key()), item.key());
+    }
+  }
+  else if (node.is_array())
+  {
+    // (the elements of the array of such a key are counts too; other arrays may hold objects)
+    for (auto& element : node) normalizeIntegerValues(element, integerValued, key);
+  }
+  else if (integerValued && node.is_number_float())
+  {
+    const double number = node.get<double>();
+    if (!(number >= 0.0) || !(number <= 9007199254740992.0) || std::floor(number) != number)
+    {
+      throw std::runtime_error(
+          std::format("[Input reader]: '{}' should be a non-negative integer, not {}\n", key, node.dump()));
+    }
+    node = static_cast<std::size_t>(number);
+  }
+}
+
 InputReader::InputReader(const std::string inputFile)
 {
   std::error_code pathError;
@@ -1099,6 +1173,8 @@ InputReader::InputReader(const std::string inputFile)
     throw std::runtime_error(
         std::format("[Input reader]: parse error in '{}' at byte {}\n{}\n", inputFile, ex.byte, ex.what()));
   }
+
+  normalizeIntegerValues(parsed_data, false, "");
 
   validateInput(parsed_data);
 
@@ -1246,6 +1322,12 @@ InputReader::InputReader(const std::string inputFile)
       throw std::runtime_error(
           std::format("[Input reader]: {} not a valid simulation type", simulationTypeString, parsed_data.dump()));
     }
+  }
+  else
+  {
+    // without it nothing was read: the program ran no cycles on no systems and ended as a success
+    throw std::runtime_error("[Input reader]: 'SimulationType' is missing or is not a string (\"MonteCarlo\", "
+                             "\"MolecularDynamics\", ...)\n");
   }
 }
 
@@ -1505,8 +1587,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error("[Input reader]: 'WHAMTolerance' must be a positive number\n");
     }
     whamTolerance = parsed_data["WHAMTolerance"].get<double>();
-    // a bound rather than std::isfinite, which -ffast-math compiles away
-    if (!(whamTolerance > 0.0) || !(whamTolerance < std::numeric_limits<double>::max()))
+    if (!isFiniteValue(whamTolerance) || !(whamTolerance > 0.0))
     {
       throw std::runtime_error("[Input reader]: 'WHAMTolerance' must be a positive finite number\n");
     }
@@ -1684,7 +1765,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       throw std::runtime_error(std::format("[Input reader]: {} must be a finite number", key));
     }
     value = parsed_data[key].get<double>();
-    if (!std::isfinite(value))
+    if (!isFiniteValue(value))
     {
       throw std::runtime_error(std::format("[Input reader]: {} must be finite", key));
     }
@@ -1917,19 +1998,30 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     {
       threadingType = ThreadPool::ThreadingType::Serial;
     }
-    if (caseInSensStringCompare(threadingTypeString, "ThreadPool"))
+    else if (caseInSensStringCompare(threadingTypeString, "ThreadPool"))
     {
       threadingType = ThreadPool::ThreadingType::ThreadPool;
+    }
+    else
+    {
+      // (a type that is neither was passed over, and the run went on with the default)
+      throw std::runtime_error(std::format(
+          "[Input reader]: 'ThreadingType' must be 'Serial' or 'ThreadPool', got '{}'\n", threadingTypeString));
     }
   }
 
   if (parsed_data.contains("NumberOfThreads") && parsed_data["NumberOfThreads"].is_number_unsigned())
   {
     numberOfThreads = parsed_data["NumberOfThreads"].get<std::size_t>();
-    if (numberOfThreads > 1)
-      threadingType = ThreadPool::ThreadingType::ThreadPool;
-    else
-      threadingType = ThreadPool::ThreadingType::Serial;
+    // The number of threads decides the type where none is given. A type that is given stands: it was
+    // overwritten here, so that 'Serial' with a number of threads above one ran on the pool all the same.
+    if (!(parsed_data.contains("ThreadingType") && parsed_data["ThreadingType"].is_string()))
+    {
+      if (numberOfThreads > 1)
+        threadingType = ThreadPool::ThreadingType::ThreadPool;
+      else
+        threadingType = ThreadPool::ThreadingType::Serial;
+    }
   }
 
   // Spatial-decomposition MD engine ('SimulationType': 'MolecularDynamicsSpatialDecomposition'): the thread count
@@ -2884,6 +2976,56 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
       }
 
+      // how far a weight that is not given is computed: the standard error of its mean over the mean
+      if (item.contains("IdealGasRosenbluthWeightTolerance"))
+      {
+        if (!item["IdealGasRosenbluthWeightTolerance"].is_number() ||
+            !(item["IdealGasRosenbluthWeightTolerance"].get<double>() > 0.0))
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: 'IdealGasRosenbluthWeightTolerance' of component '{}' must be a positive number "
+              "(the relative standard error, e.g. 0.005)\n",
+              jsonComponents[0][componentId].name));
+        }
+        const double tolerance = item["IdealGasRosenbluthWeightTolerance"].get<double>();
+        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+        {
+          jsonComponents[i][componentId].idealGasRosenbluthWeightTolerance = tolerance;
+        }
+      }
+
+      // SHAKE/RATTLE of the FIXED bonds in molecular dynamics: the relative tolerance of the constrained lengths
+      // and the iteration limit per molecule and step
+      if (item.contains("ConstraintTolerance"))
+      {
+        if (!item["ConstraintTolerance"].is_number() || !(item["ConstraintTolerance"].get<double>() > 0.0))
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: 'ConstraintTolerance' of component '{}' must be a positive number (the relative "
+              "error of a constrained bond length, e.g. 1e-8)\n",
+              jsonComponents[0][componentId].name));
+        }
+        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+        {
+          jsonComponents[i][componentId].constraintTolerance = item["ConstraintTolerance"].get<double>();
+        }
+      }
+      if (item.contains("ConstraintMaximumIterations"))
+      {
+        if (!item["ConstraintMaximumIterations"].is_number_unsigned() ||
+            item["ConstraintMaximumIterations"].get<std::size_t>() == 0)
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: 'ConstraintMaximumIterations' of component '{}' must be a positive integer\n",
+              jsonComponents[0][componentId].name));
+        }
+        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+        {
+          jsonComponents[i][componentId].constraintMaximumIterations =
+              item["ConstraintMaximumIterations"].get<std::size_t>();
+        }
+      }
+
       // The mean intramolecular energy of the molecule in the ideal gas [K]: the reference the enthalpy of
       // adsorption (and the isosteric heat of the reweighting drivers) of a flexible molecule is measured from.
       // The component carried it and every such output subtracted it, but no key set it.
@@ -2941,6 +3083,25 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
       }
 
+      // a list of zero-based indices into 'Components': a negative number wrapped around to a huge index and an
+      // index past the components was skipped without a word (a group that lost a member, a one-based list)
+      const auto componentIndices = [&](const auto& object, const char* key)
+      {
+        std::vector<std::size_t> indices{};
+        for (const auto& entry : object[key])
+        {
+          if (!entry.is_number_unsigned() || entry.template get<std::size_t>() >= jsonNumberOfComponents)
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: '{}' of component '{}' must list indices of components ({} components; the "
+                "indices are zero-based), got {}\n",
+                key, jsonComponentName, jsonNumberOfComponents, entry.dump()));
+          }
+          indices.push_back(entry.template get<std::size_t>());
+        }
+        return indices;
+      };
+
       if (item.contains("PairComponent") && item["PairComponent"].is_number_integer())
       {
         std::size_t pair_component = nonNegativeInteger(item, "PairComponent");
@@ -2968,7 +3129,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("GroupComponents") && item["GroupComponents"].is_array())
       {
-        std::vector<std::size_t> group_component_ids = item["GroupComponents"].get<std::vector<std::size_t>>();
+        std::vector<std::size_t> group_component_ids =
+            componentIndices(item, "GroupComponents");
         for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
         {
           jsonComponents[i][componentId].groupComponentIds = group_component_ids;
@@ -3025,7 +3187,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("IdentityChanges") && item["IdentityChanges"].is_array())
       {
-        std::vector<std::size_t> identity_changes = item["IdentityChanges"].get<std::vector<std::size_t>>();
+        std::vector<std::size_t> identity_changes = componentIndices(item, "IdentityChanges");
         if (std::ranges::contains(identity_changes, componentId))
         {
           throw std::runtime_error(
@@ -3040,7 +3202,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("IdentitySwitches") && item["IdentitySwitches"].is_array())
       {
-        std::vector<std::size_t> identity_switches = item["IdentitySwitches"].get<std::vector<std::size_t>>();
+        std::vector<std::size_t> identity_switches = componentIndices(item, "IdentitySwitches");
         if (std::ranges::contains(identity_switches, componentId))
         {
           throw std::runtime_error(
@@ -3055,7 +3217,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("GibbsIdentityChanges") && item["GibbsIdentityChanges"].is_array())
       {
-        std::vector<std::size_t> gibbs_identity_changes = item["GibbsIdentityChanges"].get<std::vector<std::size_t>>();
+        std::vector<std::size_t> gibbs_identity_changes = componentIndices(item, "GibbsIdentityChanges");
         if (std::ranges::contains(gibbs_identity_changes, componentId))
         {
           throw std::runtime_error(
@@ -3385,22 +3547,64 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       if (item.contains("IdealGasRosenbluthWeight") && item["IdealGasRosenbluthWeight"].is_array())
       {
-        std::vector<double> ideal_gas_rosenbluth_weight =
-            parseList<double>(jsonNumberOfSystems, "IdealGasRosenbluthWeight", item["IdealGasRosenbluthWeight"]);
-        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+        // The weight depends on the temperature. The drivers that replicate the one declared system over a ladder
+        // of temperatures take the list as one value per temperature of the ladder (checked against it, and
+        // handed to the replicas, by 'Preparation::prepareIdealGasReferences'); for systems that are declared one by
+        // one it is one value per system.
+        const bool replicatedOverALadder = simulationType == SimulationType::ParallelTempering ||
+                                           simulationType == SimulationType::ParallelTemperingMolecularDynamics ||
+                                           simulationType == SimulationType::HyperParallelTempering ||
+                                           simulationType == SimulationType::ReweightedHistogram ||
+                                           simulationType == SimulationType::ParallelTMMC;
+        if (replicatedOverALadder)
         {
-          jsonComponents[i][componentId].idealGasRosenbluthWeight = ideal_gas_rosenbluth_weight[i];
+          const std::vector<double> ladder =
+              parseList<double>(item["IdealGasRosenbluthWeight"].size(), "IdealGasRosenbluthWeight",
+                                item["IdealGasRosenbluthWeight"]);
+          for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+          {
+            jsonComponents[i][componentId].idealGasRosenbluthWeightLadder = ladder;
+          }
+        }
+        else
+        {
+          std::vector<double> ideal_gas_rosenbluth_weight =
+              parseList<double>(jsonNumberOfSystems, "IdealGasRosenbluthWeight", item["IdealGasRosenbluthWeight"]);
+          for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+          {
+            jsonComponents[i][componentId].idealGasRosenbluthWeight = ideal_gas_rosenbluth_weight[i];
+          }
         }
       }
 
-      // (per system: the ideal-gas energy depends on the temperature)
+      // (per system: the ideal-gas energy depends on the temperature; for a driver that replicates the one declared
+      // system over a ladder of temperatures one value per temperature of the ladder, handed to the replicas by
+      // 'Preparation::prepareIdealGasEnergies', which refuses one number for a flexible molecule there)
       if (item.contains("IdealGasEnergy") && item["IdealGasEnergy"].is_array())
       {
-        const std::vector<double> ideal_gas_energies =
-            parseList<double>(jsonNumberOfSystems, "IdealGasEnergy", item["IdealGasEnergy"]);
-        for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+        const bool replicatedOverALadder = simulationType == SimulationType::ParallelTempering ||
+                                           simulationType == SimulationType::ParallelTemperingMolecularDynamics ||
+                                           simulationType == SimulationType::HyperParallelTempering ||
+                                           simulationType == SimulationType::ReweightedHistogram ||
+                                           simulationType == SimulationType::ParallelTMMC;
+        if (replicatedOverALadder)
         {
-          jsonComponents[i][componentId].idealGasEnergy = ideal_gas_energies[i] * Units::KelvinToEnergy;
+          std::vector<double> ladder =
+              parseList<double>(item["IdealGasEnergy"].size(), "IdealGasEnergy", item["IdealGasEnergy"]);
+          for (double& energy : ladder) energy *= Units::KelvinToEnergy;
+          for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+          {
+            jsonComponents[i][componentId].idealGasEnergyLadder = ladder;
+          }
+        }
+        else
+        {
+          const std::vector<double> ideal_gas_energies =
+              parseList<double>(jsonNumberOfSystems, "IdealGasEnergy", item["IdealGasEnergy"]);
+          for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
+          {
+            jsonComponents[i][componentId].idealGasEnergy = ideal_gas_energies[i] * Units::KelvinToEnergy;
+          }
         }
       }
 
@@ -3890,6 +4094,14 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (effectiveBlockLength && (!useMBXCalculator || jsonNumberOfSystems != 1 || simulationType != SimulationType::MonteCarlo))
         throw std::invalid_argument("[Input reader]: MBX CBMC blocks require ordinary MonteCarlo and one MBX system");
 
+      if (const auto requested = cacheOption("MBXBlockWasteRecycling"); requested.has_value())
+      {
+        if (*requested && (!useMBXCalculator || jsonNumberOfSystems != 1 ||
+                           simulationType != SimulationType::MonteCarlo || (!effectiveBlockLength && !restartFromBinary)))
+          throw std::invalid_argument("MBXBlockWasteRecycling requires a fixed MBX CBMC block in one MonteCarlo system");
+        mbxBlockWasteRecycling = *requested;
+      }
+
       if (value.contains("PrintEnergyTerms") && !value["PrintEnergyTerms"].is_boolean())
       {
         throw std::runtime_error("[Input reader]: 'PrintEnergyTerms' must be a boolean");
@@ -4149,6 +4361,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (value.contains("ExternalPressure"))
       {
         P = value["ExternalPressure"].get<double>();
+        // a reservoir of negative pressure has no fugacity the swap moves can take (zero is a reservoir without
+        // molecules: no insertion, every deletion)
+        if (!(P.value() >= 0.0))
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: system {}: 'ExternalPressure' must not be negative\n", systemId));
+        }
       }
       else if (!parallelTemperingPressures.empty())
       {
@@ -4178,33 +4397,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
               "that converts pressures to fugacities per state point\n",
               systemId));
         }
-        // the mole fractions relative to the largest chemical potential, so that a strongly negative one does not
-        // underflow every exp(mu/kT) to zero and leave 0/0 mole fractions
-        double largestChemicalPotential = -std::numeric_limits<double>::infinity();
+        // (relative to the largest chemical potential, a pair-swap salt counted once: System::imposeChemicalPotentials)
         for (std::size_t i = 0; i != jsonNumberOfComponents; ++i)
         {
           if (jsonChemicalPotentials[systemId][i].has_value())
-            largestChemicalPotential = std::max(largestChemicalPotential, jsonChemicalPotentials[systemId][i].value());
+          {
+            jsonComponents[systemId][i].chemicalPotential = jsonChemicalPotentials[systemId][i];
+          }
         }
-        double relativeFugacitySum = 0.0;
-        for (std::size_t i = 0; i != jsonNumberOfComponents; ++i)
-        {
-          if (!jsonChemicalPotentials[systemId][i].has_value()) continue;
-          const double relativeFugacity =
-              std::exp((jsonChemicalPotentials[systemId][i].value() - largestChemicalPotential) / (Units::KB * T));
-          jsonComponents[systemId][i].molFraction = relativeFugacity;
-          jsonComponents[systemId][i].fugacityCoefficient = 1.0;
-          jsonComponents[systemId][i].chemicalPotential = jsonChemicalPotentials[systemId][i];
-          relativeFugacitySum += relativeFugacity;
-        }
-        for (std::size_t i = 0; i != jsonNumberOfComponents; ++i)
-        {
-          if (jsonChemicalPotentials[systemId][i].has_value())
-            jsonComponents[systemId][i].molFraction /= relativeFugacitySum;
-        }
-        const double totalFugacity =
-            Units::KB * T * std::exp(largestChemicalPotential / (Units::KB * T)) * relativeFugacitySum;
-        if (!(totalFugacity > 0.0) || !std::isfinite(totalFugacity))
+        const double totalFugacity = System::imposeChemicalPotentials(jsonComponents[systemId], T);
+        if (!(totalFugacity > 0.0) || !isFiniteValue(totalFugacity))
         {
           throw std::runtime_error(std::format(
               "[Input reader]: system {}: the chemical potentials give a reservoir fugacity of {} (exp(mu/kT) "
@@ -4265,6 +4467,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
 
       std::optional<SimulationBox> restart_simulation_box{};
+      std::vector<std::vector<double3>> restart_velocities{};
       if (value.contains("RestartFileName") && !value["RestartFileName"].is_string())
       {
         throw std::runtime_error(std::format("[Input reader]: system {} RestartFileName must be a string", systemId));
@@ -4332,11 +4535,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           for (const auto& [restartKey, unused] : restart_data.items())
           {
             static_cast<void>(unused);
-            if (!caseInSensStringCompare(restartKey, "SimulationBox") && !componentNames.contains(restartKey))
+            if (!caseInSensStringCompare(restartKey, "SimulationBox") && !caseInSensStringCompare(restartKey, "Velocities") &&
+                !componentNames.contains(restartKey))
             {
               throw std::runtime_error(
                   std::format("[Input reader]: system {} restart file '{}' contains unknown component key '{}'; "
-                              "expected one of the configured component names or 'SimulationBox'",
+                              "expected a configured component name, 'SimulationBox' or 'Velocities'",
                               systemId, restartFileName.string(), restartKey));
             }
           }
@@ -4385,6 +4589,41 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
               std::format("[Input reader]: system {} EnergyEvaluation with RestartFileName requires every "
                           "CreateNumberOfMolecules value to be zero; generated molecules would alter the snapshot",
                           systemId));
+        }
+
+        // the velocities of those atoms, when the file has them: molecular dynamics starts from them
+        if (restart_data.contains("Velocities"))
+        {
+          if (!restart_data["Velocities"].is_object())
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: 'Velocities' in restart file '{}' must be an object with the velocities of the "
+                "atoms per component\n",
+                restartFileName.string()));
+          }
+          restart_velocities.resize(jsonComponents[systemId].size());
+          for (std::size_t i = 0; i < jsonComponents[systemId].size(); ++i)
+          {
+            std::string component_name = jsonComponents[systemId][i].name;
+            if (!restart_data["Velocities"].contains(component_name)) continue;
+            restart_velocities[i] = restart_data["Velocities"][component_name].get<std::vector<double3>>();
+            for (const double3& velocity : restart_velocities[i])
+            {
+              if (!isFiniteValue(velocity.x) || !isFiniteValue(velocity.y) || !isFiniteValue(velocity.z))
+              {
+                throw std::runtime_error(std::format(
+                    "[Input reader]: 'Velocities' of component '{}' in the restart file holds a value that is "
+                    "not finite\n", component_name));
+              }
+            }
+            if (restart_velocities[i].size() != jsonRestartFilePositions[systemId][i].size())
+            {
+              throw std::runtime_error(std::format(
+                  "[Input reader]: restart file '{}' has {} velocities for the {} positions of component '{}'\n",
+                  restartFileName.string(), restart_velocities[i].size(), jsonRestartFilePositions[systemId][i].size(),
+                  component_name));
+            }
+          }
         }
 
         if (restart_data.contains("SimulationBox"))
@@ -4438,6 +4677,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           else if (value["NumberOfUnitCells"].is_array())
           {
             jsonNumberOfUnitCells = parseInt3("NumberOfUnitCells", value["NumberOfUnitCells"]);
+            if (jsonNumberOfUnitCells.x < 1 || jsonNumberOfUnitCells.y < 1 || jsonNumberOfUnitCells.z < 1)
+            {
+              throw std::runtime_error(
+                  "[Input reader]: 'NumberOfUnitCells' must be at least 1 in every direction\n");
+            }
           }
           else
           {
@@ -4469,8 +4713,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             // Minimum supercell so that 2 * cut-off fits in each perpendicular width (MIC).
             // Uses the force-field cut-offs present at read time (defaults or system overrides).
             const ForceField& forceField = forceFields[systemId].value();
-            const double cutOff = std::max(
-                {forceField.cutOffFrameworkVDW, forceField.cutOffMoleculeVDW, forceField.cutOffCoulomb});
+            const double cutOff = std::max({forceField.cutOffFrameworkVDWAutomatic ? 0.0 : forceField.cutOffFrameworkVDW,
+                      forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
+                      forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0});
             jsonNumberOfUnitCells = simulation_box.smallestNumberOfUnitCellsForMinimumImagesConvention(cutOff);
             jsonNumberOfUnitCells.x = std::max(jsonNumberOfUnitCells.x, std::int32_t{1});
             jsonNumberOfUnitCells.y = std::max(jsonNumberOfUnitCells.y, std::int32_t{1});
@@ -4499,7 +4744,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             const std::string frameworkType = value["FrameworkType"].get<std::string>();
             if (caseInSensStringCompare(frameworkType, "Flexible"))
             {
+              // a definition read as rigid built no nonbonded pairs (Framework::generateIntraMolecularPotentials):
+              // made flexible, its potentials are generated again, now with them
+              const bool regenerate = framework.rigid && value.contains("FrameworkDefinition");
               framework.rigid = false;
+              if (regenerate) framework.generateIntraMolecularPotentials(forceFields[systemId].value());
             }
             else if (caseInSensStringCompare(frameworkType, "Rigid"))
             {
@@ -4537,15 +4786,25 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                      useMBXCalculator, mbxFilePath, writeEnergyLog, computeZeroLoadingHeatOfAdsorption,
                      cacheFrameworkField, reuseStateEnergy, cbmcBlockLength);
         }
+        // refused like every other input error (an exit ended the Python interpreter that read the input)
         else if (cif.error() == CIFReader::ParseError::invalidInput)
         {
-          std::print("Invalid input\n");
-          std::exit(-1);
+          throw std::runtime_error(
+              std::format("[Input reader]: the CIF file of framework '{}' is not valid input\n", frameworkNameString));
         }
         else if (cif.error() == CIFReader::ParseError::invalidForceField)
         {
-          std::print("not all atoms defined in CIF-file\n");
-          std::exit(-1);
+          throw std::runtime_error(std::format(
+              "[Input reader]: not all atoms of the CIF file of framework '{}' are defined in the force field\n",
+              frameworkNameString));
+        }
+        else if (cif.error() == CIFReader::ParseError::partialOccupancy)
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: the CIF file of framework '{}' has sites with an occupancy below one (a disordered "
+              "structure). The alternatives would all be loaded as whole atoms; keep the sites of one of them in "
+              "the file, at an occupancy of one\n",
+              frameworkNameString));
         }
       }
       else if (caseInSensStringCompare(typeString, "Box"))
@@ -4562,7 +4821,24 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         {
           boxAngles = parseDouble3("BoxAngles", value["BoxAngles"]);
         }
+        // lengths and angles that make a cell: the cell matrix had a NaN in it otherwise, or no volume (and the
+        // perpendicular widths, the cut-offs and the wave vectors of the Ewald sum with it)
+        for (double length : {boxLengths.x, boxLengths.y, boxLengths.z})
+        {
+          if (!isFiniteValue(length) || !(length > 0.0))
+            throw std::runtime_error("[Input reader]: 'BoxLengths' must be positive and finite\n");
+        }
+        for (double angle : {boxAngles.x, boxAngles.y, boxAngles.z})
+        {
+          if (!isFiniteValue(angle) || !(angle > 0.0) || !(angle < 180.0))
+            throw std::runtime_error("[Input reader]: 'BoxAngles' must lie between 0 and 180 degrees\n");
+        }
         boxAngles = boxAngles * (std::numbers::pi / 180.0);
+        {
+          const double ca = std::cos(boxAngles.x), cb = std::cos(boxAngles.y), cg = std::cos(boxAngles.z);
+          if (!(1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg > 1.0e-12))
+            throw std::runtime_error("[Input reader]: 'BoxAngles' do not make a cell (no volume)\n");
+        }
 
         if (!forceFields[systemId].has_value())
         {
@@ -4586,6 +4862,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         throw std::runtime_error(
             std::format("[Input reader]: system key 'Type' must have value 'Box' or 'Framework'\n"));
       }
+      systems[systemId].initialVelocities = std::move(restart_velocities);
 
       if (useMBXCalculator &&
           simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation &&
@@ -4594,13 +4871,19 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       // the system renormalizes the mole fractions over its swappable components (and copies a pair driver's to
       // its partner), so the imposed fugacities survive only when every such component has a chemical potential
+      // (both ions of a pair-swap salt are at the mean of their chemical potentials: the moves take the product)
+      const std::vector<std::optional<double>> imposedLogFugacity =
+          hasChemicalPotentials
+              ? System::imposedLogFugacities(systems[systemId].components, systems[systemId].beta)
+              : std::vector<std::optional<double>>{};
       for (std::size_t i = 0; hasChemicalPotentials && i != jsonNumberOfComponents; ++i)
       {
         if (!jsonChemicalPotentials[systemId][i].has_value()) continue;
         const Component& component = systems[systemId].components[i];
         const double betaFugacity = systems[systemId].beta * component.fugacityCoefficient.value_or(1.0) *
                                     component.molFraction * systems[systemId].pressure;
-        const double betaMu = systems[systemId].beta * jsonChemicalPotentials[systemId][i].value();
+        const double betaMu = imposedLogFugacity[i].value_or(systems[systemId].beta *
+                                                             jsonChemicalPotentials[systemId][i].value());
         if (!(std::abs(std::log(betaFugacity) - betaMu) <= 1e-8 * std::max(1.0, std::abs(betaMu))))
         {
           throw std::runtime_error(std::format(
@@ -4661,6 +4944,25 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
         systems[systemId].input_pressureTensorDiagonal = inputPressureDiagonal;
         systems[systemId].pressureTensorDiagonal = inputPressureDiagonal / Units::PressureConversionFactor;
+        // Three equal entries are a hydrostatic pressure, for which the volume moves (and the exchange of boxes)
+        // take the scalar pressure of the system: it has to be that entry. Given by 'ExternalPressureX/Y/Z' alone it
+        // was left at its default, and the work jumped from the tensor to that scalar where the entries met.
+        if ((value.contains("ExternalPressureX") || value.contains("ExternalPressureY") ||
+             value.contains("ExternalPressureZ")) &&
+            inputPressureDiagonal.x == inputPressureDiagonal.y && inputPressureDiagonal.y == inputPressureDiagonal.z &&
+            inputPressureDiagonal.x != systems[systemId].input_pressure)
+        {
+          if ((value.contains("ExternalPressure") && value["ExternalPressure"].is_number()) || hasChemicalPotentials)
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: system {}: 'ExternalPressureX/Y/Z' are one hydrostatic pressure ({}) that differs "
+                "from the pressure of the system ({}, 'ExternalPressure' or the reservoir of the chemical "
+                "potentials); give one of the two\n",
+                systemId, inputPressureDiagonal.x, systems[systemId].input_pressure));
+          }
+          systems[systemId].input_pressure = inputPressureDiagonal.x;
+          systems[systemId].pressure = inputPressureDiagonal.x / Units::PressureConversionFactor;
+        }
         if (systems[systemId].cellMinimizationType != CellMinimizationType::Fixed &&
             (value.contains("ExternalPressureX") || value.contains("ExternalPressureY") ||
              value.contains("ExternalPressureZ")))
@@ -4730,6 +5032,21 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
 
       systems[systemId].reactions.list = std::move(jsonReactions[systemId]);
+      // the stoichiometries index every component: check their length before the fractional molecules use them
+      for (std::size_t reactionId = 0uz; const Reaction& reaction : systems[systemId].reactions.list)
+      {
+        if (reaction.reactantStoichiometry.size() != systems[systemId].numerOfAdsorbateComponents() ||
+            reaction.productStoichiometry.size() != systems[systemId].numerOfAdsorbateComponents())
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: reaction {} of system {} has a mismatched stoichiometry ({} given, not "
+                          "equal to twice the number of components {})\n",
+                          reactionId, systemId,
+                          reaction.productStoichiometry.size() + reaction.reactantStoichiometry.size(),
+                          2uz * systems[systemId].numerOfAdsorbateComponents()));
+        }
+        ++reactionId;
+      }
       if (!systems[systemId].reactions.list.empty() && systems[systemId].usesReactionConventionalCFCMC())
       {
         systems[systemId].createReactionFractionalMolecules();
@@ -4903,10 +5220,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                 value["WriteNumberOfMoleculesEvolutionEvery"].get<std::size_t>();
           }
 
-          systems[systemId].propertyNumberOfMoleculesEvolution = PropertyNumberOfMoleculesEvolution(
-              numberOfProductionCycles + numberOfInitializationCycles + numberOfEquilibrationCycles,
-              systems[systemId].components.size(), sample_number_of_molecules_every,
-              write_number_of_molecules_evolution_every);
+          // (every stage: the pre-initialization cycles advance the absolute cycle too, and the samples of the end of
+          // the production fell past the capacity)
+          systems[systemId].propertyNumberOfMoleculesEvolution =
+              PropertyNumberOfMoleculesEvolution(numberOfPreInitializationCycles + numberOfProductionCycles +
+                                                     numberOfInitializationCycles + numberOfEquilibrationCycles,
+                                                 systems[systemId].components.size(), sample_number_of_molecules_every,
+                                                 write_number_of_molecules_evolution_every);
         }
       }
 
@@ -4926,9 +5246,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             write_volume_evolution_every = value["WriteVolumeEvolutionEvery"].get<std::size_t>();
           }
 
-          systems[systemId].propertyVolumeEvolution = PropertyVolumeEvolution(
-              numberOfProductionCycles + numberOfInitializationCycles + numberOfEquilibrationCycles,
-              sample_volume_evolution_every, write_volume_evolution_every);
+          systems[systemId].propertyVolumeEvolution =
+              PropertyVolumeEvolution(numberOfPreInitializationCycles + numberOfProductionCycles +
+                                          numberOfInitializationCycles + numberOfEquilibrationCycles,
+                                      sample_volume_evolution_every, write_volume_evolution_every);
         }
       }
 
@@ -5515,6 +5836,61 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
       }
 
+      if (value.contains("ComputePolymerChains") && value["ComputePolymerChains"].is_boolean())
+      {
+        if (value["ComputePolymerChains"].get<bool>())
+        {
+          if (simulationType != SimulationType::Polymerization)
+          {
+            throw std::runtime_error("[Input reader]: 'ComputePolymerChains' needs 'SimulationType' : 'Polymerization'\n");
+          }
+          auto unsignedOption = [&](const std::string& name, std::size_t fallback) -> std::size_t
+          {
+            if (!value.contains(name)) return fallback;
+            if (!value[name].is_number_unsigned())
+            {
+              throw std::runtime_error(std::format("[Input reader]: '{}' must be a non-negative integer\n", name));
+            }
+            return value[name].get<std::size_t>();
+          };
+          PropertyPolymerChains::Sampling sampling{PropertyPolymerChains::Sampling::Periodic};
+          if (value.contains("SamplingPolymerChains"))
+          {
+            const std::string name = value["SamplingPolymerChains"].is_string()
+                                         ? value["SamplingPolymerChains"].get<std::string>()
+                                         : std::string{};
+            if (caseInSensStringCompare(name, "Periodic"))
+            {
+              sampling = PropertyPolymerChains::Sampling::Periodic;
+            }
+            else if (caseInSensStringCompare(name, "BeforeReaction"))
+            {
+              sampling = PropertyPolymerChains::Sampling::BeforeReaction;
+            }
+            else
+            {
+              throw std::runtime_error(
+                  "[Input reader]: 'SamplingPolymerChains' must be 'Periodic' or 'BeforeReaction'\n");
+            }
+          }
+          const bool massWeighted = value.contains("MassWeightedPolymerChains") &&
+                                    value["MassWeightedPolymerChains"].is_boolean() &&
+                                    value["MassWeightedPolymerChains"].get<bool>();
+          const std::size_t sampleChainsEvery = unsignedOption("SamplePolymerChainsEvery", 1000);
+          const std::size_t writeChainsEvery = unsignedOption("WritePolymerChainsEvery", 5000);
+          const std::size_t conversionBins = unsignedOption("ConversionBinsPolymerChains", 10);
+          if (sampleChainsEvery == 0 || writeChainsEvery == 0 || conversionBins == 0)
+          {
+            throw std::runtime_error(
+                "[Input reader]: 'SamplePolymerChainsEvery', 'WritePolymerChainsEvery' and "
+                "'ConversionBinsPolymerChains' must be positive\n");
+          }
+          systems[systemId].propertyPolymerChains = PropertyPolymerChains(
+              sampleChainsEvery, writeChainsEvery, sampling, unsignedOption("LagStepsPolymerChains", 0), conversionBins,
+              unsignedOption("MinimumLengthPolymerChains", 2), massWeighted);
+        }
+      }
+
       if (value.contains("ComputeMSD") && value["ComputeMSD"].is_boolean())
       {
         if (value["ComputeMSD"].get<bool>())
@@ -5537,9 +5913,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             numberOfBlockElementsMSD = value["NumberOfBlockElementsMSD"].get<std::size_t>();
           }
 
+          // the lags are in picoseconds for the molecular-dynamics drivers and in cycles (a time step of zero) for
+          // the Monte Carlo drivers, as for the end-to-end autocorrelation function below
+          const bool msdInPicoseconds = simulationType == SimulationType::MolecularDynamics ||
+                                        simulationType == SimulationType::ParallelTemperingMolecularDynamics ||
+                                        simulationType == SimulationType::MolecularDynamicsSpatialDecomposition ||
+                                        simulationType == SimulationType::Polymerization;
           systems[systemId].propertyMSD = PropertyMeanSquaredDisplacement(
               systems[systemId].numberOfMoleculesPerComponent, systems[systemId].moleculeData.size(),
-              systems[systemId].timeStep, numberOfBlockElementsMSD, sampleMSDEvery, writeMSDEvery);
+              msdInPicoseconds ? systems[systemId].timeStep : 0.0, numberOfBlockElementsMSD, sampleMSDEvery,
+              writeMSDEvery);
         }
       }
 
@@ -5581,9 +5964,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       // function) are component options, parsed in the 'Components' block above; the time step must be
       // known for the autocorrelation function (its lag axis is in picoseconds for the molecular-dynamics
       // drivers and in cycles for the Monte Carlo drivers).
+      // (the polymerization driver integrates molecular dynamics as well, a cycle a time step)
       const bool timeAxisInPicoseconds = simulationType == SimulationType::MolecularDynamics ||
                                          simulationType == SimulationType::ParallelTemperingMolecularDynamics ||
-                                         simulationType == SimulationType::MolecularDynamicsSpatialDecomposition;
+                                         simulationType == SimulationType::MolecularDynamicsSpatialDecomposition ||
+                                         simulationType == SimulationType::Polymerization;
       systems[systemId].initializeMoleculeProperties(jsonNumberOfBlocks, timeAxisInPicoseconds);
 
       if (value.contains("ComputeDensityGrid") && value["ComputeDensityGrid"].is_boolean())
@@ -5615,10 +6000,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             for (std::string string : string_list)
             {
               std::optional<std::size_t> atomType = systems[systemId].forceField.findPseudoAtom(string);
-              if (atomType.has_value())
+              // (a name that is no pseudo-atom was left out, and a list of misspelled names was an empty filter:
+              // the grid of every atom)
+              if (!atomType.has_value())
               {
-                densityGridPseudoAtomsList.push_back(atomType.value());
+                throw std::runtime_error(std::format(
+                    "[Input reader]: system {}: 'DensityGridPseudoAtomsList' names '{}', which is not a pseudo-atom "
+                    "of the force field\n",
+                    systemId, string));
               }
+              densityGridPseudoAtomsList.push_back(atomType.value());
             }
           }
 
@@ -5629,6 +6020,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             if (caseInSensStringCompare(normString, "NumberDensity"))
             {
               norm = PropertyDensityGrid::Normalization::NumberDensity;
+            }
+            else if (caseInSensStringCompare(normString, "Max"))
+            {
+              norm = PropertyDensityGrid::Normalization::Max;
+            }
+            else
+            {
+              // (as the binning below: another word was passed over, and the grid was normalized by its maximum)
+              throw std::runtime_error(std::format(
+                  "Error: DensityGridNormalization must be 'Max' or 'NumberDensity', got '{}'", normString));
             }
           }
 
@@ -5726,6 +6127,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         if (thermostatChainLength == 0 || barostatChainLength == 0 || numberOfRespaSteps == 0)
           throw std::runtime_error(
               "[Input reader]: thermostat/barostat chain lengths and NumberOfRespaSteps must be positive");
+        // the thermostat masses scale with its time-scale squared: zero divides by zero on the first step
+        if (!isFiniteValue(timeScaleParameterThermostat) || !(timeScaleParameterThermostat > 0.0))
+          throw std::runtime_error(
+              std::format("[Input reader]: 'TimeScaleParameterThermostat' must be a finite positive number, got {}\n",
+                          timeScaleParameterThermostat));
 
         std::string ensembleString = value["Ensemble"].get<std::string>();
         const std::optional<MolecularDynamicsEnsemble> ensemble = molecularDynamicsEnsembleFromString(ensembleString);
@@ -5741,6 +6147,36 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                          systems[systemId].translationalDegreesOfFreedom, systems[systemId].rotationalDegreesOfFreedom,
                          thermostatChainLength, numberOfYoshidaSuzukiSteps, timeScaleParameterThermostat);
           systems[systemId].thermostat->numberOfRespaSteps = numberOfRespaSteps;
+        }
+        // how the temperature is held: the Nose-Hoover chain (the default) or a Langevin thermostat
+        if (value.contains("Thermostat"))
+        {
+          if (!value["Thermostat"].is_string())
+            throw std::runtime_error("[Input reader]: 'Thermostat' must be a string (\"NoseHoover\" or \"Langevin\")\n");
+          const std::string thermostatString = value["Thermostat"].get<std::string>();
+          const bool langevin = caseInSensStringCompare(thermostatString, "Langevin");
+          if (!langevin && !caseInSensStringCompare(thermostatString, "NoseHoover"))
+            throw std::runtime_error(std::format(
+                "[Input reader]: unknown 'Thermostat' '{}'; expected \"NoseHoover\" or \"Langevin\"\n",
+                thermostatString));
+          if (langevin)
+          {
+            if (!systems[systemId].thermostat.has_value())
+              throw std::runtime_error(std::format(
+                  "[Input reader]: 'Thermostat' : \"Langevin\" needs a thermostatted 'Ensemble' (not '{}')\n",
+                  ensembleString));
+            double friction{1.0};
+            if (value.contains("LangevinFriction"))
+            {
+              if (!value["LangevinFriction"].is_number() || !(value["LangevinFriction"].get<double>() > 0.0))
+                throw std::runtime_error("[Input reader]: 'LangevinFriction' must be a positive number [1/ps]\n");
+              friction = value["LangevinFriction"].get<double>();
+            }
+            systems[systemId].thermostat->type = Thermostat::Type::Langevin;
+            systems[systemId].thermostat->langevinFriction = friction;
+            // a Langevin thermostat does not conserve the momentum of the system
+            systems[systemId].updateCenterOfMassConstraint();
+          }
         }
         if (molecularDynamicsHasParticleExchange(ensemble.value()))
         {
@@ -5759,7 +6195,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         if (molecularDynamicsUsesIsotropicBarostat(ensemble.value()) ||
             molecularDynamicsUsesFlexibleBarostat(ensemble.value()))
         {
-          if (!value.contains("ExternalPressure") || !value["ExternalPressure"].is_number())
+          // (with component chemical potentials the reservoir sets the pressure, and 'ExternalPressure' is refused
+          // next to them: asked for here all the same, MuPT and MuPTPR could not be run with chemical potentials)
+          const bool reservoirPressure =
+              molecularDynamicsHasParticleExchange(ensemble.value()) &&
+              std::ranges::any_of(jsonChemicalPotentials[systemId],
+                                  [](const std::optional<double>& mu) { return mu.has_value(); });
+          if (!reservoirPressure && (!value.contains("ExternalPressure") || !value["ExternalPressure"].is_number()))
             throw std::runtime_error("[Input reader]: NPT/NPTPR/MuPT/MuPTPR requires a numeric ExternalPressure");
           if (value.contains("ExternalPressureX") || value.contains("ExternalPressureY") ||
               value.contains("ExternalPressureZ"))
@@ -5912,45 +6354,18 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   // the fractional molecule with an integer one. The samplers notice only a change of the total number of
   // molecules: at the same total (A <-> B, an insertion and a deletion between two samples, a fractional
   // molecule made whole) they went on with the indices and the per-component counts of the start.
+  // (System::timeCorrelationUnsupportedReason, also checked by the drivers for systems built programmatically.) In
+  // the Monte Carlo drivers the moves are the trajectory of the MSD: a random translation or a reinsertion makes it
+  // jump. The molecular-dynamics drivers perform their Monte Carlo moves before the sampling only.
+  const bool movesDuringSampling = simulationType != SimulationType::MolecularDynamics &&
+                                   simulationType != SimulationType::ParallelTemperingMolecularDynamics &&
+                                   simulationType != SimulationType::MolecularDynamicsSpatialDecomposition &&
+                                   simulationType != SimulationType::Polymerization;
   for (std::size_t i = 0uz; i < systems.size(); ++i)
   {
-    const bool timeCorrelation = systems[i].propertyMSD.has_value() || systems[i].propertyVACF.has_value() ||
-                                 systems[i].propertyEndToEndACF.has_value();
-    if (!timeCorrelation) continue;
-    static constexpr std::array componentMoves{
-        Move::Types::IdentityChangeCBMC,      Move::Types::IdentitySwitchCBMC,
-        Move::Types::GibbsIdentityChangeCBMC, Move::Types::Swap,
-        Move::Types::SwapCBMC,                Move::Types::SwapMultiTrialCBMC,
-        Move::Types::SwapCFCMC,               Move::Types::SwapCBCFCMC,
-        Move::Types::GibbsSwapCBMC,           Move::Types::GibbsSwapMultiTrialCBMC,
-        Move::Types::GibbsSwapCFCMC,          Move::Types::GibbsSwapCBCFCMC,
-        Move::Types::GibbsConventionalCFCMC,  Move::Types::GibbsConventionalCBCFCMC,
-        Move::Types::PairSwap,                Move::Types::PairSwapCBMC,
-        Move::Types::PairSwapCFCMC,           Move::Types::PairSwapCBCFCMC,
-        Move::Types::GroupSwap,               Move::Types::GroupSwapCBMC,
-        Move::Types::GroupSwapCFCMC,          Move::Types::GroupSwapCBCFCMC};
-    for (const Component& component : systems[i].components)
+    if (const std::optional<std::string> reason = systems[i].timeCorrelationUnsupportedReason(movesDuringSampling))
     {
-      if (std::ranges::any_of(componentMoves, [&](Move::Types move)
-                              { return component.mc_moves_probabilities.getProbability(move) > 0.0; }))
-      {
-        throw std::runtime_error(std::format(
-            "[Input reader]: system {}: MSD, VACF and end-to-end ACF are not supported with insertion, deletion, "
-            "swap or identity-change moves (component '{}'): they track molecules by their index within a "
-            "component\n",
-            i, component.name));
-      }
-    }
-    static constexpr std::array reactionMoves{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
-                                              Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC,
-                                              Move::Types::ReactionCBCFCMC};
-    if (std::ranges::any_of(reactionMoves, [&](Move::Types move)
-                            { return systems[i].mc_moves_probabilities.getProbability(move) > 0.0; }))
-    {
-      throw std::runtime_error(std::format(
-          "[Input reader]: system {}: MSD, VACF and end-to-end ACF are not supported with reaction moves: they "
-          "track molecules by their index within a component\n",
-          i));
+      throw std::runtime_error(std::format("[Input reader]: system {}: {}\n", i, reason.value()));
     }
   }
 
@@ -6021,6 +6436,24 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
+  // The Gibbs volume move of a system scales its own box and that of the neighbour it is paired with (see
+  // randomPairAdjacentIntegers): a box is scaled by it when either of the two enables it.
+  const auto scaledByGibbsVolume = [&](std::size_t i)
+  {
+    for (std::size_t j : {i - 1uz, i, i + 1uz})
+    {
+      if (j < systems.size() && systems[j].mc_moves_probabilities.getProbability(Move::Types::GibbsVolume) > 0.0)
+      {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto scaledByVolumeMove = [&](std::size_t i, Move::Types move)
+  {
+    return move == Move::Types::GibbsVolume ? scaledByGibbsVolume(i)
+                                            : systems[i].mc_moves_probabilities.getProbability(move) > 0.0;
+  };
   // A tabulated external field is laid out on the box the simulation starts with: the volume moves scale the box
   // without rebuilding the grid, so the atoms would read a field of the old cell (and a restart, which rebuilds the
   // grid on the new box, would change the energy surface).
@@ -6036,11 +6469,71 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           std::pair{Move::Types::AnisotropicVolumeChange, "AnisotropicVolumeMoveProbability"},
           std::pair{Move::Types::GibbsVolume, "GibbsVolumeMoveProbability"}})
     {
-      if (systems[i].mc_moves_probabilities.getProbability(move) > 0.0)
+      if (scaledByVolumeMove(i, move))
       {
         throw std::runtime_error(std::format(
             "[Input reader]: system {} has an external field on a grid, which the volume move ('{}') would not "
             "rebuild for the new box; use the analytic field without 'UseExternalFieldGrid'\n",
+            i, name));
+      }
+    }
+  }
+
+  // An automatic Coulomb cut-off follows the box at every volume move. With a finite-cutoff charge method (Wolf,
+  // the shifted-force methods, zero dipole) the molecule then carries a self energy that depends on the volume
+  // through the cut-off. The volume moves weigh that energy; the moves that exchange molecules with a reservoir or
+  // another box take it off as part of the ideal-gas reference ('System::isolatedChargeCorrectionEnergy'). The two
+  // kinds of move then sample different distributions: around the cycle insert, change the volume, delete, change
+  // it back, the acceptance ratios leave the Boltzmann factor of the change of that self energy. (The Ewald
+  // summation has no such energy, and the automatic van der Waals cut-off no such reference.)
+  for (std::size_t i = 0uz; i < systems.size(); ++i)
+  {
+    const ForceField& forceField = systems[i].forceField;
+    if (!forceField.usesRealSpaceChargeCorrections() || !forceField.cutOffCoulombAutomatic) continue;
+    // the reaction moves insert and remove their participants as well (divided by the ideal-gas weights, which
+    // carry the same self energy), though 'swappable' leaves them out
+    const bool reactionMoves = std::ranges::any_of(
+        std::array{Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,
+                   Move::Types::ReactionConventionalCBCFCMC, Move::Types::ReactionCFCMC, Move::Types::ReactionCBCFCMC},
+        [&](Move::Types move) { return systems[i].mc_moves_probabilities.getProbability(move) > 0.0; });
+    const auto reacts = [&](std::size_t componentId)
+    {
+      return reactionMoves &&
+             std::ranges::any_of(systems[i].reactions.list,
+                                 [&](const Reaction& reaction)
+                                 {
+                                   return (componentId < reaction.reactantStoichiometry.size() &&
+                                           reaction.reactantStoichiometry[componentId] > 0uz) ||
+                                          (componentId < reaction.productStoichiometry.size() &&
+                                           reaction.productStoichiometry[componentId] > 0uz);
+                                 });
+    };
+    bool exchangesChargedMolecules = false;
+    for (std::size_t componentId = 0uz; componentId < systems[i].components.size(); ++componentId)
+    {
+      const Component& component = systems[i].components[componentId];
+      // a Widom probe divides by the same ideal-gas weight (computed once, at the cut-off of the first box)
+      const bool probed = std::ranges::any_of(
+          std::array{Move::Types::Widom, Move::Types::WidomCFCMC, Move::Types::WidomCBCFCMC},
+          [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+      if ((component.swappable || probed || reacts(componentId)) &&
+          std::ranges::any_of(component.atoms, [](const Atom& atom) { return atom.charge != 0.0; }))
+      {
+        exchangesChargedMolecules = true;
+      }
+    }
+    if (!exchangesChargedMolecules) continue;
+    for (const auto& [move, name] :
+         {std::pair{Move::Types::VolumeChange, "VolumeMoveProbability"},
+          std::pair{Move::Types::AnisotropicVolumeChange, "AnisotropicVolumeMoveProbability"},
+          std::pair{Move::Types::GibbsVolume, "GibbsVolumeMoveProbability"}})
+    {
+      if (scaledByVolumeMove(i, move))
+      {
+        throw std::runtime_error(std::format(
+            "[Input reader]: system {} combines a volume move ('{}') with moves that insert or remove charged "
+            "molecules under a finite-cutoff charge method and an automatic Coulomb cut-off (it would follow the "
+            "box, and with it the self energy the insertions take off); give 'CutOffCoulomb' a value\n",
             i, name));
       }
     }
@@ -6077,6 +6570,50 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         throw std::runtime_error(std::format(
             "[Input reader]: systems {} and {} are paired by the Gibbs moves but have different temperatures\n", i, j));
       }
+      // A flexible charged molecule under a finite-cutoff charge method has an ideal-gas Rosenbluth weight that
+      // depends on the Coulomb cut-off of the box (the self term and the excluded pairs of the isolated molecule).
+      // The CBMC transfers leave the weights out as cancelling between the boxes; with two cut-offs they do not,
+      // and the transfers sampled a chemical potential shifted between the boxes. (Rigid and single-site molecules
+      // have the exact correction, 'System::logIsolatedChargeWeightOfRigidComponent'.)
+      if (systems[i].forceField.usesRealSpaceChargeCorrections() &&
+          std::abs(systems[i].forceField.cutOffCoulomb - systems[j].forceField.cutOffCoulomb) >
+              1.0e-10 * std::max(1.0, systems[i].forceField.cutOffCoulomb))
+      {
+        // (the identity change grows its partner species as well: a rigid or uncharged component that changes
+        // into a flexible charged one transfers that one, which the check of the moves of each component missed)
+        std::vector<bool> identityChangePartner(systems[i].components.size(), false);
+        for (const Component& component : systems[i].components)
+        {
+          if (!(component.mc_moves_probabilities.getProbability(Move::Types::GibbsIdentityChangeCBMC) > 0.0)) continue;
+          for (std::size_t partner : component.gibbsIdentityChanges)
+          {
+            if (partner < identityChangePartner.size()) identityChangePartner[partner] = true;
+          }
+        }
+        for (std::size_t componentId = 0; componentId != systems[i].components.size(); ++componentId)
+        {
+          const Component& component = systems[i].components[componentId];
+          const bool cbmcTransfer =
+              identityChangePartner[componentId] ||
+              std::ranges::any_of(
+                  std::array{Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC,
+                             Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCBCFCMC,
+                             Move::Types::GibbsIdentityChangeCBMC},
+                  [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+          const bool flexible = !component.rigid && component.atoms.size() > 1uz;
+          const bool charged =
+              std::ranges::any_of(component.atoms, [](const Atom& atom) { return atom.charge != 0.0; });
+          if (cbmcTransfer && flexible && charged)
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: systems {} and {} have Coulomb cut-offs of {} and {} Angstrom under a finite-cutoff "
+                "charge method, and the flexible component '{}' is transferred between them by a CBMC Gibbs move: "
+                "its ideal-gas weight differs between the boxes and is not accounted for. Give both systems the "
+                "same 'CutOffCoulomb', or use 'GibbsSwapCFCMCProbability'\n",
+                i, j, systems[i].forceField.cutOffCoulomb, systems[j].forceField.cutOffCoulomb, component.name));
+          }
+        }
+      }
       if (volumeExchange && (systems[i].framework.has_value() || systems[j].framework.has_value()))
       {
         throw std::runtime_error(std::format(
@@ -6107,6 +6644,37 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
               "two fractional molecules of the move share one lambda, which pairs two boxes only. Use "
               "'GibbsSwapCBMCProbability' or 'GibbsSwapCFCMCProbability' among three or more boxes.\n",
               keyword, i, component.name, systems.size()));
+        }
+      }
+    }
+  }
+
+  // The Gibbs CFCMC moves of a component index the fractional molecule of the move in both boxes of a pair, and the
+  // drivers pair every system with its neighbours in the list. A box that did not allocate the slot (the move not
+  // enabled on that component there) was indexed out of bounds; the serial swap starts its one active fractional
+  // molecule in the first box, so without the slot there no box held it and the move did nothing. A component
+  // transferred by a Gibbs CFCMC move must therefore have its slot in every system.
+  for (const auto& [slots, keyword] :
+       {std::pair{&System::numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC,
+                  "GibbsSwapCFCMCProbability' or 'GibbsSwapCBCFCMCProbability"},
+        std::pair{&System::numberOfGibbsFractionalMoleculesPerComponent_CFCMC,
+                  "GibbsConventionalCFCMCProbability' or 'GibbsConventionalCBCFCMCProbability"}})
+  {
+    for (std::size_t i = 0uz; i < systems.size(); ++i)
+    {
+      const std::vector<std::size_t>& slotsOfSystem = systems[i].*slots;
+      for (std::size_t componentId = 0uz; componentId < slotsOfSystem.size(); ++componentId)
+      {
+        if (slotsOfSystem[componentId] == 0uz) continue;
+        for (std::size_t j = 0uz; j < systems.size(); ++j)
+        {
+          const std::vector<std::size_t>& slotsOfOther = systems[j].*slots;
+          if (componentId < slotsOfOther.size() && slotsOfOther[componentId] > 0uz) continue;
+          throw std::runtime_error(std::format(
+              "[Input reader]: component {} ('{}') is transferred by a Gibbs CFCMC move in system {} but not in "
+              "system {}; the move needs the fractional molecule in every box it pairs: give '{}' a value in all "
+              "systems\n",
+              componentId, systems[i].components[componentId].name, i, j, keyword));
         }
       }
     }
@@ -6378,6 +6946,31 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         const bool lambdaChain = (tracked.mc_moves_probabilities.getProbability(Move::Types::SwapCFCMC) > 0.0 ||
                                   tracked.mc_moves_probabilities.getProbability(Move::Types::SwapCBCFCMC) > 0.0) &&
                                  tracked.lambdaGC.numberOfSamplePoints > 1uz;
+        // A fractional molecule that the chain does not walk (a Widom CFCMC move, a pinned lambda) on a chain over
+        // N alone: its lambda is no coordinate of the matrix, so the energy differences of the N steps were
+        // collected next to a fractional molecule at whatever coupling it had, and the Widom anchor of the
+        // parallel driver took every such configuration for one with the fractional molecule decoupled.
+        if (!lambdaChain)
+        {
+          for (std::size_t componentId = 0; componentId < systems[i].components.size(); ++componentId)
+          {
+            const Component& component = systems[i].components[componentId];
+            const bool walksLambda =
+                (component.mc_moves_probabilities.getProbability(Move::Types::WidomCFCMC) != 0.0 ||
+                 component.mc_moves_probabilities.getProbability(Move::Types::WidomCBCFCMC) != 0.0) &&
+                component.lambdaGC.numberOfSamplePoints > 1uz;
+            if (walksLambda || component.fixedLambdaBin.has_value())
+            {
+              throw std::runtime_error(std::format(
+                  "Error [TMMC, system {}, component {} ('{}')]: a Widom CFCMC move ('CFCMC_WidomProbability', "
+                  "'CFCMC_CBMC_WidomProbability') or a fixed lambda cannot be combined with a transition matrix over N "
+                  "alone; the fractional molecule interacts at a lambda the matrix does not hold, and the "
+                  "transition probabilities would be those next to a partly coupled molecule. Use 'WidomProbability', "
+                  "or the CFCMC swap for an (N, lambda) chain.\n",
+                  i, componentId, component.name));
+            }
+          }
+        }
         const std::array integerSwapMoves{
             std::pair{Move::Types::Swap, "SwapConventionalProbability"},
             std::pair{Move::Types::SwapCBMC, "SwapProbability"},
@@ -6683,6 +7276,22 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           "polarization (system {}): their forces are not evaluated; use 'ComputeConventionalRDF'\n",
           systemId));
     }
+    // And it needs the force along the free displacement of each site. A rigid group carries the total force of
+    // its body, in which the constraint forces cancel; an atom held by a fixed bond length or angle outside a
+    // rigid group has a constraint force of its own, which the gradients do not hold: the estimator then
+    // converges to a g(r) with another limit than one.
+    if (systems[systemId].propertyRadialDistributionFunction.has_value())
+    {
+      for (const Component& component : systems[systemId].components)
+      {
+        if (component.rigid || component.distanceConstraints.empty()) continue;
+        throw std::runtime_error(std::format(
+            "[Input reader]: 'ComputeRDF' (the force-based RDF) is not available with the distance constraints of "
+            "component '{}' (system {}): the constraint forces are not part of the forces it uses; use "
+            "'ComputeConventionalRDF', or make the constrained atoms a rigid group\n",
+            component.name, systemId));
+      }
+    }
   }
 
   // The molecular-dynamics integrator evaluates the pair, Ewald and intramolecular forces only: a system with an
@@ -6705,6 +7314,29 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       };
       if (systems[systemId].hasExternalField) reject("an external field");
       if (systems[systemId].forceField.computePolarization) reject("polarization");
+
+      // A CFCMC move needs its lambda walked, and these drivers make no such move during the dynamics: the
+      // fractional molecule stayed at whatever lambda the initialization ended on, partly coupled for the whole
+      // run, and no average of it is taken at lambda = 0. A lambda that is pinned is a state point of its own.
+      for (const Component& component : systems[systemId].components)
+      {
+        if (component.fixedLambdaBin.has_value()) continue;
+        for (const Move::Types move :
+             {Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC, Move::Types::WidomCFCMC, Move::Types::WidomCBCFCMC,
+              Move::Types::GibbsSwapCFCMC, Move::Types::GibbsSwapCBCFCMC, Move::Types::GibbsConventionalCFCMC,
+              Move::Types::GibbsConventionalCBCFCMC, Move::Types::PairSwapCFCMC, Move::Types::PairSwapCBCFCMC,
+              Move::Types::GroupSwapCFCMC, Move::Types::GroupSwapCBCFCMC})
+        {
+          if (component.mc_moves_probabilities.getProbability(move) != 0.0)
+          {
+            throw std::runtime_error(std::format(
+                "[Input reader]: '{}' does not support the CFCMC move '{}' of component '{}' (system {}): the "
+                "lambda of its fractional molecule is not walked during the dynamics. Use a Monte Carlo simulation "
+                "type, or a fixed lambda ('ThermodynamicIntegration')\n",
+                driverName, Move::moveNames[std::to_underlying(move)], component.name, systemId));
+          }
+        }
+      }
     }
   }
 
@@ -7293,6 +7925,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXCacheFrameworkField",
     "MBXReuseStateEnergy",
     "MBXCBMCBlockLength",
+    "MBXBlockWasteRecycling",
     "PrintEnergyTerms",
     "WriteEnergyLog",
     "ComputeZeroLoadingHeatOfAdsorption",
@@ -7322,6 +7955,14 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "ComputeRadicalWaitingTimes",
     "WriteRadicalWaitingTimesEvery",
     "BinsPerDecadeRadicalWaitingTimes",
+    "ComputePolymerChains",
+    "SamplePolymerChainsEvery",
+    "WritePolymerChainsEvery",
+    "SamplingPolymerChains",
+    "LagStepsPolymerChains",
+    "ConversionBinsPolymerChains",
+    "MinimumLengthPolymerChains",
+    "MassWeightedPolymerChains",
     "ComputeMSD",
     "SampleMSDEvery",
     "WriteMSDEvery",
@@ -7351,6 +7992,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "WriteLammpsDataEvery",
     "Ensemble",
     "ThermostatChainLength",
+    "Thermostat",
+    "LangevinFriction",
     "BarostatChainLength",
     "NumberOfRespaSteps",
     "NumberOfYoshidaSuzukiSteps",
@@ -7448,6 +8091,9 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::compon
     "StartingBead",
     "FugacityCoefficient",
     "IdealGasRosenbluthWeight",
+    "IdealGasRosenbluthWeightTolerance",
+    "ConstraintTolerance",
+    "ConstraintMaximumIterations",
     "IdealGasEnergy",
     "CrossSection",
     "LiquidVolume",

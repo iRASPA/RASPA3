@@ -3,20 +3,9 @@ module;
 module elastic_tensor;
 
 import std;
-import symmetric_eigensolver;
 
-namespace
-{
-// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
-// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
-// away with it.)
-[[maybe_unused]] bool isFiniteNumber(const double& value)
-{
-  std::uint64_t bits{};
-  std::memcpy(&bits, &value, sizeof(bits));
-  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
-}
-}  // namespace
+import finite_value;
+import symmetric_eigensolver;
 
 double& elasticAt(std::array<double, 36>& matrix, std::size_t row, std::size_t column)
 {
@@ -43,7 +32,7 @@ void symmetrizeElasticTensor(std::span<double> matrix, std::size_t size)
 
 ElasticDerivedProperties deriveElasticProperties(const std::array<double, 36>& stiffness, double relativeTolerance)
 {
-  if (!(relativeTolerance > 0.0) || !isFiniteNumber(relativeTolerance))
+  if (!(relativeTolerance > 0.0) || !isFiniteValue(relativeTolerance))
     throw std::invalid_argument("Elastic eigenvalue tolerance must be finite and positive");
 
   ElasticDerivedProperties result{};
@@ -85,18 +74,25 @@ ElasticDerivedProperties deriveElasticProperties(const std::array<double, 36>& s
                                            elasticAt(result.compliance, 0, 2) - elasticAt(result.compliance, 1, 2)) +
                                     3.0 * (elasticAt(result.compliance, 3, 3) + elasticAt(result.compliance, 4, 4) +
                                            elasticAt(result.compliance, 5, 5));
-    result.bulkModulusReuss = 1.0 / bulkDenominator;
-    result.shearModulusReuss = 15.0 / shearDenominator;
+    // An indefinite stiffness (a mechanically unstable cell) is invertible, and its compliance can have a
+    // diagonal element or one of the sums above at zero: the modulus is then undefined, and is reported as zero
+    // (the division gave an infinity or a NaN, which the JSON writer put into the file as such).
+    const double smallestCompliance = relativeTolerance / spectralScale;
+    const auto over = [smallestCompliance](double numerator, double denominator)
+    { return std::abs(denominator) > smallestCompliance ? numerator / denominator : 0.0; };
+    result.bulkModulusReuss = over(1.0, bulkDenominator);
+    result.shearModulusReuss = over(15.0, shearDenominator);
     result.bulkModulusHill = 0.5 * (result.bulkModulusVoigt + result.bulkModulusReuss);
     result.shearModulusHill = 0.5 * (result.shearModulusVoigt + result.shearModulusReuss);
     for (std::size_t loading = 0; loading < 3; ++loading)
     {
-      result.youngModuli[loading] = 1.0 / elasticAt(result.compliance, loading, loading);
+      result.youngModuli[loading] = over(1.0, elasticAt(result.compliance, loading, loading));
       for (std::size_t transverse = 0; transverse < 3; ++transverse)
         result.poissonRatios[loading * 3 + transverse] =
             loading == transverse
                 ? 0.0
-                : -elasticAt(result.compliance, transverse, loading) / elasticAt(result.compliance, loading, loading);
+                : over(-elasticAt(result.compliance, transverse, loading),
+                       elasticAt(result.compliance, loading, loading));
     }
   }
   return result;

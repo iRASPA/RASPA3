@@ -124,6 +124,9 @@ std::optional<RunningEnergy> MC_Moves::pivotCBMCMove(RandomNumber &random, Syste
                     movedOld, !system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule));
               });
     if (!interMolecule.has_value()) return std::nullopt;
+    // A linked molecule is tested apart: the pairs its links exclude stand at bond distance, every other pair at
+    // the same hard wall as for an unlinked molecule.
+    if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialAtoms)) return std::nullopt;
 
     RunningEnergy internalDifference =
         component.intraMolecularPotentials.computeInternalEnergies(system.forceField, system.simulationBox, trialAtoms) - internalOld;

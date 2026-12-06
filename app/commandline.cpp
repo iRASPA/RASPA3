@@ -44,6 +44,7 @@ import energy_void_fraction;
 import integration_surface_area;
 import integration_opencl_surface_area;
 import getopt;
+import finite_value;
 import interpolation_energy_grid;
 import lammps_reader;
 import amber_prmtop_reader;
@@ -157,6 +158,58 @@ void CommandLine::run(int argc, char *argv[])
   // traced back to the source that produced it. The same text heads every output file.
   const std::string versionText = BuildInfo::summary();
 
+  // A count given on the command line: a whole positive number ('-1' wrapped to the largest count in std::stoul, and
+  // a count of zero ran nothing, or divided by it)
+  const auto positiveCount = [](std::string const &arg, std::string_view option) -> std::size_t
+  {
+    std::size_t parsed = 0;
+    const auto [end, error] = std::from_chars(arg.data(), arg.data() + arg.size(), parsed);
+    if (error != std::errc{} || end != arg.data() + arg.size() || parsed == 0)
+    {
+      throw std::runtime_error(std::format("Invalid {}: expected a positive integer, got '{}'", option, arg));
+    }
+    return parsed;
+  };
+
+  // A number given on the command line: the whole argument, and finite (std::stod took '1.5abc' for 1.5 and 'inf' or
+  // 'nan' as they are, which went on into grid spacings, Boltzmann factors and cut-offs)
+  const auto finiteNumber = [](std::string const &arg, std::string_view option) -> double
+  {
+    double parsed = 0.0;
+    std::size_t end = 0;
+    try
+    {
+      parsed = std::stod(arg, &end);
+    }
+    catch (const std::logic_error &)
+    {
+      end = 0;
+    }
+    if (end == 0 || arg.find_first_not_of(" \t", end) != std::string::npos || !isFiniteValue(parsed))
+    {
+      throw std::runtime_error(std::format("Invalid {}: expected a finite number, got '{}'", option, arg));
+    }
+    return parsed;
+  };
+  const auto positiveNumber = [&finiteNumber](std::string const &arg, std::string_view option) -> double
+  {
+    const double parsed = finiteNumber(arg, option);
+    if (!(parsed > 0.0))
+    {
+      throw std::runtime_error(std::format("Invalid {}: expected a positive value, got '{}'", option, arg));
+    }
+    return parsed;
+  };
+  const auto nonNegativeNumber = [&finiteNumber](std::string const &arg, std::string_view option) -> double
+  {
+    const double parsed = finiteNumber(arg, option);
+    if (parsed < 0.0)
+    {
+      throw std::runtime_error(std::format("Invalid {}: expected a non-negative value, got '{}'", option, arg));
+    }
+    return parsed;
+  };
+
   // definition of command-line switches
   using argparser = argparser::argparser;
   argparser opt(argc, argv);
@@ -176,17 +229,17 @@ void CommandLine::run(int argc, char *argv[])
            "NUM_ITERATIONS",  // will be used in help to illustrate the argument
            argparser::required_argument,
            "Set number of iterations",  // will be displayed in help
-           [&number_of_iterations](std::string const &arg) { number_of_iterations = std::stoul(arg); })
+           [&](std::string const &arg) { number_of_iterations = positiveCount(arg, "--number-of-iterations"); })
       .reg({"-M", "--number-of-inner-steps"},
            "NUM_INNER_ITERATIONS",  // will be used in help to illustrate the argument
            argparser::required_argument,
            "Set number of inner steps",  // will be displayed in help
-           [&number_of_inner_steps](std::string const &arg) { number_of_inner_steps = std::stoul(arg); })
+           [&](std::string const &arg) { number_of_inner_steps = positiveCount(arg, "--number-of-inner-steps"); })
       .reg({"--threads"},
            "NUM_THREADS",  // will be used in help to illustrate the argument
            argparser::required_argument,
            "Set number of threads the analyses may run on (default 1, one thread)",
-           [&num_threads](std::string const &arg) { num_threads = std::stoul(arg); })
+           [&](std::string const &arg) { num_threads = positiveCount(arg, "--threads"); })
       .reg({"-f", "--force-field"},
            "FILE_NAME",  // will be used in help to illustrate the argument
            argparser::required_argument,
@@ -257,14 +310,14 @@ void CommandLine::run(int argc, char *argv[])
       .reg({"--brute-force-spacing"}, argparser::required_argument,
            "Spacing of the grid the brute-force check floods the void on [Å], default 0.15. What Df and Dif "
            "can resolve is set by this",
-           [&brute_force_spacing](std::string const &arg) { brute_force_spacing = std::stod(arg); })
+           [&](std::string const &arg) { brute_force_spacing = positiveNumber(arg, "--brute-force-spacing"); })
       .reg({"--brute-force-samples"}, argparser::required_argument,
            "Directions thrown at each atom by the brute-force check, default 20000. The surface areas converge "
            "as one over the root of this",
-           [&brute_force_samples](std::string const &arg) { brute_force_samples = std::stoul(arg); })
+           [&](std::string const &arg) { brute_force_samples = positiveCount(arg, "--brute-force-samples"); })
       .reg({"--brute-force-points"}, argparser::required_argument,
            "Points thrown at the cell by the brute-force check, default 4000000",
-           [&brute_force_points](std::string const &arg) { brute_force_points = std::stoul(arg); })
+           [&](std::string const &arg) { brute_force_points = positiveCount(arg, "--brute-force-points"); })
       .reg({"--brute-force-skip-excluded"}, argparser::no_argument,
            "Leave the convex/saddle/concave decomposition out of the brute-force check, which is the slowest "
            "part of it",
@@ -273,9 +326,9 @@ void CommandLine::run(int argc, char *argv[])
            "Set the temperature the energy properties are reported against [K], default 298 (77.355, the "
            "nitrogen experiment's, when --surface-area, --well-surface or --bet is "
            "asked for and this flag is omitted)",
-           [&temperature, &temperature_set](std::string const &arg)
+           [&](std::string const &arg)
            {
-             temperature = std::stod(arg);
+             temperature = positiveNumber(arg, "--temperature");
              temperature_set = true;
            })
       .reg({"--molecule"}, argparser::required_argument,
@@ -285,7 +338,7 @@ void CommandLine::run(int argc, char *argv[])
       .reg({"--orientations"}, argparser::required_argument,
            "Number of orientations to average a molecular property over, default 128. An area needs more of "
            "them than a barrier does",
-           [&number_of_orientations](std::string const &arg) { number_of_orientations = std::stoul(arg); })
+           [&](std::string const &arg) { number_of_orientations = positiveCount(arg, "--orientations"); })
       .reg({"--charges-from"}, argparser::required_argument,
            "Where framework charges come from: 'cif' (default), 'pseudo-atoms' or 'charge-equilibration' (EQeq, "
            "with the oxidation states of the force field; --mof gives the metals their charge centres). A CIF "
@@ -337,23 +390,39 @@ void CommandLine::run(int argc, char *argv[])
       .reg({"--grid-size"}, argparser::required_argument, "Set size of grid: 'X Y Z'",
            [&gridSize](std::string const &arg)
            {
+             // three positive integers and nothing else: read as unsigned through a stream, "-64" wrapped to
+             // 2^64 - 64, and a zero went on to a division by the grid size
              std::istringstream iss(arg);
-             std::size_t x, y, z;
-             if (!(iss >> x >> y >> z))
+             std::array<std::uint32_t, 3> size{};
+             std::string word;
+             std::size_t count = 0;
+             while (iss >> word)
              {
-               throw std::runtime_error(
-                   "Invalid --grid-size: expected three integers separated by spaces wrapped in quotation marks");
+               std::uint32_t value{};
+               const auto [end, error] = std::from_chars(word.data(), word.data() + word.size(), value);
+               if (count >= 3 || error != std::errc{} || end != word.data() + word.size() || value == 0 ||
+                   value > 8192)
+               {
+                 count = 4;
+                 break;
+               }
+               size[count++] = value;
              }
-             gridSize = uint3(x, y, z);
+             if (count != 3)
+             {
+               throw std::runtime_error("Invalid --grid-size: expected three positive integers (at most 8192) "
+                                        "separated by spaces wrapped in quotation marks");
+             }
+             gridSize = uint3(size[0], size[1], size[2]);
            })
       .reg({"--minimum-range"},
            argparser::required_argument,
            "Minimum range", 
-           [&minimum_range](std::string const &arg) { minimum_range = std::stod(arg); })
+           [&](std::string const &arg) { minimum_range = finiteNumber(arg, "--minimum-range"); })
       .reg({"--maximum-range"},
            argparser::required_argument,
            "Maximum range", 
-           [&maximum_range](std::string const &arg) { maximum_range = std::stod(arg); })
+           [&](std::string const &arg) { maximum_range = positiveNumber(arg, "--maximum-range"); })
       .reg({"--probe", "--probe-atom-name"},
            argparser::required_argument,
            "Spherical surface / occupancy probe label (e.g. Ar → probe-Ar in the force field, or the "
@@ -364,57 +433,51 @@ void CommandLine::run(int argc, char *argv[])
            argparser::required_argument,
            "σ of an ephemeral spherical uncharged LJ probe [Å] (e.g. 3.31). Does not modify the force "
            "field; overrides --probe defaults when both are given. Helium still labels reachable vs sealed",
-           [&probe_size](std::string const &arg) { probe_size = std::stod(arg); })
+           [&](std::string const &arg) { probe_size = positiveNumber(arg, "--probe-size-parameter"); })
       .reg({"--probe-strength-parameter"},
            argparser::required_argument,
            "ε/k of an ephemeral spherical uncharged LJ probe [K] (e.g. 36.0). Does not modify the force field",
-           [&probe_strength](std::string const &arg) { probe_strength = std::stod(arg); })
+           [&](std::string const &arg) { probe_strength = nonNegativeNumber(arg, "--probe-strength-parameter"); })
       .reg({"--use-well-depth-as-size"},
            argparser::no_argument,
            "Uses the well-depth location (1.1225 times sigma) as the size of the atom", 
            [&well_depth_factor](std::string const &) { well_depth_factor = std::pow(2.0, 1.0 / 6.0); })
       .reg({"--iso-value"},
            argparser::required_argument,
-           "Sets the isovalue for the iso-surface energy surfaces", 
-           [&iso_value](std::string const &arg) { iso_value = std::stod(arg); })
+           "Sets the isovalue for the iso-surface energy surfaces, in Kelvin",
+           // (in Kelvin, as every energy the program takes: the number was handed on as it was, in the internal
+           // unit of 10 J/mol, 1.2 K to the unit)
+           [&](std::string const &arg) { iso_value = finiteNumber(arg, "--iso-value") * Units::KelvinToEnergy; })
       .reg({"--blocking-threshold"},
            argparser::required_argument,
            "How many kT a region must cost a molecule to leave before the energy route blocks it (default 30, "
            "which holds it about ten seconds at a lattice frequency of 1e12 per second)",
-           [&blocking_threshold](std::string const &arg) { blocking_threshold = std::stod(arg); })
+           [&](std::string const &arg) { blocking_threshold = positiveNumber(arg, "--blocking-threshold"); })
       .reg({"--number-of-slices"}, argparser::required_argument,
            "Set number of slices: of the energy integration, or of each smooth piece of the exact surface area",
-           [&number_of_slices](std::string const &arg)
-           {
-             std::istringstream iss(arg);
-             std::size_t x;
-             if (!(iss >> x))
-             {
-               throw std::runtime_error("Invalid --number-of-slices: expected a single integer");
-             }
-             number_of_slices = x;
-           })
+           [&](std::string const &arg) { number_of_slices = positiveCount(arg, "--number-of-slices"); })
       .reg({"--number-of-bins"}, argparser::required_argument,
            "Set the number of pore sizes the pore-size distribution is evaluated at",
-           [&number_of_bins](std::string const &arg)
-           {
-             std::istringstream iss(arg);
-             std::size_t x;
-             if (!(iss >> x))
-             {
-               throw std::runtime_error("Invalid --number-of-bins: expected a single integer");
-             }
-             number_of_bins = x;
-           })
+           [&](std::string const &arg) { number_of_bins = positiveCount(arg, "--number-of-bins"); })
       .reg({"-e", "--energy-grid-computation"}, argparser::required_argument,
            "Compute Energy grid for given list of pseudo atoms",
            [&state, &pseudoAtomsGrid](std::string const &arg)
            {
              state.set(State::EnergyGrid);
+             // non-negative integers and nothing else: read as unsigned through a stream, '-1' wrapped to 2^64 - 1, and
+             // the first word that was not a number ended the list silently
              std::istringstream iss(arg);
-             std::size_t idx;
-             while (iss >> idx)
+             std::string word;
+             while (iss >> word)
              {
+               std::size_t idx{};
+               const auto [end, error] = std::from_chars(word.data(), word.data() + word.size(), idx);
+               if (error != std::errc{} || end != word.data() + word.size())
+               {
+                 throw std::runtime_error(std::format(
+                     "Invalid Energy Grid Computation: '{}' is not a pseudo-atom index; list them with '0 1 2 ...'",
+                     word));
+               }
                pseudoAtomsGrid.push_back(idx);
              }
              if (pseudoAtomsGrid.empty())
@@ -449,7 +512,7 @@ void CommandLine::run(int argc, char *argv[])
            [&prmtop_coordinates](std::string const &arg) { prmtop_coordinates = arg; })
       .reg({"--cutoff"}, argparser::required_argument,
            "Van der Waals / real-space Coulomb cut-off in Angstrom written by --from-prmtop (default 10)",
-           [&prmtop_cutoff](std::string const &arg) { prmtop_cutoff = std::stod(arg); })
+           [&](std::string const &arg) { prmtop_cutoff = positiveNumber(arg, "--cutoff"); })
       .reg({"--truncation"}, argparser::required_argument,
            "Van der Waals truncation written by --from-prmtop: truncated (default), shifted, switched (the OpenMM "
            "switching function), or force-switched (CHARMM vfswitch)",
@@ -457,7 +520,7 @@ void CommandLine::run(int argc, char *argv[])
       .reg({"--switching-distance"}, argparser::required_argument,
            "Where the switching of --truncation switched / force-switched starts, in Angstrom (default: 2 below "
            "the cut-off)",
-           [&prmtop_switching_distance](std::string const &arg) { prmtop_switching_distance = std::stod(arg); })
+           [&](std::string const &arg) { prmtop_switching_distance = positiveNumber(arg, "--switching-distance"); })
       .reg({"--output-dir"}, argparser::required_argument,
            "Directory for the files written by --from-lammps or --from-prmtop (default 'raspa-from-lammps' / "
            "'raspa-from-prmtop')",
@@ -543,6 +606,8 @@ void CommandLine::run(int argc, char *argv[])
       if (prmtop_cutoff) options.cutOff = *prmtop_cutoff;
       if (prmtop_truncation) options.truncationMethod = *prmtop_truncation;
       if (prmtop_switching_distance) options.switchingDistance = *prmtop_switching_distance;
+      // the converted input's 'ExternalTemperature' (the reader keeps its own default when none is given)
+      if (temperature_set) options.temperature = temperature;
       AMBER::ReadResult converted =
           AMBER::readPrmtop(std::filesystem::path(*from_prmtop), coordinateFile, options);
       AMBER::writeRaspaInput(converted, std::filesystem::path(outputDirectory));
@@ -588,9 +653,15 @@ void CommandLine::run(int argc, char *argv[])
     return analysis_blocking;
   };
 
+  // The field as the force field gives it, with nothing written onto it. The energy route to the blocking
+  // spheres reads this one: what it is asked for is every region too deep to leave, and on a field that already
+  // has the geometric spheres written onto it the cages those cover are solid, hold no cavity, and were left
+  // out of the file the route wrote.
+  auto unblockedEnergyBackend = [&] { return use_gpu ? openCLEnergyBackend() : cpuEnergyBackend(); };
+
   auto energyBackend = [&]
   {
-    EnergyBackend backend = use_gpu ? openCLEnergyBackend() : cpuEnergyBackend();
+    EnergyBackend backend = unblockedEnergyBackend();
     if (apply_blocking && !analysis_blocking.empty())
     {
       backend = withBlockedPockets(backend, analysis_blocking, blocking_ramp, blocking_ceiling);
@@ -610,6 +681,16 @@ void CommandLine::run(int argc, char *argv[])
   if (use_geometric_methods && !use_monte_carlo_methods && !use_integration_methods && !use_voronoi)
   {
     use_apollonius = true;
+  }
+
+  // The grid-based methods run on the device grid: --grids alone, without --gpu and without another route, printed
+  // the headers of what was asked for, ran none of it and exited as if it had succeeded.
+  if (use_gridbased_methods && !use_gpu && !use_apollonius && !use_voronoi && !use_geometric_methods &&
+      !use_monte_carlo_methods && !use_integration_methods && !use_energy_methods)
+  {
+    std::cerr << "\u001b[31;1mERROR: --grids runs on the device grid: add --gpu (or choose another route)"
+                 "\u001b[0m\n";
+    std::exit(-1);
   }
 
   // A pore-size distribution asked for without a route takes the exact one (it ran nothing at all otherwise).
@@ -635,6 +716,34 @@ void CommandLine::run(int argc, char *argv[])
       !state.test(State::BlockingSpheres) && !poreSizeDistribution && !state.test(State::PSD_BV))
   {
     state.set(State::PoreAnalysis);
+  }
+
+  // The Ban-Vlugt pore-size distribution runs on the device grid only, and the tessellation from the device clearance
+  // grid or from the energy: asked for otherwise they printed their header, ran nothing and exited as if they had
+  // succeeded.
+  if (state.test(State::PSD_BV) && !(use_gridbased_methods && use_gpu))
+  {
+    std::cerr << "\u001b[31;1mERROR: --pore-size-distribution-ban-vlugt runs on the device grid only: add --grids --gpu"
+                 "\u001b[0m\n";
+    std::exit(-1);
+  }
+  if (state.test(State::TessellationComputation) && !(use_gridbased_methods && use_gpu) && !use_energy_methods)
+  {
+    std::cerr << "\u001b[31;1mERROR: --tessellation needs --grids --gpu (the geometric tessellation of the device "
+                 "clearance grid) or --energy (the energy tessellation)\u001b[0m\n";
+    std::exit(-1);
+  }
+
+  // No analysis asked for: the structure was read and the program exited as if something had been computed.
+  if (state.none())
+  {
+    std::cerr << "\u001b[31;1mERROR: no analysis asked for (see --help)\u001b[0m\n";
+    std::exit(-1);
+  }
+  // (the distributions start at zero: the option was read and never used)
+  if (minimum_range.has_value())
+  {
+    std::cerr << "WARNING: --minimum-range is not used: the pore-size distributions start at zero\n";
   }
 
   // start running
@@ -751,9 +860,25 @@ void CommandLine::run(int argc, char *argv[])
       double epsilonKelvin = probe_strength.value_or(0.0);
       if (!probe_size.has_value() || !probe_strength.has_value())
       {
-        std::optional<std::pair<double, double>> alias = probe_atom_name.has_value()
-                                                             ? probeAlias(probe_atom_name.value())
-                                                             : std::nullopt;
+        // The probe of that name in the force field in hand comes before the table: the force fields do not
+        // agree on every probe (nitrogen is 36 K and 3.31 A for the zeolites, 91.5 K and 3.681 A for the
+        // others), and a size given for the probe of one of them was paired with the strength of another's.
+        std::optional<std::pair<double, double>> alias{};
+        if (probe_atom_name.has_value())
+        {
+          const std::string given = probe_atom_name.value();
+          std::optional<std::size_t> known = interactions.findType(given);
+          if (!known.has_value() && !given.starts_with("probe-")) known = interactions.findType("probe-" + given);
+          if (known.has_value())
+          {
+            const PairParameters &self = interactions[known.value()];
+            alias = std::pair{self.strengthParameter * Units::EnergyToKelvin, self.sizeParameter};
+          }
+          else
+          {
+            alias = probeAlias(given);
+          }
+        }
         if (!alias.has_value())
         {
           throw std::runtime_error(
@@ -804,6 +929,23 @@ void CommandLine::run(int argc, char *argv[])
       return "probe-N2";
     };
 
+    // The probe that labels a surface reachable or sealed, which is helium whatever the surface is measured
+    // with: `geometricProbe` hands back the probe asked for, and asked for helium's place it handed that one
+    // back as well, so naming a surface probe took the helium labelling away with it. A surface probe smaller
+    // than helium reaches everything helium does and more, and is then its own label; so is any probe of a
+    // force field that has no helium.
+    auto reachabilityProbe = [&](const std::string &surfaceProbe) -> std::string
+    {
+      std::optional<std::size_t> helium = interactions.findType("probe-He");
+      std::optional<std::size_t> surface = interactions.findType(surfaceProbe);
+      if (!helium.has_value() || !surface.has_value()) return surfaceProbe;
+      if (interactions[helium.value()].sizeParameter > interactions[surface.value()].sizeParameter)
+      {
+        return surfaceProbe;
+      }
+      return "probe-He";
+    };
+
     // The molecule the energy routes answer for. A name given with --molecule is looked for among the ones
     // with a shape of their own first and among the pseudo-atoms after, so that a single site can be sent
     // the long way round and held against the direct route; with no name it is the probe atom, as one site.
@@ -850,11 +992,18 @@ void CommandLine::run(int argc, char *argv[])
     analysis_blocking.clear();
     forgetMolecularField();
     const bool wants_energy_blocking =
-        apply_blocking && (use_energy_methods || state.test(State::WellSurface) || state.test(State::BET));
+        // (the percolation barrier is an energy route as well: without it here its blocking was never computed)
+        apply_blocking && (use_energy_methods || state.test(State::WellSurface) || state.test(State::BET) ||
+                           state.test(State::PercolationBarrier));
     if (wants_energy_blocking)
     {
-      std::string blockingProbe = geometricProbe("probe-He");
-      analysis_blocking = analysisBlockingSpheres(interactions, crystal, blockingProbe);
+      // helium, as the surface-area route labels with it: a cage a hard sphere the size of the adsorbate cannot
+      // enter is not thereby one the adsorbate cannot enter at this temperature
+      std::string blockingProbe = reachabilityProbe(geometricProbe("probe-N2"));
+      // (from the sizes the geometric routes read: the spheres are the surface-area route's, and with
+      // --use-well-depth-as-size that route measures the atoms at the well depth, so spheres taken from the
+      // force field's own sizes blocked other pockets than the ones the area beside them called sealed)
+      analysis_blocking = analysisBlockingSpheres(geometry, crystal, blockingProbe);
       blocking_ramp = blockedEnergyPerAngstromInKelvin * Units::KelvinToEnergy;
       blocking_ceiling = probeEnergyCeilingInKelvin * Units::KelvinToEnergy;
       if (!analysis_blocking.empty())
@@ -877,6 +1026,19 @@ void CommandLine::run(int argc, char *argv[])
                               .mass = crystal.mass};
     };
 
+    // The distance at which a probe is in contact with an atom, for the routes that sample hard spheres. It is
+    // the mixed size of the pair; but an ephemeral probe is entered with no size against a type it has no
+    // strength with (the energy routes read a size there as a wall), which is every type for a probe given
+    // no strength at all and any site of no strength for the others. As a hard sphere such a pair is still
+    // the two radii apart, which is what the diagram routes make of it, and without this the sampled routes
+    // took the atom for a point and reported no surface and a cell that was all void.
+    auto contactDistance = [&](std::size_t probeType, std::size_t atomType) -> double
+    {
+      const double mixed = interactions(probeType, atomType).sizeParameter;
+      if (mixed > 0.0) return mixed;
+      return 0.5 * (interactions[probeType].sizeParameter + interactions[atomType].sizeParameter);
+    };
+
     // For the routines that measure the wall: a point is in contact when the probe's centre is a mixed
     // diameter from the atom's, so that is the radius of each atom's sphere. An unknown probe is refused
     // here rather than after the structure has been assembled.
@@ -892,7 +1054,7 @@ void CommandLine::run(int argc, char *argv[])
       radii.reserve(crystal.size());
       for (const CrystalAtom &atom : crystal.atoms)
       {
-        radii.push_back(well_depth_factor * interactions(probeType.value(), atom.type).sizeParameter);
+        radii.push_back(well_depth_factor * contactDistance(probeType.value(), atom.type));
       }
 
       SampledProbe probe{.name = probeName,
@@ -932,7 +1094,7 @@ void CommandLine::run(int argc, char *argv[])
       radii.reserve(crystal.size());
       for (const CrystalAtom &atom : crystal.atoms)
       {
-        radii.push_back(well_depth_factor * interactions(probeType.value(), atom.type).sizeParameter);
+        radii.push_back(well_depth_factor * contactDistance(probeType.value(), atom.type));
       }
 
       return sampledStructure(std::move(radii));
@@ -980,18 +1142,9 @@ void CommandLine::run(int argc, char *argv[])
     {
       std::cout << "Compute pore size distribution using the method from the Ban, Vlugt paper" << std::endl;
 
-      if(use_gridbased_methods)
-      {
-        if(use_cpu)
-        {
-        }
-
-        if(use_gpu)
-        {
-          BanVlugtPoreSizeDistribution s(gridSize);
-          s.run(forceField.value(), framework);
-        }
-      }
+      // (the device grid only: refused otherwise before the run)
+      BanVlugtPoreSizeDistribution s(gridSize);
+      s.run(forceField.value(), framework);
     }
 
     if (state.test(CommandLine::State::SurfaceArea))
@@ -1016,7 +1169,7 @@ void CommandLine::run(int argc, char *argv[])
         sa.run(geometry, crystal, geometricProbe("probe-N2"),
                use_monte_carlo_methods ? ApolloniusSurfaceArea::Method::Sampled
                                        : ApolloniusSurfaceArea::Method::Exact,
-               number_of_iterations, number_of_slices, geometricProbe("probe-He"));
+               number_of_iterations, number_of_slices, reachabilityProbe(geometricProbe("probe-N2")));
       }
       else if (use_voronoi)
       {
@@ -1026,7 +1179,7 @@ void CommandLine::run(int argc, char *argv[])
         sa.run(geometry, crystal, geometricProbe("probe-N2"),
                use_monte_carlo_methods ? VoronoiSurfaceArea::Method::Sampled
                                        : VoronoiSurfaceArea::Method::Exact,
-               number_of_iterations, number_of_slices, geometricProbe("probe-He"));
+               number_of_iterations, number_of_slices, reachabilityProbe(geometricProbe("probe-N2")));
       }
 
       // the sampled and the sliced areas, also when asked for by name without --geometric (they ran only with it)
@@ -1303,9 +1456,14 @@ void CommandLine::run(int argc, char *argv[])
       double psdFloorRadius = 0.0;
       if (psd_floor_probe.has_value())
       {
+        // the name as given first, a force field of one's own not having to call its probes 'probe-'
         std::string floorName = psd_floor_probe.value();
-        if (!floorName.starts_with("probe-")) floorName = "probe-" + floorName;
         std::optional<std::size_t> floorType = geometry.findType(floorName);
+        if (!floorType.has_value() && !floorName.starts_with("probe-"))
+        {
+          floorName = "probe-" + floorName;
+          floorType = geometry.findType(floorName);
+        }
         if (!floorType.has_value())
         {
           throw std::runtime_error(
@@ -1369,13 +1527,14 @@ void CommandLine::run(int argc, char *argv[])
 
           if (use_cpu)
           {
-            MC_PoreSizeDistribution psd(1000);
+            // (the bins asked for with --number-of-bins, which the Monte Carlo route alone ignored)
+            MC_PoreSizeDistribution psd(number_of_bins.value_or(1000));
             psd.run(structure, number_of_iterations, number_of_inner_steps, maximum_range);
           }
 
           if (use_gpu)
           {
-            MC_OpenCL_PoreSizeDistribution psd(1000);
+            MC_OpenCL_PoreSizeDistribution psd(number_of_bins.value_or(1000));
             psd.run(structure, number_of_iterations, number_of_inner_steps, maximum_range);
           }
         }
@@ -1566,7 +1725,7 @@ void CommandLine::run(int argc, char *argv[])
         std::cout << "Compute blocking spheres from the energy landscape for " << molecule.name << std::endl;
 
         EnergyBlockingSpheres blocks;
-        blocks.run(energyBackend(), interactions, crystal, molecule, iso_value, gridSize,
+        blocks.run(unblockedEnergyBackend(), interactions, crystal, molecule, iso_value, gridSize,
                    energyOrientations(), temperature, blocking_threshold);
 
         std::cout << blocks.spheres.size() << " spheres over " << blocks.numberOfBlockedCavities
@@ -1632,8 +1791,8 @@ void CommandLine::run(int argc, char *argv[])
       // reachable from outside (N₂ walls He can reach), and also defines the excluded surface, the blocking
       // spheres, and the void — so sealed for blocking matches the accessible void.
       BruteForceValidation validation;
-      validation.run(geometry, crystal, geometricProbe("probe-N2"), geometricProbe("probe-He"),
-                     settings);
+      validation.run(geometry, crystal, geometricProbe("probe-N2"),
+                     reachabilityProbe(geometricProbe("probe-N2")), settings);
 
       std::size_t disagreements = validation.numberOfDisagreements();
       std::cout << validation.checks.size() - disagreements << " of " << validation.checks.size()
@@ -1728,10 +1887,8 @@ void CommandLine::run(int argc, char *argv[])
 
     if (state.test(CommandLine::State::EnergyGrid))
     {
-      HDF5Writer h5File(
-          std::format("{}_{}_{}.h5", framework.name,
-                      (order == ForceFieldSettings::InterpolationScheme::Tricubic) ? "Tricubic" : "Triquintic",
-                      (gridType == ForceFieldSettings::InterpolationGridType::LennardJones) ? "LennardJones" : "Ewald"));
+      // the indices before the output file: opening it truncates a file of that name, which a refused index left
+      // empty
       for (std::size_t pseudoAtomIdx : pseudoAtomsGrid)
       {
         if (pseudoAtomIdx >= forceField->pseudoAtoms.size())
@@ -1739,6 +1896,28 @@ void CommandLine::run(int argc, char *argv[])
           throw std::runtime_error(std::format("-e: pseudo-atom index {} is out of range (the force field has {})\n",
                                                pseudoAtomIdx, forceField->pseudoAtoms.size()));
         }
+      }
+      HDF5Writer h5File(
+          std::format("{}_{}_{}.h5", framework.name,
+                      (order == ForceFieldSettings::InterpolationScheme::Tricubic) ? "Tricubic" : "Triquintic",
+                      (gridType == ForceFieldSettings::InterpolationGridType::LennardJones) ? "LennardJones" : "Ewald"));
+      // the automatic cut-offs and the Ewald alpha follow from the box, as in a simulation of this framework: the
+      // number of unit cells is the one the input reader takes, enough for the minimum-image convention of the cut-offs
+      // that are given (the framework of the analyses is a single unit cell, whose half width shrank an automatic
+      // cut-off next to a given one)
+      const double givenCutOff =
+          std::max({forceField->cutOffFrameworkVDWAutomatic ? 0.0 : forceField->cutOffFrameworkVDW,
+                    forceField->cutOffMoleculeVDWAutomatic ? 0.0 : forceField->cutOffMoleculeVDW,
+                    forceField->useCharge && !forceField->cutOffCoulombAutomatic ? forceField->cutOffCoulomb : 0.0});
+      int3 systemCells = framework.simulationBox.smallestNumberOfUnitCellsForMinimumImagesConvention(givenCutOff);
+      systemCells.x = std::max(systemCells.x, std::int32_t{1});
+      systemCells.y = std::max(systemCells.y, std::int32_t{1});
+      systemCells.z = std::max(systemCells.z, std::int32_t{1});
+      const auto systemBox = framework.simulationBox.scaled(systemCells);
+      forceField->initializeAutomaticCutOff(systemBox);
+      forceField->initializeEwaldParameters(systemBox);
+      for (std::size_t pseudoAtomIdx : pseudoAtomsGrid)
+      {
         InterpolationEnergyGrid grid(framework.simulationBox, double3{},
                                      gridSize, order);
         std::ostream nullStream{nullptr};

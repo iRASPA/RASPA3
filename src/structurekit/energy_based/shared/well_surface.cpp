@@ -4,6 +4,8 @@ module energy_shared_well_surface;
 
 import std;
 
+import finite_value;
+
 import uint3;
 import int3;
 import grid_connected_components;
@@ -387,12 +389,94 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
     if (l2 < l3) std::swap(l2, l3);
   };
 
-  const double minSpacing = std::min({unitCell.lengthA / static_cast<double>(nx),
-                                      unitCell.lengthB / static_cast<double>(ny),
-                                      unitCell.lengthC / static_cast<double>(nz)});
+  // The neighbourhood is a ball of 4 Å in Cartesian distance, whatever the grid. Its reach along each grid
+  // axis is set by the perpendicular width of the cell (a ball of radius r spans r / w_a in fractions of a),
+  // not by the edge length, and it is not capped at a number of voxels: a box capped so is anisotropic on a
+  // grid whose spacings differ, and flattens a 2-D midplane into what looks like a 1-D file. The ridge voxels
+  // are binned in blocks at least that reach wide, so that each looks only at the 27 blocks around its own.
+  // On a fine grid the sample is thinned by a hash of the voxel index, which is isotropic: a stride on the
+  // lattice is not, and misses most of a one-voxel-thick inclined sheet.
   constexpr double neighbourhood = 4.0;
   constexpr double neighbourhoodSquared = neighbourhood * neighbourhood;
-  const int lim = std::min(8, std::max(1, static_cast<int>(std::ceil(neighbourhood / std::max(minSpacing, 1.0e-6)))));
+  const double3 widths = unitCell.perpendicularWidths();
+  auto reachAlong = [](double width, int n) -> int
+  {
+    const double spacing = width / static_cast<double>(n);
+    if (!isFiniteValue(spacing) || !(spacing > 1.0e-6)) return n;
+    return static_cast<int>(std::clamp(std::ceil(neighbourhood / spacing), 1.0, static_cast<double>(n)));
+  };
+  const int limX = reachAlong(widths.x, nx);
+  const int limY = reachAlong(widths.y, ny);
+  const int limZ = reachAlong(widths.z, nz);
+  const int blocksX = std::max(1, nx / limX);
+  const int blocksY = std::max(1, ny / limY);
+  const int blocksZ = std::max(1, nz / limZ);
+  const std::size_t numberOfBlocks =
+      static_cast<std::size_t>(blocksX) * static_cast<std::size_t>(blocksY) * static_cast<std::size_t>(blocksZ);
+  // (block widths along an axis are n / blocks rounded either way, never below the reach)
+  auto blockAlong = [](int i, int blocks, int n) -> int
+  { return static_cast<int>(static_cast<std::int64_t>(i) * blocks / n); };
+  auto blockIndex = [&](int bx, int by, int bz) -> std::size_t
+  {
+    return (static_cast<std::size_t>(bz) * static_cast<std::size_t>(blocksY) + static_cast<std::size_t>(by)) *
+               static_cast<std::size_t>(blocksX) +
+           static_cast<std::size_t>(bx);
+  };
+  auto blockOf = [&](int x, int y, int z) -> std::size_t
+  { return blockIndex(blockAlong(x, blocksX, nx), blockAlong(y, blocksY, ny), blockAlong(z, blocksZ, nz)); };
+
+  // a 4 Å disc of a sheet one voxel thick holds about pi r^2 / v^(2/3) voxels; beyond about a thousand the
+  // gyration tensor is no better resolved, and the search no longer cheap
+  const double cellVoxelVolume =
+      unitCell.volume / (static_cast<double>(nx) * static_cast<double>(ny) * static_cast<double>(nz));
+  const double sheetVoxels =
+      std::numbers::pi * neighbourhoodSquared / std::max(std::cbrt(cellVoxelVolume * cellVoxelVolume), 1.0e-12);
+  const std::uint64_t thinning =
+      isFiniteValue(sheetVoxels)
+          ? static_cast<std::uint64_t>(std::clamp(std::floor(sheetVoxels / 1024.0), 1.0, 1.0e6))
+          : std::uint64_t{1};
+  auto sampled = [thinning](std::size_t voxel) -> bool
+  {
+    if (thinning == 1) return true;
+    std::uint64_t h = static_cast<std::uint64_t>(voxel) * 0x9E3779B97F4A7C15ull;
+    h ^= h >> 31;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 29;
+    return h % thinning == 0;
+  };
+
+  std::vector<std::size_t> blockStart(numberOfBlocks + 1, 0);
+  for (std::size_t s = 0; s < nFilament; ++s)
+  {
+    if (!ridge[s] || !sampled(filamentIndex[s])) continue;
+    int ix, iy, iz;
+    decode(filamentIndex[s], ix, iy, iz);
+    ++blockStart[blockOf(ix, iy, iz) + 1];
+  }
+  for (std::size_t b = 0; b < numberOfBlocks; ++b) blockStart[b + 1] += blockStart[b];
+  std::vector<std::uint32_t> blockMembers(blockStart[numberOfBlocks]);
+  {
+    std::vector<std::size_t> fill(blockStart.begin(), blockStart.end() - 1);
+    for (std::size_t s = 0; s < nFilament; ++s)
+    {
+      if (!ridge[s] || !sampled(filamentIndex[s])) continue;
+      int ix, iy, iz;
+      decode(filamentIndex[s], ix, iy, iz);
+      blockMembers[fill[blockOf(ix, iy, iz)]++] = static_cast<std::uint32_t>(s);
+    }
+  }
+  // the blocks next to one along an axis, each once even where the axis has fewer than three
+  auto neighbourBlocks = [](int b, int count) -> std::vector<int>
+  {
+    if (count <= 3)
+    {
+      std::vector<int> all(static_cast<std::size_t>(count));
+      std::iota(all.begin(), all.end(), 0);
+      return all;
+    }
+    return {(b + count - 1) % count, b, (b + 1) % count};
+  };
+
   std::vector<std::uint8_t> ridgePlanar(nFilament, 0);
   std::vector<double3> tangent(nFilament);
   std::vector<double3> planeNormal(nFilament);
@@ -403,18 +487,20 @@ void assignFilamentPacking(WellSurface &result, const WellField &field, const Un
     decode(filamentIndex[s], ix, iy, iz);
     std::vector<double3> local;
     local.reserve(64);
-    for (int dz = -lim; dz <= lim; ++dz)
+    for (int cz : neighbourBlocks(blockAlong(iz, blocksZ, nz), blocksZ))
     {
-      for (int dy = -lim; dy <= lim; ++dy)
+      for (int cy : neighbourBlocks(blockAlong(iy, blocksY, ny), blocksY))
       {
-        for (int dx = -lim; dx <= lim; ++dx)
+        for (int cx : neighbourBlocks(blockAlong(ix, blocksX, nx), blocksX))
         {
-          std::size_t nb = linear(wrap(ix + dx, nx), wrap(iy + dy, ny), wrap(iz + dz, nz));
-          std::uint32_t other = slotOf[nb];
-          if (other == std::numeric_limits<std::uint32_t>::max() || !ridge[other]) continue;
-          double3 dr = unitCell.applyPeriodicBoundaryConditions(cartesian[other] - cartesian[s]);
-          if (double3::dot(dr, dr) > neighbourhoodSquared) continue;
-          local.push_back(dr);
+          const std::size_t block = blockIndex(cx, cy, cz);
+          for (std::size_t m = blockStart[block]; m < blockStart[block + 1]; ++m)
+          {
+            const std::uint32_t other = blockMembers[m];
+            double3 dr = unitCell.applyPeriodicBoundaryConditions(cartesian[other] - cartesian[s]);
+            if (double3::dot(dr, dr) > neighbourhoodSquared) continue;
+            local.push_back(dr);
+          }
         }
       }
     }
@@ -1007,7 +1093,7 @@ WellSurface wellSurfaceOfField(const Crystal &framework, const PairInteractions 
                   double3::cross(nearestImageEdge(framework.unitCell.cell, corners[i], corners[i + 1]),
                                  nearestImageEdge(framework.unitCell.cell, corners[i], corners[i + 2]))
                       .length();
-    if (!(std::isfinite(area) && area < largestPlausible))
+    if (!(isFiniteValue(area) && area < largestPlausible))
     {
       ++result.numberOfRejectedTriangles;
       continue;

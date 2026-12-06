@@ -31,6 +31,7 @@ import mc_moves;
 import mc_moves_cputime;
 import mc_moves_statistics;
 import mc_moves_parallel_tempering_swap;
+import system_preparation;
 import json;
 import isotherm_bet;
 import nitrogen_bet_setup;
@@ -57,7 +58,8 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   if (system.propertyDensityGrid.has_value())
   {
     system.propertyDensityGrid->writeOutput(replicaId, system.simulationBox, system.forceField, system.framework,
-                                            system.components, cycle);
+                                            system.components, cycle,
+                                            system.spanOfFrameworkAtoms());
   }
   if (system.averageEnergyHistogram.has_value())
   {
@@ -71,6 +73,11 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   {
     system.propertyMoleculeProperties->writeOutput(replicaId, system.components, cycle);
   }
+  // (sampled with the other properties of the replica, and written by the parallel-tempering driver only)
+  if (system.propertyEndToEndACF.has_value())
+  {
+    system.propertyEndToEndACF->writeOutput(replicaId, system.components, cycle);
+  }
   if (system.propertyMoleculeShape.has_value())
   {
     system.propertyMoleculeShape->writeOutput(replicaId, system.components, cycle);
@@ -78,6 +85,11 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   if (system.propertyMoleculeBackbone.has_value())
   {
     system.propertyMoleculeBackbone->writeOutput(replicaId, system.components, cycle);
+  }
+  // sampled every cycle (System::sampleProperties) as in MonteCarlo, which writes it in writeSampledPropertiesMC
+  if (system.propertyMSD.has_value())
+  {
+    system.propertyMSD->writeOutput(replicaId, system.components, cycle);
   }
 }
 
@@ -89,9 +101,7 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
 // 'reweightsBeyondTheSample': a single state point that is reweighted to another temperature or pressure. Only a
 // single state point whose results are written at that very state point needs no reduced potential at all.
 static void validateReweightingTemplate(const System& system, std::span<const double> temperatures,
-                                        std::size_t numberOfPressures,
-                                        std::span<const double> reweightingTemperatures,
-                                        bool reweightsBeyondTheSample = false)
+                                        std::size_t numberOfPressures, bool reweightsBeyondTheSample = false)
 {
   if (system.components.empty())
   {
@@ -186,6 +196,18 @@ static void validateReweightingTemplate(const System& system, std::span<const do
       }
     }
   }
+  // A fractional molecule pinned at a lambda (thermodynamic integration) is never decoupled, and a sample is
+  // taken at lambda = 0 only: the run ended without one.
+  for (const Component& component : system.components)
+  {
+    if (component.fixedLambdaBin.has_value())
+    {
+      throw std::runtime_error(std::format(
+          "[ReweightedHistogram]: component '{}' has a fixed lambda ('LambdaBinIndex', 'ThermodynamicIntegration'); "
+          "the (N, U) samples are taken with the fractional molecules decoupled, which a pinned one never is\n",
+          component.name));
+    }
+  }
   for (const VDWParameters& parameter : system.forceField.data)
   {
     if (parameter.type == VDWParameters::Type::FeynmannHibbs)
@@ -232,36 +254,9 @@ static void validateReweightingTemplate(const System& system, std::span<const do
         component.name));
   }
 
-  // One temperature throughout (the sampled ones and the reweighted ones) leaves the intramolecular partition
-  // function a constant factor of the activity. Across temperatures it is not: a flexible molecule is inserted
-  // with its conformation from the intramolecular Boltzmann distribution, so a replica samples the activity
-  // beta f / Z_intra(beta), and the reduced potential, which has beta f only, is wrong by N ln Z_intra(beta)
-  // between temperatures (the temperature swaps are refused for the same reason). A given ideal-gas Rosenbluth
-  // weight is that partition function at one temperature.
-  std::vector<double> allTemperatures(temperatures.begin(), temperatures.end());
-  allTemperatures.insert(allTemperatures.end(), reweightingTemperatures.begin(), reweightingTemperatures.end());
-  const bool severalTemperatures =
-      std::ranges::any_of(allTemperatures, [&](double T) { return T != allTemperatures.front(); });
-  if (severalTemperatures)
-  {
-    const bool flexible = !component.rigid && component.atoms.size() > 1uz;
-    if (flexible)
-    {
-      throw std::runtime_error(std::format(
-          "[ReweightedHistogram]: the flexible molecule '{}' can only be reweighted at a single temperature: the "
-          "activity it is sampled at contains its intramolecular partition function Z_intra(beta), which the "
-          "reweighting between temperatures does not know; use one temperature in 'ExternalTemperatures' and "
-          "'ReweightingTemperatures'\n",
-          component.name));
-    }
-    if (component.idealGasRosenbluthWeight.has_value() && component.idealGasRosenbluthWeight.value() != 1.0)
-    {
-      throw std::runtime_error(std::format(
-          "[ReweightedHistogram]: an 'IdealGasRosenbluthWeight' on '{}' is the intramolecular partition function "
-          "at one temperature; it can not be reweighted across a temperature ladder\n",
-          component.name));
-    }
-  }
+  // (A flexible adsorbate across temperatures: the activity it is sampled at contains its intramolecular
+  // configuration integral q(beta), which 'Preparation::prepareIdealGasReferences' computes for the sampled and the
+  // reweighted temperatures when the replicas are made.)
 }
 
 // The numbers of the run itself, for the input reader and the programmatic constructor alike: the block count
@@ -364,9 +359,7 @@ ReweightedHistogram::ReweightedHistogram(InputReader& reader)
     temperatures.push_back(templateSystem.temperature);
   }
   // an automatic pressure ladder ('ExternalPressures': 'auto') is a ladder of several pressures
-  validateReweightingTemplate(templateSystem, temperatures, autoExternalPressures ? 2uz : pressures.size(),
-                              reweightingTemperatures.empty() ? std::span<const double>(temperatures)
-                                                              : std::span<const double>(reweightingTemperatures));
+  validateReweightingTemplate(templateSystem, temperatures, autoExternalPressures ? 2uz : pressures.size());
 
   if (autoExternalPressures || autoReweightingPressureRange || autoMacroStateMaximum)
   {
@@ -462,8 +455,7 @@ ReweightedHistogram::ReweightedHistogram(System templateSystem, std::vector<doub
   const bool reweightsBeyondTheSample =
       std::ranges::any_of(reweightingTemperatures, [&](double T) { return T != temperatures.front(); }) ||
       reweightingPressureRange.first != pressures.front() || reweightingPressureRange.second != pressures.front();
-  validateReweightingTemplate(templateSystem, temperatures, pressures.size(), reweightingTemperatures,
-                              reweightsBeyondTheSample);
+  validateReweightingTemplate(templateSystem, temperatures, pressures.size(), reweightsBeyondTheSample);
 
   validateReweightingRun(numberOfBlocks, temperatures, pressures, reweightingTemperatures, reweightingPressureRange);
 
@@ -505,14 +497,17 @@ void ReweightedHistogram::initializeReplicas(System templateSystem)
       // the log partition functions given as species, at the replica temperature
       for (Component& component : system.components) component.updateLnPartitionFunction(T);
 
-      // the CBMC ideal-gas conformation reservoirs are Boltzmann samples at the system temperature,
-      // and so is the recoil-growth openness reference (a no-op when recoil growth is off)
-      system.buildConformationReservoirs();
-      system.buildRecoilReferenceConformations();
-
       randoms.emplace_back(random.seed + replicaId + 1);
     }
   }
+
+  // What belongs to the temperature of each replica, and of each temperature that is reweighted to: a flexible
+  // molecule is sampled at the activity beta f / q(beta), with q its intramolecular configuration integral (see
+  // 'Preparation::idealGasReferences'). The reduced potentials and the configuration swaps need it across
+  // temperatures. With it, the conformations of the isolated molecules at the temperature of each replica.
+  reweightingLogNormalization = Preparation::prepareReplicas(
+      systems, {.ladderTemperatures = temperatures,
+                .otherTemperatures = reweightingTemperatures})[systems.front().tmmcComponent()];
 
   reweightingSamples.resize(numberOfReplicas);
   for (std::vector<Sample>& samples : reweightingSamples)
@@ -546,6 +541,8 @@ void ReweightedHistogram::setup()
 
   for (System& system : systems)
   {
+    if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))
+      throw std::runtime_error(std::format("ReweightedHistogram: {}\n", reason.value()));
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
     system.refusePolarizationWithMobileFramework("The reweighted-histogram driver");
@@ -657,12 +654,24 @@ void ReweightedHistogram::setup()
   }
 
   // interpolation grids are computed once and shared (copied) between the replicas
+  // (with gradients when a gradient-based move is on: the default polynomial scheme has none, and the hybrid
+  // and smart Monte Carlo moves ran without the forces of the framework)
+  for (System& system : systems) system.upgradeInterpolationSchemeForGradientMoves();
   systems.front().createExternalFieldInterpolationGrid(stream, 0);
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
   {
-    systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
-    systems[replicaId].interpolationGrids = systems.front().interpolationGrids;
+    // (a replica whose temperature-dependent potential differs from that of the first builds its own)
+    if (systems[replicaId].canShareInterpolationGridsWith(systems.front()))
+    {
+      systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
+      systems[replicaId].interpolationGrids = systems.front().interpolationGrids;
+    }
+    else
+    {
+      systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
+      systems[replicaId].createFrameworkInterpolationGrids(stream);
+    }
   }
 
   if (!resumedFromBinaryRestart && autoExternalPressures && numberOfPressures >= 3uz &&
@@ -962,9 +971,36 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
     std::flush(stream);
   }
 
+  // the stage wall time is added up to every checkpoint the barrier completion writes, so that a mid-stage or
+  // shutdown restart file holds the time spent so far (it was only added once the stage loop had returned)
+  std::chrono::steady_clock::time_point stageTimeMark = t1;
+  auto accumulateStageTime = [this, stage, &stageTimeMark]() noexcept
+  {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    switch (stage)
+    {
+      case SimulationStage::PreInitialization:
+        totalPreInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Initialization:
+        totalInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Equilibration:
+        totalEquilibrationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Production:
+        totalProductionSimulationTime += (now - stageTimeMark);
+        break;
+      default:
+        break;
+    }
+    totalSimulationTime += (now - stageTimeMark);
+    stageTimeMark = now;
+  };
+
   // one worker thread per replica; the barrier completion performs the swap sweeps and writes the
   // periodic binary restart file (all worker threads are parked, so the state is consistent)
-  auto onAllArrived = [this, stage, numberOfCycles]() noexcept
+  auto onAllArrived = [this, &accumulateStageTime, stage, numberOfCycles]() noexcept
   {
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
     if (parallelTemperingSwapEvery != 0uz && completedCycles % parallelTemperingSwapEvery == 0uz)
@@ -977,6 +1013,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
         (completedCycles % writeBinaryRestartEvery == 0uz || completedCycles == numberOfCycles);
     if (binaryRestartDue || stopRequested)
     {
+      accumulateStageTime();
       writeBinaryRestartFile(completedCycles);
     }
     // all worker threads are parked on this barrier, so the checkpoint just written is a
@@ -1052,8 +1089,15 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
                   system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
                   freshPressureTime = std::chrono::steady_clock::now() - start;
                 }
-                // (the pressure is sampled in the cycles its tensor was computed for)
-                system.sampleProperties(replicaId, estimation.currentBin, cycle, false, freshPressure.has_value());
+                system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
+                // The pressure is sampled on the schedule, whose cycles the tensor is computed for. The tensor
+                // recomputed after an accepted swap is not a sample: taken as one, the pressure average held an
+                // extra sample for every accepted swap and none for a rejected one, a selection of the
+                // configurations by the outcome of the swap.
+                const bool scheduledPressureSample = cycle % 10uz == 0uz || cycle % printEvery == 0uz;
+                system.sampleProperties(replicaId, estimation.currentBin, cycle, false, scheduledPressureSample);
+                // the force-based RDF needs the full gradients, which the moves leave out: sampled as in MonteCarlo
+                if (system.forceBasedRDFSampleDue(cycle)) system.sampleForceBasedRDFWithFullGradients(cycle, estimation.currentBin);
 
                 // the raw (N, U) reweighting sample of this replica: the molecule count of the
                 // single adsorbate component and the potential energy, tagged with the block.
@@ -1108,8 +1152,6 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
                 if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
                 {
                   const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
-
-                  system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
                   system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
                 }
               }
@@ -1193,25 +1235,7 @@ void ReweightedHistogram::runStage(SimulationStage stage, std::size_t numberOfCy
 
   absoluteCycleOffset += numberOfCycles;
 
-  std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
-  switch (stage)
-  {
-    case SimulationStage::PreInitialization:
-      totalPreInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Initialization:
-      totalInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Equilibration:
-      totalEquilibrationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Production:
-      totalProductionSimulationTime += (t2 - t1);
-      break;
-    default:
-      break;
-  }
-  totalSimulationTime += (t2 - t1);
+  accumulateStageTime();
 }
 
 void ReweightedHistogram::output()
@@ -1460,6 +1484,34 @@ void ReweightedHistogram::performReweightingAnalysis()
     stateBeta[stateId] = system.beta;
     stateLogBetaFugacity[stateId] = std::log(system.beta * fugacity);
   }
+  // A flexible adsorbate on a temperature ladder is sampled at the activity beta f e^{-L(beta)}, with L the ln of
+  // what its insertions divide beta f by ('Component::logInsertionNormalization'): the sample (N, U) has the
+  // weight -N L(beta) next to N ln(beta f), at a replica and at a state point that is reweighted to (there L is
+  // the ln of the intramolecular configuration integral). At the temperature of a replica it is the normalization
+  // of that replica, which holds the weight the replica was run with. Zero where no reference is needed.
+  std::map<double, double> logNormalizationOfBeta;
+  for (std::size_t i = 0; i < reweightingTemperatures.size() && i < reweightingLogNormalization.size(); ++i)
+  {
+    logNormalizationOfBeta[1.0 / (Units::KB * reweightingTemperatures[i])] = reweightingLogNormalization[i];
+  }
+  for (const System& system : systems)
+  {
+    logNormalizationOfBeta[system.beta] =
+        system.components[system.tmmcComponent()].logInsertionNormalization.value_or(0.0);
+  }
+  auto logNormalizationAt = [&](double beta)
+  {
+    // (the nearest key within a rounding: a beta computed again as 1 / (k_B T) need not have the bits of the
+    // one stored, and an exact lookup that misses returned zero without a word)
+    auto it = logNormalizationOfBeta.lower_bound(beta);
+    if (it != logNormalizationOfBeta.begin() &&
+        (it == logNormalizationOfBeta.end() || beta - std::prev(it)->first < it->first - beta))
+    {
+      --it;
+    }
+    if (it == logNormalizationOfBeta.end()) return 0.0;
+    return std::abs(it->first - beta) <= 1.0e-12 * std::abs(beta) ? it->second : 0.0;
+  };
 
   // bin the pooled samples over (N, energy bin); the mean energy of the samples inside a bin is
   // used in the reduced potentials, which removes the leading-order binning error
@@ -1527,7 +1579,8 @@ void ReweightedHistogram::performReweightingAnalysis()
     {
       reducedPotential[binId * numberOfReplicas + stateId] =
           stateBeta[stateId] * binMeanEnergy[binId] -
-          static_cast<double>(binMoleculeCount[binId]) * stateLogBetaFugacity[stateId];
+          static_cast<double>(binMoleculeCount[binId]) *
+              (stateLogBetaFugacity[stateId] - logNormalizationAt(stateBeta[stateId]));
     }
   }
 
@@ -1544,6 +1597,12 @@ void ReweightedHistogram::performReweightingAnalysis()
   // barrier neither crosses, converge on g_1 = -(N_1 / 2) ln(f_1 / f_0), each credited with a share of the
   // samples of the other that is far above any threshold: a condensation step at sqrt(f_0 f_1) was reported as
   // converged, whatever the free energy of the condensed phase.
+  //
+  // Two states at one temperature are linked by a molecule count both of them sampled, whatever the energies: their
+  // reduced potentials differ by -N ln(f_i / f_j) only, the energy drops out of the WHAM equations of the pair, and
+  // both draw U at that N from one conditional distribution. Asked for a shared energy bin as well (512 of them,
+  // against the few samples of a count in the tail where two pressures overlap), the neighbours of an isothermal
+  // pressure ladder were reported as disconnected, and with them the blocks, which have 1/B of the samples each.
   auto statesAreConnected = [&](const std::vector<double>& logStateCounts,
                                 const std::vector<double>& logDensityOfStates,
                                 std::optional<std::size_t> block) -> bool
@@ -1584,6 +1643,18 @@ void ReweightedHistogram::performReweightingAnalysis()
         parent[find(stateId)] = find(first.value());
       }
     }
+    std::map<std::pair<std::uint32_t, double>, std::size_t> firstOfMoleculeCount;  // by (N, beta)
+    for (std::size_t binId = 0; binId < numberOfBins; ++binId)
+    {
+      if (logDensityOfStates[binId] <= logZeroThreshold) continue;
+      for (std::size_t stateId = 0; stateId < numberOfReplicas; ++stateId)
+      {
+        if (logStateCounts[stateId] <= logZeroThreshold || !sampled(binId, stateId)) continue;
+        const auto [it, inserted] =
+            firstOfMoleculeCount.try_emplace(std::make_pair(binMoleculeCount[binId], stateBeta[stateId]), stateId);
+        if (!inserted) parent[find(stateId)] = find(it->second);
+      }
+    }
     std::optional<std::size_t> root;
     for (std::size_t stateId = 0; stateId < numberOfReplicas; ++stateId)
     {
@@ -1618,6 +1689,7 @@ void ReweightedHistogram::performReweightingAnalysis()
   {
     const double tolerance = whamTolerance;
     std::vector<double> updatedFreeEnergies(numberOfReplicas);
+    std::vector<bool> takesPart(numberOfReplicas, true);
     logDensityOfStates.assign(numberOfBins, logZero);
     std::size_t referenceState = 0uz;
     while (referenceState < numberOfReplicas && logStateCounts[referenceState] <= logZeroThreshold) ++referenceState;
@@ -1679,7 +1751,8 @@ void ReweightedHistogram::performReweightingAnalysis()
           largest = std::max(largest,
                              logDensityOfStates[binId] - reducedPotential[binId * numberOfReplicas + stateId]);
         }
-        if (largest <= logZeroThreshold)
+        takesPart[stateId] = largest > logZeroThreshold;
+        if (!takesPart[stateId])
         {
           updatedFreeEnergies[stateId] = 0.0;
           continue;
@@ -1697,7 +1770,7 @@ void ReweightedHistogram::performReweightingAnalysis()
       residual = 0.0;
       for (std::size_t stateId = 0; stateId < numberOfReplicas; ++stateId)
       {
-        updatedFreeEnergies[stateId] -= gauge;
+        if (takesPart[stateId]) updatedFreeEnergies[stateId] -= gauge;  // the others stay at zero
         if (logStateCounts[stateId] <= logZeroThreshold) continue;  // an unsampled state does not take part
         residual = std::max(residual, std::abs(updatedFreeEnergies[stateId] - freeEnergies[stateId]));
       }
@@ -1726,19 +1799,46 @@ void ReweightedHistogram::performReweightingAnalysis()
   // for a flexible one a number the component has to carry ('idealGasEnergy'). Without it the heat is too low by
   // <U_IG>, as the enthalpy of adsorption of a Monte Carlo run is; that was written out without a word.
   const Component& heatComponent = systems.front().components[systems.front().tmmcComponent()];
-  const double idealGasEnergyOfAdsorbate = heatComponent.idealGasEnergy.value_or(0.0);
+  // (and the energy a finite-cutoff charge method gives the molecule in isolation, which the sampled energy U holds
+  // for every molecule: of the ideal gas too, and no part of the heat. Exact for a molecule of one conformation.)
+  const double isolatedChargeEnergyOfAdsorbate =
+      -systems.front().logIsolatedChargeWeightOfRigidComponent(systems.front().tmmcComponent()) / systems.front().beta;
+  // <U_IG> of a flexible molecule depends on the temperature: at a reweighting temperature it is the one of the
+  // replica at that temperature ('IdealGasEnergy' per temperature of the ladder), and none at a temperature that
+  // no replica has (one number was used at every temperature). That of a rigid molecule is a constant.
+  const bool flexibleHeatComponent = !heatComponent.rigid && heatComponent.atoms.size() > 1uz;
+  std::map<double, double> idealGasEnergyOfBeta;
+  for (const System& system : systems)
+  {
+    const Component& component = system.components[system.tmmcComponent()];
+    if (component.idealGasEnergy.has_value()) idealGasEnergyOfBeta[system.beta] = component.idealGasEnergy.value();
+  }
+  auto idealGasEnergyAt = [&](double beta) -> std::optional<double>
+  {
+    if (!flexibleHeatComponent) return heatComponent.idealGasEnergy.value_or(0.0);
+    for (const auto& [replicaBeta, energy] : idealGasEnergyOfBeta)
+    {
+      // (within a rounding: a beta computed again as 1 / (k_B T) need not have the bits of the one stored)
+      if (std::abs(replicaBeta - beta) <= 1.0e-12 * std::abs(beta)) return energy;
+    }
+    return std::nullopt;
+  };
+  auto lacksIdealGasEnergyAt = [&](double temperature)
+  { return !idealGasEnergyAt(1.0 / (Units::KB * temperature)).has_value(); };
   const bool isostericHeatLacksIdealGasEnergy =
-      !heatComponent.rigid && heatComponent.atoms.size() > 1uz && !heatComponent.idealGasEnergy.has_value();
+      (flexibleHeatComponent && !heatComponent.idealGasEnergy.has_value()) ||
+      std::ranges::any_of(reweightingTemperatures, lacksIdealGasEnergyAt);
   auto reweightIsostericHeat = [&](const std::vector<double>& logDensityOfStates, double beta,
                                    double logBetaFugacity) -> std::optional<double>
   {
+    const double logActivity = logBetaFugacity - logNormalizationAt(beta);
     double largest = logZero;
     std::vector<double> logWeights(numberOfBins, logZero);
     for (std::size_t binId = 0; binId < numberOfBins; ++binId)
     {
       if (logDensityOfStates[binId] <= logZeroThreshold) continue;
       logWeights[binId] = logDensityOfStates[binId] - beta * binMeanEnergy[binId] +
-                          static_cast<double>(binMoleculeCount[binId]) * logBetaFugacity;
+                          static_cast<double>(binMoleculeCount[binId]) * logActivity;
       largest = std::max(largest, logWeights[binId]);
     }
     if (largest <= logZeroThreshold) return std::nullopt;
@@ -1772,19 +1872,21 @@ void ReweightedHistogram::performReweightingAnalysis()
     if (!(varianceOfMolecules > 1e-8)) return std::nullopt;
 
     // q_st = -(Delta H) with the same ideal-gas reference as PropertyEnthalpy: kT + <U_IG> - cov(N, U) / var(N)
-    return 1.0 / beta + idealGasEnergyOfAdsorbate - covariance / varianceOfMolecules;
+    return 1.0 / beta + idealGasEnergyAt(beta).value_or(0.0) + isolatedChargeEnergyOfAdsorbate -
+           covariance / varianceOfMolecules;
   };
 
   auto reweight = [&](const std::vector<double>& logDensityOfStates, double beta,
                       double logBetaFugacity) -> std::pair<double, double>
   {
+    const double logActivity = logBetaFugacity - logNormalizationAt(beta);
     double largest = logZero;
     std::vector<double> logWeights(numberOfBins, logZero);
     for (std::size_t binId = 0; binId < numberOfBins; ++binId)
     {
       if (logDensityOfStates[binId] <= logZeroThreshold) continue;
       logWeights[binId] = logDensityOfStates[binId] - beta * binMeanEnergy[binId] +
-                          static_cast<double>(binMoleculeCount[binId]) * logBetaFugacity;
+                          static_cast<double>(binMoleculeCount[binId]) * logActivity;
       largest = std::max(largest, logWeights[binId]);
     }
     if (largest <= logZeroThreshold)
@@ -1839,6 +1941,23 @@ void ReweightedHistogram::performReweightingAnalysis()
              numberOfEnergyBins, Units::EnergyToKelvin * deltaEnergy);
   std::print(stream, "    WHAM iterations:         {} (residual {:.3e}, tolerance {:.3e}, max {})\n\n", iterations,
              residual, whamTolerance, whamMaximumIterations);
+  // A state point without a sample takes no part in the solution and is skipped by the overlap test: with a
+  // fractional molecule that is never decoupled at the higher pressures, the whole ladder was reweighted from the
+  // replicas that were left (from a single one the solve 'converges' in one iteration) without a word.
+  {
+    std::string unsampled;
+    for (std::size_t stateId = 0; stateId < numberOfReplicas; ++stateId)
+    {
+      if (logStateCounts[stateId] > logZeroThreshold) continue;
+      unsampled += std::format("{}{}", unsampled.empty() ? "" : ", ", stateId);
+    }
+    if (!unsampled.empty())
+    {
+      std::print(stream, "    WARNING: no (N, U) sample was collected at state point(s) {}; the results there are\n",
+                 unsampled);
+      std::print(stream, "             extrapolated from the other state points (see the effective sample sizes).\n\n");
+    }
+  }
   if (!convergence.connected)
   {
     std::print(stream, "    WARNING: the sampled state points fall apart into groups whose (N, U) histograms share no bin;\n");
@@ -2033,9 +2152,10 @@ void ReweightedHistogram::performReweightingAnalysis()
   if (isostericHeatLacksIdealGasEnergy)
   {
     std::print(stream,
-               "    WARNING: '{}' is flexible and has no ideal-gas energy: the reweighted isosteric heats are\n"
-               "             kT - cov(N, U) / var(N), to which the mean intramolecular energy of the ideal-gas\n"
-               "             molecule, <U_IG>, still has to be added\n\n",
+               "    WARNING: '{}' is flexible and has no ideal-gas energy at some or all reweighting temperatures\n"
+               "             (it has one only at the temperature of a replica that was given it): the reweighted\n"
+               "             isosteric heats there are kT - cov(N, U) / var(N), to which the mean intramolecular\n"
+               "             energy of the ideal-gas molecule, <U_IG>, still has to be added\n\n",
                heatComponent.name);
   }
 
@@ -2063,7 +2183,7 @@ void ReweightedHistogram::performReweightingAnalysis()
                "# column 12: isosteric heat [{}], kT - cov(N, U) / var(N) over the reweighted\n"
                "#            distribution; 'nan' where the loading is pinned and N does not fluctuate\n{}\n",
                reducedUnits ? "reduced energy units" : "kJ/mol",
-               isostericHeatLacksIdealGasEnergy
+               lacksIdealGasEnergyAt(targetTemperature)
                    ? "#            WARNING: the molecule is flexible and has no ideal-gas energy: the mean\n"
                      "#            intramolecular energy of the ideal-gas molecule, <U_IG>, still has to be added\n"
                    : "");
@@ -2348,6 +2468,7 @@ void ReweightedHistogram::performReweightingAnalysis()
     auto moleculeDistribution = [&](const std::vector<double>& logDOS, double beta,
                                     double logBetaFugacity) -> std::vector<double>
     {
+      const double logActivity = logBetaFugacity - logNormalizationAt(beta);
       std::vector<double> logProbability(maximumMoleculeCount + 1uz, logZero);
       for (std::size_t n = 0; n <= maximumMoleculeCount; ++n)
       {
@@ -2356,7 +2477,7 @@ void ReweightedHistogram::performReweightingAnalysis()
         {
           if (logDOS[binId] <= logZeroThreshold) continue;
           largest = std::max(largest, logDOS[binId] - beta * binMeanEnergy[binId] +
-                                          static_cast<double>(n) * logBetaFugacity);
+                                          static_cast<double>(n) * logActivity);
         }
         if (largest <= logZeroThreshold) continue;
         double sum = 0.0;
@@ -2364,7 +2485,7 @@ void ReweightedHistogram::performReweightingAnalysis()
         {
           if (logDOS[binId] <= logZeroThreshold) continue;
           sum += std::exp(logDOS[binId] - beta * binMeanEnergy[binId] +
-                          static_cast<double>(n) * logBetaFugacity - largest);
+                          static_cast<double>(n) * logActivity - largest);
         }
         logProbability[n] = largest + std::log(sum);
       }
@@ -2761,10 +2882,17 @@ void ReweightedHistogram::writeReplicaFinalReports(std::vector<RunningEnergy>& r
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
                                                               system.components, system.usesMBX()));
-    if (!(system.framework.has_value() && system.framework->rigid))
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
     }
+    // (sampled every cycle like the other averages, and written by the Monte Carlo driver: they were left out here)
+    std::print(
+        replicaStream, "{}",
+        system.averageEnthalpiesOfAdsorption.writeAveragesStatistics(system.swappableComponents, system.components));
+    std::print(
+        replicaStream, "{}",
+        system.averagePartialMolarProperties.writeAveragesStatistics(system.swappableComponents, system.components));
     std::print(replicaStream, "{}",
                system.averageLoadings.writeAveragesStatistics(
                    system.components, system.frameworkMass(),
@@ -2808,6 +2936,11 @@ void ReweightedHistogram::writeReplicaFinalReports(std::vector<RunningEnergy>& r
     replicaJsons[replicaId]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
+    // (as the text report of the driver and the JSON of the Monte Carlo driver)
+    replicaJsons[replicaId]["properties"]["averageEnthalpy"] =
+        system.averageEnthalpiesOfAdsorption.jsonAveragesStatistics(system.swappableComponents, system.components);
+    replicaJsons[replicaId]["properties"]["averagePartialMolarProperties"] =
+        system.averagePartialMolarProperties.jsonAveragesStatistics(system.swappableComponents, system.components);
 
     std::ofstream json(replicaJsonFileNames[replicaId]);
     json << replicaJsons[replicaId].dump(4);
@@ -2896,7 +3029,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Reweig
   archive << rh.totalReweightingAnalysisTime;
   archive << rh.totalSimulationTime;
 
-  // version 2: the BET auto-setup state (the scouts are not rerun on a restart)
+  // the BET auto-setup state (the scouts are not rerun on a restart)
   archive << rh.computeBET;
   archive << rh.autoExternalPressures;
   archive << rh.autoReweightingPressureRange;
@@ -2904,14 +3037,15 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Reweig
   archive << rh.nitrogenBETPressurePlan;
   archive << rh.nitrogenBETFillingCeiling;
 
-  // version 3: the JSON output of the run (its header, the pre-isotherm fit of the ladder and the initial
-  // conditions of the replicas), which a resumed run must not rebuild from its mid-run state
+  // the JSON output of the run (its header, the pre-isotherm fit of the ladder and the initial conditions of the
+  // replicas), which a resumed run must not rebuild from its mid-run state
   archive << rh.outputJson.dump();
   {
     std::vector<std::string> jsons;
     for (const nlohmann::json& json : rh.replicaJsons) jsons.push_back(json.dump());
     archive << jsons;
   }
+  archive << rh.reweightingLogNormalization;
 
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
@@ -2922,7 +3056,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > rh.versionNumber)
+  archive.preOfficialMerge = versionNumber == 3;
+  if (versionNumber > rh.versionNumber && !archive.preOfficialMerge)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'ReweightedHistogram' at line {} in file {}\n",
@@ -2984,25 +3119,20 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
   archive >> rh.totalReweightingAnalysisTime;
   archive >> rh.totalSimulationTime;
 
-  if (versionNumber >= 2)
-  {
-    archive >> rh.computeBET;
-    archive >> rh.autoExternalPressures;
-    archive >> rh.autoReweightingPressureRange;
-    archive >> rh.autoMacroStateMaximum;
-    archive >> rh.nitrogenBETPressurePlan;
-    archive >> rh.nitrogenBETFillingCeiling;
-  }
-  if (versionNumber >= 3)
-  {
-    std::string json;
-    archive >> json;
-    rh.outputJson = nlohmann::json::parse(json);
-    std::vector<std::string> jsons;
-    archive >> jsons;
-    rh.replicaJsons.clear();
-    for (const std::string& replicaJson : jsons) rh.replicaJsons.push_back(nlohmann::json::parse(replicaJson));
-  }
+  archive >> rh.computeBET;
+  archive >> rh.autoExternalPressures;
+  archive >> rh.autoReweightingPressureRange;
+  archive >> rh.autoMacroStateMaximum;
+  archive >> rh.nitrogenBETPressurePlan;
+  archive >> rh.nitrogenBETFillingCeiling;
+  std::string json;
+  archive >> json;
+  rh.outputJson = nlohmann::json::parse(json);
+  std::vector<std::string> jsons;
+  archive >> jsons;
+  rh.replicaJsons.clear();
+  for (const std::string& replicaJson : jsons) rh.replicaJsons.push_back(nlohmann::json::parse(replicaJson));
+  archive >> rh.reweightingLogNormalization;
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

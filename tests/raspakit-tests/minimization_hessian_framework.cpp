@@ -818,3 +818,82 @@ TEST(minimization_hessian_framework, rigid_framework_counted_in_the_layout_keeps
   }
   EXPECT_GT(largest, 0.0);
 }
+
+// The isotropic strain-strain block holds the van der Waals tail correction: C/V goes as exp(-3 epsilon), so 9 C/V.
+TEST(minimization_hessian_framework, tail_correction_in_the_isotropic_strain_blocks_matches_finite_difference)
+{
+  ForceField forceField({{"A", false, 12.0, 0.0, 0.0, 6, false}}, {{120.0, 3.4}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false, true, false);
+  ConnectivityTable connectivity(1);
+  Component component(forceField, "single-site", 100.0, 1.0e6, 0.1,
+                      {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)}, connectivity,
+                      Potentials::IntraMolecularPotentials{}, 0, 0);
+  component.rigid = false;
+  System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1.0e4, 1.0, {}, {component}, {}, {2}, 5);
+  ASSERT_NE(system.forceField(0, 0).tailCorrectionEnergy, 0.0);
+
+  const std::array<double3, 2> basePositions = {double3(6.0, 6.5, 7.0), double3(10.2, 8.1, 9.3)};
+  const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components);
+  ASSERT_EQ(layout.numDofs(), 6u);
+  std::array<std::size_t, 6> dofOf{};
+  for (std::size_t molecule = 0; molecule < 2; ++molecule)
+  {
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+      dofOf[*layout.flexibleAtomDof(molecule, 0, static_cast<MinimizationDofAxis>(axis))] = molecule * 3 + axis;
+    }
+  }
+  const auto apply = [&](double epsilon, std::optional<std::size_t> dof, double delta)
+  {
+    for (std::size_t i = 0; i < basePositions.size(); ++i)
+    {
+      double3 position = basePositions[i];
+      if (dof && dofOf[*dof] / 3 == i) (&position.x)[dofOf[*dof] % 3] += delta;
+      system.spanOfMoleculeAtoms()[system.moleculeData[i].atomIndex].position = std::exp(epsilon) * position;
+    }
+  };
+  expectIsotropicStrainBlocksMatchFiniteDifference(system, layout, apply);
+}
+
+// The reciprocal sums of a rigid charged framework are read from its stored structure factor: one left empty, or
+// built for another box, dropped or misaligned them. The derivatives build it for the current box.
+TEST(minimization_hessian_framework, rigid_framework_structure_factor_is_built_for_the_current_box)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
+  useSecondOrderTaylorShiftedLennardJones(forceField);
+  Framework framework = Framework::makeITQ29(forceField, int3(2, 2, 2));
+  Component co2 = Component::makeCO2(forceField, 0, true);
+  System system = System(forceField, std::nullopt, false, 300.0, 1e4, 1.0, {framework}, {co2}, {}, {1}, 5);
+  ASSERT_TRUE(system.framework->rigid);
+  system.moleculeData[0].centerOfMassPosition = double3(5.93355, 7.93355, 5.93355);
+  system.moleculeData[0].orientation =
+      simd_quatd::fromAxisAngle(0.4, double3(1.0, -2.0, 1.5) / std::sqrt(7.25)).normalized();
+  setRigidMoleculePositions(system, 0);
+  system.forceField.initializeEwaldParameters(system.simulationBox);
+  system.precomputeTotalRigidEnergy();
+  ASSERT_FALSE(system.fixedFrameworkStoredEik.empty());
+
+  const MinimizationDofLayout layout = buildMinimizationDofLayout(system.moleculeData, system.components);
+  const auto energyOf = [&](System& state)
+  {
+    GeneralizedHessian hessian(layout.numDofs(), 0);
+    DerivativeResults results{.gradient = {}, .hessian = hessian};
+    evaluateDerivatives(state, layout, DerivativeCapabilities{.energy = true}, results);
+    return results.energy;
+  };
+  System reference = system;
+  const double expected = energyOf(reference);
+
+  System empty = system;
+  empty.fixedFrameworkStoredEik.clear();
+  EXPECT_NEAR(energyOf(empty), expected, 1.0e-9 * std::max(1.0, std::abs(expected)));
+  EXPECT_FALSE(empty.fixedFrameworkStoredEik.empty());
+
+  // a store built for a larger box admits other wave vectors
+  System stale = system;
+  const SimulationBox box = stale.simulationBox;
+  stale.simulationBox = SimulationBox(1.2 * box.cell.ax, 1.2 * box.cell.by, 1.2 * box.cell.cz);
+  stale.precomputeTotalRigidEnergy();
+  stale.simulationBox = box;
+  EXPECT_NEAR(energyOf(stale), expected, 1.0e-9 * std::max(1.0, std::abs(expected)));
+}

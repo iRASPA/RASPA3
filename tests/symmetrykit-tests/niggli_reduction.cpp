@@ -123,3 +123,41 @@ TEST(NiggliReduction, InvariantUnderUnimodularBasisChange)
   EXPECT_NEAR(reducedPrimitive->first.beta(), reducedSkewed->first.beta(), 1.0e-9);
   EXPECT_NEAR(reducedPrimitive->first.gamma(), reducedSkewed->first.gamma(), 1.0e-9);
 }
+
+// A basis of long vectors that span a small volume (a reciprocal cell of the band path can be one): the reduced
+// cell that is returned is the cell of the basis that the returned matrix changes to. The comparisons were
+// normalized by (A B C)^(1/3) of the basis handed in, far above V^(2/3) here, which shrank the reduced metric to the
+// size of the tolerance, and the sign steps turned entries that count as zero negative without a change of basis.
+TEST(NiggliReduction, SkewedBasisReturnsTheCellOfItsChangeOfBasis)
+{
+  const std::array<double3x3, 2> bases{
+      double3x3(double3(154.58, 113.80, -12.64), double3(-340.42, -250.81, 27.68), double3(78.35, 57.75, -6.39)),
+      double3x3(double3(154.582, 113.797, -12.642), double3(-340.424, -250.806, 27.683),
+                double3(78.349, 57.752, -6.387))};
+  for (const double3x3& basis : bases)
+  {
+    SKSymmetryCell cell = SKSymmetryCell::createFromUnitCell(basis);
+    auto result = cell.computeReducedNiggliCellAndChangeOfBasisMatrix();
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(std::abs(result->second.determinant()), 1);
+
+    const double3x3 reducedBasis = basis * double3x3(result->second.transformation);
+    const SKSymmetryCell& reduced = result->first;
+    // the cell lengths and angles of the basis handed in resolve its metric to about 1e-16 of its size (1e5), and
+    // the reduction carries that error along
+    const double tolerance = 1.0e-6;
+    EXPECT_NEAR(reduced.a(), reducedBasis[0].length(), tolerance);
+    EXPECT_NEAR(reduced.b(), reducedBasis[1].length(), tolerance);
+    EXPECT_NEAR(reduced.c(), reducedBasis[2].length(), tolerance);
+    EXPECT_NEAR(reduced.a() * reduced.b() * std::cos(reduced.gamma()), double3::dot(reducedBasis[0], reducedBasis[1]),
+                tolerance);
+    EXPECT_NEAR(reduced.a() * reduced.c() * std::cos(reduced.beta()), double3::dot(reducedBasis[0], reducedBasis[2]),
+                tolerance);
+    EXPECT_NEAR(reduced.b() * reduced.c() * std::cos(reduced.alpha()), double3::dot(reducedBasis[1], reducedBasis[2]),
+                tolerance);
+    // reduced: ordered, and no vector is shortened by adding or subtracting another
+    EXPECT_LE(reducedBasis[0].length(), reducedBasis[1].length() + tolerance);
+    EXPECT_LE(reducedBasis[1].length(), reducedBasis[2].length() + tolerance);
+    EXPECT_LE(reducedBasis[2].length(), 10.0);
+  }
+}

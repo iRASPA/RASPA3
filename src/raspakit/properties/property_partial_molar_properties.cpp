@@ -10,6 +10,7 @@ import component;
 import units;
 import averages;
 import json;
+import property_block_average;
 
 std::string PropertyPartialMolarProperties::writeAveragesStatistics(std::vector<std::size_t> &swappableComponents,
                                                                     std::vector<Component> &components) const
@@ -35,7 +36,9 @@ std::string PropertyPartialMolarProperties::writeAveragesStatistics(std::vector<
       std::print(stream, "Component {} [{}]\n", index, components[index].name);
       std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
 
-      std::print(stream, "  Partial molar internal energy:\n");
+      // the potential energy is sampled (no ideal-gas thermal energy), and its fluctuation with N is the derivative
+      // at constant volume where the volume is fixed, at constant pressure where it fluctuates
+      std::print(stream, "  Partial molar potential energy (dU_pot/dN at constant T and {}):\n", variableVolume ? "P" : "V");
       for (std::size_t i = 0; i < numberOfBlocks; ++i)
       {
         PartialMolarPropertiesData average = averaged(i);
@@ -61,7 +64,13 @@ std::string PropertyPartialMolarProperties::writeAveragesStatistics(std::vector<
                    Units::EnergyToKJPerMol * properties.second.partialMolarEnergy[k]);
       }
 
-      std::print(stream, "  Partial molar volume:\n");
+      std::print(stream, "  Partial molar volume (dV/dN at constant T and P):\n");
+      if (!variableVolume)
+      {
+        // a fixed volume does not fluctuate with N: the covariance was the rounding of the volume
+        std::print(stream, "    undefined (the volume is fixed in this ensemble)\n\n");
+        continue;
+      }
       for (std::size_t i = 0; i < numberOfBlocks; ++i)
       {
         PartialMolarPropertiesData average = averaged(i);
@@ -136,6 +145,7 @@ nlohmann::json PropertyPartialMolarProperties::jsonAveragesStatistics(std::vecto
       status[components[index].name]["partialMolarEnergy"]["confidence"]["[kJ/mol]"] =
           Units::EnergyToKJPerMol * properties.second.partialMolarEnergy[k];
 
+      status[components[index].name]["partialMolarEnergy"]["constant"] = variableVolume ? "T,P" : "T,V";
       status[components[index].name]["partialMolarVolume"]["block"] = blockVolume;
       status[components[index].name]["partialMolarVolume"]["mean"]["[A^3]"] = properties.first.partialMolarVolume[k];
       status[components[index].name]["partialMolarVolume"]["confidence"]["[A^3]"] =
@@ -152,6 +162,11 @@ nlohmann::json PropertyPartialMolarProperties::jsonAveragesStatistics(std::vecto
           status[components[index].name][property]["mean"] = nullptr;
           status[components[index].name][property]["confidence"] = nullptr;
         }
+      }
+      if (!variableVolume)
+      {
+        // a fixed volume: no partial molar volume
+        status[components[index].name]["partialMolarVolume"] = nullptr;
       }
     }
   }
@@ -227,6 +242,41 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PartialMolar
   if (magicNumber != static_cast<std::uint64_t>(0x6f6b6179))
   {
     throw std::runtime_error(std::format("PartialMolarPropertiesTerms: Error in binary restart\n"));
+  }
+#endif
+
+  return archive;
+}
+
+Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const PropertyPartialMolarProperties &p)
+{
+  archive << static_cast<const BlockAverage<PartialMolarPropertiesTerms> &>(p);
+  archive << p.variableVolume;
+
+#if DEBUG_ARCHIVE
+  archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
+#endif
+
+  return archive;
+}
+
+Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyPartialMolarProperties &p)
+{
+  archive >> static_cast<BlockAverage<PartialMolarPropertiesTerms> &>(p);
+  if (archive.preOfficialMerge)
+  {
+    // Written as the base BlockAverage only. The enclosing System restores the ensemble.
+    p.variableVolume = false;
+    return archive;
+  }
+  archive >> p.variableVolume;
+
+#if DEBUG_ARCHIVE
+  std::uint64_t magicNumber;
+  archive >> magicNumber;
+  if (magicNumber != static_cast<std::uint64_t>(0x6f6b6179))
+  {
+    throw std::runtime_error(std::format("PropertyPartialMolarProperties: Error in binary restart\n"));
   }
 #endif
 

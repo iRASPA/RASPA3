@@ -138,8 +138,8 @@ void addMonomer(bblock::System& mbx, const Component& component, std::span<const
 {
   if (atoms.size() != component.atoms.size())
   {
-    throw std::runtime_error(std::format("[MBX]: component '{}' expects {} atoms per monomer, received {}",
-                                         component.name, component.atoms.size(), atoms.size()));
+    throw std::runtime_error("[MBX]: component '" + component.name + "' expects " + std::to_string(component.atoms.size()) +
+                             " atoms per monomer, received " + std::to_string(atoms.size()));
   }
 
   std::vector<double> coordinates(3 * atoms.size());
@@ -174,13 +174,13 @@ void addSystemMonomers(bblock::System& mbx, const System& system, const std::vec
     if (atomsPerMolecule == 0 && moleculeCount != 0)
     {
       throw std::runtime_error(
-          std::format("[MBX]: component '{}' has molecules but no atoms", components[componentId].name));
+          "[MBX]: component '" + components[componentId].name + "' has molecules but no atoms");
     }
     if (moleculeOffset > moleculeAtoms.size() ||
         (atomsPerMolecule != 0 && moleculeCount > (moleculeAtoms.size() - moleculeOffset) / atomsPerMolecule))
     {
       throw std::runtime_error(
-          std::format("[MBX]: molecule atom storage is too short for component '{}'", components[componentId].name));
+          "[MBX]: molecule atom storage is too short for component '" + components[componentId].name + "'");
     }
 
     for (std::size_t moleculeId = 0; moleculeId < moleculeCount; ++moleculeId)
@@ -195,7 +195,7 @@ void addSystemMonomers(bblock::System& mbx, const System& system, const std::vec
   if (moleculeOffset != moleculeAtoms.size())
   {
     throw std::runtime_error(
-        std::format("[MBX]: molecule atom storage has {} unaccounted atoms", moleculeAtoms.size() - moleculeOffset));
+        "[MBX]: molecule atom storage has " + std::to_string(moleculeAtoms.size() - moleculeOffset) + " unaccounted atoms");
   }
 }
 
@@ -372,7 +372,7 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
 void System::configureMBX(const std::string& path)
 {
   std::ifstream input(path, std::ios::binary);
-  if (!input) throw std::runtime_error(std::format("Could not open MBXSettingsFile '{}'", path));
+  if (!input) throw std::runtime_error("Could not open MBXSettingsFile '" + path + "'");
   std::ostringstream buffer;
   buffer << input.rdbuf();
   std::string settings = std::move(buffer).str();

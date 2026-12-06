@@ -393,7 +393,8 @@ DEVICE_FUNCTION void reduceMax(LOCAL float2* scratch, float2 value, uint lid, ui
 // ---------------------------------------------------------------------------------------------------------------
 // first half of the step
 // ---------------------------------------------------------------------------------------------------------------
-
+)KERNEL"
+R"KERNEL(
 // flexible atoms: v = scaleT v - dt/2 g / m, r += dt v (the atoms of rigid molecules are set by the molecules)
 KERNEL_GROUP_SIZE(ATOM_GROUP)
 void residentAtomsA(GLOBAL float4* RESTRICT positionHi, GLOBAL float4* RESTRICT positionLo,
@@ -629,7 +630,8 @@ void residentPack(GLOBAL const float4* RESTRICT positionHi, GLOBAL const float4*
   }
   reduceMax(scratch, displacement, LOCAL_ID(), ATOM_GROUP, partials, GROUP_ID());
 }
-
+)KERNEL"
+R"KERNEL(
 // ---------------------------------------------------------------------------------------------------------------
 // second half of the step
 // ---------------------------------------------------------------------------------------------------------------
@@ -735,6 +737,26 @@ void residentMoleculesB(GLOBAL const float4* RESTRICT velocityInHi, GLOBAL const
         velocity = df3Scale(velocity, propagator);
       }
       virial = dfMul(FLOAT2(mass.x, mass.y), df3Dot(velocity, velocity));
+    }
+    else
+    {
+      // The kinetic virial M |V|^2 of the centre of mass on a fixed-cell step as well: the next step may be a
+      // barostatted one, whose first half-kick of the cell takes it (left at zero it dropped the ideal-gas
+      // pressure from that kick).
+      DF3 centre = velocity;
+      if (info.w == 0u)
+      {
+        DF3 momentum;
+        momentum.x = momentum.y = momentum.z = dfOf(0.0f);
+        for (uint b = 0; b < info.y; ++b)
+        {
+          const uint atom = info.x + b;
+          const float4 am = atomMass[atom];
+          momentum = df3Add(momentum, df3Scale(df3Load(atomVelocityHi, atomVelocityLo, atom), FLOAT2(am.x, am.y)));
+        }
+        centre = df3KickScaled(df3Scale(momentum, invMass), dfOf(1.0f), factor, g);
+      }
+      virial = dfMul(FLOAT2(mass.x, mass.y), df3Dot(centre, centre));
     }
     df3Store(velocityOutHi, velocityOutLo, m, velocity, 0.0f);
     DF4 p = df4Load(momentumInHi, momentumInLo, m);

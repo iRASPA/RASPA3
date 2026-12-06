@@ -140,8 +140,14 @@ std::string InversionBendPotential::print() const
 // taken from, an angle near nought is resolved only to about 1.5e-8 rad: the gradient of a form written in chi came
 // in steps of that size about a planar centre and was nought within one of them, while the Hessian, which takes
 // the angle from its sine, was exact.
+// The three atoms of the reference plane on one line (c = 0, and e = 0 with it) span no plane: there is no
+// out-of-plane angle, which is taken as nought and without a gradient (it was 0 / 0, a NaN in the energy and in
+// every gradient and strain entry, or, clamped away, a centre reported at 90 degrees).
+static bool planeIsDefined(double c) { return c > 1.0e-20; }
+
 static double accurateChi(double e, double c, double rrab)
 {
+  if (!planeIsDefined(c)) return 0.0;
   const double height = std::fabs(e) / std::sqrt(c);
   return std::atan2(height, std::sqrt(std::max(0.0, rrab * rrab - height * height)));
 }
@@ -185,7 +191,9 @@ double InversionBendPotential::calculateEnergy(const double3 &posA, const double
   }
 
   double e = double3::dot(Rab, double3::cross(Rbd, Rbc));
-  double cos_chi = std::sqrt(double3::dot(Rab, Rab) - e * e / c) / rrab;
+  // (clamped as in the gradient: at chi = 90 degrees the difference is a roundoff away from zero, either side, and its
+  // root was NaN, which the clamp below does not catch)
+  double cos_chi = planeIsDefined(c) ? std::sqrt(std::max(0.0, double3::dot(Rab, Rab) - e * e / c)) / rrab : 1.0;
   cos_chi = std::clamp(cos_chi, -1.0, 1.0);
 
   switch (type)
@@ -268,8 +276,14 @@ std::tuple<double, std::array<double3, 4>, double3x3> InversionBendPotential::po
   }
 
   e = double3::dot(Rab, double3::cross(Rbd, Rbc));
-  double cos_chi = std::sqrt(std::max(0.0, rab2 - e * e / c)) / rrab;
+  const bool planeDefined = planeIsDefined(c);
+  double cos_chi = planeDefined ? std::sqrt(std::max(0.0, rab2 - e * e / c)) / rrab : 1.0;
   cos_chi = std::clamp(cos_chi, -1.0, 1.0);
+  // The factors below are per sqrt(c) |r_AB| cos(chi). At chi = 90 degrees (A on the normal of the plane) that is zero:
+  // chi has a cusp there (moving A any way lowers it linearly) and no gradient, which is taken as zero (it was a
+  // division by zero, or by the root of a negative roundoff).
+  const double denominator = planeDefined ? std::sqrt(c * std::max(0.0, rab2 - e * e / c)) : 0.0;
+  const double inverseDenominator = denominator > 0.0 ? 1.0 / denominator : 0.0;
 
   double U{};
   switch (type)
@@ -279,20 +293,20 @@ std::tuple<double, std::array<double3, 4>, double3x3> InversionBendPotential::po
       chi = accurateChi(e, c, rrab);
       temp = chi - parameters[1];
       U = 0.5 * parameters[0] * temp * temp;
-      dedcos = -std::copysign(1.0, e) * (parameters[0] * temp / std::sqrt(c * (rab2 - e * e / c)));
+      dedcos = -std::copysign(1.0, e) * (parameters[0] * temp * inverseDenominator);
       break;
     case InversionBendType::HarmonicCosine:
     case InversionBendType::HarmonicCosine2:
       chi = accurateChi(e, c, rrab);
       temp = cos_chi - parameters[1];
       U = 0.5 * parameters[0] * temp * temp;
-      dedcos = std::copysign(1.0, e) * parameters[0] * temp * std::sin(chi) / std::sqrt(c * (rab2 - e * e / c));
+      dedcos = std::copysign(1.0, e) * parameters[0] * temp * std::sin(chi) * inverseDenominator;
       break;
     case InversionBendType::Planar:
     case InversionBendType::Planar2:
       chi = accurateChi(e, c, rrab);
       U = parameters[0] * (1.0 - cos_chi);
-      dedcos = -std::copysign(1.0, e) * parameters[0] * std::sin(chi) / std::sqrt(c * (rab2 - e * e / c));
+      dedcos = -std::copysign(1.0, e) * parameters[0] * std::sin(chi) * inverseDenominator;
       break;
     case InversionBendType::MM3:
       chi = accurateChi(e, c, rrab);
@@ -302,8 +316,8 @@ std::tuple<double, std::array<double3, 4>, double3x3> InversionBendPotential::po
           (1.0 - 0.014 * temp + 5.6e-5 * temp2 - 7.0e-7 * temp * temp2 + 2.2e-8 * temp2 * temp2);
       dedcos = -std::copysign(1.0, e) * parameters[0] * temp * Units::RadiansToDegrees *
                (2.0 - 3.0 * 0.014 * temp + 4.0 * 5.6e-5 * temp2 - 5.0 * 7.0e-7 * temp * temp2 +
-                6.0 * 2.2e-8 * temp2 * temp2) /
-               std::sqrt(c * (rab2 - e * e / c));
+                6.0 * 2.2e-8 * temp2 * temp2) *
+               inverseDenominator;
       break;
     default:
       std::unreachable();
@@ -311,7 +325,7 @@ std::tuple<double, std::array<double3, 4>, double3x3> InversionBendPotential::po
 
   if (use_acd_plane)
   {
-    term = e / c;
+    term = planeDefined ? e / c : 0.0;
     dccd_c = {(Rac.x * rad2 - Rad.x * dot) * term, (Rac.y * rad2 - Rad.y * dot) * term,
               (Rac.z * rad2 - Rad.z * dot) * term};
     dccd_d = {(Rad.x * rac2 - Rac.x * dot) * term, (Rad.y * rac2 - Rac.y * dot) * term,
@@ -320,7 +334,7 @@ std::tuple<double, std::array<double3, 4>, double3x3> InversionBendPotential::po
   }
   else
   {
-    term = e / c;
+    term = planeDefined ? e / c : 0.0;
     dccd_a = {0.0, 0.0, 0.0};
     dccd_c = {(Rbc.x * rbd2 - Rbd.x * dot) * term, (Rbc.y * rbd2 - Rbd.y * dot) * term,
               (Rbc.z * rbd2 - Rbd.z * dot) * term};

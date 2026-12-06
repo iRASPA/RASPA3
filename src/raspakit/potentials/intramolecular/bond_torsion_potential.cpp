@@ -78,7 +78,8 @@ double BondTorsionPotential::calculateEnergy(const double3 &posA, const double3 
   double3 Dab = posA - posB;
 
   double3 Dcb = posC - posB;
-  double r_bc = std::sqrt(double3::dot(Dcb, Dcb));
+  // (the two central atoms on one point have no axis: the length is held off zero so that the term stays a number)
+  double r_bc = std::max(std::sqrt(double3::dot(Dcb, Dcb)), 1.0e-10);
   Dcb /= r_bc;
 
   double3 Ddc = posD - posC;
@@ -121,7 +122,8 @@ std::tuple<double, std::array<double3, 4>, double3x3> BondTorsionPotential::pote
   double rab = std::sqrt(double3::dot(Dab, Dab));
 
   double3 Dcb = posC - posB;
-  double rbc = std::sqrt(double3::dot(Dcb, Dcb));
+  // (the two central atoms on one point have no axis: the length is held off zero so that the term stays a number)
+  double rbc = std::max(std::sqrt(double3::dot(Dcb, Dcb)), 1.0e-10);
   double3 Dcb_unit = Dcb / rbc;
 
   double3 Ddc = posD - posC;
@@ -132,11 +134,14 @@ std::tuple<double, std::array<double3, 4>, double3x3> BondTorsionPotential::pote
 
   double3 dr = Dab - dot_ab * Dcb_unit;
   double r = std::sqrt(double3::dot(dr, dr));
-  dr /= r;
+  // (collinear arms: no dihedral, the arm normalized to zero as in 'calculateEnergy', and no angular derivative;
+  // the divisions by r and s were NaN)
+  constexpr double collinearLimit = 1.0e-10;
+  dr = r > collinearLimit ? dr / r : double3(0.0, 0.0, 0.0);
 
   double3 ds = Ddc - dot_cd * Dcb_unit;
   double s = std::sqrt(double3::dot(ds, ds));
-  ds /= s;
+  ds = s > collinearLimit ? ds / s : double3(0.0, 0.0, 0.0);
 
   double cos_phi = std::clamp(double3::dot(dr, ds), -1.0, 1.0);
   double cos_phi2 = cos_phi * cos_phi;
@@ -163,13 +168,16 @@ std::tuple<double, std::array<double3, 4>, double3x3> BondTorsionPotential::pote
   const double d = dot_ab / rbc;
   const double e = dot_cd / rbc;
 
-  double3 dtA = (ds - cos_phi * dr) / r;
-  double3 dtD = (dr - cos_phi * ds) / s;
+  const bool collinear = !(r > collinearLimit) || !(s > collinearLimit);
+  double3 dtA = collinear ? double3(0.0, 0.0, 0.0) : (ds - cos_phi * dr) / r;
+  double3 dtD = collinear ? double3(0.0, 0.0, 0.0) : (dr - cos_phi * ds) / s;
   double3 dtB = dtA * (d - 1.0) + e * dtD;
   double3 dtC = -dtD * (e + 1.0) - d * dtA;
 
-  double3 Dab_unit = Dab / rab;
-  double3 Ddc_unit = Ddc / rcd;
+  // (an outer bond of no length has no direction: zero, as the collinear arms above; 0 / 0 was a NaN that the
+  // zero stretch factors of the outer bonds did not remove)
+  double3 Dab_unit = rab > 0.0 ? Dab / rab : double3(0.0, 0.0, 0.0);
+  double3 Ddc_unit = rcd > 0.0 ? Ddc / rcd : double3(0.0, 0.0, 0.0);
 
   double3 du_da = DCos * dtA - gamsa * Dab_unit;
   double3 du_db = DCos * dtB + gamsb * Dcb_unit + gamsa * Dab_unit;

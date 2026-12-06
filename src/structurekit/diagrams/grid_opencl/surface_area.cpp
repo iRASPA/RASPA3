@@ -4,6 +4,8 @@ module opencl_surface_area;
 
 import std;
 
+import finite_value;
+
 import int3;
 import uint3;
 import double3;
@@ -18,17 +20,6 @@ import grid_connected_components;
 
 namespace
 {
-
-// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under
-// which `std::isfinite` is true of everything and a comparison with infinity is whatever the optimiser makes
-// of it. (Taken by reference and read as bytes: passed by value, the number is one the compiler holds to be
-// finite, and the test was folded away.)
-bool isFiniteNumber(const double &value)
-{
-  std::uint64_t bits{};
-  std::memcpy(&bits, &value, sizeof(bits));
-  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
-}
 
 }  // namespace
 
@@ -134,7 +125,7 @@ void GridSurfaceArea::run(const PairInteractions &interactions, const Crystal &f
     double3 pb = cell * b;
     double3 pc = cell * c;
     double area = 0.5 * double3::cross(pb - pa, pc - pa).length();
-    if (!isFiniteNumber(area)) continue;
+    if (!isFiniteValue(area)) continue;
 
     this->totalSurfaceArea += area;
 
@@ -160,9 +151,11 @@ void GridSurfaceArea::run(const PairInteractions &interactions, const Crystal &f
     // in a narrow neck they can lie past the sheet midway between the walls, where the nearest atom is the one
     // across the channel.
     double3 centre((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0, (a.z + b.z + c.z) / 3.0);
-    std::size_t baseI = static_cast<std::size_t>(centre.x * static_cast<double>(nx));
-    std::size_t baseJ = static_cast<std::size_t>(centre.y * static_cast<double>(ny));
-    std::size_t baseK = static_cast<std::size_t>(centre.z * static_cast<double>(nz));
+    // (a piece lying in the far face of the cell, at a fraction of exactly one, was cut from the last cube along
+    // that axis, nx - 1, and not from the first, which the index nx wrapped to)
+    std::size_t baseI = std::min(static_cast<std::size_t>(centre.x * static_cast<double>(nx)), nx - 1);
+    std::size_t baseJ = std::min(static_cast<std::size_t>(centre.y * static_cast<double>(ny)), ny - 1);
+    std::size_t baseK = std::min(static_cast<std::size_t>(centre.z * static_cast<double>(nz)), nz - 1);
 
     std::int32_t pore = -1;
     std::int32_t atom = -1;

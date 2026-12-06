@@ -81,9 +81,12 @@ template <std::size_t Order>
  * the square root is avoided; the switching region [r_s, rc] needs r.
  */
 template <std::size_t Order>
-[[clang::always_inline]] inline PairDerivatives<Order> switchedLennardJones(const VDWParameters& p, const double rr,
+[[clang::always_inline]] inline PairDerivatives<Order> switchedLennardJones(const VDWParameters& p, double rr,
                                                                             bool forceSwitch)
 {
+  // held off zero as in the plain form (potentialVDW): two atoms on one point gave inf - inf, a NaN no overlap
+  // test sees
+  rr = std::max(rr, 1.0e-20);
   double eps4 = 4.0 * p.parameters.x;
   double sigma2 = p.parameters.y * p.parameters.y;
   double temp = rr / sigma2;
@@ -270,6 +273,9 @@ export template <std::size_t Order>
     if (potentialType == VDWParameters::Type::LennardJonesShiftedForce ||
         potentialType == VDWParameters::Type::LennardJonesSecondOrderTaylorShifted)
     {
+      // held off zero as in every other Lennard-Jones path (and Order 0 of these two types): two fully coupled
+      // atoms on one point gave x6 = 0 and inf - inf, a NaN no overlap criterion catches
+      const double rrHeld = std::max(rr, 1.0e-20);
       double eps4 = 4.0 * p.parameters.x;
       double sigma2 = p.parameters.y * p.parameters.y;
       double sigma6 = sigma2 * sigma2 * sigma2;
@@ -280,7 +286,7 @@ export template <std::size_t Order>
                                         ? 156.0 * c6 * c6 - 42.0 * c6
                                         : 0.0;
       double invScaling = 1.0 - scaling;
-      double x6 = rr * rr * rr + 0.5 * invScaling * invScaling * p.parameters2.w;
+      double x6 = rrHeld * rrHeld * rrHeld + 0.5 * invScaling * invScaling * p.parameters2.w;
       double rs = std::sqrt(std::cbrt(x6));
       double displacement = (rs - rc) / rc;
       double u6 = sigma6 / x6;
@@ -290,7 +296,7 @@ export template <std::size_t Order>
       double deriv = eps4 * (12.0 * u12 - 6.0 * u6 - linearCoefficient * rs / rc +
                              quadraticCoefficient * rs * (rs - rc) / (rc * rc));
       double dlambdaTerm = scaling * invScaling * p.parameters2.w * deriv / (6.0 * x6);
-      double firstDerivativeFactor = -scaling * deriv * rr * rr / x6;
+      double firstDerivativeFactor = -scaling * deriv * rrHeld * rrHeld / x6;
 
       if constexpr (Order == 1)
       {
@@ -303,8 +309,8 @@ export template <std::size_t Order>
         double radialSecondFactor = 24.0 * u12 - 6.0 * u6 + linearCoefficient * rs / (6.0 * rc) -
                                     quadraticCoefficient * (2.0 * rs * rs - rc * rs) / (6.0 * rc * rc);
         double secondDerivativeFactor =
-            2.0 * scaling * eps4 * rr / (x6 * x6) *
-            ((2.0 * x6 - 3.0 * rr * rr * rr) * radialFirstFactor + 3.0 * rr * rr * rr * radialSecondFactor);
+            2.0 * scaling * eps4 * rrHeld / (x6 * x6) *
+            ((2.0 * x6 - 3.0 * rrHeld * rrHeld * rrHeld) * radialFirstFactor + 3.0 * rrHeld * rrHeld * rrHeld * radialSecondFactor);
 
         return {scaling * term, term + dlambdaTerm, firstDerivativeFactor, secondDerivativeFactor};
       }

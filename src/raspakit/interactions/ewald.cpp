@@ -295,12 +295,12 @@ ExclusionPairTerm chargeExclusionPairTerm(const ForceField& forceField, const At
   {
     if (rr >= forceField.cutOffCoulomb * forceField.cutOffCoulomb) return term;
     const double r = std::sqrt(rr);
-    const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
-    term.energy = scalingA * scalingB * prefactor * (factors.potential - 1.0 / r);
-    term.dUdlambda = prefactor * (factors.potential - 1.0 / r);
-    term.firstDerivativeFactor = scalingA * scalingB * prefactor * (factors.firstDerivativeFactor + 1.0 / (rr * r));
+    const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
+    term.energy = scalingA * scalingB * prefactor * factors.potential;
+    term.dUdlambda = prefactor * factors.potential;
+    term.firstDerivativeFactor = scalingA * scalingB * prefactor * factors.firstDerivativeFactor;
     term.secondDerivativeFactor =
-        scalingA * scalingB * prefactor * (factors.secondDerivativeFactor - 3.0 / (rr * rr * r));
+        scalingA * scalingB * prefactor * factors.secondDerivativeFactor;
     term.active = true;
   }
   return term;
@@ -838,6 +838,21 @@ void Interactions::precomputeEwaldFourierRigid(std::vector<std::complex<double>>
   }
 }
 
+RunningEnergy Interactions::isolatedRealSpaceChargeCorrectionEnergy(const ForceField& forceField,
+                                                                    const SimulationBox& simulationBox,
+                                                                    const std::vector<Component>& components,
+                                                                    std::span<const Atom> atoms)
+{
+  RunningEnergy energy{};
+  if (!forceField.useCharge || !forceField.usesRealSpaceChargeCorrections() || forceField.omitInterInteractions)
+  {
+    return energy;
+  }
+  addRealSpaceSelfEnergy(energy, forceField, atoms);
+  addChargeExclusionEnergy(energy, forceField, simulationBox, components, atoms);
+  return energy;
+}
+
 // Energy, called with 'storedEik'
 // Volume-move, called with 'trialEik' for 'storedEik'
 RunningEnergy Interactions::computeEwaldFourierEnergy(
@@ -1135,14 +1150,14 @@ RunningEnergy Interactions::computeEwaldFourierGradient(
           if (rr >= cutOffSquared) continue;
           const double r = std::sqrt(rr);
 
-          const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceFactors(forceField, r);
+          const Potentials::CoulombRealSpaceFactors factors = Potentials::coulombRealSpaceCompletionFactors(forceField, r);
           const double chargeProduct = Units::CoulombicConversionFactor * frameworkAtoms[i].scalingCoulomb *
                                        frameworkAtoms[j].scalingCoulomb * frameworkAtoms[i].charge *
                                        frameworkAtoms[j].charge;
 
-          energySum.ewald_exclusion += chargeProduct * (factors.potential - 1.0 / r);
+          energySum.ewald_exclusion += chargeProduct * factors.potential;
 
-          const double gradientFactor = chargeProduct * (factors.firstDerivativeFactor + 1.0 / (rr * r));
+          const double gradientFactor = chargeProduct * factors.firstDerivativeFactor;
           const double3 gradient = gradientFactor * dr;
           // a lab-fixed atom carries no gradient, as in the pair, bonded and Fourier routines
           if (!framework->isFixedAtom(i)) frameworkDynamics[i].gradient += gradient;
@@ -2490,8 +2505,8 @@ void Interactions::computeEwaldFourierElectrostaticPotential(
     addExclusionPotential(
         [](const ForceField& field, double rr, double r, double)
         {
-          if (rr >= field.cutOffCoulomb * field.cutOffCoulomb || r <= 0.0) return 0.0;
-          return Potentials::coulombRealSpaceFactors(field, r).potential - 1.0 / r;
+          if (rr >= field.cutOffCoulomb * field.cutOffCoulomb) return 0.0;
+          return Potentials::coulombRealSpaceCompletionFactors(field, r).potential;
         });
     return;
   }
@@ -2940,7 +2955,9 @@ void Interactions::computeEwaldFourierChargeEquilibrationPotentialMatrix(
     {
       double3 dr = atoms[i].position - atoms[j].position;
       dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-      double r = std::sqrt(double3::dot(dr, dr));
+      // (two sites on one point, the alternatives of a disordered position: held off zero, the entry is very large
+      // rather than the infinity that made every charge NaN)
+      double r = std::max(std::sqrt(double3::dot(dr, dr)), 1.0e-8);
       potentialMatrix[i * numberOfAtoms + j] += std::erfc(alpha * r) / r;
     }
   }

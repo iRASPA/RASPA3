@@ -4,6 +4,8 @@ module opencl_pore_analysis;
 
 import std;
 
+import grid_pore_size;
+
 import int3;
 import uint3;
 import double3;
@@ -94,11 +96,15 @@ void GridPoreAnalysis::run(const PairInteractions &interactions, const Crystal &
   std::print(diameterFile, "# A diameter is read off the grid, so it is right to within the grid spacing and is\n");
   std::print(diameterFile, "# reached from below: the widest point of a pore and the narrowest point of a\n");
   std::print(diameterFile, "# passage both fall between grid points, and a coarse grid understates them.\n");
+  // a diameter without a bound (a cell without atoms, a direction nothing closes) is a sentinel, not a length: named,
+  // as the pore-size distributions name it, rather than printed as 6.8e+38 Angstrom
+  const auto diameterText = [](double diameter)
+  { return poreSizeIsUnlimited(diameter) ? std::string("unlimited") : std::format("{}", diameter); };
   std::print(diameterFile, "Di (largest included sphere):            {} [Å]\n",
-             this->diameters.includedSphereDiameter);
-  std::print(diameterFile, "Df (largest free sphere):                {} [Å]\n", this->diameters.freeSphereDiameter);
+             diameterText(this->diameters.includedSphereDiameter));
+  std::print(diameterFile, "Df (largest free sphere):                {} [Å]\n", diameterText(this->diameters.freeSphereDiameter));
   std::print(diameterFile, "Dif (included sphere along free path):   {} [Å]\n",
-             this->diameters.includedAlongFreePathDiameter);
+             diameterText(this->diameters.includedAlongFreePathDiameter));
   if (!this->diameters.percolates)
   {
     std::print(diameterFile, "The structure does not percolate: every pore closes inside one cell.\n");
@@ -109,7 +115,7 @@ void GridPoreAnalysis::run(const PairInteractions &interactions, const Crystal &
   {
     double diameter = this->diameters.freeSphereDiameterByDimension[static_cast<std::size_t>(dimension - 1)];
     if (diameter > 0.0)
-      std::print(diameterFile, "Df in {} direction(s) or more:            {} [Å]\n", dimension, diameter);
+      std::print(diameterFile, "Df in {} direction(s) or more:            {} [Å]\n", dimension, diameterText(diameter));
     else
       std::print(diameterFile, "Df in {} direction(s) or more:            none\n", dimension);
   }

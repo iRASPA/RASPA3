@@ -65,13 +65,16 @@ struct BlockAverage
   std::size_t numberOfBlocks{};
   Sample zeroSample{};
   std::vector<std::pair<Sample, double>> bookKeeping;
+  /// The number of samples of each block: what 'filled' goes by. Without counts the blocks go by their weights.
+  std::vector<std::size_t> numberOfSamples;
 
   BlockAverage() = default;
 
   explicit BlockAverage(std::size_t numberOfBlocks, Sample zero = Sample{})
       : numberOfBlocks(numberOfBlocks),
         zeroSample(zero),
-        bookKeeping(numberOfBlocks, std::make_pair(zero, 0.0))
+        bookKeeping(numberOfBlocks, std::make_pair(zero, 0.0)),
+        numberOfSamples(numberOfBlocks, 0uz)
   {
   }
 
@@ -82,6 +85,7 @@ struct BlockAverage
   {
     zeroSample = zero;
     bookKeeping = std::vector<std::pair<Sample, double>>(numberOfBlocks, std::make_pair(zero, 0.0));
+    numberOfSamples.assign(numberOfBlocks, 0uz);
   }
 
   /// The divisor of an accumulated weighted sum: the weight itself. It was max(1, weight), which is the weight
@@ -89,19 +93,29 @@ struct BlockAverage
   /// zero) are at most one, and a block whose weights add up to less than one was divided by one, pulling its
   /// average towards zero. An empty block (weight zero, sum zero) stays at zero.
   static double divisor(double weight) { return weight > 0.0 ? weight : 1.0; }
-  /// Whether a block takes part in the statistics: it holds more than half the weight of the first block (or
-  /// any weight at all when the first block is empty). The reference was max(1, first weight), which dropped
-  /// every block of a run whose weights are small.
+  /// Whether a block takes part in the statistics: it holds more than half the samples of the first block (or
+  /// any at all when the first block is empty), and some weight. The test is there for the last block of a run
+  /// that stopped part-way through it, so it is one on the number of samples. It was one on the weight: in a
+  /// biased run (exp(-bias), which spans orders of magnitude over the lambda bins) a complete block that happened
+  /// to spend its time where the bias is high weighed less than half the first and was left out of the averages
+  /// and the errors, and a single sample at zero bias let a block in. Unweighted, the two tests are the same.
   bool filled(std::size_t blockIndex) const
   {
-    const double reference = bookKeeping.empty() ? 0.0 : bookKeeping.front().second;
-    return bookKeeping[blockIndex].second > 0.0 && bookKeeping[blockIndex].second > 0.5 * reference;
+    if (!(bookKeeping[blockIndex].second > 0.0)) return false;
+    if (numberOfSamples.size() == bookKeeping.size())
+    {
+      return 2uz * numberOfSamples[blockIndex] > numberOfSamples.front();
+    }
+    // (blocks without counts: by the weight, the reference of which was once max(1, first weight) and dropped
+    // every block of a run whose weights are small)
+    return bookKeeping[blockIndex].second > 0.5 * bookKeeping.front().second;
   }
 
   void addSample(std::size_t blockIndex, const Sample &sample, const double &weight)
   {
     bookKeeping[blockIndex].first += weight * sample;
     bookKeeping[blockIndex].second += weight;
+    if (blockIndex < numberOfSamples.size()) ++numberOfSamples[blockIndex];
   }
 
   /// Average of a single block.
@@ -173,23 +187,46 @@ struct BlockAverage
   /// Mean and confidence-interval error of any (possibly non-linear) function of the averages.
   /// The mean is the transform of the overall average; the error is estimated from the spread of
   /// the transformed block averages.
+  /// A transform that returns a std::optional says where its value is undefined (a logarithm of a term without
+  /// samples): those blocks are left out of the error, and an undefined overall value is the default of the type
+  /// (a stand-in such as zero for an undefined block was mixed into the error).
   template <typename Transform>
   auto statistics(Transform transform) const
   {
-    auto mean = transform(averaged());
-    // the sufficiently-filled blocks (more than half the weight of the first), those whose value is defined
-    using Result = decltype(mean);
-    std::vector<Result> blockAverages;
-    for (std::size_t blockIndex = 0; blockIndex != bookKeeping.size(); ++blockIndex)
+    using Raw = decltype(transform(averaged()));
+    if constexpr (requires {
+                    typename Raw::value_type;
+                    requires std::same_as<Raw, std::optional<typename Raw::value_type>>;
+                  })
     {
-      if (filled(blockIndex))
+      using Result = typename Raw::value_type;
+      const Result mean = transform(averaged()).value_or(Result{});
+      std::vector<Result> blockAverages;
+      for (std::size_t blockIndex = 0; blockIndex != bookKeeping.size(); ++blockIndex)
       {
-        Result value = transform(averaged(blockIndex));
-        if (usable(value)) blockAverages.push_back(value);
+        if (!filled(blockIndex)) continue;
+        const Raw value = transform(averaged(blockIndex));
+        if (value.has_value() && usable(value.value())) blockAverages.push_back(value.value());
       }
+      return std::make_pair(mean, blockErrorEstimate<Result>(blockAverages, mean));
     }
-    auto confidenceIntervalError = blockErrorEstimate<Result>(blockAverages, mean);
-    return std::make_pair(mean, confidenceIntervalError);
+    else
+    {
+      auto mean = transform(averaged());
+      // the sufficiently-filled blocks (more than half the weight of the first), those whose value is defined
+      using Result = decltype(mean);
+      std::vector<Result> blockAverages;
+      for (std::size_t blockIndex = 0; blockIndex != bookKeeping.size(); ++blockIndex)
+      {
+        if (filled(blockIndex))
+        {
+          Result value = transform(averaged(blockIndex));
+          if (usable(value)) blockAverages.push_back(value);
+        }
+      }
+      auto confidenceIntervalError = blockErrorEstimate<Result>(blockAverages, mean);
+      return std::make_pair(mean, confidenceIntervalError);
+    }
   }
 
   /// Overall average together with its confidence-interval error.
@@ -362,6 +399,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
   archive << p.numberOfBlocks;
   archive << p.zeroSample;
   archive << p.bookKeeping;
+  archive << p.numberOfSamples;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -386,6 +424,17 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Property &p)
   archive >> p.numberOfBlocks;
   archive >> p.zeroSample;
   archive >> p.bookKeeping;
+  if (archive.preOfficialMerge)
+  {
+    // The old archive records weight sums. A weighted sum does not determine the number of samples.
+    // With existing observations use filled()'s weight-based convention until the next reset.
+    const bool empty = std::ranges::all_of(p.bookKeeping, [](const auto& block) { return block.second == 0.0; });
+    p.numberOfSamples.assign(empty ? p.numberOfBlocks : 0uz, 0uz);
+  }
+  else
+  {
+    archive >> p.numberOfSamples;
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

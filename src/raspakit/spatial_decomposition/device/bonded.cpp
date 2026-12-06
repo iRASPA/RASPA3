@@ -14,7 +14,8 @@ namespace
 {
 constexpr std::size_t groupSize = 64;     // BONDED_GROUP and TERM_GROUP of the kernel source
 constexpr std::size_t atomPartials = 20;  // ATOM_PARTIALS
-constexpr std::size_t termPartials = 8;   // TERM_PARTIALS
+constexpr std::size_t termPartials = 16;  // TERM_PARTIALS
+constexpr std::size_t termStrain = 6;     // TERM_STRAIN: the image-shift strain of the scaled pairs
 
 std::size_t roundUp(std::size_t value, std::size_t multiple) { return ((value + multiple - 1) / multiple) * multiple; }
 
@@ -98,6 +99,20 @@ void DeviceBonded::setAlpha(double alpha)
   parameters.alpha = value;
   parameters.twoAlphaOverSqrtPi = static_cast<float>(2.0 * alpha * std::numbers::inv_sqrtpi);
   parameters.selfPrefactor = static_cast<float>(conversionFactor * alpha * std::numbers::inv_sqrtpi);
+  parametersChanged = true;
+}
+
+void DeviceBonded::setBox(const float (&cell)[9], const float (&inverseCell)[9], std::uint32_t orthorhombic)
+{
+  bool changed = parameters.orthorhombic != orthorhombic;
+  for (std::size_t k = 0; k < 9; ++k)
+  {
+    changed = changed || parameters.cell[k] != cell[k] || parameters.inverseCell[k] != inverseCell[k];
+  }
+  if (!changed) return;
+  std::copy(std::begin(cell), std::end(cell), std::begin(parameters.cell));
+  std::copy(std::begin(inverseCell), std::end(inverseCell), std::begin(parameters.inverseCell));
+  parameters.orthorhombic = orthorhombic;
   parametersChanged = true;
 }
 
@@ -212,6 +227,16 @@ DeviceBondedResults DeviceBonded::collect() const
         sums[1] - conversionFactor * 2.0 * alphaValue * std::numbers::inv_sqrtpi * exclusionChargeProductSum;
   }
   results.exclusionStrain = tensor(2);
+  // the image-shift part of the virial of the scaled pairs evaluated at the minimum image (see bondedTerms)
+  results.exclusionStrain.ax += termSums[termStrain + 0];
+  results.exclusionStrain.ay += termSums[termStrain + 1];
+  results.exclusionStrain.az += termSums[termStrain + 2];
+  results.exclusionStrain.bx += termSums[termStrain + 3];
+  results.exclusionStrain.by += termSums[termStrain + 4];
+  results.exclusionStrain.bz += termSums[termStrain + 5];
+  results.exclusionStrain.cx += termSums[termStrain + 6];
+  results.exclusionStrain.cy += termSums[termStrain + 7];
+  results.exclusionStrain.cz += termSums[termStrain + 8];
   results.correction = tensor(11);
   results.bond = termSums[0];
   results.bend = termSums[1];

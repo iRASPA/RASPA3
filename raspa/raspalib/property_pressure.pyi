@@ -8,12 +8,6 @@ class PropertyPressure:
     observables.
     """
 
-    def __init__(self) -> None:
-        ...
-        """
-        Initialize a :class:`PropertyPressure`.
-        """
-
     def result(self) -> tuple[PressureData, PressureData]:
         """Return the computed pair of pressure-data aggregates."""
         ...

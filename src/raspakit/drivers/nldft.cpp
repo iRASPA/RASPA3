@@ -12,6 +12,7 @@ import double4;
 import system;
 import framework;
 import forcefield;
+import vdwparameters;
 import component;
 import atom;
 import units;
@@ -28,6 +29,9 @@ import energy_shared_nldft;
 
 namespace
 {
+// The van der Waals cut-off taken when the force field leaves it to be chosen ("auto"), the force field's own default.
+constexpr double defaultAutomaticCutOffVDW = 12.0;
+
 constexpr std::size_t defaultMolecularOrientations = 128;
 constexpr std::size_t defaultGridExtent = 128;
 
@@ -46,11 +50,10 @@ uint3 resolveGridSize(const System& system, const NLDFTParameters& parameters)
 
 LinearProbe makeProbe(const PairInteractions& interactions, const ForceField& forceField, const Component& component)
 {
-  if (std::optional<LinearProbe> named = LinearProbe::named(interactions, component.name); named.has_value())
-  {
-    return named.value();
-  }
-
+  // The component's own sites come first: its molecule file is what the user gave, geometry and charges both (a
+  // charge there overrides the pseudo-atom's). The built-in shapes are a fallback for a component without sites;
+  // they used to be tried first, so a component named N2, CO2, O2, H2 or NO lost its own definition whenever the
+  // force field carried the built-in pseudo-atom names, and took the pseudo-atoms' charges.
   if (component.definedAtoms.size() == 1)
   {
     const Atom& atom = component.definedAtoms.front().first;
@@ -62,6 +65,8 @@ LinearProbe makeProbe(const PairInteractions& interactions, const ForceField& fo
     const std::string& siteName = forceField.pseudoAtoms[atom.type].name;
     if (std::optional<LinearProbe> single = LinearProbe::singleSite(interactions, siteName); single.has_value())
     {
+      // the charge the component file gives the site, not the pseudo-atom's default
+      single->sites.front().charge = atom.charge;
       return single.value();
     }
   }
@@ -145,6 +150,11 @@ LinearProbe makeProbe(const PairInteractions& interactions, const ForceField& fo
     return probe;
   }
 
+  if (std::optional<LinearProbe> named = LinearProbe::named(interactions, component.name); named.has_value())
+  {
+    return named.value();
+  }
+
   if (std::optional<LinearProbe> single = LinearProbe::singleSite(interactions, component.name); single.has_value())
   {
     return single.value();
@@ -164,6 +174,38 @@ std::vector<BlockingSphere> blockingSpheresFromComponent(const Component& compon
     spheres.push_back(BlockingSphere{double3(pocket.x, pocket.y, pocket.z), pocket.w});
   }
   return spheres;
+}
+
+// The external field and the fluid's attraction are worked out for Lennard-Jones 12-6 pairs of a size and a strength,
+// which is all that crosses over from the force field. A pair of another form has a size and a strength too (the
+// zero crossing and the well depth of a 9-6 or an exp-6 pair), or none (a Buckingham or a Morse pair): the first was
+// evaluated as the 12-6 pair it is not, the second as no interaction at all, without a word. The pairs this driver
+// evaluates, a framework atom with a site of the adsorbate and two sites of the adsorbate, are asked to be of the
+// form it evaluates.
+void requireLennardJonesPairs(const ForceField& forceField, const Framework& framework, const Component& component)
+{
+  std::set<std::size_t> frameworkTypes;
+  for (const Atom& atom : framework.unitCellAtoms) frameworkTypes.insert(static_cast<std::size_t>(atom.type));
+  std::set<std::size_t> probeTypes;
+  for (const auto& definedAtom : component.definedAtoms)
+  {
+    probeTypes.insert(static_cast<std::size_t>(definedAtom.first.type));
+  }
+  const auto require = [&](std::size_t a, std::size_t b)
+  {
+    if (a >= forceField.numberOfPseudoAtoms || b >= forceField.numberOfPseudoAtoms) return;
+    const VDWParameters& pair = forceField(a, b);
+    if (pair.type == VDWParameters::Type::None || pair.isLennardJonesTwelveSix()) return;
+    throw std::runtime_error(std::format(
+        "[NLDFT]: the van der Waals interaction of '{}' with '{}' is not a Lennard-Jones 12-6 pair; the classical "
+        "density functional evaluates that form only\n",
+        forceField.pseudoAtoms[a].name, forceField.pseudoAtoms[b].name));
+  };
+  for (std::size_t probeType : probeTypes)
+  {
+    for (std::size_t frameworkType : frameworkTypes) require(frameworkType, probeType);
+    for (std::size_t other : probeTypes) require(probeType, other);
+  }
 }
 }  // namespace
 
@@ -216,7 +258,17 @@ void NLDFT::run()
 
 void NLDFT::setup()
 {
+  // An automatic cut-off is half the smallest width of the box, which here is one unit cell: 3.7 A on ferrierite,
+  // inside the well of a nitrogen-oxygen pair. That bound is the minimum-image convention's and not this driver's:
+  // the energy grid sums the periodic images out to whatever the cut-off is. The van der Waals cut-off left to be
+  // chosen is the force field's default instead.
+  const bool automaticVDW = system.forceField.cutOffFrameworkVDWAutomatic;
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
+  if (automaticVDW && system.forceField.cutOffFrameworkVDW < defaultAutomaticCutOffVDW)
+  {
+    system.forceField.cutOffFrameworkVDW = defaultAutomaticCutOffVDW;
+    system.forceField.preComputeCutOffDependentParameters();
+  }
   system.forceField.initializeEwaldParameters(system.simulationBox);
   system.computeAutomaticBlockingPockets();
 
@@ -243,6 +295,7 @@ void NLDFT::solve()
   const Crystal crystal = StructureInput::makeCrystal(system.framework.value());
   const PairInteractions interactions = StructureInput::makeInteractions(system.forceField);
   const LinearProbe probe = makeProbe(interactions, system.forceField, system.components.front());
+  requireLennardJonesPairs(system.forceField, system.framework.value(), system.components.front());
   const std::vector<BlockingSphere> spheres = blockingSpheresFromComponent(system.components.front());
 
   const uint3 gridSize = resolveGridSize(system, parameters);

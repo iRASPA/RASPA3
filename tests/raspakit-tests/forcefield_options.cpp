@@ -90,7 +90,10 @@ TEST(forcefield_options, equality_compares_the_pseudo_atoms)
 TEST(forcefield_options, automatic_cutoff_recomputes_shifts_and_tail_corrections)
 {
   const SimulationBox box(20.0, 20.0, 20.0);
-  const double automaticCutOff = 10.0 - std::numeric_limits<double>::epsilon();
+  // the next double below half the width: 10.0 less the machine epsilon is 10.0 again (the spacing of the doubles
+  // there is eight times larger), and a pair at exactly half a width was in or out by its rounding
+  const double automaticCutOff = std::nextafter(10.0, 0.0);
+  ASSERT_LT(automaticCutOff, 10.0);
 
   ForceField automatic({{"CH4", false, 16.04, 0.0, 0.0, 6, false}, {"O", true, 16.0, 0.0, 0.0, 8, false}},
                        {{158.5, 3.72}, {53.0, 3.3}}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0,
@@ -101,8 +104,9 @@ TEST(forcefield_options, automatic_cutoff_recomputes_shifts_and_tail_corrections
   const double tailAt12 = automatic.data[0].tailCorrectionEnergy;
 
   automatic.initializeAutomaticCutOff(box);
-  EXPECT_DOUBLE_EQ(automatic.cutOffMoleculeVDW, automaticCutOff);
-  EXPECT_DOUBLE_EQ(automatic.cutOffFrameworkVDW, automaticCutOff);
+  EXPECT_EQ(automatic.cutOffMoleculeVDW, automaticCutOff);
+  EXPECT_EQ(automatic.cutOffFrameworkVDW, automaticCutOff);
+  EXPECT_LT(automatic.cutOffMoleculeVDW, 0.5 * box.perpendicularWidths().x);
 
   const ForceField reference({{"CH4", false, 16.04, 0.0, 0.0, 6, false}, {"O", true, 16.0, 0.0, 0.0, 8, false}},
                              {{158.5, 3.72}, {53.0, 3.3}}, ForceField::MixingRule::Lorentz_Berthelot,

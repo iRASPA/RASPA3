@@ -288,7 +288,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, ReactiveSite
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > s.versionNumber)
+  if (versionNumber > s.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'ReactiveSite' at line {} in file {}\n",
@@ -297,7 +297,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, ReactiveSite
   archive >> s.atom;
   archive >> s.siteType;
   archive >> s.valence;
-  if (versionNumber >= 2) archive >> s.linkBend;
+  archive >> s.linkBend;
   return archive;
 }
 

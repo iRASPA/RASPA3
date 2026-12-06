@@ -160,8 +160,10 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       //
       // Stiff terms: Gaussian proposals against the r^2 Jacobian with the envelope (p_1 + 6 sigma)^2; soft or
       // zero-strength terms use the grid-envelope sampler on a bounded interval instead.
-      sigma = std::sqrt(1.0 / (beta * parameters[0]));
-      if (!(sigma < 0.5 * std::max(parameters[1], 1.0)))
+      // (a term of no strength has no width: taken through the soft branch on its strength, not on a
+      // comparison with the infinity of 1/0, which the finite-math build may fold away)
+      sigma = (parameters[0] > 0.0) ? std::sqrt(1.0 / (beta * parameters[0])) : 0.0;
+      if (!(parameters[0] > 0.0) || !(sigma < 0.5 * std::max(parameters[1], 1.0)))
       {
         return sampleBondLengthRejection(tag, random, 0.0, parameters[1] + 3.0, beta, [&](double r)
                                          { return 0.5 * parameters[0] * (r - parameters[1]) * (r - parameters[1]); });
@@ -174,7 +176,8 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       // 0.5 * p0 * SQR(r);
       // ===============================================
       // p_0/k_B [K/Å^2]   force constant
-      sigma = std::sqrt(1.0 / (beta * parameters[0]));
+      // (a spring of no strength has no width to sample over: the interval of the other types)
+      sigma = (parameters[0] > 0.0) ? std::sqrt(1.0 / (beta * parameters[0])) : 0.5;
       return sampleBondLengthRejection(tag, random, 0.0, 6.0 * sigma, beta,
                                        [&](double r) { return 0.5 * parameters[0] * r * r; });
     case UreyBradleyType::Morse:
@@ -183,14 +186,14 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       // p_0/k_B [K]       force constant
       // p_1     [Å^-1]    parameter
       // p_2     [Å]       reference ureyBradley distance
-      return sampleBondLengthRejection(tag, random, 0.0, 3.0, beta, [&](double r)
+      return sampleBondLengthRejection(tag, random, 0.0, anharmonicUpperLength(type, parameters), beta, [&](double r)
           { return parameters[0] * (std::pow(1.0 - std::exp(-parameters[1] * (r - parameters[2])), 2) - 1.0); });
     case UreyBradleyType::LJ_12_6:
       // A/r_ij^12-B/r_ij^6
       // ===============================================
       // p_0/k_B [K Å^12]
       // p_1/k_B [K Å^6]
-      return sampleBondLengthRejection(tag, random, 0.0, 3.0, beta,
+      return sampleBondLengthRejection(tag, random, 0.0, anharmonicUpperLength(type, parameters), beta,
                                        [&](double r)
                                        {
                                          double temp = std::pow(1.0 / (r * r), 3);
@@ -201,7 +204,7 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       // ===============================================
       // p_0/k_B [K]
       // p_1     [Å]
-      return sampleBondLengthRejection(tag, random, 0.0, 3.0, beta,
+      return sampleBondLengthRejection(tag, random, 0.0, anharmonicUpperLength(type, parameters), beta,
                                        [&](double r)
                                        {
                                          double temp = std::pow((parameters[1] * parameters[1]) / (r * r), 3);
@@ -222,7 +225,7 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       // p_0/k_B [K/Å^2]
       // p_1     [Å]
       // p_2     [Å]
-      return sampleBondLengthRejection(tag, random, 0.0, 3.0, beta,
+      return sampleBondLengthRejection(tag, random, 0.0, anharmonicUpperLength(type, parameters), beta,
           [&](double r)
           {
             double r1 = r - parameters[1];
@@ -236,7 +239,7 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       // p_1     [Å]
       // p_2/k_B [K/Å^3]
       // p_3/k_B [K/Å^4]
-      return sampleBondLengthRejection(tag, random, 0.0, 3.0, beta,
+      return sampleBondLengthRejection(tag, random, 0.0, anharmonicUpperLength(type, parameters), beta,
                                        [&](double r)
                                        {
                                          double temp = r - parameters[1];
@@ -252,7 +255,7 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       // p_1     [Å]
       // p_2/k_B [K/Å^3]
       // p_3/k_B [K/Å^4]
-      return sampleBondLengthRejection(tag, random, 0.0, 3.0, beta,
+      return sampleBondLengthRejection(tag, random, 0.0, anharmonicUpperLength(type, parameters), beta,
                                        [&](double r)
                                        {
                                          double temp = r - parameters[1];
@@ -265,7 +268,7 @@ double UreyBradleyPotential::generateUreyBradleyLength(RandomNumber& random, dou
       // =================================================================
       // p_0     [mdyne/Å molecule]
       // p_1     [Å]
-      return sampleBondLengthRejection(tag, random, 0.0, 3.0, beta,
+      return sampleBondLengthRejection(tag, random, 0.0, anharmonicUpperLength(type, parameters), beta,
                                        [&](double r)
                                        {
                                          double temp = r - parameters[1];
@@ -284,7 +287,10 @@ double UreyBradleyPotential::calculateEnergy(const double3& posA, const double3&
   double r1, rri;
 
   double3 dr = posA - posB;
-  double rr = double3::dot(dr, dr);
+  // (two atoms on one point: the separation is held off zero, as the energy of the charges has it, so that a term in
+  // 1/r is very large and one in dr/r without direction, where 1/0 and 0/0 are not numbers the finite-math build
+  // keeps)
+  double rr = std::max(double3::dot(dr, dr), 1.0e-20);
   double r = std::sqrt(rr);
 
   switch (type)

@@ -21,6 +21,7 @@ add_executable(unit_tests_raspakit
   translation_smart_mc.cpp
   translation_rotation_smart_mc.cpp
   integrators.cpp
+  constraints.cpp
   system_bookkeeping.cpp
   pbc.cpp
   pore_size_distribution_ban_vlugt.cpp
@@ -97,6 +98,7 @@ add_executable(unit_tests_raspakit
   solute_tempering.cpp
   polymer_tacticity.cpp
   polymer_network_statistics.cpp
+  polymer_chains.cpp
   connectivity_table.cpp
   dctst_window.cpp
   dctst_geometry_fixes.cpp

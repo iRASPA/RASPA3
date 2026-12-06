@@ -6,6 +6,7 @@ import atom;
 import cif_reader;
 import forcefield;
 import framework;
+import simulationbox;
 
 namespace
 {
@@ -81,6 +82,48 @@ Si1 Xx 0.0 0.0 0.0
   auto [simulationBox, spaceGroupHallNumber, definedAtoms, unitCellAtoms] = parsed.value();
   ASSERT_EQ(definedAtoms.size(), 1);
   EXPECT_EQ(static_cast<std::size_t>(definedAtoms[0].type), forceField.findPseudoAtom("Si").value());
+}
+
+// A cell angle the file does not give ('?' or '.', the placeholders of a CIF) stays at 90 degrees and one in quotes
+// is the number it holds: both were read as zero degrees, a cell without volume. Angles that span no cell are
+// refused.
+TEST(cif_reader, placeholder_and_quoted_cell_angles)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const auto cifWithAngles = [](std::string_view alpha, std::string_view beta, std::string_view gamma)
+  {
+    return std::format(R"(
+data_test
+_cell_length_a 10.0
+_cell_length_b 11.0
+_cell_length_c 12.0
+_cell_angle_alpha {}
+_cell_angle_beta {}
+_cell_angle_gamma {}
+_symmetry_space_group_name_H-M 'P 1'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Si 0.0 0.0 0.0
+)",
+                       alpha, beta, gamma);
+  };
+
+  const auto parsed =
+      CIFReader::readCIFString(cifWithAngles("?", ".", "'120.0'"), forceField, CIFReader::UseChargesFrom::CIF_File);
+  ASSERT_TRUE(parsed.has_value());
+  const SimulationBox& box = std::get<0>(parsed.value());
+  EXPECT_NEAR(box.angleAlpha, std::numbers::pi / 2.0, 1e-12);
+  EXPECT_NEAR(box.angleBeta, std::numbers::pi / 2.0, 1e-12);
+  EXPECT_NEAR(box.angleGamma, 2.0 * std::numbers::pi / 3.0, 1e-12);
+  EXPECT_NEAR(box.volume, 10.0 * 11.0 * 12.0 * std::sin(2.0 * std::numbers::pi / 3.0), 1e-9);
+
+  EXPECT_FALSE(CIFReader::readCIFString(cifWithAngles("90.0", "90.0", "0.0"), forceField,
+                                        CIFReader::UseChargesFrom::CIF_File)
+                   .has_value());
 }
 
 TEST(cif_reader, unknown_type_symbol_is_invalid_force_field)
@@ -264,4 +307,155 @@ data_second
   ASSERT_EQ(definedAtoms.size(), 2);
   EXPECT_EQ(static_cast<std::size_t>(definedAtoms[0].type), forceField.findPseudoAtom("Si").value());
   EXPECT_EQ(static_cast<std::size_t>(definedAtoms[1].type), forceField.findPseudoAtom("O").value());
+}
+
+// The space group by its number or its H-M symbol under the CIF2 (DDLm) names '_space_group.IT_number' and
+// '_space_group.name_H-M_alt', and an H-M symbol with a comment after it: each fell back to P 1, and the
+// symmetry-equivalent atoms were dropped.
+TEST(cif_reader, space_group_under_the_cif2_names_and_before_a_comment)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  std::vector<std::size_t> numbers;
+  for (const std::string line : {"_space_group_name_H-M_alt 'P m -3 m'", "_space_group.name_H-M_alt 'P m -3 m'",
+                                 "_space_group.IT_number 221", "_space_group_name_H-M_alt 'P m -3 m'  # cubic"})
+  {
+    const std::string cif = std::format(R"(
+data_test
+_cell_length_a 10.0
+_cell_length_b 10.0
+_cell_length_c 10.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+{}
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Si 0.1 0.2 0.3
+)",
+                                        line);
+    const auto parsed = CIFReader::readCIFString(cif, forceField, CIFReader::UseChargesFrom::CIF_File);
+    ASSERT_TRUE(parsed.has_value()) << line;
+    numbers.push_back(std::get<1>(parsed.value()));
+  }
+  EXPECT_NE(numbers[0], 1uz);
+  for (std::size_t number : numbers) EXPECT_EQ(number, numbers[0]);
+}
+
+// A file without a cell (empty, or no CIF at all) is refused: it gave a box of zero lengths, without an inverse.
+TEST(cif_reader, a_file_without_a_cell_is_invalid_input)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  for (const std::string cif : {std::string{}, std::string{"not a cif file\n"}})
+  {
+    const auto parsed = CIFReader::readCIFString(cif, forceField, CIFReader::UseChargesFrom::CIF_File);
+    ASSERT_FALSE(parsed.has_value());
+    EXPECT_EQ(parsed.error(), CIFReader::ParseError::invalidInput);
+  }
+}
+
+// CIF 1.1 text fields (';' at the start of a line up to the next such ';') and quoted strings (closed by a quote
+// followed by whitespace) are single values, at the top level as in a loop: the words of a comment ('_cell_length_a
+// 99.0', 'loop_') were read as keywords, and a text field or a quote inside a quoted string ('it's') in a loop row
+// shifted every later column.
+TEST(cif_reader, text_fields_and_quoted_strings_are_single_values)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  constexpr std::string_view cif = R"(
+data_test
+_cell_length_a 10.0
+_cell_length_b 11.0
+_cell_length_c 12.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+_publ_section_comment
+;
+ A comment that names _cell_length_a 99.0 and then starts a
+loop_
+_atom_site_fract_x
+ inside the text.
+;
+_journal_name_full '_cell_length_b 77.0 loop_ it's # not a comment'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_note
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Si1 Si
+;
+a note of several words 0.9 0.9
+_cell_length_c 55.0
+;
+0.1 0.2 0.3
+O1 O 'it's here' 0.4 0.5 0.6
+)";
+  const auto parsed = CIFReader::readCIFString(std::string(cif), forceField, CIFReader::UseChargesFrom::CIF_File);
+  ASSERT_TRUE(parsed.has_value());
+  auto [simulationBox, spaceGroupHallNumber, definedAtoms, unitCellAtoms] = parsed.value();
+  EXPECT_NEAR(simulationBox.lengthA, 10.0, 1e-12);
+  EXPECT_NEAR(simulationBox.lengthB, 11.0, 1e-12);
+  EXPECT_NEAR(simulationBox.lengthC, 12.0, 1e-12);
+  ASSERT_EQ(definedAtoms.size(), 2uz);
+  EXPECT_NEAR(definedAtoms[0].position.x, 0.1, 1e-12);
+  EXPECT_NEAR(definedAtoms[0].position.y, 0.2, 1e-12);
+  EXPECT_NEAR(definedAtoms[0].position.z, 0.3, 1e-12);
+  EXPECT_NEAR(definedAtoms[1].position.x, 0.4, 1e-12);
+  EXPECT_NEAR(definedAtoms[1].position.z, 0.6, 1e-12);
+}
+
+// The charge-assignment tools write the charge of a site as a column of the site loop under the name
+// _atom_type_partial_charge, which was read in a loop over atom types only: every charge of such a file was left at
+// zero. A site that was not located is no atom (it was put at the origin), and a site with an occupancy below one
+// is an alternative of a disordered model, loaded as a whole atom next to the other alternatives.
+TEST(cif_reader, site_loop_charges_unlocated_sites_and_partial_occupancies)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, false);
+  const auto cif = [](std::string_view chargeTag, std::string_view thirdRow, std::string_view occupancyOfSecond)
+  {
+    return std::format(R"(
+data_test
+_cell_length_a 10.0
+_cell_length_b 10.0
+_cell_length_c 10.0
+_cell_angle_alpha 90.0
+_cell_angle_beta 90.0
+_cell_angle_gamma 90.0
+loop_
+_atom_site_type_symbol
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+{}
+Si Si1 0.1 0.2 0.3 1.0 2.05
+O  O1  0.4 0.5 0.6 {} -1.025
+{}
+)",
+                       chargeTag, occupancyOfSecond, thirdRow);
+  };
+
+  for (std::string_view tag : {"_atom_type_partial_charge", "_atom_site_partial_charge", "_atom_site_charge"})
+  {
+    const auto parsed = CIFReader::readCIFString(cif(tag, "O  O2  ? ? ? 1.0 -1.0", "1.000(2)"), forceField,
+                                                 CIFReader::UseChargesFrom::CIF_File);
+    ASSERT_TRUE(parsed.has_value()) << tag;
+    const auto& [simulationBox, spaceGroupHallNumber, definedAtoms, unitCellAtoms] = parsed.value();
+    ASSERT_EQ(definedAtoms.size(), 2uz) << tag;
+    EXPECT_DOUBLE_EQ(definedAtoms[0].charge, 2.05) << tag;
+    EXPECT_DOUBLE_EQ(definedAtoms[1].charge, -1.025) << tag;
+    ASSERT_EQ(unitCellAtoms.size(), 2uz) << tag;
+    EXPECT_DOUBLE_EQ(unitCellAtoms[0].charge, 2.05) << tag;
+  }
+
+  const auto disordered = CIFReader::readCIFString(cif("_atom_type_partial_charge", "O  O2  0.45 0.5 0.6 0.5 -1.0", "0.5"),
+                                                   forceField, CIFReader::UseChargesFrom::CIF_File);
+  ASSERT_FALSE(disordered.has_value());
+  EXPECT_EQ(disordered.error(), CIFReader::ParseError::partialOccupancy);
 }

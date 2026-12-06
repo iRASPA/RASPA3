@@ -82,6 +82,11 @@ class DualTMMCTrial
 std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMoveMultiTrialCBMC(
     RandomNumber& random, System& systemA, System& systemB, std::size_t selectedComponent)
 {
+  // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
+  if (&systemA == &systemB) return std::nullopt;
+  // the transfers move molecules between the boxes without the induced-dipole terms (the input reader refuses the
+  // mix up front; a system built in code is held here)
+  if (systemA.forceField.computePolarization || systemB.forceField.computePolarization) return std::nullopt;
   const Move::Types move = Move::Types::GibbsSwapMultiTrialCBMC;
   Component& componentA = systemA.components[selectedComponent];
   Component& componentB = systemB.components[selectedComponent];
@@ -152,9 +157,15 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMoveMu
       timed(systemA, componentA, move, Move::Timing::Ewald,
             [&] { return longRangeDifference(systemB, {}, oldMolecule, true); });
 
+  // The energy a finite-cutoff charge method gives the isolated molecule (its self term and excluded pairs) is in
+  // the Fourier differences of both boxes and belongs to the ideal-gas reference: it cancels between boxes of one
+  // Coulomb cut-off, and with different cut-offs (an automatic cut-off follows each box) it was left in as a shift
+  // of the chemical potential between the boxes ('System::logIsolatedChargeWeightOfRigidComponent').
+  const double logIsolatedChargeWeight = systemB.logIsolatedChargeWeightOfRigidComponent(selectedComponent) -
+                                         systemA.logIsolatedChargeWeightOfRigidComponent(selectedComponent);
   const double physicalAcceptance = MC_Moves::boundedExp(
       growData->logMeanWeight - retraceData.logMeanWeight + growData->logProposalCorrection +
-      retraceData.logProposalCorrection +
+      retraceData.logProposalCorrection + logIsolatedChargeWeight +
       std::log((static_cast<double>(systemB.numberOfIntegerMoleculesPerComponent[selectedComponent]) *
                 systemA.simulationBox.volume) /
                ((1.0 + static_cast<double>(systemA.numberOfIntegerMoleculesPerComponent[selectedComponent])) *

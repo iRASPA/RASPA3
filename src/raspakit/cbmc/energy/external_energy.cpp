@@ -31,8 +31,12 @@ import cbmc_results;
 bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const Component &component,
                                 std::span<const Atom> molecule_atoms)
 {
-  if (framework.has_value())
+  if (framework.has_value() && !component.blockingPockets.empty())
   {
+    // the shortest image of the unit cell, also beyond half its perpendicular width: the pockets are found with
+    // the Wigner-Seitz reduction of a skewed cell (BlockingPockets::compute), and tested with the rounded
+    // fractional coordinates alone a sphere wider than that let insertions into the part it covers across the cell
+    const double rangeSquared = framework->simulationBox.minimumImageRangeSquared();
     for (std::size_t i = 0; i != component.blockingPockets.size(); ++i)
     {
       double radius_squared = component.blockingPockets[i].w * component.blockingPockets[i].w;
@@ -44,10 +48,10 @@ bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const
         double3 dr = atom.position - pos;
 
         // compute the periodic boundary conditions with the single unit cell of the framework
-        dr = framework->simulationBox.applyPeriodicBoundaryConditions(dr);
+        const double rr = framework->simulationBox.shortestImageDistanceSquared(dr, rangeSquared);
 
         double vdwScaling = atom.scalingVDW;
-        if (dr.length_squared() < vdwScaling * radius_squared)
+        if (rr < vdwScaling * radius_squared)
         {
           return true;
         }
@@ -105,7 +109,8 @@ bool CBMC::insideBlockedPockets(const std::optional<Framework> &framework, const
     // 'dUdlambda' collects the unscaled field U_ext; the scaled energy is formed after the switch
     Potentials::PairDerivatives<0> energyFactor{0.0, 0.0};
 
-    if (externalFieldInterpolationGrid.has_value())
+    // an analytic surface is no periodic field: beyond the cell of its grid it is evaluated itself
+    if (externalFieldInterpolationGrid.has_value() && externalFieldInterpolationGrid->covers(posA))
     {
       energyFactor.dUdlambda = externalFieldInterpolationGrid->interpolate(posA);
     }
@@ -201,10 +206,10 @@ bool accumulateFrameworkPair(const ForceField &forceField, const SimulationBox &
 }
 
 /// Whether a trial atom reads its framework energy from an interpolation grid: one exists for its type, the atom
-/// is fully coupled (the grids hold the unscaled energies), and the charge method is Ewald, whose real-space part
-/// the Coulomb grid tabulates. The same rule as the full evaluation and the moves
-/// (Interactions::computeFrameworkMoleculeEnergy), which read no grid under another charge method although the
-/// grids are built all the same.
+/// is fully coupled (the grids hold the unscaled energies), and, with charges on, the charge method is Ewald, whose
+/// real-space part the Coulomb grid tabulates. The same rule as the full evaluation and the moves
+/// (Interactions::computeFrameworkMoleculeEnergy); under another charge method with charges on no grid is built
+/// (System::createFrameworkInterpolationGrids).
 inline bool readsGrid(const ForceField& forceField,
                       const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
                       const std::optional<Framework>& framework, const Atom& atom)
@@ -215,9 +220,10 @@ inline bool readsGrid(const ForceField& forceField,
   // threw inside this noexcept evaluation (as in Interactions::computeFrameworkMoleculeEnergy, a pseudo-atom grid
   // never stands in the last entry)
   const std::size_t type = static_cast<std::size_t>(atom.type);
+  // (the charge method matters only with charges on: without them the Van der Waals grid is the whole interaction)
   return type + 1 < interpolationGrids.size() && interpolationGrids[type].has_value() && atom.isFullyCoupled() &&
-         forceField.chargeMethod == ForceField::ChargeMethod::Ewald &&
-         (!forceField.useCharge || interpolationGrids.back().has_value());
+         (!forceField.useCharge ||
+          (forceField.chargeMethod == ForceField::ChargeMethod::Ewald && interpolationGrids.back().has_value()));
 }
 
 /// The energy of one trial atom from its interpolation grid (VDW, and the Coulomb grid when charges

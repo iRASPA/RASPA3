@@ -4,6 +4,8 @@ module elastic_constants;
 
 import std;
 
+import finite_value;
+
 import archive;
 import units;
 import double3x3;
@@ -20,19 +22,9 @@ import molecule;
 import component;
 import framework;
 import thermobarostat;
-
-namespace
-{
-// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
-// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
-// away with it.)
-[[maybe_unused]] bool isFiniteNumber(const double& value)
-{
-  std::uint64_t bits{};
-  std::memcpy(&bits, &value, sizeof(bits));
-  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
-}
-}  // namespace
+import forcefield;
+import vdwparameters;
+import potential_correction_pressure;
 
 namespace
 {
@@ -79,13 +71,22 @@ std::vector<double> pseudoInverse(const std::vector<double>& matrix, std::size_t
 }
 }  // namespace
 
-void throwIfMixedFramework(const System& system)
+void throwIfElasticConstantsUnsupported(const System& system)
 {
   if (system.framework && system.framework->isMixed())
   {
     throw std::runtime_error(
         "Elastic constants do not support mixed fixed/rigid/flexible frameworks: the cell derivatives are not "
         "implemented for them");
+  }
+  // The analytic derivatives and the Born tensors hold neither the bonded terms of the bonds between molecules nor
+  // the removal of the non-bonded pairs those bonds exclude: two linked atoms at the bond length kept their full
+  // r^-12 repulsion in the Born term, off by orders of magnitude.
+  if (!system.crossLinks.empty() || !system.polymerLinks.empty())
+  {
+    throw std::runtime_error(
+        "Elastic constants do not support bonds between molecules (cross-links or polymer bonds): their terms are "
+        "not part of the cell derivatives");
   }
 }
 
@@ -95,13 +96,18 @@ namespace
 // subtracting 'geometricFactor' times g : d2F/dL2 gives the infinitesimal-strain tensor C~ = (H - g) / V for a factor
 // of one (F = I + epsilon) and the Green-Lagrange tensor C^eta = (H - 2 g) / V for two (eta = (F^T F - I) / 2): in one
 // dimension d2U/dL2 = U'' + U', d2U/deps2 = U'' and d2U/deta2 = U'' - U' at the reference state.
-std::array<double, 36> affineBornTensor(const System& system, double geometricFactor)
+// 'withVolumeTail' false leaves the van der Waals tail correction out (its energy C/V is zeroed in the copy).
+std::array<double, 36> affineBornTensor(const System& system, double geometricFactor, bool withVolumeTail = true)
 {
   if (system.hasExternalField) throw std::runtime_error("Elastic constants do not support an external field");
-  throwIfMixedFramework(system);
+  throwIfElasticConstantsUnsupported(system);
 
   System derivativeSystem = system;
   derivativeSystem.pressure = 0.0;
+  if (!withVolumeTail)
+  {
+    for (VDWParameters& parameters : derivativeSystem.forceField.data) parameters.tailCorrectionEnergy = 0.0;
+  }
   derivativeSystem.cellMinimizationType = CellMinimizationType::Regular;
   const CellMinimizationLayout cellLayout =
       makeCellMinimizationLayout(CellMinimizationType::Regular, derivativeSystem.monoclinicAngleType);
@@ -142,7 +148,73 @@ std::array<double, 36> affineBornTensor(const System& system, double geometricFa
 
 std::array<double, 36> computeAffineBornTensor(const System& system) { return affineBornTensor(system, 1.0); }
 
-std::array<double, 36> computeGreenLagrangeBornTensor(const System& system) { return affineBornTensor(system, 2.0); }
+namespace
+{
+// Integrate[r^4 U''(r) - r^3 U'(r), {r, rc, Infinity}] of the pair of types (A, B), from the pressure tail integral
+// T(rc) = Integrate[r^3 U'(r), {r, rc, Infinity}] (plus, for a switched potential, the force the switch removes on
+// [r_s, rc]): by parts Integrate[r^4 U''] = -rc^4 U'(rc) - 4 T, and dT/drc = -rc^3 U'(rc), so the integral is
+// rc dT/drc - 5 T. (For a switched potential the removed force is continuous at rc and dT/drc vanishes.) The
+// derivative is the fourth-order central difference of the same closed forms the pressure tail uses.
+double bornTailIntegral(const ForceField& forceField, std::size_t typeA, std::size_t typeB)
+{
+  const VDWParameters& parameters = forceField(typeA, typeB);
+  if (parameters.tailCorrectionPressure == 0.0) return 0.0;
+  const double rc = forceField.cutOffVDW(typeA, typeB);
+  const double h = 1.0e-3 * rc;
+  const auto tail = [&](double r) { return Potentials::potentialCorrectionPressure(parameters, r); };
+  const double derivative = (tail(rc - 2.0 * h) - 8.0 * tail(rc - h) + 8.0 * tail(rc + h) - tail(rc + 2.0 * h)) /
+                            (12.0 * h);
+  return rc * derivative - 5.0 * parameters.tailCorrectionPressure;
+}
+}  // namespace
+
+// The van der Waals tail of the Born term is that of the virial tail the stress (System::computeMolecularPressure)
+// holds, -(2 pi / 3 V^2) Sum_ij s_i s_j Integrate[r^3 U'] per unit volume: both are the derivatives of the tail energy
+// of the pairs beyond the cut-off, taken homogeneous (g = 1) and strained affinely, which gives the Squire-Holt-Hoover
+// Born tail (2 pi / 15 V^2) Sum_ij s_i s_j Integrate[r^4 U'' - r^3 U'] (delta_ij delta_kl + delta_ik delta_jl +
+// delta_il delta_jk). The energy C/V of the tail correction differentiates to another stress and Born term (C/V^2 and
+// (C/V^2)(delta delta + delta delta + delta delta), for the Lennard-Jones r^-12 term 11.2 times too small), which do not
+// belong with the virial tail of the stress.
+std::array<double, 36> computeGreenLagrangeBornTensor(const System& system)
+{
+  std::array<double, 36> born = affineBornTensor(system, 2.0, false);
+
+  const ForceField& forceField = system.forceField;
+  const std::size_t numberOfTypes = forceField.numberOfPseudoAtoms;
+  std::vector<double> moleculeCounts(numberOfTypes, 0.0);
+  std::vector<double> frameworkCounts(numberOfTypes, 0.0);
+  for (const Atom& atom : system.spanOfMoleculeAtoms())
+    moleculeCounts[static_cast<std::size_t>(atom.type)] += atom.scalingVDW;
+  for (const Atom& atom : system.spanOfFrameworkAtoms())
+    frameworkCounts[static_cast<std::size_t>(atom.type)] += atom.scalingVDW;
+  // the pairs of the pressure tail: molecule-molecule (none under 'omitInterInteractions') and framework-molecule in
+  // both orders; the framework has no tail correction with itself
+  double sum = 0.0;
+  for (std::size_t typeA = 0; typeA < numberOfTypes; ++typeA)
+  {
+    if (moleculeCounts[typeA] == 0.0) continue;
+    for (std::size_t typeB = 0; typeB < numberOfTypes; ++typeB)
+    {
+      const double partners =
+          (forceField.omitInterInteractions ? 0.0 : moleculeCounts[typeB]) + 2.0 * frameworkCounts[typeB];
+      if (partners == 0.0) continue;
+      sum += moleculeCounts[typeA] * partners * bornTailIntegral(forceField, typeA, typeB);
+    }
+  }
+  if (sum == 0.0) return born;
+
+  const double volume = system.simulationBox.volume;
+  const double lambda = 2.0 * std::numbers::pi * sum / (15.0 * volume * volume);
+  for (std::size_t row = 0; row < 3; ++row)
+  {
+    for (std::size_t column = 0; column < 3; ++column)
+    {
+      elasticAt(born, row, column) += (row == column ? 3.0 : 1.0) * lambda;
+    }
+    elasticAt(born, row + 3, row + 3) += lambda;
+  }
+  return born;
+}
 
 MoleculeCenterOfMass moleculeCenterOfMass(const System& system, const Molecule& molecule, std::size_t groupIndex)
 {
@@ -176,6 +248,14 @@ MoleculeCenterOfMass moleculeCenterOfMass(const System& system, const Molecule& 
       momentum += group.mass * groupData[groupIndex + rigidRank].velocity;
       ++rigidRank;
     }
+  }
+  if (!(mass > 0.0))
+  {
+    // a molecule of massless sites has no centre of mass and no momentum: its geometric centre, at rest
+    double3 centre{};
+    for (std::size_t i = 0; i < atoms.size(); ++i) centre += atoms[i].position;
+    if (!atoms.empty()) centre = centre / static_cast<double>(atoms.size());
+    return {mass, centre, double3{}};
   }
   return {mass, weightedPosition / mass, momentum / mass};
 }
@@ -272,7 +352,8 @@ double3x3 computeMolecularKineticVirial(const System& system, BarostatCoupling c
   return stress;
 }
 
-double3x3 computeBarostatVirial(const System& system, const double3x3& molecularVirial, BarostatCoupling coupling)
+double3x3 computeBarostatVirial(const System& system, const double3x3& molecularVirial, BarostatCoupling coupling,
+                                bool symmetrize)
 {
   // sum_k (R_k - R_com) outer G_k over the coupled points k of every non-rigid molecule, G the total
   // gradient (minus the force) on the point; the virial is the molecular one minus this sum. Rows are the
@@ -316,7 +397,17 @@ double3x3 computeBarostatVirial(const System& system, const double3x3& molecular
       com += masses[i] * atoms[i].position;
       totalMass += masses[i];
     }
-    com = com / totalMass;
+    if (totalMass > 0.0)
+    {
+      com = com / totalMass;
+    }
+    else if (!atoms.empty())
+    {
+      // a massless (dummy or probe) molecule has no centre of mass: the geometric centre (0 / 0 was a NaN)
+      com = double3(0.0, 0.0, 0.0);
+      for (std::size_t i = 0; i < atoms.size(); ++i) com += atoms[i].position;
+      com = com / static_cast<double>(atoms.size());
+    }
 
     if (component.isSemiFlexible() && !groupData.empty())
     {
@@ -327,13 +418,18 @@ double3x3 computeBarostatVirial(const System& system, const double3x3& molecular
         double groupMass = 0.0;
         double3 groupCom(0.0, 0.0, 0.0);
         double3 groupGradient(0.0, 0.0, 0.0);
+        double3 groupCentre(0.0, 0.0, 0.0);
         for (const std::size_t i : group.atoms)
         {
           groupMass += masses[i];
           groupCom += masses[i] * atoms[i].position;
+          groupCentre += atoms[i].position;
           groupGradient += dynamics[i].gradient;
         }
-        add(groupCom / groupMass - com, groupGradient);
+        // (a massless group at its geometric centre, as the molecule above)
+        if (group.atoms.empty()) continue;
+        add((groupMass > 0.0 ? groupCom / groupMass : groupCentre / static_cast<double>(group.atoms.size())) - com,
+            groupGradient);
       }
       // Flexible atoms: coupled individually.
       for (std::size_t i = 0; i < atoms.size(); ++i)
@@ -351,6 +447,8 @@ double3x3 computeBarostatVirial(const System& system, const double3x3& molecular
   // (its antisymmetric part, the torques on the molecules, is what the conversion term also carries), so
   // the result is symmetrized as well.
   double3x3 virial = molecularVirial - armGradient;
+  // (an upper-triangular cell mode takes the tensor as it is: see System::computeMolecularPressure)
+  if (!symmetrize) return virial;
   double temp = 0.5 * (virial.ay + virial.bx);
   virial.ay = virial.bx = temp;
   temp = 0.5 * (virial.az + virial.cx);
@@ -394,7 +492,7 @@ double3x3 barostatPressureTensor(const System& system, const double3x3& molecula
 
 ElasticConstantsResult computeElasticConstants(const System& system, double relativeEigenvalueTolerance)
 {
-  if (!(relativeEigenvalueTolerance > 0.0) || !isFiniteNumber(relativeEigenvalueTolerance))
+  if (!(relativeEigenvalueTolerance > 0.0) || !isFiniteValue(relativeEigenvalueTolerance))
   {
     throw std::invalid_argument("Elastic-constant eigenvalue tolerance must be finite and positive");
   }
@@ -402,9 +500,8 @@ ElasticConstantsResult computeElasticConstants(const System& system, double rela
   {
     throw std::runtime_error("Elastic constants do not support an external field");
   }
-  throwIfMixedFramework(system);
+  throwIfElasticConstantsUnsupported(system);
 
-  const double externalPressure = system.pressure;
   System derivativeSystem = system;
   derivativeSystem.pressure = 0.0;
   derivativeSystem.cellMinimizationType = CellMinimizationType::Regular;
@@ -481,21 +578,19 @@ ElasticConstantsResult computeElasticConstants(const System& system, double rela
   symmetrizeElasticTensor(result.born);
   symmetrizeElasticTensor(result.relaxation);
 
-  // Barron-Klein stress-strain coefficients at the hydrostatic stress -P from the infinitesimal-strain tensor C~:
-  // B = C~ + P delta_ij delta_kl - P/2 (delta_ik delta_jl + delta_il delta_jk), in Voigt notation +P between different
-  // normal strains, 0 on the normal diagonal and -P/2 on the shear diagonal. (The RASPA2 correction, -P on the normal
-  // and -P/2 on the shear diagonal, left every normal entry P too low: an ideal gas came out with bulk modulus zero.)
-  for (std::size_t row = 0; row < 3; ++row)
+  // Barron-Klein stress-strain coefficients from the infinitesimal-strain tensor C~ at the stress the crystal is
+  // under: its own static stress, (1 / V) dU / d(strain), which the gradient with respect to the cell holds
+  // ('elasticPrestressCorrection'). The external pressure of the input stood in for it, as a hydrostatic stress
+  // -P. That is the stress only of a cell relaxed at that pressure: a cell that was not relaxed (the default, with
+  // a pressure of zero) got no correction whatever its stress, so that an energy that depends on the volume alone
+  // came out with a shear modulus of half its internal pressure. For a cell relaxed at P the two agree: +P between
+  // different normal strains, 0 on the normal diagonal and -P/2 on the shear diagonal.
+  std::array<double, 6> stress{};
+  for (std::size_t index = 0; index < elasticVoigtSize; ++index)
   {
-    for (std::size_t column = 0; column < 3; ++column)
-    {
-      if (row != column) elasticAt(result.pressureCorrection, row, column) = externalPressure;
-    }
+    stress[index] = gradient[*layout.cellDof(elasticRegularToVoigt[index])] * inverseVolume;
   }
-  for (std::size_t shear = 3; shear < elasticVoigtSize; ++shear)
-  {
-    elasticAt(result.pressureCorrection, shear, shear) = -0.5 * externalPressure;
-  }
+  result.pressureCorrection = elasticPrestressCorrection(stress, 0.25);
   for (std::size_t index = 0; index < result.stiffness.size(); ++index)
   {
     result.stiffness[index] = result.born[index] - result.relaxation[index] + result.pressureCorrection[index];

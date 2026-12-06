@@ -403,9 +403,17 @@ TEST(spatial_decomposition, cell_grid_is_capped_per_axis)
   CellList cells;
   cells.setup(SimulationBox(40.0, 40.0, 40.0), 10.0, 1.0, 1, int3(1, 1, 1));
   const int3 huge = cells.cellGridFor(SimulationBox(100000.0, 50000.0, 20000.0), 3);
-  EXPECT_EQ(huge.x, 1024);
-  EXPECT_EQ(huge.y, 1024);
-  EXPECT_EQ(huge.z, 1024);
+  EXPECT_LE(huge.x, 1024);
+  EXPECT_LE(huge.y, 1024);
+  EXPECT_LE(huge.z, 1024);
+  // and in all: the offsets into the stencil (171 entries per cell) are 32-bit as well, which 1024^3 cells pass
+  EXPECT_LE(static_cast<std::int64_t>(huge.x) * huge.y * huge.z, std::int64_t{1} << 24);
+  EXPECT_GT(static_cast<std::int64_t>(huge.x) * huge.y * huge.z, std::int64_t{1} << 23);
+  // a flat box keeps its resolution along the long axes
+  const int3 flat = cells.cellGridFor(SimulationBox(100000.0, 50000.0, 40.0), 3);
+  EXPECT_EQ(flat.x, 1024);
+  EXPECT_EQ(flat.y, 1024);
+  EXPECT_EQ(flat.z, 10);
   const int3 small = cells.cellGridFor(SimulationBox(40.0, 40.0, 40.0), 1);
   EXPECT_EQ(small.x, 3);
 }
@@ -1073,6 +1081,40 @@ TEST(spatial_decomposition, engine_cluster_kernel_double_matches_scalar_rigid_wa
                                {.vdw = 1e-10, .charge = 1e-9, .total = 1e-9, .gradient = 1e-9, .pressure = 1e-9});
 }
 
+// Two sites of no van der Waals strength (the water hydrogens: epsilon 0) on one point, in different molecules:
+// the pair contributes nothing, as in potentialVDW, instead of 0 * (inf - inf) at rr = 0 in the fast kernels.
+TEST(spatial_decomposition, engine_fast_kernels_skip_coincident_sites_of_no_strength)
+{
+  ForceField forceField = makeWaterForceField();
+  forceField.useCharge = false;
+  Component water = makeWater(forceField);
+  System system =
+      System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e5, 1.0, {}, {water}, {}, {343}, 5);
+  RandomNumber random(29);
+  randomizeConfiguration(system, random);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  atoms[4].position = atoms[1].position;  // a hydrogen of molecule 1 on a hydrogen of molecule 0
+
+  SpatialDecompositionSettings scalar = settingsFor(1);
+  SpatialDecompositionSettings cluster = settingsFor(1);
+  cluster.clusterKernelForDouble = true;
+  SpatialDecompositionSettings mixed = settingsFor(1);
+  mixed.pairPrecision = PairPrecision::Mixed;
+  for (const SpatialDecompositionSettings& settings : {scalar, cluster, mixed})
+  {
+    SpatialDecompositionForceEngine engine(settings);
+    engine.initialize(system);
+    ASSERT_TRUE(engine.usesFastKernel());
+    const RunningEnergy energy = engine.computeGradients(system, true);
+    const std::string vdw = std::to_string(energy.moleculeMoleculeVDW);
+    EXPECT_EQ(vdw.find("nan"), std::string::npos) << vdw;
+    EXPECT_EQ(vdw.find("inf"), std::string::npos) << vdw;
+    const std::string gradient = std::to_string(rmsNorm(gradientsOf(system)));
+    EXPECT_EQ(gradient.find("nan"), std::string::npos) << gradient;
+    EXPECT_EQ(gradient.find("inf"), std::string::npos) << gradient;
+  }
+}
+
 TEST(spatial_decomposition, engine_mixed_precision_agrees_with_double_rigid_water)
 {
   // Single-precision pair geometry (positions within ~25 Angstrom of the sub-domain origin, so about 2e-6
@@ -1269,6 +1311,79 @@ TEST_P(SpatialDecompositionDevice, engine_device_keeps_a_non_lennard_jones_1_4_p
     engine.initialize(system);
     const RunningEnergy energy = engine.computeGradients(system, false);
     EXPECT_NEAR(energy.intraVDW, reference, 1e-4 * std::abs(reference)) << "Morse " << morse14;
+  }
+}
+
+// A scaled (1-4) pair of a molecule that reaches past half the box (a long chain, a macrocycle): the host evaluates
+// it at the minimum image and adds the image-shift part of its virial, (dr - (r_A - r_B)) (x) g_A. The device
+// bonded kernel took the stored separation (here beyond the cutoff, so no energy at all) and no strain.
+TEST_P(SpatialDecompositionDevice, engine_device_scaled_pair_takes_the_minimum_image_and_its_virial)
+{
+  const PairDevice pairDevice = GetParam();
+  if (!DeviceStep::available(pairDevice)) GTEST_SKIP() << "no " << pairDeviceName(pairDevice) << " device";
+
+  ForceField forceField({{"M", false, 16.0, 0.0, 0.0, 8, false}}, {{100.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, true, false, false);
+  std::vector<Atom> sites;
+  for (std::size_t i = 0; i < 4; ++i)
+  {
+    sites.push_back(Atom(double3(5.0 * static_cast<double>(i), 0.0, 0.0), 0.0, 1.0, 0, 0, 0, false, false));
+  }
+  // a bonded chain without bonded terms: its end atoms are the only non-excluded pair, scaled by one half
+  ConnectivityTable connectivity(4);
+  for (std::size_t i = 0; i + 1 < 4; ++i)
+  {
+    connectivity[i, i + 1] = true;
+    connectivity[i + 1, i] = true;
+  }
+  Component chain(forceField, "chain", 64.0, 1.0e6, 0.011, sites, connectivity, Potentials::IntraMolecularPotentials{},
+                  0, 0);
+  chain.rigid = false;
+  chain.buildFragmentGraph({});
+  chain.intra14VanDerWaalsScaling = 0.5;
+  chain.buildIntraMolecularNonBondedPairs(forceField);
+  ASSERT_EQ(chain.intraMolecularPotentials.exclusions.scaledPairs.size(), 1uz);
+
+  // box 20 A (cutoff 8 + skin 1 fits in half of it); the stored 1-4 separation is 15.1 A, beyond the cutoff, its
+  // minimum image about 5.3 A (off-axis, so that the image-shift virial has off-diagonal elements)
+  for (const bool triclinic : {false, true})
+  {
+    const SimulationBox box = triclinic ? SimulationBox(20.0, 20.0, 20.0, 90.0 * std::numbers::pi / 180.0,
+                                                        100.0 * std::numbers::pi / 180.0,
+                                                        95.0 * std::numbers::pi / 180.0)
+                                        : SimulationBox(20.0, 20.0, 20.0);
+    System system(forceField, box, false, 300.0, 1.0e4, 1.0, std::nullopt, {chain}, {}, {1}, 5);
+    std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+    atoms[0].position = double3(1.0, 10.0, 10.0);
+    atoms[1].position = double3(6.0, 10.5, 10.0);
+    atoms[2].position = double3(11.0, 11.0, 10.5);
+    atoms[3].position = double3(16.0, 11.5, 11.0);
+
+    SpatialDecompositionSettings hostSettings = settingsFor(1);
+    hostSettings.pairDevice = pairDevice;
+    hostSettings.deviceMesh = false;
+    hostSettings.deviceBonded = false;
+    SpatialDecompositionForceEngine host(hostSettings);
+    host.initialize(system);
+    EXPECT_FALSE(host.usesDeviceBonded());
+    const RunningEnergy hostEnergy = host.computeGradients(system, true);
+    const std::vector<double3> hostGradient = gradientsOf(system);
+    ASSERT_NE(hostEnergy.intraVDW, 0.0) << "triclinic " << triclinic;
+
+    SpatialDecompositionSettings settings = hostSettings;
+    settings.deviceBonded = true;
+    SpatialDecompositionForceEngine device(settings);
+    device.initialize(system);
+    ASSERT_TRUE(device.usesDeviceBonded());
+    const RunningEnergy energy = device.computeGradients(system, true);
+    const std::vector<double3> gradient = gradientsOf(system);
+
+    EXPECT_NEAR(energy.intraVDW, hostEnergy.intraVDW, 1e-5 * std::abs(hostEnergy.intraVDW)) << "triclinic " << triclinic;
+    EXPECT_LT(rmsDifference(gradient, hostGradient), 1e-5 * rmsNorm(hostGradient)) << "triclinic " << triclinic;
+    EXPECT_GT(maxAbs(host.molecularPressureTensor()), 0.0);
+    EXPECT_LT(maxAbsDifference(device.molecularPressureTensor(), host.molecularPressureTensor()),
+              1e-5 * maxAbs(host.molecularPressureTensor()))
+        << "triclinic " << triclinic;
   }
 }
 
@@ -2158,6 +2273,38 @@ TEST_P(SpatialDecompositionDevice, engine_device_bonded_terms_follow_a_cutoff_ch
   EXPECT_NEAR(changed.intraVDW, expected.intraVDW, 1e-5 * std::abs(expected.intraVDW));
   EXPECT_NEAR(changed.potentialEnergy(), expected.potentialEnergy(), 1e-5 * std::abs(expected.potentialEnergy()));
   EXPECT_LT(rmsDifference(changedGradient, expectedGradient), 1e-5 * rmsNorm(expectedGradient));
+}
+
+// The mesh on the host next to the bonded terms on the device (DeviceMesh false, DeviceBonded true): the device
+// forces are complete except for the mesh gradients, which the scatter phase used to skip together with their
+// atomic-to-molecular virial correction (the centers of mass of which the host bonded work, not run, stores).
+// Compared with the engine on the host; molecules on a lattice, so that the mesh is a large part of the forces.
+TEST_P(SpatialDecompositionDevice, engine_device_bonded_terms_with_the_mesh_on_the_host_match_host)
+{
+  const PairDevice pairDevice = GetParam();
+  if (!DeviceStep::available(pairDevice)) GTEST_SKIP() << "no " << pairDeviceName(pairDevice) << " device";
+  RandomNumber random(13);
+  System system = makeChainSystem(false, random, 6);
+  SpatialDecompositionForceEngine host(settingsFor(4, 1.5, 0.5));
+  host.initialize(system);
+  const RunningEnergy expected = host.computeGradients(system, true);
+  const std::vector<double3> expectedGradient = gradientsOf(system);
+  ASSERT_NE(expected.ewald_fourier, 0.0);
+
+  SpatialDecompositionSettings settings = settingsFor(4, 1.5, 0.5);
+  settings.pairDevice = pairDevice;
+  settings.deviceMesh = false;
+  SpatialDecompositionForceEngine engine(settings);
+  engine.initialize(system);
+  ASSERT_FALSE(engine.usesDeviceMesh());
+  ASSERT_TRUE(engine.usesDeviceBonded());
+  const RunningEnergy energy = engine.computeGradients(system, true);
+  const std::vector<double3> gradient = gradientsOf(system);
+
+  EXPECT_NEAR(energy.potentialEnergy(), expected.potentialEnergy(), 1e-5 * std::abs(expected.potentialEnergy()));
+  EXPECT_LT(rmsDifference(gradient, expectedGradient), 1e-5 * rmsNorm(expectedGradient));
+  EXPECT_LT(maxAbsDifference(engine.molecularPressureTensor(), host.molecularPressureTensor()),
+            1e-5 * maxAbs(host.molecularPressureTensor()));
 }
 
 // Without the Fourier sum (Ewald real space only) a scaled 1-4 Coulomb pair is its scaled real-space term and there
@@ -4306,6 +4453,123 @@ TEST(spatial_decomposition, engine_polymer_broken_bond_matches_the_product_topol
   const RunningEnergy partialEnergy = partialEngine.computeGradients(untouched, true);
   EXPECT_GT(std::abs(partialEnergy.potentialEnergy() - referenceEnergy.potentialEnergy()),
             1e-3 * std::abs(referenceEnergy.potentialEnergy()));
+}
+
+namespace
+{
+/// A charged dimer (+0.4 / -0.4, Lennard-Jones sites) whose bond a dissociation ('BreakBonds' alone) broke at step
+/// 0, its ramp complete: two independent fragments of one molecule, 4 Angstrom apart at the minimum image. The
+/// tail is stored 'tailShift' box lengths along x from there (the same system in another stored geometry).
+System makeDissociatedDimerSystem(double tailShift)
+{
+  ForceField forceField = ForceField(
+      {{"CH3", false, 15.03452, 0.4, 0.0, 6, false}, {"CH2", false, 14.02658, -0.4, 0.0, 6, false}},
+      {{98.0, 3.75}, {46.0, 3.95}}, ForceField::MixingRule::Lorentz_Berthelot, 9.0, 9.0, 9.0, false, false, true);
+  forceField.automaticEwald = false;
+  forceField.EwaldAlpha = 0.32;
+  forceField.numberOfWaveVectors = int3(20, 20, 20);
+  forceField.reciprocalCutOffSquared = std::numeric_limits<double>::max();
+  forceField.reciprocalIntegerCutOffSquared = 400;
+
+  ConnectivityTable connectivityTable(2);
+  connectivityTable[0, 1] = true;
+  connectivityTable[1, 0] = true;
+  Potentials::IntraMolecularPotentials potentials{};
+  // a soft bond: its removal by the overlay cancels the stretched bond of the stored geometry in single precision
+  // on the device as well
+  potentials.bonds.push_back(BondPotential({0, 1}, BondType::Harmonic, {100.0, 1.54}));
+  Component dimer = Component(forceField, "dimer", 425.0, 3796000.0, 0.199,
+                              {Atom({0.0, 0.0, 0.0}, 0.4, 1.0, 0, 0, 0, false, false),
+                               Atom({1.54, 0.0, 0.0}, -0.4, 1.0, 0, 1, 0, false, false)},
+                              connectivityTable, potentials, 5, 21);
+  dimer.reactiveGroups.push_back(
+      ReactiveGroup{.type = "pair", .atoms = {{"head", 0}, {"tail", 1}}, .initialState = "intact"});
+
+  const double boxLength = 30.0;
+  System system = System(forceField, SimulationBox(boxLength, boxLength, boxLength), false, 300.0, 1e5, 1.0, {},
+                         {dimer}, {}, {1}, 5);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  atoms[0].position = double3(13.0, 15.0, 15.0);
+  atoms[1].position = double3(17.0 + tailShift * boxLength, 15.3, 14.8);
+
+  ReactionRule dissociation{};
+  dissociation.name = "dissociation";
+  dissociation.reactants = {{.label = "D", .type = "pair", .state = "intact"}};
+  dissociation.products = {{.state = "split"}};
+  dissociation.breakBonds = {{RoleRef{"D", "head"}, RoleRef{"D", "tail"}}};
+  PolymerLinkTable& table = system.polymerLinks;
+  table.scheme.rules = {dissociation};
+  table.scheme.resolve(system.components, forceField);
+  table.activate(system.components, system.numberOfMoleculesPerComponent);
+  table.relaxationSteps = 100;
+  table.currentStep = 1000;
+  const std::array<std::size_t, 1> group{table.groupIndex(0, 0, 0)};
+  table.apply(0, group, {}, {}, forceField, system.components, atoms, std::span<Molecule>(system.moleculeData),
+              system.simulationBox, 0);
+  table.rebuild(forceField, system.components, system.numberOfMoleculesPerComponent, atoms);
+  return system;
+}
+}  // namespace
+
+// The fragments of a molecule split by a broken bond are independent: storing one of them a box vector away changes
+// nothing but the stored geometry. Their pair was completed at the stored separation, where it lost its interaction
+// once the fragments were more than half a box apart while their minimum images stayed close. It is at the
+// minimum image now, like the pairs of the pair lists; the exclusion it replaces stays at the stored separation,
+// where the intramolecular exclusion took it.
+TEST(spatial_decomposition, engine_polymer_dissociated_fragments_interact_at_the_minimum_image)
+{
+  System near = makeDissociatedDimerSystem(0.0);
+  System far = makeDissociatedDimerSystem(1.0);
+  ASSERT_EQ(near.polymerLinks.numberOfBrokenBonds(), 1uz);
+  ASSERT_EQ(near.polymerLinks.pairCorrections.size(), 1uz);
+  EXPECT_EQ(near.polymerLinks.pairCorrections[0].counted, PolymerLinkTable::PairState::Excluded);
+  EXPECT_EQ(near.polymerLinks.pairCorrections[0].wanted, PolymerLinkTable::PairState::Full);
+  EXPECT_FALSE(near.polymerLinks.rampsActive());
+
+  // the host sums (exact Ewald)
+  const RunningEnergy nearTotal = near.computeTotalEnergies();
+  const RunningEnergy farTotal = far.computeTotalEnergies();
+  ASSERT_LT(nearTotal.moleculeMoleculeCharge, -100.0);
+  ASSERT_LT(nearTotal.moleculeMoleculeVDW, -10.0);
+  EXPECT_NEAR(farTotal.moleculeMoleculeVDW, nearTotal.moleculeMoleculeVDW,
+              1e-8 * std::abs(nearTotal.moleculeMoleculeVDW));
+  EXPECT_NEAR(farTotal.potentialEnergy(), nearTotal.potentialEnergy(), 1e-6 * std::abs(nearTotal.potentialEnergy()));
+
+  // the engine on the host
+  SpatialDecompositionForceEngine nearEngine(settingsFor(1, 1.5, 0.5));
+  nearEngine.initialize(near);
+  const RunningEnergy nearEnergy = nearEngine.computeGradients(near, false);
+  const std::vector<double3> nearGradient = gradientsOf(near);
+  SpatialDecompositionForceEngine farEngine(settingsFor(1, 1.5, 0.5));
+  farEngine.initialize(far);
+  const RunningEnergy farEnergy = farEngine.computeGradients(far, false);
+  const std::vector<double3> farGradient = gradientsOf(far);
+  EXPECT_NEAR(farEnergy.potentialEnergy(), nearEnergy.potentialEnergy(), 1e-6 * std::abs(nearEnergy.potentialEnergy()));
+  EXPECT_LT(rmsDifference(farGradient, nearGradient), 1e-6 * rmsNorm(nearGradient));
+}
+
+// The same on the device: the pair correction of the overlay kernel takes the full pair at the minimum image and
+// the exclusion at the stored separation (as the bonded kernel does).
+TEST_P(SpatialDecompositionDevice, engine_device_polymer_dissociated_fragments_interact_at_the_minimum_image)
+{
+  const PairDevice pairDevice = GetParam();
+  if (!DeviceStep::available(pairDevice)) GTEST_SKIP() << "no " << pairDeviceName(pairDevice) << " device";
+  System near = makeDissociatedDimerSystem(0.0);
+  SpatialDecompositionForceEngine host(settingsFor(1, 1.5, 0.5));
+  host.initialize(near);
+  const RunningEnergy expected = host.computeGradients(near, false);
+  const std::vector<double3> expectedGradient = gradientsOf(near);
+
+  System far = makeDissociatedDimerSystem(1.0);
+  SpatialDecompositionSettings settings = settingsFor(1, 1.5, 0.5);
+  settings.pairDevice = pairDevice;
+  SpatialDecompositionForceEngine engine(settings);
+  engine.initialize(far);
+  ASSERT_TRUE(engine.usesDevicePolymerOverlay());
+  const RunningEnergy energy = engine.computeGradients(far, false);
+  const std::vector<double3> gradient = gradientsOf(far);
+  EXPECT_NEAR(energy.potentialEnergy(), expected.potentialEnergy(), 1e-5 * std::abs(expected.potentialEnergy()));
+  EXPECT_LT(rmsDifference(gradient, expectedGradient), 1e-5 * rmsNorm(expectedGradient));
 }
 
 // A second bond at an atom of an earlier bond: the pairs of the earlier bond are within three bonds of the new one

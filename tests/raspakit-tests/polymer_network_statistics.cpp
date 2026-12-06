@@ -184,6 +184,18 @@ TEST(Polymer_links, adjacency_follows_a_reaction_before_the_rebuild)
   const std::map<std::uint32_t, std::uint16_t> noRetyping{};
   const double before = table.angularStrain(3, 4, system.simulationBox, components, atoms, noRetyping);
 
+  // The strain of a reaction is that of the topology of its products. Two bonds formed at once, tail(0)-head(1)
+  // and tail(1)-head(2): the torsion through both is counted, once (bond by bond in the topology before the
+  // reaction it was in neither). A bond broken, head(1)-tail(1): the terms across it are not those of the product.
+  const std::array<std::array<std::uint32_t, 2>, 1> one{{{3u, 4u}}};
+  const std::array<std::array<std::uint32_t, 2>, 2> both{{{1u, 2u}, {3u, 4u}}};
+  const std::array<std::array<std::uint32_t, 2>, 1> opened{{{2u, 3u}}};
+  EXPECT_DOUBLE_EQ(table.angularStrain(one, {}, system.simulationBox, components, atoms, noRetyping), before);
+  const double first = table.angularStrain(1, 2, system.simulationBox, components, atoms, noRetyping);
+  const double together = table.angularStrain(both, {}, system.simulationBox, components, atoms, noRetyping);
+  const double ringOpened = table.angularStrain(one, opened, system.simulationBox, components, atoms, noRetyping);
+  EXPECT_GT(std::abs(ringOpened - before), 1.0e-8);
+
   // propagation 0 -> 1 forms the bond tail(0)-head(1); the strain of the candidate tail(1)-head(2) then holds the
   // torsion tail(0)-head(1)-tail(1)-head(2) through the new bond
   const std::array<std::size_t, 2> pair{0, 1};
@@ -196,6 +208,8 @@ TEST(Polymer_links, adjacency_follows_a_reaction_before_the_rebuild)
   const double withRebuild = table.angularStrain(3, 4, system.simulationBox, components, atoms, noRetyping);
   EXPECT_NEAR(withoutRebuild, withRebuild, 1e-10);
   EXPECT_GT(std::abs(withRebuild - before), 1.0);
+  // (the torsion through the two bonds: what the second bond gains once the first is there)
+  EXPECT_NEAR(together - first - before, withRebuild - before, 1e-9);
 
   // scission of the dead group 0 breaks head(0)-tail(0): gone from the adjacency at once
   const std::array<std::size_t, 1> dead{0};

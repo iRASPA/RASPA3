@@ -11,6 +11,11 @@ import skseitzintegermatrix;
 import skspacegroup;
 import skspacegroupdatabase;
 import skspacegroupsetting;
+import skpointgroup;
+import sktransformationmatrix;
+import skboundingbox;
+import double4;
+import double4x4;
 
 // The symmetry operations of every space-group setting are held in the database as a
 // string, three characters per operation and one character per row of the Seitz matrix.
@@ -183,4 +188,61 @@ TEST(SpaceGroupDatabase, SettingOfAHallNumberPastTheTableIsRefused)
 {
   EXPECT_NO_THROW(static_cast<void>(SKSpaceGroupDataBase::setting(530)));
   EXPECT_THROW(static_cast<void>(SKSpaceGroupDataBase::setting(531)), std::out_of_range);
+}
+
+// The centring of a basis with two lattice points per cell (its columns the conventional axes in the primitive
+// basis) is the centring vector t with basis * t integer. The tests on single rows of the matrix took the A-centred
+// basis (0, 1, 0), (1, 1, 0), (1, 1, 2) for body centred and the A-centred (1, 0, 0), (1, 1, 0), (1, 1, 2) for no
+// centring.
+TEST(space_group_database, centring_of_a_skewed_basis_is_its_centring_vector)
+{
+  SKPointGroup pointGroup = SKPointGroup::pointGroupData[1];
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(0, 1, 0), int3(1, 1, 0), int3(1, 1, 2))),
+            Centring::a_face);
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(1, 0, 0), int3(1, 1, 0), int3(1, 1, 2))),
+            Centring::a_face);
+  // the standard forms
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(1, 1, 0), int3(-1, 1, 0), int3(0, 0, 1))),
+            Centring::c_face);
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(1, 0, 1), int3(0, 1, 0), int3(-1, 0, 1))),
+            Centring::b_face);
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(0, 1, 1), int3(1, 0, 1), int3(1, 1, 0))),
+            Centring::body);
+  // one axis doubled: no centring
+  EXPECT_EQ(pointGroup.computeCentering(SKTransformationMatrix(int3(1, 0, 0), int3(0, 1, 0), int3(0, 0, 2))),
+            Centring::none);
+}
+
+// The axis of an improper rotation is that of its proper part: the mirror m_z and the rotoinversion -4 about z have
+// the z axis. The eigenvector of eigenvalue 1 of the matrix itself is a direction in the mirror plane, and there is
+// none for -4.
+TEST(space_group_database, rotation_axis_of_an_improper_rotation_is_that_of_its_proper_part)
+{
+  const SKRotationMatrix mirror(int3(1, 0, 0), int3(0, 1, 0), int3(0, 0, -1));
+  const SKRotationMatrix rotoinversion(int3(0, -1, 0), int3(1, 0, 0), int3(0, 0, -1));
+  for (const SKRotationMatrix& m : {mirror, rotoinversion})
+  {
+    const int3 axis = m.rotationAxis();
+    EXPECT_EQ(axis.x, 0);
+    EXPECT_EQ(axis.y, 0);
+    EXPECT_EQ(std::abs(axis.z), 1);
+  }
+}
+
+// The bounding box under a transformation: the translation (the fourth column) moves it, and was left out; a box of no
+// size has the aspect ratio of a cube rather than 0 / 0.
+TEST(space_group_database, bounding_box_follows_the_translation_and_a_point_has_an_aspect_ratio)
+{
+  SKBoundingBox box(double3(0.0, 0.0, 0.0), double3(2.0, 2.0, 2.0));
+  double4x4 translation(1.0, 1.0, 1.0, 1.0);
+  translation[3] = double4(5.0, -1.0, 0.5, 1.0);
+  const SKBoundingBox moved = box.adjustForTransformation(translation);
+  EXPECT_NEAR(moved.minimum().x, 5.0, 1e-12);
+  EXPECT_NEAR(moved.minimum().y, -1.0, 1e-12);
+  EXPECT_NEAR(moved.maximum().z, 2.5, 1e-12);
+
+  SKBoundingBox point(double3(1.0, 1.0, 1.0), double3(1.0, 1.0, 1.0));
+  const double3 ratio = point.aspectRatio();
+  EXPECT_EQ(std::to_string(ratio.x), std::to_string(1.0));
+  EXPECT_EQ(std::to_string(ratio.z), std::to_string(1.0));
 }

@@ -5,6 +5,7 @@ module thermostat;
 import std;
 
 import archive;
+import finite_value;
 import units;
 import randomnumbers;
 
@@ -31,6 +32,24 @@ Thermostat::Thermostat(double temperature, double timeStep,
       thermostatMassRotation(thermostatChainLength),
       w(numberOfYoshidaSuzukiSteps)
 {
+  // a chain of no thermostats has no first one to couple to the particles: its arrays were indexed at 0 and the sweeps
+  // ran to M - 1 = the largest size_t (the input reader refuses it; a thermostat built in code is held here)
+  if (thermostatChainLength == 0)
+  {
+    throw std::runtime_error("Thermostat: the chain length must be at least 1\n");
+  }
+  // the chain masses scale with the time-scale squared: zero gives massless thermostats and a division by zero on
+  // the first step, a negative one the same masses with a meaningless sign
+  if (!isFiniteValue(timeScaleParameterThermostat) || !(timeScaleParameterThermostat > 0.0))
+  {
+    throw std::runtime_error("Thermostat: the time-scale parameter must be a finite positive number\n");
+  }
+  setYoshidaSuzukiWeights();
+}
+
+void Thermostat::setYoshidaSuzukiWeights()
+{
+  w.assign(numberOfYoshidaSuzukiSteps, 0.0);
   switch (numberOfYoshidaSuzukiSteps)
   {
     case 1:
@@ -85,6 +104,23 @@ void Thermostat::refreshDegreesOfFreedom(std::size_t newTranslationalDegreesOfFr
   const std::size_t effectiveTranslationalDegreesOfFreedom =
       translationalDegreesOfFreedom - translationalCenterOfMassConstraint;
 
+  // a default-built thermostat has no chain: its first element was written all the same
+  if (thermostatChainLength == 0 || thermostatMassTranslation.size() != thermostatChainLength ||
+      thermostatMassRotation.size() != thermostatChainLength)
+  {
+    throw std::runtime_error("Thermostat: the thermostat has no chain (it was built without settings)\n");
+  }
+
+  // The masses of the first chain elements follow the number of degrees of freedom, Q_0 = N_f k_B T tau^2, and
+  // their velocities are distributed as exp(-Q_0 v_0^2 / (2 k_B T)). A move that changes N_f on configurational
+  // grounds alone (an insertion or deletion between two stretches of dynamics) keeps that distribution only if it
+  // keeps Q_0 v_0^2: the velocity goes with sqrt(Q_old / Q_new). Left as it was, the kinetic energy of the element
+  // jumped with the mass (by N_f' / N_f), heat that the chain passed on to the particles. This holds through a
+  // box that has no degrees of freedom for a while as well (the mass of one stands in there, and Q_0 v_0^2 is what
+  // comes back out), and makes the force on the second element below that of a canonical first one.
+  const double oldMassTranslation = thermostatMassTranslation[0];
+  const double oldMassRotation = thermostatMassRotation[0];
+
   thermostatDegreesOfFreedomTranslation[0] =
       static_cast<double>(effectiveTranslationalDegreesOfFreedom) * Units::KB * temperature;
   for (std::size_t i = 1; i != thermostatChainLength; ++i)
@@ -113,10 +149,41 @@ void Thermostat::refreshDegreesOfFreedom(std::size_t newTranslationalDegreesOfFr
             ? thermostatDegreesOfFreedomRotation[i] * timeScaleParameterThermostat * timeScaleParameterThermostat
             : 1.0;
   }
+
+  if (oldMassTranslation > 0.0 && thermostatMassTranslation[0] != oldMassTranslation)
+  {
+    thermostatVelocityTranslation[0] *= std::sqrt(oldMassTranslation / thermostatMassTranslation[0]);
+  }
+  if (oldMassRotation > 0.0 && thermostatMassRotation[0] != oldMassRotation)
+  {
+    thermostatVelocityRotation[0] *= std::sqrt(oldMassRotation / thermostatMassRotation[0]);
+  }
+
+  // The forces on the chain beyond the first, G_k = (Q_(k-1) v_(k-1)^2 - k_B T) / Q_k, are carried from one sweep to
+  // the next, and the first inward half step applies them before they are formed again: with the masses of new
+  // degrees of freedom (a molecule inserted or deleted, a polymer bond) they are formed anew here, not left those of
+  // the old masses. (G_0 is formed from the kinetic energy at the start of each sweep.)
+  for (std::size_t k = 1; k < thermostatChainLength; ++k)
+  {
+    thermostatForceTranslation[k] = (thermostatMassTranslation[k - 1] * thermostatVelocityTranslation[k - 1] *
+                                         thermostatVelocityTranslation[k - 1] -
+                                     thermostatDegreesOfFreedomTranslation[k]) /
+                                    thermostatMassTranslation[k];
+    thermostatForceRotation[k] =
+        (thermostatMassRotation[k - 1] * thermostatVelocityRotation[k - 1] * thermostatVelocityRotation[k - 1] -
+         thermostatDegreesOfFreedomRotation[k]) /
+        thermostatMassRotation[k];
+  }
 }
 
 void Thermostat::initialize(RandomNumber &random)
 {
+  if (isLangevin())
+  {
+    // its own stream of random numbers, so that the kicks do not depend on what else draws from the driver's
+    langevinRandom = RandomNumber(static_cast<std::size_t>(random.uniform() * 9007199254740992.0));
+    langevinHeat = 0.0;
+  }
   refreshDegreesOfFreedom(translationalDegreesOfFreedom, rotationalDegreesOfFreedom,
                           translationalCenterOfMassConstraint);
   const std::size_t effectiveTranslationalDegreesOfFreedom =
@@ -124,14 +191,20 @@ void Thermostat::initialize(RandomNumber &random)
 
   // The chain momenta p_i = Q_i v_i are canonically distributed, exp(-p_i^2 / (2 Q_i k_B T)), so every chain
   // velocity is Gaussian with variance k_B T / Q_i (independent of the number of particle degrees of freedom).
+  // (A box with degrees of freedom that the centre-of-mass constraint all takes away has nothing to thermostat and
+  // nothing to come: its chain stays at rest.)
+  // (An empty box, which an open ensemble may start from, has no degrees of freedom yet: its chains are drawn all
+  // the same, with the stand-in mass of the first element, and 'refreshDegreesOfFreedom' carries Q_0 v_0^2 over to
+  // the mass of the molecules that come. Set to zero, every chain element started at rest once they did.)
   const double kT = Units::KB * temperature;
+  const bool emptyBox = translationalDegreesOfFreedom == 0 && rotationalDegreesOfFreedom == 0;
   for (std::size_t i = 0; i != thermostatChainLength; ++i)
   {
-    thermostatVelocityTranslation[i] = effectiveTranslationalDegreesOfFreedom == 0
+    thermostatVelocityTranslation[i] = (effectiveTranslationalDegreesOfFreedom == 0 && !emptyBox)
                                            ? 0.0
                                            : random.Gaussian() * std::sqrt(kT / thermostatMassTranslation[i]);
 
-    thermostatVelocityRotation[i] = rotationalDegreesOfFreedom == 0
+    thermostatVelocityRotation[i] = (rotationalDegreesOfFreedom == 0 && !emptyBox)
                                         ? 0.0
                                         : random.Gaussian() * std::sqrt(kT / thermostatMassRotation[i]);
   }
@@ -154,6 +227,9 @@ void Thermostat::initialize(RandomNumber &random)
 
 std::pair<double, double> Thermostat::NoseHooverNVT(double UKineticTranslation, double UKineticRotation)
 {
+  // the Langevin thermostat acts on the velocities itself ('Integrators::langevinVelocityStep'): no scaling
+  if (isLangevin()) return {1.0, 1.0};
+
   double AA;
 
   std::size_t M = thermostatChainLength;
@@ -270,6 +346,8 @@ std::pair<double, double> Thermostat::NoseHooverNVT(double UKineticTranslation, 
 
 double Thermostat::getEnergy()
 {
+  if (isLangevin()) return -langevinHeat;
+
   double energy{};
 
   if (translationalDegreesOfFreedom > translationalCenterOfMassConstraint)
@@ -314,8 +392,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Thermo
   archive << t.numberOfYoshidaSuzukiSteps;
   archive << t.timeScaleParameterThermostat;
 
-  // version 2: the particle degrees of freedom the chain acts on (NoseHooverNVT and getEnergy are
-  // gated on them; without these a resumed thermostat is silently inactive)
+  // the particle degrees of freedom the chain acts on (NoseHooverNVT and getEnergy are gated on them)
   archive << t.translationalDegreesOfFreedom;
   archive << t.rotationalDegreesOfFreedom;
   archive << t.translationalCenterOfMassConstraint;
@@ -331,6 +408,11 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Thermo
   archive << t.thermostatMassRotation;
 
   archive << t.w;
+
+  archive << static_cast<std::uint8_t>(t.type);
+  archive << t.langevinFriction;
+  archive << t.langevinHeat;
+  archive << t.langevinRandom;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -374,6 +456,31 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Thermostat &
   archive >> t.thermostatMassRotation;
 
   archive >> t.w;
+
+  // the sweeps index every array up to the chain length (M - 1 of an empty chain is the largest size_t), take the
+  // weights of all Yoshida-Suzuki steps, and with no RESPA step do not thermostat at all
+  const std::size_t M = t.thermostatChainLength;
+  if (M == 0 || t.numberOfRespaSteps == 0 || t.w.size() != t.numberOfYoshidaSuzukiSteps ||
+      t.thermostatDegreesOfFreedomTranslation.size() != M || t.thermostatDegreesOfFreedomRotation.size() != M ||
+      t.thermostatForceTranslation.size() != M || t.thermostatVelocityTranslation.size() != M ||
+      t.thermostatPositionTranslation.size() != M || t.thermostatMassTranslation.size() != M ||
+      t.thermostatForceRotation.size() != M || t.thermostatVelocityRotation.size() != M ||
+      t.thermostatPositionRotation.size() != M || t.thermostatMassRotation.size() != M)
+  {
+    throw std::runtime_error("Thermostat: the restart holds an inconsistent thermostat chain\n");
+  }
+
+  if (!archive.preOfficialMerge)
+  {
+    std::uint8_t type{};
+    archive >> type;
+    if (type > static_cast<std::uint8_t>(Thermostat::Type::Langevin))
+      throw std::runtime_error("Invalid thermostat type reading 'Thermostat'\n");
+    t.type = static_cast<Thermostat::Type>(type);
+    archive >> t.langevinFriction;
+    archive >> t.langevinHeat;
+    archive >> t.langevinRandom;
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

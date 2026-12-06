@@ -46,8 +46,8 @@ std::string EnergyStatus::printEnergyStatus(const std::vector<Component> &compon
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    framework (mobile atoms):                {: .6e} [{}/-]\n", conv * frameworkEnergy.energy,
              Units::displayedUnitOfEnergyString);
-  std::print(stream, "    dU/dlambda:                              {: .6e} [{}/-]\n", conv * totalEnergy.dUdlambda,
-             Units::displayedUnitOfEnergyString);
+  // (no line for dU/dlambda: this status is built from energies booked with a derivative of zero, so the line read
+  // zero for every run; the derivative is in the running energies and the thermodynamic-integration report)
   std::print(stream, "    translational kinetic energy:            {: .6e} [{}/-]\n", conv * translationalKineticEnergy,
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    rotational kinetic energy:               {: .6e} [{}/-]\n", conv * rotationalKineticEnergy,
@@ -65,6 +65,9 @@ std::string EnergyStatus::printEnergyStatus(const std::vector<Component> &compon
                Units::displayedUnitOfEnergyString);
     std::print(stream, "    Molecule inversionBend:     {: .6e} [{}]\n", conv * intraComponentEnergies[i].inversionBend,
                Units::displayedUnitOfEnergyString);
+    // (the out-of-plane bends and the CMAP terms were in the total and in no line of their own)
+    std::print(stream, "    Molecule outOfPlaneBend:    {: .6e} [{}]\n", conv * intraComponentEnergies[i].outOfPlaneBend,
+               Units::displayedUnitOfEnergyString);
     std::print(stream, "    Molecule ureyBradley:       {: .6e} [{}]\n", conv * intraComponentEnergies[i].ureyBradley,
                Units::displayedUnitOfEnergyString);
     std::print(stream, "    Molecule torsion:           {: .6e} [{}]\n", conv * intraComponentEnergies[i].torsion,
@@ -80,6 +83,8 @@ std::string EnergyStatus::printEnergyStatus(const std::vector<Component> &compon
     std::print(stream, "    Molecule bendBend:          {: .6e} [{}]\n", conv * intraComponentEnergies[i].bendBend,
                Units::displayedUnitOfEnergyString);
     std::print(stream, "    Molecule bendTorsion:       {: .6e} [{}]\n", conv * intraComponentEnergies[i].bendTorsion,
+               Units::displayedUnitOfEnergyString);
+    std::print(stream, "    Molecule cmap:              {: .6e} [{}]\n", conv * intraComponentEnergies[i].cmap,
                Units::displayedUnitOfEnergyString);
     std::print(stream, "    Molecule intraVDW:          {: .6e} [{}]\n", conv * intraComponentEnergies[i].vanDerWaals,
                Units::displayedUnitOfEnergyString);
@@ -145,8 +150,8 @@ std::string EnergyStatus::repr() const
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    framework (mobile atoms):                {: .6e} [{}/-]\n", conv * frameworkEnergy.energy,
              Units::displayedUnitOfEnergyString);
-  std::print(stream, "    dU/dlambda:                              {: .6e} [{}/-]\n", conv * totalEnergy.dUdlambda,
-             Units::displayedUnitOfEnergyString);
+  // (no line for dU/dlambda: this status is built from energies booked with a derivative of zero, so the line read
+  // zero for every run; the derivative is in the running energies and the thermodynamic-integration report)
   std::print(stream, "    translational kinetic energy:            {: .6e} [{}/-]\n", conv * translationalKineticEnergy,
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    rotational kinetic energy:               {: .6e} [{}/-]\n", conv * rotationalKineticEnergy,
@@ -215,7 +220,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, EnergyStatus
   archive >> e.interComponentEnergies;
   archive >> e.polarizationEnergy;
   archive >> e.crossLinkEnergy;
-  if (versionNumber >= 2) archive >> e.frameworkEnergy;
+  archive >> e.frameworkEnergy;
   archive >> e.dUdlambda;
   archive >> e.translationalKineticEnergy;
   archive >> e.rotationalKineticEnergy;

@@ -12,6 +12,7 @@ import component;
 import atom;
 import double3;
 import bond_potential;
+import chiral_center;
 import cbmc_util;
 import cbmc_constants;
 import cbmc_grow_step;
@@ -82,10 +83,46 @@ CBMC::FlexibleBase sampleBase(RandomNumber &random, const CBMC::GrowthSettings &
 
 // The old positions as the base of a retrace: they carry the clamp-excess weight a fresh draw of
 // exactly these positions would have carried (one for ring and rigid steps).
+// Whether the old positions of a step have the parity the growth gives every chiral centre the step decides without
+// its spin: the centres of a flexible base (drawn until they hold), of a rigid tilt and of a ring conformation (kept
+// by their samplers), each by the test of its sampler. No growth makes a configuration that fails it, so its retrace
+// is a dead direction: taken with a weight, the reverse of a move no forward move makes was accepted (a centre of
+// the wrong parity in a restart file, or inverted by a move that does not guard it).
+bool oldStepParityHolds(const Component &component, const std::vector<Atom> &chainAtoms, const CBMC::GrowStep &step)
+{
+  if (step.kind == CBMC::GrowStep::Kind::CloseRing)
+  {
+    for (const ChiralCenter &center : step.ring.monitoredChiralCenters)
+    {
+      if (CBMC::chiralSignedVolume(center.ids, chainAtoms) * CBMC::chiralSignedVolume(center.ids, component.atoms) <
+          0.0)
+        return false;
+    }
+    return true;
+  }
+  if (step.rigidBody)
+  {
+    for (const ChiralCenter &center : step.rigidTilt.chiralCenters)
+    {
+      if (!(CBMC::chiralSignedVolume(center.ids, chainAtoms) * CBMC::chiralSignedVolume(center.ids, component.atoms) >
+            0.0))
+        return false;
+    }
+    return true;
+  }
+  for (const ChiralCenter &center : step.base.determinedChiralCenters)
+  {
+    const double referenceSign = center.type == ChiralCenter::Chirality::R_Chiral ? 1.0 : -1.0;
+    if (!(referenceSign * CBMC::chiralSignedVolume(center.ids, chainAtoms) > 0.0)) return false;
+  }
+  return true;
+}
+
 CBMC::FlexibleBase oldBase(double beta, const Component &component, const std::vector<Atom> &chainAtoms,
                            const CBMC::GrowStep &step)
 {
-  return {CBMC::stepBeadPositions(chainAtoms, step), CBMC::flexibleBaseClampWeight(beta, component, step, chainAtoms)};
+  return {CBMC::stepBeadPositions(chainAtoms, step), CBMC::flexibleBaseClampWeight(beta, component, step, chainAtoms),
+          !oldStepParityHolds(component, chainAtoms, step)};
 }
 
 // The previous-current axis of a step with a junction (a degenerate axis falls back to z). The one
@@ -171,12 +208,17 @@ std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::Growth
       trials[i] = tilt.has_value() ? CBMC::StepTrial{std::move(tilt.value()), 0.0}
                                    : CBMC::StepTrial{CBMC::stepBeadPositions(chainAtoms, step), 0.0, true};
     }
-    if (pinnedOld.has_value()) trials[0] = {std::move(pinnedOld.value()), 0.0};
+    if (pinnedOld.has_value())
+    {
+      trials[0] = {std::move(pinnedOld.value()), 0.0, !oldStepParityHolds(component, chainAtoms, step)};
+    }
     return trials;
   }
 
   if (step.kind == CBMC::GrowStep::Kind::CloseRing)
   {
+    // (the old conformation of a retrace is still in the chain here)
+    const bool oldDead = pinnedOld.has_value() && !oldStepParityHolds(component, chainAtoms, step);
     std::optional<std::vector<Atom>> generated =
         pinnedOld.has_value() ? std::move(pinnedOld)
                               : CBMC::generateRingConformation(random, settings, beta, component, chainAtoms, step);
@@ -193,7 +235,7 @@ std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::Growth
     {
       trials[i] = {CBMC::randomlyOrientRing(random, base, anchor), 0.0};
     }
-    trials[0] = {std::move(base), 0.0};
+    trials[0] = {std::move(base), 0.0, oldDead};
     return trials;
   }
 
@@ -229,7 +271,7 @@ std::vector<CBMC::StepTrial> anchoredRingTrials(RandomNumber &random, const CBMC
   std::size_t first = 0;
   if (pinOld)
   {
-    trials[0] = {CBMC::stepBeadPositions(chainAtoms, step), 0.0};
+    trials[0] = {CBMC::stepBeadPositions(chainAtoms, step), 0.0, !oldStepParityHolds(component, chainAtoms, step)};
     first = 1;
   }
   for (std::size_t i = first; i != numberOfTrialDirections; ++i)
@@ -266,7 +308,7 @@ std::vector<CBMC::StepTrial> spinTrials(RandomNumber &random, const CBMC::Growth
         random, settings.numberOfTorsionTrialDirections, beta, forceField, simulationBox, chainAtoms, base.nextBeadAtoms,
         step, axis, pinned);
     trials[i] = {pinned ? base.nextBeadAtoms : std::move(torsion.positions),
-                 torsion.logRosenbluthWeight + std::log(base.clampWeight), torsion.dead};
+                 torsion.logRosenbluthWeight + std::log(base.clampWeight), torsion.dead || base.dead};
   }
   return trials;
 }
@@ -384,7 +426,17 @@ double CBMC::oldConfigurationLogTorsionWeight(RandomNumber& random, const Growth
                                               const Component& component, std::vector<Atom>& oldAtoms,
                                               const GrowStep& step)
 {
-  return generateRetraceTrials(random, settings, beta, forceField, simulationBox, component, oldAtoms, step, 1)
-      .front()
-      .logTorsionWeight;
+  const std::vector<StepTrial> trials =
+      generateRetraceTrials(random, settings, beta, forceField, simulationBox, component, oldAtoms, step, 1);
+  // An existing configuration behind the wall of a chiral junction has no weight to retrace with (the chain
+  // scheme refuses it as a first trial that did not survive); taken at the weight of one it was retraced as
+  // if it had the declared parity. An accepted configuration can not be there: it was read in so.
+  if (trials.front().dead)
+  {
+    throw std::runtime_error(std::format(
+        "CBMC: the existing configuration of a molecule of component '{}' does not have the chirality declared "
+        "for it, so it has no weight to retrace with\n",
+        component.name));
+  }
+  return trials.front().logTorsionWeight;
 }

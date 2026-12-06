@@ -118,7 +118,14 @@ SamplingBackend samplingBackendCPU()
                      double3 trial = best + step * walk.randomVectorOnUnitSphere();
                      double clearance = structure.clearance(trial);
 
-                     if (clearance > bestRadius)
+                     // A step no longer than the room at the point stays inside its free sphere. The step has a
+                     // floor, though, and a point in the void with less room than that stepped further than it
+                     // can see: through a wall thinner than the floor, out of a shut pocket into the channel
+                     // next to it. Such a step is taken only along a way that is free. (A point inside the
+                     // atoms is in no pore yet and goes where it finds room.)
+                     if (clearance > bestRadius &&
+                         !(bestRadius > 0.0 && step > bestRadius &&
+                           structure.segmentBottleneck(best, trial - best).radius <= 0.0))
                      {
                        best = trial;
                        bestRadius = clearance;

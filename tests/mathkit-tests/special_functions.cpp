@@ -1,0 +1,80 @@
+#include <gtest/gtest.h>
+
+import std;
+
+import special_functions;
+
+// For z < -1 Pfaff's z / (z - 1) is near 1, and its distance from 1 was formed as 1 - z / (z - 1): it lost the digits
+// of |z| and was exactly 1 for z below -2^53, where the function came out infinite (for b < a, where Gauss's value at
+// 1 of the transformed function is). For b < a it decays as Gamma(c) Gamma(a - b) / (Gamma(a) Gamma(c - b)) (-z)^-b,
+// up to a relative 1 / |z|.
+TEST(special_functions, hypergeometric2F1_decays_for_large_negative_z)
+{
+  const double a = 1.5, b = 0.5, c = 2.0;
+  const double leading = std::tgamma(c) * std::tgamma(a - b) / (std::tgamma(a) * std::tgamma(c - b));
+  for (const double z : {-1.0e6, -1.0e12, -1.0e17, -1.0e20})
+  {
+    const double expected = leading * std::pow(-z, -b);
+    const double value = hypergeometric2F1(a, b, c, z);
+    EXPECT_EQ(std::to_string(value).find("inf"), std::string::npos) << z;
+    EXPECT_NEAR(value, expected, 1.0e-5 * expected) << z;
+  }
+}
+
+// A terminating series ends before a pole of c at a negative integer below a: 2F1(-1, 2; -2; z) = 1 + z. For
+// |z| <= 1/2 the series was taken first and divided 0 by 0 at that pole.
+TEST(special_functions, hypergeometric2F1_terminates_before_a_pole_of_c)
+{
+  for (const double z : {0.25, -0.4, 0.75, -3.0})
+  {
+    // (a NaN read off the printed value: the fast-math build folds the comparison of EXPECT_NEAR with one to a pass)
+    const double value = hypergeometric2F1(-1.0, 2.0, -2.0, z);
+    EXPECT_EQ(std::to_string(value).find("nan"), std::string::npos) << z;
+    EXPECT_NEAR(value, 1.0 + z, 1.0e-14) << z;
+  }
+}
+
+// Reference values from the series summed in exact rational arithmetic. The connection formula in 1 - z has two
+// terms of the size of Gamma(c) that cancel for large parameters (2F1(1, 200; 205; 0.8) came out as 4.85e10), and
+// the direct series alternates where a parameter is negative and another large (2F1(-3/2, 100; -1/2; -0.4) came out
+// as -2064.9): the representation that loses the fewest digits is the one returned.
+TEST(special_functions, hypergeometric2F1_takes_the_representation_that_does_not_cancel)
+{
+  const auto expectRelative = [](double a, double b, double c, double z, double reference, double tolerance)
+  {
+    EXPECT_NEAR(hypergeometric2F1(a, b, c, z) / reference, 1.0, tolerance) << a << " " << b << " " << c << " " << z;
+  };
+  expectRelative(1.0, 200.0, 205.0, 0.8, 4.5623505333542065, 1.0e-11);
+  expectRelative(1.0, 200.0, 205.0, 0.6, 2.412340854056506, 1.0e-11);
+  expectRelative(30.0, 40.0, 71.0, 0.7, 33579515.70408146, 1.0e-11);
+  expectRelative(0.5, 120.0, 1.0, 0.7, 1.8838683500194472e+61, 1.0e-11);
+  expectRelative(2.5, 3.25, 7.75, 0.9, 4.6558515046688, 1.0e-11);
+  expectRelative(2.0, 3.0, 4.5, 0.75, 5.239084738604593, 1.0e-11);
+  expectRelative(12.5, -7.3, 4.2, 0.6, 0.003798417240260401, 1.0e-9);
+  expectRelative(-1.5, 3.0, -0.5, 0.8, -30.557881640366126, 1.0e-11);
+
+  expectRelative(-1.5, 100.0, -0.5, -0.4, -900.1566928841934, 1.0e-11);
+  expectRelative(-1.5, 100.0, -0.5, -0.9, -3038.0288384841524, 1.0e-11);
+  expectRelative(-2.5, -1.5, -0.25, -0.4, 5.777721675649477, 1.0e-11);
+  expectRelative(-0.5, 120.0, 1.0, -0.5, 8.76789830984445, 1.0e-11);
+  expectRelative(60.0, 60.0, 65.0, -0.5, 1.7163710061649817e-10, 1.0e-10);
+}
+
+// c - a - b close to an integer but not one: the logarithmic form of the connection formula was taken at that
+// integer for a distance up to 1e-8, an error of that size.
+TEST(special_functions, hypergeometric2F1_near_an_integer_c_minus_a_minus_b)
+{
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 2.000000001, 0.9) / 2.558427879273297, 1.0, 1.0e-11);
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 2.00000003, 0.9) / 2.5584278261685407, 1.0, 1.0e-11);
+  EXPECT_NEAR(hypergeometric2F1(2.0, 3.0, 5.000000001, 0.75) / 4.198079208727059, 1.0, 1.0e-11);
+  EXPECT_NEAR(hypergeometric2F1(3.0, 4.0, 7.0000001, 0.95) / 36.61813513380736, 1.0, 1.0e-11);
+}
+
+// At z = 1 with c - a - b <= 0 the function is unbounded, with the sign of a quotient of gamma functions that are
+// themselves infinities from 172 on (inf / inf, not a number).
+TEST(special_functions, hypergeometric2F1_at_one_with_large_parameters)
+{
+  EXPECT_EQ(hypergeometric2F1(180.0, 180.0, 200.0, 1.0), std::numeric_limits<double>::infinity());
+  EXPECT_EQ(hypergeometric2F1(180.5, 180.0, 360.5, 1.0), std::numeric_limits<double>::infinity());
+  EXPECT_EQ(hypergeometric2F1(-0.5, 180.0, 170.0, 1.0), -std::numeric_limits<double>::infinity());
+}

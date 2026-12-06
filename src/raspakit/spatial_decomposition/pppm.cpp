@@ -6,6 +6,8 @@ module spatial_decomposition_pppm;
 
 import std;
 
+import finite_value;
+
 import int3;
 import double3;
 import double3x3;
@@ -120,11 +122,12 @@ void PPPM::initialize(const SimulationBox& box, double alphaValue, double meshSp
 
   const std::size_t threads = std::max<std::size_t>(1, numberOfThreads);
   const std::size_t n = realSize();
-  fft.chargeMesh = fftw_alloc_real(n);
+  // fftw_malloc and not fftw_alloc_real / fftw_alloc_complex: those came with FFTW 3.3, and CentOS 6 has 3.2
+  fft.chargeMesh = static_cast<double*>(fftw_malloc(sizeof(double) * n));
   std::fill_n(fft.chargeMesh, n, 0.0);
-  fft.potential = fftw_alloc_real(n);
+  fft.potential = static_cast<double*>(fftw_malloc(sizeof(double) * n));
   std::fill_n(fft.potential, n, 0.0);
-  fft.spectrum = fftw_alloc_complex(complexSize());
+  fft.spectrum = static_cast<fftw_complex*>(fftw_malloc(sizeof(fftw_complex) * complexSize()));
 
   threadBuffers.assign(threads, ThreadBuffer{});
   partialEnergy.assign(threads, 0.0);
@@ -406,6 +409,11 @@ void PPPM::spread(std::size_t thread, std::span<const std::uint32_t> atoms, cons
     if (q == 0.0) continue;
     const double3 r(x[i], y[i], z[i]);
     double3 s = inverseCell * r;
+    // (not a number: the index below would be the conversion of a NaN, a write far outside the histogram)
+    if (!isFiniteValue(s.x) || !isFiniteValue(s.y) || !isFiniteValue(s.z))
+    {
+      throw std::runtime_error("[Spatial decomposition]: an atom position is not a number; reduce the time step\n");
+    }
     s.x -= std::floor(s.x);
     s.y -= std::floor(s.y);
     s.z -= std::floor(s.z);
@@ -705,6 +713,10 @@ void PPPM::interpolate(std::span<const std::uint32_t> atoms, const double* x, co
     if (q == 0.0) continue;
     const double3 r(x[i], y[i], z[i]);
     double3 s = inverseCell * r;
+    if (!isFiniteValue(s.x) || !isFiniteValue(s.y) || !isFiniteValue(s.z))
+    {
+      throw std::runtime_error("[Spatial decomposition]: an atom position is not a number; reduce the time step\n");
+    }
     s.x -= std::floor(s.x);
     s.y -= std::floor(s.y);
     s.z -= std::floor(s.z);

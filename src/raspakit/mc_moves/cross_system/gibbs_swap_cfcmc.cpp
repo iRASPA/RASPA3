@@ -108,6 +108,11 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     RandomNumber& random, System& systemA, System& systemB, std::size_t selectedComponent,
     [[maybe_unused]] std::size_t& fractionalMoleculeSystem)
 {
+  // one system paired with itself is not a pair of boxes: both ends of the move would act on the same storage
+  if (&systemA == &systemB) return std::nullopt;
+  // the transfers move molecules between the boxes without the induced-dipole terms (the input reader refuses the
+  // mix up front; a system built in code is held here)
+  if (systemA.forceField.computePolarization || systemB.forceField.computePolarization) return std::nullopt;
   Move::Types move = Move::Types::GibbsSwapCFCMC;
   Component& componentA = systemA.components[selectedComponent];
   Component& componentB = systemB.components[selectedComponent];
@@ -133,6 +138,13 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
 
   if (!systemA.containsTheFractionalMolecule(selectedComponent) ||
       systemB.containsTheFractionalMolecule(selectedComponent))
+  {
+    return std::nullopt;
+  }
+  // both boxes must hold the slot of the shared fractional molecule (the input reader and the driver refuse a pair
+  // of which one box does not enable the move for this component; a system built in code is held here)
+  if (systemA.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[selectedComponent] == 0uz ||
+      systemB.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[selectedComponent] == 0uz)
   {
     return std::nullopt;
   }

@@ -169,8 +169,10 @@ CBMC::TorsionOrientation CBMC::selectTorsionOrientation(RandomNumber &random, st
 
     angles[j] = angle;
     logTorsionBoltzmannFactors[j] = -beta * torsion_energy;
-    // a parity that does not cut the circle in halves: the other parity is a hard wall
-    if (!spinCentres.empty() && !step.spin.parityIsHalfCircle && !parityOk())
+    // The other parity is a hard wall. Where the parity cuts the circle in halves the trials were drawn from the
+    // allowed half above, all but the pinned old spin of a retrace, which is what it is: behind the wall it is
+    // dead as well (it was left unchecked there, and an inverted centre at a junction retraced with a weight).
+    if (!spinCentres.empty() && !parityOk())
     {
       logTorsionBoltzmannFactors[j] = deadLogFactor;
       ++deadTrials;

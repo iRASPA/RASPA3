@@ -9,6 +9,8 @@ import vdwparameters;
 import forcefield;
 import potential_pair_derivatives;
 import potential_pair_vdw;
+import potential_correction_vdw;
+import potential_correction_pressure;
 
 // Tests for the van der Waals potentials ported from RASPA2:
 // - value parity with the RASPA2 functional forms at full coupling (lambda = 1)
@@ -430,4 +432,69 @@ TEST(vdw_potentials, repulsive_harmonic_scales_with_lambda_and_is_shifted)
   const ForceField shifted({pseudoAtom}, {vdw}, ForceField::MixingRule::Lorentz_Berthelot, 3.0, 3.0, 3.0, true, false,
                            false);
   EXPECT_NEAR(Potentials::potentialVDW<0>(shifted, 1.0, 1.0, 3.0 * 3.0, 0, 0).energy, 0.0, 1e-12 * u);
+}
+
+// The tail corrections of the exponential forms at b rc beyond 709.78: the Pellenq-Nicholson, Morse and
+// Matsuoka-Clementi-Yoshimine closed forms multiplied exp(-b rc) by exp(+b rc), 0 * inf. With the exponentials
+// combined the repulsion vanishes and what is left is the plain dispersion tail (Pellenq-Nicholson: the damping is
+// complete at the cutoff), zero (Morse) or the slow exponential alone (MCY pressure).
+TEST(vdw_potentials, exponential_tail_corrections_stay_finite_at_large_b_rc)
+{
+  const double rc = 12.0;
+  auto finite = [](double value) { return std::to_string(value).find('n') == std::string::npos; };
+
+  const VDWParameters pellenq(VDWParameters::Type::PellenqNicholson, {1.0e5, 80.0, 1.0e4, 5.0e4, 2.0e5});
+  const double C6 = pellenq.parameters.z;
+  const double C8 = pellenq.parameters.w;
+  const double C10 = pellenq.parameters2.x;
+  const double rc3 = rc * rc * rc;
+  const double rc5 = rc3 * rc * rc;
+  const double rc7 = rc5 * rc * rc;
+  const double energy = Potentials::potentialCorrectionVDW(pellenq, rc);
+  const double pressure = Potentials::potentialCorrectionPressure(pellenq, rc);
+  ASSERT_TRUE(finite(energy));
+  ASSERT_TRUE(finite(pressure));
+  const double expectedEnergy = -(C6 / (3.0 * rc3) + C8 / (5.0 * rc5) + C10 / (7.0 * rc7));
+  const double expectedPressure = 2.0 * C6 / rc3 + 1.6 * C8 / rc5 + (10.0 / 7.0) * C10 / rc7;
+  EXPECT_NEAR(energy, expectedEnergy, 1e-12 * std::abs(expectedEnergy));
+  EXPECT_NEAR(pressure, expectedPressure, 1e-12 * std::abs(expectedPressure));
+
+  const VDWParameters morse(VDWParameters::Type::Morse, {500.0, 80.0, 2.0});
+  EXPECT_TRUE(finite(Potentials::potentialCorrectionVDW(morse, rc)));
+  EXPECT_TRUE(finite(Potentials::potentialCorrectionPressure(morse, rc)));
+  EXPECT_EQ(Potentials::potentialCorrectionVDW(morse, rc), 0.0);
+  EXPECT_EQ(Potentials::potentialCorrectionPressure(morse, rc), 0.0);
+
+  const VDWParameters mcy(VDWParameters::Type::MatsuokaClementiYoshimine, {2.0e5, 80.0, -1.0e3, 1.2});
+  const double B = mcy.parameters.z;
+  const double b = mcy.parameters.w;
+  const double br = b * rc;
+  const double expectedMCY = -(B * std::exp(-br) * (6.0 + br * (6.0 + br * (3.0 + br)))) / (b * b * b);
+  const double pressureMCY = Potentials::potentialCorrectionPressure(mcy, rc);
+  ASSERT_TRUE(finite(pressureMCY));
+  EXPECT_NEAR(pressureMCY, expectedMCY, 1e-12 * std::abs(expectedMCY));
+  EXPECT_TRUE(finite(Potentials::potentialCorrectionVDW(mcy, rc)));
+}
+
+// The Mie tail integral of p r^-n converges only for n > 3: with tail corrections on, an exponent of 3 or less is
+// refused (the closed form divided by n - 3); without them, or with no strength on that term, it is accepted.
+TEST(vdw_potentials, mie_tail_correction_refuses_exponents_of_three_or_less)
+{
+  const PseudoAtom pseudoAtom("A", false, 12.0, 0.0, 0.0, 6, false);
+  for (const std::vector<double> values : {std::vector<double>{6.0e7, 12.0, 2.5e4, 3.0},
+                                           std::vector<double>{6.0e7, 2.5, 2.5e4, 6.0}})
+  {
+    const VDWParameters vdw(VDWParameters::Type::Mie, values);
+    EXPECT_THROW(static_cast<void>(ForceField({pseudoAtom}, {vdw}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, false,
+                            true, false)),
+                 std::runtime_error);
+    EXPECT_NO_THROW(static_cast<void>(ForceField({pseudoAtom}, {vdw}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0,
+                               false, false, false)));
+  }
+  const VDWParameters ordinary(VDWParameters::Type::Mie, {6.0e7, 12.0, 2.5e4, 6.0});
+  EXPECT_NO_THROW(static_cast<void>(ForceField({pseudoAtom}, {ordinary}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0,
+                             false, true, false)));
+  const VDWParameters repulsiveOnly(VDWParameters::Type::Mie, {6.0e7, 12.0, 0.0, 3.0});
+  EXPECT_NO_THROW(static_cast<void>(ForceField({pseudoAtom}, {repulsiveOnly}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0,
+                             12.0, false, true, false)));
 }

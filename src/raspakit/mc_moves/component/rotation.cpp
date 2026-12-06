@@ -122,6 +122,9 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
   component.mc_moves_cputime[move][Move::Timing::MoleculeMolecule] += (time_end - time_begin);
   system.mc_moves_cputime[move][Move::Timing::MoleculeMolecule] += (time_end - time_begin);
   if (!interMolecule.has_value()) return std::nullopt;
+  // A linked molecule is tested apart: the pairs its links exclude stand at bond distance, every other pair at
+  // the same hard wall as for an unlinked molecule.
+  if (system.crossLinkedMoleculeOverlaps(selectedComponent, selectedMolecule, trialMolecule.second)) return std::nullopt;
 
   // compute Ewald energy contribution
   RunningEnergy ewaldFourierEnergy =

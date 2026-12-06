@@ -9,6 +9,7 @@ import component;
 import energy_status;
 import framework;
 import property_energy;
+import property_widom;
 import units;
 
 namespace
@@ -133,4 +134,28 @@ TEST(mbx_reporting, restored_samples_reproduce_mbx_statistics)
   expectMbxSection(report, values, 4.0, 4.303 * 2.0 / std::sqrt(3.0));
   expectTotalSection(report, 14.0, 4.303 * 2.0 / std::sqrt(3.0));
   EXPECT_EQ(archiveBytes(restored, directory.path() / "after.bin"), originalBytes);
+}
+
+TEST(mbx_reporting, widom_volume_and_zero_loading_heat_survive_same_archive)
+{
+  PropertyWidom p(2);
+  p.addWidomSample(0, 2.0, 0, 10.0, 1.0, true);
+  p.addWidomSample(1, 4.0, 0, 20.0, 1.0, true);
+  p.addZeroLoadingHeatSample(0, 2.0, -3.0, 1.0);
+  p.addZeroLoadingHeatSample(1, 4.0, -6.0, 1.0);
+  TemporaryDirectory directory;
+  const auto path = directory.path() / "widom.bin";
+  {
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << p;
+  }
+  PropertyWidom restored;
+  std::ifstream stream(path, std::ios::binary);
+  Archive<std::ifstream> archive(stream);
+  archive >> restored;
+  ASSERT_TRUE(stream.good());
+  EXPECT_EQ(stream.peek(), std::char_traits<char>::eof());
+  EXPECT_DOUBLE_EQ(restored.henryVolumeWeightResult(15.0).first, 50.0);
+  EXPECT_DOUBLE_EQ(restored.averagedZeroLoadingHeatOfAdsorption(0.5), 7.0);
 }

@@ -697,19 +697,30 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
 
   // Whether the segment between two points lies in the void: no atom reaches it. Measured on the
   // atoms around its midpoint, as the edges' bottlenecks are.
-  auto segmentIsFree = [&](const double3& a, const double3& b)
+  //
+  // 'width' is the clearance the segment has to keep: half that of the vertex the walk started from. A segment
+  // that merely touches no atom also threads a window far narrower than the sphere it carries, a pinhole between a
+  // channel and a sealed cage: the vertex of the channel then took the peak of the cage for its own (the largest
+  // free sphere of the channel that of a room it cannot reach), and the vertex of the cage a peak in the channel,
+  // which left the cage without a blocking sphere. Half the clearance is what a jump inside one room always
+  // keeps: from a point of clearance r to the centre of a free sphere of radius R that holds it, at distance D < R,
+  // the clearance along the way is at least (R + r - D) / 2 > r / 2 (it falls by no more than the distance gone
+  // from either end), so no ascent inside a pocket's free ball is turned back.
+  auto segmentIsFree = [&](const double3& a, const double3& b, double width)
   {
     double3 midpoint = 0.5 * (a + b);
     double3 wrappedMidpoint = cell * double3::fract(inverseCell * midpoint);
     double3 shift = wrappedMidpoint - midpoint;
     double halfLength = 0.5 * (b - a).length();
+    const double keep = std::max(0.0, width - 1.0e-9);
     bool free = true;
-    forEachAtomNear(wrappedMidpoint, halfLength + maximumAtomRadius,
+    forEachAtomNear(wrappedMidpoint, halfLength + maximumAtomRadius + keep,
                     [&](std::size_t j, const double3& atomImage)
                     {
                       if (!free) return;
                       double squared = distanceSquaredOriginToSegment(a + shift - atomImage, b + shift - atomImage);
-                      if (squared <= radii[j] * radii[j]) free = false;
+                      const double reach = radii[j] + keep;
+                      if (keep > 0.0 ? squared < reach * reach : squared <= reach * reach) free = false;
                     });
     return free;
   };
@@ -819,7 +830,7 @@ VoronoiNetwork VoronoiNetwork::create(const UnitCell& unitCell,
 
                 // Only a sphere that improves is worth the walk to it, and only one that can be
                 // walked to through the void is taken.
-                if (clearance > bestClearance && segmentIsFree(point, sphere.centre))
+                if (clearance > bestClearance && segmentIsFree(point, sphere.centre, 0.5 * std::max(0.0, node.radius)))
                 {
                   bestClearance = clearance;
                   bestPoint = wrappedCentre;

@@ -47,6 +47,14 @@ At the beginning of each block the current exact MBX energy is available from th
 
 During block sampling, thermodynamic averages accumulate completed, corrected endpoints, including the retained starting configuration after an outer rejection. Progress reports can repeat a retained state while the next proposal is in flight. The counts and CPU times in the native move table describe inner proposals. For example, an internally accepted insertion can belong to a rejected block and produce no lasting change of loading. When `PrintEnergyTerms` is enabled, accepted energy records in block production are labeled `cbmc_induction_block`. Inner states are excluded from that stream. Loading uses one sample per completed block. Observables with their own sampling interval use the completed-block index. A pressure or energy diagnostic may request the exact energy of an already corrected state. The number of outer decisions counts corrections, and MBX cache statistics count evaluations and hits.
 
+### Waste-recycled block estimates
+
+Set `"MBXBlockWasteRecycling": true` in the single `Systems` entry together with a positive `MBXCBMCBlockLength`. The default is `false`. At each completed production block the additional estimator assigns weights `1 − α` and `α` to the exact starting and candidate states, respectively. For a block proposing 3 → 4 molecules with outer acceptance probability 0.25, its loading observation is 3.25 molecules even when the proposal is rejected. The energy observation uses the same weights on both **full potential energies**, including induction and the retained classical contributions.
+
+The native sampler still uses its outer Metropolis draw and reports the usual retained-state observables. The extra arithmetic uses the energies already computed for that draw. Autocorrelation and the observable determine whether the alternative mean improves statistical precision.
+
+In `output/output_*.json`, `output.MBXBlockWasteRecycling` gives the enabled flag, the number of completed blocks sampled while enabled, and means in molecules per simulation box and potential energy in both RASPA internal units and K. With zero observations the means are null. A binary checkpoint stores these means, the sample count and the switch. On a restart an explicit switch changes collection from the next completed block, and an omitted switch resumes the saved setting. When block tracing is enabled, each WR observation also emits `MBX_BLOCK_WR,block_index,N_start,N_candidate,U_start,U_candidate,alpha`, with both energies in RASPA internal units.
+
 The `MBX_BLOCK` fields following the marker are:
 
 ```text

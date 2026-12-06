@@ -31,6 +31,8 @@ import transition_matrix;
 import mc_moves;
 import mc_moves_move_types;
 import mc_moves_widom;
+import mc_moves_parallel_tempering_swap;
+import system_preparation;
 import mc_moves_cputime;
 import mc_moves_statistics;
 import cbmc;
@@ -91,7 +93,8 @@ static void writeWalkerAnalysisOutputs(System& system, std::size_t walkerId, std
   if (system.propertyDensityGrid.has_value())
   {
     system.propertyDensityGrid->writeOutput(walkerId, system.simulationBox, system.forceField, system.framework,
-                                            system.components, cycle);
+                                            system.components, cycle,
+                                            system.spanOfFrameworkAtoms());
   }
   if (system.averageEnergyHistogram.has_value())
   {
@@ -105,6 +108,11 @@ static void writeWalkerAnalysisOutputs(System& system, std::size_t walkerId, std
   {
     system.propertyMoleculeProperties->writeOutput(walkerId, system.components, cycle);
   }
+  // (sampled with the other properties of the replica, and written by the parallel-tempering driver only)
+  if (system.propertyEndToEndACF.has_value())
+  {
+    system.propertyEndToEndACF->writeOutput(walkerId, system.components, cycle);
+  }
   if (system.propertyMoleculeShape.has_value())
   {
     system.propertyMoleculeShape->writeOutput(walkerId, system.components, cycle);
@@ -112,6 +120,11 @@ static void writeWalkerAnalysisOutputs(System& system, std::size_t walkerId, std
   if (system.propertyMoleculeBackbone.has_value())
   {
     system.propertyMoleculeBackbone->writeOutput(walkerId, system.components, cycle);
+  }
+  // sampled every cycle (System::sampleProperties) as in MonteCarlo, which writes it in writeSampledPropertiesMC
+  if (system.propertyMSD.has_value())
+  {
+    system.propertyMSD->writeOutput(walkerId, system.components, cycle);
   }
 }
 
@@ -131,7 +144,20 @@ constexpr std::size_t maxGrowAttempts = 5000uz;
 bool widomAnchorIsConsistent(const System& system)
 {
   const Component& component = system.components[system.tmmcComponent()];
-  if (component.rigid || component.atoms.size() <= 1uz) return true;
+  if (component.rigid || component.atoms.size() <= 1uz)
+  {
+    // Without conformations the Widom probe still divides by the weight it is given, and the conventional
+    // insertions (Swap, SwapCFCMC) by the Boltzmann factor of the isolated-charge energy instead
+    // ('System::intraCoulombScalingEnergy'): the anchor holds when the two are one, which a given weight other
+    // than that factor (1 under a finite-cutoff charge method, say) is not.
+    const bool conventional = std::ranges::any_of(
+        std::array{Move::Types::Swap, Move::Types::SwapCFCMC},
+        [&](Move::Types move) { return component.mc_moves_probabilities.getProbability(move) > 0.0; });
+    if (!conventional) return true;
+    const std::size_t componentId = system.tmmcComponent();
+    return std::abs(component.logIdealGasRosenbluthWeight() -
+                    system.logIsolatedChargeWeightOfRigidComponent(componentId)) <= 1.0e-10;
+  }
   if (system.forceField.settings.useRecoilGrowth) return false;
   for (const Move::Types move : {Move::Types::Swap, Move::Types::SwapCFCMC})
   {
@@ -262,11 +288,9 @@ std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionM
 
   // the detailed-balance increment of every chain link, ln P(i -> i+1) - ln P(i+1 -> i); a link
   // without an accepted transition in one of its directions, or out of an unvisited row, has none
-  std::size_t firstVisited = nChain;
   std::vector<double> chainIncrement(nChain > 0uz ? nChain - 1uz : 0uz, logZero);
   for (std::size_t index = 0; index < nChain; ++index)
   {
-    if (rowTotal(index) > 0.0) firstVisited = std::min(firstVisited, index);
     if (index + 1uz >= nChain) continue;
     const double forwardTotal = rowTotal(index);
     const double reverseTotal = rowTotal(index + 1uz);
@@ -311,14 +335,22 @@ std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionM
   }
 
   // ln Pi is one estimate only over a run of supported increments: nothing ties the gauge across an increment
-  // that nothing supports. The recursion runs over the longest such run (the first of the longest ones), as
+  // that nothing supports. The recursion runs over the longest such run (of several of one length the one with
+  // the most moves out of its integer states: the first one was taken, and a single visit of N = 0 on the way into
+  // a basin that was then sampled for the whole run won from that basin), as
   // TransitionMatrix::supportedMoleculeRange does, gauged to zero at its lowest macrostate; the states outside
   // it stay at the 'log of zero' sentinel. It started at the lowest visited macrostate and stopped at the first
   // unsupported increment: a lowest state that was visited without a transition back into it (one visit in the
   // collection matrix of a block, or a visit of (N, k > 0) without (N, 0) on an (N, lambda) chain) then left
   // the whole chain above it at the sentinel, and the isotherm collapsed onto that state.
+  auto integerStateTotal = [&](std::size_t n) -> double
+  {
+    const std::size_t index = n * nLambda;
+    return index < nChain ? rowTotal(index) : 0.0;
+  };
   std::size_t runStart = numberOfMacrostates;
   std::size_t runLength = 0uz;
+  double runTotal = 0.0;
   for (std::size_t n = 0; n < increment.size();)
   {
     if (increment[n] <= logZeroThreshold)
@@ -328,15 +360,31 @@ std::vector<double> tmmcReconstructLogPi(const std::vector<double3>& collectionM
     }
     std::size_t end = n;
     while (end < increment.size() && increment[end] > logZeroThreshold) ++end;
-    if (end - n > runLength)
+    double total = 0.0;
+    for (std::size_t state = n; state <= end; ++state) total += integerStateTotal(state);
+    if (end - n > runLength || (end - n == runLength && total > runTotal))
     {
       runStart = n;
       runLength = end - n;
+      runTotal = total;
     }
     n = end;
   }
-  // without a supported increment the lowest visited macrostate is all there is
-  if (runLength == 0uz && firstVisited < nChain) runStart = firstVisited / nLambda;
+  // Without a supported increment a single macrostate is all there is: the one whose integer state (N, 0) has
+  // the most moves out of it. (The lowest visited one was taken, also when only its fractional states (N, k > 0)
+  // of an (N, lambda) chain were visited: a loading was then reported at a molecule count that was never sampled.)
+  if (runLength == 0uz)
+  {
+    double largest = 0.0;
+    for (std::size_t n = 0; n < numberOfMacrostates; ++n)
+    {
+      if (integerStateTotal(n) > largest)
+      {
+        largest = integerStateTotal(n);
+        runStart = n;
+      }
+    }
+  }
   if (runStart >= numberOfMacrostates) return logPi;
 
   logPi[runStart] = 0.0;
@@ -546,21 +594,8 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
           reweightingPressureRange.first, reweightingPressureRange.second));
     }
   }
-  // A given ideal-gas Rosenbluth weight is the intramolecular partition function at one temperature. The walkers
-  // of another temperature divided their CBMC swaps by it all the same, which shifts the fugacity of that isotherm
-  // by W_IG(T) / W_IG(T_0) (ReweightedHistogram refuses the same).
-  if (std::ranges::any_of(temperatures, [&](double T) { return T != temperatures.front(); }))
-  {
-    const Component& component = templateSystem.components[templateSystem.tmmcComponent()];
-    if (component.idealGasRosenbluthWeight.has_value() && component.idealGasRosenbluthWeight.value() != 1.0)
-    {
-      throw std::runtime_error(std::format(
-          "[ParallelTMMC]: an 'IdealGasRosenbluthWeight' on '{}' is the intramolecular partition function at one "
-          "temperature; it can not be used across a temperature ladder (run the temperatures one at a time, each "
-          "with its own weight)\n",
-          component.name));
-    }
-  }
+  // (An ideal-gas Rosenbluth weight belongs to one temperature: the walkers of a ladder get the one of their own
+  // temperature, see 'Preparation::prepareIdealGasReferences' below, which refuses one number for a flexible molecule.)
   {
     const Component& component = templateSystem.components[templateSystem.tmmcComponent()];
     const bool usesCFCMCSwap =
@@ -643,10 +678,8 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
       // and the species partition functions follow the temperature, as in the (hyper) parallel-tempering drivers
       for (Component& component : system.components) component.updateLnPartitionFunction(T);
 
-      // the CBMC ideal-gas conformation reservoirs are Boltzmann samples at the system temperature
-      system.buildConformationReservoirs();
-      // so is the recoil-growth openness reference (a no-op when recoil growth is off)
-      system.buildRecoilReferenceConformations();
+      // the conformations of the isolated molecules are Boltzmann samples at the system temperature
+      Preparation::prepareConformations(system);
 
       // the walker is confined to its (overlapped) window; the collection matrix is kept across
       // the stages, see pinWalkerWindow
@@ -661,6 +694,10 @@ void ParallelTMMC::initializeWalkers(System templateSystem)
       randoms.emplace_back(random.seed + walkerId + 1);
     }
   }
+
+  // the ideal-gas Rosenbluth weight of a flexible molecule at the temperature of each walker: the entry of the
+  // list that was given for the ladder, or the computed one
+  Preparation::prepareIdealGasReferences(systems, temperatures);
 
   blockCollectionMatrices.resize(numberOfWalkers);
   blockWidomWeightSums.resize(numberOfWalkers);
@@ -701,6 +738,11 @@ void ParallelTMMC::setup()
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
     system.refusePolarizationWithMobileFramework("Parallel TMMC");
+    // (the input reader refuses these; systems built in code are held here, as in the Monte Carlo driver)
+    if (const std::optional<std::string> reason = system.timeCorrelationUnsupportedReason(true))
+    {
+      throw std::runtime_error(std::format("[Parallel TMMC]: {}\n", *reason));
+    }
   }
 
   std::filesystem::create_directories("output");
@@ -727,6 +769,9 @@ void ParallelTMMC::setup()
   const bool temperatureDependentPotential =
       std::ranges::any_of(systems.front().forceField.data, [](const VDWParameters& parameter)
                           { return parameter.type == VDWParameters::Type::FeynmannHibbs; });
+  // (with gradients when a gradient-based move is on: the default polynomial scheme has none, and the hybrid
+  // and smart Monte Carlo moves ran without the forces of the framework)
+  for (System& system : systems) system.upgradeInterpolationSchemeForGradientMoves();
   systems.front().createExternalFieldInterpolationGrid(stream, 0);
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t temperatureIndex = 0; temperatureIndex < numberOfTemperatures; ++temperatureIndex)
@@ -1234,17 +1279,48 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
 
   const std::size_t stageCycleOffset = absoluteCycleOffset;
 
+  // the stage wall time is added up to every checkpoint the barrier completion writes, so that a mid-stage or
+  // shutdown restart file holds the time spent so far (it was only added once the stage loop had returned)
+  std::chrono::steady_clock::time_point stageTimeMark = t1;
+  auto accumulateStageTime = [this, stage, &stageTimeMark]() noexcept
+  {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    switch (stage)
+    {
+      case SimulationStage::PreInitialization:
+        totalPreInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Initialization:
+        totalInitializationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Equilibration:
+        totalEquilibrationSimulationTime += (now - stageTimeMark);
+        break;
+      case SimulationStage::Production:
+        totalProductionSimulationTime += (now - stageTimeMark);
+        break;
+      default:
+        break;
+    }
+    totalSimulationTime += (now - stageTimeMark);
+    stageTimeMark = now;
+  };
+
   // the walkers are fully independent within a stage; the barrier is only used for the periodic
   // binary-restart checkpoint (every walker runs the same cycle count, so they all agree on when
   // a checkpoint is due). The completion runs while all worker threads are parked, so the full
   // driver state is consistent. With 'writeBinaryRestartEvery' disabled the barrier is never used.
-  auto onAllArrived = [this, numberOfCycles]() noexcept
+  auto onAllArrived = [this, &accumulateStageTime, numberOfCycles]() noexcept
   {
     const std::size_t completedCycles = checkpointCycle.load(std::memory_order_relaxed);
     const bool stopRequested = GracefulShutdown::requested();
     const bool binaryRestartDue = writeBinaryRestartEvery != 0uz && (completedCycles % writeBinaryRestartEvery == 0uz ||
                                                                      completedCycles == numberOfCycles);
-    if (binaryRestartDue || stopRequested) writeBinaryRestartFile(completedCycles);
+    if (binaryRestartDue || stopRequested)
+    {
+      accumulateStageTime();
+      writeBinaryRestartFile(completedCycles);
+    }
     // all worker threads are parked on this barrier, so the checkpoint just written is a
     // consistent snapshot: safe to exit here on a shutdown signal
     if (stopRequested)
@@ -1346,6 +1422,8 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
                 }
                 // (the pressure is sampled in the cycles its tensor was computed for)
                 system.sampleProperties(walkerId, estimation.currentBin, cycle, false, freshPressure.has_value());
+                // the force-based RDF needs the full gradients, which the moves leave out: sampled as in MonteCarlo
+                if (system.forceBasedRDFSampleDue(cycle)) system.sampleForceBasedRDFWithFullGradients(cycle, estimation.currentBin);
 
                 // analysis-property files (RDFs, density grid, histograms, molecule properties);
                 // the writers gate on their own 'writeEvery'
@@ -1454,25 +1532,7 @@ void ParallelTMMC::runStage(SimulationStage stage, std::size_t numberOfCycles)
 
   absoluteCycleOffset += numberOfCycles;
 
-  std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
-  switch (stage)
-  {
-    case SimulationStage::PreInitialization:
-      totalPreInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Initialization:
-      totalInitializationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Equilibration:
-      totalEquilibrationSimulationTime += (t2 - t1);
-      break;
-    case SimulationStage::Production:
-      totalProductionSimulationTime += (t2 - t1);
-      break;
-    default:
-      break;
-  }
-  totalSimulationTime += (t2 - t1);
+  accumulateStageTime();
 }
 
 void ParallelTMMC::output()
@@ -1951,9 +2011,13 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     // Every block is anchored over the same range (the anchor end of the whole production) with its own
     // test-insertion increments, the differences of the cumulative Widom snapshots of the block: the
     // whole-production increments made all blocks identical there and the error bars of ln Pi, of the loading
-    // and of the BET area zero. A macrostate without an insertion in the block takes its collection-matrix
-    // increment in that block.
-    // (a restart file of an older version has no Widom snapshots: its blocks keep the whole-production anchor)
+    // and of the BET area zero. A macrostate with fewer insertions in the block than the share of the block in
+    // the minimum of the anchor takes the increment of the whole production there. It took whatever the block
+    // had: one insertion replaced the increment of the block, and with none (or with a mean of zero) the block was
+    // left with its collection-matrix increment, which at low N in a strongly binding adsorbent has no accepted
+    // deletion, the very case the anchor is for: the chain of the block was cut there and the macrostates on the
+    // shorter side dropped out of its ln Pi.
+    // (blocks without Widom snapshots keep the whole-production anchor)
     bool haveBlockWidomSnapshots = true;
     for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
     {
@@ -1964,10 +2028,12 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
     auto blockWidomIncrements = [&](std::size_t block) -> std::pair<std::vector<double>, std::vector<bool>>
     {
       if (!haveBlockWidomSnapshots) return {widomLogIncrement, widomHasIncrement};
-      std::vector<double> logIncrement(numberOfMacrostates, 0.0);
-      std::vector<bool> hasIncrement(numberOfMacrostates, false);
+      std::vector<double> logIncrement = widomLogIncrement;
+      const std::vector<bool>& hasIncrement = widomHasIncrement;
+      const std::size_t minimumInsertionsOfBlock = std::max(1uz, minimumWidomInsertions / std::max(1uz, availableBlocks));
       for (std::size_t index = 0; index + 1uz < numberOfMacrostates && index < widomAnchorEnd; ++index)
       {
+        if (!widomHasIncrement[index]) continue;
         double weightSum = 0.0;
         std::size_t count = 0uz;
         for (std::size_t windowIndex = 0; windowIndex < numberOfWindows; ++windowIndex)
@@ -1986,12 +2052,11 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
             if (index < previousCounts.size()) count -= previousCounts[index];
           }
         }
-        if (count == 0uz) continue;
+        if (count < minimumInsertionsOfBlock) continue;
         const double mean = weightSum / static_cast<double>(count);
         if (!(mean > 0.0)) continue;
         const double moleculesAfter = static_cast<double>(minMacrostate + index + 1uz);
         logIncrement[index] = std::log(beta * referenceFugacity * volume * mean / moleculesAfter);
-        hasIncrement[index] = widomHasIncrement[index];
       }
       return {logIncrement, hasIncrement};
     };
@@ -2484,7 +2549,10 @@ void ParallelTMMC::performTransitionMatrixAnalysis()
         for (std::size_t index = 0; index < logProbability.size(); ++index)
         {
           if (logProbability[index] <= logZeroThreshold) continue;
-          meanMolecules += static_cast<double>(index) * std::exp(logProbability[index] - logTotal);
+          // (the number of molecules of the macrostate, not its index: a range that starts above zero was reported
+          // short by its first macrostate)
+          meanMolecules +=
+              static_cast<double>(minMacrostate + index) * std::exp(logProbability[index] - logTotal);
         }
         const std::optional<std::pair<std::size_t, double>> split = findPhaseSplit(logProbability);
         if (!split.has_value()) return {std::nullopt, meanMolecules};
@@ -2785,10 +2853,10 @@ void ParallelTMMC::writeWalkerFinalReports(std::vector<RunningEnergy>& recompute
     std::print(walkerStream, "NOTE: the walker samples under the flattening transition-matrix bias; the\n");
     std::print(walkerStream, "      averages below are biased flat-histogram averages (diagnostics only).\n");
     std::print(walkerStream, "      The physical results are in the combined analysis files.\n\n");
-    std::print(walkerStream, "{}",
-               system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
-                                                              system.components, system.usesMBX()));
-    if (!(system.framework.has_value() && system.framework->rigid))
+    std::print(
+        walkerStream, "{}",
+        system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components, system.usesMBX()));
+    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(walkerStream, "{}", system.averagePressure.writeAveragesStatistics());
     }
@@ -2904,15 +2972,15 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   archive << ptmmc.totalAnalysisTime;
   archive << ptmmc.totalSimulationTime;
 
-  // version 2: the BET auto-setup state (the scouts are not rerun on a restart)
+  // the BET auto-setup state (the scouts are not rerun on a restart)
   archive << ptmmc.computeBET;
   archive << ptmmc.autoReweightingPressureRange;
   archive << ptmmc.autoMacroStateMaximum;
   archive << ptmmc.nitrogenBETPressurePlan;
   archive << ptmmc.nitrogenBETFillingCeiling;
 
-  // version 3: the per-block Widom snapshots, and the JSON output of the run (its header and the initial
-  // conditions of the walkers), which a resumed run must not rebuild from its mid-run state
+  // the per-block Widom snapshots, and the JSON output of the run (its header and the initial conditions of the
+  // walkers), which a resumed run must not rebuild from its mid-run state
   archive << ptmmc.blockWidomWeightSums;
   archive << ptmmc.blockWidomInsertions;
   archive << ptmmc.outputJson.dump();
@@ -2931,7 +2999,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > ptmmc.versionNumber)
+  archive.preOfficialMerge = versionNumber == 3;
+  if (versionNumber > ptmmc.versionNumber && !archive.preOfficialMerge)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'ParallelTMMC' at line {} in file {}\n",
@@ -2990,35 +3059,20 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
   archive >> ptmmc.totalAnalysisTime;
   archive >> ptmmc.totalSimulationTime;
 
-  if (versionNumber >= 2)
-  {
-    archive >> ptmmc.computeBET;
-    archive >> ptmmc.autoReweightingPressureRange;
-    archive >> ptmmc.autoMacroStateMaximum;
-    archive >> ptmmc.nitrogenBETPressurePlan;
-    archive >> ptmmc.nitrogenBETFillingCeiling;
-  }
-  if (versionNumber >= 3)
-  {
-    archive >> ptmmc.blockWidomWeightSums;
-    archive >> ptmmc.blockWidomInsertions;
-    std::string json;
-    archive >> json;
-    ptmmc.outputJson = nlohmann::json::parse(json);
-    std::vector<std::string> jsons;
-    archive >> jsons;
-    ptmmc.walkerJsons.clear();
-    for (const std::string& walkerJson : jsons) ptmmc.walkerJsons.push_back(nlohmann::json::parse(walkerJson));
-  }
-  else
-  {
-    // An older file has no Widom snapshots. One (empty) list per walker all the same: the production stage appends
-    // to the list of its walker and the analysis asks each for its size, and a driver read from a restart file has
-    // not been through 'initializeWalkers', so that both indexed an empty vector. With fewer snapshots than blocks
-    // the analysis keeps the whole-production anchor for every block.
-    ptmmc.blockWidomWeightSums.assign(ptmmc.systems.size(), {});
-    ptmmc.blockWidomInsertions.assign(ptmmc.systems.size(), {});
-  }
+  archive >> ptmmc.computeBET;
+  archive >> ptmmc.autoReweightingPressureRange;
+  archive >> ptmmc.autoMacroStateMaximum;
+  archive >> ptmmc.nitrogenBETPressurePlan;
+  archive >> ptmmc.nitrogenBETFillingCeiling;
+  archive >> ptmmc.blockWidomWeightSums;
+  archive >> ptmmc.blockWidomInsertions;
+  std::string json;
+  archive >> json;
+  ptmmc.outputJson = nlohmann::json::parse(json);
+  std::vector<std::string> jsons;
+  archive >> jsons;
+  ptmmc.walkerJsons.clear();
+  for (const std::string& walkerJson : jsons) ptmmc.walkerJsons.push_back(nlohmann::json::parse(walkerJson));
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

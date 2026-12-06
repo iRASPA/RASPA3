@@ -56,6 +56,13 @@ std::optional<RunningEnergy> MC_Moves::crossLinkExchangeMove(RandomNumber& rando
   const CrossLink newFirst{a, c, chosen.bondTypeId};
   const CrossLink newSecond{b, d, bondTypeBD.value()};
 
+  // The pairs the old links excluded and the new ones do not meet the hard wall again.
+  {
+    const std::array<CrossLink, 2> removed{first, second};
+    const std::array<CrossLink, 2> added{newFirst, newSecond};
+    if (CrossLinkCommon::linkChangeOverlaps(system, removed, added)) return std::nullopt;
+  }
+
   const RunningEnergy energyDifference =
       MC_Moves::timed(system, move, Move::Timing::MoleculeMolecule,
                       [&]
@@ -72,7 +79,9 @@ std::optional<RunningEnergy> MC_Moves::crossLinkExchangeMove(RandomNumber& rando
   const double proposalRatio =
       static_cast<double>(linksOfC.size()) / static_cast<double>(table.linkCount(b));
 
-  if (random.uniform() < proposalRatio * MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
+  if (proposalRatio > 0.0 &&
+      random.uniform() <
+          MC_Moves::boundedExp(std::log(proposalRatio) - system.beta * energyDifference.potentialEnergy()))
   {
     system.mc_moves_statistics.addAccepted(move);
     // Remove the higher id first: removing a link moves the last link into its slot.
