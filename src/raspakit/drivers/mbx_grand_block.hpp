@@ -85,9 +85,10 @@ void exchangeGrandBlockState(System& s, MBXGrandBlockClock::PhysicalState& saved
 
 void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockClock& clock,
                               std::size_t length, std::size_t steps, std::size_t currentBin,
-                              std::size_t& fractionalSystem)
+                              std::size_t& fractionalSystem, bool production)
 {
   const bool trace = std::getenv("RASPA_MBX_TRACE_BLOCKS") != nullptr;
+  const bool collectWasteRecycling = production && clock.wasteRecycling.enabled;
   const auto oldN = s.numberOfMolecules();
   const auto oldHash = trace ? blockPositionHash(s) : 0;
   const bool continuing = clock.candidate.has_value();
@@ -125,7 +126,15 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
       {
         const auto beforeN = s.numberOfMolecules();
         // Empty-box moves and rejected inner trials also consume one selection.
-        MC_Moves::performRandomMoveProduction(random, s, s, 0, fractionalSystem, currentBin);
+        if (production)
+          MC_Moves::performRandomMoveProduction(random, s, s, 0, fractionalSystem, currentBin);
+        else
+        {
+          // The ordinary one-box equilibration dispatcher also draws the active component.
+          const auto component = s.randomComponent(random);
+          MC_Moves::performRandomMoveEquilibration(random, s, s, component, fractionalSystem);
+          s.components[component].lambdaGC.sampleOccupancy(false);  // The supported guest has only integer molecules.
+        }
         const auto afterN = s.numberOfMolecules();
         clock.insertions += afterN > beforeN;
         clock.deletions += afterN < beforeN;
@@ -151,7 +160,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     uniform = random.uniform();
     accepted = std::log(uniform) < std::min(0.0, logRatio);
     s.runningEnergies.mbxEnergy = candidateMBX;
-    if (clock.wasteRecycling.enabled) trialPotentialEnergy = s.runningEnergies.potentialEnergy();
+    if (collectWasteRecycling) trialPotentialEnergy = s.runningEnergies.potentialEnergy();
     if (!accepted) exchangeGrandBlockState(s, *clock.candidate);
   }
   catch (...)
@@ -161,7 +170,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     clock.length = clock.attempted = 0;
     throw;
   }
-  if (clock.wasteRecycling.enabled)
+  if (collectWasteRecycling)
   {
     // Conditional expectation over the outer accept/reject draw, with both endpoint energies exact.
     const double alpha = std::exp(std::min(0.0, logRatio));
@@ -171,14 +180,14 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
       std::println(std::cout, "MBX_BLOCK_WR,{},{},{},{:.17g},{:.17g},{:.17g}", clock.completed, oldN, candidateN,
                    oldPotentialEnergy, trialPotentialEnergy, alpha);
   }
-  if (accepted)
+  if (production && accepted)
     s.writeAcceptedEnergyLog("cbmc_induction_block", 0, s.runningEnergies, exactTerms,
                              s.runningEnergies.potentialEnergy() - oldEnergy.potentialEnergy(),
                              std::exp(std::min(0.0, logRatio)));
   if (trace)
     std::println(std::cout,
-                 "MBX_BLOCK,{},{},{},{},{},{},{},{:.17g},{:.17g},{:.17g},{:.17g},{},{},{},{},{:.17g}",
-                 clock.completed, clock.length, oldN, candidateN, s.numberOfMolecules(), clock.insertions, clock.deletions,
+                 "{},{},{},{},{},{},{},{},{:.17g},{:.17g},{:.17g},{:.17g},{},{},{},{},{:.17g}",
+                 production ? "MBX_BLOCK" : "MBX_EQUIL_BLOCK", clock.completed, clock.length, oldN, candidateN, s.numberOfMolecules(), clock.insertions, clock.deletions,
                  clock.oldInduction, candidateInduction, logRatio, uniform, accepted ? 1 : 0,
                  oldHash, candidateHash, blockPositionHash(s), s.runningEnergies.potentialEnergy());
   clock.retainedInduction = accepted ? candidateInduction : clock.oldInduction;

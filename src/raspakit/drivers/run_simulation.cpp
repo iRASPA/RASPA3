@@ -36,15 +36,22 @@ void runSimulation(InputReader& inputReader)
   // with the default. The choice of the input the run was started with is put back after reading.
   // Drivers take ownership of the input systems before the checkpoint is read.
   std::vector<bool> inputUsesMBX;
-  std::vector<std::tuple<std::optional<bool>, std::optional<bool>, std::optional<std::size_t>, std::optional<bool>>>
-      acceleration;
+  struct InputAcceleration
+  {
+    std::optional<bool> cacheHost;
+    std::optional<bool> reuseEnergy;
+    std::optional<std::size_t> blockLength;
+    std::optional<bool> reuseSites;
+    std::optional<bool> blockDuringEquilibration;
+  };
+  std::vector<InputAcceleration> acceleration;
   if (inputReader.restartFromBinary)
   {
     for (const System& system : inputReader.systems)
     {
       inputUsesMBX.push_back(system.usesMBX());
-      acceleration.emplace_back(system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
-                                system.mbxReuseFrameworkSiteFields);
+      acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
+                              system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -56,11 +63,15 @@ void runSimulation(InputReader& inputReader)
         throw std::runtime_error("UseMBX in the input does not match the energy model in the binary restart");
       if (i < acceleration.size())
       {
-        const auto& [host, old, block, sites] = acceleration[i];
-        if (host) system.mbxCacheFrameworkField = host;
-        if (old) system.mbxReuseStateEnergy = old;
-        if (block) system.mbxCBMCBlockLength = block;
-        if (sites) system.mbxReuseFrameworkSiteFields = sites;
+        const auto& options = acceleration[i];
+        if (options.cacheHost) system.mbxCacheFrameworkField = options.cacheHost;
+        if (options.reuseEnergy) system.mbxReuseStateEnergy = options.reuseEnergy;
+        if (options.blockLength) system.mbxCBMCBlockLength = options.blockLength;
+        if (options.reuseSites) system.mbxReuseFrameworkSiteFields = options.reuseSites;
+        if (options.blockDuringEquilibration)
+          system.mbxBlockDuringEquilibration = options.blockDuringEquilibration;
+        else if (options.blockLength == 0 && system.mbxBlockDuringEquilibration.value_or(false))
+          system.mbxBlockDuringEquilibration = false;
       }
       system.cbmcDevice = inputReader.cbmcDevice;
     }
@@ -77,9 +88,13 @@ void runSimulation(InputReader& inputReader)
       if (inputReader.restartFromBinary)
       {
         readBinaryRestartFile(mc, inputReader.restartFromBinaryFileName);
+        const bool disablingEquilibrationBlocks = !acceleration.empty() && acceleration.front().blockLength == 0 &&
+            !mc.systems.empty() && mc.systems.front().mbxBlockDuringEquilibration.value_or(false);
         applyInputDevices(mc.systems);
         if (inputReader.mbxBlockWasteRecycling.has_value())
           mc.mbxBlockClock.wasteRecycling.enabled = *inputReader.mbxBlockWasteRecycling;
+        else if (disablingEquilibrationBlocks)
+          mc.mbxBlockClock.wasteRecycling.enabled = false;
         // the output files are opened in append mode (the header is already in the file), and
         // the interpolation grids are not stored in the restart file and must be rebuilt
         mc.createOutputFiles();

@@ -18,7 +18,8 @@ def write(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def run(binary, fixture, path, *, enabled=None, checkpoint=None, system_options=None, cycles=28):
+def run(binary, fixture, path, *, enabled=None, checkpoint=None, system_options=None, cycles=28,
+        simulation_options=None, production_steps=5):
     path.mkdir()
     for name in ("co2.json", "force_field.json", "mbx.json", "Mg_MOF74_pacman.cif"):
         shutil.copyfile(fixture / name, path / name)
@@ -28,6 +29,7 @@ def run(binary, fixture, path, *, enabled=None, checkpoint=None, system_options=
     deck = read(fixture / "simulation.json")
     deck.update(RandomSeed=42, NumberOfInitializationCycles=0, NumberOfEquilibrationCycles=0,
                 NumberOfProductionCycles=cycles, PrintEvery=cycles, WriteRestartEvery=cycles, WriteBinaryRestartEvery=18)
+    deck.update(simulation_options or {})
     system = deck["Systems"][0]
     system.update(MBXCacheFrameworkField=True, MBXReuseStateEnergy=True, MBXCBMCBlockLength=7,
                   OutputPDBMovie=False, ComputeDensityGrid=False, PrintEnergyTerms=False)
@@ -40,7 +42,7 @@ def run(binary, fixture, path, *, enabled=None, checkpoint=None, system_options=
         deck.update(RestartFromBinaryFile=True, BinaryRestartFileName="input.bin", RandomSeed=12345)
     write(path / "simulation.json", deck)
     env = {k: v for k, v in os.environ.items() if not k.startswith("RASPA_MBX_")}
-    env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", RASPA_MBX_STEPS_PER_CYCLE="5",
+    env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", RASPA_MBX_STEPS_PER_CYCLE=str(production_steps),
                RASPA_MBX_TRACE_BLOCKS="1", RASPA_MBX_CACHE_STATS="1")
     with (path / "native.log").open("w", encoding="utf-8") as out, (path / "stderr.log").open("w") as err:
         subprocess.run([binary], cwd=path, env=env, stdout=out, stderr=err, check=True)

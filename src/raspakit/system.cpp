@@ -107,11 +107,13 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
                std::size_t numberOfBlocks, const MCMoveProbabilities& systemProbabilities, bool useMBXCalculator,
                std::optional<std::string> mbxFilePath, bool enableEnergyLog, bool zeroLoadingHeat,
                std::optional<bool> cacheFrameworkField, std::optional<bool> reuseStateEnergy,
-               std::optional<std::size_t> cbmcBlockLength, std::optional<bool> reuseFrameworkSiteFields)
+               std::optional<std::size_t> cbmcBlockLength, std::optional<bool> reuseFrameworkSiteFields,
+               std::optional<bool> blockDuringEquilibration)
     : mbxCacheFrameworkField(cacheFrameworkField),
       mbxReuseStateEnergy(reuseStateEnergy),
       mbxCBMCBlockLength(cbmcBlockLength),
       mbxReuseFrameworkSiteFields(reuseFrameworkSiteFields),
+      mbxBlockDuringEquilibration(blockDuringEquilibration),
       writeEnergyLog(enableEnergyLog),
       computeZeroLoadingHeatOfAdsorption(zeroLoadingHeat),
       temperature(T),
@@ -3189,8 +3191,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
 {
   const bool extended = s.usesMBX() || s.writeEnergyLog || s.computeZeroLoadingHeatOfAdsorption ||
                         s.mbxCacheFrameworkField || s.mbxReuseStateEnergy || s.mbxCBMCBlockLength;
-  // Keep writing the previous layout when the new site-field option is unspecified.
-  const std::uint64_t version = s.mbxReuseFrameworkSiteFields.has_value() ? s.versionNumber : (extended ? 7 : 2);
+  // Use the earliest layout that represents all explicit options, including explicit false.
+  std::uint64_t version = extended ? 7 : 2;
+  if (s.mbxReuseFrameworkSiteFields.has_value()) version = 8;
+  if (s.mbxBlockDuringEquilibration.has_value()) version = s.versionNumber;
   archive << version;
 
   archive << s.temperature;
@@ -3359,6 +3363,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
     archive << s.computeZeroLoadingHeatOfAdsorption;
   }
   if (version >= 8) archive << s.mbxReuseFrameworkSiteFields;
+  if (version >= 9) archive << s.mbxBlockDuringEquilibration;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -3372,7 +3377,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   std::uint64_t versionNumber;
   archive >> versionNumber;
   if ((archive.preOfficialMerge && versionNumber != 4 && versionNumber != 6) ||
-      (!archive.preOfficialMerge && versionNumber != 1 && versionNumber != 2 && versionNumber != 7 && versionNumber != 8))
+      (!archive.preOfficialMerge && versionNumber != 1 && versionNumber != 2 && versionNumber != 7 &&
+       versionNumber != 8 && versionNumber != 9))
     throw std::runtime_error("System checkpoint version does not match its enclosing driver format");
   archive.systemLayoutKnown = true;
   if (versionNumber > s.versionNumber)
@@ -3600,6 +3606,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   s.mbxReuseStateEnergy.reset();
   s.mbxCBMCBlockLength.reset();
   s.mbxReuseFrameworkSiteFields.reset();
+  s.mbxBlockDuringEquilibration.reset();
   s.mbxBlockSurrogate = false;
   s.writeEnergyLog = false;
   s.computeZeroLoadingHeatOfAdsorption = false;
@@ -3621,6 +3628,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     archive >> s.computeZeroLoadingHeatOfAdsorption;
   }
   if (versionNumber >= 8) archive >> s.mbxReuseFrameworkSiteFields;
+  if (versionNumber >= 9) archive >> s.mbxBlockDuringEquilibration;
   // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
   // system read into one that was in use (with as many atoms in the same box) kept the list of its old positions
   if (archive.preOfficialMerge)

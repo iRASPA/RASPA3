@@ -1305,6 +1305,7 @@ nlohmann::json System::jsonSystemStatus() const
   system["cellMinimizationType"] = cellMinimizationTypeName(cellMinimizationType);
   system["monoclinicAngleType"] = monoclinicAngleTypeName(monoclinicAngleType);
   system["useMBX"] = usesMBX();
+  if (mbxBlockDuringEquilibration) system["MBXBlockDuringEquilibration"] = *mbxBlockDuringEquilibration;
   system["printEnergyTerms"] = writeEnergyLog;
   system["computeZeroLoadingHeatOfAdsorption"] = computeZeroLoadingHeatOfAdsorption;
   if (writeEnergyLog && !energyTermsLogSink.filePath.empty())

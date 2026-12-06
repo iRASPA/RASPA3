@@ -124,7 +124,12 @@ void MonteCarlo::run()
 {
   if (mbxBlockClock.wasteRecycling.enabled && (systems.empty() || !configuredGrandBlockLength(systems.front())))
     throw std::invalid_argument("MBXBlockWasteRecycling requires a positive MBXCBMCBlockLength");
-  for (const System& system : systems) system.validateMBXMonteCarloConfiguration();
+  for (const System& system : systems)
+  {
+    if (system.mbxBlockDuringEquilibration.value_or(false) && !configuredGrandBlockLength(system))
+      throw std::invalid_argument("MBXBlockDuringEquilibration requires a positive MBXCBMCBlockLength");
+    system.validateMBXMonteCarloConfiguration();
+  }
   if (!systems.empty() && (mbxBlockClock.candidate || configuredGrandBlockLength(systems.front())))
     validateGrandBlock(systems);
   switch (simulationStage)
@@ -475,13 +480,23 @@ void MonteCarlo::performCycle()
     numberOfStepsPerCycle = productionCycleLength.stepsPerCycle;
   }
 
+  const bool production = simulationStage == SimulationStage::Production;
+  const bool equilibration = simulationStage == SimulationStage::Equilibration;
+  const bool equilibrationBlocks = equilibration && systems.front().mbxBlockDuringEquilibration.value_or(false);
   const auto completedAtStart = mbxBlockClock.completed;
-  std::size_t selectedInBlocks{};
-  if (simulationStage == SimulationStage::Production)
+  std::size_t selectedInBlocks{}, extraSelections{};
+  if (production || equilibrationBlocks || (equilibration && mbxBlockClock.candidate))
   {
-    const auto blockLength = configuredGrandBlockLength(systems.front());
-    const auto fixedSteps = readStepCount("RASPA_MBX_STEPS_PER_CYCLE");
-    if (fixedSteps) numberOfStepsPerCycle = fixedSteps;
+    const auto blockLength = production || equilibrationBlocks ? configuredGrandBlockLength(systems.front()) : 0uz;
+    if (production)
+    {
+      const auto fixedSteps = readStepCount("RASPA_MBX_STEPS_PER_CYCLE");
+      if (fixedSteps) numberOfStepsPerCycle = fixedSteps;
+    }
+    // Freeze the proposal parameters through the endpoint. Finish a full block before tuning
+    // or starting production, even when the native cycle ends a few selections earlier.
+    const bool finishBeforeBoundary = equilibration &&
+        (currentCycle % optimizeMCMovesEvery == 0 || currentCycle + 1 == numberOfEquilibrationCycles);
 
     if (blockLength || mbxBlockClock.candidate)
     {
@@ -491,12 +506,15 @@ void MonteCarlo::performCycle()
         // A checkpointed proposal always finishes with its original length, including
         // when the input selects a new length or disables subsequent blocks.
         const auto length = mbxBlockClock.candidate ? mbxBlockClock.length : blockLength;
-        const auto steps = std::min(numberOfStepsPerCycle - selectedInBlocks, length - mbxBlockClock.attempted);
+        const auto remaining = length - mbxBlockClock.attempted;
+        const auto scheduled = std::min(numberOfStepsPerCycle - selectedInBlocks, remaining);
+        const auto steps = finishBeforeBoundary ? remaining : scheduled;
         performGrandBlockSegment(systems.front(), random, mbxBlockClock, length, steps,
-                                 estimation.currentBin, fractionalMoleculeSystem);
+                                 estimation.currentBin, fractionalMoleculeSystem, production);
         numberOfSteps += steps;
-        selectedInBlocks += steps;
-        if (!mbxBlockClock.candidate) sampleProductionProperties(mbxBlockClock.completed - 1);
+        selectedInBlocks += scheduled;
+        extraSelections += steps - scheduled;
+        if (production && !mbxBlockClock.candidate) sampleProductionProperties(mbxBlockClock.completed - 1);
       }
     }
   }
@@ -595,10 +613,17 @@ void MonteCarlo::performCycle()
   // after a restart explicitly disabling blocks.
   if (selectedInBlocks)
   {
-    if (selectedInBlocks < numberOfStepsPerCycle) sampleProductionProperties(currentCycle);
+    if (production && selectedInBlocks < numberOfStepsPerCycle) sampleProductionProperties(currentCycle);
     if (std::getenv("RASPA_MBX_TRACE_BLOCKS"))
-      std::println(std::cout, "MBX_BLOCK_CLOCK,{},{},{},{},{},{}", currentCycle, numberOfStepsPerCycle, numberOfSteps,
-                   mbxBlockClock.completed - completedAtStart, mbxBlockClock.completed, mbxBlockClock.attempted);
+    {
+      if (production)
+        std::println(std::cout, "MBX_BLOCK_CLOCK,{},{},{},{},{},{}", currentCycle, numberOfStepsPerCycle, numberOfSteps,
+                     mbxBlockClock.completed - completedAtStart, mbxBlockClock.completed, mbxBlockClock.attempted);
+      else
+        std::println(std::cout, "MBX_EQUIL_BLOCK_CLOCK,{},{},{},{},{},{},{}", currentCycle,
+                     selectedInBlocks + extraSelections, numberOfSteps, mbxBlockClock.completed - completedAtStart,
+                     mbxBlockClock.completed, mbxBlockClock.attempted, extraSelections);
+    }
   }
 }
 
@@ -1055,6 +1080,11 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
   simulationStage = SimulationStage::Production;
+  {
+    const bool collectWasteRecycling = mbxBlockClock.wasteRecycling.enabled;
+    mbxBlockClock = {};
+    mbxBlockClock.wasteRecycling.enabled = collectWasteRecycling;
+  }
 
   for (System& system : systems)
   {
