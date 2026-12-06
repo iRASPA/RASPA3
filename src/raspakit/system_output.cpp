@@ -887,6 +887,9 @@ nlohmann::json System::jsonSystemStatus() const
     system["pressureEstimator"] = "classical virial diagnostic; MBX virial not implemented";
     system["pressureIsImposedInput"] = true;
     system["mbxSettingsFile"] = mbxSettingsFilePath;
+    if (mbxCacheFrameworkField) system["MBXCacheFrameworkField"] = *mbxCacheFrameworkField;
+    if (mbxReuseStateEnergy) system["MBXReuseStateEnergy"] = *mbxReuseStateEnergy;
+    if (mbxCBMCBlockLength) system["MBXCBMCBlockLength"] = *mbxCBMCBlockLength;
     system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
   }
 

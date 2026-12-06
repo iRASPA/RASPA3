@@ -96,7 +96,8 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
                std::vector<std::vector<double3>> initialpositions, std::vector<std::size_t> initialNumberOfMolecules,
                std::size_t numberOfBlocks, const MCMoveProbabilities& systemProbabilities, bool useMBXCalculator,
                std::optional<std::string> mbxFilePath, bool writeEnergyLog,
-               bool computeZeroLoadingHeatOfAdsorption)
+               bool computeZeroLoadingHeatOfAdsorption, std::optional<bool> cacheFrameworkField,
+               std::optional<bool> reuseStateEnergy, std::optional<std::size_t> cbmcBlockLength)
     : temperature(T),
       pressure(P.value_or(0.0) / Units::PressureConversionFactor),
       input_pressure(P.value_or(0.0)),
@@ -126,6 +127,9 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
       hasExternalField(hasExternalField),
       useMBX(useMBXCalculator),
       mbxSettingsFilePath(mbxFilePath.value_or(std::string{})),
+      mbxCacheFrameworkField(cacheFrameworkField),
+      mbxReuseStateEnergy(reuseStateEnergy),
+      mbxCBMCBlockLength(cbmcBlockLength),
       writeEnergyLog(writeEnergyLog),
       computeZeroLoadingHeatOfAdsorption(computeZeroLoadingHeatOfAdsorption),
       numberOfPseudoAtoms(c.size(), std::vector<std::size_t>(forceField.pseudoAtoms.size())),
@@ -1844,6 +1848,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.writeEnergyLog;
   archive << s.computeZeroLoadingHeatOfAdsorption;
   archive << s.elecPermFrameworkMBX;
+  archive << s.mbxCacheFrameworkField;
+  archive << s.mbxReuseStateEnergy;
+  archive << s.mbxCBMCBlockLength;
 
   archive << s.numberOfPseudoAtoms;
   archive << s.totalNumberOfPseudoAtoms;
@@ -2027,6 +2034,15 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     s.writeEnergyLog = false;
     s.computeZeroLoadingHeatOfAdsorption = false;
     s.elecPermFrameworkMBX = 0.0;
+  }
+  s.mbxCacheFrameworkField.reset();
+  s.mbxReuseStateEnergy.reset();
+  s.mbxCBMCBlockLength.reset();
+  if (versionNumber >= 4)
+  {
+    archive >> s.mbxCacheFrameworkField;
+    archive >> s.mbxReuseStateEnergy;
+    archive >> s.mbxCBMCBlockLength;
   }
   s.energyTermsLogSink = System::EnergyTermsLogSink{};
 

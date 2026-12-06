@@ -5,6 +5,7 @@ import archive;
 import graceful_shutdown;
 import threadpool;
 import input_reader;
+import system;
 import monte_carlo;
 import monte_carlo_transition_matrix;
 import molecular_dynamics;
@@ -77,7 +78,23 @@ int main(int argc, char* argv[])
         MonteCarlo mc(inputReader);
         if (inputReader.restartFromBinary)
         {
+          // Archive reload replaces mc.systems. Explicit JSON controls override the checkpoint;
+          // omitted controls retain the archived setting (or the process default on older archives).
+          std::vector<std::tuple<std::optional<bool>, std::optional<bool>, std::optional<std::size_t>>> overrides;
+          for (const auto& s : mc.systems)
+            overrides.emplace_back(s.mbxCacheFrameworkField, s.mbxReuseStateEnergy, s.mbxCBMCBlockLength);
           readBinaryRestartFile(mc, inputReader.restartFromBinaryFileName);
+          for (std::size_t i = 0; i < overrides.size(); ++i)
+          {
+            const auto& [host, old, block] = overrides[i];
+            if (!host && !old && !block) continue;
+            if (i >= mc.systems.size())
+              throw std::invalid_argument("Missing checkpoint system for MBX acceleration override");
+            auto& restored = mc.systems[i];
+            if (host) restored.mbxCacheFrameworkField = host;
+            if (old) restored.mbxReuseStateEnergy = old;
+            if (block) restored.mbxCBMCBlockLength = block;
+          }
           // the output files are opened in append mode (the header is already in the file), and
           // the interpolation grids are not stored in the restart file and must be rebuilt
           mc.createOutputFiles();

@@ -18,6 +18,11 @@ module;
 #include <utility>
 #include <vector>
 
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string_view>
+#include "mbx_host_field.h"
 #include "bblock/system.h"
 
 module interactions_mbx;
@@ -64,6 +69,84 @@ struct MBXEnergyTerms
         output.begin());
   }
 };
+
+bool enabled(const char* name)
+{
+  const char* value = std::getenv(name);
+  return value && std::string_view(value) == "1";
+}
+
+thread_local bool useBlockSurrogate = false;
+
+// MBX constructs monomers in trial-dependent order. CO2 molecules are indistinguishable,
+// but the order of sites within each monomer must be preserved.
+using MonomerKey = std::array<double, 9>;
+using Coordinates = std::vector<MonomerKey>;
+struct CachedEnergy
+{
+  Coordinates coordinates;
+  MBXEnergyTerms terms;
+};
+struct Cache
+{
+  const bool hostRequested = enabled("RASPA_MBX_HOST_CACHE");
+  const bool oldRequested = enabled("RASPA_MBX_OLD_CACHE");
+  const bool report = enabled("RASPA_MBX_CACHE_STATS");
+  bool configured{};
+  const System* system{};
+  std::string settings;
+  std::vector<double> box, hostCoordinates, hostCharges;
+  double bareEnergy{};
+  std::unique_ptr<MBXHost::Field> field;
+  // Separate exact and surrogate entries. Keep the current and candidate states across rejection.
+  std::array<std::array<std::optional<CachedEnergy>, 2>, 2> energies;
+  std::size_t exactCalls{}, surrogateCalls{}, exactHits{}, surrogateHits{}, fieldBuilds{}, fieldCalls{};
+  ~Cache()
+  {
+    if (report)
+      std::fprintf(stderr, "MBX_CACHE_STATS exact_calls=%zu surrogate_calls=%zu exact_hits=%zu surrogate_hits=%zu host_builds=%zu host_calls=%zu\n",
+                   exactCalls, surrogateCalls, exactHits, surrogateHits, fieldBuilds, fieldCalls);
+  }
+
+  void synchronize(const System& nextSystem, const std::string& nextSettings, const std::vector<double>& nextBox,
+                   std::span<const Atom> atoms, double nextBareEnergy)
+  {
+    bool same = configured && system == &nextSystem && settings == nextSettings && box == nextBox &&
+                bareEnergy == nextBareEnergy && hostCharges.size() == atoms.size();
+    for (std::size_t i=0; same && i<atoms.size(); ++i)
+    {
+      const auto& a = atoms[i];
+      same = hostCharges[i] == a.charge && hostCoordinates[3*i] == a.position.x &&
+             hostCoordinates[3*i+1] == a.position.y && hostCoordinates[3*i+2] == a.position.z;
+    }
+    if (same) return;
+    field.reset();
+    energies = {};
+    system = &nextSystem;
+    configured = true;
+    settings = nextSettings;
+    box = nextBox;
+    bareEnergy = nextBareEnergy;
+    hostCoordinates.resize(3*atoms.size());
+    hostCharges.resize(atoms.size());
+    for (std::size_t i=0; i<atoms.size(); ++i)
+    {
+      hostCharges[i] = atoms[i].charge;
+      hostCoordinates[3*i] = atoms[i].position.x;
+      hostCoordinates[3*i+1] = atoms[i].position.y;
+      hostCoordinates[3*i+2] = atoms[i].position.z;
+    }
+  }
+};
+thread_local Cache cache;
+
+Coordinates makeKey(const std::vector<double>& xyz)
+{
+  Coordinates key(xyz.size()/9);
+  for (std::size_t m=0; m<key.size(); ++m) std::copy_n(xyz.begin() + 9*m, 9, key[m].begin());
+  std::sort(key.begin(), key.end());
+  return key;
+}
 
 [[nodiscard]] std::string readMBXSettings(const System& system)
 {
@@ -215,7 +298,7 @@ void addFrameworkCharges(bblock::System& mbx, const std::optional<Framework>& fr
   mbx.SetExternalChargesAndPositions(std::move(charges), std::move(coordinates), std::move(isLocal), std::move(tags));
 }
 
-[[nodiscard]] MBXEnergyTerms evaluateMBX(bblock::System& mbx, double bareFrameworkPermanentEnergy)
+[[nodiscard]] MBXEnergyTerms evaluateMBX(bblock::System& mbx, double bareFrameworkPermanentEnergy, bool usedHost)
 {
   if (mbx.GetNumMon() == 0) return {};
 
@@ -228,9 +311,100 @@ void addFrameworkCharges(bblock::System& mbx, const std::optional<Framework>& fr
   terms.dispersion = mbx.Dispersion(calculateGradients);
   // Buckingham and Lennard-Jones are deliberately neither evaluated nor included: RASPA supplies only
   // the framework-guest VDW term, while MBX supplies the retained many-body guest terms.
+  if (useBlockSurrogate)
+  {
+    // The permanent term is independent of induced dipoles. The stock iterative solver exits before its
+    // first dipole-field FFT for finite trial fields at this tolerance. Its trial dipoles are discarded.
+    mbx.SetDipoleMethod("iter");
+    mbx.SetDipoleTol(1.e60);
+  }
   mbx.Electrostatics(calculateGradients);
-  terms.permanentElectrostatics = mbx.GetPermanentElectrostaticEnergy() - bareFrameworkPermanentEnergy;
-  terms.inducedElectrostatics = mbx.GetInducedElectrostaticEnergy();
+  terms.permanentElectrostatics = mbx.GetPermanentElectrostaticEnergy() +
+      (usedHost ? mbx.GetPermanentElectrostaticEnergyExternalFieldContribution() : -bareFrameworkPermanentEnergy);
+  terms.inducedElectrostatics = useBlockSurrogate ? 0.0 : mbx.GetInducedElectrostaticEnergy();
+  return terms;
+}
+
+MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system, const std::vector<Component>& components,
+                                const SimulationBox& simulationBox, const std::optional<Framework>& framework,
+                                std::span<const Atom> frameworkAtoms, int& nextTag)
+{
+  const std::string settings = readMBXSettings(system);
+  mbx.SetUpFromJson(settings);
+  const bool useHost = system.mbxCacheFrameworkField.value_or(cache.hostRequested);
+  const bool useOld = system.mbxReuseStateEnergy.value_or(cache.oldRequested);
+  const bool requested = (useHost || useOld) && components.size() == 1 &&
+                        components.front().name == "co2" && components.front().atoms.size() == 3;
+  // Custom external parameter files can change independently of the main configuration.
+  bool eligible = false;
+  bool automaticGrid = false;
+  if (requested)
+  {
+    const auto config = mbx.GetJsonConfig().at("MBX");
+    eligible = config.at("monomers_file") == "" && config.at("nonbonded_file") == "" && config.at("connectivity_file") == "";
+    automaticGrid = config.at("grid_fftdim_elec").empty();
+  }
+  bool usedHost = false;
+  std::vector<double> xyz;
+  Coordinates key;
+  bool useMemo = false;
+  auto& entries = cache.energies[useBlockSurrogate ? 1 : 0];
+  if (eligible)
+  {
+    // This installs the physical cell even for the first lookup after a restart, or after a volume change.
+    setPeriodicCell(mbx, simulationBox);
+    const auto box = mbx.GetBox();
+    cache.synchronize(system, settings, box, frameworkAtoms, system.elecPermFrameworkMBX);
+    xyz = mbx.GetXyz();
+    if (xyz.size() != 9*mbx.GetNumMon()) throw std::logic_error("CO2 cache requires three sites per monomer");
+    useMemo = useOld && std::ranges::all_of(xyz, [](double x){ return std::isfinite(x); });
+    if (useMemo)
+    {
+      key = makeKey(xyz);
+      if (entries[1] && entries[1]->coordinates == key) std::swap(entries[0], entries[1]);
+      if (entries[0] && entries[0]->coordinates == key)
+      {
+        ++(useBlockSurrogate ? cache.surrogateHits : cache.exactHits);
+        return entries[0]->terms;
+      }
+    }
+    double alpha{}, density{};
+    std::size_t order{};
+    mbx.GetEwaldParamsElectrostatics(alpha, density, order);
+    const double cutoff = mbx.GetRealspaceCutoff();
+    if (useHost && automaticGrid && framework && !frameworkAtoms.empty() && !xyz.empty() &&
+        alpha > 0.0 && density > 0.0 && order >= 2 && MBXHost::Field::supports(box, cutoff))
+    {
+      if (!cache.field)
+      {
+        cache.field = std::make_unique<MBXHost::Field>(box, cache.hostCoordinates, cache.hostCharges, alpha,
+                                                       density, static_cast<int>(order), cutoff);
+        ++cache.fieldBuilds;
+      }
+      std::vector<double> phi(xyz.size()/3), field(xyz.size());
+      for (std::size_t i=0; i<phi.size(); ++i)
+      {
+        const auto values = cache.field->sample({xyz[3*i], xyz[3*i+1], xyz[3*i+2]});
+        phi[i] = values[0];
+        std::copy_n(values.begin()+1, 3, field.begin()+3*i);
+      }
+      mbx.SetExternalElectrostaticPotentialAndFieldInSites(std::move(phi), std::move(field));
+      usedHost = true;
+      ++cache.fieldCalls;
+    }
+  }
+  if (!usedHost)
+  {
+    addFrameworkCharges(mbx, framework, frameworkAtoms, nextTag);
+    setPeriodicCell(mbx, simulationBox);
+  }
+  if (mbx.GetNumMon()) ++(useBlockSurrogate ? cache.surrogateCalls : cache.exactCalls);
+  const auto terms = evaluateMBX(mbx, system.elecPermFrameworkMBX, usedHost);
+  if (useMemo)
+  {
+    entries[1] = std::move(entries[0]);
+    entries[0] = CachedEnergy{std::move(key), terms};
+  }
   return terms;
 }
 
@@ -280,6 +454,8 @@ void addFrameworkCharges(bblock::System& mbx, const std::optional<Framework>& fr
 }
 }  // namespace
 
+void Interactions::setMBXBlockSurrogate(bool enabled) { useBlockSurrogate = enabled; }
+
 double Interactions::computeFrameworkElecPermMBXEnergy(const System& system, const SimulationBox& simulationBox,
                                                        const std::optional<Framework>& framework,
                                                        std::span<const Atom> frameworkAtoms)
@@ -311,11 +487,7 @@ RunningEnergy Interactions::computeMBXEnergySystem(const System& system, const s
   bblock::System mbx;
   int nextTag{1};
   addSystemMonomers(mbx, system, components, moleculeAtoms, nextTag);
-  mbx.SetUpFromJson(readMBXSettings(system));
-  addFrameworkCharges(mbx, framework, frameworkAtoms, nextTag);
-  setPeriodicCell(mbx, simulationBox);
-
-  const MBXEnergyTerms terms = evaluateMBX(mbx, system.elecPermFrameworkMBX);
+  const MBXEnergyTerms terms = finishEvaluation(mbx, system, components, simulationBox, framework, frameworkAtoms, nextTag);
   terms.copyTo(mbxEnergyLog);
   return asRunningEnergy(terms);
 }
@@ -355,11 +527,7 @@ RunningEnergy Interactions::computeMBXEnergy(const System& system, const std::ve
   {
     addMonomer(mbx, components[selectedComponent], selectedMoleculeAtoms, nextTag);
   }
-  mbx.SetUpFromJson(readMBXSettings(system));
-  addFrameworkCharges(mbx, framework, frameworkAtoms, nextTag);
-  setPeriodicCell(mbx, simulationBox);
-
-  const MBXEnergyTerms terms = evaluateMBX(mbx, system.elecPermFrameworkMBX);
+  const MBXEnergyTerms terms = finishEvaluation(mbx, system, components, simulationBox, framework, frameworkAtoms, nextTag);
   if (mbxEnergyLog != nullptr) terms.copyTo(std::span<double>(*mbxEnergyLog));
   return asRunningEnergy(terms);
 }

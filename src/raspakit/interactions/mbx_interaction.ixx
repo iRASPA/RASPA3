@@ -16,6 +16,9 @@ import system;
 
 export namespace Interactions
 {
+/// Select the no-induction proposal Hamiltonian for this thread only.
+void setMBXBlockSurrogate(bool enabled);
+
 /// Bare-framework permanent electrostatic energy in MBX units (kcal/mol).
 double computeFrameworkElecPermMBXEnergy(const System& system, const SimulationBox& simulationBox,
                                          const std::optional<Framework>& framework,

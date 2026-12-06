@@ -45,6 +45,12 @@ import interactions_intermolecular;
 import equation_of_states;
 import interpolation_energy_grid;
 import simulation_schedule;
+#ifdef BUILD_MBX
+import interactions_mbx;
+import atom_dynamics;
+#endif
+
+#include "mbx_grand_block.hpp"
 
 MonteCarlo::MonteCarlo() : outputToFiles(false), random(std::nullopt) {};
 
@@ -309,6 +315,28 @@ void MonteCarlo::performCycle()
   totalNumberOfComponents = systems.front().numerOfAdsorbateComponents();
 
   numberOfStepsPerCycle = std::max(totalNumberOfMolecules, 20uz) * totalNumberOfComponents;
+
+  if (simulationStage == SimulationStage::Production)
+  {
+    const auto& configuredLength = systems.front().mbxCBMCBlockLength;
+    const auto blockLength = configuredLength ? *configuredLength : readStepCount("RASPA_MBX_CBMC_BLOCK");
+    const auto fixedSteps = readStepCount("RASPA_MBX_STEPS_PER_CYCLE");
+    if (blockLength)
+    {
+#ifdef BUILD_MBX
+      if (fixedSteps && fixedSteps != blockLength)
+        throw std::invalid_argument("Fixed production step count and block length must agree");
+      validateGrandBlock(systems);
+      performGrandBlock(systems.front(), random, blockLength, currentCycle, estimation.currentBin,
+                        fractionalMoleculeSystem);
+      numberOfSteps += blockLength;
+      return;
+#else
+      throw std::invalid_argument("MBX CBMC blocks require an MBX-enabled build");
+#endif
+    }
+    if (fixedSteps) numberOfStepsPerCycle = fixedSteps;
+  }
 
   for (std::size_t j = 0uz; j != numberOfStepsPerCycle; j++)
   {

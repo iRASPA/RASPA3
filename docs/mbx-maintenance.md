@@ -36,6 +36,22 @@ as a diagnostic, not an MBX mechanical pressure. The imposed pressure used in
 NPT acceptance is a separate input. A true MBX virial requires a separately
 implemented force/strain interface; relabeling does not compute it.
 
+## Optional CO₂ caches
+
+In a `simulation.json` entry under `Systems`, `"MBXCacheFrameworkField": true` and
+`"MBXReuseStateEnergy": true` enable the two caches described below. For the single-box
+Monte Carlo driver, `"MBXCBMCBlockLength": 20` requests twenty grand-canonical proposal
+steps per outer induction correction. Use zero to select ordinary Monte Carlo. Explicit JSON
+values, including `false` and zero, override the corresponding environment variables
+(`RASPA_MBX_HOST_CACHE`, `RASPA_MBX_OLD_CACHE`, `RASPA_MBX_CBMC_BLOCK`). The binary
+restart stores these per-system overrides. Explicit JSON options can also override a resumed Monte Carlo checkpoint. System archives through version 3 have no overrides.
+
+Set `RASPA_MBX_HOST_CACHE=1` to use the fixed-charge framework reciprocal mesh on ordinary energy calls. Each evaluation samples this mesh at the current CO₂ sites, sums the host real-space Ewald contribution inside the configured cutoff, and passes both potential and electric field to MBX. All guest–guest terms and mutual polarization use the current configuration. The current implementation supports a single CO₂ component, MBX's built-in parameters, density-selected PME grids, an X-aligned cell and perpendicular cell heights greater than twice the cutoff. Other inputs retain explicit framework charges.
+
+Set `RASPA_MBX_OLD_CACHE=1` to retain complete energy decompositions for the two most recent CO₂ configurations. This permits accepted and rejected CBMC moves to reuse current-state energies. A hit compares full coordinates (in site order within each CO₂) and preserves species identity through the single-component restriction. Coordinates, charge values, cell and settings defining the host are checked before a lookup. Exact and no-induction results have separate cache entries. The two flags may be combined. Both default to off.
+
+Set `RASPA_MBX_CACHE_STATS=1` to print per-thread evaluation, cache-hit and host-mesh counters at process exit. A zero-particle endpoint can hit the cache but requires no molecular energy evaluation. A full recomputation can be obtained by running with both cache flags unset.
+
 ## Adapter entrypoints
 
 All entrypoints create a fresh MBX evaluator. There is currently no persistent

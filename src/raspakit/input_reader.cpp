@@ -2044,6 +2044,39 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
         useMBXCalculator = value["UseMBX"].get<bool>();
       }
+      const auto cacheOption = [&](const char* key) -> std::optional<bool>
+      {
+        if (!value.contains(key)) return std::nullopt;
+        if (!value.at(key).is_boolean())
+          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a boolean", key));
+        return value.at(key).get<bool>();
+      };
+      const auto cacheFrameworkField = cacheOption("MBXCacheFrameworkField");
+      const auto reuseStateEnergy = cacheOption("MBXReuseStateEnergy");
+      std::optional<std::size_t> cbmcBlockLength;
+      if (value.contains("MBXCBMCBlockLength"))
+      {
+        if (!value.at("MBXCBMCBlockLength").is_number_unsigned())
+          throw std::invalid_argument("[Input reader]: 'MBXCBMCBlockLength' must be a nonnegative integer");
+        cbmcBlockLength = value.at("MBXCBMCBlockLength").get<std::size_t>();
+      }
+      if (!useMBXCalculator && (cacheFrameworkField.value_or(false) || reuseStateEnergy.value_or(false) ||
+                               cbmcBlockLength.value_or(0)))
+        throw std::invalid_argument("[Input reader]: enabled MBX cache and block options require UseMBX");
+      std::size_t effectiveBlockLength = cbmcBlockLength.value_or(0);
+      if (!cbmcBlockLength)
+      {
+        if (const char* env = std::getenv("RASPA_MBX_CBMC_BLOCK"))
+        {
+          std::string_view text(env);
+          const auto [end, error] = std::from_chars(text.begin(), text.end(), effectiveBlockLength);
+          if (error != std::errc{} || end != text.end())
+            throw std::invalid_argument("RASPA_MBX_CBMC_BLOCK requires a nonnegative integer");
+        }
+      }
+      if (effectiveBlockLength && (!useMBXCalculator || jsonNumberOfSystems != 1 || simulationType != SimulationType::MonteCarlo))
+        throw std::invalid_argument("[Input reader]: MBX CBMC blocks require ordinary MonteCarlo and one MBX system");
+
       if (value.contains("PrintEnergyTerms") && !value["PrintEnergyTerms"].is_boolean())
       {
         throw std::runtime_error("[Input reader]: 'PrintEnergyTerms' must be a boolean");
@@ -2480,7 +2513,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
               System(forceFields[systemId].value(), std::nullopt, hasExternalField, T, P, heliumVoidFraction,
                      jsonFrameworkComponents, jsonComponents[systemId], jsonRestartFilePositions[systemId],
                      jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities,
-                     useMBXCalculator, mbxFilePath, writeEnergyLog, computeZeroLoadingHeatOfAdsorption);
+                     useMBXCalculator, mbxFilePath, writeEnergyLog, computeZeroLoadingHeatOfAdsorption,
+                     cacheFrameworkField, reuseStateEnergy, cbmcBlockLength);
         }
         else if (cif.error() == CIFReader::ParseError::invalidInput)
         {
@@ -2524,7 +2558,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             System(forceFields[systemId].value(), simulationBox, hasExternalField, T, P, 1.0, {},
                    jsonComponents[systemId], jsonRestartFilePositions[systemId], jsonCreateNumberOfMolecules[systemId],
                    jsonNumberOfBlocks, mc_moves_probabilities, useMBXCalculator, mbxFilePath, writeEnergyLog,
-                   computeZeroLoadingHeatOfAdsorption);
+                   computeZeroLoadingHeatOfAdsorption, cacheFrameworkField, reuseStateEnergy, cbmcBlockLength);
       }
       else
       {
@@ -3618,6 +3652,9 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "ExternalField",
     "UseMBX",
     "MBXSettingsFile",
+    "MBXCacheFrameworkField",
+    "MBXReuseStateEnergy",
+    "MBXCBMCBlockLength",
     "PrintEnergyTerms",
     "WriteEnergyLog",
     "ComputeZeroLoadingHeatOfAdsorption",

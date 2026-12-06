@@ -101,9 +101,11 @@ export struct System
          std::vector<std::size_t> initialNumberOfMolecules, std::size_t numberOfBlocks,
          const MCMoveProbabilities& systemProbabilities = MCMoveProbabilities(), bool useMBXCalculator = false,
          std::optional<std::string> mbxFilePath = std::nullopt, bool writeEnergyLog = false,
-         bool computeZeroLoadingHeatOfAdsorption = false);
+         bool computeZeroLoadingHeatOfAdsorption = false,
+         std::optional<bool> mbxCacheFrameworkField = {}, std::optional<bool> mbxReuseStateEnergy = {},
+         std::optional<std::size_t> mbxCBMCBlockLength = {});
 
-  std::uint64_t versionNumber{3};
+  std::uint64_t versionNumber{4};
 
   double temperature{300.0};
   double pressure{1e4};
@@ -185,6 +187,10 @@ export struct System
   bool useMBX{false};
   /// Validated path to the MBX JSON settings file. Empty when MBX is disabled.
   std::string mbxSettingsFilePath{};
+  /// Explicit per-system options take precedence over process defaults.
+  std::optional<bool> mbxCacheFrameworkField;
+  std::optional<bool> mbxReuseStateEnergy;
+  std::optional<std::size_t> mbxCBMCBlockLength;
   /// Opt in to accepted-move and completed Widom-trial energy CSV records.
   /// The canonical simulation.json key is PrintEnergyTerms; WriteEnergyLog is
   /// retained as a backward-compatible input alias and archive field.
