@@ -1103,11 +1103,11 @@ InputReader::InputReader(const std::string inputFile)
   validateInput(parsed_data);
 
   // An interval '...Every' is the divisor of 'cycle % interval': zero, which the unsigned-integer check of every
-  // such key accepts, was a division by zero (SIGFPE) at the first cycle. Zero switches off the three intervals
+  // such key accepts, was a division by zero (SIGFPE) at the first cycle. Zero switches off the intervals
   // below; for every other one it is refused, wherever in the input it stands.
   {
     using Json = std::remove_cvref_t<decltype(parsed_data)>;
-    static const std::array<std::string, 3> zeroDisables{"WriteBinaryRestartEvery", "ParallelTemperingSwapEvery",
+    static const std::array<std::string, 4> zeroDisables{"WriteRestartEvery", "WriteBinaryRestartEvery", "ParallelTemperingSwapEvery",
                                                          "LambdaExchangeEvery"};
     const std::function<void(const Json&)> checkIntervals = [&](const Json& node)
     {
@@ -1324,7 +1324,8 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
   const auto writeEvery = unsignedSetting(input, "WriteTMMCEvery", 1000);
   if (!sampleEvery || !writeEvery) throw std::invalid_argument("TMMC intervals must be positive");
   if (systemIndex != 0) matrix.statisticsFileName = std::format("tmmc/tmmc_statistics.s{}.txt", systemIndex);
-  if (system.components.size() == 1)
+  if (system.components.size() == 1 || (ids.size() == 1 && ids.front() == system.tmmcComponent() &&
+      (fillFromBelow || std::none_of(components.begin(), components.end(), hasLimits))))
   {
     matrix.minMacrostate = lower.front();
     matrix.maxMacrostate = upper.front();

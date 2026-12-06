@@ -1,4 +1,4 @@
-add_executable(unit_tests_mbx energy.cpp)
+add_executable(unit_tests_mbx energy.cpp mbx.cpp reporting.cpp component_validation.cpp volume_integration.cpp)
 raspa_target_link_libraries(unit_tests_mbx)
 target_link_libraries(unit_tests_mbx PRIVATE raspakit GTest::gtest_main)
 target_compile_definitions(unit_tests_mbx PRIVATE

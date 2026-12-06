@@ -19,7 +19,7 @@ System makeComponentValidationSystem(bool correctOrder)
   component.name = "co2";
   if (correctOrder) std::swap(component.definedAtoms[0], component.definedAtoms[1]);
   System system(forceField, SimulationBox(30.0, 30.0, 30.0), false, 298.0, 1e5, 1.0, {}, {component}, {}, {0}, 5);
-  system.useMBX = true;
+  system.configureMBX(MBX_SETTINGS_FILE);
   return system;
 }
 }  // namespace
@@ -27,13 +27,13 @@ System makeComponentValidationSystem(bool correctOrder)
 TEST(mbx_component_validation, CorrectCO2OrderIsAccepted)
 {
   System system = makeComponentValidationSystem(true);
-  EXPECT_NO_THROW(system.validateMBXComponentDefinitions());
+  EXPECT_NO_THROW(system.validateMBX());
 }
 
 TEST(mbx_component_validation, ClassicalOCOOrderIsRejectedBeforeEvaluation)
 {
   System system = makeComponentValidationSystem(false);
-  EXPECT_THROW(system.validateMBXComponentDefinitions(), std::runtime_error);
+  EXPECT_THROW(system.validateMBX(), std::runtime_error);
   EXPECT_THROW(system.computeTotalEnergies(), std::runtime_error);
 }
 
@@ -48,9 +48,9 @@ TEST(mbx_component_validation, FlexibleGuestIsRejectedEvenWithoutSwap)
 TEST(mbx_component_validation, ClassicalConfigurationIsUnaffected)
 {
   System system = makeComponentValidationSystem(false);
-  system.useMBX = false;
+  system.mbxSettings.clear();
   system.components[0].rigid = false;
-  EXPECT_NO_THROW(system.validateMBXComponentDefinitions());
+  EXPECT_NO_THROW(system.validateMBX());
   EXPECT_NO_THROW(system.validateMBXMonteCarloConfiguration());
 }
 
@@ -64,9 +64,9 @@ TEST(mbx_component_validation, WaterRequiresOHHOrder)
     system.components[0].definedAtoms[i].first.type = static_cast<std::uint16_t>(i);
     system.forceField.pseudoAtoms[i].atomicNumber = types[i];
   }
-  EXPECT_NO_THROW(system.validateMBXComponentDefinitions());
+  EXPECT_NO_THROW(system.validateMBX());
   std::swap(system.components[0].definedAtoms[0], system.components[0].definedAtoms[1]);
-  EXPECT_THROW(system.validateMBXComponentDefinitions(), std::runtime_error);
+  EXPECT_THROW(system.validateMBX(), std::runtime_error);
 }
 
 TEST(mbx_component_validation, PressureMetadataSeparatesImposedInputAndDiagnostic)
@@ -79,6 +79,6 @@ TEST(mbx_component_validation, PressureMetadataSeparatesImposedInputAndDiagnosti
   EXPECT_DOUBLE_EQ(status.at("pressure").get<double>(), imposedPressure * Units::PressureConversionFactor);
   EXPECT_NE(system.writeMBXStatus().find("MBX virial is not implemented"), std::string::npos);
   EXPECT_DOUBLE_EQ(system.pressure, imposedPressure);
-  system.useMBX = false;
+  system.mbxSettings.clear();
   EXPECT_FALSE(system.jsonSystemStatus().contains("pressureEstimator"));
 }

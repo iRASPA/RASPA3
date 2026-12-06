@@ -134,6 +134,7 @@ export struct System
   bool usesMBX() const { return !mbxSettings.empty(); }
   void configureMBX(const std::string& path);
   void validateMBX() const;
+  void validateMBXComponentDefinitions() const;
   double mbxEnergy(std::size_t component = 0, std::optional<std::size_t> replacedMolecule = {},
                    std::span<const Atom> trial = {}, std::array<double, 7>* terms = nullptr) const;
   RunningEnergy mbxTrialDifference(std::size_t component, std::optional<std::size_t> replacedMolecule,

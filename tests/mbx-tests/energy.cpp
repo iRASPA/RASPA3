@@ -7,6 +7,10 @@ import double3;
 import forcefield;
 import framework;
 import int3;
+import randomnumbers;
+import mc_moves_deletion_cbmc;
+import mc_moves_insertion_cbmc;
+import units;
 import running_energy;
 import system;
 
@@ -79,6 +83,13 @@ TEST(MBX, TwoComponentEnergyAndExchange)
   auto molecule = system.spanOfMolecule(1, 0);
   EXPECT_NEAR(0.0, system.mbxTrialDifference(1, 0, molecule, {}).mbxEnergy, 1e-6);
   std::vector<Atom> copy(molecule.begin(), molecule.end());
+  auto translated = copy;
+  for (auto& atom : translated) atom.position.y += 0.17;
+  const auto replacement = system.mbxTrialDifference(1, 0, translated, {});
+  const double beforeReplacement = system.mbxEnergy();
+  std::ranges::copy(translated, molecule.begin());
+  EXPECT_NEAR(replacement.mbxEnergy, system.mbxEnergy() - beforeReplacement, 1e-6);
+  std::ranges::copy(copy, molecule.begin());
   const auto deletion = system.mbxTrialDifference(1, 0, {}, {});
   const RunningEnergy old = system.runningEnergies;
   system.deleteMolecule(1, 0, molecule);
@@ -134,4 +145,89 @@ TEST(MBX, RigidMovesUseCurrentCoordinatesWhenRunningEnergyIsStale)
   const double newMBX = system.mbxEnergy();
   EXPECT_NEAR(newMBX, 435.5616147453709, 1e-6);
   EXPECT_NEAR(first.mbxEnergy + second.mbxEnergy, newMBX - oldMBX, 1e-6);
+}
+
+
+// With a single trial for each growth stage, the rigid proposal is uniform. The Rosenbluth
+// factor and dual-cutoff correction must collapse to the ordinary GCMC energy difference.
+// Compare both the surrogate ratio and the induction-corrected ratio with full-state energies.
+TEST(MBX, SingleTrialDualCutoffGrandCanonicalRatio)
+{
+  ForceField ff = ForceField::makeZeoliteForceField(12.0, true, true, true);
+  ff.settings.useDualCutOff = true;
+  ff.settings.dualCutOff = 3.5;
+  ff.settings.numberOfTrialDirections = 1;
+  ff.settings.numberOfFirstBeadPositions = 1;
+  ff.settings.numberOfTorsionTrialDirections = 1;
+  Component co2 = Component::makeCO2(ff, 0, true);
+  co2.name = "co2";
+  std::swap(co2.definedAtoms[0], co2.definedAtoms[1]);
+  co2.fugacityCoefficient = 1.0;
+  co2.molFraction = 1.0;
+  co2.idealGasRosenbluthWeight = 1.0;
+  System system(ff, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeMFI(ff, int3(2, 2, 2)),
+                {co2}, {}, {2}, 5);
+  system.configureMBX(MBX_SETTINGS_FILE);
+  for (std::size_t i = 0; i < 2; ++i)
+  {
+    auto atoms = system.spanOfMolecule(0, i);
+    const double y = i == 0 ? 6.97475 : 2.97475;
+    atoms[0].position = {10.011, y, 0.0};
+    atoms[1].position = {10.011, y, 1.149};
+    atoms[2].position = {10.011, y, -1.149};
+  }
+
+  // Exact deletion endpoints are constructed independently of the CBMC trial kernel.
+  System one = system;
+  one.deleteMolecule(0, 1, one.spanOfMolecule(0, 1));
+  std::array<double, 7> oldTerms{}, newTerms{};
+  const double exactOld = system.computeTotalEnergies(std::span<double>(oldTerms)).potentialEnergy();
+  const double exactNew = one.computeTotalEnergies(std::span<double>(newTerms)).potentialEnergy();
+  const double inductionDifference = (newTerms[6] - oldTerms[6]) / Units::EnergyToKCalPerMol;
+  ASSERT_GT(std::abs(inductionDifference * system.beta), 1.e-5);
+  system.mbxBlockSurrogate = one.mbxBlockSurrogate = true;
+  system.runningEnergies = system.computeTotalEnergies();
+  const double surrogateOld = system.runningEnergies.potentialEnergy();
+  const double surrogateNew = one.computeTotalEnergies().potentialEnergy();
+  ASSERT_NEAR((exactNew - exactOld) - (surrogateNew - surrogateOld), inductionDifference, 1.e-6);
+
+  // Choose the fugacity so the unbiased deletion ratio is 2 and the native deletion really occurs.
+  const double volume = system.simulationBox.volume;
+  const double expectedDeletionRatio = 2.0;
+  system.pressure = 2.0 * std::exp(-system.beta * (surrogateNew - surrogateOld)) /
+                    (expectedDeletionRatio * system.beta * volume);
+  RandomNumber random(41431);
+  const auto [deleted, deletionWeights] = MC_Moves::deletionMoveCBMC(random, system, 0, 1);
+  ASSERT_TRUE(deleted.has_value());
+  ASSERT_EQ(1uz, system.numberOfIntegerMoleculesPerComponent[0]);
+  EXPECT_NEAR(std::log(deletionWeights.x), std::log(expectedDeletionRatio), 1.e-7);
+  EXPECT_NEAR(deleted->potentialEnergy(), surrogateOld - surrogateNew, 1.e-6);
+  const double deletionLogPrefactor = std::log(2.0 / (system.beta * system.pressure * volume));
+  EXPECT_NEAR(std::log(deletionWeights.x) - system.beta * inductionDifference,
+              deletionLogPrefactor - system.beta * (exactNew - exactOld), 1.e-7);
+  system.runningEnergies = system.computeTotalEnergies();
+
+  // With K=1 the insertion trial uses the same uniform measure. Use a high fugacity to obtain
+  // an accepted candidate in a short run, then recompute both targets directly at its coordinates.
+  system.pressure = 1.e8 / (system.beta * volume);
+  for (std::size_t i = 0; i < 512; ++i)
+  {
+    const auto [added, insertionWeights] = MC_Moves::insertionMoveCBMC(random, system, 0);
+    if (!added) continue;
+    ASSERT_EQ(2uz, system.numberOfIntegerMoleculesPerComponent[0]);
+    const double surrogateFinal = system.computeTotalEnergies().potentialEnergy();
+    system.mbxBlockSurrogate = false;
+    std::array<double,7> finalTerms{};
+    const double fullFinal = system.computeTotalEnergies(std::span<double>(finalTerms)).potentialEnergy();
+    const double inductionIncrease = (finalTerms[6] - newTerms[6]) / Units::EnergyToKCalPerMol;
+    const double insertionLogPrefactor = std::log(system.beta * system.pressure * volume / 2.0);
+    ASSERT_GT(std::abs(inductionIncrease * system.beta), 1.e-5);
+    EXPECT_NEAR(added->potentialEnergy(), surrogateFinal - surrogateNew, 1.e-6);
+    EXPECT_NEAR(std::log(insertionWeights.z),
+                insertionLogPrefactor - system.beta * (surrogateFinal - surrogateNew), 1.e-7);
+    EXPECT_NEAR(std::log(insertionWeights.z) - system.beta * inductionIncrease,
+                insertionLogPrefactor - system.beta * (fullFinal - exactNew), 1.e-7);
+    return;
+  }
+  FAIL() << "No successful insertion to compare with the independently evaluated target";
 }

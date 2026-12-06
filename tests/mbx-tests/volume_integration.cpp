@@ -19,7 +19,6 @@ import simulationbox;
 import running_energy;
 import randomnumbers;
 import json;
-import interactions_mbx;
 import interactions_intermolecular;
 import interactions_ewald;
 import mc_moves_volume;
@@ -81,6 +80,7 @@ struct Cutoffs
   double alpha;
   int3 waveVectors;
   std::size_t reciprocalIntegerSquared;
+  double reciprocalSquared;
 
   explicit Cutoffs(const ForceField& forceField)
       : frameworkVDW(forceField.cutOffFrameworkVDW),
@@ -88,7 +88,8 @@ struct Cutoffs
         coulomb(forceField.cutOffCoulomb),
         alpha(forceField.EwaldAlpha),
         waveVectors(forceField.numberOfWaveVectors),
-        reciprocalIntegerSquared(forceField.reciprocalIntegerCutOffSquared)
+        reciprocalIntegerSquared(forceField.reciprocalIntegerCutOffSquared),
+        reciprocalSquared(forceField.reciprocalCutOffSquared)
   {
   }
 
@@ -102,6 +103,7 @@ struct Cutoffs
     EXPECT_EQ(actual.numberOfWaveVectors.y, waveVectors.y);
     EXPECT_EQ(actual.numberOfWaveVectors.z, waveVectors.z);
     EXPECT_EQ(actual.reciprocalIntegerCutOffSquared, reciprocalIntegerSquared);
+    EXPECT_EQ(actual.reciprocalCutOffSquared, reciprocalSquared);
   }
 };
 
@@ -122,9 +124,9 @@ class WaterBox
     forceField.cutOffMoleculeVDWAutomatic = true;
     forceField.cutOffCoulombAutomatic = true;
     forceField.automaticEwald = true;
-    // At L=18 and a +0.12 log-volume proposal this crosses k=4 -> 5.
+    // At L=18 and a +0.12 log-volume proposal this crosses k=3 -> 4.
     // Thus the added reciprocalIntegerCutOffSquared restoration is observable.
-    forceField.EwaldPrecision = 5.357966575133417e-5;
+    forceField.EwaldPrecision = 8.5977e-5;
 
     Component water(forceField, "h2o", 647.096, 22064000.0, 0.3442920843,
                     {Atom(double3(0.0, 0.0, 0.0), -0.84760, 1.0, 0, 0, 0, false, false),
@@ -135,9 +137,8 @@ class WaterBox
     system = std::make_unique<System>(forceField, SimulationBox(18.0, 18.0, 18.0), false, 300.0, pressurePa, 1.0,
                                       std::nullopt, std::vector<Component>{water}, std::vector<std::vector<double3>>{},
                                       std::vector<std::size_t>{2}, 5);
-    system->useMBX = true;
     system->writeEnergyLog = false;
-    system->mbxSettingsFilePath = (workspace.path() / "mbx.json").string();
+    system->configureMBX((workspace.path() / "mbx.json").string());
     const std::array<double3, 2> centers{double3(6.5, 9.0, 9.0), double3(11.5, 9.0, 9.0)};
     for (std::size_t m = 0; m < 2; ++m)
     {
@@ -297,8 +298,10 @@ void expectCounts(const System& system, double trials, double constructed, doubl
 
 RunningEnergy trialEnergy(const System& system, const Proposal& proposal)
 {
-  return Interactions::computeMBXEnergySystem(system, system.components, proposal.box, system.framework, {},
-                                              proposal.atoms);
+  System trial = system;
+  trial.simulationBox = proposal.box;
+  std::ranges::copy(proposal.atoms, trial.spanOfMoleculeAtoms().begin());
+  return trial.computeTotalEnergies();
 }
 
 double logAcceptance(const System& system, const Proposal& proposal, const RunningEnergy& trial)
@@ -342,7 +345,9 @@ void exerciseAccepted(System& system, const Proposal& proposal)
       EXPECT_NEAR(system.simulationBox.inverseCell.mm[i][j], proposal.box.inverseCell.mm[i][j], coordinateTolerance);
     }
   proposal.cutoffs.expectEqual(system.forceField);
-  EXPECT_EQ(system.storedEik, system.trialEik);
+  System recomputed = system;
+  recomputed.computeTotalEnergies();
+  EXPECT_EQ(system.storedEik, recomputed.storedEik);
   EXPECT_EQ(system.numberOfMoleculesPerComponent, before.moleculeCounts);
   EXPECT_EQ(system.numberOfIntegerMoleculesPerComponent, before.integerCounts);
   for (std::size_t i = 0; i < proposal.atoms.size(); ++i)

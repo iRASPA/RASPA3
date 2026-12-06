@@ -249,6 +249,42 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
   // Build the per-component ideal-gas conformation reservoirs used to seed CBMC growth. Done after the
   // initial molecules are placed so their placement keeps using the cold-start seed (unchanged initial
   // geometry); the reservoir is only consulted by the production Monte-Carlo moves.
+  if (computeZeroLoadingHeatOfAdsorption)
+  {
+    if (numberOfMolecules() != 0)
+    {
+      throw std::runtime_error(
+          "[System]: ComputeZeroLoadingHeatOfAdsorption requires zero initial guest molecules");
+    }
+    if (framework.has_value() && framework->hasMobileAtoms())
+    {
+      throw std::runtime_error(
+          "[System]: ComputeZeroLoadingHeatOfAdsorption currently requires a rigid framework");
+    }
+    if (mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+        mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0)
+    {
+      throw std::runtime_error(
+          "[System]: ComputeZeroLoadingHeatOfAdsorption currently requires a fixed simulation volume");
+    }
+    bool hasWidomComponent = false;
+    for (const Component& component : components)
+    {
+      if (component.mc_moves_probabilities.getProbability(Move::Types::Widom) <= 0.0) continue;
+      hasWidomComponent = true;
+      if (!component.rigid)
+      {
+        throw std::runtime_error(
+            "[System]: ComputeZeroLoadingHeatOfAdsorption currently requires rigid Widom components");
+      }
+    }
+    if (!hasWidomComponent)
+    {
+      throw std::runtime_error(
+          "[System]: ComputeZeroLoadingHeatOfAdsorption requires a positive WidomProbability");
+    }
+  }
+
   buildConformationReservoirs();
 
   // Build the recoil-growth openness reference. After the reservoirs so the reference grows of ring or
@@ -1131,6 +1167,12 @@ void System::validateMBX() const
                             [move](const Component& c) { return c.mc_moves_probabilities.getProbability(move) > 0.0; }))
       throw std::runtime_error(std::format("Move '{}' is unsupported with MBX", Move::moveNames[i]));
   }
+  validateMBXComponentDefinitions();
+}
+
+void System::validateMBXComponentDefinitions() const
+{
+  if (!usesMBX()) return;
   for (const Component& component : components)
   {
     if (component.hasFractionalMolecule || component.fixedLambdaBin)
@@ -1212,6 +1254,7 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
 
 RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxEnergyTerms)
 {
+  validateMBXComponentDefinitions();
   if (!mbxEnergyTerms.empty() && (!usesMBX() || mbxEnergyTerms.size() != 7))
     throw std::invalid_argument("MBX energy decomposition requires a configured MBX system and seven terms");
   if (fixedFrameworkStoredEik.empty())

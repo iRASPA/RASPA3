@@ -19,8 +19,8 @@ PropertyEnergy syntheticEnergies(const std::array<double, 3>& mbxValues)
   PropertyEnergy energies(3, 0, 0, 0);
   for (std::size_t block = 0; block < mbxValues.size(); ++block)
   {
-    EnergyStatus sample(0, 0, 0, true);
-    sample.mbxEnergy = mbxValues[block];
+    EnergyStatus sample(0, 0, 0);
+    sample.mbxEnergy.energy = mbxValues[block];
     sample.totalEnergy.energy = mbxValues[block] + 10.0;
     energies.addSample(block, sample, 2.0);
   }
@@ -77,15 +77,12 @@ TEST(mbx_reporting, authoritative_model_shows_nonzero_statistics_without_mutatin
 {
   const std::array<double, 3> values{2.0, 4.0, 6.0};
   const PropertyEnergy energies = syntheticEnergies(values);
-  ASSERT_FALSE(energies.zeroSample.useMBX);
-  for (const auto& block : energies.bookKeeping) ASSERT_FALSE(block.first.useMBX);
   const auto [mean, confidence] = energies.average();
-  ASSERT_FALSE(mean.useMBX);
   // Three equally weighted block means: sample standard deviation 2, Student-t(2, 95%) = 4.303.
   const double expectedConfidence = 4.303 * 2.0 / std::sqrt(3.0);
-  EXPECT_DOUBLE_EQ(mean.mbxEnergy, 4.0);
+  EXPECT_DOUBLE_EQ(mean.mbxEnergy.energy, 4.0);
   EXPECT_DOUBLE_EQ(mean.totalEnergy.energy, 14.0);
-  EXPECT_NEAR(confidence.mbxEnergy, expectedConfidence, 1e-12);
+  EXPECT_NEAR(confidence.mbxEnergy.energy, expectedConfidence, 1e-12);
   EXPECT_NEAR(confidence.totalEnergy.energy, expectedConfidence, 1e-12);
 
   TemporaryDirectory directory;
@@ -100,19 +97,16 @@ TEST(mbx_reporting, authoritative_model_shows_exactly_zero_mbx_mean)
 {
   const std::array<double, 3> values{-2.0, 0.0, 2.0};
   const PropertyEnergy energies = syntheticEnergies(values);
-  ASSERT_DOUBLE_EQ(energies.average().first.mbxEnergy, 0.0);
+  ASSERT_DOUBLE_EQ(energies.average().first.mbxEnergy.energy, 0.0);
   const double expectedConfidence = 4.303 * 2.0 / std::sqrt(3.0);
   const std::string report = writeStatistics(energies, true);
   expectMbxSection(report, values, 0.0, expectedConfidence);
   expectTotalSection(report, 10.0, expectedConfidence);
 }
 
-TEST(mbx_reporting, classical_model_suppresses_mbx_even_with_stale_true_metadata)
+TEST(mbx_reporting, classical_model_omits_accumulated_mbx_samples)
 {
   PropertyEnergy energies = syntheticEnergies({2.0, 4.0, 6.0});
-  energies.zeroSample.useMBX = true;
-  for (auto& block : energies.bookKeeping) block.first.useMBX = true;
-  ASSERT_TRUE(energies.average().first.useMBX);
   TemporaryDirectory directory;
   const std::string before = archiveBytes(energies, directory.path() / "before.bin");
   const std::string report = writeStatistics(energies, false);
@@ -121,7 +115,7 @@ TEST(mbx_reporting, classical_model_suppresses_mbx_even_with_stale_true_metadata
   EXPECT_EQ(archiveBytes(energies, directory.path() / "after.bin"), before);
 }
 
-TEST(mbx_reporting, restored_false_metadata_does_not_hide_mbx_statistics)
+TEST(mbx_reporting, restored_samples_reproduce_mbx_statistics)
 {
   const std::array<double, 3> values{2.0, 4.0, 6.0};
   const PropertyEnergy original = syntheticEnergies(values);
@@ -134,12 +128,7 @@ TEST(mbx_reporting, restored_false_metadata_does_not_hide_mbx_statistics)
     Archive<std::ifstream> archive(stream);
     archive >> restored;
   }
-  // Exercise persisted false metadata produced by the pre-repair accumulator.
-  // This is a synthetic archive in the current format, not a historical full restart.
   ASSERT_EQ(restored.numberOfBlocks, 3u);
-  ASSERT_FALSE(restored.zeroSample.useMBX);
-  for (const auto& block : restored.bookKeeping) ASSERT_FALSE(block.first.useMBX);
-  ASSERT_FALSE(restored.average().first.useMBX);
   const std::string report = writeStatistics(restored, true);
   expectMbxSection(report, values, 4.0, 4.303 * 2.0 / std::sqrt(3.0));
   expectTotalSection(report, 14.0, 4.303 * 2.0 / std::sqrt(3.0));
