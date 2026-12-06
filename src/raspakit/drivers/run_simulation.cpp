@@ -36,13 +36,15 @@ void runSimulation(InputReader& inputReader)
   // with the default. The choice of the input the run was started with is put back after reading.
   // Drivers take ownership of the input systems before the checkpoint is read.
   std::vector<bool> inputUsesMBX;
-  std::vector<std::tuple<std::optional<bool>, std::optional<bool>, std::optional<std::size_t>>> acceleration;
+  std::vector<std::tuple<std::optional<bool>, std::optional<bool>, std::optional<std::size_t>, std::optional<bool>>>
+      acceleration;
   if (inputReader.restartFromBinary)
   {
     for (const System& system : inputReader.systems)
     {
       inputUsesMBX.push_back(system.usesMBX());
-      acceleration.emplace_back(system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength);
+      acceleration.emplace_back(system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
+                                system.mbxReuseFrameworkSiteFields);
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -54,10 +56,11 @@ void runSimulation(InputReader& inputReader)
         throw std::runtime_error("UseMBX in the input does not match the energy model in the binary restart");
       if (i < acceleration.size())
       {
-        const auto& [host, old, block] = acceleration[i];
+        const auto& [host, old, block, sites] = acceleration[i];
         if (host) system.mbxCacheFrameworkField = host;
         if (old) system.mbxReuseStateEnergy = old;
         if (block) system.mbxCBMCBlockLength = block;
+        if (sites) system.mbxReuseFrameworkSiteFields = sites;
       }
       system.cbmcDevice = inputReader.cbmcDevice;
     }

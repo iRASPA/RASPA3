@@ -115,9 +115,9 @@ export struct System
          std::optional<std::string> mbxFilePath = std::nullopt, bool writeEnergyLog = false,
          bool computeZeroLoadingHeatOfAdsorption = false,
          std::optional<bool> mbxCacheFrameworkField = {}, std::optional<bool> mbxReuseStateEnergy = {},
-         std::optional<std::size_t> mbxCBMCBlockLength = {});
+         std::optional<std::size_t> mbxCBMCBlockLength = {}, std::optional<bool> mbxReuseFrameworkSiteFields = {});
 
-  std::uint64_t versionNumber{7};
+  std::uint64_t versionNumber{8};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -126,6 +126,7 @@ export struct System
   std::optional<bool> mbxCacheFrameworkField;
   std::optional<bool> mbxReuseStateEnergy;
   std::optional<std::size_t> mbxCBMCBlockLength;
+  std::optional<bool> mbxReuseFrameworkSiteFields;
   bool mbxBlockSurrogate{false};  // Only active inside an unobservable trial block.
   bool writeEnergyLog{false};
   bool computeZeroLoadingHeatOfAdsorption{false};

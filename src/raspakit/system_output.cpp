@@ -1322,6 +1322,7 @@ nlohmann::json System::jsonSystemStatus() const
     system["mbxSettingsFile"] = mbxSettingsFilePath;
     if (mbxCacheFrameworkField) system["MBXCacheFrameworkField"] = *mbxCacheFrameworkField;
     if (mbxReuseStateEnergy) system["MBXReuseStateEnergy"] = *mbxReuseStateEnergy;
+    if (mbxReuseFrameworkSiteFields) system["MBXReuseFrameworkSiteFields"] = *mbxReuseFrameworkSiteFields;
     if (mbxCBMCBlockLength) system["MBXCBMCBlockLength"] = *mbxCBMCBlockLength;
     system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
   }

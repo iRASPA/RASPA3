@@ -61,14 +61,24 @@ struct Cache
   std::vector<double> box, hostCoordinates, hostCharges;
   double bareEnergy{};
   std::unique_ptr<MBXHost::Field> field;
+  // The host potential and field depend only on the site position for this fixed host and mesh.
+  // Key the exact coordinate bits, independently of MBX monomer order and trial acceptance.
+  using SiteKey = std::array<std::uint64_t, 3>;
+  struct SiteEntry
+  {
+    SiteKey key;
+    MBXHost::Values values;
+  };
+  std::vector<SiteEntry> siteFields;
+  std::size_t siteEvaluations{}, siteHits{};
   // Separate exact and surrogate entries. Keep the current and candidate states across rejection.
   std::array<std::array<std::optional<CachedEnergy>, 2>, 2> energies;
   std::size_t exactCalls{}, surrogateCalls{}, exactHits{}, surrogateHits{}, fieldBuilds{}, fieldCalls{};
   ~Cache()
   {
     if (report)
-      std::fprintf(stderr, "MBX_CACHE_STATS exact_calls=%zu surrogate_calls=%zu exact_hits=%zu surrogate_hits=%zu host_builds=%zu host_calls=%zu\n",
-                   exactCalls, surrogateCalls, exactHits, surrogateHits, fieldBuilds, fieldCalls);
+      std::fprintf(stderr, "MBX_CACHE_STATS exact_calls=%zu surrogate_calls=%zu exact_hits=%zu surrogate_hits=%zu host_builds=%zu host_calls=%zu site_evaluations=%zu site_hits=%zu\n",
+                   exactCalls, surrogateCalls, exactHits, surrogateHits, fieldBuilds, fieldCalls, siteEvaluations, siteHits);
   }
 
   void synchronize(const System& nextSystem, const std::string& nextSettings, const std::vector<double>& nextBox,
@@ -84,6 +94,7 @@ struct Cache
     }
     if (same) return;
     field.reset();
+    siteFields.clear();
     energies = {};
     system = &nextSystem;
     configured = true;
@@ -313,14 +324,38 @@ MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system, const
                                                        density, static_cast<int>(order), cutoff);
         ++cache.fieldBuilds;
       }
-      std::vector<double> phi(xyz.size()/3), field(xyz.size());
-      for (std::size_t i=0; i<phi.size(); ++i)
+      const bool reuseSites = system.mbxReuseFrameworkSiteFields.value_or(false);
+      std::vector<Cache::SiteEntry> nextSites;
+      if (reuseSites) nextSites.reserve(xyz.size() / 3);
+      std::vector<double> phi(xyz.size() / 3), field(xyz.size());
+      for (std::size_t i = 0; i < phi.size(); ++i)
       {
-        const auto values = cache.field->sample({xyz[3*i], xyz[3*i+1], xyz[3*i+2]});
+        const MBXHost::Vec position{xyz[3*i], xyz[3*i+1], xyz[3*i+2]};
+        const auto siteKey = std::bit_cast<Cache::SiteKey>(position);
+        auto previous = cache.siteFields.end();
+        if (reuseSites)
+          previous = std::lower_bound(cache.siteFields.begin(), cache.siteFields.end(), siteKey,
+                                      [](const Cache::SiteEntry& entry, const Cache::SiteKey& key) { return entry.key < key; });
+        MBXHost::Values values;
+        if (previous != cache.siteFields.end() && previous->key == siteKey)
+        {
+          values = previous->values;
+          ++cache.siteHits;
+        }
+        else
+        {
+          values = cache.field->sample(position);
+          ++cache.siteEvaluations;
+        }
+        if (reuseSites) nextSites.push_back({siteKey, values});
         phi[i] = values[0];
-        std::copy_n(values.begin()+1, 3, field.begin()+3*i);
+        std::copy_n(values.begin() + 1, 3, field.begin() + 3*i);
       }
       mbx.SetExternalElectrostaticPotentialAndFieldInSites(std::move(phi), std::move(field));
+      // A rejected trial can safely supply an identical position. Keep just the latest probe set.
+      std::sort(nextSites.begin(), nextSites.end(),
+                [](const Cache::SiteEntry& a, const Cache::SiteEntry& b) { return a.key < b.key; });
+      cache.siteFields = std::move(nextSites);
       usedHost = true;
       ++cache.fieldCalls;
     }

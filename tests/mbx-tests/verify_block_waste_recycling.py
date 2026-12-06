@@ -18,7 +18,7 @@ def write(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def run(binary, fixture, path, *, enabled=None, checkpoint=None):
+def run(binary, fixture, path, *, enabled=None, checkpoint=None, system_options=None, cycles=28):
     path.mkdir()
     for name in ("co2.json", "force_field.json", "mbx.json", "Mg_MOF74_pacman.cif"):
         shutil.copyfile(fixture / name, path / name)
@@ -27,10 +27,11 @@ def run(binary, fixture, path, *, enabled=None, checkpoint=None):
     write(path / "force_field.json", ff)
     deck = read(fixture / "simulation.json")
     deck.update(RandomSeed=42, NumberOfInitializationCycles=0, NumberOfEquilibrationCycles=0,
-                NumberOfProductionCycles=28, PrintEvery=28, WriteRestartEvery=28, WriteBinaryRestartEvery=18)
+                NumberOfProductionCycles=cycles, PrintEvery=cycles, WriteRestartEvery=cycles, WriteBinaryRestartEvery=18)
     system = deck["Systems"][0]
     system.update(MBXCacheFrameworkField=True, MBXReuseStateEnergy=True, MBXCBMCBlockLength=7,
                   OutputPDBMovie=False, ComputeDensityGrid=False, PrintEnergyTerms=False)
+    system.update(system_options or {})
     if enabled is not None:
         system["MBXBlockWasteRecycling"] = enabled
     deck["Components"][0]["CreateNumberOfMolecules"] = 3
@@ -51,19 +52,20 @@ def run(binary, fixture, path, *, enabled=None, checkpoint=None):
     return read(output)["output"], coordinates.read_bytes(), trace, wr
 
 
+def cache_counts(case):
+    text = (case / "stderr.log").read_text(encoding="utf-8")
+    record, = (line for line in text.splitlines() if line.startswith("MBX_CACHE_STATS "))
+    return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", record)}
+
+
 def check(binary, root):
     fixture = Path(__file__).resolve().parents[2] / "examples/raspa3_mbx/6_gcmc_co2_mg_mof74"
     off = run(binary, fixture, root / "off")
     on = run(binary, fixture, root / "on", enabled=True)
     state, coordinates, trace, observations = on
     assert trace == off[2] and coordinates == off[1] and not off[3]
-    def cache_counts(case):
-        text = (root / case / "stderr.log").read_text(encoding="utf-8")
-        record, = (line for line in text.splitlines() if line.startswith("MBX_CACHE_STATS "))
-        return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", record)}
-
-    calls = cache_counts("off")
-    assert calls == cache_counts("on") and calls["exact_calls"] > 0 and calls["surrogate_calls"] > 0
+    calls = cache_counts(root / "off")
+    assert calls == cache_counts(root / "on") and calls["exact_calls"] > 0 and calls["surrogate_calls"] > 0
     assert "MBXBlockWasteRecycling" not in off[0]
     assert state["MBXBlockClock"] == off[0]["MBXBlockClock"]
     assert state["MCMoveStatistics"] == off[0]["MCMoveStatistics"]

@@ -4070,6 +4070,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       };
       const auto cacheFrameworkField = cacheOption("MBXCacheFrameworkField");
       const auto reuseStateEnergy = cacheOption("MBXReuseStateEnergy");
+      const auto reuseFrameworkSiteFields = cacheOption("MBXReuseFrameworkSiteFields");
       std::optional<std::size_t> cbmcBlockLength;
       if (value.contains("MBXCBMCBlockLength"))
       {
@@ -4078,7 +4079,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         cbmcBlockLength = value.at("MBXCBMCBlockLength").get<std::size_t>();
       }
       if (!useMBXCalculator && (cacheFrameworkField.value_or(false) || reuseStateEnergy.value_or(false) ||
-                               cbmcBlockLength.value_or(0)))
+                               reuseFrameworkSiteFields.value_or(false) || cbmcBlockLength.value_or(0)))
         throw std::invalid_argument("[Input reader]: enabled MBX cache and block options require UseMBX");
       std::size_t effectiveBlockLength = cbmcBlockLength.value_or(0);
       if (!cbmcBlockLength)
@@ -4784,7 +4785,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                      jsonFrameworkComponents, jsonComponents[systemId], jsonRestartFilePositions[systemId],
                      jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities,
                      useMBXCalculator, mbxFilePath, writeEnergyLog, computeZeroLoadingHeatOfAdsorption,
-                     cacheFrameworkField, reuseStateEnergy, cbmcBlockLength);
+                     cacheFrameworkField, reuseStateEnergy, cbmcBlockLength, reuseFrameworkSiteFields);
         }
         // refused like every other input error (an exit ended the Python interpreter that read the input)
         else if (cif.error() == CIFReader::ParseError::invalidInput)
@@ -4855,7 +4856,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             System(forceFields[systemId].value(), simulationBox, hasExternalField, T, P, 1.0, {},
                    jsonComponents[systemId], jsonRestartFilePositions[systemId], jsonCreateNumberOfMolecules[systemId],
                    jsonNumberOfBlocks, mc_moves_probabilities, useMBXCalculator, mbxFilePath, writeEnergyLog,
-                   computeZeroLoadingHeatOfAdsorption, cacheFrameworkField, reuseStateEnergy, cbmcBlockLength);
+                   computeZeroLoadingHeatOfAdsorption, cacheFrameworkField, reuseStateEnergy, cbmcBlockLength, reuseFrameworkSiteFields);
       }
       else
       {
@@ -7924,6 +7925,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXSettingsFile",
     "MBXCacheFrameworkField",
     "MBXReuseStateEnergy",
+    "MBXReuseFrameworkSiteFields",
     "MBXCBMCBlockLength",
     "MBXBlockWasteRecycling",
     "PrintEnergyTerms",

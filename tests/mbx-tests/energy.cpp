@@ -279,3 +279,93 @@ TEST(MBX, ConventionalDeletionUsesFullMBXAndHandlesZeroFugacity)
     }
   }
 }
+
+TEST(MBX, FrameworkSiteFieldsPreserveTrialEnergies)
+{
+  ForceField ff = ForceField::makeZeoliteForceField(12.0, true, true, true);
+  auto co2 = Component::makeCO2(ff, 0, true);
+  co2.name = "co2";
+  std::swap(co2.definedAtoms[0], co2.definedAtoms[1]);
+  co2.molFraction = 1.0;
+  co2.fugacityCoefficient = 1.0;
+  System start(ff, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeMFI(ff, int3(2, 2, 2)),
+               {co2}, {}, {2}, 5);
+  start.configureMBX(MBX_SETTINGS_FILE);
+  for (std::size_t i = 0; i < 2; ++i)
+  {
+    auto atoms = start.spanOfMolecule(0, i);
+    const double y = i == 0 ? 6.97475 : 2.97475;
+    atoms[0].position = {10.011, y, 0.0};
+    atoms[1].position = {10.011, y, 1.149};
+    atoms[2].position = {10.011, y, -1.149};
+  }
+
+  struct Trace
+  {
+    std::vector<std::array<double, 7>> terms;  // MBX components in kcal/mol, including permanent and induction.
+    double rejectedDeletionLogRatio{};
+  };
+  auto evaluateHistory = [&](bool reuse, bool surrogate)
+  {
+    System s = start;
+    s.mbxCacheFrameworkField = true;
+    s.mbxReuseStateEnergy = false;  // Exercise the site lookup on every call, including repeated configurations.
+    s.mbxReuseFrameworkSiteFields = reuse;
+    s.mbxBlockSurrogate = surrogate;
+    Trace trace;
+    auto record = [&](std::optional<std::size_t> removed = {}, std::span<const Atom> proposal = {})
+    {
+      auto& terms = trace.terms.emplace_back();
+      s.mbxEnergy(0, removed, proposal, &terms);
+    };
+    s.runningEnergies = s.computeTotalEnergies();
+    record();
+
+    // Force a native conventional deletion to reach the Metropolis draw and be rejected.
+    s.pressure = 1.e20 / (s.beta * s.simulationBox.volume);
+    RandomNumber rng(15733);
+    const auto [deleted, weights] = MC_Moves::deletionMove(rng, s, 0, 0);
+    EXPECT_FALSE(deleted.has_value());
+    EXPECT_GT(weights.x, 0.0);
+    EXPECT_LT(weights.x, 1.0);
+    trace.rejectedDeletionLogRatio = std::log(weights.x);
+
+    auto first = s.spanOfMolecule(0, 0);
+    std::vector<Atom> initial(first.begin(), first.end());
+    auto oneSite = initial;
+    oneSite[2].position.z -= 0.01;
+    record(0, oneSite);  // Isolated energy probe with one oxygen displaced by 0.01 Angstrom.
+    auto rotation = initial;
+    translateAndRotateMolecule(rotation, {0.0, 0.0, 0.0}, {0.35, 0.0, 0.0});
+    record(0, rotation);  // The central site stays fixed. The two O sites move.
+    record();             // Discard the trial and recover the retained configuration.
+    record(0, initial);   // Append the same molecule last, changing MBX ordering.
+    record(0);            // Delete the first molecule while the other one stays in place.
+    s.deleteMolecule(0, 0, first);
+    record();             // Storage indices are compacted by the actual deletion.
+    record({}, initial);  // Reverse insertion, then discard it.
+    record();
+
+    // Same guest sites after moving the charged rigid host; its field must be invalidated.
+    for (Atom& atom : s.spanOfFrameworkAtoms()) atom.position.x += 0.25;
+    s.refreshMBXFrameworkEnergy();
+    record();
+    return trace;
+  };
+
+  for (bool surrogate : {false, true})
+  {
+    SCOPED_TRACE(surrogate ? "surrogate" : "full");
+    const auto uncached = evaluateHistory(false, surrogate);
+    const auto cached = evaluateHistory(true, surrogate);
+    ASSERT_EQ(uncached.terms.size(), cached.terms.size());
+    EXPECT_NEAR(uncached.rejectedDeletionLogRatio, cached.rejectedDeletionLogRatio, 1e-10);
+    for (std::size_t i = 0; i < uncached.terms.size(); ++i)
+    {
+      SCOPED_TRACE(i);
+      for (std::size_t term = 0; term < uncached.terms[i].size(); ++term)
+        EXPECT_NEAR(uncached.terms[i][term], cached.terms[i][term], 1e-10);
+    }
+    EXPECT_GT(std::abs(cached.terms.back()[5] - cached.terms[cached.terms.size() - 2][5]), 1.e-8);
+  }
+}

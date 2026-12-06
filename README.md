@@ -21,7 +21,7 @@ executable, start with the [branch installation guide](INSTALLATION.md). The ver
 | Capability | RASPA3-MBX behavior |
 |---|---|
 | MBX guest energy | Enabled per system with `"UseMBX": true` and an `MBXSettingsFile` |
-| Rigid-framework MBX acceleration | Enable the host-field and configuration caches separately. In ordinary fixed-volume single-component production, set a fixed number of selected moves per induction correction. See [MBX block settings and supported moves](docs/mbx-cbmc-block.md). |
+| Rigid-framework MBX acceleration | Enable the host-field and configuration caches separately. On the host-field path, `MBXReuseFrameworkSiteFields` also reuses the permanent potential and field at unchanged CO₂ sites. In ordinary fixed-volume single-component production, set a fixed number of selected moves per induction correction. See [MBX block settings and supported moves](docs/mbx-cbmc-block.md). |
 | Block waste recycling | Set `MBXBlockWasteRecycling` to `true` for additional two-endpoint means of population and potential energy. The default is off. |
 | Binary-mixture 2D-NVT+W | Run the [CALF-20 fixed-population window](examples/advanced/2d_nvt_w_calf20/README.md) for virtual exchange statistics. The [notebook](mpd.ipynb) uses adjacent integer windows to reconstruct their relative probabilities. |
 | Two-component TMMC | Set per-component population windows for force-field or rigid MBX exchange. See the [input reference](docs/manual/commands.md#joint-particle-number-windows-for-transition-matrix-monte-carlo). |
