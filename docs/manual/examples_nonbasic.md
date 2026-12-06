@@ -6,12 +6,23 @@
 1. [Monte Carlo: adsorption of binary mixture of CO₂ and methane in IRMOF-1](#Example_nonbasic_1)
 2. [Monte Carlo: NPT CO₂](#Example_nonbasic_2)
 3. [Monte Carlo: NPT propane](#Example_nonbasic_3)
-4. [Monte Carlo: Gibbs CO₂](#Example_nonbasic_4)
+4. [Monte Carlo: Gibbs ethene / heptane](#Example_nonbasic_4)
 5. [Molecular Dynamics: benzene in IRMOF-1](#Example_nonbasic_5)
 6. [Monte Carlo: adsorption CO₂ in LTA-4A sodium](#Example_nonbasic_6)
 7. [Molecular Dynamics: diffusion of CO₂ in LTA-4A sodium](#Example_nonbasic_7)
 8. [Monte Carlo: adsorption of C6-isomers in MFI](#Example_nonbasic_8)
-17. [Monte Carlo: adsorption of dimethylcyclohexane isomers in zeolite Beta (ring-closure CBMC)](#Example_nonbasic_17)
+9. [Monte Carlo: propene metathesis](#Example_nonbasic_9)
+10. [Monte Carlo: ammonia synthesis](#Example_nonbasic_10)
+11. [Minimization: flexible IRMOF-1 (variable cell)](#Example_nonbasic_11)
+12. [Molecular Dynamics: μVT methane in a box](#Example_nonbasic_12)
+13. [Molecular Dynamics: μPT methane in a box](#Example_nonbasic_13)
+14. [Molecular Dynamics: μPTPR methane in a box](#Example_nonbasic_14)
+15. [Monte Carlo: adsorption of dimethylcyclohexane isomers in zeolite Beta (ring-closure CBMC)](#Example_nonbasic_15)
+16. [Thermodynamic integration: 1,2-dimethylcyclohexane in zeolite Beta](#Example_nonbasic_16)
+17. [dcTST free-energy profile: methane in LTA (ITQ-29)](#Example_nonbasic_17)
+18. [dcTST: self- and collective diffusion of methane in LTA (ITQ-29)](#Example_nonbasic_18)
+19. [Molecular Dynamics: self- and collective diffusion of methane in LTA (ITQ-29)](#Example_nonbasic_19)
+20. [dcTST hybrid estimator: collective excess of methane in LTA (ITQ-29)](#Example_nonbasic_20)
 
 
 
@@ -430,75 +441,74 @@ Component 0 [propane]
     Rotation             max-change:     0.604939   0.601181   0.601781
 ```
 
-#### Monte Carlo: Gibbs CO₂<a name="Example_nonbasic_4"></a>
+#### Monte Carlo: Gibbs ethene / heptane<a name="Example_nonbasic_4"></a>
 
-We can compute Vapor-Liquid Equilibrium (VLE) using the Gibbs-ensemble.
+Binary Gibbs-ensemble vapour–liquid equilibrium of ethene and heptane at 433 K.
+The two boxes start at different sizes and compositions; CBMC Gibbs swaps and
+Gibbs identity-change moves equilibrate both the density and the mixture
+composition. Heptane uses a precomputed ideal-gas Rosenbluth weight and
+partial-reinsertion moves for the chain tails.
+
+Run from `examples/non_basic/4_mc_gibbs_ethene_heptane`:
+
 ```json
 {
   "SimulationType" : "MonteCarlo",
-  "NumberOfProductionCycles" : 200000,
-  "NumberOfInitializationCycles" : 50000,
+  "NumberOfProductionCycles" : 25000,
+  "NumberOfPreInitializationCycles" : 2000,
+  "NumberOfInitializationCycles" : 25000,
   "PrintEvery" : 1000,
 
   "Systems" :
   [
     {
       "Type" : "Box",
-      "BoxLengths" : [30.0, 30.0, 30.0],
-      "ExternalTemperature" : 240.0,
-      "ChargeMethod" : "Ewald",
-      "GibbsVolumeMoveProbability" : 0.01
+      "BoxLengths" : [42.0, 42.0, 42.0],
+      "ExternalTemperature" : 433.0,
+      "ExternalPressure" : 27.58e5,
+      "ChargeMethod" : "None",
+      "VolumeMoveProbability" : 0.01
     },
     {
       "Type" : "Box",
-      "BoxLengths" : [30.0, 30.0, 30.0],
-      "ExternalTemperature" : 240.0,
-      "ChargeMethod" : "Ewald",
-      "GibbsVolumeMoveProbability" : 0.01
+      "BoxLengths" : [72.0, 72.0, 72.0],
+      "ExternalTemperature" : 433.0,
+      "ExternalPressure" : 27.58e5,
+      "ChargeMethod" : "None",
+      "VolumeMoveProbability" : 0.01
     }
   ],
 
   "Components" :
   [
     {
-      "Name" : "CO2",
-      "MoleculeDefinition" : "ExampleDefinitions",
-      "TranslationProbability" : 0.5,
-      "RotationProbability" : 0.5,
-      "ReinsertionProbability" : 0.5,
+      "Name" : "ethene",
+      "IdealGasRosenbluthWeight" : 1.0,
+      "TranslationProbability" : 1.0,
+      "RotationProbability" : 1.0,
+      "ReinsertionProbability" : 1.0,
       "GibbsSwapCBMCProbability" : 1.0,
-      "CreateNumberOfMolecules" : [256, 256]
+      "GibbsIdentityChangeProbability" : 1.0,
+      "GibbsIdentityChanges" : [1],
+      "CreateNumberOfMolecules" : [40, 210]
+    },
+    {
+      "Name" : "heptane",
+      "IdealGasRosenbluthWeight" : 1.590031e-03,
+      "TranslationProbability" : 1.0,
+      "RotationProbability" : 1.0,
+      "ReinsertionProbability" : 1.0,
+      "PartialReinsertionProbability" : 1.0,
+      "GibbsSwapCBMCProbability" : 1.0,
+      "GibbsIdentityChangeProbability" : 1.0,
+      "GibbsIdentityChanges" : [0],
+      "CreateNumberOfMolecules" : [230, 20]
     }
   ]
 }
 ```
 
-For each box we obtain a computed density (both the number of molecules and the volume of the boxes change), computing to a vapor phase and a liquid phase. For the gas-phase we obtain
-```
-Component 0 (CO2)
-    Block[  0] 8.581800000000001
-    Block[  1] 11.114
-    Block[  2] 9.5334
-    Block[  3] 10.2088
-    Block[  4] 8.6978
-    -----------------------------------------------------------------------
-    Density average   9.627160e+00 +/-  1.318860e+00 [molecules]
-    Density average   4.605977e-04 +/-  5.480961e-05 [molec/A^3]
-    Density average   3.365205e+01 +/-  4.004484e+00 [kg.m⁻³]
-```
-and for the liquid phase we obtain
-```
-    Block[  0] 503.4182
-    Block[  1] 500.886
-    Block[  2] 502.4666
-    Block[  3] 501.7912
-    Block[  4] 503.3022
-    -----------------------------------------------------------------------
-    Density average   5.023728e+02 +/-  1.318860e+00 [molecules]
-    Density average   1.512513e-02 +/-  1.232200e-04 [molec/A^3]
-    Density average   1.105068e+03 +/-  9.002663e+00 [kg.m⁻³]
-```
-Uisng the NIST chemical database, we can compare to the experimental values of 33.295 and 1088.9 kg/m³. The experimental pressure from NIST is 12.825 bar. From the simulations we obtain \f$13.08 \pm 1.3\f$ and \f$12.27 \pm 9.5\f$ bar for the vapor and the liquid phases, respectively. Note that in equilibrium, the temperatures, chemical potentials, and pressures of the phases is equal, but the vapor-phase data has significantly lower error bars.
+The CO₂ Gibbs vapour–liquid example is `examples/basic/18_mc_gibbs_co2`.
 
 #### Molecular Dynamics: benzene in IRMOF-1<a name="Example_nonbasic_5"></a>
 
@@ -516,7 +526,6 @@ Uisng the NIST chemical database, we can compare to the experimental values of 3
       "Name" : "IRMOF-1",
       "NumberOfUnitCells" : [1, 1, 1],
       "ChargeMethod" : "Ewald",
-      "CutOff" : 12.0,
       "ExternalTemperature" : 300.0,
       "Ensemble" : "NVT",
       "ComputeMSD" : true,
@@ -909,7 +918,268 @@ Component 4 [23-methylbutane]
     Note: need to subtract the ideal-gas energy.
 ```
 
-#### Monte Carlo: adsorption of dimethylcyclohexane isomers in zeolite Beta (ring-closure CBMC)<a name="Example_nonbasic_17"></a>
+#### Monte Carlo: propene metathesis<a name="Example_nonbasic_9"></a>
+
+Reaction Monte Carlo of propene metathesis in a large empty box at 450 K and
+1 bar. Two reactions are defined: 2 propene \f$\rightleftharpoons\f$ ethene +
+trans-2-butene, and trans-2-butene \f$\rightleftharpoons\f$ cis-2-butene.
+Partition-function logarithms are supplied per component; the reaction CBMC
+move samples the composition at chemical equilibrium.
+
+Run from `examples/non_basic/9_mc_reaction_propene_metathesis`:
+
+```json
+{
+  "SimulationType" : "MonteCarlo",
+  "NumberOfProductionCycles" : 25000,
+  "NumberOfInitializationCycles" : 25000,
+  "NumberOfEquilibrationCycles" : 0,
+  "PrintEvery" : 5000,
+
+  "Systems" :
+  [
+    {
+      "Type" : "Box",
+      "BoxLengths" : [150.0, 150.0, 150.0],
+      "ExternalTemperature" : 450.0,
+      "ExternalPressure" : 101300.0,
+      "ChargeMethod" : "None",
+      "ReactionCBMCProbability" : 1.0,
+      "VolumeMoveProbability" : 0.1,
+      "ComputeNumberOfMoleculesHistogram" : true,
+      "WriteNumberOfMoleculesHistogramEvery" : 5000,
+      "Reactions" :
+      [
+        {
+          "Reactants" : [2, 0, 0, 0],
+          "Products" : [0, 1, 0, 1]
+        },
+        {
+          "Reactants" : [0, 0, 0, 1],
+          "Products" : [0, 0, 1, 0]
+        }
+      ]
+    }
+  ],
+
+  "Components" :
+  [
+    {
+      "Name" : "propene",
+      "IdealGasRosenbluthWeight" : 1.0,
+      "LnPartitionFunction" : 87.1384,
+      "TranslationProbability" : 35.0,
+      "RotationProbability" : 53.9,
+      "ReinsertionProbability" : 10.0,
+      "CreateNumberOfMolecules" : 400
+    },
+    {
+      "Name" : "ethene",
+      "IdealGasRosenbluthWeight" : 1.0,
+      "LnPartitionFunction" : 82.0298,
+      "TranslationProbability" : 35.0,
+      "RotationProbability" : 53.9,
+      "ReinsertionProbability" : 10.0,
+      "CreateNumberOfMolecules" : 0
+    },
+    {
+      "Name" : "cis-2-butene",
+      "IdealGasRosenbluthWeight" : 7.609974e-02,
+      "LnPartitionFunction" : 89.0386,
+      "TranslationProbability" : 35.0,
+      "RotationProbability" : 53.9,
+      "ReinsertionProbability" : 10.0,
+      "CreateNumberOfMolecules" : 0
+    },
+    {
+      "Name" : "trans-2-butene",
+      "IdealGasRosenbluthWeight" : 7.319831e-02,
+      "LnPartitionFunction" : 89.4937,
+      "TranslationProbability" : 35.0,
+      "RotationProbability" : 53.9,
+      "ReinsertionProbability" : 10.0,
+      "CreateNumberOfMolecules" : 0
+    }
+  ]
+}
+```
+
+#### Monte Carlo: ammonia synthesis<a name="Example_nonbasic_10"></a>
+
+Reaction Monte Carlo of N₂ + 3 H₂ \f$\rightleftharpoons\f$ 2 NH₃ at 573 K and
+200 bar. Partition functions are taken from the embedded JANAF thermochemical
+database (`"LnPartitionFunction" : "auto"`).
+
+Run from `examples/non_basic/10_mc_reaction_ammonia_synthesis`:
+
+```json
+{
+  "SimulationType" : "MonteCarlo",
+  "NumberOfProductionCycles" : 25000,
+  "NumberOfInitializationCycles" : 25000,
+  "PrintEvery" : 5000,
+
+  "Systems" :
+  [
+    {
+      "Type" : "Box",
+      "BoxLengths" : [34.0, 34.0, 34.0],
+      "ExternalTemperature" : 573.0,
+      "ExternalPressure" : 2.0e7,
+      "ChargeMethod" : "Ewald",
+      "ThermochemicalDatabase" : "JANAF",
+      "ReactionCBMCProbability" : 1.0,
+      "VolumeMoveProbability" : 0.1,
+      "Reactions" :
+      [
+        {
+          "Reactants" : [1, 3, 0],
+          "Products" : [0, 0, 2]
+        }
+      ]
+    }
+  ],
+
+  "Components" :
+  [
+    {
+      "Name" : "N2",
+      "LnPartitionFunction" : "auto",
+      "TranslationProbability" : 40.0,
+      "RotationProbability" : 53.9,
+      "ReinsertionProbability" : 5.0,
+      "CreateNumberOfMolecules" : 7
+    },
+    {
+      "Name" : "H2",
+      "LnPartitionFunction" : "auto",
+      "TranslationProbability" : 40.0,
+      "RotationProbability" : 53.9,
+      "ReinsertionProbability" : 5.0,
+      "CreateNumberOfMolecules" : 21
+    },
+    {
+      "Name" : "NH3",
+      "LnPartitionFunction" : "auto",
+      "TranslationProbability" : 40.0,
+      "RotationProbability" : 53.9,
+      "ReinsertionProbability" : 5.0,
+      "CreateNumberOfMolecules" : 146
+    }
+  ]
+}
+```
+
+#### Minimization: flexible IRMOF-1 (variable cell)<a name="Example_nonbasic_11"></a>
+
+Variable-cell Baker minimization of flexible IRMOF-1 in the NPTPR ensemble
+(regular upper-triangular cell). After convergence the run computes elastic
+constants, Γ-point normal modes, the phonon dispersion, and the phonon density
+of states.
+
+Run from `examples/non_basic/11_flexible_irmof_1_variable_cell_minimization`:
+
+```json
+{
+  "SimulationType": "Minimization",
+  "MaximumNumberOfMinimizationSteps": 1000,
+  "ComputeElasticConstants": true,
+  "ComputeNormalModes": true,
+  "ComputePhononDispersion": true,
+  "ComputePhononDensityOfStates": true,
+  "PhononDOSMesh": [16, 16, 16],
+  "Systems": [
+    {
+      "Type": "Framework",
+      "Name": "IRMOF-1",
+      "FrameworkDefinition": "framework",
+      "FrameworkType": "Flexible",
+      "Ensemble": "NPTPR",
+      "CellType": "RegularUpperTriangle",
+      "NumberOfUnitCells": [1, 1, 1],
+      "ChargeMethod": "Ewald",
+      "ExternalTemperature": 298.0,
+      "ExternalPressure": 0.0
+    }
+  ]
+}
+```
+
+#### Molecular Dynamics: μVT methane in a box<a name="Example_nonbasic_12"></a>
+
+Grand-canonical molecular dynamics of methane in a
+\f$30 \times 30 \times 30\f$ &Aring; box at 300 K and 10 bar. Swap moves
+exchange molecules with the reservoir while the MD integrator samples the
+canonical motion of the current loading.
+
+Run from `examples/non_basic/12_md_muvt_methane_box`:
+
+```json
+{
+  "SimulationType" : "MolecularDynamics",
+  "NumberOfProductionCycles" : 100000,
+  "NumberOfInitializationCycles" : 1000,
+  "NumberOfEquilibrationCycles" : 10000,
+  "PrintEvery" : 1000,
+
+  "Systems" :
+  [
+    {
+      "Type" : "Box",
+      "BoxLengths" : [30.0, 30.0, 30.0],
+      "ExternalTemperature" : 300.0,
+      "ExternalPressure" : 1.0e6,
+      "ChargeMethod" : "None",
+      "Ensemble" : "MuVT"
+    }
+  ],
+
+  "Components" :
+  [
+    {
+      "Name" : "methane",
+      "SwapProbability" : 1.0,
+      "CreateNumberOfMolecules" : 50
+    }
+  ]
+}
+```
+
+#### Molecular Dynamics: μPT methane in a box<a name="Example_nonbasic_13"></a>
+
+The same methane setup in the μPT ensemble: molecule number, pressure and
+temperature fluctuate (isotropic volume moves plus swaps).
+
+Run from `examples/non_basic/13_md_mupt_methane_box`:
+
+```json
+{
+  "SimulationType" : "MolecularDynamics",
+  "Ensemble" : "MuPT",
+  "ExternalTemperature" : 300.0,
+  "ExternalPressure" : 1.0e6
+}
+```
+
+The remaining keys match example 12.
+
+#### Molecular Dynamics: μPTPR methane in a box<a name="Example_nonbasic_14"></a>
+
+μPTPR methane in a box, with a flexible regular-upper-triangular cell.
+
+Run from `examples/non_basic/14_md_muptpr_methane_box`:
+
+```json
+{
+  "SimulationType" : "MolecularDynamics",
+  "Ensemble" : "MuPTPR",
+  "CellType" : "RegularUpperTriangle",
+  "ExternalTemperature" : 300.0,
+  "ExternalPressure" : 1.0e6
+}
+```
+
+#### Monte Carlo: adsorption of dimethylcyclohexane isomers in zeolite Beta (ring-closure CBMC)<a name="Example_nonbasic_15"></a>
 
 This example computes the competitive adsorption of an equimolar mixture of 1,2-, 1,3-, and 1,4-dimethylcyclohexane in siliceous zeolite Beta (`BEA`) at 433 K and a total pressure of 1 bar. The simulation uses a \f$2 \times 2 \times 1\f$ supercell of the polymorphic Beta framework. Each isomer is a fully flexible molecule: a six-membered ring (with two `CH_c` methine beads carrying the methyls) and two flexible `CH3` tails. The ring needs no declaration — it is inferred from the cycle in the `"Connectivity"` bond graph. During grand-canonical insertion, deletion, reinsertion, and identity-change moves the ring is grown with ring-closure configurational-bias Monte Carlo (the internal ring conformation is sampled from its Boltzmann distribution by an internal Metropolis Monte-Carlo that keeps the ring closed) and the two methyl groups are then grown off the closed ring with the standard coupled-decoupled CBMC scheme.
 
@@ -932,7 +1202,7 @@ The ring bonds and the methyl junction bonds are harmonic (TraPPE-style, 96500 K
 
 Because the isomers are flexible, converting the imposed fugacities to the chemical potential requires the ideal-gas Rosenbluth weight of each isolated chain. These were pre-computed at 433 K with Widom insertions in an empty box (the auxiliary ideal-gas Rosenbluth workflow) and entered as `IdealGasRosenbluthWeight`. Identity-change moves between the three isomers speed up the equilibration of the mixture composition considerably.
 
-Run from `examples/non_basic/17_mc_adsorption_dimethylcyclohexane_isomers_in_beta`:
+Run from `examples/non_basic/15_mc_adsorption_dimethylcyclohexane_isomers_in_beta`:
 
 ```json
 {
@@ -994,6 +1264,544 @@ Run from `examples/non_basic/17_mc_adsorption_dimethylcyclohexane_isomers_in_bet
       "SwapProbability" : 1.0,
       "WidomProbability" : 1.0,
       "CreateNumberOfMolecules" : 0
+    }
+  ]
+}
+```
+
+#### Thermodynamic integration: 1,2-dimethylcyclohexane in zeolite Beta<a name="Example_nonbasic_16"></a>
+
+Fixed-λ thermodynamic integration of 1,2-dimethylcyclohexane in BEA at 433 K
+and 1 bar. The coupling parameter is pinned at bin 20 of 41
+(\f$\lambda = 0.5\f$). Running one simulation per λ-bin and integrating
+\f$\langle \partial U/\partial\lambda \rangle\f$ from 0 to 1 gives the excess
+chemical potential. The parallel counterpart that samples all λ-bins in one
+run is `examples/parallel/3_parallel_ti_nacl_in_water`.
+
+Run from `examples/non_basic/16_ti_fixed_lambda_dimethylcyclohexane_in_beta`:
+
+```json
+{
+  "SimulationType" : "ThermodynamicIntegration",
+  "NumberOfLambdaBins" : 41,
+  "NumberOfInitializationCycles" : 10000,
+  "NumberOfEquilibrationCycles" : 10000,
+  "NumberOfProductionCycles" : 100000,
+  "PrintEvery" : 5000,
+
+  "Systems" : [
+    {
+      "Type" : "Framework",
+      "Name" : "BEA",
+      "NumberOfUnitCells" : [2, 2, 1],
+      "ExternalTemperature" : 433.0,
+      "ExternalPressure" : 1.0e5,
+      "ChargeMethod" : "None"
+    }
+  ],
+
+  "Components" : [
+    {
+      "Name" : "12-dimethylcyclohexane",
+      "FugacityCoefficient" : 1.0,
+      "LambdaBinIndex" : 20,
+      "TranslationProbability" : 0.5,
+      "RotationProbability" : 0.5,
+      "ReinsertionProbability" : 0.5,
+      "CreateNumberOfMolecules" : 0
+    }
+  ]
+}
+```
+
+#### dcTST free-energy profile: methane in LTA (ITQ-29)<a name="Example_nonbasic_17"></a>
+
+Dynamically corrected transition state theory (dcTST) for methane hopping
+between the α-cages of all-silica LTA (ITQ-29, Pm-3m setting,
+\f$a = 11.8671\f$ Å) at 300 K and six molecules per cage (216 molecules in
+the 4×3×3 box) is a calculation in two runs: the free-energy profile along
+the hop (this example) and the transmission coefficients that correct the
+transition-state rate (example 18, which reads this example's output). The
+8-ring windows between the cages lie on the planes through the face centers
+of the unit cell; the barrier plane \f$x = 0\f$ (fractional `[0, 0.5, 0.5]`
+of the 4×3×3 box with normal `[1, 0, 0]`) therefore contains 9 windows, and
+one hop covers the lattice distance \f$\lambda = a\f$. Four cells along the
+normal make the event-terminated column \(A', A, B, B'\) four distinct
+cages (on 3×3×3, \(A'\) and \(B'\) coincide by periodicity). The sodalite cages
+(at the origin) and the double-4-rings (at the edge centers) are reachable
+by Monte Carlo insertion but not dynamically, so they are blocked.
+
+This run (`"SimulationType" : "DynamicallyCorrectedTSTFreeEnergy"`) samples
+the free-energy profile
+\f$\beta F(q)\f$ of the methane position along the normal: a short
+unconstrained *pilot* histogram of every methane (converged in the cage
+interior) plus umbrella windows on one tagged molecule, combined by binned
+WHAM/MBAR. LTA is symmetric about the window so `"MirrorSymmetry"` is on
+and the windows cover only \f$q\ge 0\f$. The JSON
+`output/output_300_0.dctst_free_energy.json` carries \f$P(q^*)\f$ at the
+dividing plane (a parabolic fit of the barrier top, not a bin average) and
+the joint occupancy distribution
+`dctst/cage_occupancy_distribution_300_0.txt` (at this loading
+\f$P(6,6) \approx 0.19\f$ and the pairs from (4,4) to (8,8) carry most of
+the weight). The fitted and the bin estimate of \f$P(q^*)\f$ should agree
+within the block error, and the minimum window overlap should stay above
+about 0.3 (add windows or lower `"WindowSpacing"` otherwise). The
+reweighting can be redone from `dctst/window_histograms_300_0.txt` with the
+dependency-free script `scripts/check_wham.py` (it uses `pymbar` as a
+second reference when installed); passing `--fit-range 0.2`, `0.3`, `0.4`
+checks that \f$P(q^*)\f$ is insensitive to the fit range (at infinite
+dilution the top of the LTA window barrier is parabolic to about 0.5% out
+to 0.3 Å, with \f$\beta F'' \approx -12\f$ Å⁻²). At infinite dilution the
+barrier is \f$\beta\Delta F^* = 9.76 \pm 0.03\f$ for this force field; at
+six molecules per cage expect a window barrier noticeably lower than that
+(the loading pushes molecules toward the windows). The profile is written
+to `dctst/free_energy_profile_300_0.txt`, and the summary already gives
+\f$k^{TST} = \tfrac12\langle|\dot q|\rangle P(q^*)\f$ with
+\f$\langle|\dot q|\rangle = \sqrt{2k_BT/\pi m} = 3.15\f$ Å/ps — the
+transition-state estimate of the hopping rate before the dynamical
+correction of example 18.
+
+The vacancy-mediated correlations that make \f$D_C\f$ exceed \f$D_S\f$ in a
+cage system are reached with the occupancy-resolved mode: adding
+`"CageOccupancies" : [6, 6]` to the `dcTST` block conditions the
+free-energy profile over cage A on six molecules in the cage the tagged
+molecule hops from (itself included) and six in the cage it hops to
+(`dctst/conditioned_free_energy_profile_300_0.txt`, and the conditioned
+\f$P(q^*|6,6)\f$ in the JSON; `"MirrorSymmetry"` must then be off since the
+two cages are no longer equivalent). The same key must be given to the
+transmission run that reads the JSON (example 18). The constrained Monte
+Carlo of a single occupancy pair costs the same as the unconstrained run.
+
+Run from `examples/non_basic/17_dctst_free_energy_methane_in_lta`:
+
+```json
+{
+  "SimulationType" : "DynamicallyCorrectedTSTFreeEnergy",
+  "NumberOfInitializationCycles" : 2000,
+  "NumberOfBlocks" : 5,
+  "NumberOfThreads" : 4,
+  "PrintEvery" : 500,
+
+  "Systems" : [
+    {
+      "Type" : "Framework",
+      "Name" : "ITQ-29",
+      "NumberOfUnitCells" : [4, 3, 3],
+      "ExternalTemperature" : 300.0,
+      "ChargeMethod" : "None",
+      "TimeStep" : 0.0005,
+
+      "dcTST" : {
+        "TaggedComponent" : "methane",
+        "BarrierPosition" : [0.0, 0.5, 0.5],
+        "BarrierNormal" : [1.0, 0.0, 0.0],
+        "LatticeDistance" : 11.8671,
+        "CageCenter" : [0.5, 0.5, 0.5],
+
+        "NumberOfPilotCycles" : 10000,
+        "NumberOfWindowEquilibrationCycles" : 400,
+        "NumberOfWindowCycles" : 4000,
+        "WindowSpacing" : 0.5,
+        "FlatteningBias" : true,
+        "MirrorSymmetry" : true,
+        "NumberOfFreeEnergyBins" : 100,
+        "FineBinWidth" : 0.01,
+        "BarrierFitRange" : 0.3,
+        "MaximumTranslationTagged" : 0.5,
+        "ReinsertionTaggedProbability" : 0.3
+      }
+    }
+  ],
+
+  "Components" : [
+    {
+      "Name" : "methane",
+      "StartingBead" : 0,
+      "TranslationProbability" : 0.5,
+      "ReinsertionProbability" : 0.5,
+      "BlockingPockets" : [
+           [0.0, 0.0, 0.0, 4.0],
+           [0.5, 0.0, 0.0, 1.0],
+           [0.0, 0.5, 0.0, 1.0],
+           [0.0, 0.0, 0.5, 1.0]
+         ],
+      "CreateNumberOfMolecules" : 216
+    }
+  ]
+}
+```
+
+#### dcTST: self- and collective diffusion of methane in LTA (ITQ-29)<a name="Example_nonbasic_18"></a>
+
+The transmission half of the dcTST calculation of example 17: the same
+system (methane in ITQ-29 at 300 K, six molecules per cage, same `dcTST`
+geometry keys and blocking pockets), now with
+`"SimulationType" : "DynamicallyCorrectedTST"`. The run reads the
+free-energy JSON of example 17 as
+`"FreeEnergyInput" : "../17_dctst_free_energy_methane_in_lta/output/output_300_0.dctst_free_energy.json"`
+(run example 17 first; the input reader checks that the tagged component,
+lattice distance, barrier normal and temperature agree) for \f$P(q^*)\f$,
+holds molecule 0 on the barrier plane with in-plane moves and launches,
+every 10 cycles, a pair of forward and time-reversed trajectories of 2 ps.
+The starting configuration is built as in RASPA2: the tagged methane is
+grown first with its bead on a window centre of the empty framework and the
+other 215 are then grown around it, so the placement cannot fail even
+though at six molecules per cage every 8-ring already holds a methane in an
+equilibrated configuration; the 2000 initialization cycles are already
+constrained Monte Carlo (the replica logs
+`output/output_300_0.dctst.r*.txt` list the placement and the in-plane
+acceptance ratios). The trajectories are 2 ps long (at this loading the
+collisions decorrelate a crossing within about a picosecond); from them
+the self transmission function \f$\kappa_S(t)\f$ and
+the collective one \f$\kappa_C(t)\f$ (the net cage displacement of all
+molecules) are accumulated, resolved up to two cage shells around the hop.
+The trajectories are plain NVE (`"TrajectoryThermostat" : "None"`): at six
+molecules per cage the other molecules thermalize a molecule that has
+crossed the window, so no stand-in for the lattice vibrations is needed
+(at low loading in a rigid framework that is not the case; there an
+Andersen or Langevin bath should be switched on, and the long-jump
+fraction in the output tells how often a molecule ran on to a second
+window). Four independent replicas run on four threads and are averaged;
+with 216 molecules and the framework atoms summed explicitly a 2 ps
+trajectory pair takes about 25 s wall time with four replicas running, so
+the 100 pairs per replica take roughly 45 minutes. Expected results: the
+measured \f$\langle|\dot q|\rangle\f$ of the molecules on the plane close
+to \f$\sqrt{2k_BT/\pi m} = 3.15\f$ Å/ps, a self transmission coefficient
+\f$\kappa_S\f$ well below one because of collisions in the cages, and a
+collective \f$\kappa_C\f$ that differs from \f$\kappa_S\f$ through the
+correlated displacements of the neighboring molecules (the per-shell
+columns show where the correlation comes from). The transmission functions
+are written to `dctst/transmission_function_300_0.txt`; the summary
+combines \f$\kappa\f$ with the imported \f$P(q^*)\f$ into
+\f$k_{A\to B}\f$, \f$D_S\f$ and \f$D_C\f$.
+
+The vacancy-mediated correlations that make \f$D_C\f$ exceed \f$D_S\f$ in a
+cage system act on the time scale of the hops, far beyond a 2 ps trajectory.
+They are reached with the occupancy-resolved mode: adding
+`"CageOccupancies" : [6, 6]` to the `dcTST` block of *both* runs (the
+free-energy run of example 17 and this one) holds the cage the tagged
+molecule hops from at six molecules (itself included) and the cage it hops
+to at six during the constrained Monte Carlo (moves of other molecules that
+would change either occupancy are rejected). The transmission run then
+reads the conditioned \f$P(q^*|6,6)\f$ from the free-energy JSON and gives
+\f$k(6\to6) = \kappa(6,6)\,k^{TST}(6,6)\f$; a series of such pairs of runs
+over the pairs with appreciable \f$P(n_A,n_B)\f$ — (5,6), (6,5), (6,7),
+(7,6), … — gives the occupancy-dependent rates whose weighted sum recovers
+the unconditioned rate and which feed a lattice model of \f$D_S\f$ and
+\f$D_C\f$.
+
+The same example can be run with event-terminated trajectories, which
+follow each hop until the next local axial hop in the column of cages around
+the window instead of for a fixed time: set
+`"TrajectoryTermination" : "Event"`, raise `"TrajectoryTime"` to `300.0`
+(now only a cap; at this loading and temperature the first event after
+commitment arrives after a few tens of picoseconds on average, and nearly
+every trajectory ends on an event long before the cap), and set
+`"SampleTrajectoryEvery"` to `200` so that the stored transmission functions
+stay at 3000 points. Run with `"TerminationEvents" : 2` (or higher): the
+run reports every lower order from the same trajectories, so the table over
+\f$k\f$ in the summary (and `results.eventTerminated.byEvent` in the JSON)
+is the convergence check. The back-correlation factor
+\f$f = \kappa_S^{\mathrm{event}}/\kappa_S^{\mathrm{committed}}\f$ and the
+collective excess
+\f$\epsilon = \kappa_C^{\mathrm{event}}/\kappa_S^{\mathrm{committed}} - 1\f$
+should agree within their errors between \f$k = 1\f$ and \f$k = 2\f$, and
+the channel table shows which hops (the tagged molecule's own back-hop, the
+other molecules' hops into or out of A and B, or the hops at the outer
+windows) end the trajectories. With a mean time to the first event of
+~30 ps a trajectory costs about 15 times a 2 ps trajectory (and roughly
+\f$n\f$ times that at order \f$n\f$), so for the same number of pairs allow
+a few hours instead of 35 minutes (reduce `"NumberOfTransmissionCycles"` or
+the number of pairs accordingly); the fixed-time run is still the one to use
+for \f$\kappa(t)\f$ itself. Event mode combines with `"CageOccupancies"`.
+
+In event mode the run also reports the *hybrid* estimator of
+\f$\epsilon\f$ (on by default, `"HandoverTimes" : [1.0, 2.0, 3.0, 5.0, 8.0]`
+ps after commitment; `[]` switches it off). Each terminating event is a
+\f$\pm1\f$ outcome of a race among the hop channels of the column, so the
+first-event \f$\epsilon\f$ carries a variance of one per trajectory however
+small \f$\epsilon\f$ is. The hybrid estimator replaces the outcome of the
+race by its expectation: at a handover time \f$\tau\f$ it records the
+displacement of the column measured with the committor
+\f$p_B(q)\f$ of the free-energy profile of example 17 instead of the cage
+step function (the *concerted* part, which only responds to molecules that
+are actually in a window), and the full neighbourhood of the column (the
+occupancies of \f$A',A,B,B'\f$ and of the four lateral neighbours of
+\f$A\f$ and of \f$B\f$), from which the expected sign of the first event
+follows with the occupancy-resolved rates \f$k(n\to n')\f$ of the same run
+(the *Markov* part; post-stratification of the trajectory members by the
+launch occupancies, times
+\f$k^{TST}(n\to n')/k^{TST}=P(n,n'|q^*)/P(n,n')\f$ of example 17).
+Conditioned runs listed in `"OccupancyRateInputs"` remain optional
+overrides. \f$\epsilon_{\mathrm{hyb}}(\tau) =
+\epsilon_{\mathrm{conc}}(\tau) + \epsilon_{\mathrm{Markov}}(\tau)\f$
+should form a plateau in \f$\tau\f$ that agrees with the first-event
+\f$\epsilon\f$ within the (much larger) error of the latter. The
+trajectories are integrated to at least commitment plus the last handover
+time even when the first event comes earlier. See example 20.
+
+Run from `examples/non_basic/18_dctst_methane_in_lta` after example 17 has
+finished:
+
+```json
+{
+  "SimulationType" : "DynamicallyCorrectedTST",
+  "NumberOfInitializationCycles" : 2000,
+  "NumberOfBlocks" : 5,
+  "NumberOfThreads" : 4,
+  "PrintEvery" : 500,
+
+  "Systems" : [
+    {
+      "Type" : "Framework",
+      "Name" : "ITQ-29",
+      "NumberOfUnitCells" : [4, 3, 3],
+      "ExternalTemperature" : 300.0,
+      "ChargeMethod" : "None",
+      "TimeStep" : 0.0005,
+
+      "dcTST" : {
+        "TaggedComponent" : "methane",
+        "BarrierPosition" : [0.0, 0.5, 0.5],
+        "BarrierNormal" : [1.0, 0.0, 0.0],
+        "LatticeDistance" : 11.8671,
+        "CageCenter" : [0.5, 0.5, 0.5],
+
+        "FreeEnergyInput" : "../17_dctst_free_energy_methane_in_lta/output/output_300_0.dctst_free_energy.json",
+
+        "NumberOfConstrainedEquilibrationCycles" : 500,
+        "NumberOfTransmissionCycles" : 1000,
+        "LaunchTrajectoryEvery" : 10,
+        "TrajectoriesPerConfiguration" : 1,
+        "TrajectoryTime" : 2.0,
+        "SampleTrajectoryEvery" : 10,
+        "MaximumCollectiveShell" : 2,
+        "PlateauWindow" : [1.0, 2.0],
+
+        "TrajectoryThermostat" : "None",
+
+        "MaximumTranslationInPlane" : 1.0,
+        "ReinsertionInPlaneProbability" : 0.5
+      }
+    }
+  ],
+
+  "Components" : [
+    {
+      "Name" : "methane",
+      "StartingBead" : 0,
+      "TranslationProbability" : 0.5,
+      "ReinsertionProbability" : 0.5,
+      "BlockingPockets" : [
+           [0.0, 0.0, 0.0, 4.0],
+           [0.5, 0.0, 0.0, 1.0],
+           [0.0, 0.5, 0.0, 1.0],
+           [0.0, 0.0, 0.5, 1.0]
+         ],
+      "CreateNumberOfMolecules" : 216
+    }
+  ]
+}
+```
+
+#### Molecular Dynamics: self- and collective diffusion of methane in LTA (ITQ-29)<a name="Example_nonbasic_19"></a>
+
+Ordinary \(NVT\) molecular dynamics of methane in ITQ-29 at the same loading
+and temperature as examples 17 and 18 (six molecules per cage, 300 K, the
+same blocking pockets and 0.5 fs time step), but in a 4×3×3 box (216
+molecules), the same 4×3×3 cell as examples 17 and 18 so that the
+event-terminated column \(A', A, B, B'\) is four distinct cages.
+`"ComputeMSD"` writes the order-\(N\) self-MSD of methane to
+`msd/msd_self_methane.s0.txt` and the collective (Onsager) MSD
+\(\mathrm{MSD}_{ii}=\langle|\sum_k\Delta\mathbf{r}_k|^2\rangle/N\)
+to `msd/msd_onsager_methane_methane.s0.txt`. The long-time slopes give
+\(D_S=\tfrac16\lim d(\mathrm{MSD}_\mathrm{self})/dt\) and
+\(D_C=\tfrac16\lim d(\mathrm{MSD}_{ii})/dt\), the Einstein counterparts of
+the dcTST estimates \(\kappa_S k^{TST}\lambda^2\) and
+\(\kappa_C k^{TST}\lambda^2\). At this loading the two diffusivities should
+agree (\(\varepsilon\approx0\)); a comparison at higher loading is where
+dcTST's event-terminated \(\kappa_C\) is meant to be cheaper than waiting
+for the collective MSD to converge.
+
+The 2 million production cycles (1 ns) of the input below are enough to
+check the setup. A hop at six molecules per cage takes of order 10 ns, so
+a quantitative comparison with dcTST needs tens of nanoseconds
+(raise `"NumberOfProductionCycles"` to \(2\times10^7\)–\(10^8\)) or several
+independent replicas of this same 4×3×3 cell. Spatial-decomposition MD
+(`"MolecularDynamicsSpatialDecomposition"`) is not an option here: that
+engine does not support a framework, and the \(47.5\times 35.6\times 35.6\)
+Å box (~2700 atoms) is still too small for domain decomposition even if it
+did (cutoff plus skin leaves two cells along \(y\) and \(z\)). Parallelism
+for this size is independent replicas, not spatial decomposition.
+
+Run from `examples/non_basic/19_md_diffusion_methane_in_lta`:
+
+```json
+{
+  "SimulationType" : "MolecularDynamics",
+  "NumberOfInitializationCycles" : 2000,
+  "NumberOfEquilibrationCycles" : 20000,
+  "NumberOfProductionCycles" : 2000000,
+  "PrintEvery" : 10000,
+
+  "Systems" : [
+    {
+      "Type" : "Framework",
+      "Name" : "ITQ-29",
+      "NumberOfUnitCells" : [4, 3, 3],
+      "ExternalTemperature" : 300.0,
+      "ChargeMethod" : "None",
+      "TimeStep" : 0.0005,
+      "Ensemble" : "NVT",
+      "ComputeMSD" : true,
+      "SampleMSDEvery" : 10,
+      "WriteMSDEvery" : 10000
+    }
+  ],
+
+  "Components" : [
+    {
+      "Name" : "methane",
+      "StartingBead" : 0,
+      "TranslationProbability" : 0.5,
+      "ReinsertionProbability" : 0.5,
+      "BlockingPockets" : [
+           [0.0, 0.0, 0.0, 4.0],
+           [0.5, 0.0, 0.0, 1.0],
+           [0.0, 0.5, 0.0, 1.0],
+           [0.0, 0.0, 0.5, 1.0]
+         ],
+      "CreateNumberOfMolecules" : 216
+    }
+  ]
+}
+```
+
+#### dcTST hybrid estimator: collective excess of methane in LTA (ITQ-29)<a name="Example_nonbasic_20"></a>
+
+The same system as examples 17 and 18 (methane in ITQ-29 at six molecules
+per cage, 300 K), with the collective excess \(\varepsilon = D_C/D_S - 1\)
+measured by the *hybrid estimator* instead of waiting for the first event.
+In the event-terminated run of example 18 every trajectory follows the
+column \(A', A, B, B'\) until the next axial hop, a few tens of picoseconds
+on average, and ends with \(s=\pm1\): the estimator samples the race between
+the hop channels, so \(\varepsilon\) has a variance of one per trajectory
+whatever its size. The hybrid estimator replaces the outcome of the race by
+its expectation. At the handover times `"HandoverTimes" : [1, 2, 3, 5, 8]`
+ps after the commitment of the tagged molecule it records the displacement
+of the column measured with the committor \(p_B(q)\) of the free-energy
+profile of example 17 (the *concerted* part \(\varepsilon_{\mathrm{conc}}(\tau)\),
+flat inside the cages, responding only to molecules that are in a window)
+and the full neighbourhood of the column (the occupancies of
+\((n_{A'}, n_A, n_B, n_{B'})\) and of the four lateral neighbours of \(A\)
+and of \(B\)), from which the expected sign of the first event follows
+with the occupancy-resolved rates \(k(n\to n')\) of this run (the *Markov*
+part \(\varepsilon_{\mathrm{Markov}}(\tau)\)).
+The cap `"TrajectoryTime" : 12.0` is set just above the last handover time:
+the trajectories cost 12 ps instead of the ~30 ps to the first event, most
+of them are "capped" for the first-event estimator (which is therefore not
+meaningful in this run; `p_cap` is close to one) but complete for the
+hybrid one (`p_trunc` in the hybrid table is small). The sum
+\(\varepsilon_{\mathrm{hyb}}(\tau) = \varepsilon_{\mathrm{conc}}(\tau) +
+\varepsilon_{\mathrm{Markov}}(\tau)\) must form a plateau in \(\tau\); a
+drift marks the non-Markovian part of the correlation. To compare with the
+first-event \(\varepsilon\) on the same trajectories, raise the cap to 300
+ps as in example 18 (the hybrid table is then evaluated on the same
+trajectories and its last column should agree with
+\(\varepsilon\) within the latter's much larger error bar).
+
+The rates \(k(n\to n') = \kappa_S(n,n')\,k^{TST}(n,n')\) come from the
+same two runs as examples 17 and 18. Example 17 records
+\(P(n_A,n_B)\) in the pilot and \(P(n_A,n_B|q^*)\) in the window stage
+at the dividing plane, so that
+\(k^{TST}(n\to n') = k^{TST}\,P(n,n'|q^*)/P(n,n')\). This transmission
+run classifies every trajectory member by the launch occupancies
+\((n_{\mathrm{from}}, n_{\mathrm{to}})\) and reports
+\(\kappa(n,n')\) per class (the committor-smoothed
+\(\kappa_S\) when the profile is available). Their product is the
+post-stratified table \(k(n\to n')\); pairs with too few members are
+taken from the weighted fit \(\log k = c + a\,n - b\,n'\). The summary
+lists the classes, the rates with their source (`classes` or a
+conditioned file), the consistency
+\(\sum P(n,n')\,k(n\to n')\) versus \(\kappa\,k^{TST}\), and the weight
+`p_fit` of the neighbourhood states that needed the fit.
+`"OccupancyRateInputs"` remains available as an optional override by
+occupancy-conditioned runs (example 18 with `"CageOccupancies"`).
+
+Run from `examples/non_basic/20_dctst_hybrid_methane_in_lta` after
+example 17 has finished (the same `"FreeEnergyInput"` as example 18).
+Output of interest: the line "kappa_S smooth (plateau)", the occupancy
+class and rate tables, and the table "Hybrid estimator of the
+collective excess" in `output/output_300_0.dctst.txt` with
+\(\varepsilon_{\mathrm{conc}}\), its tagged and other-molecule parts,
+`Markov.lat` (lateral channels of \(A\) and \(B\) end the race with
+\(s=0\), the first-order closure, evaluated on the actual neighbourhood)
+and `Markov.ax` (axial channels only), \(\varepsilon_{\mathrm{hyb}}\)
+for both, and the dominant occupancy states at the last handover time.
+With 50 pairs per replica (200 in total) the error of
+\(\varepsilon_{\mathrm{conc}}\) is of order \(10^{-2}\), which the
+first-event estimator reaches only with thousands of 30 ps trajectories.
+
+```json
+{
+  "SimulationType" : "DynamicallyCorrectedTST",
+  "NumberOfInitializationCycles" : 2000,
+  "NumberOfBlocks" : 5,
+  "NumberOfThreads" : 4,
+  "PrintEvery" : 500,
+
+  "Systems" : [
+    {
+      "Type" : "Framework",
+      "Name" : "ITQ-29",
+      "NumberOfUnitCells" : [4, 3, 3],
+      "ExternalTemperature" : 300.0,
+      "ChargeMethod" : "None",
+      "TimeStep" : 0.0005,
+
+      "dcTST" : {
+        "TaggedComponent" : "methane",
+        "BarrierPosition" : [0.0, 0.5, 0.5],
+        "BarrierNormal" : [1.0, 0.0, 0.0],
+        "LatticeDistance" : 11.8671,
+        "CageCenter" : [0.5, 0.5, 0.5],
+
+        "FreeEnergyInput" : "../17_dctst_free_energy_methane_in_lta/output/output_300_0.dctst_free_energy.json",
+
+        "NumberOfConstrainedEquilibrationCycles" : 500,
+        "NumberOfTransmissionCycles" : 500,
+        "LaunchTrajectoryEvery" : 10,
+        "TrajectoriesPerConfiguration" : 1,
+        "TrajectoryTime" : 12.0,
+        "SampleTrajectoryEvery" : 20,
+        "MaximumCollectiveShell" : 2,
+        "PlateauWindow" : [6.0, 12.0],
+
+        "TrajectoryTermination" : "Event",
+        "TerminationEvents" : 1,
+        "HandoverTimes" : [1.0, 2.0, 3.0, 5.0, 8.0],
+
+        "TrajectoryThermostat" : "None",
+
+        "MaximumTranslationInPlane" : 1.0,
+        "ReinsertionInPlaneProbability" : 0.5
+      }
+    }
+  ],
+
+  "Components" : [
+    {
+      "Name" : "methane",
+      "StartingBead" : 0,
+      "TranslationProbability" : 0.5,
+      "ReinsertionProbability" : 0.5,
+      "BlockingPockets" : [
+           [0.0, 0.0, 0.0, 4.0],
+           [0.5, 0.0, 0.0, 1.0],
+           [0.0, 0.5, 0.0, 1.0],
+           [0.0, 0.0, 0.5, 1.0]
+         ],
+      "CreateNumberOfMolecules" : 216
     }
   ]
 }

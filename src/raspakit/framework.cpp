@@ -302,12 +302,22 @@ Framework::Framework(const ForceField& forceField, std::string structureName, Si
       definedAtoms(definedAtoms),
       fractionalUnitCellAtoms(fractionalUnitCellAtoms)
 {
-  for (std::size_t i = 0; i < definedAtoms.size(); ++i)
+  // a framework atom belongs to no molecule and no component. The CIF reader tags the atoms with the index of the
+  // asymmetric-unit atom they come from, to average the equilibrated charges per site; the tags are cleared here,
+  // on every list, before the supercell is copied from the unit cell (they used to be cleared on the unit-cell
+  // atoms only, and after the copy, so the supercell and the fractional atoms kept them)
+  for (Atom& atom : this->definedAtoms)
   {
-    this->definedAtoms[i].moleculeId = 0;
+    atom.componentId = 0;
+    atom.moleculeId = 0;
+  }
+  for (Atom& atom : this->fractionalUnitCellAtoms)
+  {
+    atom.componentId = 0;
+    atom.moleculeId = 0;
   }
 
-  unitCellAtoms = fractionalUnitCellAtoms;
+  unitCellAtoms = this->fractionalUnitCellAtoms;
   for (std::size_t i = 0; i < fractionalUnitCellAtoms.size(); ++i)
   {
     unitCellAtoms[i].position = simulationBox.cell * fractionalUnitCellAtoms[i].position;
@@ -339,12 +349,6 @@ Framework::Framework(const ForceField& forceField, std::string structureName, Si
       if (atom.charge > largestCharge) largestCharge = atom.charge;
       if (atom.charge < smallestCharge) smallestCharge = atom.charge;
     }
-  }
-
-  for (std::size_t i = 0; i < unitCellAtoms.size(); ++i)
-  {
-    unitCellAtoms[i].componentId = static_cast<std::uint8_t>(0);
-    unitCellAtoms[i].moleculeId = 0;
   }
 
   determineUniqueAtomTypes();
@@ -602,6 +606,21 @@ void Framework::computeGroupRigidProperties(const ForceField& forceField)
 {
   finalizeGroupCache();
 
+  // A rigid group (a linker, a rotor) is one body, and its atoms are made whole here, each at the nearest image of
+  // the first atom of the group: the cell builder wraps every atom into the cell, so a group across a periodic
+  // boundary had its atoms on both sides, and its centre of mass, inertia, quaternion and virial came out of the
+  // torn coordinates. (A rigid group is far smaller than half the cell.)
+  const SimulationBox superCellBox = simulationBox.scaled(numberOfUnitCells);
+  for (const FrameworkGroup& group : groups)
+  {
+    if (!group.isRigidBody() || group.atoms.size() < 2) continue;
+    const double3 first = atoms[group.atoms.front()].position;
+    for (const std::size_t atom : group.atoms)
+    {
+      atoms[atom].position = first + superCellBox.applyPeriodicBoundaryConditions(atoms[atom].position - first);
+    }
+  }
+
   std::vector<double3> referencePositions(atoms.size());
   std::vector<double> masses(atoms.size());
   for (std::size_t i = 0; i != atoms.size(); ++i)
@@ -820,10 +839,7 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
   {
     const std::size_t typeA = static_cast<std::size_t>(atoms[indices[0]].type);
     const std::size_t typeB = static_cast<std::size_t>(atoms[indices[1]].type);
-    const double4 parameters = forceField(typeA, typeB).parameters;
-    potentials.vanDerWaals.emplace_back(
-        indices, VanDerWaalsType::LennardJones,
-        std::vector<double>{parameters.x * Units::EnergyToKelvin, parameters.y, parameters.z, parameters.w}, scaling);
+    potentials.vanDerWaals.emplace_back(indices, forceField(typeA, typeB), scaling);
   };
 
   const auto addCoulomb = [&](const std::array<std::size_t, 2>& indices, double scaling)
@@ -950,21 +966,36 @@ void Framework::generateIntraMolecularPotentials(const ForceField& forceField)
 }
 
 void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, const SimulationBox& box,
-                                               double cutOffFrameworkVDW)
+                                               double cutOffFrameworkVDW, std::span<const Atom> currentAtoms)
 {
   if (rigid || cutOffFrameworkVDW <= 0.0 || atoms.empty()) return;
 
-  // Only frameworks whose construction generated a nonbonded van der Waals pair list are replicated.
-  // An empty list means the framework has no nonbonded van der Waals interactions (e.g. a purely bonded
-  // model or a programmatically assembled framework), so there is nothing to extend over replica cells.
-  if (intraMolecularPotentials.vanDerWaals.empty()) return;
+  // Where the atoms are now, when the caller says: 'atoms' is the copy the framework was built with, and a list
+  // made from it after the atoms or the cell have moved is the list of another geometry. The images inside the
+  // cutoff were picked by the starting positions in the deformed cell, and a pair the relaxation had brought
+  // inside it was in no list and so in no energy, gradient or Hessian.
+  const bool useCurrent = currentAtoms.size() == atoms.size();
+  const auto positionOf = [&](std::size_t index) -> const double3&
+  { return useCurrent ? currentAtoms[index].position : atoms[index].position; };
+
+  // Only frameworks whose construction generated the nonbonded van der Waals pair list (and with it the connectivity
+  // table) are replicated; a programmatically assembled framework has neither. An empty generated list is not such a
+  // case: in a small primitive cell every home-cell pair can be bonded (1-2 or 1-3) while the periodic images of the
+  // same pairs, and of each atom with itself, are within the cutoff (returning on an empty list dropped them all).
+  if (connectivityTable.table.empty() && intraMolecularPotentials.vanDerWaals.empty()) return;
 
   const double3 widths = box.perpendicularWidths();
   const double smallestWidth = std::min({widths.x, widths.y, widths.z});
+  // The Coulomb pairs are replicated like the van der Waals pairs when their cutoff is the one a minimum image no
+  // longer covers (the real-space Ewald sum, and the Wolf/DSF/shifted pair, sum every image inside the cutoff).
+  const double cutOffCoulomb = forceField.cutOffCoulomb;
+  const bool replicateVanDerWaals = smallestWidth < 2.0 * cutOffFrameworkVDW;
+  const bool replicateCoulomb = forceField.useCharge && cutOffCoulomb > 0.0 && smallestWidth < 2.0 * cutOffCoulomb;
   // A single minimum image already covers the cutoff; keep the construction-time list untouched.
-  if (smallestWidth >= 2.0 * cutOffFrameworkVDW) return;
+  if (!replicateVanDerWaals && !replicateCoulomb) return;
 
   const double cutOffSquared = cutOffFrameworkVDW * cutOffFrameworkVDW;
+  const double cutOffCoulombSquared = cutOffCoulomb * cutOffCoulomb;
 
   // Topological classification (unordered pairs), reconstructed from the stored connectivity exactly as
   // in the construction-time nonbonded generation.
@@ -1003,20 +1034,28 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
 
   std::vector<VanDerWaalsPotential> vanDerWaals;
   std::vector<std::array<int3, 2>> vanDerWaalsImages;
+  std::vector<CoulombPotential> coulombs;
+  std::vector<std::array<int3, 2>> coulombImages;
 
   const auto emitPair = [&](std::size_t i, std::size_t j, const int3& shift, double scaling)
   {
+    if (!replicateVanDerWaals) return;
     const std::size_t typeA = static_cast<std::size_t>(atoms[i].type);
     const std::size_t typeB = static_cast<std::size_t>(atoms[j].type);
-    const double4 parameters = forceField(typeA, typeB).parameters;
-    vanDerWaals.emplace_back(
-        std::array<std::size_t, 2>{i, j}, VanDerWaalsType::LennardJones,
-        std::vector<double>{parameters.x * Units::EnergyToKelvin, parameters.y, parameters.z, parameters.w}, scaling);
+    vanDerWaals.emplace_back(std::array<std::size_t, 2>{i, j}, forceField(typeA, typeB), scaling);
     vanDerWaalsImages.push_back({int3{}, shift});
+  };
+  const auto emitCoulomb = [&](std::size_t i, std::size_t j, const int3& shift, double scaling)
+  {
+    if (!replicateCoulomb) return;
+    coulombs.emplace_back(std::array<std::size_t, 2>{i, j}, CoulombType::Coulomb, atoms[i].charge, atoms[j].charge,
+                          scaling);
+    coulombImages.push_back({int3{}, shift});
   };
 
   // Range of replica shells to scan; ceil(2 cutoff / width) is a safe upper bound per axis.
-  const int3 shells = box.smallestNumberOfUnitCellsForMinimumImagesConvention(cutOffFrameworkVDW);
+  const int3 shells = box.smallestNumberOfUnitCellsForMinimumImagesConvention(
+      std::max(cutOffFrameworkVDW, replicateCoulomb ? cutOffCoulomb : 0.0));
 
   // Distinct-atom pairs: atom i sits in the home cell, atom j roams over all periodic images. Fixing
   // i in the home cell and iterating i < j counts every unordered pair-image exactly once.
@@ -1030,8 +1069,12 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
                                   (excludeIntra13Interactions && pairs13.contains(pair)) ||
                                   (excludeIntraBendInteractions && definedBendPairs.contains(pair));
       const bool scaled14 = pairs14.contains(pair);
+      // Fixed atoms have no energy among themselves in any image. A rigid group keeps its minimum-image geometry, so
+      // those pairs are constant as in the construction-time list, but the distance to a replica of the group is not.
+      const bool insideGroup = isInsideFixedOrRigidGroup(pair);
+      if (insideGroup && isFixedAtom(i)) continue;
       // The covalently bonded neighbour is the minimum image; only that image is excluded or 1-4 scaled.
-      const int3 bondedImage = periodicImageShift(box, atoms[i].position, atoms[j].position);
+      const int3 bondedImage = periodicImageShift(box, positionOf(i), positionOf(j));
 
       for (int a = -shells.x; a <= shells.x; ++a)
       {
@@ -1041,16 +1084,18 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
           {
             const int3 shift(a, b, c);
             const bool isBondedImage = (shift == bondedImage);
-            if (isBondedImage && excludedBonded) continue;
+            if (isBondedImage && (excludedBonded || insideGroup)) continue;
             if (isBondedImage && scaled14)
             {
               if (intra14VanDerWaalsScaling > 0.0) emitPair(i, j, shift, intra14VanDerWaalsScaling);
+              if (intra14ChargeChargeScaling > 0.0) emitCoulomb(i, j, shift, intra14ChargeChargeScaling);
               continue;
             }
-            const double3 dr = atoms[i].position - (atoms[j].position + box.cell * double3(static_cast<double>(a),
-                                                                                           static_cast<double>(b),
-                                                                                           static_cast<double>(c)));
+            const double3 dr = positionOf(i) - (positionOf(j) + box.cell * double3(static_cast<double>(a),
+                                                                                   static_cast<double>(b),
+                                                                                   static_cast<double>(c)));
             if (double3::dot(dr, dr) < cutOffSquared) emitPair(i, j, shift, 1.0);
+            if (double3::dot(dr, dr) < cutOffCoulombSquared) emitCoulomb(i, j, shift, 1.0);
           }
         }
       }
@@ -1062,6 +1107,7 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
   // covalently bonded in the supercell atom indexing, so no exclusion applies.
   for (std::size_t i = 0; i < atoms.size(); ++i)
   {
+    if (isFixedAtom(i)) continue;  // the separation from its own image is constant and a fixed atom has no energy
     for (int a = -shells.x; a <= shells.x; ++a)
     {
       for (int b = -shells.y; b <= shells.y; ++b)
@@ -1073,13 +1119,22 @@ void Framework::regenerateVanDerWaalsImageList(const ForceField& forceField, con
           const double3 dr =
               box.cell * double3(static_cast<double>(-a), static_cast<double>(-b), static_cast<double>(-c));
           if (double3::dot(dr, dr) < cutOffSquared) emitPair(i, i, int3(a, b, c), 1.0);
+          if (double3::dot(dr, dr) < cutOffCoulombSquared) emitCoulomb(i, i, int3(a, b, c), 1.0);
         }
       }
     }
   }
 
-  intraMolecularPotentials.vanDerWaals = std::move(vanDerWaals);
-  intraMolecularImageShifts.vanDerWaals = std::move(vanDerWaalsImages);
+  if (replicateVanDerWaals)
+  {
+    intraMolecularPotentials.vanDerWaals = std::move(vanDerWaals);
+    intraMolecularImageShifts.vanDerWaals = std::move(vanDerWaalsImages);
+  }
+  if (replicateCoulomb)
+  {
+    intraMolecularPotentials.coulombs = std::move(coulombs);
+    intraMolecularImageShifts.coulombs = std::move(coulombImages);
+  }
 }
 
 void Framework::makeSuperCell()
@@ -1362,8 +1417,7 @@ nlohmann::json Framework::jsonStatus() const
   return status;
 }
 
-// Version 2: the rigid-body reference data moved into the Fragment base class.
-static constexpr std::uint64_t frameworkGroupVersionNumber{2};
+static constexpr std::uint64_t frameworkGroupVersionNumber{1};
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const FrameworkGroup& g)
 {
@@ -1377,7 +1431,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, FrameworkGro
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber != frameworkGroupVersionNumber)
+  if (versionNumber > frameworkGroupVersionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'FrameworkGroup' at line {} in file {}\n",
@@ -1388,6 +1442,34 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, FrameworkGro
   g.type = static_cast<FrameworkGroupType>(typeValue);
   archive >> static_cast<Fragment&>(g);
   return archive;
+}
+
+// The type-based potential definitions of a flexible framework, element by element (the archive has no operator
+// for the definition struct).
+template <std::size_t N>
+static void writeDefinitions(Archive<std::ofstream>& archive, const std::vector<FrameworkPotentialDefinition<N>>& list)
+{
+  archive << static_cast<std::uint64_t>(list.size());
+  for (const FrameworkPotentialDefinition<N>& definition : list)
+  {
+    archive << definition.atomTypes;
+    archive << definition.potentialType;
+    archive << definition.parameters;
+  }
+}
+
+template <std::size_t N>
+static void readDefinitions(Archive<std::ifstream>& archive, std::vector<FrameworkPotentialDefinition<N>>& list)
+{
+  std::uint64_t size{};
+  archive >> size;
+  list.assign(static_cast<std::size_t>(size), FrameworkPotentialDefinition<N>{});
+  for (FrameworkPotentialDefinition<N>& definition : list)
+  {
+    archive >> definition.atomTypes;
+    archive >> definition.potentialType;
+    archive >> definition.parameters;
+  }
 }
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Framework& c)
@@ -1429,6 +1511,24 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Framew
   archive << c.flexibleAtomCount;
   archive << c.rigidGroupCount;
   archive << c.mixed;
+  // version 2: the unit-cell data the loading conversions and the void fraction use
+  archive << c.unitCellMass;
+  archive << c.fractionalUnitCellAtoms;
+  archive << std::vector<std::size_t>(c.uniqueAtomTypes.begin(), c.uniqueAtomTypes.end());
+  // version 3: the generation options and definitions the van der Waals image list and the intramolecular topology
+  // are regenerated from (without them a restart regenerated the pair list with the default exclusions and 1-4
+  // scalings)
+  archive << c.excludeIntra12Interactions;
+  archive << c.excludeIntra13Interactions;
+  archive << c.excludeIntraBondInteractions;
+  archive << c.excludeIntraBendInteractions;
+  archive << c.intra14VanDerWaalsScaling;
+  archive << c.intra14ChargeChargeScaling;
+  archive << c.frameworkDefinitionName;
+  writeDefinitions(archive, c.bondDefinitions);
+  writeDefinitions(archive, c.bendDefinitions);
+  writeDefinitions(archive, c.torsionDefinitions);
+  writeDefinitions(archive, c.improperTorsionDefinitions);
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -1483,6 +1583,28 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Framework& c
   archive >> c.flexibleAtomCount;
   archive >> c.rigidGroupCount;
   archive >> c.mixed;
+  if (versionNumber >= 2)
+  {
+    archive >> c.unitCellMass;
+    archive >> c.fractionalUnitCellAtoms;
+    std::vector<std::size_t> uniqueAtomTypes;
+    archive >> uniqueAtomTypes;
+    c.uniqueAtomTypes = std::unordered_set<std::size_t>(uniqueAtomTypes.begin(), uniqueAtomTypes.end());
+  }
+  if (versionNumber >= 3)
+  {
+    archive >> c.excludeIntra12Interactions;
+    archive >> c.excludeIntra13Interactions;
+    archive >> c.excludeIntraBondInteractions;
+    archive >> c.excludeIntraBendInteractions;
+    archive >> c.intra14VanDerWaalsScaling;
+    archive >> c.intra14ChargeChargeScaling;
+    archive >> c.frameworkDefinitionName;
+    readDefinitions(archive, c.bondDefinitions);
+    readDefinitions(archive, c.bendDefinitions);
+    readDefinitions(archive, c.torsionDefinitions);
+    readDefinitions(archive, c.improperTorsionDefinitions);
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
@@ -1520,7 +1642,7 @@ std::string Framework::repr() const
   std::print(stream, "    number of bonds: {}\n", intraMolecularPotentials.bonds.size());
   for (std::size_t i = 0; i < intraMolecularPotentials.bonds.size(); ++i)
   {
-    std::print(stream, "        {}", intraMolecularPotentials.bonds[i].print());
+    std::print(stream, "{}", wrapText(intraMolecularPotentials.bonds[i].print(), "        ", "            "));
   }
   std::print(stream, "\n");
 

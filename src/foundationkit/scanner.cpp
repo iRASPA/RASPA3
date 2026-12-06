@@ -6,7 +6,7 @@ import std;
 
 import characterset;
 
-Scanner::Scanner(const std::string& content, CharacterSet charactersToBeSkipped)
+Scanner::Scanner(const std::string& content, const CharacterSet& charactersToBeSkipped)
     : _charactersToBeSkipped(charactersToBeSkipped)
 {
   _string = content;
@@ -41,58 +41,50 @@ std::string::const_iterator Scanner::find_first_of(const std::string& chars, con
   return text.cend();
 }
 
-bool Scanner::scanCharacters(CharacterSet set, std::string& into)
+bool Scanner::scanCharacters(const CharacterSet& set, std::string& into)
 {
   std::string::const_iterator found = find_first_not_of(set.string(), _string, _scanLocation);
 
-  if (found >= _string.cend())
+  // the characters of the set up to the next other character, or up to the end of the string; none at all (the
+  // next character is not in the set, or the string is done) is no match, as for the other scans
+  if (found == _scanLocation || _scanLocation >= _string.cend())
   {
-    _scanLocation = _string.cend();
     into = std::string("");
     return false;
   }
-
-  if (found < _string.cend())
-  {
-    into = std::string(_scanLocation, found);
-    // into = std::string(_scanLocation, int(found - _scanLocation));
-    _scanLocation = found;
-    return true;
-  }
-  _scanLocation = _string.cend();
-  into = std::string("");
-  return false;
+  into = std::string(_scanLocation, found);
+  _scanLocation = found;
+  return true;
 }
 
 bool Scanner::scanLine(std::string& into)
 {
+  // the set is the same for every line: made once
+  static const CharacterSet newline = CharacterSet::newlineCharacter();
   std::string::const_iterator newlineLocation =
-      find_first_of(CharacterSet::newlineCharacter().string(), _string, _scanLocation);
+      find_first_of(newline.string(), _string, _scanLocation);
 
-  // not found
-  if (newlineLocation >= _string.cend())
+  // nothing left
+  if (_scanLocation >= _string.cend())
   {
-    _scanLocation = _string.cend();
     into = std::string("");
     return false;
   }
 
-  // found
-  if (newlineLocation < _string.cend())
+  // the last line need not end with a newline
+  if (newlineLocation >= _string.cend())
   {
-    // into = std::string(_scanLocation, newlineLocation - _scanLocation);
-    into = std::string(_scanLocation, newlineLocation);
-    _scanLocation = newlineLocation + 1;
+    into = std::string(_scanLocation, _string.cend());
+    _scanLocation = _string.cend();
     return true;
   }
 
-  // found newline as the last character
-  _scanLocation = _string.cend();
-  into = std::string("");
-  return false;
+  into = std::string(_scanLocation, newlineLocation);
+  _scanLocation = newlineLocation + 1;
+  return true;
 }
 
-bool Scanner::scanUpToCharacters(CharacterSet set, std::string& into)
+bool Scanner::scanUpToCharacters(const CharacterSet& set, std::string& into)
 {
   std::string::const_iterator found = find_first_not_of(_charactersToBeSkipped.string(), _string, _scanLocation);
 
@@ -105,18 +97,12 @@ bool Scanner::scanUpToCharacters(CharacterSet set, std::string& into)
 
   _scanLocation = found;
 
+  // up to the next character of the set, or up to the end of the string (the last token need not be followed by
+  // a delimiter)
   found = find_first_of(set.string(), _string, _scanLocation);
-
-  if (found < _string.cend())
-  {
-    // into = std::string(_scanLocation, found - _scanLocation);
-    into = std::string(_scanLocation, found);
-    _scanLocation = found;
-    return true;
-  }
-  _scanLocation = _string.cend();
-  into = std::string("");
-  return false;
+  into = std::string(_scanLocation, found);
+  _scanLocation = found;
+  return true;
 }
 
 bool Scanner::isAtEnd() { return _scanLocation >= _string.cend(); }
@@ -133,31 +119,45 @@ bool Scanner::scanDouble(double& value)
 
   _scanLocation = found;
 
+  // the token runs up to the next skipped character or to the end of the string
   found = find_first_of(_charactersToBeSkipped.string(), _string, _scanLocation);
-
-  if (found < _string.cend())
+  // parsed in place; the library parser is the fallback for the forms 'from_chars' does not take (a leading plus,
+  // a leading space), so what was accepted before is accepted still
+  const char* first = std::to_address(_scanLocation);
+  const char* last = std::to_address(found);
+  _scanLocation = found;
+  // into a local: from_chars writes what it read of a token it then turns out not to take whole
+  double parsed{};
+  if (const std::from_chars_result result = std::from_chars(first, last, parsed);
+      result.ec == std::errc{} && result.ptr == last)
   {
-    // std::string into = std::string(_scanLocation, found - _scanLocation);
-    std::string into = std::string(_scanLocation, found);
-    _scanLocation = found;
-    bool success = false;
-    // value = into.toDouble(&success);
-    try
-    {
-      value = std::stod(into);
-    }
-    catch ([[maybe_unused]] std::invalid_argument const& e)
-    {
-      return false;
-    }
-    catch ([[maybe_unused]] std::out_of_range const& e)
-    {
-      return false;
-    }
-    return success;
+    value = parsed;
+    return true;
   }
-  _scanLocation = _string.cend();
-  return false;
+  // the whole token or nothing: the library parser stops at the first character it cannot read ('3.5' scanned as
+  // the integer 3, '3abc' as 3), and a token that is not a number is left to be scanned as something else
+  std::string into = std::string(first, last);
+  const auto refuse = [&]
+  {
+    _scanLocation = std::next(_string.cbegin(), first - std::to_address(_string.cbegin()));
+    return false;
+  };
+  try
+  {
+    std::size_t used = 0;
+    const double converted = std::stod(into, &used);
+    if (into.find_first_not_of(" \t\n\r\f\v", used) != std::string::npos) return refuse();
+    value = converted;
+  }
+  catch ([[maybe_unused]] std::invalid_argument const& e)
+  {
+    return refuse();
+  }
+  catch ([[maybe_unused]] std::out_of_range const& e)
+  {
+    return refuse();
+  }
+  return true;
 }
 
 bool Scanner::scanInt(int& value)
@@ -172,29 +172,43 @@ bool Scanner::scanInt(int& value)
 
   _scanLocation = found;
 
+  // the token runs up to the next skipped character or to the end of the string
   found = find_first_of(_charactersToBeSkipped.string(), _string, _scanLocation);
-
-  if (found < _string.cend())
+  // parsed in place; the library parser is the fallback for the forms 'from_chars' does not take (a leading plus,
+  // a leading space), so what was accepted before is accepted still
+  const char* first = std::to_address(_scanLocation);
+  const char* last = std::to_address(found);
+  _scanLocation = found;
+  // into a local: from_chars writes what it read of a token it then turns out not to take whole
+  int parsed{};
+  if (const std::from_chars_result result = std::from_chars(first, last, parsed);
+      result.ec == std::errc{} && result.ptr == last)
   {
-    // std::string into = std::string(_scanLocation, found - _scanLocation);
-    std::string into = std::string(_scanLocation, found);
-    _scanLocation = found;
-    bool success = false;
-    // value = into.toInt(&success);
-    try
-    {
-      value = std::stoi(into);
-    }
-    catch ([[maybe_unused]] std::invalid_argument const& e)
-    {
-      return false;
-    }
-    catch ([[maybe_unused]] std::out_of_range const& e)
-    {
-      return false;
-    }
-    return success;
+    value = parsed;
+    return true;
   }
-  _scanLocation = _string.cend();
-  return false;
+  // the whole token or nothing: the library parser stops at the first character it cannot read ('3.5' scanned as
+  // the integer 3, '3abc' as 3), and a token that is not a number is left to be scanned as something else
+  std::string into = std::string(first, last);
+  const auto refuse = [&]
+  {
+    _scanLocation = std::next(_string.cbegin(), first - std::to_address(_string.cbegin()));
+    return false;
+  };
+  try
+  {
+    std::size_t used = 0;
+    const int converted = std::stoi(into, &used);
+    if (into.find_first_not_of(" \t\n\r\f\v", used) != std::string::npos) return refuse();
+    value = converted;
+  }
+  catch ([[maybe_unused]] std::invalid_argument const& e)
+  {
+    return refuse();
+  }
+  catch ([[maybe_unused]] std::out_of_range const& e)
+  {
+    return refuse();
+  }
+  return true;
 }

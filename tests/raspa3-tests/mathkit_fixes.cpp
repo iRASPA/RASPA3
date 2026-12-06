@@ -1,0 +1,602 @@
+#include <gtest/gtest.h>
+
+import std;
+
+import bool3;
+import double3;
+import float3;
+import double4;
+import float4;
+import double3x3;
+import double4x4;
+import int3x3;
+import matrix;
+import simd_quatd;
+import ring;
+import ringmatrix;
+import cubic;
+import randomnumbers;
+import marching_cubes;
+import special_functions;
+import entity_hessian_layout;
+
+TEST(MATHKIT_FIXES, normalise_divides_by_the_four_dimensional_length)
+{
+  double4 d(1.0, 2.0, 2.0, 4.0);
+  d.normalise();
+  EXPECT_NEAR(d.x * d.x + d.y * d.y + d.z * d.z + d.w * d.w, 1.0, 1e-12);
+  EXPECT_NEAR(d.x, 0.2, 1e-12);
+
+  float4 f(1.0f, 2.0f, 2.0f, 4.0f);
+  f.normalise();
+  EXPECT_NEAR(f.x * f.x + f.y * f.y + f.z * f.z + f.w * f.w, 1.0f, 1e-6f);
+}
+
+TEST(MATHKIT_FIXES, float4_subtraction_subtracts_every_component)
+{
+  float4 a(5.0f, 6.0f, 7.0f, 8.0f);
+  a -= float4(1.0f, 2.0f, 3.0f, 4.0f);
+  EXPECT_EQ(a.w, 4.0f);
+  EXPECT_EQ(a.x, 4.0f);
+}
+
+TEST(MATHKIT_FIXES, double4x4_transpose_swaps_every_element)
+{
+  double4x4 m(11.0, 21.0, 31.0, 41.0, 12.0, 22.0, 32.0, 42.0, 13.0, 23.0, 33.0, 43.0, 14.0, 24.0, 34.0, 44.0);
+  const double4x4 t = m.transpose();
+  EXPECT_EQ(t.m32, 23.0);
+  EXPECT_EQ(t.m23, 32.0);
+  EXPECT_EQ(t.m42, 24.0);
+  EXPECT_EQ(t.m24, 42.0);
+}
+
+TEST(MATHKIT_FIXES, symmetric_eigen_system_pairs_each_eigenvalue_with_its_eigenvector)
+{
+  double3x3 tensor(double3(4.0, 1.0, 0.5), double3(1.0, 3.0, 0.2), double3(0.5, 0.2, 1.0));
+  double3 eigenvalues{};
+  double3x3 eigenvectors{};
+  double3x3 copy = tensor;
+  copy.EigenSystemSymmetric(eigenvalues, eigenvectors);
+
+  EXPECT_NEAR(eigenvectors.determinant(), 1.0, 1e-12);
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    const double3 v = eigenvectors[i];
+    const double3 Av = tensor * v;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+      EXPECT_NEAR(Av[axis], eigenvalues[i] * v[axis], 1e-10) << "eigenpair " << i;
+    }
+  }
+}
+
+TEST(MATHKIT_FIXES, euler_angles_return_the_attitude_angle)
+{
+  // a rotation by 0.6 about z: the attitude (second) angle is 0.6
+  const double angle = 0.6;
+  simd_quatd q(0.0, 0.0, std::sin(0.5 * angle), std::cos(0.5 * angle));
+  EXPECT_NEAR(q.EulerAngles().y, angle, 1e-12);
+}
+
+TEST(MATHKIT_FIXES, zero_vector_and_zero_quaternion_normalize_to_zero_instead_of_nan)
+{
+  const double3 v = double3::normalize(double3(0.0, 0.0, 0.0));
+  EXPECT_EQ(v.x, 0.0);
+  EXPECT_EQ(v.y, 0.0);
+  EXPECT_EQ(v.z, 0.0);
+  const double3 unit = double3::normalize(double3(0.0, 3.0, 4.0));
+  EXPECT_NEAR(unit.y, 0.6, 1e-15);
+  EXPECT_NEAR(unit.z, 0.8, 1e-15);
+
+  const simd_quatd q = simd_quatd(0.0, 0.0, 0.0, 0.0).normalized();
+  for (std::size_t i = 0; i < 4; ++i) EXPECT_EQ(q.v[i], 0.0) << "component " << i;
+  const simd_quatd u = simd_quatd(0.0, 3.0, 0.0, 4.0).normalized();
+  EXPECT_NEAR(u.iy, 0.6, 1e-15);
+  EXPECT_NEAR(u.r, 0.8, 1e-15);
+
+  // the Euler angles of the zero quaternion were asin(0 / 0)
+  const double3 angles = simd_quatd().EulerAngles();
+  EXPECT_EQ(angles.x, 0.0);
+  EXPECT_EQ(angles.y, 0.0);
+  EXPECT_EQ(angles.z, 0.0);
+}
+
+TEST(MATHKIT_FIXES, quaternion_inverse_of_a_non_unit_quaternion_gives_the_identity_product)
+{
+  // the inverse used to be the conjugate, which is the inverse only for a unit quaternion
+  const simd_quatd q(1.0, -2.0, 3.0, 4.0);
+  for (const simd_quatd& product : {q * q.inverse(), q.inverse() * q})
+  {
+    EXPECT_NEAR(product.ix, 0.0, 1e-14);
+    EXPECT_NEAR(product.iy, 0.0, 1e-14);
+    EXPECT_NEAR(product.iz, 0.0, 1e-14);
+    EXPECT_NEAR(product.r, 1.0, 1e-14);
+  }
+  // a unit quaternion keeps its conjugate as inverse
+  const simd_quatd unit = q.normalized();
+  const simd_quatd inverse = unit.inverse();
+  EXPECT_NEAR(inverse.ix, -unit.ix, 1e-15);
+  EXPECT_NEAR(inverse.iy, -unit.iy, 1e-15);
+  EXPECT_NEAR(inverse.iz, -unit.iz, 1e-15);
+  EXPECT_NEAR(inverse.r, unit.r, 1e-15);
+}
+
+TEST(MATHKIT_FIXES, member_and_static_fract_agree_bit_for_bit)
+{
+  // the member delegates to the static form; both land in [0, 1) for values near integers and half-integers
+  for (int k = -50; k <= 50; ++k)
+  {
+    for (double offset : {0.0, 1e-17, -1e-17, 1e-12, -1e-12, 0.25, 0.5, 0.5 + 1e-16, 0.5 - 1e-16, 0.75, 0.999999})
+    {
+      const double3 v(k + offset, -(k + offset) * 1e3, (k + offset) * 1e-3);
+      const double3 member = v.fract();
+      const double3 fixed = double3::fract(v);
+      EXPECT_EQ(member.x, fixed.x) << v.x;
+      EXPECT_EQ(member.y, fixed.y) << v.y;
+      EXPECT_EQ(member.z, fixed.z) << v.z;
+      for (double f : {member.x, member.y, member.z})
+      {
+        EXPECT_GE(f, 0.0) << v.x;
+        EXPECT_LT(f, 1.0) << v.x;
+      }
+    }
+  }
+  EXPECT_EQ(double3(-0.25, -5e-17, 3.0).fract(), double3(0.75, 0.0, 0.0));
+
+  const float3 f = float3(-0.25f, -1e-9f, 3.75f).fract();
+  EXPECT_EQ(f.x, 0.75f);
+  EXPECT_EQ(f.y, 0.0f);
+  EXPECT_EQ(f.z, 0.75f);
+}
+
+TEST(MATHKIT_FIXES, cubic_returns_a_double_root_twice)
+{
+  // (x - 1)^2 (x + 2) = x^3 - 3x + 2: discriminant exactly zero
+  double coefficients[4] = {2.0, -3.0, 0.0, 1.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(coefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0], -2.0, 1e-12);
+  EXPECT_NEAR(roots[1], 1.0, 1e-12);
+  EXPECT_NEAR(roots[2], 1.0, 1e-12);
+}
+
+TEST(MATHKIT_FIXES, cubic_newton_step_leaves_a_double_root_in_place)
+{
+  // (x - 5)^2 (x - 2) = x^3 - 12x^2 + 45x - 50: the trigonometric form lands a few ulps from the double root,
+  // where the derivative is rounding noise; the Newton step used to jump that root from 5 to 7
+  double coefficients[4] = {-50.0, 45.0, -12.0, 1.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(coefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0], 2.0, 1e-12);
+  EXPECT_NEAR(roots[1], 5.0, 1e-12);
+  EXPECT_NEAR(roots[2], 5.0, 1e-12);
+  EXPECT_LE(roots[0], roots[1]);
+  EXPECT_LE(roots[1], roots[2]);
+}
+
+TEST(MATHKIT_FIXES, cubic_finds_a_double_root_whose_discriminant_rounds_positive)
+{
+  // (x - 3)^2 (x + 1) = x^3 - 5x^2 + 3x + 9: A[2] / 3 rounds, the discriminant comes out +1e-14 and the
+  // solver used to return the single root -1
+  double coefficients[4] = {9.0, 3.0, -5.0, 1.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(coefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0], -1.0, 1e-12);
+  EXPECT_NEAR(roots[1], 3.0, 1e-12);
+  EXPECT_NEAR(roots[2], 3.0, 1e-12);
+}
+
+TEST(MATHKIT_FIXES, cubic_returns_a_triple_root_three_times)
+{
+  // (x - 1)^3 and (3x - 1)^3, the latter with non-dyadic root and rounded intermediates
+  double dyadic[4] = {-1.0, 3.0, -3.0, 1.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(dyadic, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  for (std::size_t i = 0; i < 3; ++i) EXPECT_DOUBLE_EQ(roots[i], 1.0) << "root " << i;
+
+  double nonDyadic[4] = {-1.0, 9.0, -27.0, 27.0};
+  cubic(nonDyadic, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  for (std::size_t i = 0; i < 3; ++i) EXPECT_NEAR(roots[i], 1.0 / 3.0, 1e-15) << "root " << i;
+}
+
+TEST(MATHKIT_FIXES, cubic_keeps_three_distinct_and_single_real_roots)
+{
+  // (x + 2)(x - 1)(x - 4) = x^3 - 3x^2 - 6x + 8
+  double distinct[4] = {8.0, -6.0, -3.0, 1.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(distinct, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 3);
+  EXPECT_NEAR(roots[0], -2.0, 1e-12);
+  EXPECT_NEAR(roots[1], 1.0, 1e-12);
+  EXPECT_NEAR(roots[2], 4.0, 1e-12);
+
+  // (x - 2)(x^2 + 1) = x^3 - 2x^2 + x - 2: one real root
+  double single[4] = {-2.0, 1.0, -2.0, 1.0};
+  cubic(single, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NEAR(roots[0], 2.0, 1e-12);
+}
+
+TEST(MATHKIT_FIXES, random_vector_on_cone_redraws_a_direction_parallel_to_the_axis)
+{
+  // the axis is the unit vector the seeded generator draws first, so the sampler's first draw is exactly
+  // (anti)parallel to it and its perpendicular component vanishes; it used to return +-axis
+  for (const double sign : {1.0, -1.0})
+  {
+    RandomNumber draw(7);
+    const double3 axis = sign * draw.randomVectorOnUnitSphere();
+    RandomNumber random(7);
+    const double angle = 0.4;
+    const double3 w = random.randomVectorOnCone(axis, angle);
+    EXPECT_NEAR(double3::angle(axis, w), angle, 1e-10) << "sign " << sign;
+    EXPECT_NEAR(w.length(), 1.0, 1e-12) << "sign " << sign;
+  }
+}
+
+TEST(MATHKIT_FIXES, marching_cubes_degenerate_interior_test_keeps_the_vertices_finite)
+{
+  // a single cube with opposite corners 0 and 6 positive (case 4) whose interior-test quadratic has a == b == 0,
+  // so the stationary point -b / (2a) is NaN; the components stay separated: two triangles
+  MarchingCubes cubes(2, 2, 2);
+  cubes.init_all();
+  const double corner[8] = {1.0, -1.0, -1.0, -3.0, -1.0, -3.0, 1.0, -1.0};
+  for (std::size_t p = 0; p < 8; ++p)
+  {
+    cubes.set_data(corner[p], (p ^ (p >> 1)) & 1, (p >> 1) & 1, p >> 2);
+  }
+  cubes.run(0.0);
+  EXPECT_EQ(cubes.ntrigs(), 2uz);
+  ASSERT_GT(cubes.nverts(), 0uz);
+  for (std::size_t v = 0; v < cubes.nverts(); ++v)
+  {
+    const Vertex& vertex = cubes.vertices()[v];
+    EXPECT_TRUE(std::isfinite(vertex.x) && std::isfinite(vertex.y) && std::isfinite(vertex.z)) << "vertex " << v;
+    EXPECT_TRUE(std::isfinite(vertex.nx) && std::isfinite(vertex.ny) && std::isfinite(vertex.nz)) << "vertex " << v;
+  }
+}
+
+TEST(MATHKIT_FIXES, marching_cubes_periodic_single_plane_has_a_finite_gradient)
+{
+  // a periodic grid of one plane along x: its gradient along x used to take a remainder modulo zero; the field
+  // changes sign along y, so the intersection pass evaluates gradients at every point of the plane
+  MarchingCubes cubes(1, 4, 4);
+  cubes.init_all();
+  cubes.set_periodic(true);
+  for (std::size_t k = 0; k < 4; ++k)
+    for (std::size_t j = 0; j < 4; ++j) cubes.set_data(static_cast<double>(j) - 1.5, 0, j, k);
+  cubes.run(0.0);
+  ASSERT_GT(cubes.nverts(), 0uz);
+  for (std::size_t v = 0; v < cubes.nverts(); ++v)
+  {
+    const Vertex& vertex = cubes.vertices()[v];
+    EXPECT_TRUE(std::isfinite(vertex.x) && std::isfinite(vertex.y) && std::isfinite(vertex.z)) << "vertex " << v;
+    EXPECT_TRUE(std::isfinite(vertex.nx) && std::isfinite(vertex.ny) && std::isfinite(vertex.nz)) << "vertex " << v;
+    EXPECT_NEAR(vertex.ny, 1.0, 1e-12) << "vertex " << v;
+  }
+}
+
+TEST(MATHKIT_FIXES, hypergeometric_series_sums_to_machine_precision)
+{
+  // 2F1(1, 1; 2; x) = -log(1 - x) / x: the old absolute tolerance of 1e-3 stopped after a few terms
+  EXPECT_NEAR(hypergeometric(1.0, 1.0, 2.0, 0.3), -std::log(0.7) / 0.3, 1e-14);
+  // a first term below 1e-3 with a slowly decaying tail: (1 - x)^(-a) with a = 0.001, x = 0.9
+  EXPECT_NEAR(hypergeometric(0.001, 1.0, 1.0, 0.9), std::pow(0.1, -0.001), 1e-14);
+  // terminating series: 2F1(-2, 1; 1; x) = (1 - x)^2
+  EXPECT_NEAR(hypergeometric(-2.0, 1.0, 1.0, 0.4), 0.36, 1e-15);
+  EXPECT_EQ(hypergeometric(0.0, 5.0, 2.0, 0.9), 1.0);
+}
+
+TEST(MATHKIT_FIXES, hypergeometric_2F1_at_unit_argument_follows_gauss)
+{
+  // Gauss: Gamma(c) Gamma(c-a-b) / (Gamma(c-a) Gamma(c-b)) for c - a - b > 0; the recurrence divided by z - 1
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 3.0, 1.0), 2.0, 1e-14);
+  EXPECT_NEAR(hypergeometric2F1(0.5, 0.5, 2.0, 1.0), 4.0 / std::numbers::pi, 1e-14);
+  // terminating series are finite for any c - a - b: 2F1(-1, 3; 2; z) = 1 - 1.5 z and 2F1(-2, 1; 1; z) = (1 - z)^2
+  EXPECT_NEAR(hypergeometric2F1(-1.0, 3.0, 2.0, 1.0), -0.5, 1e-15);
+  EXPECT_EQ(hypergeometric2F1(-2.0, 1.0, 1.0, 1.0), 0.0);
+  // unbounded for c - a - b <= 0: -log(1 - z) / z and (1 - z)^(-1/2)
+  EXPECT_EQ(hypergeometric2F1(1.0, 1.0, 2.0, 1.0), std::numeric_limits<double>::infinity());
+  EXPECT_EQ(hypergeometric2F1(0.5, 0.5, 0.5, 1.0), std::numeric_limits<double>::infinity());
+  // the recurrence itself, below and above the series switch at |z| = 1/2
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 2.0, 0.3), -std::log(0.7) / 0.3, 1e-14);
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 2.0, 0.75), -std::log(0.25) / 0.75, 1e-14);
+  EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 2.0, -3.0), std::log(4.0) / 3.0, 1e-14);
+}
+
+TEST(MATHKIT_FIXES, entity_hessian_layout_reports_its_row_major_properties)
+{
+  // the mapping lacked the LayoutMapping observers; row-major storage is unique, exhaustive and strided
+  using extents = std::dextents<std::size_t, 2>;
+  const layout_entity_hessian::mapping<extents> mapping(extents(3, 3));
+  EXPECT_EQ(mapping.required_span_size(), 9uz);
+  EXPECT_EQ(mapping(1, 2), 5uz);
+  EXPECT_TRUE(mapping.is_always_unique());
+  EXPECT_TRUE(mapping.is_always_exhaustive());
+  EXPECT_TRUE(mapping.is_always_strided());
+  EXPECT_TRUE(mapping.is_unique());
+  EXPECT_TRUE(mapping.is_exhaustive());
+  EXPECT_TRUE(mapping.is_strided());
+  EXPECT_EQ(mapping.stride(0), 3uz);
+  EXPECT_EQ(mapping.stride(1), 1uz);
+  static_assert(std::is_same_v<layout_entity_hessian::mapping<extents>::layout_type, layout_entity_hessian>);
+
+  std::vector<double> storage(mapping.required_span_size());
+  std::mdspan<double, extents, layout_entity_hessian> hessian(storage.data(), extents(3, 3));
+  hessian[2, 1] = 7.0;
+  EXPECT_EQ(storage[7], 7.0);
+  EXPECT_EQ((hessian[1, 2]), 0.0);
+}
+
+TEST(MATHKIT_FIXES, int3x3_from_a_value_is_diagonal)
+{
+  const int3x3 m(5);
+  for (std::size_t i = 0; i < 9; ++i) EXPECT_EQ(m.m[i], (i % 4 == 0) ? 5 : 0) << "element " << i;
+}
+
+TEST(MATHKIT_FIXES, hermite_and_smith_normal_forms_transform_the_matrix)
+{
+  // a rank-deficient (rank one) and a full-rank matrix with more rows than the rank or equal to it
+  for (const RingMatrix& input : {RingMatrix(3, 2, {{2, 4}, {1, 2}, {3, 6}}), RingMatrix(2, 2, {{2, 1}, {1, 3}}),
+                                  RingMatrix(3, 3, {{2, 0, 1}, {4, 1, 3}, {6, 1, 4}})})
+  {
+    RingMatrix A = input;
+    const auto [T, H, rankProfile] = A.HermiteNormalForm();
+    const RingMatrix TA = T * input;
+    for (std::size_t i = 0; i < input.rows(); ++i)
+    {
+      for (std::size_t j = 0; j < input.columns(); ++j)
+      {
+        EXPECT_EQ(TA(i, j), H(i, j)) << "Hermite: T A != H at " << i << " " << j;
+      }
+    }
+
+    RingMatrix B = input;
+    const auto [U, V, S] = B.SmithNormalForm();
+    const RingMatrix UAV = U * input * V;
+    for (std::size_t i = 0; i < input.rows(); ++i)
+    {
+      for (std::size_t j = 0; j < input.columns(); ++j)
+      {
+        EXPECT_EQ(UAV(i, j), S(i, j)) << "Smith: U A V != S at " << i << " " << j;
+        if (i != j) EXPECT_EQ(S(i, j), 0) << "Smith form not diagonal at " << i << " " << j;
+      }
+    }
+  }
+}
+
+TEST(MATHKIT_FIXES, random_ring_matrix_spans_both_signs)
+{
+  std::srand(7);
+  const RingMatrix m = RingMatrix::createRandomRingMatrix(20, 20, 3);
+  bool negative = false;
+  bool positive = false;
+  for (std::size_t i = 0; i < m.rows(); ++i)
+  {
+    for (std::size_t j = 0; j < m.columns(); ++j)
+    {
+      EXPECT_GE(m(i, j), -3);
+      EXPECT_LE(m(i, j), 3);
+      negative = negative || m(i, j) < 0;
+      positive = positive || m(i, j) > 0;
+    }
+  }
+  EXPECT_TRUE(negative);
+  EXPECT_TRUE(positive);
+}
+
+TEST(MATHKIT_FIXES, smith_normal_form_of_random_matrices)
+{
+  std::srand(11);
+  for (std::size_t trial = 0; trial < 50; ++trial)
+  {
+    const RingMatrix input = RingMatrix::createRandomRingMatrix(3, 3, 4);
+    RingMatrix B = input;
+    const auto [U, V, S] = B.SmithNormalForm();
+    const RingMatrix UAV = U * input * V;
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+      for (std::size_t j = 0; j < 3; ++j)
+      {
+        EXPECT_EQ(UAV(i, j), S(i, j)) << "trial " << trial << ": U A V != S at " << i << " " << j;
+        if (i != j) EXPECT_EQ(S(i, j), 0) << "trial " << trial << ": Smith form not diagonal at " << i << " " << j;
+      }
+    }
+  }
+}
+
+TEST(MATHKIT_FIXES, ring_floor_division_and_modulo_round_down_and_accept_a_zero_divisor)
+{
+  EXPECT_EQ(Ring::floorDivision(7, 2), 3);
+  EXPECT_EQ(Ring::floorDivision(-7, 2), -4);
+  EXPECT_EQ(Ring::floorDivision(7, -2), -4);
+  EXPECT_EQ(Ring::floorDivision(-7, -2), 3);
+  EXPECT_EQ(Ring::floorDivision(-8, 2), -4);
+  EXPECT_EQ(Ring::modulo(7, 2), 1);
+  EXPECT_EQ(Ring::modulo(-7, 2), 1);
+  EXPECT_EQ(Ring::modulo(7, -2), -1);
+  EXPECT_EQ(Ring::modulo(-7, -2), -1);
+  EXPECT_EQ(Ring::modulo(-8, 2), 0);
+
+  // a zero divisor used to cast an infinite double to int; it gives 0, as divisionModulo does
+  EXPECT_EQ(Ring::floorDivision(5, 0), 0);
+  EXPECT_EQ(Ring::modulo(5, 0), 0);
+  EXPECT_EQ(Ring::divisionModulo(5, 0), std::make_pair(0, 0));
+}
+
+TEST(MATHKIT_FIXES, ring_matrix_from_nested_data_drops_entries_beyond_its_size)
+{
+  // an extra column in the last row, and an extra row, used to index past the storage
+  const RingMatrix extraColumn(2, 2, {{1, 2}, {3, 4, 5}});
+  EXPECT_EQ(extraColumn, RingMatrix(2, 2, {{1, 2}, {3, 4}}));
+  const RingMatrix extraRow(2, 2, {{1, 2}, {3, 4}, {5, 6}});
+  EXPECT_EQ(extraRow, RingMatrix(2, 2, {{1, 2}, {3, 4}}));
+}
+
+TEST(MATHKIT_FIXES, hermite_and_smith_normal_forms_of_large_entries_keep_the_rank)
+{
+  // 65536 * 65536 wraps to 0 in int, so the rank test of the second column used to see a dependent column
+  const RingMatrix input(2, 2, {{65536, 0}, {0, 65536}});
+  RingMatrix A = input;
+  const auto [T, H, rankProfile] = A.HermiteNormalForm();
+  EXPECT_EQ(rankProfile, (std::vector<std::size_t>{0, 1}));
+  EXPECT_EQ(T * input, H);
+  EXPECT_EQ(H, input);
+
+  RingMatrix B = input;
+  const auto [U, V, D] = B.SmithNormalForm();
+  EXPECT_EQ(U * input * V, D);
+  EXPECT_EQ(D, input);
+}
+
+TEST(MATHKIT_FIXES, matrix_products_refuse_mismatched_shapes)
+{
+  // a 2 x 3 times a 2 x 2 used to read the right factor past its storage
+  const Matrix wide(2, 3, 1.0);
+  const Matrix square(2, 2, 1.0);
+  const RingMatrix ringWide(2, 3, 1);
+  const RingMatrix ringSquare(2, 2, 1);
+  EXPECT_THROW(wide * square, std::invalid_argument);
+  EXPECT_THROW(ringWide * ringSquare, std::invalid_argument);
+  EXPECT_THROW(ringWide * square, std::invalid_argument);
+  EXPECT_THROW(wide * ringSquare, std::invalid_argument);
+
+  // matching shapes multiply: a 2 x 3 of ones times a 3 x 2 of twos is a 2 x 2 of sixes
+  const Matrix tall(3, 2, 2.0);
+  const RingMatrix ringTall(3, 2, 2);
+  for (const Matrix& product : {wide * tall, ringWide * tall, wide * ringTall})
+  {
+    ASSERT_EQ(product.rows(), 2uz);
+    ASSERT_EQ(product.columns(), 2uz);
+    for (std::size_t i = 0; i < 2; ++i)
+      for (std::size_t j = 0; j < 2; ++j) EXPECT_EQ(product(i, j), 6.0) << i << " " << j;
+  }
+  EXPECT_EQ(ringWide * ringTall, RingMatrix(2, 2, 6));
+}
+
+TEST(MATHKIT_FIXES, bool3_indices_are_its_components)
+{
+  const bool3 flags(true, false, true);
+  EXPECT_TRUE(flags[0]);
+  EXPECT_FALSE(flags[1]);
+  EXPECT_TRUE(flags[2]);
+  const bool3 cleared;
+  EXPECT_FALSE(cleared.x || cleared.y || cleared.z);
+  EXPECT_EQ(sizeof(bool3), 3uz);
+}
+
+TEST(MATHKIT_FIXES, matrix_inverse_inverts_and_refuses_singular_and_non_square_matrices)
+{
+  Matrix a(3, 3, 0.0);
+  const double values[3][3] = {{4.0, 1.0, 2.0}, {1.0, 3.0, 0.5}, {2.0, 0.5, 5.0}};
+  for (std::size_t i = 0; i < 3; ++i)
+    for (std::size_t j = 0; j < 3; ++j) a(i, j) = values[i][j];
+  Matrix inverse = a;
+  ASSERT_TRUE(inverse.inverse());
+  const Matrix product = a * inverse;
+  for (std::size_t i = 0; i < 3; ++i)
+    for (std::size_t j = 0; j < 3; ++j) EXPECT_NEAR(product(i, j), i == j ? 1.0 : 0.0, 1e-12);
+
+  Matrix singular(2, 2, 1.0);
+  EXPECT_FALSE(singular.inverse());
+
+  Matrix nonSquare(2, 3, 1.0);
+  EXPECT_FALSE(nonSquare.inverse());
+}
+
+TEST(MATHKIT_FIXES, cubic_linear_and_repeated_quadratic_roots)
+{
+  // 2 + 4 x = 0
+  double linear[4] = {2.0, 4.0, 0.0, 0.0};
+  double roots[3] = {0.0, 0.0, 0.0};
+  int numberOfRoots = 0;
+  cubic(linear, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_DOUBLE_EQ(roots[0], -0.5);
+
+  // x^2 - 2 x + 1 = 0: the repeated root 1
+  double quadratic[4] = {1.0, -2.0, 1.0, 0.0};
+  cubic(quadratic, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 2);
+  EXPECT_DOUBLE_EQ(roots[0], 1.0);
+  EXPECT_DOUBLE_EQ(roots[1], 1.0);
+}
+
+// The categorical draw never picks a category without weight (a trailing zero-weight move was picked whenever the
+// draw exceeded the rounded sum of the normalised weights), and weights without a positive sum have no
+// distribution: they used to fill the table with NaN and hand std::upper_bound an unordered range.
+TEST(MATHKIT_FIXES, categorical_distribution_skips_zero_weights_and_refuses_an_empty_total)
+{
+  RandomNumber random(std::size_t{17});
+  const std::array<double, 9> weights{0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0};
+  std::array<std::size_t, 9> counts{};
+  for (std::size_t draw = 0; draw != 200000; ++draw) ++counts[random.categoricalDistribution(weights)];
+  for (std::size_t i = 0; i != weights.size(); ++i)
+  {
+    if (weights[i] == 0.0)
+      EXPECT_EQ(counts[i], 0uz) << "category " << i;
+    else
+      EXPECT_NEAR(static_cast<double>(counts[i]) / 200000.0, 1.0 / 6.0, 0.01) << "category " << i;
+  }
+
+  const std::array<double, 3> none{0.0, 0.0, 0.0};
+  EXPECT_THROW(static_cast<void>(random.categoricalDistribution(none)), std::invalid_argument);
+  EXPECT_THROW(static_cast<void>(random.categoricalDistribution(std::span<const double>{})), std::invalid_argument);
+}
+
+// Products and sums of entries are formed in 64 bits and refused when they leave the int range: they wrapped
+// silently before, giving a wrong matrix.
+TEST(MATHKIT_FIXES, ring_matrix_products_refuse_to_overflow)
+{
+  const RingMatrix large(1, 1, {{70000}});
+  EXPECT_THROW(static_cast<void>(large * large), std::overflow_error);
+  const RingMatrix fits(1, 1, {{40000}});
+  EXPECT_EQ((fits * fits)(0, 0), 1600000000);
+}
+
+// A shifted cubic (x - x0)((x - x0)^2 + delta) with a tiny delta > 0 has a single real root: the near-zero
+// discriminant took the double-root branch and its sqrt(-p) of a positive p (three NaN roots).
+TEST(MATHKIT_FIXES, cubic_with_a_tiny_positive_p_has_one_real_root)
+{
+  const double delta = 1.0e-12;
+  double coefficients[4] = {1.0 / 27.0 + delta / 3.0, 1.0 / 3.0 + delta, 1.0, 1.0};
+  double roots[3]{};
+  int numberOfRoots{};
+  cubic(coefficients, roots, &numberOfRoots);
+  ASSERT_EQ(numberOfRoots, 1);
+  EXPECT_NE(std::to_string(roots[0]), std::to_string(std::numeric_limits<double>::quiet_NaN()));
+  // a near-triple root is determined to about the cube root of the rounding of the coefficients
+  EXPECT_NEAR(roots[0], -1.0 / 3.0, 1e-5);
+  const double x = roots[0];
+  EXPECT_LT(std::abs(coefficients[0] + x * (coefficients[1] + x * (coefficients[2] + x * coefficients[3]))), 1e-15);
+}
+
+// 2F1 for |z| > 1/2 through Pfaff's transformation and the connection formula in 1 - z: Gosper's recurrence diverged
+// for 2 sqrt(2) - 2 < z < 1 and z <= -4 (NaN at 2F1(1, 1; 2; 0.99)).
+TEST(MATHKIT_FIXES, hypergeometric_2F1_converges_for_every_z_below_one)
+{
+  for (const double z : {0.6, 0.85, 0.9, 0.99, 0.999999, -0.7, -2.0, -4.0, -10.0, -1000.0})
+  {
+    // c - a - b = 0, 1 (logarithmic forms), -1 and non-integer
+    EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 2.0, z) / (-std::log(1.0 - z) / z), 1.0, 1e-12) << z;
+    EXPECT_NEAR(hypergeometric2F1(1.0, 1.0, 3.0, z) / (2.0 * (z + (1.0 - z) * std::log(1.0 - z)) / (z * z)), 1.0, 1e-12)
+        << z;
+    EXPECT_NEAR(hypergeometric2F1(1.0, 2.0, 2.0, z) * (1.0 - z), 1.0, 1e-12) << z;
+    EXPECT_NEAR(hypergeometric2F1(0.3, 1.7, 1.7, z) / std::pow(1.0 - z, -0.3), 1.0, 1e-12) << z;
+  }
+  // against the power series where it still converges
+  for (const double z : {0.55, 0.7, 0.85, -0.6, -0.9})
+  {
+    EXPECT_NEAR(hypergeometric2F1(0.3, -1.2, 2.9, z) / hypergeometric(0.3, -1.2, 2.9, z), 1.0, 1e-10) << z;
+    EXPECT_NEAR(hypergeometric2F1(1.5, 2.5, 2.0, z) / hypergeometric(1.5, 2.5, 2.0, z), 1.0, 1e-10) << z;
+  }
+}

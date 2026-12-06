@@ -40,7 +40,8 @@ export enum class TorsionType : std::size_t {
   MM3 = 12,
   FourierSeries = 13,
   FourierSeries2 = 14,
-  CVFFBlocked = 15
+  CVFFBlocked = 15,
+  Polynomial = 16
 };
 
 /**
@@ -56,7 +57,7 @@ export struct TorsionPotential
   std::array<std::size_t, 4> identifiers;  ///< Identifiers of the two particles forming the torsion.
   TorsionType type;                        ///< The type of torsion potential.
   std::array<double, maximumNumberOfTorsionParameters>
-      parameters;  ///< Parameters associated with the torsion potential.
+      parameters{};  ///< Parameters associated with the torsion potential.
 
   /**
    * \brief Default constructor for TorsionPotential.
@@ -94,7 +95,17 @@ export struct TorsionPotential
    *
    * A static vector indicating the number of parameters needed for each torsion type.
    */
-  static inline std::array<std::size_t, 16> numberOfTorsionParameters{1, 2, 2, 3, 6, 4, 5, 5, 3, 3, 3, 4, 3, 6, 6, 5};
+  static inline std::array<std::size_t, 17> numberOfTorsionParameters{1, 2, 2, 3, 6, 4, 5, 5, 3, 3, 3, 4, 3, 6, 6, 5,
+                                                                      6};
+
+  /**
+   * \brief Multiplies every parameter with units of energy by 'factor'.
+   *
+   * The potential energy is homogeneous of degree one in these parameters, so the energy, its
+   * derivatives and the CBMC sampling of the term are all scaled by the same factor (used by
+   * solute tempering, which scales the intramolecular Hamiltonian of one component).
+   */
+  void scaleEnergy(double factor);
 
   /**
    * \brief Mapping of torsion type strings to TorsionType enums.
@@ -118,7 +129,9 @@ export struct TorsionPotential
       {"OPLS", TorsionType::OPLS},
       {"MM3", TorsionType::MM3},
       {"FOURIER_SERIES", TorsionType::FourierSeries},
-      {"FOURIER_SERIES2", TorsionType::FourierSeries2}};
+      {"FOURIER_SERIES2", TorsionType::FourierSeries2},
+      {"POLYNOMIAL", TorsionType::Polynomial},
+      {"NHARMONIC", TorsionType::Polynomial}};
 
   double calculateEnergy(const double3 &posA, const double3 &posB, const double3 &posc, const double3 &posD) const;
 

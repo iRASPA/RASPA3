@@ -35,6 +35,19 @@ import units;
 
 namespace
 {
+// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
+// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
+// away with it.)
+[[maybe_unused]] bool isFiniteNumber(const double& value)
+{
+  std::uint64_t bits{};
+  std::memcpy(&bits, &value, sizeof(bits));
+  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
+}
+}  // namespace
+
+namespace
+{
 void clipCellStep(BakerStep& step, const MinimizationDofLayout& layout, const CellMinimizationLayout& cellLayout,
                   double maximumNorm)
 {
@@ -175,18 +188,34 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
   if (!system.framework.has_value() || system.framework->rigid) return false;
   const Framework& framework = *system.framework;
   if (framework.frameworkDefinitionName.empty()) return false;
+  // The reduction rebuilds the framework only: the molecules of a host-guest system would stay as they are, packed
+  // into the primitive cell, and the groups, fixed atoms and group ids of a mixed framework would be lost. Both keep
+  // the simulation cell.
+  if (!system.moleculeData.empty() || framework.isMixed()) return false;
 
   const SimulationBox& box = system.simulationBox;
   const std::span<const Atom> frameworkAtoms = system.spanOfFrameworkAtoms();
   if (frameworkAtoms.empty()) return false;
 
+  // The symmetry species is the pair (type, charge): atoms of one pseudo-atom type with distinct partial charges (as
+  // from REPEAT, DDEC or EQeq) are symmetry-inequivalent, and keying on the type alone merged them and gave all the
+  // charge of the first one.
+  struct Species
+  {
+    std::size_t type;
+    double charge;
+  };
+  std::vector<Species> species;
+  std::map<std::pair<std::size_t, std::int64_t>, std::size_t> speciesForTypeAndCharge;
   std::vector<std::tuple<double3, std::size_t, double>> atoms;
   atoms.reserve(frameworkAtoms.size());
-  std::unordered_map<std::size_t, double> chargeForType;
   for (const Atom& atom : frameworkAtoms)
   {
-    atoms.emplace_back(box.inverseCell * atom.position, static_cast<std::size_t>(atom.type), 1.0);
-    chargeForType.try_emplace(static_cast<std::size_t>(atom.type), atom.charge);
+    const std::size_t type = static_cast<std::size_t>(atom.type);
+    const std::int64_t chargeKey = std::llround(atom.charge * 1.0e6);
+    const auto [entry, inserted] = speciesForTypeAndCharge.try_emplace({type, chargeKey}, species.size());
+    if (inserted) species.push_back({type, atom.charge});
+    atoms.emplace_back(box.inverseCell * atom.position, entry->second, 1.0);
   }
 
   std::optional<SKSpaceGroup::FoundPrimitiveCellInfo> primitive =
@@ -198,11 +227,12 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
 
   std::vector<Atom> primitiveFractionalAtoms;
   primitiveFractionalAtoms.reserve(primitive->atoms.size());
-  for (const auto& [fractional, type, occupancy] : primitive->atoms)
+  for (const auto& [fractional, speciesIndex, occupancy] : primitive->atoms)
   {
-    const auto charge = chargeForType.find(type);
-    primitiveFractionalAtoms.emplace_back(fractional, charge != chargeForType.end() ? charge->second : 0.0, 1.0, 0,
-                                          static_cast<std::uint16_t>(type), 0, 0, static_cast<std::uint8_t>(true));
+    const Species& atomSpecies = species.at(speciesIndex);
+    primitiveFractionalAtoms.emplace_back(fractional, atomSpecies.charge, 1.0, 0,
+                                          static_cast<std::uint16_t>(atomSpecies.type), 0, 0,
+                                          static_cast<std::uint8_t>(true));
   }
 
   try
@@ -227,16 +257,45 @@ bool reduceSystemToPrimitiveFramework(System& system, double symmetryPrecision)
     primitiveFramework.intra14ChargeChargeScaling = framework.intra14ChargeChargeScaling;
     primitiveFramework.generateIntraMolecularPotentials(system.forceField);
 
+    // The bonded terms are found per pair of atoms, at the nearest image: an atom bonded to two images of one atom
+    // (or to its own image) has one bond there (or none), and the bends and torsions through it go the same way.
+    // In the simulation cell those are different atoms; in a primitive cell of a few atoms they are not, and the
+    // reduced framework was then a softer material than the one that was minimized. The reduction is only taken
+    // when it keeps every bonded term: as many per primitive cell as the simulation cell has.
+    {
+      const std::size_t numberOfPrimitiveAtoms = primitive->atoms.size();
+      if (frameworkAtoms.size() % numberOfPrimitiveAtoms != 0uz) return false;
+      const std::size_t numberOfCells = frameworkAtoms.size() / numberOfPrimitiveAtoms;
+      const Potentials::IntraMolecularPotentials& reduced = primitiveFramework.intraMolecularPotentials;
+      const Potentials::IntraMolecularPotentials& original = framework.intraMolecularPotentials;
+      if (reduced.bonds.size() * numberOfCells != original.bonds.size() ||
+          reduced.bends.size() * numberOfCells != original.bends.size() ||
+          reduced.torsions.size() * numberOfCells != original.torsions.size() ||
+          reduced.improperTorsions.size() * numberOfCells != original.improperTorsions.size())
+      {
+        return false;
+      }
+    }
+
     // Retarget the minimized system in place to the primitive cell. Keep the (finalized) van der Waals cutoff
     // so the force constants are computed at the same range; periodic-image replicas satisfy the minimum-image
     // convention on the small primitive cell. Only the real-space Coulomb cutoff is clamped to the primitive
     // half-box (Ewald is exact for any box at a half-box real-space cutoff).
-    system.forceField.cutOffFrameworkVDWAutomatic = false;
-    system.forceField.cutOffMoleculeVDWAutomatic = false;
     const double3 primitiveWidths = primitiveBox.perpendicularWidths();
     const double halfSmallestWidth =
         0.5 * std::min({primitiveWidths.x, primitiveWidths.y, primitiveWidths.z}) - std::numeric_limits<double>::epsilon();
+    // A shorter Coulomb cutoff leaves the Hamiltonian as it is only for Ewald with automatic parameters, which are
+    // re-derived for the primitive box below: an explicit alpha would lose accuracy at the shorter cutoff, and the
+    // Wolf, DSF and shifted methods are a different potential at another cutoff. Those keep the simulation cell.
+    if (system.forceField.useCharge && halfSmallestWidth < system.forceField.cutOffCoulomb &&
+        !(system.forceField.chargeMethod == ForceField::ChargeMethod::Ewald && system.forceField.automaticEwald))
+    {
+      return false;
+    }
+    system.forceField.cutOffFrameworkVDWAutomatic = false;
+    system.forceField.cutOffMoleculeVDWAutomatic = false;
     system.forceField.cutOffCoulomb = std::min(system.forceField.cutOffCoulomb, halfSmallestWidth);
+    system.forceField.initializeEwaldParameters(primitiveBox);
 
     system.rebuildForFramework(primitiveFramework, primitiveBox);
     system.framework->regenerateVanDerWaalsImageList(system.forceField, primitiveBox,
@@ -256,10 +315,10 @@ Minimization::Minimization(InputReader& inputReader)
       numberOfPreInitializationCycles(inputReader.numberOfPreInitializationCycles),
       numberOfInitializationCycles(inputReader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(inputReader.numberOfEquilibrationCycles),
-      printEvery(inputReader.printEvery),
+      printEvery(std::max(1uz, inputReader.printEvery)),
       writeBinaryRestartEvery(inputReader.writeBinaryRestartEvery),
-      rescaleWangLandauEvery(inputReader.rescaleWangLandauEvery),
-      optimizeMCMovesEvery(inputReader.optimizeMCMovesEvery),
+      rescaleWangLandauEvery(std::max(1uz, inputReader.rescaleWangLandauEvery)),
+      optimizeMCMovesEvery(std::max(1uz, inputReader.optimizeMCMovesEvery)),
       randomSeed(inputReader.randomSeed),
       random(RandomNumber(inputReader.randomSeed)),
       systems(std::move(inputReader.systems))
@@ -295,15 +354,50 @@ void Minimization::setup()
   for (std::size_t systemIndex = 0; systemIndex < systems.size(); ++systemIndex)
   {
     System& system = systems[systemIndex];
-    system.forceField.initializeAutomaticCutOff(system.simulationBox);
-    system.forceField.initializeEwaldParameters(system.simulationBox);
+    // A variable-cell minimization keeps the cut-offs and Ewald parameters of the starting cell while the cell
+    // changes (the energy surface stays one surface); on a resume they are those of the checkpoint, and deriving
+    // them again from the partly minimized cell changed the Hamiltonian in the middle of the minimization.
+    if (!resumedFromBinaryRestart)
+    {
+      system.forceField.initializeAutomaticCutOff(system.simulationBox);
+      system.forceField.initializeEwaldParameters(system.simulationBox);
+    }
+    else
+    {
+      // the tabulated erfc(alpha r)/r is not stored in a restart: built for the checkpointed alpha and cutoff
+      system.forceField.updateEwaldRealSpaceTable();
+    }
+    // The Monte Carlo stages before the minimization run the moves of MonteCarlo, which set up their fractional
+    // molecules as in MonteCarlo::setup (the state comes from the restart on a resume).
+    if (!resumedFromBinaryRestart)
+    {
+      system.setContainsTheFractionalMolecules(!(system.usesGibbsSwapCFCMC() && systemIndex != 0uz));
+      system.initializeGibbsSwapFractionalMoleculeGroupIds();
+      if (system.usesGibbsConventionalCFCMC())
+      {
+        system.initializeGibbsConventionalFractionalMolecules(systemIndex != 0uz);
+        system.precomputeTotalRigidEnergy();
+        system.runningEnergies = system.computeTotalEnergies();
+      }
+    }
+    // An external field read from a grid file exists only as the interpolation grid (there is no analytic form to
+    // fall back on), so it is built here as in MonteCarlo, also on a resume (grids are not stored in a restart). The
+    // framework grids are left out: the moves and the analytic derivatives of the minimizer then both use the exact
+    // pair energies.
+    {
+      std::ostringstream discarded;
+      std::ostream log(outputToFiles ? static_cast<std::streambuf*>(streams[systemIndex].rdbuf())
+                                     : static_cast<std::streambuf*>(discarded.rdbuf()));
+      system.createExternalFieldInterpolationGrid(log, systemIndex);
+    }
     // For cells smaller than twice the van der Waals cutoff a single minimum image is insufficient;
     // regenerate the framework van der Waals pair list with periodic-image replicas so the minimization
     // energy, gradient and Hessian (and the downstream phonon force constants) remain exact.
     if (system.framework.has_value() && !system.framework->rigid)
     {
       system.framework->regenerateVanDerWaalsImageList(system.forceField, system.simulationBox,
-                                                       system.forceField.cutOffFrameworkVDW);
+                                                       system.forceField.cutOffFrameworkVDW,
+                                                       system.spanOfFrameworkAtoms());
     }
     system.precomputeTotalRigidEnergy();
     if (outputToFiles && !resumedFromBinaryRestart)
@@ -336,6 +430,14 @@ void Minimization::performCycle()
       [](const System& system) { return system.numberOfMolecules(); });
   totalNumberOfComponents = systems.front().numerOfAdsorbateComponents();
 
+  // a step addresses the component of the two paired systems by one index: they must hold the same components
+  if (std::ranges::any_of(
+          systems, [&](const System& system) { return system.components.size() != systems.front().components.size(); }))
+  {
+    throw std::runtime_error(
+        "the systems of a Monte Carlo simulation must have the same components: a step pairs two systems and "
+        "addresses the component of both by one index\n");
+  }
   numberOfStepsPerCycle = std::max(totalNumberOfMolecules, 20uz) * totalNumberOfComponents;
 
   for (std::size_t j = 0uz; j != numberOfStepsPerCycle; j++)
@@ -343,6 +445,8 @@ void Minimization::performCycle()
     std::pair<std::size_t, std::size_t> selectedSystemPair = random.randomPairAdjacentIntegers(systems.size());
     System& selectedSystem = systems[selectedSystemPair.first];
     System& selectedSecondSystem = systems[selectedSystemPair.second];
+    // with a single system both references alias the same system: sample it once, not twice
+    const bool hasSecondSystem = &selectedSecondSystem != &selectedSystem;
 
     std::size_t selectedComponent = selectedSystem.randomComponent(random);
 
@@ -363,43 +467,55 @@ void Minimization::performCycle()
                                                  fractionalMoleculeSystem);
 
         selectedSystem.components[selectedComponent].lambdaGC.WangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample, selectedSystem.containsTheFractionalMolecule);
-        selectedSecondSystem.components[selectedComponent].lambdaGC.WangLandauIteration(
             PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample,
-            selectedSecondSystem.containsTheFractionalMolecule);
+            selectedSystem.lambdaWangLandauIsActive(selectedComponent));
+        if (hasSecondSystem)
+          selectedSecondSystem.components[selectedComponent].lambdaGC.WangLandauIteration(
+              PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample,
+              selectedSecondSystem.lambdaWangLandauIsActive(selectedComponent));
 
-        if (selectedSystem.usesGibbsConventionalCFCMC())
+        if (selectedSystem.components[selectedComponent].usesGibbsConventionalCFCMC())
         {
           selectedSystem.components[selectedComponent].lambdaGibbs.WangLandauIteration(
               PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample, true);
-          selectedSecondSystem.components[selectedComponent].lambdaGibbs.WangLandauIteration(
-              PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample, true);
+          if (hasSecondSystem)
+            selectedSecondSystem.components[selectedComponent].lambdaGibbs.WangLandauIteration(
+                PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample, true);
         }
 
         selectedSystem.pairSwapLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
-        selectedSecondSystem.pairSwapLambdaWangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
+        if (hasSecondSystem)
+          selectedSecondSystem.pairSwapLambdaWangLandauIteration(
+              PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
 
         selectedSystem.reactionLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
-        selectedSecondSystem.reactionLambdaWangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
+        if (hasSecondSystem)
+          selectedSecondSystem.reactionLambdaWangLandauIteration(
+              PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
         break;
       case SimulationStage::Run:
         break;
     }
 
-    selectedSystem.components[selectedComponent].lambdaGC.sampleOccupancy(selectedSystem.containsTheFractionalMolecule);
-    selectedSecondSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
-        selectedSecondSystem.containsTheFractionalMolecule);
-    if (selectedSystem.usesGibbsConventionalCFCMC())
+    selectedSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
+        selectedSystem.gcFractionalMoleculeIsActive(selectedComponent));
+    if (selectedSystem.components[selectedComponent].usesGibbsConventionalCFCMC())
     {
       selectedSystem.components[selectedComponent].lambdaGibbs.sampleOccupancy(true);
-      selectedSecondSystem.components[selectedComponent].lambdaGibbs.sampleOccupancy(true);
     }
     selectedSystem.pairSwapLambdaSampleOccupancy();
-    selectedSecondSystem.pairSwapLambdaSampleOccupancy();
     selectedSystem.reactionLambdaSampleOccupancy();
-    selectedSecondSystem.reactionLambdaSampleOccupancy();
+    if (hasSecondSystem)
+    {
+      selectedSecondSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
+          selectedSecondSystem.gcFractionalMoleculeIsActive(selectedComponent));
+      if (selectedSecondSystem.components[selectedComponent].usesGibbsConventionalCFCMC())
+      {
+        selectedSecondSystem.components[selectedComponent].lambdaGibbs.sampleOccupancy(true);
+      }
+      selectedSecondSystem.pairSwapLambdaSampleOccupancy();
+      selectedSecondSystem.reactionLambdaSampleOccupancy();
+    }
   }
 }
 
@@ -491,10 +607,9 @@ void Minimization::equilibrate()
     system.runningEnergies = system.computeTotalEnergies();
     for (Component& component : system.components)
     {
-      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize,
-                                             system.containsTheFractionalMolecule);
+      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize);
       component.lambdaGC.clear();
-      if (system.usesGibbsConventionalCFCMC())
+      if (component.usesGibbsConventionalCFCMC())
       {
         component.lambdaGibbs.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize,
                                                   true);
@@ -535,16 +650,15 @@ void Minimization::equilibrate()
       }
     }
 
-    if (currentCycle % rescaleWangLandauEvery == 0uz)
+    if ((currentCycle + 1uz) % rescaleWangLandauEvery == 0uz)
     {
       for (System& system : systems)
       {
         for (Component& component : system.components)
         {
           component.lambdaGC.WangLandauIteration(
-              PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors,
-              system.containsTheFractionalMolecule);
-          if (system.usesGibbsConventionalCFCMC())
+              PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+          if (component.usesGibbsConventionalCFCMC())
           {
             component.lambdaGibbs.WangLandauIteration(
                 PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors, true);
@@ -583,10 +697,21 @@ void Minimization::runPhase()
     const Framework* frameworkPtr = system.framework ? &*system.framework : nullptr;
     const CellMinimizationLayout cellLayout =
         makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType);
-    if (!cellLayout.empty() && system.hasExternalField)
+    // the derivative evaluation (and the force constants of the phonons) has no external-field term
+    if (system.hasExternalField)
     {
-      throw std::runtime_error("Variable-cell minimization does not support an external field");
+      throw std::runtime_error(
+          "Minimization does not support an external field: the derivative evaluation has no "
+          "external-field term");
     }
+    // nor cross-link or polymer-link terms: the linked atoms would be pushed apart by their full non-bonded repulsion
+    if (!system.crossLinks.empty() || !system.polymerLinks.empty())
+    {
+      throw std::runtime_error(
+          "Minimization does not support cross-links or polymer links: the derivative evaluation has no link "
+          "bonded terms or link exclusions");
+    }
+    if (options.computeElasticConstants) throwIfMixedFramework(system);
     const MinimizationDofLayout layout = buildMinimizationDofLayout(
         system.moleculeData, system.components, numberOfFrameworkAtoms, cellLayout.size(), frameworkPtr);
     // Seed the authoritative rigid-group state once (single Procrustes fit); afterwards
@@ -603,16 +728,31 @@ void Minimization::runPhase()
 
     DerivativeResults derivatives{.gradient = gradient, .hessian = hessian};
     const std::size_t startIteration = (systemIndex == startSystemIndex) ? resumeIteration : 0uz;
+    // The pair kernels of the molecules take one image of a pair, the nearest, which is every image inside the
+    // cutoff only while the cell is at least twice the cutoff across. The cutoffs are held while the cell is
+    // stepped, so a cell that shrinks can come to be narrower than that, and the pairs between half a width and
+    // the cutoff are then silently one image short. A run whose cell was wide enough is stopped when it is not.
+    const auto minimumImageHolds = [&]()
+    {
+      if (system.moleculeData.empty()) return true;
+      double reach = system.forceField.cutOffMoleculeVDW;
+      if (system.framework.has_value()) reach = std::max(reach, system.forceField.cutOffFrameworkVDW);
+      if (system.forceField.useCharge) reach = std::max(reach, system.forceField.cutOffCoulomb);
+      const double3 widths = system.simulationBox.perpendicularWidths();
+      return std::min({widths.x, widths.y, widths.z}) >= 2.0 * reach * (1.0 - 1.0e-12);
+    };
+    const bool minimumImageHeldAtStart = layout.numberOfCellDofs() != 0 && minimumImageHolds();
     for (std::size_t iteration = startIteration; iteration < options.maximumNumberOfSteps; ++iteration)
     {
       evaluateDerivatives(system, layout, capabilities, derivatives);
-      if (!std::isfinite(derivatives.energy))
+      if (!isFiniteNumber(derivatives.energy))
       {
         throw std::runtime_error(std::format("Minimization system {} produced a non-finite energy", systemIndex));
       }
-      bool negativeModeEscape = false;
       BakerStep step = computeBakerStep(hessian.positionPosition(), gradient, options);
-      negativeModeEscape = !cellLayout.empty() && useNegativeModeEscape(step, gradient, options);
+      // also for a fixed cell: at a symmetric saddle the gradient has no component along the negative mode, the
+      // rational-function step vanishes, and the minimization sat on the hilltop until the step limit
+      const bool negativeModeEscape = useNegativeModeEscape(step, gradient, options);
       clipCellStep(step, layout, cellLayout, options.maximumCellStepLength);
       if (iteration == 0)
       {
@@ -634,6 +774,13 @@ void Minimization::runPhase()
       {
         applyGeneralizedDisplacement(system, layout, step.displacement);
         step.stepNorm *= acceptedScale;
+      }
+      if (minimumImageHeldAtStart && !minimumImageHolds())
+      {
+        throw std::runtime_error(std::format(
+            "Minimization system {}: the cell has become narrower than twice the cutoff at step {}; the pairs of "
+            "the molecules are summed over one image only. Use more unit cells or a shorter cutoff.\n",
+            systemIndex, iteration));
       }
 
       if (iteration % std::max<std::size_t>(1, options.printEvery) == 0 || step.converged)
@@ -973,7 +1120,7 @@ void Minimization::writeBinaryRestartFile() noexcept
 void Minimization::checkpointIfDue(std::size_t currentCycle)
 {
   // periodic binary restart file
-  if (currentCycle % writeBinaryRestartEvery == 0uz)
+  if (writeBinaryRestartEvery != 0uz && currentCycle % writeBinaryRestartEvery == 0uz)
   {
     writeBinaryRestartFile();
   }

@@ -4,6 +4,8 @@ module mc_moves_gibbs_conventional_common;
 
 import std;
 
+import mc_moves_acceptance;
+
 import double3;
 import randomnumbers;
 import running_energy;
@@ -19,8 +21,7 @@ import interactions_ewald;
 import interactions_external_field;
 import mc_moves_move_types;
 import cbmc;
-import cbmc_chain_data;
-import cbmc_interactions;
+import intra_molecular_potentials;
 
 namespace
 {
@@ -39,78 +40,84 @@ class DualTMMCTrial
       : systemA_(systemA),
         systemB_(systemB),
         oldNA_(systemA.numberOfIntegerMoleculesPerComponent[selectedComponent]),
-        oldNB_(systemB.numberOfIntegerMoleculesPerComponent[selectedComponent])
+        oldNB_(systemB.numberOfIntegerMoleculesPerComponent[selectedComponent]),
+        selectedComponent_(selectedComponent)
   {
   }
 
+  // An attempt that exits before its acceptance probability is known (overlap, empty box) is a
+  // rejected transfer for the boxes whose macrostate it would have changed; a box whose fractional
+  // molecule only changes lambda records nothing (N is unchanged there).
   ~DualTMMCTrial()
   {
     if (!recorded_)
     {
-      systemA_.tmmc.updateMatrix(double3(0.0, 1.0, 0.0), oldNA_);
-      systemB_.tmmc.updateMatrix(double3(0.0, 1.0, 0.0), oldNB_);
+      if (systemA_.tmmcTracksIntegerSwap(selectedComponent_))
+        systemA_.tmmc.updateMatrix(transitionVector(0.0, deltaA_), oldNA_);
+      if (systemB_.tmmcTracksIntegerSwap(selectedComponent_))
+        systemB_.tmmc.updateMatrix(transitionVector(0.0, deltaB_), oldNB_);
     }
+  }
+
+  void setMacrostateDeltas(int deltaA, int deltaB)
+  {
+    deltaA_ = deltaA;
+    deltaB_ = deltaB;
   }
 
   bool transitionsAreInBounds(int deltaA, int deltaB) const
   {
-    return transitionIsInBounds(systemA_, oldNA_, deltaA) && transitionIsInBounds(systemB_, oldNB_, deltaB);
+    return transitionIsInBounds(systemA_, selectedComponent_, oldNA_, deltaA) &&
+           transitionIsInBounds(systemB_, selectedComponent_, oldNB_, deltaB);
   }
 
   double biasFactor(int deltaA, int deltaB) const
   {
-    return transitionBias(systemA_, oldNA_, deltaA) * transitionBias(systemB_, oldNB_, deltaB);
+    return transitionBias(systemA_, selectedComponent_, oldNA_, deltaA) *
+           transitionBias(systemB_, selectedComponent_, oldNB_, deltaB);
   }
 
   void record(double physicalAcceptance, int deltaA, int deltaB)
   {
-    systemA_.tmmc.updateMatrix(transitionVector(physicalAcceptance, deltaA), oldNA_);
-    systemB_.tmmc.updateMatrix(transitionVector(physicalAcceptance, deltaB), oldNB_);
+    if (systemA_.tmmcTracksIntegerSwap(selectedComponent_))
+      systemA_.tmmc.updateMatrix(transitionVector(physicalAcceptance, deltaA), oldNA_);
+    if (systemB_.tmmcTracksIntegerSwap(selectedComponent_))
+      systemB_.tmmc.updateMatrix(transitionVector(physicalAcceptance, deltaB), oldNB_);
     recorded_ = true;
   }
 
  private:
-  static bool transitionIsInBounds(const System& system, std::size_t oldN, int delta)
+  static bool transitionIsInBounds(const System& system, std::size_t componentId, std::size_t oldN, int delta)
   {
-    if (!system.tmmc.doTMMC || !system.tmmc.rejectOutOfBound || delta == 0) return true;
+    if (!system.tmmcTracksIntegerSwap(componentId) || !system.tmmc.rejectOutOfBound || delta == 0) return true;
     if (delta > 0) return oldN < system.tmmc.maxMacrostate;
     return oldN > 0 && oldN - 1 >= system.tmmc.minMacrostate;
   }
 
-  static double transitionBias(System& system, std::size_t oldN, int delta)
+  static double transitionBias(System& system, std::size_t componentId, std::size_t oldN, int delta)
   {
-    if (delta > 0) return system.tmmc.biasFactor(oldN + 1, oldN);
-    if (delta < 0) return system.tmmc.biasFactor(oldN - 1, oldN);
+    if (delta > 0) return system.tmmcIntegerSwapBiasFactor(componentId, oldN + 1, oldN);
+    if (delta < 0) return system.tmmcIntegerSwapBiasFactor(componentId, oldN - 1, oldN);
     return 1.0;
   }
 
+  // A pure lambda change leaves N unchanged and is not recorded (a zero vector is a no-op in updateMatrix).
   static double3 transitionVector(double physicalAcceptance, int delta)
   {
     if (delta > 0) return double3(0.0, 1.0 - physicalAcceptance, physicalAcceptance);
     if (delta < 0) return double3(physicalAcceptance, 1.0 - physicalAcceptance, 0.0);
-    return double3(0.0, 1.0, 0.0);
+    return double3(0.0, 0.0, 0.0);
   }
 
   System& systemA_;
   System& systemB_;
   std::size_t oldNA_;
   std::size_t oldNB_;
+  std::size_t selectedComponent_;
+  int deltaA_{0};
+  int deltaB_{0};
   bool recorded_{false};
 };
-
-std::size_t lambdaBinFromValue(const PropertyLambdaProbabilityHistogram& lambda, double lambdaValue)
-{
-  if (lambda.numberOfSamplePoints == 0)
-  {
-    return 0;
-  }
-  std::size_t bin = static_cast<std::size_t>(static_cast<double>(lambda.numberOfSamplePoints) * lambdaValue);
-  if (bin == lambda.numberOfSamplePoints)
-  {
-    --bin;
-  }
-  return bin;
-}
 
 void applyTargetScaling(std::span<Atom> atoms, GibbsMoveKind moveKind, double lambda)
 {
@@ -161,13 +168,17 @@ RunningEnergy probeTailEnergyDifference(
                                                                    system.spanOfFrameworkAtoms(), newAtoms, oldAtoms);
 }
 
+// Energy difference of replacing 'oldAtoms' by 'trialAtoms'. Like the tail counts, the Coulomb-scaled net charge the
+// Ewald net-charge correction expands around is threaded across the sequential sub-steps: the call uses the running
+// value and then advances it, so the next sub-step (which chains its structure factor on this one) starts from the
+// configuration after this change.
 std::optional<RunningEnergy> computeMoleculeEnergyDifference(
     System& system, std::vector<double>& tailEffectiveCounts,
-    std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts, std::span<const Atom> trialAtoms,
-    std::span<const Atom> oldAtoms)
+    std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts, double& runningNetCharge,
+    std::span<const Atom> trialAtoms, std::span<const Atom> oldAtoms)
 {
   std::optional<RunningEnergy> frameworkDifference = Interactions::computeFrameworkMoleculeEnergyDifference(
-      system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+      system.forceField, system.simulationBox, system.interpolationGrids, system.framework, system.frameworkCellList(),
       system.spanOfFrameworkAtoms(), trialAtoms, oldAtoms);
   if (!frameworkDifference.has_value())
   {
@@ -175,7 +186,7 @@ std::optional<RunningEnergy> computeMoleculeEnergyDifference(
   }
 
   std::optional<RunningEnergy> moleculeDifference = Interactions::computeInterMolecularEnergyDifference(
-      system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), trialAtoms, oldAtoms);
+      system.forceField, system.simulationBox, system.cellList(), system.spanOfMoleculeAtoms(), trialAtoms, oldAtoms);
   if (!moleculeDifference.has_value())
   {
     return std::nullopt;
@@ -183,7 +194,11 @@ std::optional<RunningEnergy> computeMoleculeEnergyDifference(
 
   RunningEnergy ewaldDifference = Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, trialAtoms, oldAtoms, system.netCharge);
+      system.simulationBox, system.components, trialAtoms, oldAtoms, runningNetCharge,
+      system.ewaldMoveChargeDerivative(oldAtoms));
+  // under 'omitInterInteractions' the handed-over charge is the framework's and stays fixed
+  if (!system.forceField.omitInterInteractions)
+    runningNetCharge += Interactions::scaledNetChargeDifference(trialAtoms, oldAtoms);
 
   RunningEnergy tailDifference =
       computeTailEnergyDifference(system, tailEffectiveCounts, tailGroupCounts, trialAtoms, oldAtoms);
@@ -222,16 +237,10 @@ void acceptInsertStep(System& system, std::size_t selectedComponent, std::size_t
 
   system.insertMolecule(selectedComponent, molecule, atoms);
 
-  // Re-fetch spans: insertMolecule may reallocate atom storage.
-  const std::size_t lastMoleculeId = system.numberOfMoleculesPerComponent[selectedComponent] - 1;
-  std::span<Atom> fractionalMoleculeAfterInsert = system.spanOfMolecule(selectedComponent, fractionalMoleculeIndex);
-  std::span<Atom> lastMolecule = system.spanOfMolecule(selectedComponent, lastMoleculeId);
-  std::swap_ranges(fractionalMoleculeAfterInsert.begin(), fractionalMoleculeAfterInsert.end(), lastMolecule.begin());
-  std::swap(system.moleculeData[system.moleculeIndexOfComponent(selectedComponent, fractionalMoleculeIndex)],
-            system.moleculeData[system.moleculeIndexOfComponent(selectedComponent, lastMoleculeId)]);
+  system.swapMolecules(selectedComponent, fractionalMoleculeIndex,
+                       system.numberOfMoleculesPerComponent[selectedComponent] - 1);
 
-  component.lambdaGibbs.setCurrentBin(lambdaBinFromValue(component.lambdaGibbs, remainderLambda));
-  system.updateMoleculeAtomInformation();
+  component.lambdaGibbs.setCurrentBin(component.lambdaGibbs.binOfLambda(remainderLambda));
 }
 
 void acceptDeleteStep(System& system, std::size_t selectedComponent, std::size_t fractionalMoleculeIndex,
@@ -247,9 +256,7 @@ void acceptDeleteStep(System& system, std::size_t selectedComponent, std::size_t
   }
 
   std::vector<Atom> savedFractional(fractionalMolecule.begin(), fractionalMolecule.end());
-  std::swap_ranges(selectedMolecule.begin(), selectedMolecule.end(), fractionalMolecule.begin());
-  std::swap(system.moleculeData[system.moleculeIndexOfComponent(selectedComponent, selectedIntegerMoleculeIndex)],
-            system.moleculeData[system.moleculeIndexOfComponent(selectedComponent, fractionalMoleculeIndex)]);
+  system.swapMolecules(selectedComponent, selectedIntegerMoleculeIndex, fractionalMoleculeIndex);
 
   std::span<Atom> newFractionalMolecule = system.spanOfMolecule(selectedComponent, fractionalMoleculeIndex);
   const std::uint8_t groupId = component.lambdaGibbs.dUdlambdaGroupId;
@@ -260,30 +267,32 @@ void acceptDeleteStep(System& system, std::size_t selectedComponent, std::size_t
 
   system.deleteMolecule(selectedComponent, selectedIntegerMoleculeIndex, savedFractional);
 
-  component.lambdaGibbs.setCurrentBin(lambdaBinFromValue(component.lambdaGibbs, remainderLambda));
-  system.updateMoleculeAtomInformation();
+  component.lambdaGibbs.setCurrentBin(component.lambdaGibbs.binOfLambda(remainderLambda));
 }
 
+// Non-committing probe variants (see probeTailEnergyDifference): 'runningNetCharge' is the net charge of the
+// configuration the structure factor in 'storedEik' corresponds to.
 RunningEnergy growEwaldTailDifference(
     System& system, const std::vector<double>& tailEffectiveCounts,
-    const std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts,
+    const std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts, double runningNetCharge,
     std::span<const Atom> growAtoms)
 {
   RunningEnergy ewaldDifference = Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, growAtoms, {}, system.netCharge);
+      system.simulationBox, system.components, growAtoms, {}, runningNetCharge, system.ewaldMoveChargeDerivative({}));
   RunningEnergy tailDifference = probeTailEnergyDifference(system, tailEffectiveCounts, tailGroupCounts, growAtoms, {});
   return ewaldDifference + tailDifference;
 }
 
 RunningEnergy retraceEwaldTailDifference(
     System& system, const std::vector<double>& tailEffectiveCounts,
-    const std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts,
+    const std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts, double runningNetCharge,
     std::span<const Atom> retraceAtoms)
 {
   RunningEnergy ewaldDifference = Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, {}, retraceAtoms, system.netCharge);
+      system.simulationBox, system.components, {}, retraceAtoms, runningNetCharge,
+      system.ewaldMoveChargeDerivative(retraceAtoms));
   RunningEnergy tailDifference =
       probeTailEnergyDifference(system, tailEffectiveCounts, tailGroupCounts, {}, retraceAtoms);
   return ewaldDifference + tailDifference;
@@ -297,49 +306,99 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   const Move::Types move = useCBMC ? Move::Types::GibbsConventionalCBCFCMC : Move::Types::GibbsConventionalCFCMC;
   Component& componentA = systemA.components[selectedComponent];
   Component& componentB = systemB.components[selectedComponent];
+  // Not a step of a transition matrix (the input reader refuses the mix up front): the transfers are the lambda
+  // crossings of a walk over (N, k) biased by the Wang-Landau factors of the Gibbs lambda, which an N-chain matrix
+  // does not see, and with a single bin the move has no crossing at all.
+  if (systemA.tmmcTracks(selectedComponent) || systemB.tmmcTracks(selectedComponent))
+  {
+    return std::nullopt;
+  }
   DualTMMCTrial tmmcTrial(systemA, systemB, selectedComponent);
-
-  componentA.mc_moves_statistics.addTrial(move);
 
   PropertyLambdaProbabilityHistogram& lambdaA = componentA.lambdaGibbs;
   PropertyLambdaProbabilityHistogram& lambdaB = componentB.lambdaGibbs;
 
+  // Both fractional molecules live on the lambda grid of the histograms (lambda = bin * delta, as the other CFCMC
+  // moves), with lambda_A + lambda_B = 1: bin_A + bin_B = points - 1. The move steps both bins by the same number
+  // of grid points in opposite directions, so the sum rule holds exactly; a lambda stored as a continuous value and
+  // read back from its bin would drift off it (and off the scalings of the atoms), creating or losing molecules.
+  const std::size_t oldBinA = lambdaA.currentBin;
+  const std::size_t oldBinB = lambdaB.currentBin;
   const double lambdaOldA = lambdaA.lambdaValue();
   const double lambdaOldB = lambdaB.lambdaValue();
-  const std::size_t oldBinA = lambdaBinFromValue(lambdaA, lambdaOldA);
-  const std::size_t oldBinB = lambdaBinFromValue(lambdaB, lambdaOldB);
   const double biasOldA = lambdaA.biasFactor[oldBinA];
   const double biasOldB = lambdaB.biasFactor[oldBinB];
 
+  const int numberOfBins = static_cast<int>(lambdaA.numberOfSamplePoints);
+  // The two boxes must be a complementary pair. A third box paired with one of them (the drivers pair neighbours in
+  // the list of systems) breaks the sum rule, and a box then crosses a boundary of the grid while its partner does
+  // not: a molecule would be created or destroyed. The input reader and the drivers refuse such a setup; a pair
+  // that is not complementary is left alone here.
+  if (lambdaB.numberOfSamplePoints != lambdaA.numberOfSamplePoints ||
+      oldBinA + oldBinB + 1uz != lambdaA.numberOfSamplePoints)
+  {
+    return std::nullopt;
+  }
   const double maxChange = componentA.mc_moves_statistics.getMaxChange(move, 2);
-  const double vNew = (2.0 * random.uniform() - 1.0) * maxChange;
+  // the step in grid points (at most one period of the grid, so a box crosses at most one boundary)
+  const int deltaBins =
+      std::clamp(lambdaA.selectNewBin(random, maxChange) - static_cast<int>(oldBinA), -numberOfBins, numberOfBins);
+  const double vNew = static_cast<double>(deltaBins) * lambdaA.delta;
 
-  double lambdaNewA = lambdaOldA + vNew;
-  double lambdaNewB = lambdaOldB - vNew;
+  int newBinSignedA = static_cast<int>(oldBinA) + deltaBins;
+  int newBinSignedB = static_cast<int>(oldBinB) - deltaBins;
 
+  // Crossing lambda = 1 (insertion) or lambda = 0 (deletion) wraps the bin by the number of bins, as in the
+  // CFCMC swap moves: the grid has 'numberOfBins' live states per molecule count, the bins 0 and
+  // numberOfBins - 1 both among them. A step +d out of the last bin lands in bin d - 1, and the step -d from
+  // there crosses back into the last bin; wrapped by the lambda period numberOfBins - 1 the step back would end
+  // in bin 0 without a transfer, and the crossing had no reverse. Both boxes cross together (bin_A + d reaches
+  // numberOfBins exactly when bin_B - d drops below zero), and the sum rule bin_A + bin_B = numberOfBins - 1 is
+  // kept: (bin_A + d - numberOfBins) + (bin_B - d + numberOfBins).
   GibbsMoveKind moveKindA = GibbsMoveKind::LambdaChange;
-  if (lambdaNewA > 1.0)
+  if (newBinSignedA >= numberOfBins)
   {
     moveKindA = GibbsMoveKind::Insert;
-    lambdaNewA -= 1.0;
+    newBinSignedA -= numberOfBins;
   }
-  else if (lambdaNewA < 0.0)
+  else if (newBinSignedA < 0)
   {
     moveKindA = GibbsMoveKind::Delete;
-    lambdaNewA += 1.0;
+    newBinSignedA += numberOfBins;
   }
 
   GibbsMoveKind moveKindB = GibbsMoveKind::LambdaChange;
-  if (lambdaNewB > 1.0)
+  if (newBinSignedB >= numberOfBins)
   {
     moveKindB = GibbsMoveKind::Insert;
-    lambdaNewB -= 1.0;
+    newBinSignedB -= numberOfBins;
   }
-  else if (lambdaNewB < 0.0)
+  else if (newBinSignedB < 0)
   {
     moveKindB = GibbsMoveKind::Delete;
-    lambdaNewB += 1.0;
+    newBinSignedB += numberOfBins;
   }
+  const double lambdaNewA = static_cast<double>(newBinSignedA) * lambdaA.delta;
+  const double lambdaNewB = static_cast<double>(newBinSignedB) * lambdaB.delta;
+
+  // The statistics channels follow the CFCMC swap moves: 0 and 1 for the moves that carry a whole molecule
+  // across a lambda boundary (towards A, towards B), 2 for a pure lambda change. The step size is optimized
+  // on channel 2, so only the lambda changes may be counted there.
+  const std::size_t channel = (moveKindA == GibbsMoveKind::LambdaChange && moveKindB == GibbsMoveKind::LambdaChange)
+                                  ? 2uz
+                              : (vNew > 0.0) ? 0uz
+                                             : 1uz;
+  componentA.mc_moves_statistics.addTrial(move, channel);
+
+  const auto macrostateDelta = [](GibbsMoveKind moveKind)
+  {
+    if (moveKind == GibbsMoveKind::Insert) return 1;
+    if (moveKind == GibbsMoveKind::Delete) return -1;
+    return 0;
+  };
+  const int deltaA = macrostateDelta(moveKindA);
+  const int deltaB = macrostateDelta(moveKindB);
+  tmmcTrial.setMacrostateDeltas(deltaA, deltaB);
 
   if (moveKindA == GibbsMoveKind::Delete && systemA.numberOfIntegerMoleculesPerComponent[selectedComponent] == 0)
   {
@@ -350,17 +409,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
     return std::nullopt;
   }
 
-  const auto macrostateDelta = [](GibbsMoveKind moveKind)
-  {
-    if (moveKind == GibbsMoveKind::Insert) return 1;
-    if (moveKind == GibbsMoveKind::Delete) return -1;
-    return 0;
-  };
-  const int deltaA = macrostateDelta(moveKindA);
-  const int deltaB = macrostateDelta(moveKindB);
-
-  const std::size_t newBinA = lambdaBinFromValue(lambdaA, lambdaNewA);
-  const std::size_t newBinB = lambdaBinFromValue(lambdaB, lambdaNewB);
+  const std::size_t newBinA = lambdaA.binOfLambda(lambdaNewA);
+  const std::size_t newBinB = lambdaB.binOfLambda(lambdaNewB);
   const double biasNewA = lambdaA.biasFactor[newBinA];
   const double biasNewB = lambdaB.biasFactor[newBinB];
 
@@ -390,12 +440,65 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   std::vector<double> tailEffB = systemB.effectiveNumberOfPseudoAtomsVDW;
   std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> tailGroupB =
       systemB.fractionalPseudoAtomCountsPerGroup;
+  // Coulomb-scaled net charge of each box, threaded across the sub-steps like the tail counts.
+  double netChargeA = systemA.ewaldMoveNetCharge();
+  double netChargeB = systemB.ewaldMoveNetCharge();
+
+  // Deletion prelude (lambda < 0): upon acceptance the fractional molecule leaves its box. Its intra-molecular
+  // energy leaves the running energies (not the acceptance rule: the reverse insertion draws the conformation from
+  // the ideal-gas distribution, CBMC or not). With CBMC the molecule is retraced at lambda_old, before anything is
+  // rescaled, exactly mirroring the grow of the insertion side: 1 / W replaces the short-range
+  // Boltzmann factor of its removal, and only the Ewald Fourier + tail part of that removal stays explicit.
+  struct DeletionPrelude
+  {
+    RunningEnergy internalEnergy{};
+    double logRosenbluthWeight{0.0};
+    RunningEnergy retraceEwaldTail{};
+    /// Conventional variant: the reverse insertion draws the leaving conformation at full coupling and places it at
+    /// lambda_old (see 'System::intraCoulombScalingEnergy').
+    double intraCoulombScaling{0.0};
+  };
+  auto prepareDeletion = [&](System& system, const std::vector<double>& tailEffectiveCounts,
+                             const std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts,
+                             const Component& component, std::span<const Atom> fractionalMolecule) -> DeletionPrelude
+  {
+    DeletionPrelude prelude{};
+    prelude.internalEnergy = component.intraMolecularPotentials.computeInternalEnergies(
+        system.forceField, system.simulationBox, fractionalMolecule);
+    if (!useCBMC) prelude.intraCoulombScaling = system.intraCoulombScalingEnergy(fractionalMolecule);
+    if (useCBMC)
+    {
+      const CBMC::GrowContext context = system.makeGrowContext();
+      CBMC::RetraceResult retraceData = CBMC::retraceMolecule(random, context, component, fractionalMolecule);
+      prelude.logRosenbluthWeight = retraceData.logRosenbluthWeight;
+      prelude.retraceEwaldTail = retraceEwaldTailDifference(system, tailEffectiveCounts, tailGroupCounts,
+                                                            system.ewaldMoveNetCharge(), fractionalMolecule);
+    }
+    return prelude;
+  };
+  DeletionPrelude deletionA{};
+  DeletionPrelude deletionB{};
+  if (moveKindA == GibbsMoveKind::Delete)
+  {
+    deletionA = prepareDeletion(systemA, tailEffA, tailGroupA, componentA, fractionalMoleculeA);
+  }
+  if (moveKindB == GibbsMoveKind::Delete)
+  {
+    deletionB = prepareDeletion(systemB, tailEffB, tailGroupB, componentB, fractionalMoleculeB);
+  }
 
   // First step: the fractional molecule of each box takes its target scaling
   std::vector<Atom> trialFractionalA(fractionalMoleculeA.begin(), fractionalMoleculeA.end());
   applyTargetScaling(trialFractionalA, moveKindA, lambdaNewA);
+  if (systemA.insideBlockedPockets(componentA, trialFractionalA)) return std::nullopt;
   std::optional<RunningEnergy> energyFirstStepA =
-      computeMoleculeEnergyDifference(systemA, tailEffA, tailGroupA, trialFractionalA, fractionalMoleculeA);
+      computeMoleculeEnergyDifference(systemA, tailEffA, tailGroupA, netChargeA, trialFractionalA, fractionalMoleculeA);
+  // the fractional molecule is rescaled in place and stays, unless this box deletes it (its whole internal energy
+  // at the old coupling then leaves with it, see prepareDeletion)
+  if (energyFirstStepA.has_value() && moveKindA != GibbsMoveKind::Delete)
+  {
+    *energyFirstStepA += systemA.intraCoulombRescaleDifference(trialFractionalA, fractionalMoleculeA);
+  }
   if (!energyFirstStepA.has_value())
   {
     restoreEwaldState();
@@ -404,8 +507,17 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
 
   std::vector<Atom> trialFractionalB(fractionalMoleculeB.begin(), fractionalMoleculeB.end());
   applyTargetScaling(trialFractionalB, moveKindB, lambdaNewB);
+  if (systemB.insideBlockedPockets(componentB, trialFractionalB))
+  {
+    restoreEwaldState();
+    return std::nullopt;
+  }
   std::optional<RunningEnergy> energyFirstStepB =
-      computeMoleculeEnergyDifference(systemB, tailEffB, tailGroupB, trialFractionalB, fractionalMoleculeB);
+      computeMoleculeEnergyDifference(systemB, tailEffB, tailGroupB, netChargeB, trialFractionalB, fractionalMoleculeB);
+  if (energyFirstStepB.has_value() && moveKindB != GibbsMoveKind::Delete)
+  {
+    *energyFirstStepB += systemB.intraCoulombRescaleDifference(trialFractionalB, fractionalMoleculeB);
+  }
   if (!energyFirstStepB.has_value())
   {
     restoreEwaldState();
@@ -418,6 +530,9 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   {
     savedFractionalA = std::vector<Atom>(fractionalMoleculeA.begin(), fractionalMoleculeA.end());
     applyTargetScaling(fractionalMoleculeA, moveKindA, lambdaNewA);
+    // The cell list caches the scaling and group id of every atom: refresh the rescaled molecule, or a CBMC
+    // grow in the boundary step sees the fractional molecule at its old scaling.
+    systemA.cellListAtomsMoved(fractionalMoleculeA);
     // The second boundary operation starts from the structure factor produced by
     // the first fractional-scaling operation, so reciprocal-space cross terms are retained.
     systemA.storedEik = systemA.trialEik;
@@ -426,6 +541,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   {
     savedFractionalB = std::vector<Atom>(fractionalMoleculeB.begin(), fractionalMoleculeB.end());
     applyTargetScaling(fractionalMoleculeB, moveKindB, lambdaNewB);
+    systemB.cellListAtomsMoved(fractionalMoleculeB);
     systemB.storedEik = systemB.trialEik;
   }
 
@@ -434,10 +550,12 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
     if (savedFractionalA.has_value())
     {
       std::copy(savedFractionalA->begin(), savedFractionalA->end(), fractionalMoleculeA.begin());
+      systemA.cellListAtomsMoved(fractionalMoleculeA);
     }
     if (savedFractionalB.has_value())
     {
       std::copy(savedFractionalB->begin(), savedFractionalB->end(), fractionalMoleculeB.begin());
+      systemB.cellListAtomsMoved(fractionalMoleculeB);
     }
     restoreEwaldState();
   };
@@ -445,34 +563,20 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   struct BoundaryTrial
   {
     RunningEnergy energy{};
-    double acceptanceFactor{1.0};
+    double logAcceptanceFactor{0.0};  // ln of the box's boundary acceptance factor
     std::pair<Molecule, std::vector<Atom>> conventionalInsert{};
-    std::optional<ChainGrowData> cbmcInsert{};
+    std::optional<CBMC::GrowResult> cbmcInsert{};
     std::size_t selectedInteger{0};
   };
 
   auto constructBoundaryTrial = [&](System& system, std::vector<double>& tailEffectiveCounts,
                                     std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts,
-                                    Component& component, GibbsMoveKind moveKind, double lambdaNew,
-                                    BoundaryTrial& trial) -> bool
+                                    double& runningNetCharge, Component& component, GibbsMoveKind moveKind,
+                                    double lambdaNew, BoundaryTrial& trial) -> bool
   {
     const double integerCount = static_cast<double>(system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
     const double volume = system.simulationBox.volume;
-    // Cutoff distances are dual-cutoff aware (only used for the CBMC grow/retrace).
-    const bool useDualCutOff = system.forceField.useDualCutOff;
-    const CBMC::GrowContext context{
-        system.hasExternalField,
-        system.forceField,
-        system.simulationBox,
-        system.interpolationGrids,
-        system.externalFieldInterpolationGrid,
-        system.framework,
-        system.spanOfFrameworkAtoms(),
-        system.spanOfMoleculeAtoms(),
-        system.beta,
-        useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW,
-        useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW,
-        useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb};
+    const CBMC::GrowContext context = system.makeGrowContext();
 
     if (moveKind == GibbsMoveKind::LambdaChange)
     {
@@ -483,35 +587,25 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
     {
       if (useCBMC)
       {
-        trial.cbmcInsert = CBMC::growMoleculeSwapInsertion(random, context, component, selectedComponent,
-                                                           system.numberOfMolecules(), lambdaNew,
-                                                           component.lambdaGibbs.dUdlambdaGroupId, true);
-        if (!trial.cbmcInsert.has_value() || system.insideBlockedPockets(component, trial.cbmcInsert->atoms))
-        {
-          return false;
-        }
+        trial.cbmcInsert = CBMC::growNewMolecule(random, context, component,
+                                                 {.componentId = selectedComponent,
+                                                  .moleculeId = system.numberOfMolecules(),
+                                                  .scaling = lambdaNew,
+                                                  .groupId = component.lambdaGibbs.dUdlambdaGroupId,
+                                                  .isFractional = true});
+        if (!trial.cbmcInsert.has_value()) return false;
 
-        if (useDualCutOff)
-        {
-          // Dual cut-off scheme: correct the grown configuration from the inner cut-off to the full
-          // cut-offs, so that Rosenbluth weight and energies behave as if grown at the full cut-offs.
-          std::optional<RunningEnergy> correctionNew =
-              CBMC::computeDualCutOffCorrection(context, component, trial.cbmcInsert->atoms);
-          if (!correctionNew.has_value())
-          {
-            return false;
-          }
-
-          trial.cbmcInsert->energies += correctionNew.value();
-          trial.cbmcInsert->RosenbluthWeight *= std::exp(-system.beta * correctionNew->potentialEnergy());
-        }
-
-        RunningEnergy ewaldTail =
-            growEwaldTailDifference(system, tailEffectiveCounts, tailGroupCounts, trial.cbmcInsert->atoms);
+        RunningEnergy ewaldTail = growEwaldTailDifference(system, tailEffectiveCounts, tailGroupCounts,
+                                                          runningNetCharge, trial.cbmcInsert->atoms);
         trial.energy = trial.cbmcInsert->energies + ewaldTail;
-        const double idealGas = component.idealGasRosenbluthWeight.value_or(1.0);
-        trial.acceptanceFactor = (trial.cbmcInsert->RosenbluthWeight / idealGas) *
-                                 std::exp(-system.beta * ewaldTail.potentialEnergy()) * volume / (integerCount + 1.0);
+        // No ideal-gas Rosenbluth weight here or in the retrace of the partner box: a move that inserts in one
+        // box deletes in the other, both boxes are at one temperature, and the true weights cancel (as in the
+        // other Gibbs transfers). Read per box, two slightly different input values left their ratio behind as
+        // a spurious fugacity ratio on every transfer.
+        // Rosenbluth weight through its exact logarithm (raw weights of long chains underflow to zero).
+        trial.logAcceptanceFactor = trial.cbmcInsert->logRosenbluthWeight -
+                                    system.beta * ewaldTail.potentialEnergy() +
+                                    std::log(volume / (integerCount + 1.0));
         return true;
       }
 
@@ -524,82 +618,92 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
         atom.componentId = static_cast<std::uint8_t>(selectedComponent);
         atom.setScalingToFractional(lambdaNew, component.lambdaGibbs.dUdlambdaGroupId);
       }
-      std::optional<RunningEnergy> insertionEnergy =
-          computeMoleculeEnergyDifference(system, tailEffectiveCounts, tailGroupCounts, trialAtoms,
-                                          std::span<const Atom>{});
+      // Random (non-CBMC) placement: a position inside a blocked pocket is rejected before any energy is
+      // evaluated (CBMC growth performs this check inside the trial-position selection).
+      if (system.insideBlockedPockets(component, trialAtoms)) return false;
+      std::optional<RunningEnergy> insertionEnergy = computeMoleculeEnergyDifference(
+          system, tailEffectiveCounts, tailGroupCounts, runningNetCharge, trialAtoms, std::span<const Atom>{});
       if (!insertionEnergy.has_value())
       {
         return false;
       }
-      trial.energy = insertionEnergy.value();
-      trial.acceptanceFactor = std::exp(-system.beta * trial.energy.potentialEnergy()) * volume / (integerCount + 1.0);
+      // The intra-molecular energy of the inserted conformation enters the running energies but not the
+      // acceptance rule: the conformation is drawn from the ideal-gas Boltzmann distribution exp(-beta U_intra),
+      // so it cancels against the generation probability (zero for rigid molecules).
+      RunningEnergy internalEnergyNew = component.intraMolecularPotentials.computeInternalEnergies(
+          system.forceField, system.simulationBox, trialAtoms);
+      trial.energy = insertionEnergy.value() + internalEnergyNew;
+      // the conformation was drawn at full coupling and is placed at lambda_new
+      trial.logAcceptanceFactor =
+          -system.beta * (insertionEnergy->potentialEnergy() + system.intraCoulombScalingEnergy(trialAtoms)) +
+          std::log(volume / (integerCount + 1.0));
       return true;
     }
 
+    // Deletion: a randomly chosen integer molecule becomes the fractional molecule at lambda_new. This step is the
+    // same for the CBMC and the conventional variant (the CBMC part of a deletion is the retrace of the leaving
+    // fractional molecule, done in the deletion prelude before the first step).
     trial.selectedInteger = system.randomIntegerMoleculeOfComponent(random, selectedComponent);
+    // A cross-linked molecule can not become the fractional molecule (it leaves the box when lambda reaches zero,
+    // and only integer molecules carry links).
+    if (system.crossLinks.moleculeIsLinked(selectedComponent, trial.selectedInteger)) return false;
     std::span<Atom> selectedMolecule = system.spanOfMolecule(selectedComponent, trial.selectedInteger);
-    if (useCBMC)
-    {
-      std::vector<Atom> oldSelectedMolecule(selectedMolecule.begin(), selectedMolecule.end());
-      ChainRetraceData retraceData = CBMC::retraceMoleculeSwapDeletion(random, context, component, selectedMolecule);
-
-      if (useDualCutOff)
-      {
-        // Dual cut-off scheme: correct the retraced configuration from the inner cut-off to the full
-        // cut-offs, so that the Rosenbluth weight behaves as if retraced at the full cut-offs.
-        std::optional<RunningEnergy> correctionOld =
-            CBMC::computeDualCutOffCorrection(context, component, oldSelectedMolecule);
-        if (!correctionOld.has_value())
-        {
-          std::copy(oldSelectedMolecule.begin(), oldSelectedMolecule.end(), selectedMolecule.begin());
-          return false;
-        }
-
-        retraceData.energies += correctionOld.value();
-        retraceData.RosenbluthWeight *= std::exp(-system.beta * correctionOld->potentialEnergy());
-      }
-
-      RunningEnergy ewaldTail =
-          retraceEwaldTailDifference(system, tailEffectiveCounts, tailGroupCounts, selectedMolecule);
-      trial.acceptanceFactor = (integerCount / volume) /
-                               (retraceData.RosenbluthWeight * std::exp(system.beta * ewaldTail.potentialEnergy()));
-      std::copy(oldSelectedMolecule.begin(), oldSelectedMolecule.end(), selectedMolecule.begin());
-    }
-
     std::vector<Atom> trialSelected(selectedMolecule.begin(), selectedMolecule.end());
     for (Atom& atom : trialSelected)
     {
       atom.setScalingToFractional(lambdaNew, component.lambdaGibbs.dUdlambdaGroupId);
     }
-    std::optional<RunningEnergy> deletionEnergy =
-        computeMoleculeEnergyDifference(system, tailEffectiveCounts, tailGroupCounts, trialSelected, selectedMolecule);
+    std::optional<RunningEnergy> deletionEnergy = computeMoleculeEnergyDifference(
+        system, tailEffectiveCounts, tailGroupCounts, runningNetCharge, trialSelected, selectedMolecule);
+    // the selected whole molecule becomes the fractional one in place and stays
+    if (deletionEnergy.has_value())
+      *deletionEnergy += system.intraCoulombRescaleDifference(trialSelected, selectedMolecule);
     if (!deletionEnergy.has_value())
     {
       return false;
     }
     trial.energy = deletionEnergy.value();
-    if (!useCBMC)
-    {
-      trial.acceptanceFactor = std::exp(-system.beta * trial.energy.potentialEnergy()) * integerCount / volume;
-    }
+    trial.logAcceptanceFactor = -system.beta * trial.energy.potentialEnergy() + std::log(integerCount / volume);
     return true;
   };
 
   BoundaryTrial boundaryA{};
   BoundaryTrial boundaryB{};
-  if (!constructBoundaryTrial(systemA, tailEffA, tailGroupA, componentA, moveKindA, lambdaNewA, boundaryA) ||
-      !constructBoundaryTrial(systemB, tailEffB, tailGroupB, componentB, moveKindB, lambdaNewB, boundaryB))
+  if (!constructBoundaryTrial(systemA, tailEffA, tailGroupA, netChargeA, componentA, moveKindA, lambdaNewA,
+                              boundaryA) ||
+      !constructBoundaryTrial(systemB, tailEffB, tailGroupB, netChargeB, componentB, moveKindB, lambdaNewB, boundaryB))
   {
     restoreFractionals();
     return std::nullopt;
   }
 
-  componentA.mc_moves_statistics.addConstructed(move);
+  componentA.mc_moves_statistics.addConstructed(move, channel);
 
-  const double physicalAcceptance = std::exp(-systemA.beta * energyFirstStepA->potentialEnergy() -
-                                             systemB.beta * energyFirstStepB->potentialEnergy()) *
-                                    boundaryA.acceptanceFactor * boundaryB.acceptanceFactor;
-  const double lambdaBias = std::exp((biasNewA - biasOldA) + (biasNewB - biasOldB));
+  // The first-step factor of a box (as its logarithm): the Boltzmann factor of rescaling its fractional molecule, except for a CBMC
+  // deletion, where the retrace of the leaving molecule replaces the short-range part (the mirror image of the
+  // insertion side, where W replaces the grown molecule's Boltzmann factor):
+  //   1 / W_retrace * exp(-beta (Ewald Fourier + tail of the removal)).
+  auto firstStepFactor = [&](const System& system, GibbsMoveKind moveKind,
+                             const RunningEnergy& energyFirstStep, const DeletionPrelude& prelude)
+  {
+    if (useCBMC && moveKind == GibbsMoveKind::Delete)
+    {
+      // Rosenbluth weight through its exact logarithm (raw weights of long chains underflow to zero,
+      // which would turn this quotient into +inf). The ideal-gas weight cancels against that of the
+      // insertion in the partner box and is left out of both (see 'constructBoundaryTrial').
+      return -prelude.logRosenbluthWeight - system.beta * prelude.retraceEwaldTail.potentialEnergy();
+    }
+    return -system.beta * (energyFirstStep.potentialEnergy() - prelude.intraCoulombScaling);
+  };
+
+  // The factors of the two boxes are summed as logarithms: each one alone can overflow or underflow exp() (an
+  // overlap energy is ~1e7 K), and inf * 0 = NaN in the product, which 'u >= NaN' then accepted.
+  const double logPhysicalAcceptance =
+      firstStepFactor(systemA, moveKindA, energyFirstStepA.value(), deletionA) +
+      firstStepFactor(systemB, moveKindB, energyFirstStepB.value(), deletionB) +
+      boundaryA.logAcceptanceFactor + boundaryB.logAcceptanceFactor;
+  const double physicalAcceptance = MC_Moves::boundedExp(std::min(0.0, logPhysicalAcceptance));
+  const double logLambdaBias = (biasNewA - biasOldA) + (biasNewB - biasOldB);
   if (!tmmcTrial.transitionsAreInBounds(deltaA, deltaB))
   {
     tmmcTrial.record(physicalAcceptance, deltaA, deltaB);
@@ -609,13 +713,16 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   const double tmmcBias = tmmcTrial.biasFactor(deltaA, deltaB);
   tmmcTrial.record(physicalAcceptance, deltaA, deltaB);
 
-  if (random.uniform() >= physicalAcceptance * lambdaBias * tmmcBias)
+  // the total in log space, exponentiated only once it is capped at 0 (no overflow, no inf * 0); a zero TMMC bias
+  // (out of the window) rejects
+  if (!(tmmcBias > 0.0) ||
+      !(random.uniform() < MC_Moves::boundedExp(std::min(0.0, logPhysicalAcceptance + logLambdaBias + std::log(tmmcBias)))))
   {
     restoreFractionals();
     return std::nullopt;
   }
 
-  componentA.mc_moves_statistics.addAccepted(move);
+  componentA.mc_moves_statistics.addAccepted(move, channel);
   Interactions::acceptEwaldMove(systemA.forceField, systemA.storedEik, systemA.trialEik);
   Interactions::acceptEwaldMove(systemB.forceField, systemB.storedEik, systemB.trialEik);
 
@@ -624,11 +731,13 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   {
     if (moveKind == GibbsMoveKind::LambdaChange)
     {
-      for (Atom& atom : system.spanOfMolecule(selectedComponent, indexFractional))
+      std::span<Atom> fractional = system.spanOfMolecule(selectedComponent, indexFractional);
+      for (Atom& atom : fractional)
       {
         atom.setScalingToFractional(lambdaNew, component.lambdaGibbs.dUdlambdaGroupId);
       }
-      component.lambdaGibbs.setCurrentBin(lambdaBinFromValue(component.lambdaGibbs, lambdaNew));
+      system.cellListAtomsMoved(fractional);
+      component.lambdaGibbs.setCurrentBin(component.lambdaGibbs.binOfLambda(lambdaNew));
       return;
     }
 
@@ -655,7 +764,11 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsConvention
   systemA.computeTailCorrectionCounts();
   systemB.computeTailCorrectionCounts();
 
+  // Upon a deletion the conformation of the (former) fractional molecule leaves the box, and with it its
+  // intra-molecular energy.
   RunningEnergy energyDifferenceA = energyFirstStepA.value() + boundaryA.energy;
   RunningEnergy energyDifferenceB = energyFirstStepB.value() + boundaryB.energy;
+  if (moveKindA == GibbsMoveKind::Delete) energyDifferenceA -= deletionA.internalEnergy;
+  if (moveKindB == GibbsMoveKind::Delete) energyDifferenceB -= deletionB.internalEnergy;
   return std::make_pair(energyDifferenceA, energyDifferenceB);
 }

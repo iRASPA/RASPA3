@@ -4,6 +4,8 @@ module mc_moves_rotation;
 
 import std;
 
+import mc_moves_acceptance;
+
 import component;
 import atom;
 import molecule;
@@ -25,10 +27,8 @@ import interactions_intermolecular;
 import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
-#ifdef BUILD_MBX
-import interactions_mbx;
-#endif
 import mc_moves_move_types;
+import mc_moves_cputime;
 
 std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System &system, std::size_t selectedComponent,
                                                     std::size_t selectedMolecule)
@@ -66,34 +66,32 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
   std::vector<double3> electricFieldMoleculeOld(molecule_atoms.size());
 
   // compute external field energy contribution
-  time_begin = std::chrono::steady_clock::now();
-  std::optional<RunningEnergy> externalFieldMolecule = Interactions::computeExternalFieldEnergyDifference(
-      system.hasExternalField, system.forceField, system.simulationBox,
-      system.externalFieldInterpolationGrid, trialMolecule.second, molecule_atoms);
-  time_end = std::chrono::steady_clock::now();
-  component.mc_moves_cputime[move][Move::Timing::ExternalFieldMolecule] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::ExternalFieldMolecule] += (time_end - time_begin);
+  std::optional<RunningEnergy> externalFieldMolecule =
+      timed(system, component, move, Move::Timing::ExternalFieldMolecule,
+            [&]
+            {
+              return Interactions::computeExternalFieldEnergyDifference(
+                  system.hasExternalField, system.forceField, system.simulationBox,
+                  system.externalFieldInterpolationGrid, trialMolecule.second, molecule_atoms);
+            });
   if (!externalFieldMolecule.has_value()) return std::nullopt;
 
   // compute framework-molecule energy contribution
-  time_begin = std::chrono::steady_clock::now();
-  std::optional<RunningEnergy> frameworkMolecule;
-  if (system.forceField.computePolarization)
-  {
-    frameworkMolecule = Interactions::computeFrameworkMoleculeEnergyDifference(
-        system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-        system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second,
-        molecule_atoms);
-  }
-  else
-  {
-    frameworkMolecule = Interactions::computeFrameworkMoleculeEnergyDifference(
-        system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-        system.spanOfFrameworkAtoms(), trialMolecule.second, molecule_atoms);
-  }
-  time_end = std::chrono::steady_clock::now();
-  component.mc_moves_cputime[move][Move::Timing::FrameworkMolecule] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::FrameworkMolecule] += (time_end - time_begin);
+  std::optional<RunningEnergy> frameworkMolecule =
+      timed(system, component, move, Move::Timing::FrameworkMolecule,
+            [&]() -> std::optional<RunningEnergy>
+            {
+              if (system.forceField.computePolarization)
+              {
+                return Interactions::computeFrameworkMoleculeEnergyDifference(
+                    system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+                    system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld,
+                    trialMolecule.second, molecule_atoms);
+              }
+              return Interactions::computeFrameworkMoleculeEnergyDifference(
+                  system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+                  system.frameworkCellList(), system.spanOfFrameworkAtoms(), trialMolecule.second, molecule_atoms);
+            });
   if (!frameworkMolecule.has_value()) return std::nullopt;
 
   // compute molecule-molecule energy contribution. When molecule-molecule polarization is enabled the same
@@ -102,17 +100,23 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
   time_begin = std::chrono::steady_clock::now();
   std::vector<double3> electricFieldNeighborDelta;
   std::optional<RunningEnergy> interMolecule;
-  if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
+  if (system.usesMBX())
+  {
+    interMolecule = RunningEnergy{};
+  }
+  else if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
   {
     electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
     interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
         system.forceField, system.simulationBox, electricFieldNeighborDelta, electricFieldMoleculeNew,
-        electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), trialMolecule.second, molecule_atoms);
+        electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), trialMolecule.second, molecule_atoms,
+        !system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule));
   }
   else
   {
     interMolecule = Interactions::computeInterMolecularEnergyDifference(
-        system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), trialMolecule.second, molecule_atoms);
+        system.forceField, system.simulationBox, system.cellList(), system.spanOfMoleculeAtoms(), trialMolecule.second,
+        molecule_atoms, !system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule));
   }
   time_end = std::chrono::steady_clock::now();
   component.mc_moves_cputime[move][Move::Timing::MoleculeMolecule] += (time_end - time_begin);
@@ -120,24 +124,21 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
   if (!interMolecule.has_value()) return std::nullopt;
 
   // compute Ewald energy contribution
-  time_begin = std::chrono::steady_clock::now();
-  RunningEnergy ewaldFourierEnergy;
-  if (system.forceField.computePolarization)
-  {
-    ewaldFourierEnergy = Interactions::energyDifferenceEwaldFourier(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, electricFieldMoleculeNew, electricFieldMoleculeOld,
-        trialMolecule.second, molecule_atoms);
-  }
-  else
-  {
-    ewaldFourierEnergy = Interactions::energyDifferenceEwaldFourier(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-        system.simulationBox, trialMolecule.second, molecule_atoms);
-  }
-  time_end = std::chrono::steady_clock::now();
-  component.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
+  RunningEnergy ewaldFourierEnergy =
+      timed(system, component, move, Move::Timing::Ewald,
+            [&]() -> RunningEnergy
+            {
+              if (system.forceField.computePolarization)
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik,
+                    system.storedEik, system.trialEik, system.forceField, system.simulationBox, system.components,
+                    electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second, molecule_atoms);
+              }
+              return Interactions::energyDifferenceEwaldFourier(
+                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
+                  system.forceField, system.simulationBox, system.components, trialMolecule.second, molecule_atoms);
+            });
 
   RunningEnergy polarizationDifference;
   if (system.forceField.computePolarization)
@@ -156,46 +157,30 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
   }
 
   // get the total difference in energy
-  RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
-                                   ewaldFourierEnergy + polarizationDifference;
-
-  std::vector<double> mbxEnergyTerms;
-  std::optional<double> exactNewMBXEnergy;
-#ifdef BUILD_MBX
-  if (system.useMBX)
-  {
-    mbxEnergyTerms.resize(7, 0.0);
-
-    time_begin = std::chrono::steady_clock::now();
-    const RunningEnergy oldMBXTotalEnergy = Interactions::computeMBXEnergy(
-        system, system.components, system.simulationBox, system.framework, selectedComponent,
-        system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), molecule_atoms, true);
-    const RunningEnergy newMBXTotalEnergy = Interactions::computeMBXEnergy(
-        system, system.components, system.simulationBox, system.framework, selectedComponent,
-        system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), trialMolecule.second, true, &mbxEnergyTerms);
-    exactNewMBXEnergy = newMBXTotalEnergy.mbxEnergy;
-    time_end = std::chrono::steady_clock::now();
-    component.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-    system.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-
-    RunningEnergy mbxEnergyDifference = externalFieldMolecule.value();
-    mbxEnergyDifference.frameworkMoleculeVDW = frameworkMolecule->frameworkMoleculeVDW;
-    mbxEnergyDifference.mbxEnergy = newMBXTotalEnergy.mbxEnergy - oldMBXTotalEnergy.mbxEnergy;
-    energyDifference = mbxEnergyDifference;
-  }
-#endif
+  RunningEnergy energyDifference =
+      externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + ewaldFourierEnergy +
+      polarizationDifference +
+      system.crossLinkEnergyDifference(selectedComponent, selectedMolecule, trialMolecule.second, molecule_atoms);
+  std::array<double, 7> terms{};
+  if (system.usesMBX())
+    energyDifference = timed(system, component, move, Move::Timing::MBX,
+        [&]
+        {
+          return system.mbxTrialDifference(selectedComponent, selectedMolecule, trialMolecule.second, *externalFieldMolecule + *frameworkMolecule,
+                                           system.writeEnergyLog ? &terms : nullptr);
+        });
 
   component.mc_moves_statistics.addConstructed(move, selectedDirection);
 
   // apply acceptance/rejection rule
-  const double acceptanceProbability = std::exp(-system.beta * energyDifference.potentialEnergy());
-  if (random.uniform() < acceptanceProbability)
+  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
   {
     component.mc_moves_statistics.addAccepted(move, selectedDirection);
 
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
 
     std::copy(trialMolecule.second.cbegin(), trialMolecule.second.cend(), molecule_atoms.begin());
+    system.cellListAtomsMoved(molecule_atoms);
     molecule = trialMolecule.first;
 
     // Commit the electric field to the stored (committed) field so that the running polarization energy stays
@@ -215,12 +200,13 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
       std::copy(electricFieldMoleculeNew.begin(), electricFieldMoleculeNew.end(), electricFieldMolecule.begin());
     }
 
-    RunningEnergy totalEnergyForLog = system.runningEnergies + energyDifference;
-    if (exactNewMBXEnergy) totalEnergyForLog.mbxEnergy = *exactNewMBXEnergy;
-    system.writeAcceptedEnergyLog("rotation", selectedComponent, totalEnergyForLog,
-                                  std::span<const double>(mbxEnergyTerms), energyDifference.potentialEnergy(),
-                                  acceptanceProbability);
-
+    if (system.writeEnergyLog)
+    {
+      const RunningEnergy difference = energyDifference;
+      system.writeAcceptedEnergyLog("rotation", selectedComponent, system.runningEnergies + difference,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    difference.potentialEnergy(), MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()));
+    }
     return energyDifference;
   };
   return std::nullopt;

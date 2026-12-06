@@ -40,13 +40,19 @@ RunningEnergy computeIntraMolecularUreyBradleyHessian(std::span<const Molecule> 
                                                       const MinimizationDofLayout& layout, GeneralizedHessian& hessian,
                                                       std::span<AtomDynamics> dynamics);
 
-RunningEnergy computeIntraMolecularVanDerWaalsHessian(std::span<const Molecule> moleculeData,
+/// The non-excluded intramolecular van der Waals pairs (Potentials::intraMolecularVDW: the regular force-field
+/// pair potential inside its cutoff times the pair scaling, minimum image).
+RunningEnergy computeIntraMolecularVanDerWaalsHessian(const ForceField& forceField, const SimulationBox& simulationBox,
+                                                      std::span<const Molecule> moleculeData,
                                                       std::span<const Atom> atoms,
                                                       std::span<const Component> components,
                                                       const MinimizationDofLayout& layout, GeneralizedHessian& hessian,
                                                       std::span<AtomDynamics> dynamics);
 
-RunningEnergy computeIntraMolecularCoulombHessian(std::span<const Molecule> moleculeData, std::span<const Atom> atoms,
+/// The non-excluded intramolecular Coulomb pairs (Potentials::intraMolecularCoulomb, including the Ewald or
+/// shifted-potential completion of the pair).
+RunningEnergy computeIntraMolecularCoulombHessian(const ForceField& forceField, const SimulationBox& simulationBox,
+                                                  std::span<const Molecule> moleculeData, std::span<const Atom> atoms,
                                                   std::span<const Component> components,
                                                   const MinimizationDofLayout& layout, GeneralizedHessian& hessian,
                                                   std::span<AtomDynamics> dynamics);
@@ -82,6 +88,13 @@ RunningEnergy computeIntraMolecularBendTorsionHessian(std::span<const Molecule> 
                                                       std::span<const Component> components,
                                                       const MinimizationDofLayout& layout, GeneralizedHessian& hessian,
                                                       std::span<AtomDynamics> dynamics);
+
+/// The CMAP (phi, psi) correction terms: the map derivatives in the two dihedral coordinates assembled with the
+/// analytic Cartesian derivatives of the dihedral angles.
+RunningEnergy computeIntraMolecularCMAPHessian(std::span<const Molecule> moleculeData, std::span<const Atom> atoms,
+                                               std::span<const Component> components,
+                                               const MinimizationDofLayout& layout, GeneralizedHessian& hessian,
+                                               std::span<AtomDynamics> dynamics);
 
 RunningEnergy computeIntraMolecularInversionBendHessian(std::span<const Molecule> moleculeData,
                                                         std::span<const Atom> atoms,

@@ -6,6 +6,8 @@
 import std;
 
 import double3;
+import double4;
+import atom;
 import int3;
 import json;
 import forcefield;
@@ -26,6 +28,7 @@ import mc_moves_reaction_cbcfcmc;
 import mc_moves_reaction_conventional_cfcmc;
 import mc_moves_reaction_conventional_cbcfcmc;
 import randomnumbers;
+import property_lambda_probability_histogram;
 
 namespace
 {
@@ -387,9 +390,44 @@ TEST(MC_REACTION_DRIFT, reaction_flexible_group_growth_allows_conventional_ideal
       cbmcRandom, system, stoichiometry, exclusions, 0.5, true, 1, true);
 
   ASSERT_TRUE(conventional.has_value());
-  EXPECT_EQ(conventional->RosenbluthWeight, 1.0);
+  EXPECT_EQ(conventional->logRosenbluthWeight, 0.0);
+  EXPECT_EQ(conventional->rosenbluthWeight(), 1.0);
   ASSERT_TRUE(cbmc.has_value());
-  EXPECT_NE(cbmc->RosenbluthWeight, 1.0);
+  EXPECT_NE(cbmc->logRosenbluthWeight, 0.0);
+}
+
+// The conventional (non-CBMC) group insertion places each molecule at a random position; like the CBMC growth it
+// must refuse a position inside a blocking pocket of that molecule's component.
+TEST(MC_REACTION_DRIFT, reaction_group_insertion_respects_blocked_pockets)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionCFCMC, 1.0);
+  System system = makeZeolitePropaneButaneReactionSystem(systemProbabilities);
+  ASSERT_TRUE(system.framework.has_value());
+  // Attached after construction (the initial grow refuses pockets); a sphere of radius 40 A covers the whole FAU cell
+  system.components[0].blockingPockets.push_back(double4(0.5, 0.5, 0.5, 40.0));
+
+  const std::vector<std::pair<std::size_t, std::size_t>> exclusions;
+  for (const bool useCBMC : {false, true})
+  {
+    RandomNumber random(42);
+    // a component whose whole box is blocked can not be inserted
+    EXPECT_FALSE(MC_Moves::ReactionCommon::growMoleculeGroupInsertion(random, system, std::vector<std::size_t>{1, 0},
+                                                                      exclusions, 0.5, true, 1, useCBMC)
+                     .has_value());
+    EXPECT_FALSE(MC_Moves::ReactionCommon::growMoleculeGroupInsertion(random, system, std::vector<std::size_t>{1, 1},
+                                                                      exclusions, 1.0, false, 0, useCBMC)
+                     .has_value());
+    // the pocket belongs to component 0 only: component 1 is inserted as before
+    bool inserted = false;
+    for (std::size_t attempt = 0; attempt < 50 && !inserted; ++attempt)
+    {
+      inserted = MC_Moves::ReactionCommon::growMoleculeGroupInsertion(random, system, std::vector<std::size_t>{0, 1},
+                                                                       exclusions, 0.5, true, 1, useCBMC)
+                     .has_value();
+    }
+    EXPECT_TRUE(inserted);
+  }
 }
 
 TEST(MC_REACTION_DRIFT, reaction_flexible_creates_fractional_slots_for_serial_and_parallel)
@@ -433,7 +471,8 @@ TEST(MC_REACTION_DRIFT, reaction_serial_move_filters_exact_reaction_type)
   for (Reaction& reaction : system.reactions.list)
   {
     reaction.currentLambda = 0.25;
-    reaction.maximumLambdaChange = 0.05;
+    // the lambda steps run along the grid of the bias histogram: a maximum change of several grid spacings
+    reaction.maximumLambdaChange = 0.2;
     reaction.lambdaSwitchPoint = 2.0;
     MC_Moves::ReactionCommon::setSerialReactionFractionalScaling(system, reaction, reaction.currentLambda);
   }
@@ -463,6 +502,20 @@ TEST(MC_REACTION_DRIFT, reaction_parallel_move_filters_exact_reaction_type)
   system.reactions.list[1].reactionMove = Move::Types::ReactionConventionalCBCFCMC;
   system.createReactionFractionalMolecules();
 
+  // No fractional molecule stands on another molecule. The first of them is drawn from the same stream the first
+  // molecule of the system was, onto the very same point: the energy of a pair at no separation was not a number,
+  // which no overlap test sees, and the placement was accepted.
+  {
+    const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+    double closest = std::numeric_limits<double>::max();
+    for (std::size_t i = 0; i < atoms.size(); ++i)
+      for (std::size_t j = i + 1; j < atoms.size(); ++j)
+        if (atoms[i].moleculeId != atoms[j].moleculeId)
+          closest = std::min(closest, system.simulationBox.applyPeriodicBoundaryConditions(
+                                          atoms[i].position - atoms[j].position).length());
+    EXPECT_GT(closest, 0.5);
+  }
+
   for (Reaction& reaction : system.reactions.list)
   {
     reaction.currentLambda = 0.5;
@@ -483,6 +536,65 @@ TEST(MC_REACTION_DRIFT, reaction_parallel_move_filters_exact_reaction_type)
   EXPECT_NE(system.reactions.list[0].currentLambda, 0.5);
   EXPECT_DOUBLE_EQ(system.reactions.list[1].currentLambda, 0.5);
   checkEnergyDrift(system);
+}
+
+// A CBMC reaction next to a parallel Rx/CFC reaction: the fractional molecules of the latter are part of the
+// Hamiltonian (coupled with lambda / 1 - lambda) and the inserted and deleted whole molecules interact with them.
+// Those interactions must be in the acceptance rule and in the running energies of the CBMC reaction move.
+TEST(MC_REACTION_DRIFT, reaction_cbmc_sees_the_fractional_molecules_of_another_reaction)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionCBMC, 0.5);
+  systemProbabilities.setProbability(Move::Types::ReactionConventionalCFCMC, 0.5);
+  System system = makeTwoParallelReactionSystem(systemProbabilities);
+  system.reactions.list[0].reactionMove = Move::Types::ReactionCBMC;
+  system.reactions.list[1].reactionMove = Move::Types::ReactionConventionalCFCMC;
+  system.createReactionFractionalMolecules();
+
+  Reaction& fractionalReaction = system.reactions.list[1];
+  fractionalReaction.currentLambda = 0.5;
+  MC_Moves::ReactionCommon::setReactionFractionalScaling(system, fractionalReaction, fractionalReaction.currentLambda);
+  system.runningEnergies = system.computeTotalEnergies();
+
+  // the fractional molecules carry a non-zero interaction with the whole molecules
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+  std::vector<Atom> fractionalAtoms{};
+  for (const Atom& atom : atoms)
+  {
+    if (atom.isFractional) fractionalAtoms.push_back(atom);
+  }
+  ASSERT_FALSE(fractionalAtoms.empty());
+
+  RandomNumber random(42);
+  std::size_t accepted = 0;
+  for (std::size_t attempt = 0; attempt < kReactionDriftSingleMoveAttempts; ++attempt)
+  {
+    if (const std::optional<RunningEnergy> delta = MC_Moves::reactionMove_CBMC(random, system))
+    {
+      system.runningEnergies += delta.value();
+      ++accepted;
+    }
+  }
+  EXPECT_GT(accepted, 0uz);
+  checkEnergyDrift(system);
+}
+
+// the same, interleaved with the lambda moves of the fractional reaction and the component moves in a full run
+TEST(MC_REACTION_DRIFT, reaction_cbmc_mixed_with_parallel_cfcmc_reaction)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionCBMC, 0.5);
+  systemProbabilities.setProbability(Move::Types::ReactionConventionalCFCMC, 0.5);
+  System system = makeTwoParallelReactionSystem(systemProbabilities);
+  system.reactions.list[0].reactionMove = Move::Types::ReactionCBMC;
+  system.reactions.list[1].reactionMove = Move::Types::ReactionConventionalCFCMC;
+  system.createReactionFractionalMolecules();
+  system.reactions.list[1].currentLambda = 0.5;
+  system.reactions.list[1].maximumLambdaChange = 0.05;
+  MC_Moves::ReactionCommon::setReactionFractionalScaling(system, system.reactions.list[1], 0.5);
+  system.runningEnergies = system.computeTotalEnergies();
+
+  runReactionDriftTest({std::move(system)});
 }
 
 void setupLambdaOnlyReaction(System& system)
@@ -545,6 +657,7 @@ TEST(MC_REACTION_DRIFT, reaction_cfcmc_boundary)
   systemProbabilities.setProbability(Move::Types::ReactionConventionalCFCMC, 1.0);
 
   System system = makePropaneButaneReactionSystem(systemProbabilities);
+  system.reactions.list[0].currentLambda = 0.85;
   system.createReactionFractionalMolecules();
   setupBoundaryCrossingReaction(system);
   runReactionBoundaryDriftTest({std::move(system)});
@@ -556,6 +669,7 @@ TEST(MC_REACTION_DRIFT, reaction_cfcmc_cbmc_boundary)
   systemProbabilities.setProbability(Move::Types::ReactionConventionalCBCFCMC, 1.0);
 
   System system = makePropaneButaneReactionSystem(systemProbabilities);
+  system.reactions.list[0].currentLambda = 0.85;
   system.createReactionFractionalMolecules();
   setupBoundaryCrossingReaction(system);
   runReactionBoundaryDriftTest({std::move(system)});
@@ -1430,6 +1544,11 @@ void runConventionalBoundaryPerMoveDrift(bool useCBMC)
       useCBMC ? Move::Types::ReactionConventionalCBCFCMC : Move::Types::ReactionConventionalCFCMC, 1.0);
 
   System system = makePropaneButaneReactionSystem(systemProbabilities);
+  // Set the target lambda before creating the fractional molecules: creation grows them at the
+  // effective coupling, so the overlap check during growth is only meaningful at the actual lambda.
+  // Creating ghosts at the default lambda 0 and rescaling to 0.85 afterwards can start the run from
+  // an unresolvable hard overlap (at lambda >= 0.5 the staged schedule fully couples the VDW).
+  system.reactions.list[0].currentLambda = 0.85;
   system.createReactionFractionalMolecules();
   setupBoundaryCrossingReaction(system);
 
@@ -1507,6 +1626,77 @@ TEST(MC_REACTION_DRIFT, reaction_parallel_dudlambda_finite_difference)
   }
 }
 
+// reactionLambdaNormalize shifts both serial Rx/CFC histograms, so the minimum must span both sides
+// whichever one is active: otherwise the inactive side turns negative.
+TEST(MC_REACTION_DRIFT, reaction_serial_lambda_min_bias_spans_both_sides)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionCFCMC, 1.0);
+
+  for (const bool fractionalSideIsReactants : {true, false})
+  {
+    System system = makeCO2N2SerialReactionSystem(systemProbabilities, {2, 0}, {0, 2}, {30, 10});
+    Reaction& reaction = system.reactions.list[0];
+    reaction.fractionalSideIsReactants = fractionalSideIsReactants;
+
+    PropertyLambdaProbabilityHistogram& active =
+        fractionalSideIsReactants ? reaction.lambda : reaction.lambdaProductSide;
+    PropertyLambdaProbabilityHistogram& inactive =
+        fractionalSideIsReactants ? reaction.lambdaProductSide : reaction.lambda;
+    std::fill(active.biasFactor.begin(), active.biasFactor.end(), 5.0);
+    std::fill(inactive.biasFactor.begin(), inactive.biasFactor.end(), 7.0);
+    active.biasFactor[3] = 2.0;
+    inactive.biasFactor[4] = 0.5;
+    const double crossSideDifference = inactive.biasFactor[3] - active.biasFactor[3];
+
+    const double minBias = system.reactionLambdaMinBias();
+    EXPECT_DOUBLE_EQ(minBias, 0.5);
+
+    system.reactionLambdaNormalize(minBias);
+    EXPECT_DOUBLE_EQ(*std::ranges::min_element(inactive.biasFactor), 0.0);
+    EXPECT_DOUBLE_EQ(*std::ranges::min_element(active.biasFactor), 1.5);
+    // the serial side-switch acceptance depends on this difference
+    EXPECT_DOUBLE_EQ(inactive.biasFactor[3] - active.biasFactor[3], crossSideDifference);
+  }
+}
+
+// Each serial Rx/CFC side is written to its own file, with the same content whichever side is active.
+TEST(MC_REACTION_DRIFT, reaction_serial_lambda_biasing_files_cover_both_sides)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionCFCMC, 1.0);
+
+  const std::filesystem::path originalPath = std::filesystem::current_path();
+  const std::filesystem::path testPath =
+      std::filesystem::temp_directory_path() / "raspa3_reaction_serial_lambda_biasing_files";
+  std::filesystem::remove_all(testPath);
+  std::filesystem::create_directories(testPath / "bias_factors");
+  std::filesystem::current_path(testPath);
+
+  for (const bool fractionalSideIsReactants : {true, false})
+  {
+    System system = makeCO2N2SerialReactionSystem(systemProbabilities, {2, 0}, {0, 2}, {30, 10});
+    Reaction& reaction = system.reactions.list[0];
+    reaction.fractionalSideIsReactants = fractionalSideIsReactants;
+    std::fill(reaction.lambda.biasFactor.begin(), reaction.lambda.biasFactor.end(), 1.5);
+    std::fill(reaction.lambdaProductSide.biasFactor.begin(), reaction.lambdaProductSide.biasFactor.end(), 2.5);
+
+    system.reactionLambdaWriteBiasingFiles(0);
+
+    PropertyLambdaProbabilityHistogram reactants = reaction.lambda;
+    PropertyLambdaProbabilityHistogram products = reaction.lambdaProductSide;
+    reactants.readBiasingFile(std::format("bias_factors/lambda_bias_reaction_{}_reactants.s0.json", reaction.id));
+    products.readBiasingFile(std::format("bias_factors/lambda_bias_reaction_{}_products.s0.json", reaction.id));
+    EXPECT_EQ(reactants.biasFactor, reaction.lambda.biasFactor);
+    EXPECT_EQ(products.biasFactor, reaction.lambdaProductSide.biasFactor);
+    EXPECT_FALSE(
+        std::filesystem::exists(std::format("bias_factors/lambda_bias_reaction_{}.s0.json", reaction.id)));
+  }
+
+  std::filesystem::current_path(originalPath);
+  std::filesystem::remove_all(testPath);
+}
+
 // Thermodynamic integration for a serial Rx/CFC reaction: the active fractional side is coupled
 // directly at lambda and both side histograms share one dU/dlambda group.
 TEST(MC_REACTION_DRIFT, reaction_serial_dudlambda_finite_difference)
@@ -1539,5 +1729,72 @@ TEST(MC_REACTION_DRIFT, reaction_serial_dudlambda_finite_difference)
     EXPECT_NEAR(analytic, finiteDifference, 1e-3) << "lambda " << lambda;
 
     MC_Moves::ReactionCommon::setSerialReactionFractionalScaling(system, reaction, lambda);
+  }
+}
+
+// The molecules of a group change together, so the pairs inside the group are summed on their own, outside the
+// difference kernel that refuses an overlap with the background. The conventional (non-CBMC) group insertion
+// places each molecule of the group at random, so two of them can land on top of each other; such a group must
+// be refused like an overlap with the background instead of being priced at the value of the pair.
+TEST(MC_REACTION_DRIFT, group_swap_refuses_an_overlap_inside_the_new_group)
+{
+  MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+  systemProbabilities.setProbability(Move::Types::ReactionConventionalCFCMC, 1.0);
+  System system = makePropaneButaneReactionSystem(systemProbabilities);
+
+  // replacing a butane by itself is a valid, free swap: the fixture is not in overlap with the background
+  std::span<const Atom> butane = system.spanOfMolecule(1, 0);
+  std::vector<Atom> oldAtoms(butane.begin(), butane.end());
+  const std::optional<RunningEnergy> unchanged =
+      MC_Moves::ReactionCommon::computeGroupSwapEnergyDifference(system, oldAtoms, oldAtoms);
+  ASSERT_TRUE(unchanged.has_value());
+  EXPECT_NEAR(unchanged->potentialEnergy(), 0.0, 1e-8);
+
+  // the new group: that butane and a second one, 0.1 Angstrom beside it, which does not exist in the system
+  std::vector<Atom> newAtoms = oldAtoms;
+  for (const Atom& atom : oldAtoms)
+  {
+    Atom copy = atom;
+    copy.moleculeId = static_cast<std::uint32_t>(system.numberOfMolecules());
+    copy.position += double3(0.1, 0.0, 0.0);
+    newAtoms.push_back(copy);
+  }
+  EXPECT_FALSE(MC_Moves::ReactionCommon::computeGroupSwapEnergyDifference(system, newAtoms, oldAtoms).has_value());
+}
+
+// The reaction CFCMC moves step lambda along the grid of the bias histogram, so that the lambda of the fractional
+// molecules is always the lambda of the histogram's current bin (the bias and the dU/dlambda samples then belong to
+// the bin the molecules are at): parallel and serial Rx/CFC alike.
+TEST(MC_REACTION_DRIFT, reaction_cfcmc_lambda_stays_on_the_histogram_grid)
+{
+  for (const bool serial : {false, true})
+  {
+    SCOPED_TRACE(serial ? "serial" : "parallel");
+    MCMoveProbabilities systemProbabilities = MCMoveProbabilities();
+    systemProbabilities.setProbability(serial ? Move::Types::ReactionCFCMC : Move::Types::ReactionConventionalCFCMC,
+                                       1.0);
+    System system = makePropaneButaneReactionSystem(systemProbabilities);
+    system.createReactionFractionalMolecules();
+    if (serial)
+    {
+      setupSerialLambdaOnlyReaction(system);
+      system.reactions.list[0].lambdaSwitchPoint = 0.5;
+    }
+    else
+    {
+      setupLambdaOnlyReaction(system);
+    }
+
+    MonteCarlo mc = MonteCarlo({200, 0, 5, 5, 1000, 10000, 5000, 5000}, {std::move(system)}, 42uz, 5, false);
+    mc.run();
+
+    for (const Reaction& reaction : mc.systems[0].reactions.list)
+    {
+      const PropertyLambdaProbabilityHistogram& histogram =
+          reaction.isSerialRxCFC() && !reaction.fractionalSideIsReactants ? reaction.lambdaProductSide
+                                                                          : reaction.lambda;
+      EXPECT_NEAR(histogram.lambdaValue(), reaction.currentLambda, 1e-12);
+    }
+    checkEnergyDrift(mc.systems[0]);
   }
 }

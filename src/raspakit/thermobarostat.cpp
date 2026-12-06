@@ -105,6 +105,27 @@ std::string molecularDynamicsEnsembleName(MolecularDynamicsEnsemble ensemble)
   std::unreachable();
 }
 
+std::optional<BarostatCoupling> barostatCouplingFromString(std::string_view value)
+{
+  for (BarostatCoupling coupling : {BarostatCoupling::Molecular, BarostatCoupling::Atomic})
+  {
+    if (equalCaseInsensitive(value, barostatCouplingName(coupling))) return coupling;
+  }
+  return std::nullopt;
+}
+
+std::string barostatCouplingName(BarostatCoupling coupling)
+{
+  switch (coupling)
+  {
+    case BarostatCoupling::Molecular:
+      return "Molecular";
+    case BarostatCoupling::Atomic:
+      return "Atomic";
+  }
+  std::unreachable();
+}
+
 bool molecularDynamicsUsesThermostat(MolecularDynamicsEnsemble ensemble)
 {
   return ensemble != MolecularDynamicsEnsemble::NVE;
@@ -185,17 +206,29 @@ Thermobarostat::Thermobarostat(MolecularDynamicsEnsemble ensemble, CellMinimizat
   cellMass = particleScale * timeScaleParameterBarostat * timeScaleParameterBarostat / 3.0;
 }
 
-void Thermobarostat::refreshDegreesOfFreedom(RandomNumber& random, std::size_t newTranslationalDegreesOfFreedom,
-                                             double volume)
+// Particle exchanges change the number of coupled degrees of freedom and therefore the barostat masses.
+// The cell momentum is a dynamical variable of the live trajectory and is deliberately left untouched here;
+// only 'initialize' draws it from the canonical distribution.
+void Thermobarostat::refreshDegreesOfFreedom(std::size_t newTranslationalDegreesOfFreedom,
+                                             std::size_t newCenterOfMassConstraint, double volume)
 {
   if (!(volume > 0.0) || !std::isfinite(volume)) throw std::runtime_error("Thermobarostat requires positive volume");
   translationalDegreesOfFreedom = newTranslationalDegreesOfFreedom;
+  centerOfMassConstraint = newCenterOfMassConstraint;
 
   const double particleScale = static_cast<double>(translationalDegreesOfFreedom + 3) * Units::KB * temperature;
   logVolumeMass = particleScale * timeScaleParameterBarostat * timeScaleParameterBarostat;
   cellMass = particleScale * timeScaleParameterBarostat * timeScaleParameterBarostat / 3.0;
   logVolumePosition = std::log(volume);
+}
 
+void Thermobarostat::initialize(RandomNumber& random)
+{
+  if (chainLength == 0) throw std::runtime_error("BarostatChainLength must be positive");
+  if (numberOfRespaSteps == 0) throw std::runtime_error("NumberOfRespaSteps must be positive");
+  refreshDegreesOfFreedom(translationalDegreesOfFreedom, centerOfMassConstraint, std::exp(logVolumePosition));
+  if (molecularDynamicsUsesIsotropicBarostat(ensemble))
+    logVolumeVelocity = random.Gaussian() * std::sqrt(Units::KB * temperature / (logVolumeMass / 9.0));
   if (molecularDynamicsUsesFlexibleBarostat(ensemble))
   {
     for (std::size_t column = 0; column != 3; ++column)
@@ -203,22 +236,21 @@ void Thermobarostat::refreshDegreesOfFreedom(RandomNumber& random, std::size_t n
         cellVelocity.mm[column][row] = random.Gaussian() * std::sqrt(Units::KB * temperature / cellMass);
     cellVelocity = projectCellTensor(cellVelocity, cellType, monoclinicAngle);
   }
-}
-
-void Thermobarostat::initialize(RandomNumber& random)
-{
-  if (chainLength == 0) throw std::runtime_error("BarostatChainLength must be positive");
-  if (numberOfRespaSteps == 0) throw std::runtime_error("NumberOfRespaSteps must be positive");
-  refreshDegreesOfFreedom(random, translationalDegreesOfFreedom, std::exp(logVolumePosition));
-  if (molecularDynamicsUsesIsotropicBarostat(ensemble))
-    logVolumeVelocity = random.Gaussian() * std::sqrt(Units::KB * temperature / logVolumeMass);
 
   chainDegreesOfFreedom[0] = static_cast<double>(cellDegreesOfFreedom) * Units::KB * temperature;
   for (std::size_t i = 1; i != chainLength; ++i) chainDegreesOfFreedom[i] = Units::KB * temperature;
   for (std::size_t i = 0; i != chainLength; ++i)
   {
     chainMass[i] = chainDegreesOfFreedom[i] * timeScaleParameterBarostat * timeScaleParameterBarostat;
-    chainVelocity[i] = random.Gaussian() * std::sqrt(chainDegreesOfFreedom[i] / chainMass[i]);
+    // canonical chain momenta: variance of v_i is k_B T / Q_i (not N_cell k_B T / Q_0 for the first element)
+    chainVelocity[i] = random.Gaussian() * std::sqrt(Units::KB * temperature / chainMass[i]);
+  }
+  // forces on the chain elements 1..M-1 for the first inward sweep of 'chainStep' (element 0 needs the
+  // barostat kinetic energy and is set on entry of 'chainStep')
+  for (std::size_t i = 1; i < chainLength; ++i)
+  {
+    chainForce[i] =
+        (chainMass[i - 1] * chainVelocity[i - 1] * chainVelocity[i - 1] - chainDegreesOfFreedom[i]) / chainMass[i];
   }
 }
 
@@ -258,19 +290,25 @@ double Thermobarostat::chainStep(double kineticEnergy)
   return scale;
 }
 
+double Thermobarostat::barostatKineticEnergy() const
+{
+  if (molecularDynamicsUsesIsotropicBarostat(ensemble))
+  {
+    // x = ln(V) = 3 epsilon carries the mass W/9 (W is the MTK mass of epsilon), so that the kinetic energy
+    // W/9 xdot^2 / 2 equals W epsdot^2 / 2 and is consistent with the equation of motion xddot = 3 G_eps / W
+    return 0.5 * (logVolumeMass / 9.0) * logVolumeVelocity * logVolumeVelocity;
+  }
+  double normSquared{};
+  for (std::size_t column = 0; column != 3; ++column)
+    for (std::size_t row = 0; row != 3; ++row)
+      normSquared += cellVelocity.mm[column][row] * cellVelocity.mm[column][row];
+  return 0.5 * cellMass * normSquared;
+}
+
 double Thermobarostat::energy(double volume) const
 {
-  double result = pressure * volume;
-  if (molecularDynamicsUsesIsotropicBarostat(ensemble))
-    result += 0.5 * logVolumeMass * logVolumeVelocity * logVolumeVelocity;
-  else
-  {
-    double normSquared{};
-    for (std::size_t column = 0; column != 3; ++column)
-      for (std::size_t row = 0; row != 3; ++row)
-        normSquared += cellVelocity.mm[column][row] * cellVelocity.mm[column][row];
-    result += 0.5 * cellMass * normSquared;
-  }
+  double result = pressure * volume + barostatKineticEnergy() -
+                  static_cast<double>(centerOfMassConstraint) / 3.0 * Units::KB * temperature * std::log(volume);
   for (std::size_t i = 0; i != chainLength; ++i)
     result += 0.5 * chainMass[i] * chainVelocity[i] * chainVelocity[i] +
               chainDegreesOfFreedom[i] * chainPosition[i];
@@ -406,8 +444,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Thermo
   archive << static_cast<std::uint8_t>(value.ensemble);
   archive << static_cast<std::uint8_t>(value.cellType);
   archive << static_cast<std::uint8_t>(value.monoclinicAngle);
+  archive << static_cast<std::uint8_t>(value.coupling);
   archive << value.temperature << value.pressure << value.timeStep << value.timeScaleParameterBarostat;
-  archive << value.translationalDegreesOfFreedom << value.cellDegreesOfFreedom << value.chainLength;
+  archive << value.translationalDegreesOfFreedom << value.centerOfMassConstraint << value.cellDegreesOfFreedom
+          << value.chainLength;
   archive << value.numberOfRespaSteps << value.numberOfYoshidaSuzukiSteps;
   archive << value.logVolumePosition << value.logVolumeVelocity << value.logVolumeMass;
   archive << value.cellVelocity << value.cellMass;
@@ -426,8 +466,15 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Thermobarost
   value.ensemble = static_cast<MolecularDynamicsEnsemble>(ensemble);
   value.cellType = static_cast<CellMinimizationType>(cellType);
   value.monoclinicAngle = static_cast<MonoclinicAngleType>(angle);
+  std::uint8_t coupling{};
+  archive >> coupling;
+  if (coupling > static_cast<std::uint8_t>(BarostatCoupling::Atomic))
+    throw std::runtime_error("Invalid Thermobarostat coupling in restart");
+  value.coupling = static_cast<BarostatCoupling>(coupling);
   archive >> value.temperature >> value.pressure >> value.timeStep >> value.timeScaleParameterBarostat;
-  archive >> value.translationalDegreesOfFreedom >> value.cellDegreesOfFreedom >> value.chainLength;
+  archive >> value.translationalDegreesOfFreedom;
+  if (version >= 2) archive >> value.centerOfMassConstraint;
+  archive >> value.cellDegreesOfFreedom >> value.chainLength;
   archive >> value.numberOfRespaSteps >> value.numberOfYoshidaSuzukiSteps;
   archive >> value.logVolumePosition >> value.logVolumeVelocity >> value.logVolumeMass;
   archive >> value.cellVelocity >> value.cellMass;

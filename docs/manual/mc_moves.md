@@ -24,11 +24,13 @@ the [Commands](\ref commands) page for the full input documentation.
   * [Translation-rotation smart MC](#translation-rotation-smart-mc)
 * [Configurational-bias moves](#configurational-bias-moves)
   * [Reinsertion (CBMC)](#reinsertion-cbmc)
+  * [Reinsertion multi-trial (CBMC)](#reinsertion-multi-trial-cbmc)
   * [Partial reinsertion (CBMC)](#partial-reinsertion-cbmc)
   * [Identity change (CBMC)](#identity-change-cbmc)
 * [Insertion and deletion moves](#insertion-and-deletion-moves)
   * [Swap (conventional)](#swap-conventional)
   * [Swap (CBMC)](#swap-cbmc)
+  * [Swap multi-trial (CBMC)](#swap-multi-trial-cbmc)
   * [Swap (CFCMC)](#swap-cfcmc)
   * [Swap (CB/CFCMC)](#swap-cbcfcmc)
   * [Pair swap (conventional)](#pair-swap-conventional)
@@ -48,6 +50,7 @@ the [Commands](\ref commands) page for the full input documentation.
 * [Gibbs ensemble moves](#gibbs-ensemble-moves)
   * [Gibbs volume change](#gibbs-volume-change)
   * [Gibbs swap (CBMC)](#gibbs-swap-cbmc)
+  * [Gibbs swap multi-trial (CBMC)](#gibbs-swap-multi-trial-cbmc)
   * [Gibbs swap (CFCMC, serial)](#gibbs-swap-cfcmc)
   * [Gibbs swap (CB/CFCMC, serial)](#gibbs-swap-cbcfcmc)
   * [Gibbs conventional CFCMC (parallel)](#gibbs-conventional-cfcmc)
@@ -121,11 +124,18 @@ component population or replace a replica configuration in a way that is not
 represented by the current one-dimensional nearest-neighbor collection
 matrix.
 
-For every attempted compatible move, the collection matrix receives the
-unbiased physical transition probability \f$P_\mathrm{phys}\f$. Sampling
-factors from the lambda bias \f$\eta(\lambda)\f$ and from the TMMC macrostate
-bias \f$B_{n,o}\f$ affect trajectory acceptance but are excluded from the
-probability accumulated in the collection matrix.
+For every attempted move that can change \f$N\f$ (insertions and deletions,
+including those rejected by an overlap or at the macrostate bounds), the
+collection matrix receives the unbiased physical transition probability
+\f$P_\mathrm{phys}\f$. Sampling factors from the lambda bias
+\f$\eta(\lambda)\f$ and from the TMMC macrostate bias \f$B_{n,o}\f$ affect
+trajectory acceptance but are excluded from the probability accumulated in the
+collection matrix. Moves that leave \f$N\f$ unchanged (translation, rotation,
+reinsertion, volume, Widom, ...) are not recorded: \f$\ln\Pi\f$ follows from
+the \f$N\to N\pm1\f$ entries normalized by their row totals, and a stay on the
+diagonal would scale every row by the same move-mix factor, which cancels in
+the detailed-balance ratio. The collection matrix is therefore independent of
+the translation and rotation probabilities.
 
 ## Notation <a name="notation"></a>
 
@@ -559,6 +569,64 @@ D. Frenkel, G.C.A.M. Mooij, and B. Smit, *Novel scheme to study structural and
 thermal properties of continuously deformable molecules*, J. Phys.: Condens.
 Matter **4**, 3053-3076 (1992). <https://doi.org/10.1088/0953-8984/4/12/006>
 
+### Reinsertion multi-trial (CBMC) <a name="reinsertion-multi-trial-cbmc"></a>
+
+Keyword: `"ReinsertionMultiTrialProbability"` (component move);
+`"NumberOfTrialMolecules"` sets \f$M\f$ (default 10)
+
+Multiple-try variant of the CBMC reinsertion. Instead of one trial molecule,
+\f$M\f$ complete molecules are grown independently with CBMC at random
+positions; one of them is selected with probability proportional to its
+weight, and the acceptance uses the *mean* weight of the whole set. Because the
+move already picks a good candidate out of \f$M\f$, the acceptance rate rises
+towards one for large \f$M\f$. The \f$M\f$ grows are independent of each other,
+which is what makes the move suitable for a parallel (GPU) grower: the CPU
+implementation is the reference, the device grower produces the same
+proposals. The reciprocal-Ewald change is folded into every trial weight
+*before* the selection, so no separate correction factor appears in the
+acceptance rule.
+
+Steps:
+
+- select a random box, component and molecule \f$\mathbf{o}\f$,
+- grow \f$M\f$ trial molecules \f$\mathbf{n}_1 \ldots \mathbf{n}_M\f$ with CBMC
+  (with the old molecule excluded from the background) and form the weights
+  \f$\tilde W(\mathbf{n}_i) = W(\mathbf{n}_i)\,
+  e^{-\beta \Delta U_\mathrm{Ewald}(\mathbf{n}_i)}\f$,
+- select \f$\mathbf{n} = \mathbf{n}_i\f$ with probability
+  \f$\tilde W(\mathbf{n}_i)/\sum_j \tilde W(\mathbf{n}_j)\f$,
+- retrace the old molecule to obtain \f$W(\mathbf{o})\f$ and grow \f$M-1\f$
+  reference molecules \f$\mathbf{o}'_j\f$ in the same background,
+- accept or reject on the ratio of mean weights.
+
+Acceptance rule:
+
+\f[
+\text{acc}(\mathbf{o} \rightarrow \mathbf{n}) = \min\left(1,
+\frac{\bar W(\mathbf{n})}{\bar W(\mathbf{o})}\right),
+\qquad
+\bar W(\mathbf{n}) = \frac{1}{M}\sum_{i=1}^{M} \tilde W(\mathbf{n}_i),
+\qquad
+\bar W(\mathbf{o}) = \frac{1}{M}\left(W(\mathbf{o}) +
+  \sum_{j=1}^{M-1} \tilde W(\mathbf{o}'_j)\right)
+\f]
+
+All reciprocal-Ewald energies in both sets are differences relative to the
+current configuration (so the old molecule itself carries no Ewald factor).
+With \f$M=1\f$ the move is identical to the CBMC reinsertion. The move uses
+the multiple-first-bead scheme of Esselink et al. for the first bead, and does
+not support polarization.
+
+Useful for: the same systems as the CBMC reinsertion, when a very high
+acceptance per attempt is wanted (e.g. many grows run in parallel on an
+accelerator) or when the single-trial move acceptance is very low.
+
+References: K. Esselink, L.D.J.C. Loyens, and B. Smit, *Parallel Monte Carlo
+simulations*, Phys. Rev. E **51**, 1560-1568 (1995).
+<https://doi.org/10.1103/PhysRevE.51.1560>;
+D. Frenkel, G.C.A.M. Mooij, and B. Smit, J. Phys.: Condens. Matter **4**,
+3053-3076 (1992). <https://doi.org/10.1088/0953-8984/4/12/006>
+
 ### Partial reinsertion (CBMC) <a name="partial-reinsertion-cbmc"></a>
 
 Keyword: `"PartialReinsertionProbability"` (component move)
@@ -744,6 +812,99 @@ molecules: adsorption isotherms of alkanes in zeolites*, Mol. Phys. **85**,
 T.J.H. Vlugt, R. Krishna, and B. Smit, J. Phys. Chem. B **103**, 1102-1118
 (1999). <https://doi.org/10.1021/jp982736c>
 
+### Swap multi-trial (CBMC) <a name="swap-multi-trial-cbmc"></a>
+
+Keyword: `"SwapMultiTrialProbability"` (component move);
+`"NumberOfTrialMolecules"` sets \f$M\f$ (default 10)
+
+Multiple-try variant of the CBMC swap. For an insertion, \f$M\f$ complete
+molecules are grown independently with CBMC and one is selected with
+probability proportional to its weight; for a deletion, the selected molecule
+is retraced and \f$M-1\f$ reference molecules are grown into the system
+*without* that molecule. The acceptance uses the mean weight of each set, so
+that the ratio of insertion to deletion acceptance obeys detailed balance for
+the grand-canonical distribution. The reciprocal-Ewald and tail-correction
+changes are folded into every weight before the selection; there is no
+separate \f$e^{-\beta \Delta U_\mathrm{corr}}\f$ factor.
+
+Steps:
+
+- select a random box and component; with 50% probability attempt an
+  insertion, otherwise a deletion,
+- insertion: grow \f$M\f$ trial molecules, form
+  \f$\tilde W(\mathbf{n}_i) = W(\mathbf{n}_i)\,
+  e^{-\beta \Delta U_\mathrm{corr}(\mathbf{n}_i)}\f$ with
+  \f$\Delta U_\mathrm{corr}\f$ the reciprocal-Ewald plus tail change of
+  inserting \f$\mathbf{n}_i\f$ into the current system, select one with
+  probability \f$\tilde W(\mathbf{n}_i)/\sum_j \tilde W(\mathbf{n}_j)\f$,
+- deletion: select a random integer molecule \f$\mathbf{o}\f$, retrace it to
+  obtain \f$W(\mathbf{o})\f$, grow \f$M-1\f$ reference molecules
+  \f$\mathbf{o}'_j\f$ into the system without \f$\mathbf{o}\f$, and measure
+  every \f$\Delta U_\mathrm{corr}\f$ (including that of \f$\mathbf{o}\f$ itself)
+  relative to that \f$N-1\f$ state,
+- accept or reject.
+
+Acceptance rules:
+
+\f[
+\text{acc}_\text{ins} = \min\left(1, B_{N+1,N}\frac{\beta f V}{N+1}\,
+      \frac{\bar W(\mathbf{n})}{W^\text{IG}} \right),
+\qquad
+\text{acc}_\text{del} = \min\left(1, B_{N-1,N}\frac{N}{\beta f V}\,
+      \frac{W^\text{IG}}{\bar W(\mathbf{o})} \right)
+\f]
+
+with
+
+\f[
+\bar W(\mathbf{n}) = \frac{1}{M}\sum_{i=1}^{M} \tilde W(\mathbf{n}_i),
+\qquad
+\bar W(\mathbf{o}) = \frac{1}{M}\left(\tilde W(\mathbf{o}) +
+  \sum_{j=1}^{M-1} \tilde W(\mathbf{o}'_j)\right)
+\f]
+
+Trials that overlap carry zero weight but still count in the \f$1/M\f$
+normalization. With \f$M=1\f$ the move is identical to the CBMC swap. The
+move is TMMC-aware (the macrostate transition matrix is updated with the
+unbiased acceptance probability) and does not support polarization.
+
+Useful for: GCMC of molecules whose single-trial insertion acceptance is very
+low (dense phases, bulky or branched molecules in tight pores), and as the
+host side of a parallel grower: the \f$M\f$ independent grows map onto an
+accelerator, and the acceptance per attempted move approaches one for large
+\f$M\f$.
+
+**Device grower.** With the top-level setting `"CBMCDevice"` (`"OpenCL"`,
+`"Metal"`, `"CUDA"` or `"GPU"`) the trial molecules of rigid components are
+grown on the device: \f$M\f$ groups of \f$k\f$ complete rigid molecules
+(\f$k\f$ = `"NumberOfTrialDirections"`) at uniform random positions and
+orientations are evaluated in one batch in single precision, one trial per
+group is Rosenbluth-selected and the group weight is
+\f$W_i = \frac{1}{k}\sum_j e^{-\beta U_{ij}}\f$; the Fourier and tail terms
+are added on the host as above and one group is selected with probability
+\f$\propto \tilde W_i\f$. The retrace side evaluates the existing molecule
+with the same kernel, completes its group with \f$k-1\f$ fresh trials and
+adds \f$M-1\f$ reference groups. The device is a proposal engine only: the
+selected trial and the existing molecule are re-evaluated on the host in
+double precision, and the acceptance rule is multiplied by
+\f$\exp(-\beta[(U_\text{d}-U_\text{f})(\mathbf{n}) -
+(U_\text{d}-U_\text{f})(\mathbf{o})])\f$, the ratio of the double
+(\f$U_\text{d}\f$) and single (\f$U_\text{f}\f$) precision Boltzmann factors
+at the end points, as in the dual cut-off scheme. The proposal is reversible
+for the single-precision potential and the correction is the Metropolis
+factor between the two potentials, so the chain samples the double-precision
+distribution exactly; the running energies only ever receive host energies.
+Components the device scheme does not cover (flexible molecules, more than 32
+atoms, fractional molecules, external fields, cross-link tethers, pair
+potentials other than Lennard-Jones, non-Ewald electrostatics) are grown on
+the host within the same move.
+
+References: K. Esselink, L.D.J.C. Loyens, and B. Smit, *Parallel Monte Carlo
+simulations*, Phys. Rev. E **51**, 1560-1568 (1995).
+<https://doi.org/10.1103/PhysRevE.51.1560>;
+D. Frenkel and B. Smit, *Understanding Molecular Simulation*, 2nd ed.,
+Academic Press (2002), Sect. 13.6 (parallel CBMC).
+
 ### Swap (CFCMC) <a name="swap-cfcmc"></a>
 
 Keyword: `"CFCMC_SwapProbability"` (component move)
@@ -869,6 +1030,15 @@ bead uniformly inside a sphere of radius \f$R_\text{max}\f$ around the first bea
 molecule \f$A\f$ (the distance is drawn as \f$r = R_\text{max}\sqrt[3]{u}\f$, uniform in
 the sphere volume). Keeping the pair together at insertion is essential for
 oppositely charged species.
+
+\f$R_\text{max}\f$ may not exceed half the smallest perpendicular width of the
+box: a wider sphere overlaps its own periodic images, and the insertion would
+then propose partners the deletion counts once. The input is refused
+otherwise, and the volume moves reject a trial box narrower than
+\f$2R_\text{max}\f$ (see [volume change](#volume-change)), so the box of a run
+with pair moves keeps that width. A partner component belongs to one pair:
+two salts that share an ion (NaCl and KCl) each take a component of their own
+for it, the same molecule defined twice.
 
 Steps:
 
@@ -1189,6 +1359,10 @@ Comput. **3**, 1451-1463 (2007). <https://doi.org/10.1021/ct7000039>
 Keyword: `"GroupSwapConventionalProbability"` (component move), together with
 the group definition `"GroupComponents"` (a list of component ids, repetitions
 allowed) and `"MaximumGroupDistance"` \f$R_\text{max}\f$
+
+As for the pair swap, \f$R_\text{max}\f$ may not exceed half the smallest
+perpendicular width of the box, and the volume moves reject a trial box
+narrower than \f$2R_\text{max}\f$.
 
 The generalization of the pair swap to a *group* of molecules: one molecule of
 the selected (central) component \f$0\f$ plus the satellite molecules listed in
@@ -1518,9 +1692,26 @@ Acceptance rule (for sampling in \f$\ln V\f$):
   e^{-\beta\left[\Delta U + p\,(V_\mathbf{n} - V_\mathbf{o})\right]}\right)
 \f]
 
-For this section \f$N=\sum_i N_i^\mathrm{integer}\f$: the total number of
-integer adsorbate molecules in the box. Reserved fractional slots do not enter
-the Jacobian exponent.
+For this section \f$N\f$ is the number of adsorbate centres of mass the move
+scales: every record in the molecule list, including reserved fractional
+slots. The integer loading is a different count (the observable); omitting the
+scaled fractional COMs from the Jacobian while still translating them breaks
+detailed balance.
+
+A trial box is rejected before its energy is computed when half its smallest
+perpendicular width is below a fixed cut-off (`"CutOffVDW"`,
+`"CutOffCoulomb"`; an automatic cut-off follows the box), or below the
+`"MaximumPairDistance"` or `"MaximumGroupDistance"` of a component with a pair
+or group swap move: those moves need their partner sphere inside the minimum
+image and are not performed in a smaller box. The volume is therefore sampled
+above that width only. The same holds for the anisotropic and the Gibbs volume
+change.
+
+The volume moves are refused at input for a system with a framework (it is
+not scaled) and for a system with an external field on a grid
+(`"UseExternalFieldGrid"`, or a field read from a grid file): the grid is laid
+out on the starting box and is not rebuilt for a new one. An analytic external
+field is allowed; the reported pressure then carries no virial of the field.
 
 Useful for: \f$NpT\f$ simulations of bulk fluids (densities, equations of state)
 and for equilibrating mobile-fluid densities around a fixed framework. Expensive:
@@ -1537,24 +1728,44 @@ phases of infinitely thin hard platelets*, Mol. Phys. **52**, 1303-1334 (1984).
 
 Keyword: `"AnisotropicVolumeMoveProbability"` (system move)
 
-Changes the three box lengths independently (the box shape can change while
-the pressure tensor is imposed per diagonal component). Molecules are
+Changes the three box lengths independently at fixed box angles (the box
+shape can change while a diagonal pressure tensor is imposed). Molecules are
 translated rigidly with their center-of-mass fractional position kept fixed,
 so intramolecular energies are unchanged.
-Framework coordinates remain fixed.
+Framework coordinates remain fixed. The trial-box and input restrictions of
+the [volume change](#volume-change) apply.
+
+The move samples the constant-stress enthalpy of Parrinello and Rahman,
+
+\f[
+H(L_a, L_b, L_c) = U + \bar{p}\,V
+  + V_0 \sum_{\alpha} \left(p_{\alpha\alpha} - \bar{p}\right)
+    \left(\frac{L_\alpha}{L_\alpha^0} - 1\right),
+\qquad \bar{p} = \tfrac{1}{3}\left(p_{xx} + p_{yy} + p_{zz}\right),
+\f]
+
+with \f$\bar{p}\f$ the hydrostatic part of the imposed tensor and the
+deviatoric part acting as a constant tension on each pair of box faces,
+measured against the reference cell \f$h_0\f$ (lengths \f$L_\alpha^0\f$,
+volume \f$V_0\f$): the box the system was constructed with (for a restart,
+the box at the restart point). For a hydrostatic tensor
+(`"ExternalPressureX/Y/Z"` not set) the deviatoric term vanishes identically
+and \f$H = U + pV\f$ is the ordinary \f$NpT\f$ enthalpy, independent of the
+reference cell.
 
 Steps:
 
 - select a random box,
 - draw three independent scale factors \f$s_\alpha = e^{\Delta_{\text{max},\alpha}(2u_\alpha-1)}\f$
-  for \f$\alpha = x,y,z\f$,
+  for \f$\alpha = a,b,c\f$,
 - scale the box vectors and the molecular center-of-mass positions accordingly,
 - recompute the total energy,
 - accept or reject using the volume ratio
-  \f$V_\mathbf{n}/V_\mathbf{o} = s_x s_y s_z\f$ and the pressure-tensor work
-  \f$\Delta W = V_\mathbf{o} \sum_\alpha p_{\alpha\alpha}\,(s_\alpha - 1)\f$.
+  \f$V_\mathbf{n}/V_\mathbf{o} = s_a s_b s_c\f$ and the pressure work
+  \f$\Delta W = \bar{p}\,(V_\mathbf{n} - V_\mathbf{o})
+  + V_0 \sum_\alpha (p_{\alpha\alpha} - \bar{p})\,(L_\alpha^\mathbf{n} - L_\alpha^\mathbf{o})/L_\alpha^0\f$.
 
-Acceptance rule:
+Acceptance rule (for sampling in \f$\ln L_\alpha\f$):
 
 \f[
 \text{acc}(\mathbf{o} \rightarrow \mathbf{n}) = \min\left(1,
@@ -1562,14 +1773,25 @@ Acceptance rule:
   e^{-\beta\left[\Delta U + \Delta W\right]}\right)
 \f]
 
-Here too \f$N=\sum_i N_i^\mathrm{integer}\f$ and fractional slots are excluded.
+Here too \f$N\f$ is the number of scaled centres of mass, including reserved
+fractional slots.
+
+\f$\Delta W\f$ is an exact difference of the pressure terms of \f$H\f$, so
+the forward and the reverse work cancel and detailed balance holds. The
+first-order form \f$V_\mathbf{o} \sum_\alpha p_{\alpha\alpha}\,(s_\alpha - 1)\f$
+is *not* a state function (the pressures \f$p_{\alpha\alpha}\f$ on faces of
+area \f$V/L_\alpha\f$ are non-conservative unless they are equal) and must
+not be used.
 
 Useful for: fluid boxes whose aspect ratio must relax and anisotropic
 confinement where box shape matters. This move does not deform a framework.
 
-Reference: S. Yashonath and C.N.R. Rao, *A Monte Carlo study of crystal
+References: S. Yashonath and C.N.R. Rao, *A Monte Carlo study of crystal
 structure transformations*, Mol. Phys. **54**, 245-251 (1985).
-<https://doi.org/10.1080/00268978500100201>
+<https://doi.org/10.1080/00268978500100201>;
+M. Parrinello and A. Rahman, *Polymorphic transitions in single crystals: A
+new molecular dynamics method*, J. Appl. Phys. **52**, 7182-7190 (1981).
+<https://doi.org/10.1063/1.328693>
 
 ### Hybrid MC <a name="hybrid-mc"></a>
 
@@ -1590,20 +1812,25 @@ Steps:
   fractional molecule records),
 - draw fresh velocities for all movable degrees of freedom from the
   Maxwell-Boltzmann distribution at the system temperature,
-- remove center-of-mass velocity drift for bulk fluids and flexible frameworks
-  (a rigid framework pins the lab frame, so adsorbate COM momentum is kept),
+- remove center-of-mass velocity drift only when the total momentum is
+  conserved along the trajectory (bulk fluids and flexible frameworks, and
+  only when there is no external field). A rigid framework pins the lab
+  frame, and an external field exerts a net force, so in both cases the
+  adsorbate COM momentum is left intact,
 - integrate Newton's equations of motion (velocity Verlet, NVE) for the chosen
-  number of MD steps,
-- measure the drift of the conserved (total) energy
-  \f$\Delta E = E_\text{end} - E_\text{start}\f$ over the trajectory,
-- accept the final configuration or restore the initial one.
+  number of MD steps. The forces along the trajectory are the pair, Ewald,
+  bonded and cross-link terms; external-field and polarization forces are
+  omitted, so with those terms the trajectory is a surrogate proposal,
+- accept or reject on the exact Hamiltonian
+  \f$H = U + K\f$, with \f$U\f$ the full energy of the configuration
+  (external field, polarization and tail corrections included).
 
-Acceptance rule (the implementation deliberately uses the absolute
-conserved-energy drift
-\f$d=|E_\text{end}-E_\text{start}|\f$):
+Acceptance rule (any reversible, volume-preserving proposal is valid with the
+exact Hamiltonian):
 
 \f[
-\text{acc}(\mathbf{o} \rightarrow \mathbf{n}) = \min\left(1, e^{-\beta d}\right)
+\text{acc}(\mathbf{o} \rightarrow \mathbf{n}) =
+\min\left(1, e^{-\beta[(U_{\mathbf{n}}+K_{\mathbf{n}})-(U_{\mathbf{o}}+K_{\mathbf{o}})]}\right)
 \f]
 
 Useful for: dense fluids where single-molecule moves relax the structure
@@ -1726,8 +1953,11 @@ Acceptance rule:
   e^{-\beta\left[\Delta U_A + \Delta U_B\right]}\right)
 \f]
 
-Here \f$N_A=\sum_iN_{i,A}^\mathrm{integer}\f$ and
-\f$N_B=\sum_iN_{i,B}^\mathrm{integer}\f$. Reserved fractional slots are excluded.
+Here \f$N_A\f$ and \f$N_B\f$ are the numbers of scaled centres of mass in each
+box, including reserved fractional slots. A trial in which either box becomes
+narrower than twice a fixed cut-off or twice a maximum pair or group distance
+is rejected, and the move is refused at input with a framework or with an
+external field on a grid (see [volume change](#volume-change)).
 The ordered adjacent system pair is supplied by the dispatcher; the proposal
 itself is symmetric under exchanging its two members.
 
@@ -1782,20 +2012,79 @@ G.C.A.M. Mooij, D. Frenkel, and B. Smit, *Direct simulation of phase
 equilibria of chain molecules*, J. Phys.: Condens. Matter **4**, L255-L259
 (1992). <https://doi.org/10.1088/0953-8984/4/16/001>
 
+### Gibbs swap multi-trial (CBMC) <a name="gibbs-swap-multi-trial-cbmc"></a>
+
+Keyword: `"GibbsSwapMultiTrialProbability"` (component move);
+`"NumberOfTrialMolecules"` sets \f$M\f$ (default 10)
+
+Multiple-try variant of the Gibbs CBMC swap. In the receiving box \f$M\f$
+trial molecules are grown and one is selected with probability proportional to
+its weight; in the donating box the transferred molecule is retraced and
+\f$M-1\f$ reference molecules are grown into the box without it. Each box
+folds its own reciprocal-Ewald and tail change into the weights before the
+selection.
+
+Steps:
+
+- choose the transfer direction (box \f$A \rightarrow B\f$ or
+  \f$B \rightarrow A\f$, 50% each); reject unless the donor has an integer
+  molecule of the component,
+- receiving box \f$A\f$: grow \f$M\f$ trial molecules, form
+  \f$\tilde W_A(\mathbf{n}_i) = W_A(\mathbf{n}_i)\,
+  e^{-\beta_A \Delta U_{\mathrm{corr},A}(\mathbf{n}_i)}\f$, select one,
+- donating box \f$B\f$: retrace the molecule \f$\mathbf{o}\f$ and grow
+  \f$M-1\f$ references \f$\mathbf{o}'_j\f$ into box \f$B\f$ without
+  \f$\mathbf{o}\f$; all \f$\Delta U_{\mathrm{corr},B}\f$ are measured relative
+  to that state,
+- accept or reject the simultaneous insertion and deletion.
+
+Acceptance rule (transfer from box \f$B\f$ to box \f$A\f$):
+
+\f[
+\text{acc}(\mathbf{o} \rightarrow \mathbf{n}) = \min\left(1,
+  \frac{\bar W_A(\mathbf{n})\, N_B\, V_A}{\bar W_B(\mathbf{o})\, (N_A+1)\, V_B}\right),
+\qquad
+\bar W_A(\mathbf{n}) = \frac{1}{M}\sum_i \tilde W_A(\mathbf{n}_i),
+\qquad
+\bar W_B(\mathbf{o}) = \frac{1}{M}\left(\tilde W_B(\mathbf{o}) +
+  \sum_{j=1}^{M-1}\tilde W_B(\mathbf{o}'_j)\right)
+\f]
+
+With \f$M=1\f$ the move is identical to the Gibbs swap (CBMC). The move is
+TMMC-aware and does not support polarization.
+
+Useful for: Gibbs-ensemble phase equilibria of molecules whose transfer
+acceptance is very low (dense liquids, long or branched chains).
+
+References: K. Esselink, L.D.J.C. Loyens, and B. Smit, Phys. Rev. E **51**,
+1560-1568 (1995). <https://doi.org/10.1103/PhysRevE.51.1560>;
+G.C.A.M. Mooij, D. Frenkel, and B. Smit, J. Phys.: Condens. Matter **4**,
+L255-L259 (1992). <https://doi.org/10.1088/0953-8984/4/16/001>
+
 ### Gibbs swap (CFCMC, serial) <a name="gibbs-swap-cfcmc"></a>
 
 Keyword: `"GibbsSwapCFCMCProbability"` (component move)
 
 Serial CFCMC version of the Gibbs swap: each box has a reserved fractional
-slot, but exactly one box has `containsTheFractionalMolecule=true`. Only that
+slot per component, but for each component exactly one box holds its
+fractional molecule (`containsTheFractionalMolecule(component)`). Only that
 slot is active and coupled at \f$\lambda\f$; the partner box's slot is parked
 inactive and contributes neither interactions nor \f$dU/d\lambda\f$.
+
+In a mixture every component with this move has its own fractional molecule,
+its own \f$\lambda\f$ and its own flag: a move of one component leaves the
+fractional molecules of the other components where they are, so the two boxes
+can hold the fractional molecules of different components. The position of a
+parked slot is never used (the fractional molecule that becomes active in a
+box is drawn anew there or is an integer molecule of that box), and the
+volume moves count a parked slot with no volume factor, per component. A
+parked slot is kept at the periodic image inside its box.
 
 Steps (box \f$A\f$ is the box currently holding the fractional molecule; each
 box keeps its own bias function \f$\eta_A(\lambda)\f$, \f$\eta_B(\lambda)\f$):
 
-- use the dispatcher-supplied adjacent pair and component, identify the
-  uniquely flagged active box as \f$A\f$ and the inactive box as \f$B\f$, and
+- use the dispatcher-supplied adjacent pair and component, identify the box
+  flagged for that component as \f$A\f$ and the other box as \f$B\f$, and
   reject an inconsistent flag state,
 - select one of three sub-moves at random: with 25% probability a **swap**
   sub-move, with 25% probability a **transfer** sub-move, and with 50%
@@ -1812,7 +2101,7 @@ box keeps its own bias function \f$\eta_A(\lambda)\f$, \f$\eta_B(\lambda)\f$):
 - **\f$\lambda\f$-change** sub-move: draw a new \f$\lambda\f$ bin and rescale the fractional
   molecule inside box \f$A\f$,
 - accept or reject with the corresponding rule below. Only on acceptance are
-  the active-box flags and the two lambda-bin owners swapped; the inactive slot
+  the flags of the component and its two lambda-bin owners swapped; the inactive slot
   remains interaction-free.
 
 Acceptance rules (integer-molecule counts \f$N_A\f$, \f$N_B\f$; box volumes \f$V_A\f$,
@@ -1858,7 +2147,7 @@ Steps (box \f$A\f$ is the box currently holding the fractional molecule; each
 box keeps its own bias function \f$\eta_A(\lambda)\f$, \f$\eta_B(\lambda)\f$):
 
 - use the dispatcher-supplied pair and component, require \f$A\f$ to be the
-  uniquely flagged active box and \f$B\f$ to be inactive,
+  box flagged for that component and \f$B\f$ to be inactive for it,
 - select one of three sub-moves at random: with 25% probability a **swap**
   sub-move, with 25% probability a **transfer** sub-move, and with 50%
   probability a **\f$\lambda\f$-change** sub-move,
@@ -1911,6 +2200,11 @@ J. Chem. Theory Comput. **10**, 942-952 (2014).
 ### Gibbs conventional CFCMC (parallel) <a name="gibbs-conventional-cfcmc"></a>
 
 Keyword: `"GibbsConventionalCFCMCProbability"` (component move)
+
+The move needs exactly two systems (also for `"GibbsConventionalCBCFCMCProbability"`):
+the two fractional molecules share one coupling parameter, \f$\lambda_A + \lambda_B = 1\f$,
+which pairs two boxes only. Use `"GibbsSwapCBMCProbability"` or
+`"GibbsSwapCFCMCProbability"` among three or more boxes.
 
 Parallel CFCMC version of the Gibbs ensemble in the spirit of Shi and Maginn:
 *each box* carries its own fractional molecule of the component, with coupling

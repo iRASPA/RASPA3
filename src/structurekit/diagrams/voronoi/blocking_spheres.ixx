@@ -41,10 +41,43 @@ export import blocking_spheres;
 // One sphere per pocket of a measured split: at the pocket's centre, of its blocking radius.
 export std::vector<BlockingSphere> exactBlockingSpheres(const ExactVoidSplit& split);
 
+// The same pockets as balls of the bare structure, which is where the hybrid pore-size routes put them.
+//
+// A blocking sphere is drawn in the space of the probe's centre, and that is where a simulation reads it. The
+// hybrid routes set it among the bare atoms instead and inflate everything by the radius of each row, so the
+// sphere has to be carried into that space, and its two limits go opposite ways there. The cavity of a pocket
+// reaches a probe radius beyond the wall the probe's centre sees, so the radius that holds it is the covering
+// radius plus one; a molecule in a channel comes a probe radius nearer than its centre can, so the radius that
+// keeps clear of the channel is the channel radius less one. The lesser of the two, as before. Left in the
+// centre's space, a sphere would leave a shell of every cavity open below the probe's diameter and reach a
+// probe radius into the channel above it. A pocket whose two limits cross leaves no sphere at all.
+export std::vector<BlockingSphere> bareBlockingSpheres(const ExactVoidSplit& split, double probeRadius);
+
+// The sites of the blocked structure the hybrid pore-size routes sweep: the framework's atoms, and the bare
+// blocking spheres of the pockets sealed to the probe of `probeAccessibility` -- measured from `split` where
+// that can be, sampled on `numberOfSamples` points where it is refused -- with the balls hidden inside another
+// dropped, as the diagram would refuse them.
+export std::vector<BlockingSphere> hybridBlockedBalls(const PoreAccessibility& probeAccessibility,
+                                                      const ExactVoidSplit& split,
+                                                      const std::vector<double3>& fractionalPositions,
+                                                      const std::vector<double>& radii, double probeRadius,
+                                                      std::size_t numberOfSamples);
+
 // Why the measured spheres cannot be written for a structure, and empty where they can. It is the split's own
 // rejection, plus the one thing that is a reason here and nowhere else: a pocket whose centroid the classifier
 // puts in a channel, which is a centre no radius makes safe.
 export std::string measuredSpheresRefused(const ExactVoidSplit& split);
+
+// The balls with nothing of their own to block, dropped. In a sealed, highly symmetric structure a pocket's
+// centroid lands on a special position, and that is exactly where the centroid of the small pocket it wraps
+// around, or a framework atom, may also sit: a shell-shaped pocket has its centroid at its symmetry centre.
+// The contained ball then adds nothing to the union of balls, which is all the blocked geometry is, and carried
+// further as a site of a diagram it is refused for coinciding with the ball that holds it. The hybrid pore-size
+// routes therefore run the combined list of framework atoms and blocking spheres through this. In the
+// additively weighted metric a ball is hidden by another exactly when it is geometrically contained
+// (|c₁−c₂| + r₁ ≤ r₂, at the nearest periodic image), so nothing a diagram would have kept is dropped.
+export std::vector<BlockingSphere> withoutContainedSpheres(const UnitCell& unitCell,
+                                                           std::vector<BlockingSphere> spheres);
 
 // The sampled route, kept for the structures a measured split has to refuse and for the comparison.
 //
@@ -64,8 +97,15 @@ export std::string measuredSpheresRefused(const ExactVoidSplit& split);
 // It runs over whatever accessibility classifier is handed to it, so that the same spheres can be found from a
 // network taken from the radical diagram or from the Apollonius diagram. The probe radius is not a parameter: it
 // is already in the inflated radii the classifier carries, which is what the clearance is measured against.
+//
+// `bareAllowance` is the one case where an allowance is right: the spheres are wanted among the bare atoms, as
+// `bareBlockingSpheres` gives the measured ones, and then the reach grows by it and the channel limit comes
+// down by it, for the reason given there. Zero, the default, is the probe-centre space a simulation reads.
+// The spheres are then those the same covering gives among the positions of the probe's centre, with the
+// channel limit brought in by twice the allowance, each made the allowance wider: a sampled position is done
+// with when the ball of that radius about it is inside a sphere, not when the position is.
 export std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& accessibility,
-                                                          std::size_t numberOfSamples);
+                                                          std::size_t numberOfSamples, double bareAllowance = 0.0);
 
 // Writes the `.block` file a simulation reads back, which is a count and one line of fractional centre and
 // radius per sphere and nothing else, and beside it an account of where the spheres came from.
@@ -85,6 +125,26 @@ export struct VoronoiBlockingSpheres
   // The pockets the spheres stand for, when they were measured.
   std::vector<PocketGeometry> pockets;
 
+  // Half the probe's Lennard-Jones size, which is what the spheres were found against.
+  double probeRadius{0.0};
+
+  // The spheres and nothing else. This is the half a simulation wants, which asks for the pockets of the
+  // framework it is about to run in and holds the answer in memory: it has its own output to report them in,
+  // and a file named after the framework would be written once per component and read by nobody.
+  void compute(const PairInteractions& interactions, const Crystal& framework, std::string probePseudoAtom,
+               std::optional<std::size_t> numberOfSamples = std::nullopt);
+
+  // The same, against radii given as lengths rather than read off rows of the table.
+  //
+  // A probe is not obliged to be a pseudo-atom of the force field the structure was described by. The
+  // nitrogen the analyses measure with is a size and nothing else, and a force field written for a
+  // simulation has no reason to carry it; asking it to would refuse the structures that answer this best.
+  void compute(const UnitCell& unitCell, const std::vector<double3>& fractionalPositions,
+               const std::vector<double>& radii, double probeRadius,
+               std::optional<std::size_t> numberOfSamples = std::nullopt);
+
+  // The same, and then the `.block` file and the report beside it, which is what a run of the analysis on its
+  // own is for.
   void run(const PairInteractions& interactions, const Crystal& framework, std::string probePseudoAtom,
            std::optional<std::size_t> numberOfSamples = std::nullopt);
 };

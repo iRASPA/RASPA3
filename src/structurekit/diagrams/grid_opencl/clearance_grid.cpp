@@ -159,7 +159,11 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
   // Half the Lennard-Jones size parameter of the atom's own type, which is the radius the Voronoi and
   // Apollonius routes give an atom. No probe is folded in here: the field is the room for a probe centre and
   // a probe of any radius is applied afterwards by comparing against it.
-  std::vector<double3> fractionalPositions = framework.fractionalPositions;
+  //
+  // The fractional positions are the same atoms in the same order, and a crystal may come without them, in which
+  // case they are worked out here as the other routes do. Any other difference in length leaves no way of saying
+  // which radius goes with which position.
+  std::vector<double3> fractionalPositions = framework.fractionalPositionsOfAtoms();
   grid.atomRadii.reserve(framework.atoms.size());
   for (const CrystalAtom &atom : framework.atoms)
   {
@@ -167,13 +171,28 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
     grid.atomRadii.push_back(0.5 * interactions(type, type).sizeParameter);
   }
 
-  std::size_t numberOfVoxels = gridSize.x * gridSize.y * gridSize.z;
+  std::size_t numberOfVoxels = static_cast<std::size_t>(gridSize.x) * gridSize.y * gridSize.z;
+  // the device kernels index the grid with a 32-bit int
+  if (numberOfVoxels > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+  {
+    throw std::runtime_error(
+        std::format("ClearanceGrid: a grid of {} voxels is more than the device kernels can index ({})\n",
+                    numberOfVoxels, std::numeric_limits<std::int32_t>::max()));
+  }
   grid.clearance.assign(numberOfVoxels, 0.0f);
   grid.closestAtom.assign(numberOfVoxels, -1);
 
-  if (fractionalPositions.empty()) return grid;
+  // With no atoms nothing limits the room anywhere, which is what the kernel starts every point from.
+  if (fractionalPositions.empty())
+  {
+    grid.clearance.assign(numberOfVoxels, std::numeric_limits<float>::max());
+    return grid;
+  }
 
   cl_int err;
+
+  // Everything made on the device from here on is let go of when this is, however the routine is left.
+  OpenCL::Handles made;
 
   const char *source = ClearanceGrid::clearanceKernelSource;
   cl_program program = clCreateProgramWithSource(OpenCL::clContext.value(), 1, &source, nullptr, &err);
@@ -181,12 +200,13 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
   {
     throw std::runtime_error(std::format("ClearanceGrid: OpenCL clCreateProgramWithSource failed at {}\n", __LINE__));
   }
+  made.program = program;
 
   err = clBuildProgram(program, 0, nullptr, nullptr, nullptr, nullptr);
   if (err != CL_SUCCESS)
   {
     std::size_t length;
-    char buffer[2048];
+    char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
     clGetProgramBuildInfo(program, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer, &length);
     throw std::runtime_error(
         std::format("ClearanceGrid: OpenCL failed to build program at {} (error: {})\n", __LINE__,
@@ -196,9 +216,9 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
   cl_kernel kernel = clCreateKernel(program, "ClearanceField", &err);
   if (err != CL_SUCCESS)
   {
-    clReleaseProgram(program);
     throw std::runtime_error(std::format("ClearanceGrid: OpenCL clCreateKernel failed at {}\n", __LINE__));
   }
+  made.kernel = kernel;
 
   std::vector<cl_float4> positions(fractionalPositions.size());
   std::vector<cl_float> radii(fractionalPositions.size());
@@ -210,14 +230,14 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
   }
 
   cl_int positionError, radiusError, clearanceError, atomError;
-  cl_mem positionBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                         sizeof(cl_float4) * positions.size(), nullptr, &positionError);
-  cl_mem radiusBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(cl_float) * radii.size(),
-                                       nullptr, &radiusError);
-  cl_mem clearanceBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
-                                          sizeof(cl_float) * numberOfVoxels, nullptr, &clearanceError);
-  cl_mem atomBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY, sizeof(cl_int) * numberOfVoxels,
-                                     nullptr, &atomError);
+  cl_mem positionBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
+                                                   sizeof(cl_float4) * positions.size(), nullptr, &positionError));
+  cl_mem radiusBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
+                                                 sizeof(cl_float) * radii.size(), nullptr, &radiusError));
+  cl_mem clearanceBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
+                                                    sizeof(cl_float) * numberOfVoxels, nullptr, &clearanceError));
+  cl_mem atomBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
+                                               sizeof(cl_int) * numberOfVoxels, nullptr, &atomError));
   if (positionError != CL_SUCCESS || radiusError != CL_SUCCESS || clearanceError != CL_SUCCESS ||
       atomError != CL_SUCCESS)
   {
@@ -233,17 +253,41 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
     throw std::runtime_error(std::format("ClearanceGrid: OpenCL clEnqueueWriteBuffer failed at {}\n", __LINE__));
   }
 
-  // The rows of the matrix that turns a fractional difference into a Cartesian one, so that the kernel can
-  // build a distance with three dot products.
-  double3x3 cell = framework.unitCell.cell;
+  // The nearest copy of an atom is looked for in the compact cell of the lattice and not in the cell as
+  // given. The two are the same lattice, and the grid and the atoms keep the fractions of the cell they came
+  // in; but a cell may be given by any three vectors that span the lattice, leaning as far along one another
+  // as they like, and then the copy nearest in fractions of it, and that copy's neighbours a cell either way,
+  // need not include the copy nearest in Ångström. With one vector leaning two lengths of another the room
+  // came out wrong by up to two Ångström at one point in thirty, and by tens of Ångström for a steeper lean.
+  //
+  // The compact cell is the obtuse superbase the unit cell already keeps for its own shortest image. In it
+  // the lattice points that can be nearest are known, the three vectors, their sums and their opposites
+  // (Conway and Sloane), and all of them are among the neighbours one cell either way of the copy nearest in
+  // fractions: so one shell there is enough for a cell of any shape, which it was not in the cell as given.
+  //
+  // A difference in fractions of the given cell is carried into fractions of the compact one by a matrix of
+  // whole numbers, the two cells being bases of one lattice. Its rows go to the kernel, with the rows of the
+  // matrix that turns a fractional difference in the compact cell into a Cartesian one, so that the kernel
+  // can build both with three dot products each.
+  const UnitCell compact(framework.unitCell.obtuseCell);
+  double3x3 toCompact = framework.unitCell.obtuseInverse * framework.unitCell.cell;
+  for (std::size_t column = 0; column < 3; ++column)
+  {
+    toCompact[column] = double3(std::round(toCompact[column].x), std::round(toCompact[column].y),
+                                std::round(toCompact[column].z));
+  }
+  cl_float4 compactRow0 = {{cl_float(toCompact[0][0]), cl_float(toCompact[1][0]), cl_float(toCompact[2][0]), 0.0f}};
+  cl_float4 compactRow1 = {{cl_float(toCompact[0][1]), cl_float(toCompact[1][1]), cl_float(toCompact[2][1]), 0.0f}};
+  cl_float4 compactRow2 = {{cl_float(toCompact[0][2]), cl_float(toCompact[1][2]), cl_float(toCompact[2][2]), 0.0f}};
+
+  double3x3 cell = compact.cell;
   cl_float4 cellRow0 = {{cl_float(cell[0][0]), cl_float(cell[1][0]), cl_float(cell[2][0]), 0.0f}};
   cl_float4 cellRow1 = {{cl_float(cell[0][1]), cl_float(cell[1][1]), cl_float(cell[2][1]), 0.0f}};
   cl_float4 cellRow2 = {{cl_float(cell[0][2]), cl_float(cell[1][2]), cl_float(cell[2][2]), 0.0f}};
 
   // Wrapping a fractional difference into [-1/2, 1/2) picks the nearest image outright when the cell is
   // rectangular, because then each axis is independent. Once the cell is oblique it need not, so the
-  // neighbouring images are visited too; one shell either way is enough for the reduced lattice vectors a
-  // CIF supplies, and it costs nothing on the rectangular cells that do not need it.
+  // neighbouring images are visited too, and it costs nothing on the rectangular cells that do not need it.
   double longest = std::max({cell[0].length(), cell[1].length(), cell[2].length()});
   double skew = std::max({std::fabs(cell[0].y), std::fabs(cell[0].z), std::fabs(cell[1].x), std::fabs(cell[1].z),
                           std::fabs(cell[2].x), std::fabs(cell[2].y)});
@@ -255,8 +299,9 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
   // whatever the cell, because w_k is by definition the part of the axis that stands off that plane. The
   // kernel leans on this twice, once to dismiss a distant atom without a square root and once to settle the
   // nearest image without visiting the neighbouring cells; the fourth slot carries half the least of the
-  // three, which is the threshold the second of those tests wants.
-  double3 widths = framework.unitCell.perpendicularWidths();
+  // three, which is the threshold the second of those tests wants. Both are tests on the difference in the
+  // compact cell, so these are that cell's widths.
+  double3 widths = compact.perpendicularWidths();
   cl_float4 clWidths = {{cl_float(widths.x), cl_float(widths.y), cl_float(widths.z),
                          cl_float(0.5 * std::min({widths.x, widths.y, widths.z}))}};
   cl_int3 clGridSize = {{cl_int(gridSize.x), cl_int(gridSize.y), cl_int(gridSize.z), 0}};
@@ -273,6 +318,9 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
   err |= clSetKernelArg(kernel, 8, sizeof(cl_int), &numberOfAtoms);
   err |= clSetKernelArg(kernel, 9, sizeof(cl_int3), &clShells);
   err |= clSetKernelArg(kernel, 10, sizeof(cl_int3), &clGridSize);
+  err |= clSetKernelArg(kernel, 11, sizeof(cl_float4), &compactRow0);
+  err |= clSetKernelArg(kernel, 12, sizeof(cl_float4), &compactRow1);
+  err |= clSetKernelArg(kernel, 13, sizeof(cl_float4), &compactRow2);
   if (err != CL_SUCCESS)
   {
     throw std::runtime_error(std::format("ClearanceGrid: OpenCL clSetKernelArg failed at {}\n", __LINE__));
@@ -298,13 +346,6 @@ ClearanceGrid ClearanceGrid::compute(const PairInteractions &interactions, const
 
   clFinish(OpenCL::clCommandQueue.value());
 
-  clReleaseMemObject(positionBuffer);
-  clReleaseMemObject(radiusBuffer);
-  clReleaseMemObject(clearanceBuffer);
-  clReleaseMemObject(atomBuffer);
-  clReleaseKernel(kernel);
-  clReleaseProgram(program);
-
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;
   grid.seconds = elapsed.count();
 
@@ -323,7 +364,10 @@ __kernel void ClearanceField(__global const float4 *position,
                              const float4 widths,
                              const int numberOfAtoms,
                              const int3 shells,
-                             const int3 gridSize)
+                             const int3 gridSize,
+                             const float4 compactRow0,
+                             const float4 compactRow1,
+                             const float4 compactRow2)
 {
   int ix = get_global_id(0);
   int iy = get_global_id(1);
@@ -343,9 +387,19 @@ __kernel void ClearanceField(__global const float4 *position,
 
   for(int iatom = 0; iatom < numberOfAtoms; iatom++)
   {
-    float4 ds = s - position[iatom];
-    ds -= rint(ds);
+    // The difference in fractions of the cell as given, brought near the origin first so that the whole
+    // numbers it is multiplied by next have little to magnify, and then carried into fractions of the compact
+    // cell of the same lattice and brought near the origin there. Everything below is in that cell.
+    float4 given = s - position[iatom];
+    given -= rint(given);
+    given.w = 0.0f;
+
+    float4 ds;
+    ds.x = dot(compactRow0, given);
+    ds.y = dot(compactRow1, given);
+    ds.z = dot(compactRow2, given);
     ds.w = 0.0f;
+    ds -= rint(ds);
 
     // Every image of this atom lies at least |ds_k| w_k away, for each of the three axes, since reducing into
     // [-1/2, 1/2) has already put the nearest integer at zero and stepping to another only lengthens the

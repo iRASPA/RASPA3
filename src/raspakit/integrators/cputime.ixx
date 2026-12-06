@@ -35,13 +35,15 @@ export struct IntegratorsCPUTime
   std::chrono::duration<double> velocityVerlet{0.0};
 
   // Total timing
+  /// The time spent in the timed routines. 'velocityVerlet' is an envelope around the routines of a step and is
+  /// left out, or the step would be counted twice; so is 'noSquishRotate', the rotations inside the free rotor that
+  /// 'noSquishFreeRotorOrderTwo' already holds.
   inline std::chrono::duration<double> total() const
   {
     return computeTranslationalKineticEnergy + computeRotationalKineticEnergy + computeCenterOfMass +
            computeCenterOfMassVelocity + computeLinearMomentum + scaleVelocities + removeCenterOfMassVelocity +
-           updatePositions + updateVelocities + createCartesianPositions + noSquishFreeRotorOrderTwo + noSquishRotate +
-           updateCenterOfMassAndQuaternionVelocities + updateCenterOfMassAndQuaternionGradients + updateGradients +
-           velocityVerlet;
+           updatePositions + updateVelocities + createCartesianPositions + noSquishFreeRotorOrderTwo +
+           updateCenterOfMassAndQuaternionVelocities + updateCenterOfMassAndQuaternionGradients + updateGradients;
   }
 
   void clearTimingStatistics()
@@ -74,26 +76,7 @@ export struct IntegratorsCPUTime
   IntegratorsCPUTime(const IntegratorsCPUTime&) = default;
 
   // operator=
-  inline IntegratorsCPUTime& operator=(const IntegratorsCPUTime& b)
-  {
-    computeTranslationalKineticEnergy = b.computeTranslationalKineticEnergy;
-    computeRotationalKineticEnergy = b.computeRotationalKineticEnergy;
-    computeCenterOfMass = b.computeCenterOfMass;
-    computeCenterOfMassVelocity = b.computeCenterOfMassVelocity;
-    computeLinearMomentum = b.computeLinearMomentum;
-    scaleVelocities = b.scaleVelocities;
-    updatePositions = b.updatePositions;
-    updateVelocities = b.updateVelocities;
-    createCartesianPositions = b.createCartesianPositions;
-    noSquishFreeRotorOrderTwo = b.noSquishFreeRotorOrderTwo;
-    noSquishRotate = b.noSquishRotate;
-    updateCenterOfMassAndQuaternionVelocities = b.updateCenterOfMassAndQuaternionVelocities;
-    updateCenterOfMassAndQuaternionGradients = b.updateCenterOfMassAndQuaternionGradients;
-    updateGradients = b.updateGradients;
-    velocityVerlet = b.velocityVerlet;
-
-    return *this;
-  }
+  IntegratorsCPUTime& operator=(const IntegratorsCPUTime&) = default;
 
   // operator+=
   inline IntegratorsCPUTime& operator+=(const IntegratorsCPUTime& b)
@@ -149,7 +132,11 @@ export inline IntegratorsCPUTime operator+(const IntegratorsCPUTime& a, const In
 }
 
 /**
- * \brief NOTE: integratorsCPUTime is now defined as global and therefore defined "program-wide".
- * In its current implementation it can not be tracked per system, which might be necessary in the future.
+ * \brief NOTE: integratorsCPUTime is a global accumulator (it can not be tracked per system).
+ *
+ * It is thread-local: the integrator routines are called concurrently from the worker threads of
+ * the multithreaded replica-exchange drivers, and every thread accumulates its own timings without
+ * synchronization. Single-threaded drivers read the accumulator from the thread that performed the
+ * integration; the multithreaded drivers gather the per-thread values at the end of each stage.
  */
-export IntegratorsCPUTime integratorsCPUTime;
+export extern thread_local IntegratorsCPUTime integratorsCPUTime;

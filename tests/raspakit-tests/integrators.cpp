@@ -1,10 +1,13 @@
 #include <gtest/gtest.h>
 
+#include "../test_support.hpp"
+
 import std;
 
 import archive;
 import int3;
 import double3;
+import double4;
 import double3x3;
 import simd_quatd;
 import units;
@@ -28,15 +31,21 @@ import energy_status;
 import integrators_update;
 import integrators;
 import integrators_compute;
+import integrators_cputime;
 import molecule;
 import interpolation_energy_grid;
 import thermostat;
 import thermobarostat;
 import minimization_cell_layout;
+import elastic_constants;
 import molecular_dynamics;
 import mc_moves;
 import mc_moves_hybridmc;
+import mc_moves_translation;
+import mc_moves_translation_smart_mc_all;
+import mc_moves_rotation_smart_mc_all;
 import mc_moves_move_types;
+import ewald_structure_factor;
 import randomnumbers;
 
 namespace
@@ -56,6 +65,129 @@ Framework makeTwoAtomFramework(const ForceField& forceField, bool rigid)
   Framework framework(forceField, "two-atom-framework", box, 1, atoms, atoms, int3(1, 1, 1));
   framework.rigid = rigid;
   return framework;
+}
+
+// Fixed{0} | Rigid{1,2,3} (nonlinear) | Flexible{4,5}, plus one adsorbate. Hits the mixed-framework
+// Hybrid MC path that must pass frameworkGroupData into the integrator.
+System makeMixedFrameworkHybridMCSystem()
+{
+  ForceField forceField({{"C", true, 12.0, 0.0, 0.0, 6, true}, {"M", false, 16.0, 0.0, 0.0, 8, false}},
+                        {{80.0, 3.0}, {60.0, 2.5}}, ForceField::MixingRule::Lorentz_Berthelot, 5.0, 5.0, 5.0, false,
+                        false, false);
+  const SimulationBox box(14.0, 14.0, 14.0);
+  const std::size_t typeC = *forceField.findPseudoAtom("C");
+  const std::size_t typeM = *forceField.findPseudoAtom("M");
+
+  auto frameworkAtom = [&](double3 fractionalPosition)
+  { return Atom(fractionalPosition, 0.0, 1.0, 0, static_cast<std::uint16_t>(typeC), 0, 0, true); };
+
+  std::vector<Atom> atoms{frameworkAtom({4.0 / 14.0, 7.0 / 14.0, 7.0 / 14.0}),
+                          frameworkAtom({5.4 / 14.0, 7.3 / 14.0, 7.0 / 14.0}),
+                          frameworkAtom({6.8 / 14.0, 6.8 / 14.0, 7.0 / 14.0}),
+                          frameworkAtom({8.2 / 14.0, 7.3 / 14.0, 7.0 / 14.0}),
+                          frameworkAtom({9.6 / 14.0, 7.0 / 14.0, 7.0 / 14.0}),
+                          frameworkAtom({11.0 / 14.0, 7.2 / 14.0, 7.0 / 14.0})};
+  Framework framework(forceField, "mixed-chain", box, 1, atoms, atoms, int3(1, 1, 1));
+
+  TemporaryFile definition("raspa3-mixed-framework-hybridmc.json",
+                           R"({"Type": "Flexible",
+                               "Groups": [
+                                 {"Type": "Fixed", "Atoms": [0]},
+                                 {"Type": "Rigid", "Atoms": [1, 2, 3]},
+                                 {"Type": "Flexible", "Atoms": [4, 5]}
+                               ]})");
+  framework.readFrameworkDefinition(forceField, definition.path().string());
+
+  Component molecule(forceField, "single-site", 16.0, 1.0e6, 0.011,
+                     {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, static_cast<std::uint16_t>(typeM), 0, false, false)},
+                     ConnectivityTable(1), Potentials::IntraMolecularPotentials{}, 0, 0);
+  molecule.rigid = false;
+
+  System system(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {molecule}, {}, {1}, 5);
+  system.spanOfMoleculeAtoms()[0].position = double3(11.6, 9.8, 7.6);
+  return system;
+}
+
+double3 expectedMoleculeCenterOfMassVelocity(const System& system, std::size_t moleculeIndex)
+{
+  const Molecule& molecule = system.moleculeData[moleculeIndex];
+  const Component& component = system.components[molecule.componentId];
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms().subspan(molecule.atomIndex, molecule.numberOfAtoms);
+  const std::span<const AtomDynamics> dynamics =
+      system.spanOfMoleculeDynamics().subspan(molecule.atomIndex, molecule.numberOfAtoms);
+  double3 momentum{};
+  if (component.isSemiFlexible())
+  {
+    std::size_t groupIndex{};
+    for (std::size_t m = 0; m < moleculeIndex; ++m)
+      groupIndex += system.components[system.moleculeData[m].componentId].numberOfRigidFragments();
+    std::size_t rigidRank{};
+    for (const Fragment& group : component.fragmentGraph.fragments)
+    {
+      if (!group.isRigidBody()) continue;
+      momentum += group.mass * system.groupData[groupIndex + rigidRank].velocity;
+      ++rigidRank;
+    }
+    for (std::size_t i = 0; i != atoms.size(); ++i)
+    {
+      if (component.rigidFragmentContaining(i).has_value()) continue;
+      momentum += component.atomMass(i, atoms[i]) * dynamics[i].velocity;
+    }
+  }
+  else
+  {
+    for (std::size_t i = 0; i != atoms.size(); ++i)
+      momentum += component.atomMass(i, atoms[i]) * dynamics[i].velocity;
+  }
+  return momentum * molecule.invMass;
+}
+
+System makeFlexibleEthaneSystem()
+{
+  ForceField forceField({{"CH3", false, 15.03452, 0.0, 0.0, 8, false}}, {{108.0, 3.76}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, true, false, false);
+  ConnectivityTable connectivityTable(2);
+  connectivityTable[0, 1] = true;
+  connectivityTable[1, 0] = true;
+  Potentials::IntraMolecularPotentials intraMolecularPotentials{};
+  intraMolecularPotentials.bonds = {BondPotential({0, 1}, BondType::Harmonic, {5000.0, 1.54})};
+  Component component(forceField, "ethane", 305.33, 4871800.0, 0.0993,
+                      {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false),
+                       Atom({1.70, 0.0, 0.0}, 0.0, 1.0, 0, 0, 0, false, false)},
+                      connectivityTable, intraMolecularPotentials, 5, 21);
+  component.rigid = false;
+  return System(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {component},
+                {{double3(5.0, 5.0, 5.0), double3(6.70, 5.0, 5.0)},
+                 {double3(12.0, 8.0, 7.0), double3(13.70, 8.0, 7.0)}},
+                {0}, 5);
+}
+
+System makeSemiFlexibleChainSystem()
+{
+  ForceField forceField({{"O", false, 16.0, 0.0, 0.0, 8, false}}, {{80.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false, false, false);
+  ConnectivityTable connectivityTable(4);
+  connectivityTable[0, 1] = true;
+  connectivityTable[1, 0] = true;
+  connectivityTable[1, 2] = true;
+  connectivityTable[2, 1] = true;
+  connectivityTable[2, 3] = true;
+  connectivityTable[3, 2] = true;
+  Potentials::IntraMolecularPotentials potentials;
+  potentials.bonds.emplace_back(std::array<std::size_t, 2>{2, 3}, BondType::Harmonic, std::vector<double>{1500.0, 0.85});
+  const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("O"));
+  Component component(forceField, "semi-flexible", 64.0, 1.0e6, 0.02,
+                      {Atom({-0.6, 0.25, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                       Atom({0.0, -0.35, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                       Atom({0.6, 0.25, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                       Atom({1.2, -0.25, 0.35}, 0.0, 1.0, 0, type, 0, false, false)},
+                      connectivityTable, potentials, 0, 0);
+  component.buildFragmentGraph({{0, 1, 2}});
+  // the positions of a component are one flat list (two molecules of four atoms here)
+  return System(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {component},
+                {{double3(5.0, 5.0, 5.0), double3(5.6, 4.4, 5.0), double3(6.2, 5.0, 5.0), double3(6.8, 4.5, 5.35),
+                  double3(12.0, 8.0, 7.0), double3(12.6, 7.4, 7.0), double3(13.2, 8.0, 7.0), double3(13.8, 7.5, 7.35)}},
+                {0}, 5);
 }
 }  // namespace
 
@@ -165,8 +297,152 @@ TEST(thermobarostat, initialization_recomputes_mass_after_dof_constraint)
   state.translationalDegreesOfFreedom = 9;
   RandomNumber random(913);
   state.initialize(random);
-  EXPECT_NEAR(state.logVolumeMass, 12.0 * Units::KB * 320.0 * 0.4 * 0.4, 1.0e-14);
-  EXPECT_NEAR(state.cellMass, state.logVolumeMass / 3.0, 1.0e-14);
+  // to a few units in the last place of the value: the mass is some 500, where one such unit is 1e-13, and an
+  // absolute 1e-14 asked for the very order the product was multiplied in
+  const double expectedMass = 12.0 * Units::KB * 320.0 * 0.4 * 0.4;
+  EXPECT_NEAR(state.logVolumeMass, expectedMass, 1.0e-13 * expectedMass);
+  EXPECT_NEAR(state.cellMass, state.logVolumeMass / 3.0, 1.0e-13 * expectedMass);
+}
+
+// The isotropic barostat integrates x = ln(V) = 3 epsilon; its kinetic energy must be that of the MTK strain,
+// W epsdot^2 / 2 = (W/9) xdot^2 / 2, and the sampled initial velocity must have the matching variance
+// k_B T / (W/9). Using W for x instead holds the barostat at T/3 and produces a steady drift of the
+// conserved quantity through the barostat chain.
+TEST(thermobarostat, isotropic_kinetic_energy_uses_the_mass_of_ln_volume)
+{
+  const double temperature = 320.0;
+  Thermobarostat state(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic, MonoclinicAngleType::Beta,
+                       temperature, 0.0, 0.002, 12, 3, 1, 0.4);
+  RandomNumber random(913);
+  state.initialize(random);
+  state.logVolumeVelocity = 0.3;
+  const double epsilonDot = state.logVolumeVelocity / 3.0;
+  EXPECT_NEAR(state.barostatKineticEnergy(), 0.5 * state.logVolumeMass * epsilonDot * epsilonDot, 1.0e-14);
+  double chainEnergy = 0.0;
+  for (std::size_t i = 0; i != state.chainLength; ++i)
+    chainEnergy += 0.5 * state.chainMass[i] * state.chainVelocity[i] * state.chainVelocity[i] +
+                   state.chainDegreesOfFreedom[i] * state.chainPosition[i];
+  EXPECT_NEAR(state.energy(100.0), state.barostatKineticEnergy() + state.pressure * 100.0 + chainEnergy, 1.0e-10);
+
+  double sumSquared = 0.0;
+  const std::size_t samples = 20000;
+  for (std::size_t i = 0; i != samples; ++i)
+  {
+    state.initialize(random);
+    sumSquared += state.logVolumeVelocity * state.logVolumeVelocity;
+  }
+  const double variance = sumSquared / static_cast<double>(samples);
+  const double expected = Units::KB * temperature / (state.logVolumeMass / 9.0);
+  EXPECT_NEAR(variance / expected, 1.0, 0.05);
+}
+
+TEST(thermobarostat, refreshing_degrees_of_freedom_keeps_the_live_cell_momentum)
+{
+  Thermobarostat state(MolecularDynamicsEnsemble::MuPTPR, CellMinimizationType::Regular, MonoclinicAngleType::Beta,
+                       300.0, 1.0, 0.001, 12, 3, 1, 0.5);
+  RandomNumber random(4242);
+  state.initialize(random);
+  const double3x3 cellVelocity = projectCellTensor(double3x3(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9),
+                                                   state.cellType, state.monoclinicAngle);
+  state.cellVelocity = cellVelocity;
+  state.logVolumeVelocity = 0.25;
+  const std::vector<double> chainVelocity = state.chainVelocity;
+
+  state.refreshDegreesOfFreedom(24, 0, 8000.0);
+
+  EXPECT_EQ(state.translationalDegreesOfFreedom, 24u);
+  EXPECT_NEAR(state.logVolumeMass, 27.0 * Units::KB * 300.0 * 0.25, 1.0e-12);
+  EXPECT_NEAR(state.cellMass, state.logVolumeMass / 3.0, 1.0e-12);
+  EXPECT_DOUBLE_EQ(state.logVolumePosition, std::log(8000.0));
+  for (std::size_t column = 0; column != 3; ++column)
+    for (std::size_t row = 0; row != 3; ++row)
+      EXPECT_DOUBLE_EQ(state.cellVelocity.mm[column][row], cellVelocity.mm[column][row]);
+  EXPECT_DOUBLE_EQ(state.logVolumeVelocity, 0.25);
+  EXPECT_EQ(state.chainVelocity, chainVelocity);
+}
+
+TEST(thermostat, initialization_sets_the_chain_forces_consistent_with_the_drawn_velocities)
+{
+  Thermostat state(300.0, 0.0005, 12, 6, 4, 1, 0.15);
+  RandomNumber random(555);
+  state.initialize(random);
+  const double kT = Units::KB * 300.0;
+  for (std::size_t i = 1; i != state.thermostatChainLength; ++i)
+  {
+    EXPECT_NEAR(state.thermostatForceTranslation[i],
+                (state.thermostatMassTranslation[i - 1] * state.thermostatVelocityTranslation[i - 1] *
+                     state.thermostatVelocityTranslation[i - 1] -
+                 kT) /
+                    state.thermostatMassTranslation[i],
+                1.0e-12);
+    EXPECT_NEAR(state.thermostatForceRotation[i],
+                (state.thermostatMassRotation[i - 1] * state.thermostatVelocityRotation[i - 1] *
+                     state.thermostatVelocityRotation[i - 1] -
+                 kT) /
+                    state.thermostatMassRotation[i],
+                1.0e-12);
+    EXPECT_NE(state.thermostatForceTranslation[i], 0.0);
+  }
+}
+
+TEST(thermobarostat, initialization_sets_the_chain_forces_consistent_with_the_drawn_velocities)
+{
+  Thermobarostat state(MolecularDynamicsEnsemble::NPT, CellMinimizationType::Isotropic, MonoclinicAngleType::Beta,
+                       300.0, 0.0, 0.001, 12, 4, 1, 0.5);
+  RandomNumber random(777);
+  state.initialize(random);
+  for (std::size_t i = 1; i != state.chainLength; ++i)
+  {
+    EXPECT_NEAR(state.chainForce[i],
+                (state.chainMass[i - 1] * state.chainVelocity[i - 1] * state.chainVelocity[i - 1] -
+                 state.chainDegreesOfFreedom[i]) /
+                    state.chainMass[i],
+                1.0e-12);
+    EXPECT_NE(state.chainForce[i], 0.0);
+  }
+}
+
+TEST(thermostat, chain_is_inert_when_the_centre_of_mass_constraint_removes_all_translational_degrees_of_freedom)
+{
+  // one molecule, constraint 3: nothing to thermostat translationally
+  Thermostat state(300.0, 0.0005, 3, 0, 3, 1, 0.15);
+  state.translationalCenterOfMassConstraint = 3;
+  RandomNumber random(31);
+  state.initialize(random);
+
+  for (std::size_t step = 0; step != 1000; ++step)
+  {
+    const auto [scaleTranslation, scaleRotation] = state.NoseHooverNVT(0.0, 0.0);
+    EXPECT_DOUBLE_EQ(scaleTranslation, 1.0);
+    EXPECT_DOUBLE_EQ(scaleRotation, 1.0);
+  }
+  EXPECT_DOUBLE_EQ(state.getEnergy(), 0.0);
+  for (std::size_t i = 0; i != state.thermostatChainLength; ++i)
+  {
+    EXPECT_DOUBLE_EQ(state.thermostatVelocityTranslation[i], 0.0);
+    EXPECT_DOUBLE_EQ(state.thermostatPositionTranslation[i], 0.0);
+  }
+}
+
+TEST(system, sampled_temperatures_are_finite_without_translational_degrees_of_freedom)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(11.8, false, false, false);
+  Component methane = Component::makeMethane(forceField, 0);
+  System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1.0e4, 1.0, std::nullopt, {methane}, {},
+                {1}, 5);
+  system.translationalCenterOfMassConstraint = 3;
+  ASSERT_EQ(system.translationalDegreesOfFreedom, 3u);
+  system.sampleProperties(0, 0, 0, false);
+  EXPECT_TRUE(std::isfinite(system.averageTranslationalTemperature.averaged(0)));
+  EXPECT_TRUE(std::isfinite(system.averageTemperature.averaged(0)));
+  EXPECT_DOUBLE_EQ(system.averageTranslationalTemperature.averaged(0), 0.0);
+  EXPECT_DOUBLE_EQ(system.averageTemperature.averaged(0), 0.0);
+
+  System empty(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1.0e4, 1.0, std::nullopt, {methane}, {},
+               {0}, 5);
+  empty.sampleProperties(0, 0, 0, false);
+  EXPECT_TRUE(std::isfinite(empty.averageTranslationalTemperature.averaged(0)));
+  EXPECT_TRUE(std::isfinite(empty.averageTemperature.averaged(0)));
 }
 
 TEST(thermostat, refreshes_variable_particle_degrees_of_freedom_without_resetting_chain_state)
@@ -198,8 +474,9 @@ TEST(integrators, initializes_only_the_inserted_molecule_velocity)
   Molecule& inserted = system.moleculeData[1];
 
   Integrators::initializeMoleculeVelocity(
-      random, inserted, system.spanOfMoleculeDynamics().subspan(inserted.atomIndex, inserted.numberOfAtoms),
-      system.components[0], system.temperature);
+      random, inserted, system.spanOfMoleculeAtoms().subspan(inserted.atomIndex, inserted.numberOfAtoms),
+      system.spanOfMoleculeDynamics().subspan(inserted.atomIndex, inserted.numberOfAtoms), system.components[0],
+      system.temperature);
 
   EXPECT_EQ(system.moleculeData[0].velocity, double3(4.0, 5.0, 6.0));
   EXPECT_GT(inserted.velocity.length(), 0.0);
@@ -805,6 +1082,267 @@ TEST(hybrid_mc, flexible_molecule_in_flexible_framework_does_not_throw)
   EXPECT_NO_THROW(std::ignore = MC_Moves::hybridMCMove(random, system));
 }
 
+TEST(hybrid_mc, mixed_framework_rigid_group_does_not_throw)
+{
+  System system = makeMixedFrameworkHybridMCSystem();
+  ASSERT_TRUE(system.framework->isMixed());
+  ASSERT_EQ(system.framework->numberOfRigidGroups(), 1u);
+  ASSERT_TRUE(system.framework->hasMobileAtoms());
+
+  system.numberOfHybridMCSteps = 4;
+  system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 1.0e-4);
+
+  std::vector<double3> initialFramework;
+  for (const Atom& atom : system.spanOfFrameworkAtoms()) initialFramework.push_back(atom.position);
+  const double3 initialMolecule = system.spanOfMoleculeAtoms()[0].position;
+
+  RandomNumber random(21);
+  std::optional<RunningEnergy> accepted;
+  EXPECT_NO_THROW(accepted = MC_Moves::hybridMCMove(random, system));
+  ASSERT_EQ(system.spanOfFrameworkAtoms().size(), initialFramework.size());
+  if (accepted.has_value())
+  {
+    EXPECT_EQ(system.frameworkGroupData.size(), 1u);
+  }
+  else
+  {
+    for (std::size_t i = 0; i != initialFramework.size(); ++i)
+    {
+      DOUBLE3_EXPECT_NEAR(system.spanOfFrameworkAtoms()[i].position, initialFramework[i], 1.0e-14);
+    }
+    DOUBLE3_EXPECT_NEAR(system.spanOfMoleculeAtoms()[0].position, initialMolecule, 1.0e-14);
+  }
+}
+
+// A single molecule has degrees of freedom to propagate: in a rigid framework the lab frame is pinned, so even a
+// single atom translates; in a free lab frame a polyatomic molecule still rotates (and flexes). Only a single
+// atom in a free lab frame has nothing left once its centre-of-mass velocity is removed.
+TEST(hybrid_mc, single_molecules_are_propagated)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
+  Framework framework = Framework::makeITQ29(forceField, int3(1, 1, 1));
+  Component methane = Component::makeMethane(forceField, 0);
+  Component co2 = Component::makeCO2(forceField, 0, false);
+
+  std::vector<System> systems{
+      System(forceField, std::nullopt, false, 300.0, 1e4, 1.0, framework, {methane}, {}, {1}, 5),
+      System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {co2}, {}, {1}, 5)};
+  for (System& system : systems)
+  {
+    system.runningEnergies = system.computeTotalEnergies();
+    system.numberOfHybridMCSteps = 5;
+    system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 1.0e-3);
+    const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+    const std::vector<Atom> before(atoms.begin(), atoms.end());
+
+    RandomNumber random(3);
+    std::size_t accepted = 0;
+    for (std::size_t i = 0; i != 20; ++i)
+    {
+      const std::optional<RunningEnergy> energy = MC_Moves::hybridMCMove(random, system);
+      if (!energy.has_value()) continue;
+      ++accepted;
+      system.runningEnergies += energy.value();
+    }
+    EXPECT_GT(accepted, 0uz);
+    double displacement = 0.0;
+    for (std::size_t k = 0; k != atoms.size(); ++k)
+    {
+      displacement = std::max(displacement, (atoms[k].position - before[k].position).length());
+    }
+    EXPECT_GT(displacement, 1.0e-6);
+  }
+
+  // a single atom in a free lab frame: nothing to propagate
+  System lone(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {1}, 5);
+  lone.runningEnergies = lone.computeTotalEnergies();
+  lone.numberOfHybridMCSteps = 5;
+  RandomNumber random(3);
+  EXPECT_FALSE(MC_Moves::hybridMCMove(random, lone).has_value());
+}
+
+TEST(hybrid_mc, rejects_when_molecule_is_inside_blocked_pocket)
+{
+  // Pocket is attached after construction: System::createInitialMolecules refuses pockets, so a
+  // box-filling sphere at construction time would hang the initial grow.
+  System system = makeMixedFrameworkHybridMCSystem();
+  system.components[0].blockingPockets.push_back(double4(0.5, 0.5, 0.5, 40.0));
+  system.numberOfHybridMCSteps = 2;
+  system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 1.0e-4);
+
+  const double3 initialMolecule = system.spanOfMoleculeAtoms()[0].position;
+  RandomNumber random(5);
+  EXPECT_FALSE(MC_Moves::hybridMCMove(random, system).has_value());
+  DOUBLE3_EXPECT_NEAR(system.spanOfMoleculeAtoms()[0].position, initialMolecule, 1.0e-14);
+}
+
+// A trajectory that ends inside a blocking pocket is refused before the exact energy of its end point is taken. The
+// trajectory ran on copies, and the recomputation of the old energy refreshed the Ewald factors, the electric field
+// and the molecule cell list for the configuration that stays: nothing has moved, the list describes the atoms, and
+// the energy is that of the configuration before the move.
+TEST(hybrid_mc, refused_trajectory_leaves_the_atoms_the_cell_list_and_the_energy)
+{
+  System system = makeMixedFrameworkHybridMCSystem();
+  system.components[0].blockingPockets.push_back(double4(0.5, 0.5, 0.5, 40.0));
+  system.numberOfHybridMCSteps = 2;
+  system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 1.0e-4);
+  system.runningEnergies = system.computeTotalEnergies();
+  ASSERT_TRUE(system.cellList().enabled);
+
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+  const std::vector<Atom> before(atoms.begin(), atoms.end());
+  RandomNumber random(5);
+  for (int attempt = 0; attempt < 3; ++attempt)
+  {
+    SCOPED_TRACE("attempt " + std::to_string(attempt));
+    EXPECT_FALSE(MC_Moves::hybridMCMove(random, system).has_value());
+    EXPECT_TRUE(system.verifyCellList());
+    for (std::size_t k = 0; k != atoms.size(); ++k)
+    {
+      EXPECT_EQ(atoms[k].position.x, before[k].position.x);
+      EXPECT_EQ(atoms[k].position.y, before[k].position.y);
+      EXPECT_EQ(atoms[k].position.z, before[k].position.z);
+    }
+    EXPECT_NEAR((system.computeTotalEnergies() - system.runningEnergies).potentialEnergy(), 0.0, 1e-8);
+  }
+}
+
+// The MD gradient routines carry no external field, so the trajectory is a surrogate proposal; the acceptance and
+// the returned energy must nevertheless be the exact ones (external field and tail corrections included), and a
+// rejected move must leave the configuration and its energy untouched.
+TEST(hybrid_mc, acceptance_and_returned_energy_are_exact_with_an_external_field)
+{
+  const auto makeSystem = [](bool externalField)
+  {
+    ForceField forceField({{"O", false, 16.0, 0.0, 0.0, 8, false}}, {{80.0, 3.0}},
+                          ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false, true, false);
+    forceField.potentialEnergySurfaceType = ForceField::PotentialEnergySurfaceType::MullerBrown;
+    const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("O"));
+    Component atomic(forceField, "atomic", 64.0, 1.0e6, 0.02,
+                     {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, type, 0, false, false)}, {}, {}, 5, 21);
+    // Four atoms of one component (Hybrid MC needs more than one molecule). They sit near a Muller-Brown
+    // minimum in x,y and are spaced along z so the pair energy is finite.
+    System system(forceField, SimulationBox(20.0, 20.0, 20.0), externalField, 300.0, 1e4, 1.0, {}, {atomic},
+                  {{double3(-0.50, 1.50, 4.0), double3(-0.45, 1.55, 8.0), double3(-0.55, 1.45, 12.0),
+                    double3(-0.40, 1.40, 16.0)}},
+                  {0}, 5);
+    system.hybridMCUseForceEngine = false;
+    system.numberOfHybridMCSteps = 8;
+    system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 5.0e-4);
+    system.runningEnergies = system.computeTotalEnergies();
+    return system;
+  };
+
+  for (const bool externalField : {true, false})
+  {
+    std::size_t accepted = 0, rejected = 0;
+    for (std::size_t seed = 0; seed < 24 && (accepted < 3 || rejected < 1); ++seed)
+    {
+      System system = makeSystem(externalField);
+      ASSERT_GT(system.moleculeData.size(), 1uz);
+      const RunningEnergy exactOld = system.computeTotalEnergies();
+      if (externalField) ASSERT_NE(exactOld.externalFieldVDW, 0.0);
+      ASSERT_NE(exactOld.tail, 0.0);
+      std::vector<double3> initialPositions;
+      for (const Atom& atom : system.spanOfMoleculeAtoms()) initialPositions.push_back(atom.position);
+
+      RandomNumber random(seed);
+      const std::optional<RunningEnergy> result = MC_Moves::hybridMCMove(random, system);
+      const RunningEnergy exactNew = system.computeTotalEnergies();
+      const double scale = std::max(1.0, std::abs(exactNew.potentialEnergy()));
+      if (!result.has_value())
+      {
+        ++rejected;
+        for (std::size_t i = 0; i != initialPositions.size(); ++i)
+        {
+          DOUBLE3_EXPECT_NEAR(system.spanOfMoleculeAtoms()[i].position, initialPositions[i], 1.0e-14);
+        }
+        EXPECT_NEAR(exactNew.potentialEnergy(), exactOld.potentialEnergy(), 1.0e-10 * scale);
+        continue;
+      }
+      ++accepted;
+      if (externalField) EXPECT_NE(exactNew.externalFieldVDW, exactOld.externalFieldVDW);
+      EXPECT_NEAR(result->externalFieldVDW, exactNew.externalFieldVDW, 1.0e-10 * scale);
+      EXPECT_NEAR(result->tail, exactNew.tail, 1.0e-10 * scale);
+      EXPECT_NEAR(result->potentialEnergy(), exactNew.potentialEnergy(), 1.0e-10 * scale);
+      EXPECT_GT(result->translationalKineticEnergy, 0.0);
+      // the MC driver overwrites runningEnergies with the returned energy (it does not add)
+      system.runningEnergies = *result;
+      EXPECT_NEAR(system.runningEnergies.externalFieldVDW, exactNew.externalFieldVDW, 1.0e-10 * scale);
+      EXPECT_NEAR(system.runningEnergies.potentialEnergy(), exactNew.potentialEnergy(), 1.0e-10 * scale);
+    }
+    EXPECT_GE(accepted, 1uz) << "external field " << externalField;
+  }
+}
+
+// Polarization forces are likewise absent from the MD gradients; the acceptance and the returned energy
+// must still be the exact ones (polarization included), and a rejected move must leave the stored
+// electric field of the old configuration.
+TEST(hybrid_mc, acceptance_and_returned_energy_are_exact_with_polarization)
+{
+  const auto makeSystem = []()
+  {
+    ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
+    forceField.computePolarization = true;
+    forceField.omitInterPolarization = false;
+    Framework framework = Framework::makeITQ29(forceField, int3(1, 1, 1));
+    Component co2 = Component::makeCO2(forceField, 0, true);
+    System system(forceField, std::nullopt, false, 300.0, 1e4, 1.0, framework, {co2}, {}, {2}, 5);
+    system.hybridMCUseForceEngine = false;
+    system.numberOfHybridMCSteps = 3;
+    system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 1.0e-4);
+    system.runningEnergies = system.computeTotalEnergies();
+    return system;
+  };
+
+  System probe = makeSystem();
+  ASSERT_LT(probe.runningEnergies.polarization, -1e-8);
+
+  std::size_t accepted = 0;
+  for (std::size_t seed = 0; seed < 16 && accepted < 2; ++seed)
+  {
+    System system = makeSystem();
+    const RunningEnergy exactOld = system.computeTotalEnergies();
+    RandomNumber random(seed);
+    const std::optional<RunningEnergy> result = MC_Moves::hybridMCMove(random, system);
+    if (!result.has_value()) continue;
+    ++accepted;
+    const RunningEnergy exactNew = system.computeTotalEnergies();
+    const double scale = std::max(1.0, std::abs(exactNew.potentialEnergy()));
+    EXPECT_NEAR(result->polarization, exactNew.polarization, 1.0e-10 * scale);
+    EXPECT_NEAR(result->potentialEnergy(), exactNew.potentialEnergy(), 1.0e-10 * scale);
+    EXPECT_GT(result->translationalKineticEnergy, 0.0);
+    EXPECT_NE(exactNew.polarization, exactOld.polarization);
+    EXPECT_LT(result->polarization, -1.0e-8);
+    // the MC driver overwrites runningEnergies with the returned energy (it does not add)
+    system.runningEnergies = *result;
+    EXPECT_NEAR(system.runningEnergies.polarization, exactNew.polarization, 1.0e-10 * scale);
+    EXPECT_LT(system.runningEnergies.polarization, -1.0e-8);
+  }
+  EXPECT_GE(accepted, 1uz);
+
+  System rejected = makeSystem();
+  rejected.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 0.05);
+  const std::span<const double3> field = rejected.spanOfMoleculeElectricField();
+  const std::vector<double3> initialField(field.begin(), field.end());
+  const std::vector<Atom> initialAtoms(rejected.spanOfMoleculeAtoms().begin(), rejected.spanOfMoleculeAtoms().end());
+  const RunningEnergy exactOld = rejected.runningEnergies;
+  RandomNumber random(3);
+  EXPECT_FALSE(MC_Moves::hybridMCMove(random, rejected).has_value());
+  const std::span<const Atom> atoms = rejected.spanOfMoleculeAtoms();
+  for (std::size_t i = 0; i != initialAtoms.size(); ++i)
+  {
+    DOUBLE3_EXPECT_NEAR(atoms[i].position, initialAtoms[i].position, 1.0e-14);
+  }
+  const std::span<const double3> restored = rejected.spanOfMoleculeElectricField();
+  for (std::size_t i = 0; i != initialField.size(); ++i)
+  {
+    DOUBLE3_EXPECT_NEAR(restored[i], initialField[i], 1.0e-14);
+  }
+  EXPECT_NEAR(rejected.computeTotalEnergies().potentialEnergy(), exactOld.potentialEnergy(),
+              1.0e-10 * std::max(1.0, std::abs(exactOld.potentialEnergy())));
+}
+
 TEST(integrators, Test_2_CO2_in_ITQ_29_2x2x2_inter)
 {
   ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
@@ -863,4 +1401,950 @@ TEST(integrators, Test_2_CO2_in_ITQ_29_2x2x2_inter)
   QUATD_EXPECT_NEAR(system.moleculeData[1].orientation, simd_quatd(-0.000059, 0.0, 0.0, 1.0), 1e-6);
   QUATD_EXPECT_NEAR(system.moleculeData[0].orientationMomentum, simd_quatd(10.000043, 0.0, 0.0, -0.000592), 1e-6);
   QUATD_EXPECT_NEAR(system.moleculeData[1].orientationMomentum, simd_quatd(-10.000043, 0.0, 0.0, -0.000592), 1e-6);
+}
+
+TEST(molecular_dynamics, resume_of_a_finished_or_empty_stage_does_not_loop)
+{
+  MolecularDynamics md;
+  md.outputToFiles = false;
+  md.printEvery = 1;
+  md.writeBinaryRestartEvery = 1;
+  md.optimizeMCMovesEvery = 1;
+  md.numberOfSteps = 0;
+  md.numberOfPreInitializationCycles = 0;
+  md.numberOfInitializationCycles = 3;
+  md.numberOfEquilibrationCycles = 5;
+  md.numberOfProductionCycles = 7;
+
+  md.simulationStage = MolecularDynamics::SimulationStage::PreInitialization;
+  md.currentCycle = 0;
+  md.preInitialize();
+
+  md.simulationStage = MolecularDynamics::SimulationStage::Initialization;
+  md.currentCycle = 3;
+  md.initialize();
+
+  md.simulationStage = MolecularDynamics::SimulationStage::Equilibration;
+  md.currentCycle = 5;
+  md.equilibrate();
+
+  md.simulationStage = MolecularDynamics::SimulationStage::Production;
+  md.currentCycle = 7;
+  md.production();
+
+  md.numberOfProductionCycles = 0;
+  md.simulationStage = MolecularDynamics::SimulationStage::Production;
+  md.currentCycle = 0;
+  md.production();
+}
+
+TEST(molecular_dynamics, precompute_total_gradients_fills_rigid_body_forces)
+{
+  // Equilibration/production re-derive group kinematics then call precomputeTotalGradients. The
+  // first Velocity-Verlet half-kick uses molecule.gradient / orientationGradient, not the atom
+  // gradients, so those rigid-body forces must be reduced here.
+  ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
+  Component co2 = Component::makeCO2(forceField, 0, false);
+  System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {co2}, {}, {2}, 5);
+  ASSERT_TRUE(system.components[0].rigid);
+
+  system.moleculeData[0].centerOfMassPosition = double3(5.0, 5.0, 5.0);
+  system.moleculeData[1].centerOfMassPosition = double3(5.0, 9.0, 5.0);
+  system.moleculeData[0].orientation = simd_quatd(0.0, 0.0, 0.0, 1.0);
+  system.moleculeData[1].orientation = simd_quatd(0.0, 0.0, 0.0, 1.0);
+  Integrators::createCartesianPositions(system.moleculeData, system.spanOfMoleculeAtoms(), system.components);
+
+  system.initializeGroupData();
+  system.moleculeData[0].gradient = double3(0.0, 0.0, 0.0);
+  system.moleculeData[1].gradient = double3(0.0, 0.0, 0.0);
+  system.moleculeData[0].orientationGradient = simd_quatd(0.0, 0.0, 0.0, 0.0);
+  system.moleculeData[1].orientationGradient = simd_quatd(0.0, 0.0, 0.0, 0.0);
+
+  system.precomputeTotalGradients();
+
+  EXPECT_GT(double3::dot(system.moleculeData[0].gradient, system.moleculeData[0].gradient), 0.0);
+  EXPECT_GT(double3::dot(system.moleculeData[1].gradient, system.moleculeData[1].gradient), 0.0);
+  DOUBLE3_EXPECT_NEAR(system.moleculeData[0].gradient + system.moleculeData[1].gradient, double3(0.0, 0.0, 0.0),
+                      1.0e-10);
+}
+
+TEST(molecular_dynamics, precompute_total_gradients_fills_framework_group_forces)
+{
+  System system = makeMixedFrameworkHybridMCSystem();
+  ASSERT_EQ(system.framework->numberOfRigidGroups(), 1u);
+
+  system.initializeGroupData();
+  system.initializeFrameworkGroupData();
+  ASSERT_EQ(system.frameworkGroupData.size(), 1u);
+  system.frameworkGroupData[0].gradient = double3(0.0, 0.0, 0.0);
+  system.frameworkGroupData[0].orientationGradient = simd_quatd(0.0, 0.0, 0.0, 0.0);
+
+  system.precomputeTotalGradients();
+
+  EXPECT_GT(double3::dot(system.frameworkGroupData[0].gradient, system.frameworkGroupData[0].gradient), 0.0);
+}
+
+TEST(molecular_dynamics, accepted_particle_exchange_refreshes_barostat_with_molecular_degrees_of_freedom)
+{
+  // Flexible ethane: the thermostat sees 3 atomic translational degrees of freedom per atom, the (molecular)
+  // barostat sees 3 per molecule. After an accepted exchange the barostat must get the molecular count.
+  System system = makeFlexibleEthaneSystem();
+  system.molecularDynamicsEnsemble = MolecularDynamicsEnsemble::MuPTPR;
+  system.components[0].fugacityCoefficient = 1.0;
+  system.components[0].idealGasRosenbluthWeight = 1.0;
+  system.components[0].mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+  system.pressure = 1.0e12;
+  system.translationalCenterOfMassConstraint = 3;
+  system.thermostat = Thermostat(300.0, 1.0e-3, system.translationalDegreesOfFreedom, 0, 3, 1, 0.15);
+  system.thermostat->translationalCenterOfMassConstraint = 3;
+  system.thermobarostat = Thermobarostat(MolecularDynamicsEnsemble::MuPTPR, CellMinimizationType::Regular,
+                                         MonoclinicAngleType::Beta, 300.0, 1.0, 1.0e-3,
+                                         barostatTranslationalDegreesOfFreedom(system, BarostatCoupling::Molecular),
+                                         3, 1, 0.5);
+  RandomNumber random(2024);
+  system.thermostat->initialize(random);
+  system.thermobarostat->initialize(random);
+  system.precomputeTotalGradients();
+
+  const double3x3 cellVelocity = projectCellTensor(double3x3(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9),
+                                                   system.thermobarostat->cellType,
+                                                   system.thermobarostat->monoclinicAngle);
+  system.thermobarostat->cellVelocity = cellVelocity;
+
+  MC_Moves::ParticleExchangeResult result = MC_Moves::ParticleExchangeResult::Rejected;
+  for (std::size_t attempt = 0; attempt != 200 && result != MC_Moves::ParticleExchangeResult::Inserted; ++attempt)
+    result = attemptParticleExchange(random, system);
+  ASSERT_EQ(result, MC_Moves::ParticleExchangeResult::Inserted);
+
+  const std::size_t molecularDegreesOfFreedom = 3 * system.moleculeData.size() - 3;
+  const std::size_t atomicDegreesOfFreedom = system.translationalDegreesOfFreedom - 3;
+  ASSERT_NE(molecularDegreesOfFreedom, atomicDegreesOfFreedom);
+  EXPECT_EQ(system.thermobarostat->translationalDegreesOfFreedom, molecularDegreesOfFreedom);
+  EXPECT_EQ(system.thermobarostat->translationalDegreesOfFreedom,
+            barostatTranslationalDegreesOfFreedom(system, system.thermobarostat->coupling));
+  EXPECT_EQ(system.thermostat->translationalDegreesOfFreedom, system.translationalDegreesOfFreedom);
+  for (std::size_t column = 0; column != 3; ++column)
+    for (std::size_t row = 0; row != 3; ++row)
+      EXPECT_DOUBLE_EQ(system.thermobarostat->cellVelocity.mm[column][row], cellVelocity.mm[column][row]);
+}
+
+TEST(integrators, semi_flexible_molecule_velocity_matches_group_and_atom_com)
+{
+  System system = makeSemiFlexibleChainSystem();
+  ASSERT_TRUE(system.components[0].isSemiFlexible());
+  system.initializeGroupData();
+  RandomNumber random(11);
+  Integrators::initializeVelocities(random, system.moleculeData, system.spanOfMoleculeAtoms(),
+                                    system.spanOfMoleculeDynamics(), system.components, system.temperature,
+                                    std::nullopt, {}, {}, nullptr, system.spanOfGroupData());
+  Integrators::removeCenterOfMassVelocityDrift(system.moleculeData, system.spanOfMoleculeAtoms(),
+                                               system.spanOfMoleculeDynamics(), system.components, std::nullopt, {}, {},
+                                               nullptr, system.spanOfGroupData());
+
+  for (std::size_t m = 0; m != system.moleculeData.size(); ++m)
+  {
+    DOUBLE3_EXPECT_NEAR(system.moleculeData[m].velocity, expectedMoleculeCenterOfMassVelocity(system, m), 1.0e-12);
+  }
+
+  Integrators::scaleVelocities(system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(),
+                               system.components, {1.15, 1.0}, std::nullopt, {}, system.spanOfGroupData());
+  for (std::size_t m = 0; m != system.moleculeData.size(); ++m)
+  {
+    DOUBLE3_EXPECT_NEAR(system.moleculeData[m].velocity, expectedMoleculeCenterOfMassVelocity(system, m), 1.0e-12);
+  }
+
+  system.precomputeTotalGradients();
+  std::optional<Thermostat> thermostat = std::nullopt;
+  system.timeStep = 1.0e-3;
+  Integrators::velocityVerlet(system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(),
+                              system.components, system.timeStep, thermostat, system.spanOfFrameworkAtoms(),
+                              system.forceField, system.simulationBox, system.eik_x, system.eik_y, system.eik_z,
+                              system.eik_xy, system.trialEik, system.fixedFrameworkStoredEik, system.interpolationGrids,
+                              system.numberOfMoleculesPerComponent, system.framework, system.spanOfFrameworkDynamics(),
+                              system.spanOfGroupData());
+  for (std::size_t m = 0; m != system.moleculeData.size(); ++m)
+  {
+    DOUBLE3_EXPECT_NEAR(system.moleculeData[m].velocity, expectedMoleculeCenterOfMassVelocity(system, m), 1.0e-12);
+  }
+}
+
+TEST(integrators, flexible_molecule_velocity_matches_atom_com_after_thermostat)
+{
+  System system = makeFlexibleEthaneSystem();
+  ASSERT_FALSE(system.components[0].rigid);
+  ASSERT_FALSE(system.components[0].isSemiFlexible());
+  RandomNumber random(19);
+  Integrators::initializeVelocities(random, system.moleculeData, system.spanOfMoleculeAtoms(),
+                                    system.spanOfMoleculeDynamics(), system.components, system.temperature);
+  Integrators::removeCenterOfMassVelocityDrift(system.moleculeData, system.spanOfMoleculeAtoms(),
+                                               system.spanOfMoleculeDynamics(), system.components);
+  Integrators::scaleVelocities(system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(),
+                               system.components, {1.15, 1.0});
+  for (std::size_t m = 0; m != system.moleculeData.size(); ++m)
+  {
+    DOUBLE3_EXPECT_NEAR(system.moleculeData[m].velocity, expectedMoleculeCenterOfMassVelocity(system, m), 1.0e-12);
+  }
+
+  system.precomputeTotalGradients();
+  std::optional<Thermostat> thermostat = std::nullopt;
+  system.timeStep = 1.0e-3;
+  Integrators::velocityVerlet(system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(),
+                              system.components, system.timeStep, thermostat, system.spanOfFrameworkAtoms(),
+                              system.forceField, system.simulationBox, system.eik_x, system.eik_y, system.eik_z,
+                              system.eik_xy, system.trialEik, system.fixedFrameworkStoredEik, system.interpolationGrids,
+                              system.numberOfMoleculesPerComponent);
+  for (std::size_t m = 0; m != system.moleculeData.size(); ++m)
+  {
+    DOUBLE3_EXPECT_NEAR(system.moleculeData[m].velocity, expectedMoleculeCenterOfMassVelocity(system, m), 1.0e-12);
+  }
+}
+
+namespace
+{
+std::vector<double3> netForcesPerMolecule(System& system)
+{
+  system.precomputeTotalGradients();
+  const std::span<const AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
+  std::vector<double3> forces(system.moleculeData.size());
+  std::size_t index = 0;
+  for (std::size_t i = 0; i < system.moleculeData.size(); ++i)
+  {
+    for (std::size_t k = 0; k < system.moleculeData[i].numberOfAtoms; ++k)
+    {
+      forces[i] -= dynamics[index + k].gradient;
+    }
+    index += system.moleculeData[i].numberOfAtoms;
+  }
+  return forces;
+}
+
+System makeCO2InITQ29System(bool useCharges = false, bool polarization = false)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(11.8, true, false, true);
+  forceField.computePolarization = polarization;
+  forceField.omitInterPolarization = false;
+  Framework framework = Framework::makeITQ29(forceField, int3(1, 1, 1));
+  Component co2 = Component::makeCO2(forceField, 0, useCharges);
+  return System(forceField, std::nullopt, false, 300.0, 1e4, 1.0, framework, {co2}, {}, {2}, 5);
+}
+}  // namespace
+
+TEST(smart_mc_all, translation_biases_semi_flexible_molecules_with_the_net_atomic_force)
+{
+  // The drift of the smart-MC proposal is b times the net force on the molecule, the sum of its atomic
+  // forces. 'Molecule::gradient' is not maintained for semi-flexible molecules (their rigid groups carry the
+  // gradients), so a stale value there must not enter the proposal.
+  const double sigma = 0.05;
+  std::size_t accepted = 0;
+  for (std::size_t seed = 0; seed < 12; ++seed)
+  {
+    System system = makeSemiFlexibleChainSystem();
+    ASSERT_TRUE(system.components[0].isSemiFlexible());
+    system.mc_moves_statistics.setMaxChange(Move::Types::TranslationSmartMCAll, sigma);
+
+    // bring the molecules within range of each other so that the net forces are appreciable
+    ASSERT_EQ(system.moleculeData.size(), 2uz);
+    const std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+    ASSERT_EQ(atoms.size(), 8uz);
+    const double3 shift(-3.5, -2.0, -1.0);
+    for (std::size_t k = 4; k < 8; ++k) atoms[k].position += shift;
+    system.moleculeData[1].centerOfMassPosition += shift;
+    for (Molecule& molecule : system.moleculeData) molecule.gradient = double3(3.0e3, -2.0e3, 1.0e3);
+
+    const std::vector<double3> netForce = netForcesPerMolecule(system);
+    const double b = 0.5 * system.beta * sigma * sigma;
+    ASSERT_GT(b * netForce[0].length(), 1.0e-7) << "the fixture must exert a measurable drift";
+    system.runningEnergies = system.computeTotalEnergies();
+    const std::vector<Atom> before(atoms.begin(), atoms.end());
+
+    RandomNumber random(seed);
+    RandomNumber replay(seed);
+    const std::optional<RunningEnergy> result = MC_Moves::translationSmartMCMoveAll(random, system);
+
+    std::size_t index = 0;
+    for (std::size_t i = 0; i < system.moleculeData.size(); ++i)
+    {
+      const double3 xi(replay.Gaussian(), replay.Gaussian(), replay.Gaussian());
+      const double3 expected = result.has_value() ? b * netForce[i] + sigma * xi : double3{};
+      for (std::size_t k = 0; k < system.moleculeData[i].numberOfAtoms; ++k)
+      {
+        DOUBLE3_EXPECT_NEAR(atoms[index + k].position - before[index + k].position, expected, 1.0e-10);
+      }
+      index += system.moleculeData[i].numberOfAtoms;
+    }
+    if (result.has_value())
+    {
+      ++accepted;
+      const double scale = std::max(1.0, std::abs(result->potentialEnergy()));
+      EXPECT_NEAR(result->potentialEnergy(), system.computeTotalEnergies().potentialEnergy(), 1.0e-8 * scale);
+    }
+  }
+  EXPECT_GE(accepted, 1uz);
+}
+
+TEST(smart_mc_all, translation_rejects_a_molecule_displaced_into_a_blocked_pocket)
+{
+  // Pockets are defined in the framework cell; attached after construction (the initial grow refuses
+  // pockets), covering the whole box.
+  System system = makeCO2InITQ29System();
+  system.components[0].blockingPockets.push_back(double4(0.5, 0.5, 0.5, 40.0));
+  system.mc_moves_statistics.setMaxChange(Move::Types::TranslationSmartMCAll, 1.0e-3);
+  system.runningEnergies = system.computeTotalEnergies();
+  const RunningEnergy energyBefore = system.runningEnergies;
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+  const std::vector<Atom> before(atoms.begin(), atoms.end());
+
+  RandomNumber random(5);
+  EXPECT_FALSE(MC_Moves::translationSmartMCMoveAll(random, system).has_value());
+  for (std::size_t k = 0; k < atoms.size(); ++k)
+  {
+    DOUBLE3_EXPECT_NEAR(atoms[k].position, before[k].position, 1.0e-14);
+  }
+  EXPECT_EQ(system.runningEnergies.potentialEnergy(), energyBefore.potentialEnergy());
+}
+
+TEST(smart_mc_all, rotation_rejects_a_molecule_rotated_into_a_blocked_pocket)
+{
+  System system = makeCO2InITQ29System();
+  ASSERT_TRUE(system.components[0].rigid);
+  system.components[0].blockingPockets.push_back(double4(0.5, 0.5, 0.5, 40.0));
+  system.mc_moves_statistics.setMaxChange(Move::Types::RotationSmartMCAll, 1.0e-3);
+  system.runningEnergies = system.computeTotalEnergies();
+  const RunningEnergy energyBefore = system.runningEnergies;
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+  const std::vector<Atom> before(atoms.begin(), atoms.end());
+
+  RandomNumber random(5);
+  EXPECT_FALSE(MC_Moves::rotationSmartMCMoveAll(random, system).has_value());
+  for (std::size_t k = 0; k < atoms.size(); ++k)
+  {
+    DOUBLE3_EXPECT_NEAR(atoms[k].position, before[k].position, 1.0e-14);
+  }
+  EXPECT_EQ(system.runningEnergies.potentialEnergy(), energyBefore.potentialEnergy());
+}
+
+TEST(smart_mc_all, translation_acceptance_includes_the_external_field_energy)
+{
+  // The gradient routines carry no external field; the acceptance and the returned running energy must
+  // nevertheless include its change.
+  const auto makeSystem = []()
+  {
+    ForceField forceField({{"O", false, 16.0, 0.0, 0.0, 8, false}}, {{80.0, 3.0}},
+                          ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false, false, false);
+    forceField.potentialEnergySurfaceType = ForceField::PotentialEnergySurfaceType::MullerBrown;
+    const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("O"));
+    Component atomic(forceField, "atomic", 64.0, 1.0e6, 0.02, {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, type, 0, false, false)},
+                     {}, {}, 5, 21);
+    System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {atomic},
+                  {{double3(0.5, 0.3, 5.0)}, {double3(-0.4, 1.2, 9.0)}}, {0}, 5);
+    system.hasExternalField = true;
+    system.mc_moves_statistics.setMaxChange(Move::Types::TranslationSmartMCAll, 0.02);
+    system.runningEnergies = system.computeTotalEnergies();
+    return system;
+  };
+
+  std::size_t accepted = 0;
+  for (std::size_t seed = 0; seed < 16 && accepted < 3; ++seed)
+  {
+    System system = makeSystem();
+    const RunningEnergy exactOld = system.computeTotalEnergies();
+    ASSERT_NE(exactOld.externalFieldVDW, 0.0);
+
+    RandomNumber random(seed);
+    const std::optional<RunningEnergy> result = MC_Moves::translationSmartMCMoveAll(random, system);
+    if (!result.has_value()) continue;
+    ++accepted;
+
+    const RunningEnergy exactNew = system.computeTotalEnergies();
+    EXPECT_NE(exactNew.externalFieldVDW, exactOld.externalFieldVDW);
+    const double scale = std::max(1.0, std::abs(exactNew.potentialEnergy()));
+    EXPECT_NEAR(result->externalFieldVDW, exactNew.externalFieldVDW, 1.0e-10 * scale);
+    EXPECT_NEAR(result->potentialEnergy(), exactNew.potentialEnergy(), 1.0e-10 * scale);
+    EXPECT_NEAR(system.runningEnergies.potentialEnergy(), exactNew.potentialEnergy(), 1.0e-10 * scale);
+  }
+  EXPECT_GE(accepted, 1uz);
+}
+
+TEST(smart_mc_all, moves_keep_the_running_energy_and_structure_factors_consistent)
+{
+  // Rigid charged molecules with Ewald: accepted moves leave the running energy equal to the exact energy, rejected
+  // moves restore the configuration and the stored structure factors. Charged molecules are required: uncharged
+  // CO2 produces a zero molecule structure factor for both the old and the trial configuration, so a missing
+  // restore of storedEik would not be observed.
+  System system = makeCO2InITQ29System(true);
+  system.mc_moves_statistics.setMaxChange(Move::Types::TranslationSmartMCAll, 0.3);
+  system.mc_moves_statistics.setMaxChange(Move::Types::RotationSmartMCAll, 0.6);
+  system.runningEnergies = system.computeTotalEnergies();
+  ASSERT_FALSE(system.storedEik.empty());
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+
+  RandomNumber random(3);
+  std::size_t accepted = 0;
+  std::size_t rejected = 0;
+  for (std::size_t step = 0; step < 40; ++step)
+  {
+    const std::vector<Atom> before(atoms.begin(), atoms.end());
+    const RunningEnergy energyBefore = system.runningEnergies;
+    const EwaldStructureFactor eikBefore(system.storedEik);
+
+    const std::optional<RunningEnergy> result = (step % 2 == 0) ? MC_Moves::translationSmartMCMoveAll(random, system)
+                                                                : MC_Moves::rotationSmartMCMoveAll(random, system);
+    if (result.has_value())
+    {
+      ++accepted;
+      system.runningEnergies = result.value();
+    }
+    else
+    {
+      ++rejected;
+      for (std::size_t k = 0; k < atoms.size(); ++k)
+      {
+        DOUBLE3_EXPECT_NEAR(atoms[k].position, before[k].position, 1.0e-14);
+      }
+      EXPECT_EQ(system.runningEnergies.potentialEnergy(), energyBefore.potentialEnergy());
+      EXPECT_TRUE(system.storedEik == eikBefore);
+    }
+    const RunningEnergy exact = system.computeTotalEnergies();
+    const double scale = std::max(1.0, std::abs(exact.potentialEnergy()));
+    EXPECT_NEAR(system.runningEnergies.potentialEnergy(), exact.potentialEnergy(), 1.0e-8 * scale);
+  }
+  EXPECT_GE(accepted, 1uz);
+  EXPECT_GE(rejected, 1uz);
+}
+
+// computeTotalEnergies() writes storedEik and the molecule electric field in place for the configuration it
+// evaluates. A rejected collective smart-MC move must restore both; otherwise a later incremental translation
+// (which reads storedEik as the old structure factor and the stored field as the old polarization field) drifts.
+TEST(smart_mc_all, rejection_restores_stored_ewald_and_electric_field)
+{
+  System system = makeCO2InITQ29System(true, true);
+  system.mc_moves_statistics.setMaxChange(Move::Types::TranslationSmartMCAll, 0.3);
+  system.mc_moves_statistics.setMaxChange(Move::Types::RotationSmartMCAll, 0.6);
+  system.runningEnergies = system.computeTotalEnergies();
+  ASSERT_LT(system.runningEnergies.polarization, -1.0e-8);
+  ASSERT_FALSE(system.storedEik.empty());
+
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+  const std::span<const double3> field = system.spanOfMoleculeElectricField();
+  RandomNumber random(7);
+  std::size_t rejected = 0;
+  std::size_t followUpAccepted = 0;
+  for (std::size_t step = 0; step < 40; ++step)
+  {
+    const std::vector<Atom> atomsBefore(atoms.begin(), atoms.end());
+    const std::vector<double3> fieldBefore(field.begin(), field.end());
+    const EwaldStructureFactor eikBefore(system.storedEik);
+    const RunningEnergy energyBefore = system.runningEnergies;
+
+    const std::optional<RunningEnergy> result = (step % 2 == 0) ? MC_Moves::translationSmartMCMoveAll(random, system)
+                                                                : MC_Moves::rotationSmartMCMoveAll(random, system);
+    if (result.has_value())
+    {
+      system.runningEnergies = result.value();
+      continue;
+    }
+
+    ++rejected;
+    for (std::size_t k = 0; k < atoms.size(); ++k)
+    {
+      DOUBLE3_EXPECT_NEAR(atoms[k].position, atomsBefore[k].position, 1.0e-14);
+    }
+    for (std::size_t k = 0; k < field.size(); ++k)
+    {
+      DOUBLE3_EXPECT_NEAR(field[k], fieldBefore[k], 1.0e-14);
+    }
+    EXPECT_TRUE(system.storedEik == eikBefore);
+    EXPECT_EQ(system.runningEnergies.potentialEnergy(), energyBefore.potentialEnergy());
+
+    // Incremental translation uses the restored storedEik and electric field as the old state.
+    const std::optional<RunningEnergy> delta = MC_Moves::translationMove(random, system, 0, 0);
+    if (delta.has_value())
+    {
+      ++followUpAccepted;
+      system.runningEnergies += delta.value();
+    }
+    const RunningEnergy exact = system.computeTotalEnergies();
+    const double scale = std::max(1.0, std::abs(exact.potentialEnergy()));
+    EXPECT_NEAR(system.runningEnergies.potentialEnergy(), exact.potentialEnergy(), 1.0e-8 * scale);
+    EXPECT_NEAR(system.runningEnergies.polarization, exact.polarization, 1.0e-8 * scale);
+    EXPECT_NEAR(system.runningEnergies.ewald_fourier, exact.ewald_fourier, 1.0e-8 * scale);
+  }
+  EXPECT_GE(rejected, 1uz);
+  EXPECT_GE(followUpAccepted, 1uz);
+}
+
+namespace
+{
+// A chain host: 'fixedAtoms' lab-fixed atoms at the start, the others flexible, no molecules.
+System makeHybridFrameworkSystem(const std::string& groups)
+{
+  ForceField forceField({{"C", true, 12.0, 0.0, 0.0, 6, true}}, {{80.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot,
+                        5.0, 5.0, 5.0, true, false, false);
+  const SimulationBox box(14.0, 14.0, 14.0);
+  std::vector<Atom> atoms;
+  for (const double3& position : {double3(4.0, 7.0, 7.0), double3(5.4, 7.3, 7.0), double3(6.8, 6.8, 7.0)})
+  {
+    atoms.push_back(Atom(position / 14.0, 0.0, 1.0, 0, 0, 0, 0, true));
+  }
+  Framework framework(forceField, "hybrid-chain", box, 1, atoms, atoms, int3(1, 1, 1));
+  // a unique file per fixture instance: the tests of this file run in parallel
+  const TemporaryFile definition("raspa3-hybrid-framework.json",
+                                 std::format(R"({{"Type": "Flexible", {} "Intra14VanDerWaalsScalingValue": 0.0,
+                                                "Intra14ChargeChargeScalingValue": 0.0}})",
+                                             groups));
+  framework.readFrameworkDefinition(forceField, definition.path().string());
+  return System(forceField, box, false, 300.0, 1.0e4, 1.0, framework, {}, {}, {}, 5);
+}
+
+// With no integration steps the move commits the velocities it drew, which exposes the projection.
+double drawnFrameworkMomentum(System& system, RandomNumber& random)
+{
+  system.numberOfHybridMCSteps = 0;
+  EXPECT_TRUE(MC_Moves::hybridMCMove(random, system).has_value());
+  double3 momentum{};
+  for (std::size_t i = 0; i < system.spanOfFrameworkDynamics().size(); ++i)
+  {
+    if (system.framework->isFlexibleAtom(i)) momentum += 12.0 * system.spanOfFrameworkDynamics()[i].velocity;
+  }
+  return momentum.length();
+}
+}  // namespace
+
+// Momentum is only conserved without lab-fixed atoms: fixed atoms exert an external force, so the P = 0 hyperplane is
+// not invariant and a projected draw has no reverse move.
+TEST(hybrid_mc, velocities_are_projected_only_when_momentum_is_conserved)
+{
+  RandomNumber random(29);
+  System flexible = makeHybridFrameworkSystem("");
+  ASSERT_FALSE(flexible.framework->isMixed());
+  EXPECT_LT(drawnFrameworkMomentum(flexible, random), 1e-10);
+
+  System mixed = makeHybridFrameworkSystem(
+      R"("Groups": [{"Type": "Fixed", "Atoms": [0]}, {"Type": "Flexible", "Atoms": [1, 2]}],)");
+  ASSERT_TRUE(mixed.framework->isMixed());
+  ASSERT_GT(mixed.framework->numberOfFixedAtoms(), 0uz);
+  EXPECT_GT(drawnFrameworkMomentum(mixed, random), 1e-6);
+}
+
+// Nothing can move in a host of Fixed groups only, so there is nothing to propose.
+TEST(hybrid_mc, framework_of_fixed_groups_only_is_rejected_without_a_trajectory)
+{
+  RandomNumber random(31);
+  System system = makeHybridFrameworkSystem(R"("Groups": [{"Type": "Fixed", "Atoms": [0, 1, 2]}],)");
+  ASSERT_FALSE(system.framework->hasMobileAtoms());
+  EXPECT_FALSE(MC_Moves::hybridMCMove(random, system).has_value());
+}
+
+namespace
+{
+enum class DriftHost
+{
+  None,
+  Rigid,
+  Flexible,
+  FixedAndFlexible
+};
+
+// 'numberOfMolecules' single-site molecules, optionally in a three-atom chain host.
+System makeDriftSystem(DriftHost host, std::size_t numberOfMolecules, bool externalField = false)
+{
+  ForceField forceField({{"C", true, 12.0, 0.0, 0.0, 6, true}, {"M", false, 16.0, 0.0, 0.0, 8, false}},
+                        {{80.0, 3.0}, {60.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 5.0, 5.0, 5.0, true, false,
+                        false);
+  const SimulationBox box(14.0, 14.0, 14.0);
+  Component molecule(forceField, "site", 16.0, 1.0e6, 0.011, {Atom({0.0, 0.0, 0.0}, 0.0, 1.0, 0, 1, 0, false, false)},
+                     ConnectivityTable(1), Potentials::IntraMolecularPotentials{}, 0, 0);
+  std::vector<Framework> frameworks;
+  if (host != DriftHost::None)
+  {
+    std::vector<Atom> atoms;
+    for (const double3& position : {double3(4.0, 7.0, 7.0), double3(5.4, 7.3, 7.0), double3(6.8, 6.8, 7.0)})
+    {
+      atoms.push_back(Atom(position / 14.0, 0.0, 1.0, 0, 0, 0, 0, true));
+    }
+    Framework framework(forceField, "drift-chain", box, 1, atoms, atoms, int3(1, 1, 1));
+    if (host != DriftHost::Rigid)
+    {
+      const TemporaryFile definition(
+          "raspa3-drift-framework.json",
+          std::format(
+              R"({{"Type": "Flexible", {} "Intra14VanDerWaalsScalingValue": 0.0, "Intra14ChargeChargeScalingValue": 0.0}})",
+              host == DriftHost::FixedAndFlexible
+                  ? R"("Groups": [{"Type": "Fixed", "Atoms": [0]}, {"Type": "Flexible", "Atoms": [1, 2]}],)"
+                  : ""));
+      framework.readFrameworkDefinition(forceField, definition.path().string());
+    }
+    frameworks.push_back(framework);
+  }
+  System system(forceField, box, false, 300.0, 1.0e4, 1.0, frameworks.empty() ? std::nullopt : std::optional(frameworks[0]),
+                {molecule}, {}, {numberOfMolecules}, 5);
+  system.hasExternalField = externalField;
+  std::span<Atom> sites = system.spanOfMoleculeAtoms();
+  for (std::size_t i = 0; i < sites.size(); ++i)
+  {
+    sites[i].position = double3(2.0 + 3.0 * static_cast<double>(i), 12.0, 2.0);
+  }
+  return system;
+}
+
+// Enters the equilibration stage of the driver, which draws the velocities, without running a cycle.
+struct DriftState
+{
+  std::size_t constraint;
+  double moleculeMomentum;
+  double kineticEnergy;
+};
+
+DriftState enterEquilibration(const System& system)
+{
+  MolecularDynamics md({0, 0, 0, 0, 1000, 10000, 5000, 5000}, {system}, 17uz, 5, false);
+  md.equilibrate();
+  const System& result = md.systems[0];
+  double3 momentum{};
+  double kinetic{0.0};
+  for (const Molecule& molecule : result.moleculeData)
+  {
+    momentum += molecule.mass * molecule.velocity;
+    kinetic += 0.5 * molecule.mass * double3::dot(molecule.velocity, molecule.velocity);
+  }
+  return {result.translationalCenterOfMassConstraint, momentum.length(), kinetic};
+}
+}  // namespace
+
+// The thermostat is built with the molecule counts of the input. The counts change in the Monte Carlo stages before
+// the dynamics start (a GCMC loading from an empty box, for one), and the thermostat has to see the new counts when it
+// is initialised, or it thermostats to the wrong temperature.
+TEST(molecular_dynamics, the_thermostat_follows_the_degrees_of_freedom_of_the_system)
+{
+  System system = makeDriftSystem(DriftHost::None, 4);
+  system.thermostat = Thermostat(300.0, system.timeStep, system.translationalDegreesOfFreedom,
+                                 system.rotationalDegreesOfFreedom, 3, 1, 0.15);
+
+  const std::size_t translational = system.translationalDegreesOfFreedom + 30;
+  const std::size_t rotational = system.rotationalDegreesOfFreedom + 20;
+  system.translationalDegreesOfFreedom = translational;
+  system.rotationalDegreesOfFreedom = rotational;
+  system.updateCenterOfMassConstraint();
+
+  EXPECT_EQ(system.thermostat->translationalDegreesOfFreedom, translational);
+  EXPECT_EQ(system.thermostat->rotationalDegreesOfFreedom, rotational);
+  EXPECT_EQ(system.thermostat->translationalCenterOfMassConstraint, system.translationalCenterOfMassConstraint);
+  const double expected =
+      static_cast<double>(translational - system.translationalCenterOfMassConstraint) * Units::KB * 300.0;
+  EXPECT_NEAR(system.thermostat->thermostatDegreesOfFreedomTranslation[0], expected, 1e-12 * expected);
+}
+
+// A driver built in memory (no output files) has no output streams; its setup must not reach for them.
+TEST(molecular_dynamics, setup_without_output_files_builds_the_grids_in_memory)
+{
+  MolecularDynamics md({0, 0, 0, 0, 1000, 10000, 5000, 5000}, {makeDriftSystem(DriftHost::None, 4)}, 17uz, 5, false);
+  md.setup();
+  EXPECT_TRUE(md.streams.empty());
+  EXPECT_EQ(md.systems.size(), 1uz);
+}
+
+// The binary restart carries the step count and the elapsed simulation time, so the timing statistics of a resumed
+// run are those of the whole run.
+TEST(molecular_dynamics, binary_restart_keeps_the_step_count_and_the_simulation_time)
+{
+  MolecularDynamics md({0, 0, 0, 0, 1000, 10000, 5000, 5000}, {makeDriftSystem(DriftHost::None, 4)}, 17uz, 5, false);
+  md.numberOfSteps = 7;
+  md.totalSimulationTime = std::chrono::duration<double>(12.5);
+
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / std::format("raspa3_molecular_dynamics_round_trip_{}.bin", ::getpid());
+  {
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << md;
+  }
+  MolecularDynamics restored;
+  {
+    std::ifstream stream(path, std::ios::binary);
+    Archive<std::ifstream> archive(stream);
+    archive >> restored;
+  }
+  std::filesystem::remove(path);
+
+  EXPECT_EQ(restored.numberOfSteps, 7uz);
+  EXPECT_DOUBLE_EQ(restored.totalSimulationTime.count(), 12.5);
+}
+
+// 'velocityVerlet' is an envelope around the other timers of a step: the total must not count the step twice, every
+// timer survives an assignment, and each timer has its own label in the report.
+TEST(integrators_cputime, the_total_counts_the_step_once_and_the_assignment_copies_every_timer)
+{
+  IntegratorsCPUTime timers;
+  timers.updatePositions = std::chrono::duration<double>(1.0);
+  timers.updateVelocities = std::chrono::duration<double>(2.0);
+  timers.velocityVerlet = std::chrono::duration<double>(3.5);
+  timers.removeCenterOfMassVelocity = std::chrono::duration<double>(0.25);
+  EXPECT_DOUBLE_EQ(timers.total().count(), 3.25);
+
+  IntegratorsCPUTime copy;
+  copy = timers;
+  EXPECT_DOUBLE_EQ(copy.removeCenterOfMassVelocity.count(), 0.25);
+  EXPECT_DOUBLE_EQ(copy.velocityVerlet.count(), 3.5);
+
+  const std::string report = timers.writeIntegratorsCPUTimeStatistics(std::chrono::duration<double>(10.0));
+  EXPECT_NE(report.find("Remove COM velocity:"), std::string::npos) << report;
+  EXPECT_EQ(report.find("Scale Velocities:"), report.rfind("Scale Velocities:")) << report;
+}
+
+// An empty system has no centre of mass; the helpers return zero rather than 0/0.
+TEST(integrators, centre_of_mass_of_an_empty_system_is_zero)
+{
+  const double3 com = Integrators::computeCenterOfMass({});
+  const double3 velocity = Integrators::computeCenterOfMassVelocity({});
+  // (the NaN of 0/0 prints as "nan"; isnan folds away under the fast-math flags of the project)
+  EXPECT_EQ(std::to_string(com.x), "0.000000");
+  EXPECT_EQ(std::to_string(velocity.x), "0.000000");
+}
+
+// Bulk fluid without a thermostat: the centre-of-mass momentum is removed, so its three degrees of freedom are gone
+// from the temperature as well.
+TEST(molecular_dynamics, nve_fluid_removes_the_drift_and_its_degrees_of_freedom)
+{
+  const DriftState state = enterEquilibration(makeDriftSystem(DriftHost::None, 4));
+  EXPECT_EQ(state.constraint, 3uz);
+  EXPECT_LT(state.moleculeMomentum, 1e-10);
+  EXPECT_GT(state.kineticEnergy, 0.0);
+}
+
+// A single molecule has no internal reference for its momentum: zeroing it would freeze the molecule at 0 K.
+TEST(molecular_dynamics, single_molecule_keeps_its_velocity)
+{
+  for (const DriftHost host : {DriftHost::None, DriftHost::Rigid})
+  {
+    const DriftState state = enterEquilibration(makeDriftSystem(host, 1));
+    EXPECT_EQ(state.constraint, 0uz);
+    EXPECT_GT(state.kineticEnergy, 0.0);
+  }
+}
+
+// Rigid or lab-fixed framework atoms and an external field exert a net force: there is no conserved momentum to
+// remove and no degrees of freedom to subtract.
+TEST(molecular_dynamics, momentum_is_kept_when_it_is_not_conserved)
+{
+  for (const System& system : {makeDriftSystem(DriftHost::Rigid, 4), makeDriftSystem(DriftHost::FixedAndFlexible, 4),
+                               makeDriftSystem(DriftHost::None, 4, true), makeDriftSystem(DriftHost::Flexible, 4, true)})
+  {
+    const DriftState state = enterEquilibration(system);
+    EXPECT_EQ(state.constraint, 0uz);
+    EXPECT_GT(state.moleculeMomentum, 1e-6);
+  }
+}
+
+TEST(molecular_dynamics, flexible_framework_conserves_the_total_momentum)
+{
+  const DriftState state = enterEquilibration(makeDriftSystem(DriftHost::Flexible, 2));
+  EXPECT_EQ(state.constraint, 3uz);
+}
+
+// The ideal-gas part of the barostat pressure counts every coupled point once, with or without the constraint.
+TEST(molecular_dynamics, barostat_pressure_ideal_part_counts_the_coupled_points)
+{
+  for (const std::size_t numberOfMolecules : {1uz, 4uz})
+  {
+    for (const std::size_t constraint : {0uz, 3uz})
+    {
+      if (numberOfMolecules == 1uz && constraint == 3uz) continue;
+      System system = makeDriftSystem(DriftHost::None, numberOfMolecules);
+      system.translationalCenterOfMassConstraint = constraint;
+      const std::size_t degreesOfFreedom = barostatTranslationalDegreesOfFreedom(system, BarostatCoupling::Molecular);
+      const double3x3 pressure = barostatPressureTensor(system, double3x3{}, BarostatCoupling::Molecular, degreesOfFreedom);
+      const double3x3 virial = computeBarostatVirial(system, double3x3{}, BarostatCoupling::Molecular) / system.simulationBox.volume;
+      const double expected = static_cast<double>(numberOfMolecules) / (system.beta * system.simulationBox.volume);
+      EXPECT_NEAR(pressure.ax - virial.ax, expected, 1e-12 * expected) << numberOfMolecules << " " << constraint;
+    }
+  }
+}
+
+// The constraint on the centre-of-mass degrees of freedom holds through a particle exchange: an inserted molecule
+// brings thermal momentum and a deleted one takes its momentum with it, so the rest has to be brought back to P = 0.
+// Without a conserved momentum (here: an external field) the velocities are left alone.
+TEST(molecular_dynamics, particle_exchange_keeps_the_constrained_momentum_at_zero)
+{
+  const auto makeExchangeSystem = [](bool externalField)
+  {
+    ForceField forceField = ForceField::makeZeoliteForceField(11.8, false, false, false);
+    Component methane = Component::makeMethane(forceField, 0);
+    methane.fugacityCoefficient = 1.0;
+    methane.idealGasRosenbluthWeight = 1.0;
+    methane.mc_moves_probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+    System system(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1.0e12, 1.0, std::nullopt, {methane}, {},
+                  {4}, 5);
+    system.molecularDynamicsEnsemble = MolecularDynamicsEnsemble::MuVT;
+    system.hasExternalField = externalField;
+    system.initializeGroupData();
+    RandomNumber random(211);
+    Integrators::initializeVelocities(random, system.moleculeData, system.spanOfMoleculeAtoms(),
+                                      system.spanOfMoleculeDynamics(), system.components, system.temperature);
+    if (system.conservesCenterOfMassMomentum())
+    {
+      Integrators::removeCenterOfMassVelocityDrift(system.moleculeData, system.spanOfMoleculeAtoms(),
+                                                   system.spanOfMoleculeDynamics(), system.components);
+    }
+    return system;
+  };
+  const auto momentum = [](const System& system)
+  {
+    double3 total{};
+    for (const Molecule& molecule : system.moleculeData) total += molecule.mass * molecule.velocity;
+    return total.length();
+  };
+
+  System conserved = makeExchangeSystem(false);
+  ASSERT_LT(momentum(conserved), 1e-10);
+  RandomNumber random(1879);
+  MC_Moves::ParticleExchangeResult result = MC_Moves::ParticleExchangeResult::Rejected;
+  for (std::size_t attempt = 0; attempt != 100 && result != MC_Moves::ParticleExchangeResult::Inserted; ++attempt)
+  {
+    result = attemptParticleExchange(random, conserved);
+  }
+  ASSERT_EQ(result, MC_Moves::ParticleExchangeResult::Inserted);
+  EXPECT_EQ(conserved.translationalCenterOfMassConstraint, 3uz);
+  EXPECT_LT(momentum(conserved), 1e-10);
+
+  conserved.pressure = 1.0e-12;
+  result = MC_Moves::ParticleExchangeResult::Rejected;
+  for (std::size_t attempt = 0; attempt != 100 && result != MC_Moves::ParticleExchangeResult::Deleted; ++attempt)
+  {
+    result = attemptParticleExchange(random, conserved);
+  }
+  ASSERT_EQ(result, MC_Moves::ParticleExchangeResult::Deleted);
+  EXPECT_LT(momentum(conserved), 1e-10);
+
+  System notConserved = makeExchangeSystem(true);
+  const std::size_t before = notConserved.moleculeData.size();
+  const double initial = momentum(notConserved);
+  ASSERT_GT(initial, 1e-6);
+  result = MC_Moves::ParticleExchangeResult::Rejected;
+  for (std::size_t attempt = 0; attempt != 100 && result != MC_Moves::ParticleExchangeResult::Inserted; ++attempt)
+  {
+    result = attemptParticleExchange(random, notConserved);
+  }
+  ASSERT_EQ(result, MC_Moves::ParticleExchangeResult::Inserted);
+  ASSERT_EQ(notConserved.moleculeData.size(), before + 1);
+  EXPECT_GT(momentum(notConserved), 1e-6);
+  EXPECT_EQ(notConserved.translationalCenterOfMassConstraint, 0uz);
+}
+
+// The integrator evaluates no external-field or polarization forces: a driver built with such a system refuses to
+// set up rather than integrate trajectories without those forces.
+TEST(molecular_dynamics, setup_refuses_external_fields_and_polarization)
+{
+  System withField = makeDriftSystem(DriftHost::None, 4);
+  withField.hasExternalField = true;
+  MolecularDynamics fieldDriver({0, 0, 0, 0, 1000, 10000, 5000, 5000}, {withField}, 17uz, 5, false);
+  EXPECT_THROW(fieldDriver.setup(), std::runtime_error);
+
+  System withPolarization = makeDriftSystem(DriftHost::None, 4);
+  withPolarization.forceField.computePolarization = true;
+  MolecularDynamics polarizationDriver({0, 0, 0, 0, 1000, 10000, 5000, 5000}, {withPolarization}, 17uz, 5, false);
+  EXPECT_THROW(polarizationDriver.setup(), std::runtime_error);
+}
+
+// A rigid framework group across the periodic boundary is one body: its atoms are made whole when the groups are set
+// up, so its centre of mass lies between them and not in the middle of the cell (the cell builder wraps every atom,
+// and the group's centre of mass, inertia and orientation came out of the torn coordinates).
+TEST(mixed_framework, a_rigid_group_across_the_boundary_is_made_whole)
+{
+  ForceField forceField({{"C", true, 12.0, 0.0, 0.0, 6, true}}, {{80.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 5.0, 5.0, 5.0, false, false, false);
+  const SimulationBox box(14.0, 14.0, 14.0);
+  auto frameworkAtom = [&](double3 fractionalPosition) { return Atom(fractionalPosition, 0.0, 1.0, 0, 0, 0, 0, true); };
+  // atoms 1 and 2 are bonded across x = 0 (13.6 and 0.6 Angstrom: 1.0 Angstrom apart through the boundary)
+  std::vector<Atom> atoms{frameworkAtom({7.0 / 14.0, 7.0 / 14.0, 7.0 / 14.0}),
+                          frameworkAtom({13.6 / 14.0, 7.0 / 14.0, 7.0 / 14.0}),
+                          frameworkAtom({0.6 / 14.0, 7.5 / 14.0, 7.0 / 14.0})};
+  Framework framework(forceField, "straddling", box, 1, atoms, atoms, int3(1, 1, 1));
+  TemporaryFile definition("raspa3-straddling-rigid-group.json",
+                           R"({"Type": "Flexible",
+                               "Groups": [
+                                 {"Type": "Fixed", "Atoms": [0]},
+                                 {"Type": "Rigid", "Atoms": [1, 2]}
+                               ]})");
+  framework.readFrameworkDefinition(forceField, definition.path().string());
+
+  EXPECT_LT((framework.atoms[1].position - framework.atoms[2].position).length(), 1.5);
+  const GroupState state = framework.deriveGroupState(1, framework.atoms);
+  const double x = state.centerOfMassPosition.x;
+  EXPECT_TRUE(std::abs(x - 0.0) < 1.0 || std::abs(x - 14.0) < 1.0) << "centre of mass at x = " << x;
+}
+
+// A fully rigid multi-atom component has one rigid fragment (the whole molecule) but no group state: its rigid-body
+// state is the Molecule record. With such a component ahead of a semi-flexible one, groupData was sized for it and
+// the offset of the semi-flexible molecule pointed past the entries that were filled.
+TEST(integrators, group_data_holds_only_the_semi_flexible_molecules)
+{
+  ForceField forceField({{"O", false, 16.0, 0.0, 0.0, 8, false}}, {{80.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 8.0, 8.0, 8.0, false, false, false);
+  const std::uint16_t type = static_cast<std::uint16_t>(*forceField.findPseudoAtom("O"));
+  Component dimer(forceField, "rigid-dimer", 64.0, 1.0e6, 0.02,
+                  {Atom({-0.6, 0.0, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                   Atom({0.6, 0.0, 0.0}, 0.0, 1.0, 0, type, 0, false, false)},
+                  ConnectivityTable(2), Potentials::IntraMolecularPotentials{}, 0, 0);
+  ASSERT_TRUE(dimer.rigid);
+  ASSERT_EQ(dimer.numberOfRigidFragments(), 1uz);
+  ASSERT_FALSE(dimer.isSemiFlexible());
+
+  ConnectivityTable connectivityTable(4);
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    connectivityTable[i, i + 1] = true;
+    connectivityTable[i + 1, i] = true;
+  }
+  Potentials::IntraMolecularPotentials potentials;
+  potentials.bonds.emplace_back(std::array<std::size_t, 2>{2, 3}, BondType::Harmonic,
+                                std::vector<double>{1500.0, 0.85});
+  Component chain(forceField, "semi-flexible", 64.0, 1.0e6, 0.02,
+                  {Atom({-0.6, 0.25, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                   Atom({0.0, -0.35, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                   Atom({0.6, 0.25, 0.0}, 0.0, 1.0, 0, type, 0, false, false),
+                   Atom({1.2, -0.25, 0.35}, 0.0, 1.0, 0, type, 0, false, false)},
+                  connectivityTable, potentials, 0, 0);
+  chain.buildFragmentGraph({{0, 1, 2}});
+  ASSERT_TRUE(chain.isSemiFlexible());
+
+  System system(forceField, SimulationBox(20.0, 20.0, 20.0), false, 300.0, 1e4, 1.0, {}, {dimer, chain},
+                {{double3(2.0, 2.0, 2.0), double3(3.2, 2.0, 2.0), double3(9.0, 9.0, 9.0), double3(10.2, 9.0, 9.0)},
+                 {double3(5.0, 5.0, 5.0), double3(5.6, 4.4, 5.0), double3(6.2, 5.0, 5.0), double3(6.8, 4.5, 5.35)}},
+                {0, 0}, 5);
+  system.initializeGroupData();
+
+  ASSERT_EQ(system.groupData.size(), 1uz);
+  EXPECT_EQ(system.groupDataOffsetOfMolecule(1, 0), 0uz);
+  const double3 expected = (double3(5.0, 5.0, 5.0) + double3(5.6, 4.4, 5.0) + double3(6.2, 5.0, 5.0)) / 3.0;
+  const double3 com = system.groupData[system.groupDataOffsetOfMolecule(1, 0)].centerOfMassPosition;
+  EXPECT_NEAR((com - expected).length(), 0.0, 1e-12);
+}
+
+// The rigid-fragment states of the semi-flexible molecules follow the molecules through insertions and deletions:
+// an inserted molecule gets its own state (groupData was one molecule short, and the kinetic energies read past its
+// end), and deleting a molecule removes its state, so the others keep theirs (an equal number of deletions and
+// insertions used to graft the momenta of one molecule onto another).
+TEST(system, group_data_follows_inserted_and_deleted_molecules)
+{
+  System system = makeSemiFlexibleChainSystem();
+  ASSERT_TRUE(system.components[0].isSemiFlexible());
+  ASSERT_EQ(system.components[0].numberOfRigidFragments(), 1uz);
+  system.initializeGroupData();
+  ASSERT_EQ(system.groupData.size(), 2uz);
+  system.groupData[0].velocity = double3(1.0, 0.0, 0.0);
+  system.groupData[1].velocity = double3(0.0, 2.0, 0.0);
+
+  std::vector<Atom> atoms(system.spanOfMolecule(0, 1).begin(), system.spanOfMolecule(0, 1).end());
+  for (Atom& atom : atoms) atom.position += double3(0.0, 0.0, 5.0);
+  Molecule molecule = system.moleculeData[1];
+  molecule.centerOfMassPosition += double3(0.0, 0.0, 5.0);
+  system.insertMolecule(0, molecule, atoms);
+  ASSERT_EQ(system.groupData.size(), 3uz);
+  EXPECT_EQ(system.groupData[0].velocity.x, 1.0);
+  EXPECT_EQ(system.groupData[1].velocity.y, 2.0);
+  EXPECT_NEAR(system.groupData[2].centerOfMassPosition.z, system.groupData[1].centerOfMassPosition.z + 5.0, 1e-9);
+
+  system.deleteMolecule(0, 0, system.spanOfMolecule(0, 0));
+  ASSERT_EQ(system.groupData.size(), 2uz);
+  EXPECT_EQ(system.groupData[0].velocity.y, 2.0);
 }

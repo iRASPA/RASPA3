@@ -8,6 +8,8 @@ module component;
 
 import std;
 
+import partition_function;
+
 import int3;
 import simd_quatd;
 import double3;
@@ -15,17 +17,19 @@ import double3x3;
 import randomnumbers;
 import archive;
 import json;
+import cross_links;
+import reactive_group;
 import units;
 import skposcarparser;
 import characterset;
 import stringutils;
 import skparser;
-import skposcarparser;
 import skstructure;
 import skatom;
 import skcell;
 import skspacegroup;
 import forcefield;
+import pseudo_atom;
 import atom;
 import property_lambda_probability_histogram;
 import property_widom;
@@ -47,51 +51,29 @@ import bond_bend_potential;
 import bond_torsion_potential;
 import bend_bend_potential;
 import bend_torsion_potential;
+import cmap_potential;
 import van_der_waals_potential;
 import coulomb_potential;
 import intra_molecular_potentials;
+import intra_molecular_exclusions;
 import chiral_center;
+import cbmc_growth_plan;
+import cbmc_flexible_base;
+import cbmc_bridge_closure;
+import cbmc_torsion_selection;
 import vdwparameters;
-import json;
+import blocking_pockets;
+
 
 namespace
 {
-std::vector<std::array<std::size_t, 2>> readExplicitIntraPairs(
-    const nlohmann::basic_json<nlohmann::raspa_map>& parsedData, std::string_view key,
-    std::size_t numberOfAtoms)
+/// The masses of the force field's pseudo-atoms by type (Component::pseudoAtomMasses).
+std::vector<double> pseudoAtomMassTable(const ForceField &forceField)
 {
-  const auto& value = parsedData.at(std::string{key});
-  if (!value.is_array())
-  {
-    throw std::runtime_error(std::format("[Component reader]: {} must be an array of atom-index pairs\n", key));
-  }
-
-  std::vector<std::array<std::size_t, 2>> pairs{};
-  pairs.reserve(value.size());
-  for (const auto& item : value)
-  {
-    if (!item.is_array() || item.size() != 2 || !item[0].is_number_unsigned() ||
-        !item[1].is_number_unsigned())
-    {
-      throw std::runtime_error(
-          std::format("[Component reader]: {} item {} must contain two unsigned atom indices\n", key, item.dump()));
-    }
-
-    std::array<std::size_t, 2> pair{item[0].get<std::size_t>(), item[1].get<std::size_t>()};
-    if (pair[0] >= numberOfAtoms || pair[1] >= numberOfAtoms || pair[0] == pair[1])
-    {
-      throw std::runtime_error(
-          std::format("[Component reader]: {} item {} contains an invalid atom index\n", key, item.dump()));
-    }
-    if (pair[1] < pair[0]) std::swap(pair[0], pair[1]);
-    if (std::ranges::find(pairs, pair) != pairs.end())
-    {
-      throw std::runtime_error(
-          std::format("[Component reader]: {} contains duplicate pair [{}, {}]\n", key, pair[0], pair[1]));
-    }
-    pairs.push_back(pair);
-  }
-  return pairs;
+  std::vector<double> masses;
+  masses.reserve(forceField.pseudoAtoms.size());
+  for (const PseudoAtom &pseudoAtom : forceField.pseudoAtoms) masses.push_back(pseudoAtom.mass);
+  return masses;
 }
 }  // namespace
 
@@ -124,7 +106,7 @@ Component::Component(Component::Type type, std::size_t componentId, const ForceF
   }
   lambdaGC.computeDUdlambda = thermodynamicIntegration;
 
-  cbmc_moves_statistics = std::vector<CBMCMoveStatistics>(definedAtoms.size());
+  cbmcMoveStatistics = std::vector<CBMC::InternalMoveStatistics>(definedAtoms.size());
 }
 
 // create programmatically an 'adsorbate' component
@@ -149,7 +131,7 @@ Component::Component(const ForceField &forceField, std::string componentName, do
       lambdaGroupSwap(numberOfBlocks, numberOfLambdaBins),
       lambdaGroupSwapCB(numberOfBlocks, numberOfLambdaBins),
       mc_moves_probabilities(particleProbabilities),
-      cbmc_moves_statistics(atomList.size()),
+      cbmcMoveStatistics(atomList.size()),
       averageRosenbluthWeights(numberOfBlocks),
       averageGibbsRosenbluthWeights(numberOfBlocks),
       blockingPockets(blockingPockets)
@@ -164,6 +146,7 @@ Component::Component(const ForceField &forceField, std::string componentName, do
     netCharge += atom.charge;
     definedAtoms.push_back({atom, mass});
   }
+  pseudoAtomMasses = pseudoAtomMassTable(forceField);
 
   // A default-constructed connectivity table (no bonds) must still cover all atoms so the fragment
   // graph can index them.
@@ -187,6 +170,10 @@ Component::Component(const ForceField &forceField, std::string componentName, do
     rigidBodies.push_back(std::move(wholeMolecule));
   }
   buildFragmentGraph(rigidBodies);
+
+  // The non-bonded pairs: the supplied pair lists fix the scaling of the pairs they name (a 1-4 pair they omit is
+  // excluded by scaling zero, every other omitted pair interacts fully); the exclusions follow from the bond graph.
+  buildIntraMolecularNonBondedPairs(forceField);
 }
 
 // read the component from the molecule-file
@@ -262,23 +249,17 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
                     parsed_data["AcentricFactor"].dump(), ex.what()));
   }
 
-  for (auto &[_, item] : parsed_data["BlockingPockets"].items())
+  if (parsed_data.contains("BlockingPockets"))
   {
-    if (!item.is_array())
-    {
-      throw std::runtime_error(std::format("[Component reader]: item {} must be an array\n", item.dump()));
-    }
+    BlockingPockets::Specification specification = BlockingPockets::parse(parsed_data["BlockingPockets"]);
+    blockingPockets.insert(blockingPockets.end(), specification.pockets.begin(), specification.pockets.end());
+    automaticBlockingPockets = automaticBlockingPockets || specification.automatic;
+  }
 
-    if (item.size() != 4)
-    {
-      throw std::runtime_error(
-          std::format("[Component reader]: item {} must be an array with four elements, "
-                      "an array with the x,y,z positions, and a radius\n",
-                      item.dump()));
-    }
-
-    std::vector<double> data = item.is_array() ? item.get<std::vector<double>>() : std::vector<double>{};
-    blockingPockets.push_back(double4(data[0], data[1], data[2], data[3]));
+  if (!parsed_data.contains("PseudoAtoms"))
+  {
+    throw std::runtime_error(
+        std::format("[Component reader]: No pseudo-atoms found [keyword 'PseudoAtoms' missing]\n"));
   }
 
   std::size_t jsonNumberOfPseudoAtoms = parsed_data["PseudoAtoms"].size();
@@ -291,12 +272,6 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
     throw std::runtime_error(std::format("[Component reader]: key 'PseudoAtoms' empty]\n"));
   }
 
-  if (!parsed_data.contains("PseudoAtoms"))
-  {
-    throw std::runtime_error(
-        std::format("[Component reader]: No pseudo-atoms found [keyword 'PseudoAtoms' missing]\n"));
-  }
-
   for (auto &[_, item] : parsed_data["PseudoAtoms"].items())
   {
     if (!item.is_array())
@@ -304,11 +279,14 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
       throw std::runtime_error(std::format("[Component reader]: item {} must be an array\n", item.dump()));
     }
 
-    if (item.size() != 2)
+    // Each atom is [name, [x, y, z]] or [name, [x, y, z], charge]. The charge of the pseudo-atom in the
+    // force field is the default; a third element overrides it for this atom only, so that atoms of one
+    // Lennard-Jones type can carry different partial charges (as in protein and DNA force fields).
+    if (item.size() != 2 && item.size() != 3)
     {
       throw std::runtime_error(
-          std::format("[Component reader]: item {} must be an array with two elements, "
-                      "the pseudo-atom-name and an array with the x,y,z positions\n",
+          std::format("[Component reader]: item {} must be an array with two or three elements, "
+                      "the pseudo-atom-name, an array with the x,y,z positions, and optionally the charge\n",
                       item.dump()));
     }
 
@@ -357,6 +335,15 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
 
     double mass = forceField.pseudoAtoms[pseudoAtomType].mass;
     double charge = forceField.pseudoAtoms[pseudoAtomType].charge;
+    if (item.size() == 3)
+    {
+      if (!item[2].is_number())
+      {
+        throw std::runtime_error(
+            std::format("[Component reader]: item {} must be a number (the charge of the atom)\n", item[2].dump()));
+      }
+      charge = item[2].get<double>();
+    }
     double scaling = 1.0;
 
     definedAtoms.push_back(
@@ -373,11 +360,15 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
           std::format("[Component reader]: item {} must be an integer\n", parsed_data["StartingBead"].dump()));
     }
 
+    // zero-based: CBMC grows the molecule from this atom, and an index past the atoms read past the molecule
     std::int64_t starting_bead = parsed_data["StartingBead"].get<std::int64_t>();
-    if (starting_bead >= 0)
+    if (starting_bead < 0 || static_cast<std::size_t>(starting_bead) >= definedAtoms.size())
     {
-      startingBead = static_cast<std::size_t>(starting_bead);
+      throw std::runtime_error(std::format(
+          "[Component reader]: 'StartingBead' {} is outside the molecule of {} atoms (atoms are counted from 0)\n",
+          starting_bead, definedAtoms.size()));
     }
+    startingBead = static_cast<std::size_t>(starting_bead);
   }
 
   totalMass = 0.0;
@@ -387,6 +378,7 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
     totalMass += mass;
     netCharge += atom.charge;
   }
+  pseudoAtomMasses = pseudoAtomMassTable(forceField);
 
   connectivityTable = readConnectivityTable(definedAtoms.size(), parsed_data);
 
@@ -412,6 +404,9 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
 
   computeRigidProperties();
 
+  reactiveSites = readReactiveSites(parsed_data);
+  reactiveGroups = readReactiveGroups(parsed_data);
+
   if (!rigid)
   {
     // Read the intramolecular potentials before building the fragment graph filter is applied: the
@@ -431,14 +426,18 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
     intraMolecularPotentials.bondTorsions = readBondTorsionPotentials(parsed_data);
     intraMolecularPotentials.bendBends = readBendBendPotentials(parsed_data);
     intraMolecularPotentials.bendTorsions = readBendTorsionPotentials(parsed_data);
-    intraMolecularPotentials.vanDerWaals = readVanDerWaalsPotentials(forceField, parsed_data);
-    intraMolecularPotentials.coulombs = readCoulombPotentials(forceField, parsed_data);
+    readCMAPPotentials(forceField, parsed_data);
+    intra14VanDerWaalsScaling = readIntra14Scaling(parsed_data, "Intra14VanDerWaalsScalingValue");
+    intra14ChargeChargeScaling = readIntra14Scaling(parsed_data, "Intra14ChargeChargeScalingValue");
+    buildIntraMolecularNonBondedPairs(forceField);
     intraMolecularPotentials.chiralCenters = readChiralCenters(parsed_data);
 
     partialReinsertionFixedAtoms = readPartialReinsertionFixedAtoms(parsed_data);
+    repeatUnits = readRepeatUnits(parsed_data);
+    endToEndAtoms = determineEndToEndAtoms(parsed_data);
 
     // Whether an atom lies in a cyclic cluster (a flexible ring): its fragment maps to a cluster id.
-    auto cyclicClusterOf = [&](std::size_t atom) -> std::make_signed_t<std::size_t>
+    auto cyclicClusterOf = [&](std::size_t atom) -> std::optional<std::size_t>
     { return fragmentGraph.fragmentCyclicClusterIds[fragmentGraph.atomFragmentIds[atom]]; };
 
     // Parse-time validation: inside a ring, the reference coordinates of a Fixed bond are
@@ -452,7 +451,8 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
       if (bond.type != BondType::Fixed) continue;
       std::size_t atomA = bond.identifiers[0];
       std::size_t atomB = bond.identifiers[1];
-      if (cyclicClusterOf(atomA) < 0 || cyclicClusterOf(atomA) != cyclicClusterOf(atomB)) continue;
+      // Only bonds inside one cyclic cluster matter; two nullopts compare equal, so exclude those first.
+      if (!cyclicClusterOf(atomA).has_value() || cyclicClusterOf(atomA) != cyclicClusterOf(atomB)) continue;
       double referenceLength = (atoms[atomA].position - atoms[atomB].position).length();
       if (std::abs(referenceLength - bond.parameters[0]) > 1e-3)
       {
@@ -496,18 +496,57 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
   else
   {
     buildFragmentGraph(rigidBodies);
+    buildIntraMolecularNonBondedPairs(forceField);
   }
 
   // Warm the growth-plan cache for the placed sets used during the simulation: full growth from the
-  // starting bead and every partial-reinsertion fixed set.
-  if (definedAtoms.size() > 1)
+  // starting bead and every partial-reinsertion fixed set. A plan lists the non-bonded pairs of every growth
+  // step (their number grows with the square of the molecule size), so a component whose moves cannot grow it
+  // builds its plans on first use only (an MD-only protein never pays for them).
+  if (definedAtoms.size() > 1 && mayUseGrowthPlans())
   {
     growthPlan({startingBead});
     for (const std::vector<std::size_t> &fixedAtoms : partialReinsertionFixedAtoms)
     {
       growthPlan(fixedAtoms);
     }
+
+    // Parse-time diagnostic: growth steps that can only be grown with the engine's default geometry
+    // (a bonded pair without a bond potential, a rigid junction without its bend). Reported once per
+    // distinct message, since the partial plans repeat the steps of the full plan.
+    std::set<std::string> reported{};
+    for (const auto &[placed, plan] : growthPlanCache)
+    {
+      for (const std::string &warning : CBMC::growthPlanDefaultGeometryWarnings(plan))
+      {
+        if (!reported.insert(warning).second) continue;
+        std::print(std::cerr, "[Component reader]: warning: component '{}': {}\n", name, warning);
+      }
+    }
   }
+}
+
+void Component::scaleSoluteHamiltonian(double lambda)
+{
+  const double sqrtLambda = std::sqrt(lambda);
+  for (Atom &atom : atoms)
+  {
+    atom.charge *= sqrtLambda;
+  }
+  for (auto &[atom, mass] : definedAtoms)
+  {
+    atom.charge *= sqrtLambda;
+  }
+  netCharge *= sqrtLambda;
+  intraMolecularPotentials.scaleEnergy(lambda);
+
+  // Growth plans copy the intramolecular potentials, and the recoil cache stores energies evaluated
+  // from those copies. Both were built at the previous lambda.
+  growthPlanCache.clear();
+  baseCouplingConstantsMemo.clear();
+  closureGuideMemo.clear();
+  lookaheadGuideMemo.clear();
+  recoilReferenceStepEnergiesCache.clear();
 }
 
 std::vector<std::vector<std::size_t>> Component::readRigidBodies(
@@ -567,10 +606,33 @@ std::vector<std::vector<std::size_t>> Component::readRigidBodies(
   return rigidBodies;
 }
 
+void Component::setStartingBead(std::size_t bead)
+{
+  if (bead >= definedAtoms.size())
+  {
+    throw std::runtime_error(std::format("[Component]: 'StartingBead' {} of '{}' is outside the molecule of {} atoms\n",
+                                         bead, name, definedAtoms.size()));
+  }
+  startingBead = bead;
+  if (rigid) return;
+
+  // the fragment graph is rooted at the starting bead: rebuild it from the rigid bodies it was built from
+  std::vector<std::vector<std::size_t>> rigidBodies;
+  for (const Fragment& fragment : fragmentGraph.fragments)
+  {
+    if (fragment.isRigidBody()) rigidBodies.push_back(fragment.atoms);
+  }
+  buildFragmentGraph(rigidBodies);
+}
+
 void Component::buildFragmentGraph(const std::vector<std::vector<std::size_t>> &rigidBodies)
 {
-  // The topology changes, so any cached growth plans are stale.
+  // The topology changes, so any cached growth plans and the data derived from them are stale.
   growthPlanCache.clear();
+  baseCouplingConstantsMemo.clear();
+  closureGuideMemo.clear();
+  lookaheadGuideMemo.clear();
+  recoilReferenceStepEnergiesCache.clear();
 
   std::size_t numberOfBeads = definedAtoms.size();
 
@@ -608,6 +670,28 @@ void Component::buildFragmentGraph(const std::vector<std::vector<std::size_t>> &
   }
 }
 
+bool Component::mayUseGrowthPlans() const
+{
+  if (!partialReinsertionFixedAtoms.empty() || !reactiveSites.empty()) return true;
+  // the moves that never grow a molecule through a plan; every other configured move may
+  static constexpr std::array<Move::Types, 16> nonGrowthMoves{
+      Move::Types::Translation,          Move::Types::RandomTranslation,
+      Move::Types::Rotation,             Move::Types::RandomRotation,
+      Move::Types::TranslationSmartMC,   Move::Types::TranslationSmartMCAll,
+      Move::Types::RotationSmartMC,      Move::Types::RotationSmartMCAll,
+      Move::Types::TranslationRotationSmartMC,
+      Move::Types::VolumeChange,         Move::Types::AnisotropicVolumeChange,
+      Move::Types::GibbsVolume,          Move::Types::ParallelTempering,
+      Move::Types::HybridMC,             Move::Types::TetheredProtonHop,
+      Move::Types::BeadDisplacement};
+  for (std::size_t move = 0; move < std::to_underlying(Move::Types::Count); ++move)
+  {
+    if (mc_moves_probabilities.getProbability(static_cast<Move::Types>(move)) <= 0.0) continue;
+    if (std::ranges::find(nonGrowthMoves, static_cast<Move::Types>(move)) == nonGrowthMoves.end()) return true;
+  }
+  return false;
+}
+
 const std::vector<CBMC::GrowStep> &Component::growthPlan(const std::vector<std::size_t> &beadsAlreadyPlaced) const
 {
   auto it = growthPlanCache.find(beadsAlreadyPlaced);
@@ -617,8 +701,846 @@ const std::vector<CBMC::GrowStep> &Component::growthPlan(const std::vector<std::
              .emplace(beadsAlreadyPlaced, CBMC::buildGrowthPlan(connectivityTable, fragmentGraph,
                                                                 intraMolecularPotentials, beadsAlreadyPlaced))
              .first;
+    if (growthPlanBeta.has_value())
+    {
+      CBMC::prepareBaseCouplingConstants(growthPlanBeta.value(), atoms.size(), it->second, baseCouplingConstantsMemo);
+      CBMC::prepareClosureGuides(growthPlanBeta.value(), it->second, closureGuideMemo);
+      CBMC::prepareLookaheadGuides(growthPlanBeta.value(), it->second, lookaheadGuideMemo);
+    }
   }
   return it->second;
+}
+
+void Component::prepareGrowthPlans(double beta) const
+{
+  if (growthPlanBeta.has_value() && growthPlanBeta.value() == beta) return;
+
+  growthPlanBeta = beta;
+  baseCouplingConstantsMemo.clear();
+  closureGuideMemo.clear();
+  lookaheadGuideMemo.clear();
+  for (auto &[beadsAlreadyPlaced, plan] : growthPlanCache)
+  {
+    CBMC::prepareBaseCouplingConstants(beta, atoms.size(), plan, baseCouplingConstantsMemo);
+    CBMC::prepareClosureGuides(beta, plan, closureGuideMemo);
+    CBMC::prepareLookaheadGuides(beta, plan, lookaheadGuideMemo);
+  }
+}
+
+void Component::setRecoilReferenceConformations(std::vector<std::vector<Atom>> conformations)
+{
+  recoilReferenceConformations = std::move(conformations);
+  recoilReferenceStepEnergiesCache.clear();
+}
+
+const std::vector<double> &Component::recoilReferenceStepEnergies(
+    const ForceField &forceField, const SimulationBox &simulationBox,
+    const std::vector<std::size_t> &beadsAlreadyPlaced) const
+{
+  auto it = recoilReferenceStepEnergiesCache.find(beadsAlreadyPlaced);
+  if (it != recoilReferenceStepEnergiesCache.end()) return it->second;
+
+  const std::vector<CBMC::GrowStep> &plan = growthPlan(beadsAlreadyPlaced);
+  std::vector<double> reference(plan.size());
+  for (std::size_t seg = 0; seg != plan.size(); ++seg)
+  {
+    // The openness test sees only the external-stage share of the step's intramolecular non-bonded
+    // pairs (the short-range ones are weighted in the torsion-spin selection), so the reference is
+    // built from that same share.
+    const Potentials::IntraMolecularPotentials &intra = plan[seg].nonBonded.external;
+    double referenceEnergy = 0.0;
+    if (recoilReferenceConformations.empty())
+    {
+      // No reference conformations built: fall back to the component's declared geometry.
+      referenceEnergy =
+          intra.computeInternalIntraVanDerWaalsAndCoulombEnergies(forceField, simulationBox, atoms).potentialEnergy();
+    }
+    else
+    {
+      // The MAXIMUM over the equilibrated conformations: any strain a valid chain exhibits at this
+      // step is acceptable there (see the recoil-growth openness test for the rationale).
+      for (const std::vector<Atom> &conformation : recoilReferenceConformations)
+      {
+        referenceEnergy = std::max(referenceEnergy,
+                                   intra.computeInternalIntraVanDerWaalsAndCoulombEnergies(forceField, simulationBox,
+                                                                                            conformation)
+                                       .potentialEnergy());
+      }
+    }
+    reference[seg] = std::max(0.0, referenceEnergy);
+  }
+  return recoilReferenceStepEnergiesCache.emplace(beadsAlreadyPlaced, std::move(reference)).first->second;
+}
+
+namespace
+{
+/// Whether a FIXED torsion runs through the bond (a, b) as its middle bond: a rotation about the bond changes it.
+bool fixedTorsionThroughBond(const Potentials::IntraMolecularPotentials &potentials, std::size_t a, std::size_t b)
+{
+  for (const TorsionPotential &torsion : potentials.torsions)
+  {
+    if (torsion.type != TorsionType::Fixed) continue;
+    const std::array<std::size_t, 4> &id = torsion.identifiers;
+    if ((id[1] == a && id[2] == b) || (id[1] == b && id[2] == a)) return true;
+  }
+  return false;
+}
+
+/// Whether a FIXED or RIGID bend, or a FIXED torsion, has an atom in a rigidly moved set and an atom outside it
+/// that is not one of the 'axisAtoms' (the atoms on the rotation axis keep their distances to both parts): such a
+/// term changes under the rotation.
+bool holonomicTermCrossesSegment(const Potentials::IntraMolecularPotentials &potentials,
+                                 const std::vector<bool> &inSegment, std::span<const std::size_t> axisAtoms)
+{
+  auto crosses = [&](std::span<const std::size_t> identifiers)
+  {
+    bool inside = false;
+    bool outside = false;
+    for (std::size_t atom : identifiers)
+    {
+      if (inSegment[atom])
+        inside = true;
+      else if (std::ranges::find(axisAtoms, atom) == axisAtoms.end())
+        outside = true;
+    }
+    return inside && outside;
+  };
+  for (const BendPotential &bend : potentials.bends)
+  {
+    if (bend.type != BendType::Fixed && bend.type != BendType::Rigid) continue;
+    if (crosses(bend.identifiers)) return true;
+  }
+  for (const TorsionPotential &torsion : potentials.torsions)
+  {
+    if (torsion.type != TorsionType::Fixed) continue;
+    if (crosses(torsion.identifiers)) return true;
+  }
+  return false;
+}
+}  // namespace
+
+const std::vector<Component::PivotBond> &Component::pivotBonds() const
+{
+  if (pivotBondsCache.has_value()) return pivotBondsCache.value();
+
+  std::vector<PivotBond> result;
+  const std::size_t numberOfBeads = connectivityTable.numberOfBeads;
+
+  // Collects the atoms reachable from 'root' without crossing the bond (root, excluded). The two
+  // axis atoms are not part of the result (they lie on the rotation axis and do not move). Returns
+  // nullopt when 'excluded' is reached through another path, i.e. the bond is part of a ring and
+  // there is no well-defined part to rotate.
+  auto partition = [&](std::size_t root, std::size_t excluded) -> std::optional<std::vector<std::size_t>>
+  {
+    std::vector<bool> visited(numberOfBeads, false);
+    visited[root] = true;
+    std::vector<std::size_t> stack{root};
+    std::vector<std::size_t> collected;
+    while (!stack.empty())
+    {
+      std::size_t current = stack.back();
+      stack.pop_back();
+      for (std::size_t neighbor : connectivityTable.findAllNeighbors(current))
+      {
+        if (neighbor == excluded)
+        {
+          if (current == root) continue;  // the pivot bond itself
+          return std::nullopt;            // reached the other axis atom through a ring
+        }
+        if (!visited[neighbor])
+        {
+          visited[neighbor] = true;
+          stack.push_back(neighbor);
+          collected.push_back(neighbor);
+        }
+      }
+    }
+    return collected;
+  };
+
+  for (const std::array<std::size_t, 2> &bond : connectivityTable.findAllBonds())
+  {
+    // A bond between two atoms of the same rigid fragment cannot be a pivot axis: rotating about it
+    // would change the internal geometry of the rigid body. Rigid fragments that lie entirely on
+    // one side of a pivot bond are fine (they rotate rigidly, which preserves their geometry).
+    const std::vector<std::size_t> &atomFragmentIds = fragmentGraph.atomFragmentIds;
+    if (!atomFragmentIds.empty() && atomFragmentIds[bond[0]] == atomFragmentIds[bond[1]] &&
+        fragmentGraph.fragments[atomFragmentIds[bond[0]]].isRigidBody())
+    {
+      continue;
+    }
+
+    // The rotation keeps every bond and bend (the other neighbours of an axis atom lie on its own side) and
+    // changes only the torsions through the bond: a FIXED one is a holonomic constraint the move would break.
+    if (fixedTorsionThroughBond(intraMolecularPotentials, bond[0], bond[1])) continue;
+
+    std::optional<std::vector<std::size_t>> sideOfSecond = partition(bond[1], bond[0]);
+    if (!sideOfSecond.has_value()) continue;  // ring bond
+
+    // Rotate the smaller of the two parts; the choice is deterministic given the bond, so the
+    // pivot-move proposal stays symmetric.
+    std::size_t sizeOfFirstSide = numberOfBeads - 2 - sideOfSecond->size();
+    std::vector<std::size_t> rotatedAtoms;
+    if (sideOfSecond->size() <= sizeOfFirstSide)
+    {
+      rotatedAtoms = std::move(sideOfSecond.value());
+    }
+    else
+    {
+      rotatedAtoms = std::move(partition(bond[0], bond[1]).value());
+    }
+    if (rotatedAtoms.empty()) continue;  // terminal bond, nothing to rotate
+
+    result.push_back(PivotBond{bond, std::move(rotatedAtoms)});
+  }
+
+  pivotBondsCache = std::move(result);
+  return pivotBondsCache.value();
+}
+
+const std::vector<Component::CrankshaftUnit> &Component::crankshaftUnits() const
+{
+  if (crankshaftUnitsCache.has_value()) return crankshaftUnitsCache.value();
+
+  std::vector<CrankshaftUnit> result;
+  const std::size_t numberOfBeads = connectivityTable.numberOfBeads;
+  const std::vector<std::size_t> &atomFragmentIds = fragmentGraph.atomFragmentIds;
+
+  // Enumerate all anchor pairs (a, b). Removing both anchors from the molecular graph splits it
+  // into connected components; every component that is bonded to both anchors lies 'between' them
+  // and is a candidate segment for rotation about the a-b axis. Since the anchors are fixed and
+  // every path from the segment to the rest of the molecule passes through an anchor, a rigid
+  // rotation of the segment preserves all bond lengths (distances to on-axis points are invariant).
+  // This construction handles branched molecules (side chains attached to the segment are part of
+  // its component and rotate along) and flexible rings (both arcs between two ring atoms are valid
+  // segments), which the pivot move cannot sample.
+  for (std::size_t anchorA = 0; anchorA + 1 < numberOfBeads; ++anchorA)
+  {
+    for (std::size_t anchorB = anchorA + 1; anchorB < numberOfBeads; ++anchorB)
+    {
+      std::vector<bool> visited(numberOfBeads, false);
+      visited[anchorA] = true;
+      visited[anchorB] = true;
+
+      for (std::size_t seed = 0; seed < numberOfBeads; ++seed)
+      {
+        if (visited[seed]) continue;
+
+        // Collect the connected component containing 'seed' in the graph without the anchors, and
+        // record whether it is bonded to each anchor.
+        std::vector<std::size_t> segment{seed};
+        std::vector<std::size_t> stack{seed};
+        visited[seed] = true;
+        bool bondedToA = false;
+        bool bondedToB = false;
+        while (!stack.empty())
+        {
+          std::size_t current = stack.back();
+          stack.pop_back();
+          for (std::size_t neighbor : connectivityTable.findAllNeighbors(current))
+          {
+            if (neighbor == anchorA)
+            {
+              bondedToA = true;
+            }
+            else if (neighbor == anchorB)
+            {
+              bondedToB = true;
+            }
+            else if (!visited[neighbor])
+            {
+              visited[neighbor] = true;
+              stack.push_back(neighbor);
+              segment.push_back(neighbor);
+            }
+          }
+        }
+
+        if (!bondedToA || !bondedToB) continue;
+        if (segment.size() > crankshaftMaxSegmentSize) continue;
+
+        // Every rigid fragment must lie entirely inside or entirely outside the rotated segment;
+        // a fragment straddling the boundary (including one containing an anchor) would deform.
+        std::vector<bool> inSegment(numberOfBeads, false);
+        for (std::size_t atom : segment) inSegment[atom] = true;
+        bool deformsRigidFragment = false;
+        for (std::size_t atom : segment)
+        {
+          if (atomFragmentIds.empty()) break;
+          const auto &fragment = fragmentGraph.fragments[atomFragmentIds[atom]];
+          if (!fragment.isRigidBody()) continue;
+          for (std::size_t fragmentAtom : fragment.atoms)
+          {
+            if (!inSegment[fragmentAtom])
+            {
+              deformsRigidFragment = true;
+              break;
+            }
+          }
+          if (deformsRigidFragment) break;
+        }
+        if (deformsRigidFragment) continue;
+
+        // The rotation keeps the geometry of the segment with the anchors, and of everything else; the bends at
+        // the anchors between a segment atom and an outside atom, and the torsions across the anchors, change:
+        // a FIXED or RIGID one is a holonomic constraint the move would break.
+        const std::array<std::size_t, 2> anchors{anchorA, anchorB};
+        if (holonomicTermCrossesSegment(intraMolecularPotentials, inSegment, anchors)) continue;
+
+        std::sort(segment.begin(), segment.end());
+        result.push_back(CrankshaftUnit{{anchorA, anchorB}, std::move(segment)});
+      }
+    }
+  }
+
+  crankshaftUnitsCache = std::move(result);
+  return crankshaftUnitsCache.value();
+}
+
+namespace
+{
+// Whether 'atom' takes part in a holonomic (FIXED or RIGID) bond, bend or torsion that a move of
+// the atom would change. With 'skipBonds' set, bonds are not counted (a rotation about an axis
+// through the neighbours keeps every bond of the atom); with 'skipCentralBends' set, a bend whose
+// central atom is 'atom' is not counted (a rotation about the axis through the two neighbours keeps
+// that bend).
+bool inHolonomicConstraint(const Potentials::IntraMolecularPotentials &potentials, std::size_t atom, bool skipBonds,
+                           bool skipCentralBends)
+{
+  if (!skipBonds)
+  {
+    for (const BondPotential &bond : potentials.bonds)
+    {
+      if (bond.type != BondType::Fixed) continue;
+      if (bond.identifiers[0] == atom || bond.identifiers[1] == atom) return true;
+    }
+  }
+  for (const BendPotential &bend : potentials.bends)
+  {
+    if (bend.type != BendType::Fixed && bend.type != BendType::Rigid) continue;
+    if (bend.identifiers[0] == atom || bend.identifiers[2] == atom) return true;
+    if (bend.identifiers[1] == atom && !skipCentralBends) return true;
+  }
+  for (const TorsionPotential &torsion : potentials.torsions)
+  {
+    if (torsion.type != TorsionType::Fixed) continue;
+    if (std::find(torsion.identifiers.begin(), torsion.identifiers.end(), atom) != torsion.identifiers.end()) return true;
+  }
+  return false;
+}
+}  // namespace
+
+const std::vector<std::size_t> &Component::displaceableBeads() const
+{
+  if (displaceableBeadsCache.has_value()) return displaceableBeadsCache.value();
+
+  std::vector<std::size_t> result;
+  const std::size_t numberOfBeads = connectivityTable.numberOfBeads;
+  for (std::size_t atom = 0; atom < numberOfBeads; ++atom)
+  {
+    // A bead inside a rigid fragment of more than one atom cannot move on its own.
+    if (!fragmentGraph.atomFragmentIds.empty())
+    {
+      const auto &fragment = fragmentGraph.fragments[fragmentGraph.atomFragmentIds[atom]];
+      if (fragment.isRigidBody() && fragment.atoms.size() > 1) continue;
+    }
+    // A displacement changes every bond, bend and torsion the bead takes part in.
+    if (inHolonomicConstraint(intraMolecularPotentials, atom, false, false)) continue;
+    result.push_back(atom);
+  }
+
+  displaceableBeadsCache = std::move(result);
+  return displaceableBeadsCache.value();
+}
+
+const std::vector<Component::FlipBead> &Component::flipBeads() const
+{
+  if (flipBeadsCache.has_value()) return flipBeadsCache.value();
+
+  std::vector<FlipBead> result;
+  const std::size_t numberOfBeads = connectivityTable.numberOfBeads;
+  for (std::size_t atom = 0; atom < numberOfBeads; ++atom)
+  {
+    std::vector<std::size_t> neighbours = connectivityTable.findAllNeighbors(atom);
+    // Only beads with one or two neighbours have a bond-length-preserving rotation.
+    if (neighbours.empty() || neighbours.size() > 2) continue;
+    if (!fragmentGraph.atomFragmentIds.empty())
+    {
+      const auto &fragment = fragmentGraph.fragments[fragmentGraph.atomFragmentIds[atom]];
+      if (fragment.isRigidBody() && fragment.atoms.size() > 1) continue;
+    }
+    // The rotation keeps the bonds of the bead and, for two neighbours, the bend centred on it;
+    // every other bend and every torsion containing the bead changes.
+    if (inHolonomicConstraint(intraMolecularPotentials, atom, true, neighbours.size() == 2)) continue;
+    std::sort(neighbours.begin(), neighbours.end());
+    result.push_back(FlipBead{atom, std::move(neighbours)});
+  }
+
+  flipBeadsCache = std::move(result);
+  return flipBeadsCache.value();
+}
+
+const std::vector<Component::ConcertedRotationWindow> &Component::concertedRotationWindows() const
+{
+  if (concertedRotationWindowsCache.has_value()) return concertedRotationWindowsCache.value();
+
+  std::vector<ConcertedRotationWindow> result;
+  const std::size_t numberOfBeads = connectivityTable.numberOfBeads;
+  const std::vector<std::size_t> &atomFragmentIds = fragmentGraph.atomFragmentIds;
+
+  // Bends that the move cannot change: FIXED and RIGID types are holonomic constraints. The move
+  // preserves every bend along the backbone and every bend inside a rigidly carried side group, but
+  // a bend at a1 between a2 and a side group of a1 (or at a6 between a5 and a side group of a6)
+  // changes, since only a2 (a5) moves.
+  auto holonomicBend = [&](std::size_t center, std::size_t moving, std::size_t keptNeighbor)
+  {
+    for (const BendPotential &bend : intraMolecularPotentials.bends)
+    {
+      if (bend.type != BendType::Fixed && bend.type != BendType::Rigid) continue;
+      if (bend.identifiers[1] != center) continue;
+      const std::size_t x = bend.identifiers[0], y = bend.identifiers[2];
+      const std::size_t other = (x == moving) ? y : (y == moving ? x : center);
+      if (other != center && other != keptNeighbor) return true;
+    }
+    return false;
+  };
+
+  // Every simple backbone path a1 ... a7 (both directions are distinct windows: the driver sits at
+  // the a0-a1 end), extended by a0 (any neighbour of a1 off the path) and a8 (the lowest-index
+  // neighbour of a7 off the path, if any).
+  std::array<std::size_t, 7> path{};
+  std::vector<bool> onPath(numberOfBeads, false);
+
+  auto tryWindow = [&](std::size_t a0, std::optional<std::size_t> a8)
+  {
+    ConcertedRotationWindow window{};
+    window.backbone[0] = a0;
+    for (std::size_t i = 0; i != 7; ++i) window.backbone[i + 1] = path[i];
+    window.a8 = a8;
+    const std::array<std::size_t, 8> &b = window.backbone;
+
+    // group[atom]: 0 = fixed, i = moves rigidly with backbone atom b[i] (i = 2 .. 5), unassigned = max.
+    constexpr std::size_t unassigned = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> group(numberOfBeads, unassigned);
+    for (std::size_t atom : b) group[atom] = 0;
+    if (a8.has_value()) group[a8.value()] = 0;
+    for (std::size_t i = 2; i <= 5; ++i) group[b[i]] = i;
+
+    // Side groups of a2 ... a5: everything reachable from a non-backbone neighbour without passing
+    // through another window atom. Reaching a second window atom means a ring through the window
+    // (the side group would have to deform), reaching a side group of another backbone atom the same.
+    for (std::size_t i = 2; i <= 5; ++i)
+    {
+      std::vector<std::size_t> stack{};
+      for (std::size_t neighbor : connectivityTable.findAllNeighbors(b[i]))
+      {
+        if (neighbor == b[i - 1] || neighbor == b[i + 1]) continue;  // the backbone bonds
+        if (group[neighbor] == unassigned)
+        {
+          group[neighbor] = i;
+          stack.push_back(neighbor);
+          window.substituents[i - 2].push_back(neighbor);
+        }
+        else if (group[neighbor] != i)
+        {
+          // A bond to another window atom or to the side group of another backbone atom: a ring
+          // through the window, which the move would deform.
+          return;
+        }
+      }
+      while (!stack.empty())
+      {
+        const std::size_t current = stack.back();
+        stack.pop_back();
+        for (std::size_t neighbor : connectivityTable.findAllNeighbors(current))
+        {
+          if (group[neighbor] == unassigned)
+          {
+            group[neighbor] = i;
+            stack.push_back(neighbor);
+            window.substituents[i - 2].push_back(neighbor);
+          }
+          else if (group[neighbor] != i)
+          {
+            return;  // the side group closes onto a fixed atom or another moving group
+          }
+        }
+      }
+    }
+
+    // Rigid fragments must lie entirely in one group (fixed, or one rigidly carried backbone atom
+    // with its side group); a fragment spanning two groups would deform.
+    if (!atomFragmentIds.empty())
+    {
+      for (const auto &fragment : fragmentGraph.fragments)
+      {
+        if (!fragment.isRigidBody() || fragment.atoms.empty()) continue;
+        std::size_t fragmentGroup = group[fragment.atoms.front()];
+        if (fragmentGroup == unassigned) fragmentGroup = 0;
+        for (std::size_t atom : fragment.atoms)
+        {
+          const std::size_t atomGroup = group[atom] == unassigned ? 0 : group[atom];
+          if (atomGroup != fragmentGroup) return;
+        }
+      }
+    }
+
+    // Holonomic bends at the window ends that the move would violate.
+    if (holonomicBend(b[1], b[2], b[0]) || holonomicBend(b[6], b[5], b[7])) return;
+
+    // FIXED torsions: every torsion of the backbone and across a moving group changes; a torsion is kept only
+    // when its four atoms move as one group (fixed, or one backbone atom with its side group).
+    for (const TorsionPotential &torsion : intraMolecularPotentials.torsions)
+    {
+      if (torsion.type != TorsionType::Fixed) continue;
+      auto groupOf = [&](std::size_t atom) { return group[atom] == unassigned ? 0 : group[atom]; };
+      const std::size_t first = groupOf(torsion.identifiers[0]);
+      for (std::size_t atom : torsion.identifiers)
+      {
+        if (groupOf(atom) != first) return;
+      }
+    }
+
+    for (std::vector<std::size_t> &substituent : window.substituents)
+    {
+      std::sort(substituent.begin(), substituent.end());
+    }
+    result.push_back(std::move(window));
+  };
+
+  auto extend = [&](auto &self, std::size_t depth) -> void
+  {
+    if (depth == 7)
+    {
+      const std::size_t a1 = path[0], a7 = path[6];
+      std::optional<std::size_t> a8{};
+      for (std::size_t neighbor : connectivityTable.findAllNeighbors(a7))
+      {
+        if (!onPath[neighbor] && (!a8.has_value() || neighbor < a8.value())) a8 = neighbor;
+      }
+      for (std::size_t a0 : connectivityTable.findAllNeighbors(a1))
+      {
+        if (onPath[a0]) continue;
+        tryWindow(a0, a8);
+      }
+      return;
+    }
+    for (std::size_t neighbor : connectivityTable.findAllNeighbors(path[depth - 1]))
+    {
+      if (onPath[neighbor]) continue;
+      onPath[neighbor] = true;
+      path[depth] = neighbor;
+      self(self, depth + 1);
+      onPath[neighbor] = false;
+    }
+  };
+
+  for (std::size_t a1 = 0; a1 < numberOfBeads; ++a1)
+  {
+    std::fill(onPath.begin(), onPath.end(), false);
+    onPath[a1] = true;
+    path[0] = a1;
+    extend(extend, 1);
+  }
+
+  concertedRotationWindowsCache = std::move(result);
+  return concertedRotationWindowsCache.value();
+}
+
+const Component::BridgingTopology &Component::bridgingTopology() const
+{
+  if (bridgingTopologyCache.has_value()) return bridgingTopologyCache.value();
+
+  BridgingTopology result{};
+  const std::size_t numberOfBeads = connectivityTable.numberOfBeads;
+  constexpr std::size_t unassigned = std::numeric_limits<std::size_t>::max();
+
+  auto finish = [&]() -> const BridgingTopology &
+  {
+    bridgingTopologyCache = std::move(result);
+    return bridgingTopologyCache.value();
+  };
+
+  // The moves relabel whole chain parts, which needs an unambiguous backbone with side groups that
+  // hang off a single backbone atom each: the bond graph must be a tree. A connected graph is a tree
+  // when it has one bond less than atoms; connectivity is verified below (every atom gets a unit).
+  if (numberOfBeads < 7 || !endToEndAtoms.has_value()) return finish();
+  if (connectivityTable.findAllBonds().size() + 1 != numberOfBeads) return finish();
+
+  const std::vector<std::size_t> backbone = backboneAtoms();
+  if (backbone.size() < 7) return finish();
+  const std::size_t numberOfUnits = backbone.size();
+
+  // Units: each backbone atom with everything reachable from it without passing through another
+  // backbone atom, in breadth-first order (neighbours in ascending index order) so that congruent
+  // side groups list their atoms in the same order.
+  std::vector<std::size_t> unitOfAtom(numberOfBeads, unassigned);
+  for (std::size_t k = 0; k != numberOfUnits; ++k) unitOfAtom[backbone[k]] = k;
+  result.units.resize(numberOfUnits);
+  for (std::size_t k = 0; k != numberOfUnits; ++k)
+  {
+    BridgingTopology::Unit &unit = result.units[k];
+    unit.backboneAtom = backbone[k];
+    std::deque<std::size_t> queue{backbone[k]};
+    while (!queue.empty())
+    {
+      const std::size_t current = queue.front();
+      queue.pop_front();
+      for (std::size_t neighbor : connectivityTable.findAllNeighbors(current))
+      {
+        if (unitOfAtom[neighbor] != unassigned) continue;
+        unitOfAtom[neighbor] = k;
+        unit.sideAtoms.push_back(neighbor);
+        queue.push_back(neighbor);
+      }
+    }
+  }
+  if (std::ranges::any_of(unitOfAtom, [](std::size_t unit) { return unit == unassigned; })) return finish();
+  result.unitOfAtom = unitOfAtom;
+
+  auto backboneAtom = [&](std::size_t unit) { return result.units[unit].backboneAtom; };
+
+  // FIXED and RIGID bends are holonomic constraints. A closure preserves every backbone bend and the
+  // bends inside a rigidly carried trimer unit, but a bend at the anchor a2 between the new a3 and a
+  // side group of a2 (or at a6 between a5 and a side group of a6) changes.
+  auto holonomicBend = [&](std::size_t center, std::size_t moving, std::size_t keptNeighbor)
+  {
+    for (const BendPotential &bend : intraMolecularPotentials.bends)
+    {
+      if (bend.type != BendType::Fixed && bend.type != BendType::Rigid) continue;
+      if (bend.identifiers[1] != center) continue;
+      const std::size_t x = bend.identifiers[0], y = bend.identifiers[2];
+      const std::size_t other = (x == moving) ? y : (y == moving ? x : center);
+      if (other != center && other != keptNeighbor) return true;
+    }
+    return false;
+  };
+
+  // A site is valid when the anchors exist, when no rigid fragment would deform (a fragment must lie
+  // inside the head, inside one trimer unit, or inside the tail: the trimer units move rigidly and
+  // independently, and head and tail are relabelled to different chain parts), and when no
+  // holonomic bend at the anchors is violated.
+  auto siteIsValid = [&](std::size_t s) -> bool
+  {
+    if (s < 1 || s + 5 >= numberOfUnits) return false;
+    auto group = [&](std::size_t atom) -> std::size_t
+    {
+      const std::size_t k = unitOfAtom[atom];
+      if (k <= s) return 0;
+      if (k >= s + 4) return 4;
+      return k - s;
+    };
+    for (const auto &fragment : fragmentGraph.fragments)
+    {
+      if (!fragment.isRigidBody() || fragment.atoms.empty()) continue;
+      const std::size_t fragmentGroup = group(fragment.atoms.front());
+      for (std::size_t atom : fragment.atoms)
+      {
+        if (group(atom) != fragmentGroup) return false;
+      }
+    }
+    if (holonomicBend(backboneAtom(s), backboneAtom(s + 1), backboneAtom(s - 1))) return false;
+    if (holonomicBend(backboneAtom(s + 4), backboneAtom(s + 3), backboneAtom(s + 5))) return false;
+    // FIXED torsions: kept only when the four atoms stay in one part (head, one trimer unit, or tail)
+    for (const TorsionPotential &torsion : intraMolecularPotentials.torsions)
+    {
+      if (torsion.type != TorsionType::Fixed) continue;
+      const std::size_t first = group(torsion.identifiers[0]);
+      for (std::size_t atom : torsion.identifiers)
+      {
+        if (group(atom) != first) return false;
+      }
+    }
+    return true;
+  };
+  for (std::size_t s = 0; s != numberOfUnits; ++s)
+  {
+    if (siteIsValid(s)) result.sites.push_back(s);
+  }
+
+  // Two units are congruent when their atoms (backbone atom first, then the side atoms in
+  // breadth-first order) agree in pseudo-atom type and charge, and are bonded identically. The
+  // intramolecular double rebridging copies the positions of one unit into the slots of the other.
+  auto unitAtoms = [&](std::size_t k)
+  {
+    std::vector<std::size_t> atoms{backboneAtom(k)};
+    atoms.insert(atoms.end(), result.units[k].sideAtoms.begin(), result.units[k].sideAtoms.end());
+    return atoms;
+  };
+  auto unitsCongruent = [&](std::size_t k, std::size_t l) -> bool
+  {
+    const std::vector<std::size_t> atomsK = unitAtoms(k), atomsL = unitAtoms(l);
+    if (atomsK.size() != atomsL.size()) return false;
+    for (std::size_t p = 0; p != atomsK.size(); ++p)
+    {
+      const Atom &atomK = definedAtoms[atomsK[p]].first;
+      const Atom &atomL = definedAtoms[atomsL[p]].first;
+      if (atomK.type != atomL.type || atomK.charge != atomL.charge) return false;
+      for (std::size_t q = p + 1; q != atomsK.size(); ++q)
+      {
+        if (connectivityTable[atomsK[p], atomsK[q]] != connectivityTable[atomsL[p], atomsL[q]]) return false;
+      }
+    }
+    return true;
+  };
+  // The side groups of the reversed segment: slot k takes the atoms of unit s = a+4+b-k with the chain running
+  // through it in the opposite direction. Carrying the side atoms rigidly from the local frame (s; s-1, s+1) to
+  // the frame (k; k-1, k+1) keeps the handedness of the unit with respect to the chain direction, copying them
+  // in place inverts it (the two in-plane frame vectors are interchanged). Which map takes the declared stereo
+  // pattern onto itself follows from the declared chiral centres: for a centre C whose atoms lie in slot k
+  // (its backbone atom, its side atoms, the two neighbouring backbone atoms), the re-projection gives it the
+  // handedness that its image phi(C) in unit s has in every valid configuration, which is known when phi(C) is
+  // (a permutation of) a declared centre; the in-place copy gives the opposite. A centre whose image is not
+  // declared decides nothing (the move checks the centres of every trial configuration anyway). A pair on which
+  // the centres disagree can never keep the pattern and is dropped.
+  auto declaredSign = [](const ChiralCenter &center)
+  { return center.type == ChiralCenter::Chirality::R_Chiral ? 1.0 : -1.0; };
+  auto sideGroupReprojection = [&](std::size_t a, std::size_t b, bool& decided) -> std::optional<bool>
+  {
+    std::optional<bool> decision{};
+    for (const ChiralCenter &center : intraMolecularPotentials.chiralCenters)
+    {
+      const std::size_t k = unitOfAtom[center.ids[0]];
+      if (k < a + 4 || k > b) continue;
+      const std::size_t s = a + 4 + b - k;
+      auto image = [&](std::size_t atom) -> std::optional<std::size_t>
+      {
+        if (atom == backboneAtom(k)) return backboneAtom(s);
+        if (atom == backboneAtom(k - 1)) return backboneAtom(s - 1);
+        if (atom == backboneAtom(k + 1)) return backboneAtom(s + 1);
+        const std::vector<std::size_t> &sideAtoms = result.units[k].sideAtoms;
+        const auto found = std::ranges::find(sideAtoms, atom);
+        if (found == sideAtoms.end()) return std::nullopt;
+        return result.units[s].sideAtoms[static_cast<std::size_t>(found - sideAtoms.begin())];
+      };
+      std::array<std::size_t, 4> mapped{};
+      bool inSlot = true;
+      for (std::size_t i = 0; i != 4 && inSlot; ++i)
+      {
+        const std::optional<std::size_t> atom = image(center.ids[i]);
+        inSlot = atom.has_value();
+        if (inSlot) mapped[i] = atom.value();
+      }
+      if (!inSlot) continue;
+
+      // the handedness of the image: the declared centre on the same four atoms, times the parity of the
+      // permutation between the two orderings (the signed volume is antisymmetric in its four atoms)
+      std::optional<double> imageSign{};
+      for (const ChiralCenter &declared : intraMolecularPotentials.chiralCenters)
+      {
+        std::array<std::size_t, 4> sortedMapped = mapped, sortedDeclared = declared.ids;
+        std::ranges::sort(sortedMapped);
+        std::ranges::sort(sortedDeclared);
+        if (sortedMapped != sortedDeclared) continue;
+        std::array<std::size_t, 4> permutation{};
+        for (std::size_t i = 0; i != 4; ++i)
+        {
+          permutation[i] = static_cast<std::size_t>(std::ranges::find(mapped, declared.ids[i]) - mapped.begin());
+        }
+        std::size_t inversions = 0;
+        for (std::size_t i = 0; i != 4; ++i)
+          for (std::size_t j = i + 1; j != 4; ++j)
+            if (permutation[i] > permutation[j]) ++inversions;
+        imageSign = declaredSign(declared) * (inversions % 2 == 0 ? 1.0 : -1.0);
+        break;
+      }
+      if (!imageSign.has_value()) continue;
+
+      const bool reproject = (imageSign.value() == declaredSign(center));
+      if (decision.has_value() && decision.value() != reproject) return std::nullopt;
+      decision = reproject;
+    }
+    decided = decision.has_value();
+    return decision.value_or(true);
+  };
+
+  // A re-projected side group keeps its bends to the neighbour the local frame is built on (slot k - 1) and, to
+  // the other neighbour, only when the backbone bend at the slot is what it was at the unit the side group comes
+  // from. The closures keep every backbone bend at its old value by slot, so at the boundary slot a + 4, whose
+  // side group comes from unit b, a FIXED or RIGID bend from a side atom to a + 5 holds only when the backbone
+  // bends at a + 4 and at b are holonomic with the same value. (At the slot b the bend in question reaches the
+  // moving a3 and is refused with the site.) Such a pair copies its side groups in place when no declared centre
+  // asks for the re-projection, and is dropped otherwise.
+  auto holonomicBendBetween = [&](std::size_t x, std::size_t center, std::size_t y) -> const BendPotential*
+  {
+    for (const BendPotential& bend : intraMolecularPotentials.bends)
+    {
+      if (bend.type != BendType::Fixed && bend.type != BendType::Rigid) continue;
+      if (bend.identifiers[1] != center) continue;
+      if ((bend.identifiers[0] == x && bend.identifiers[2] == y) ||
+          (bend.identifiers[0] == y && bend.identifiers[2] == x))
+      {
+        return &bend;
+      }
+    }
+    return nullptr;
+  };
+  auto reprojectionBreaksBend = [&](std::size_t a, std::size_t b)
+  {
+    const std::size_t k = a + 4;
+    const BendPotential* slotBend = holonomicBendBetween(backboneAtom(k - 1), backboneAtom(k), backboneAtom(k + 1));
+    const BendPotential* sourceBend = holonomicBendBetween(backboneAtom(b - 1), backboneAtom(b), backboneAtom(b + 1));
+    // (a FIXED or RIGID bend has the one parameter, its angle; the rest of the array is not set)
+    if (slotBend != nullptr && sourceBend != nullptr && slotBend->type == sourceBend->type &&
+        slotBend->parameters[0] == sourceBend->parameters[0])
+    {
+      return false;
+    }
+    for (std::size_t side : result.units[k].sideAtoms)
+    {
+      if (holonomicBendBetween(side, backboneAtom(k), backboneAtom(k + 1)) != nullptr) return true;
+    }
+    return false;
+  };
+
+  for (std::size_t a : result.sites)
+  {
+    for (std::size_t b : result.sites)
+    {
+      if (b < a + 5) continue;
+      bool congruent = true;
+      for (std::size_t k = a + 4; congruent && k <= b; ++k)
+      {
+        congruent = unitsCongruent(k, a + 4 + b - k);
+      }
+      if (!congruent) continue;
+      bool decided = false;
+      const std::optional<bool> decision = sideGroupReprojection(a, b, decided);
+      if (!decision.has_value()) continue;
+      bool reproject = decision.value();
+      if (reproject && reprojectionBreaksBend(a, b))
+      {
+        if (decided) continue;
+        reproject = false;
+      }
+      result.sitePairs.push_back({a, b});
+      result.sitePairReprojectsSideGroups.push_back(reproject);
+    }
+  }
+
+  // The reach of a trimer: the sum of its four backbone bond lengths (the fixed or equilibrium
+  // length of the bond potential when it has one, otherwise the reference geometry). Bond lengths
+  // are preserved by the closure, so no bridge can span more than the sum of the actual lengths.
+  auto bondLength = [&](std::size_t A, std::size_t B) -> double
+  {
+    double length = (definedAtoms[A].first.position - definedAtoms[B].first.position).length();
+    if (const std::optional<BondPotential> bond = intraMolecularPotentials.findBondPotential(A, B))
+    {
+      if (bond->type == BondType::Fixed) length = std::max(length, bond->parameters[0]);
+      if (bond->type == BondType::Harmonic) length = std::max(length, bond->parameters[1]);
+    }
+    return length;
+  };
+  double maximumBridgeDistance = 0.0;
+  for (std::size_t s : result.sites)
+  {
+    double reach = 0.0;
+    for (std::size_t k = s; k != s + 4; ++k) reach += bondLength(backboneAtom(k), backboneAtom(k + 1));
+    maximumBridgeDistance = std::max(maximumBridgeDistance, reach);
+  }
+  result.maximumBridgeDistance = maximumBridgeDistance;
+
+  return finish();
 }
 
 bool Component::isInsideRigidFragment(std::span<const std::size_t> ids) const
@@ -638,6 +1560,14 @@ std::optional<std::size_t> Component::rigidFragmentContaining(std::size_t bead) 
     return f;
   }
   return std::nullopt;
+}
+
+void Component::updateLnPartitionFunction(double temperature)
+{
+  if (!lnPartitionFunctionSpecies.has_value()) return;
+  lnPartitionFunction = PartitionFunction::logPartitionFunction(
+      lnPartitionFunctionSpecies.value(), temperature,
+      lnPartitionFunctionFromJANAF ? PartitionFunction::Source::JANAF : PartitionFunction::Source::NASA);
 }
 
 bool Component::isSemiFlexible() const { return fragmentGraph.isSemiFlexible(); }
@@ -664,7 +1594,17 @@ void Component::computeRigidProperties()
     com += mass * atom.position;
     total_mass += mass;
   }
-  com = com / total_mass;
+  if (total_mass > 0.0)
+  {
+    com = com / total_mass;
+  }
+  else
+  {
+    // massless pseudo-atoms (a probe): the geometric centre stands in for the centre of mass
+    com = double3{};
+    for (auto& [atom, mass] : definedAtoms) com += atom.position;
+    com = com / static_cast<double>(definedAtoms.size());
+  }
 
   double3x3 inertiaTensor{};
   for (auto &[atom, mass] : definedAtoms)
@@ -768,7 +1708,8 @@ void Component::computeRigidProperties()
     if (inertiaVector.y / rotall < 1.0e-5) --rotationalDegreesOfFreedom;
     if (inertiaVector.z / rotall < 1.0e-5) --rotationalDegreesOfFreedom;
 
-    shapeType = Component::Shape{index};
+    // Three vanishing principal moments is a point mass. Shape is only NonLinear, Linear, and Point.
+    shapeType = index >= 3 ? Component::Shape::Point : static_cast<Component::Shape>(index);
   }
   else
   {
@@ -798,7 +1739,17 @@ Molecule Component::createMoleculeRecord(std::span<const Atom> moleculeAtoms) co
   {
     com += definedAtoms[i].second * moleculeAtoms[i].position;
   }
-  com = com / totalMass;
+  if (totalMass > 0.0)
+  {
+    com = com / totalMass;
+  }
+  else
+  {
+    // a massless (dummy or probe) molecule has no centre of mass: the geometric centre, as getCenterOfMass
+    com = double3{};
+    for (const Atom& atom : moleculeAtoms) com += atom.position;
+    com = com / static_cast<double>(moleculeAtoms.size());
+  }
 
   simd_quatd orientation(0.0, 0.0, 0.0, 1.0);
   if (rigid && moleculeAtoms.size() > 1)
@@ -806,7 +1757,7 @@ Molecule Component::createMoleculeRecord(std::span<const Atom> moleculeAtoms) co
     // 'atoms' is the COM-centered principal-frame reference geometry, so the Procrustes fit returns
     // R with p_i - com = R * atoms[i].position. The stored quaternion follows the rigid-molecule
     // convention p = com + buildRotationMatrixInverse(q) * atoms[i].position, so
-    // buildRotationMatrixInverse(q) = R and q is the quaternion of R^T.
+    // buildRotationMatrixInverse(q) = R and q is the quaternion of R.
     std::vector<double3> referencePositions(moleculeAtoms.size());
     std::vector<double3> labPositions(moleculeAtoms.size());
     for (std::size_t i = 0; i != moleculeAtoms.size(); ++i)
@@ -816,8 +1767,7 @@ Molecule Component::createMoleculeRecord(std::span<const Atom> moleculeAtoms) co
     }
     double3x3 rotation =
         double3x3::computeRotationMatrix(double3(0.0, 0.0, 0.0), referencePositions, com, labPositions);
-    double3x3 rotationTranspose = rotation.transpose();
-    orientation = rotationTranspose.quaternion().normalized();
+    orientation = rotation.quaternion().normalized();
   }
 
   return Molecule(com, orientation, totalMass, static_cast<std::size_t>(moleculeAtoms.front().componentId),
@@ -838,7 +1788,7 @@ double3 Component::computeCenterOfMass(std::span<Atom> atom_list) const
     com += mass * atom.position;
     total_mass += mass;
   }
-  return com / total_mass;
+  return total_mass > 0.0 ? com / total_mass : double3{};
 }
 
 std::string Component::printStatus(std::size_t componentId, const ForceField &forceField, double inputPressure) const
@@ -882,9 +1832,47 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
 
   std::print(stream, "    Number Of Atoms:              {}\n", atoms.size());
   std::print(stream, "    CBMC starting bead:           {}\n", startingBead);
+  if (forceField.settings.useRecoilGrowth && atoms.size() >= 2 && !rigid)
+  {
+    // Which openness reference the recoil-growth open/closed test measures against (see
+    // 'recoilReferenceStepEnergies'); the fallback is valid but loses the strain compensation.
+    if (recoilReferenceConformations.empty())
+    {
+      std::print(stream, "    Recoil-growth reference:      declared geometry (no ideal-gas reference conformations)\n");
+    }
+    else
+    {
+      std::print(stream, "    Recoil-growth reference:      {} ideal-gas conformations\n",
+                 recoilReferenceConformations.size());
+    }
+  }
   if (idealGasRosenbluthWeight.has_value())
   {
     std::print(stream, "    Ideal gas Rosenbluth weight:  {:10.8f}\n", idealGasRosenbluthWeight.value());
+  }
+  else if (!rigid && atoms.size() > 1uz &&
+           std::ranges::any_of(std::array{Move::Types::SwapCBMC, Move::Types::SwapMultiTrialCBMC,
+                                          Move::Types::SwapCBCFCMC, Move::Types::IdentityChangeCBMC,
+                                          Move::Types::PairSwapCBMC, Move::Types::PairSwapCBCFCMC,
+                                          Move::Types::GroupSwapCBMC, Move::Types::GroupSwapCBCFCMC},
+                               [&](Move::Types move) { return mc_moves_probabilities.getProbability(move) > 0.0; }))
+  {
+    // not given, it is taken as one: said here, since the loading then belongs to another fugacity
+    std::print(stream, "    Ideal gas Rosenbluth weight:  1 (not given: the configurational-bias insertions of this\n"
+                       "                                  flexible molecule sample the fugacity divided by its\n"
+                       "                                  ideal-gas Rosenbluth weight; set 'IdealGasRosenbluthWeight')\n");
+  }
+  if (crossSection.has_value())
+  {
+    std::print(stream, "    Cross-section (BET):          {:10.4f} [Å²]\n", crossSection.value());
+  }
+  if (liquidVolume.has_value())
+  {
+    std::print(stream, "    Liquid volume (Gurvich):      {:10.4f} [Å³/molecule]\n", liquidVolume.value());
+  }
+  if (saturationPressure.has_value())
+  {
+    std::print(stream, "    Saturation pressure P0:       {:10.4f} [Pa]\n", saturationPressure.value());
   }
   if (lnPartitionFunction != 0.0)
   {
@@ -924,7 +1912,8 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
   }
   std::print(stream, "\n");
 
-  std::print(stream, "    number of blocking-pockets: {}\n", blockingPockets.size());
+  std::print(stream, "    number of blocking-pockets: {}{}\n", blockingPockets.size(),
+             automaticBlockingPockets ? " (still to be computed from the framework)" : "");
   for (std::size_t i = 0; i < blockingPockets.size(); ++i)
   {
     std::print(stream, "        fractional s_x,s_y,s_z: {},{},{} radius: {}\n", blockingPockets[i].x,
@@ -981,7 +1970,7 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
                number_of_total_bonds);
     for (std::size_t i = 0; i < intraMolecularPotentials.bonds.size(); ++i)
     {
-      std::print(stream, "        {}", intraMolecularPotentials.bonds[i].print());
+      std::print(stream, "{}", wrapText(intraMolecularPotentials.bonds[i].print(), "        ", "            "));
     }
     std::print(stream, "\n");
 
@@ -990,7 +1979,8 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
       std::print(stream, "    number of Urey-Bradley potentials: {}\n", intraMolecularPotentials.ureyBradleys.size());
       for (std::size_t i = 0; i < intraMolecularPotentials.ureyBradleys.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.ureyBradleys[i].print());
+        std::print(stream, "{}",
+                   wrapText(intraMolecularPotentials.ureyBradleys[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1002,7 +1992,7 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
                  number_of_total_bends);
       for (std::size_t i = 0; i < intraMolecularPotentials.bends.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.bends[i].print());
+        std::print(stream, "{}", wrapText(intraMolecularPotentials.bends[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1013,7 +2003,8 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
                  intraMolecularPotentials.inversionBends.size());
       for (std::size_t i = 0; i < intraMolecularPotentials.inversionBends.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.inversionBends[i].print());
+        std::print(stream, "{}",
+                   wrapText(intraMolecularPotentials.inversionBends[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1024,7 +2015,8 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
                  intraMolecularPotentials.outOfPlaneBends.size());
       for (std::size_t i = 0; i < intraMolecularPotentials.outOfPlaneBends.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.outOfPlaneBends[i].print());
+        std::print(stream, "{}",
+                   wrapText(intraMolecularPotentials.outOfPlaneBends[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1036,7 +2028,7 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
                  number_of_total_torsions);
       for (std::size_t i = 0; i < intraMolecularPotentials.torsions.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.torsions[i].print());
+        std::print(stream, "{}", wrapText(intraMolecularPotentials.torsions[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1047,7 +2039,8 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
                  intraMolecularPotentials.improperTorsions.size());
       for (std::size_t i = 0; i < intraMolecularPotentials.improperTorsions.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.improperTorsions[i].print());
+        std::print(stream, "{}",
+                   wrapText(intraMolecularPotentials.improperTorsions[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1057,7 +2050,7 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
       std::print(stream, "    number of bond-bond potentials: {}\n", intraMolecularPotentials.bondBonds.size());
       for (std::size_t i = 0; i < intraMolecularPotentials.bondBonds.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.bondBonds[i].print());
+        std::print(stream, "{}", wrapText(intraMolecularPotentials.bondBonds[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1067,7 +2060,7 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
       std::print(stream, "    number of bond-bend potentials: {}\n", intraMolecularPotentials.bondBends.size());
       for (std::size_t i = 0; i < intraMolecularPotentials.bondBends.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.bondBends[i].print());
+        std::print(stream, "{}", wrapText(intraMolecularPotentials.bondBends[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1077,7 +2070,8 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
       std::print(stream, "    number of bond-torsion potentials: {}\n", intraMolecularPotentials.bondTorsions.size());
       for (std::size_t i = 0; i < intraMolecularPotentials.bondTorsions.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.bondTorsions[i].print());
+        std::print(stream, "{}",
+                   wrapText(intraMolecularPotentials.bondTorsions[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1087,7 +2081,7 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
       std::print(stream, "    number of bend-bend potentials: {}\n", intraMolecularPotentials.bendBends.size());
       for (std::size_t i = 0; i < intraMolecularPotentials.bendBends.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.bendBends[i].print());
+        std::print(stream, "{}", wrapText(intraMolecularPotentials.bendBends[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
@@ -1097,30 +2091,35 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
       std::print(stream, "    number of bend-torsion potentials: {}\n", intraMolecularPotentials.bendTorsions.size());
       for (std::size_t i = 0; i < intraMolecularPotentials.bendTorsions.size(); ++i)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.bendTorsions[i].print());
+        std::print(stream, "{}",
+                   wrapText(intraMolecularPotentials.bendTorsions[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
 
-    if (!intraMolecularPotentials.vanDerWaals.empty())
+    if (!intraMolecularPotentials.cmaps.empty())
     {
-      std::print(stream, "    number of Van der Waals potentials: {}\n", intraMolecularPotentials.vanDerWaals.size());
-      for (std::size_t i = 0; i < intraMolecularPotentials.vanDerWaals.size(); ++i)
+      std::print(stream, "    number of CMAP maps: {}\n", intraMolecularPotentials.cmapMaps.size());
+      for (const CMAPMap &map : intraMolecularPotentials.cmapMaps)
       {
-        std::print(stream, "        {}", intraMolecularPotentials.vanDerWaals[i].print());
+        std::print(stream, "{}", wrapText(map.print(), "        ", "            "));
+      }
+      std::print(stream, "    number of CMAP potentials: {}\n", intraMolecularPotentials.cmaps.size());
+      for (std::size_t i = 0; i < intraMolecularPotentials.cmaps.size(); ++i)
+      {
+        std::print(stream, "{}", wrapText(intraMolecularPotentials.cmaps[i].print(), "        ", "            "));
       }
       std::print(stream, "\n");
     }
 
-    if (!intraMolecularPotentials.coulombs.empty())
-    {
-      std::print(stream, "    number of coulomb potentials: {}\n", intraMolecularPotentials.coulombs.size());
-      for (std::size_t i = 0; i < intraMolecularPotentials.coulombs.size(); ++i)
-      {
-        std::print(stream, "        {}", intraMolecularPotentials.coulombs[i].print());
-      }
-      std::print(stream, "\n");
-    }
+    std::print(stream, "{}", intraMolecularPotentials.exclusions.printStatus());
+    std::print(stream, "    1-4 scaling: Van der Waals {:g}, Coulomb {:g}\n", intra14VanDerWaalsScaling,
+               intra14ChargeChargeScaling);
+    std::print(stream, "    number of intramolecular Van der Waals pairs: {}\n",
+               intraMolecularPotentials.numberOfVanDerWaalsPairs());
+    std::print(stream, "    number of intramolecular Coulomb pairs: {}\n",
+               intraMolecularPotentials.numberOfCoulombPairs());
+    std::print(stream, "\n");
 
     if (!partialReinsertionFixedAtoms.empty())
     {
@@ -1150,6 +2149,90 @@ std::string Component::printStatus(std::size_t componentId, const ForceField &fo
   }
 
   return stream.str();
+}
+
+namespace
+{
+// Compact "a-b, c, d-e" rendering of a sorted index list.
+std::string formatIndexRanges(std::span<const std::size_t> indices)
+{
+  std::string result;
+  for (std::size_t i = 0; i < indices.size();)
+  {
+    std::size_t j = i;
+    while (j + 1 < indices.size() && indices[j + 1] == indices[j] + 1) ++j;
+    if (!result.empty()) result += ", ";
+    result += (j > i) ? std::format("{}-{}", indices[i], indices[j]) : std::format("{}", indices[i]);
+    i = j + 1;
+  }
+  return result;
+}
+
+const std::array<Move::Types, 4> kSubMoveReportingMoves{Move::Types::PartialReinsertionCBMC, Move::Types::Reptation,
+                                                        Move::Types::Pivot, Move::Types::PivotCBMC};
+}  // namespace
+
+std::vector<std::string> Component::subMoveLabels(Move::Types move) const
+{
+  std::vector<std::string> labels;
+  switch (move)
+  {
+    case Move::Types::PartialReinsertionCBMC:
+      for (const std::vector<std::size_t> &fixedAtoms : partialReinsertionFixedAtoms)
+      {
+        std::vector<bool> isFixed(atoms.size(), false);
+        for (std::size_t atom : fixedAtoms)
+        {
+          if (atom < atoms.size()) isFixed[atom] = true;
+        }
+        std::vector<std::size_t> regrown;
+        for (std::size_t atom = 0; atom != atoms.size(); ++atom)
+        {
+          if (!isFixed[atom]) regrown.push_back(atom);
+        }
+        labels.push_back(std::format("regrows {} atoms: {}", regrown.size(), formatIndexRanges(regrown)));
+      }
+      break;
+    case Move::Types::Reptation:
+      labels.push_back("forward (head unit removed, regrown at the tail)");
+      labels.push_back("backward (tail unit removed, regrown at the head)");
+      break;
+    case Move::Types::Pivot:
+    case Move::Types::PivotCBMC:
+      for (const PivotBond &pivotBond : pivotBonds())
+      {
+        labels.push_back(std::format("bond {}-{}, rotates {} atoms", pivotBond.bond[0], pivotBond.bond[1],
+                                     pivotBond.rotatedAtoms.size()));
+      }
+      break;
+    default:
+      break;
+  }
+  return labels;
+}
+
+std::string Component::writeSubMoveStatistics() const
+{
+  std::ostringstream stream;
+  for (Move::Types move : kSubMoveReportingMoves)
+  {
+    const SubMoveStatistics &sub = mc_moves_statistics.subMoveStatistics(move);
+    if (sub.empty()) continue;
+    std::print(stream, "{}", sub.write(Move::moveNames[std::to_underlying(move)], subMoveLabels(move)));
+  }
+  return stream.str();
+}
+
+nlohmann::json Component::jsonSubMoveStatistics() const
+{
+  nlohmann::json status;
+  for (Move::Types move : kSubMoveReportingMoves)
+  {
+    const SubMoveStatistics &sub = mc_moves_statistics.subMoveStatistics(move);
+    if (sub.empty()) continue;
+    status[Move::moveNames[std::to_underlying(move)]] = sub.json(subMoveLabels(move));
+  }
+  return status;
 }
 
 nlohmann::json Component::jsonStatus() const
@@ -1255,7 +2338,9 @@ std::pair<Molecule, std::vector<Atom>> Component::rotate(const Molecule &molecul
 
   if (rigid)
   {
-    simd_quatd q = rotation * trialMolecule.orientation;
+    // normalized: the rotation matrix below is that of a unit quaternion, and the product of many rotations drifts
+    // off the unit sphere, which stretched and sheared the rigid geometry over a long run
+    simd_quatd q = (rotation * trialMolecule.orientation).normalized();
     double3x3 M = double3x3::buildRotationMatrixInverse(q);
 
     trialMolecule.orientation = q;
@@ -1611,7 +2696,7 @@ std::vector<TorsionPotential> Component::readTorsionPotentials(
           std::vector<double> potential_parameters =
               item[2].is_array() ? item[2].get<std::vector<double>>() : std::vector<double>{};
 
-          if (item[0][0].is_string() && item[0][1].is_string() && item[0][2].is_string())
+          if (item[0][0].is_string() && item[0][1].is_string() && item[0][2].is_string() && item[0][3].is_string())
           {
             std::vector<std::string> identifiers = item[0].get<std::vector<std::string>>();
 
@@ -1697,8 +2782,8 @@ std::vector<TorsionPotential> Component::readTorsionPotentials(
 // entry has the form [[id_0, ..., id_{N-1}], "TYPE", [p_0, p_1, ...]].
 template <typename PotentialType, std::size_t N, typename TypeEnum>
 static std::vector<PotentialType> readExplicitInternalPotentials(
-    const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data, const std::string &key,
-    const std::map<std::string, TypeEnum, caseInsensitiveComparator> &definitionForString)
+    const nlohmann::basic_json<nlohmann::raspa_map>& parsed_data, const std::string& key,
+    const std::map<std::string, TypeEnum, caseInsensitiveComparator>& definitionForString, std::size_t numberOfAtoms)
 {
   std::vector<PotentialType> potentials{};
 
@@ -1727,6 +2812,16 @@ static std::vector<PotentialType> readExplicitInternalPotentials(
       {
         throw std::runtime_error(std::format("expected {} identifiers, got {}", N, identifiers.size()));
       }
+      for (std::size_t identifier : identifiers)
+      {
+        if (identifier >= numberOfAtoms)
+        {
+          throw std::runtime_error(
+              std::format("identifier {} is outside the molecule of {} atoms (atoms are "
+                          "counted from 0)",
+                          identifier, numberOfAtoms));
+        }
+      }
 
       std::string potential_name = item[1].get<std::string>();
       if (!definitionForString.contains(potential_name))
@@ -1754,205 +2849,884 @@ static std::vector<PotentialType> readExplicitInternalPotentials(
 std::vector<UreyBradleyPotential> Component::readUreyBradleyPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  return readExplicitInternalPotentials<UreyBradleyPotential, 2>(parsed_data, "UreyBradleys",
-                                                                 UreyBradleyPotential::definitionForString);
+  return readExplicitInternalPotentials<UreyBradleyPotential, 2>(
+      parsed_data, "UreyBradleys", UreyBradleyPotential::definitionForString, definedAtoms.size());
 }
 
 std::vector<InversionBendPotential> Component::readInversionBendPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  return readExplicitInternalPotentials<InversionBendPotential, 4>(parsed_data, "InversionBends",
-                                                                   InversionBendPotential::definitionForString);
+  return readExplicitInternalPotentials<InversionBendPotential, 4>(
+      parsed_data, "InversionBends", InversionBendPotential::definitionForString, definedAtoms.size());
 }
 
 std::vector<OutOfPlaneBendPotential> Component::readOutOfPlaneBendPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  return readExplicitInternalPotentials<OutOfPlaneBendPotential, 4>(parsed_data, "OutOfPlaneBends",
-                                                                    OutOfPlaneBendPotential::definitionForString);
+  // the out-of-plane bend has no energy yet (it was evaluated as zero, silently): a molecule that lists one is refused
+  if (parsed_data.contains("OutOfPlaneBends") && !parsed_data["OutOfPlaneBends"].empty())
+  {
+    throw std::runtime_error(
+        "[Component reader]: 'OutOfPlaneBends' are not implemented (their energy would be zero); use "
+        "'InversionBends' or 'ImproperTorsions'\n");
+  }
+  return {};
 }
 
 std::vector<TorsionPotential> Component::readImproperTorsionPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  return readExplicitInternalPotentials<TorsionPotential, 4>(parsed_data, "ImproperTorsions",
-                                                             TorsionPotential::definitionForString);
+  return readExplicitInternalPotentials<TorsionPotential, 4>(
+      parsed_data, "ImproperTorsions", TorsionPotential::definitionForString, definedAtoms.size());
 }
 
 std::vector<BondBondPotential> Component::readBondBondPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  return readExplicitInternalPotentials<BondBondPotential, 3>(parsed_data, "BondBonds",
-                                                              BondBondPotential::definitionForString);
+  return readExplicitInternalPotentials<BondBondPotential, 3>(
+      parsed_data, "BondBonds", BondBondPotential::definitionForString, definedAtoms.size());
 }
 
 std::vector<BondBendPotential> Component::readBondBendPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  return readExplicitInternalPotentials<BondBendPotential, 4>(parsed_data, "BondBends",
-                                                              BondBendPotential::definitionForString);
+  return readExplicitInternalPotentials<BondBendPotential, 3>(
+      parsed_data, "BondBends", BondBendPotential::definitionForString, definedAtoms.size());
 }
 
 std::vector<BondTorsionPotential> Component::readBondTorsionPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  return readExplicitInternalPotentials<BondTorsionPotential, 4>(parsed_data, "BondTorsions",
-                                                                 BondTorsionPotential::definitionForString);
+  return readExplicitInternalPotentials<BondTorsionPotential, 4>(
+      parsed_data, "BondTorsions", BondTorsionPotential::definitionForString, definedAtoms.size());
 }
 
 std::vector<BendBendPotential> Component::readBendBendPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  return readExplicitInternalPotentials<BendBendPotential, 4>(parsed_data, "BendBends",
-                                                              BendBendPotential::definitionForString);
+  return readExplicitInternalPotentials<BendBendPotential, 4>(
+      parsed_data, "BendBends", BendBendPotential::definitionForString, definedAtoms.size());
 }
 
 std::vector<BendTorsionPotential> Component::readBendTorsionPotentials(
     const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  return readExplicitInternalPotentials<BendTorsionPotential, 4>(parsed_data, "BendTorsions",
-                                                                 BendTorsionPotential::definitionForString);
+  return readExplicitInternalPotentials<BendTorsionPotential, 4>(
+      parsed_data, "BendTorsions", BendTorsionPotential::definitionForString, definedAtoms.size());
 }
 
-std::vector<VanDerWaalsPotential> Component::readVanDerWaalsPotentials(
-    const ForceField &forceField, const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
+void Component::readCMAPPotentials(const ForceField &forceField,
+                                   const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
 {
-  std::vector<VanDerWaalsPotential> van_der_waals_potentials{};
+  intraMolecularPotentials.cmapMaps.clear();
+  intraMolecularPotentials.cmaps.clear();
 
-  if (parsed_data.contains("IntraVanDerWaalsPairs") &&
-      parsed_data.contains("Intra14VanDerWaalsScalingValue"))
+  // the maps of the component, then those of the force field (a component map shadows a force-field map)
+  std::vector<CMAPMap> maps{};
+  if (parsed_data.contains("CMAPs"))
   {
-    throw std::runtime_error(
-        "[Component reader]: IntraVanDerWaalsPairs and Intra14VanDerWaalsScalingValue are mutually exclusive\n");
+    for (auto &[_, item] : parsed_data["CMAPs"].items())
+    {
+      try
+      {
+        if (!item.is_object() || !item.contains("Name") || !item.contains("Resolution") || !item.contains("Energies"))
+        {
+          throw std::runtime_error("a CMAP map is an object with 'Name', 'Resolution' and 'Energies'");
+        }
+        std::vector<double> energies = item["Energies"].get<std::vector<double>>();
+        for (double &energy : energies) energy *= Units::KelvinToEnergy;
+        maps.emplace_back(item["Name"].get<std::string>(), item["Resolution"].get<std::size_t>(),
+                          std::move(energies));
+      }
+      catch (std::exception const &e)
+      {
+        throw std::runtime_error(std::format("[Component reader]: error in CMAP map: {}\n", e.what()));
+      }
+    }
+  }
+  for (const CMAPMap &map : forceField.cmapMaps)
+  {
+    if (std::ranges::find(maps, map.name, &CMAPMap::name) == maps.end()) maps.push_back(map);
   }
 
-  if (parsed_data.contains("Intra14VanDerWaalsScalingValue"))
+  if (!parsed_data.contains("CMAPTorsions")) return;
+
+  // only the maps in use are kept
+  for (auto &[_, item] : parsed_data["CMAPTorsions"].items())
   {
-    if(parsed_data["Intra14VanDerWaalsScalingValue"].is_number_float())
+    try
     {
-      double scaling = parsed_data["Intra14VanDerWaalsScalingValue"].get<double>();
-
-      if(scaling > 0.0)
+      if (!item.is_array() || item.size() != 2 || !item[0].is_array())
       {
-        std::vector<std::array<std::size_t, 4>> found_14_van_der_waals = connectivityTable.findAllTorsions();
-        for (std::array<std::size_t, 4> &found_14_van_der_waal : found_14_van_der_waals)
+        throw std::runtime_error("a CMAP term is [[A, B, C, D, E], \"MapName\"]");
+      }
+      const std::vector<std::size_t> identifiers = item[0].get<std::vector<std::size_t>>();
+      if (identifiers.size() != 5)
+      {
+        throw std::runtime_error(std::format("expected 5 identifiers, got {}", identifiers.size()));
+      }
+      for (std::size_t atom : identifiers)
+      {
+        if (atom >= definedAtoms.size())
         {
-          std::size_t A = found_14_van_der_waal[0];
-          std::size_t B = found_14_van_der_waal[3];
+          throw std::runtime_error(std::format("atom index {} out of range ({} atoms)", atom, definedAtoms.size()));
+        }
+      }
+      std::string mapName{};
+      if (item[1].is_string())
+      {
+        mapName = item[1].get<std::string>();
+      }
+      else if (item[1].is_number_unsigned())
+      {
+        const std::size_t index = item[1].get<std::size_t>();
+        if (index >= maps.size()) throw std::runtime_error(std::format("map index {} out of range", index));
+        mapName = maps[index].name;
+      }
+      else
+      {
+        throw std::runtime_error("the map must be given by name (string) or index");
+      }
+      auto source = std::ranges::find(maps, mapName, &CMAPMap::name);
+      if (source == maps.end()) throw std::runtime_error(std::format("unknown CMAP map '{}'", mapName));
+      if (std::ranges::find(intraMolecularPotentials.cmapMaps, mapName, &CMAPMap::name) ==
+          intraMolecularPotentials.cmapMaps.end())
+      {
+        intraMolecularPotentials.cmapMaps.push_back(*source);
+      }
+      intraMolecularPotentials.addCMAP(
+          {identifiers[0], identifiers[1], identifiers[2], identifiers[3], identifiers[4]}, mapName);
+    }
+    catch (std::exception const &e)
+    {
+      throw std::runtime_error(std::format("Error in CMAPTorsions ({}): {}\n", item.dump(), e.what()));
+    }
+  }
+}
 
-          // pairs inside the same rigid group have a fixed distance; their energy is a constant
-          if (isInsideRigidFragment(std::array<std::size_t, 2>{A, B})) continue;
+double Component::readIntra14Scaling(const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data,
+                                     std::string_view key)
+{
+  const std::string name{key};
+  if (!parsed_data.contains(name)) return 0.0;
+  if (!parsed_data[name].is_number())
+  {
+    throw std::runtime_error(std::format("[Component reader]: '{}' must be a number\n", key));
+  }
+  const double scaling = parsed_data[name].get<double>();
+  if (scaling < 0.0)
+  {
+    throw std::runtime_error(std::format("[Component reader]: '{}' must be non-negative\n", key));
+  }
+  return scaling;
+}
 
-          std::size_t typeA = static_cast<std::size_t>(atoms[A].type);
-          std::size_t typeB = static_cast<std::size_t>(atoms[B].type);
-          
-          [[maybe_unused]] VDWParameters::Type potentialType = forceField(typeA, typeB).type;
-          double4 parameters = forceField(typeA, typeB).parameters;
-          //double shift = forceField(typeA, typeB).shift;
+namespace
+{
+// the scaling of a non-excluded pair while the scaled pairs of a component are collected
+struct PairScaling
+{
+  double vdw{1.0}, coulomb{1.0};
+  bool pair14{false};
+};
+}  // namespace
 
-          // FIX: unit conversion
-          VanDerWaalsPotential potential = VanDerWaalsPotential(
-              {A, B}, VanDerWaalsType::LennardJones,
-              {parameters.x * Units::EnergyToKelvin, parameters.y, parameters.z, parameters.w}, scaling);
+void Component::buildIntraMolecularNonBondedPairs(const ForceField &forceField)
+{
+  const std::size_t numberOfAtoms = atoms.size();
 
-          van_der_waals_potentials.push_back(potential);
+  IntraMolecularExclusions &exclusions = intraMolecularPotentials.exclusions;
+  Potentials::ImplicitPairParameters &implicit = intraMolecularPotentials.implicitParameters;
+
+  // Explicit pair terms (programmatic components) are scaling overrides of their pairs; a component keeps no
+  // explicit pair terms.
+  std::map<std::array<std::size_t, 2>, double> listedVanDerWaals{};
+  for (const VanDerWaalsPotential &pair : intraMolecularPotentials.vanDerWaals)
+  {
+    listedVanDerWaals[{std::min(pair.identifiers[0], pair.identifiers[1]),
+                       std::max(pair.identifiers[0], pair.identifiers[1])}] = pair.scaling;
+  }
+  std::map<std::array<std::size_t, 2>, double> listedCoulombs{};
+  for (const CoulombPotential &pair : intraMolecularPotentials.coulombs)
+  {
+    listedCoulombs[{std::min(pair.identifiers[0], pair.identifiers[1]),
+                    std::max(pair.identifiers[0], pair.identifiers[1])}] = pair.scaling;
+  }
+  intraMolecularPotentials.vanDerWaals.clear();
+  intraMolecularPotentials.coulombs.clear();
+
+  if (rigid || numberOfAtoms < 2)
+  {
+    exclusions = IntraMolecularExclusions::allPairs(numberOfAtoms);
+    implicit = Potentials::ImplicitPairParameters{};
+    return;
+  }
+
+  // The excluded pairs: 1-2, 1-3 and the pairs inside one rigid fragment (fixed separation).
+  std::vector<std::array<std::size_t, 2>> excluded =
+      connectivityTable.numberOfBeads == numberOfAtoms ? IntraMolecularExclusions::topologicalPairs(connectivityTable)
+                                                       : std::vector<std::array<std::size_t, 2>>{};
+  for (const Fragment &fragment : fragmentGraph.fragments)
+  {
+    if (!fragment.isRigidBody()) continue;
+    for (std::size_t a = 0; a < fragment.atoms.size(); ++a)
+    {
+      for (std::size_t b = a + 1; b < fragment.atoms.size(); ++b)
+      {
+        excluded.push_back({std::min(fragment.atoms[a], fragment.atoms[b]), std::max(fragment.atoms[a], fragment.atoms[b])});
+      }
+    }
+  }
+  exclusions = IntraMolecularExclusions::fromPairs(numberOfAtoms, std::move(excluded));
+
+  // The scaled pairs: the 1-4 pairs with the component's 1-4 scalings and the overrides, when not (1, 1).
+  std::vector<std::array<std::size_t, 2>> pairs14 = connectivityTable.numberOfBeads == numberOfAtoms
+                                                        ? IntraMolecularExclusions::pairs14(connectivityTable)
+                                                        : std::vector<std::array<std::size_t, 2>>{};
+  // A 1-4 pair of a force field with separate 1-4 pair parameters is kept apart from the generic pair loops even
+  // at scaling (1, 1): its van der Waals interaction uses the 1-4 table.
+  const bool pair14Parameters = forceField.hasPair14Parameters();
+  std::map<std::array<std::size_t, 2>, PairScaling> scaling{};
+  for (const std::array<std::size_t, 2> &pair : pairs14)
+  {
+    scaling[pair] = {intra14VanDerWaalsScaling, intra14ChargeChargeScaling, pair14Parameters};
+  }
+  for (const auto &[pair, value] : listedVanDerWaals)
+  {
+    scaling.try_emplace(pair, PairScaling{}).first->second.vdw = value;
+  }
+  for (const auto &[pair, value] : listedCoulombs)
+  {
+    scaling.try_emplace(pair, PairScaling{}).first->second.coulomb = value;
+  }
+  std::vector<IntraMolecularExclusions::ScaledPair> scaledPairs{};
+  for (const auto &[pair, value] : scaling)
+  {
+    if (pair[0] >= numberOfAtoms || pair[1] >= numberOfAtoms || exclusions.isExcluded(pair[0], pair[1])) continue;
+    const double scalingVDW = value.vdw;
+    const double scalingCoulomb = forceField.useCharge ? value.coulomb : 1.0;
+    if (scalingVDW == 1.0 && scalingCoulomb == 1.0 && !value.pair14) continue;
+    scaledPairs.push_back({static_cast<std::uint32_t>(pair[0]), static_cast<std::uint32_t>(pair[1]), scalingVDW,
+                           scalingCoulomb, value.pair14});
+  }
+  exclusions.setScaledPairs(std::move(scaledPairs));
+
+  // The parameters to materialise the implicit pairs (CBMC growth plans): the force-field pair potential per pair
+  // of atom types of the molecule and the charges. The energies use the force field.
+  std::vector<std::size_t> types{};
+  for (const Atom &atom : atoms) types.push_back(static_cast<std::size_t>(atom.type));
+  std::ranges::sort(types);
+  const auto duplicateTypes = std::ranges::unique(types);
+  types.erase(duplicateTypes.begin(), duplicateTypes.end());
+  implicit = Potentials::ImplicitPairParameters{};
+  implicit.numberOfTypes = types.size();
+  implicit.useCharge = forceField.useCharge;
+  implicit.typeIndex.reserve(numberOfAtoms);
+  implicit.charge.reserve(numberOfAtoms);
+  for (const Atom &atom : atoms)
+  {
+    implicit.typeIndex.push_back(static_cast<std::uint32_t>(
+        std::ranges::lower_bound(types, static_cast<std::size_t>(atom.type)) - types.begin()));
+    implicit.charge.push_back(atom.charge);
+  }
+  implicit.parameters.resize(types.size() * types.size());
+  implicit.parameters14.resize(types.size() * types.size());
+  for (std::size_t a = 0; a < types.size(); ++a)
+  {
+    for (std::size_t b = 0; b < types.size(); ++b)
+    {
+      implicit.parameters[a * types.size() + b] = forceField(types[a], types[b]);
+      implicit.parameters14[a * types.size() + b] = forceField.pair14(types[a], types[b]);
+    }
+  }
+}
+
+std::vector<std::vector<std::size_t>> Component::readRepeatUnits(
+    const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
+{
+  if (!parsed_data.contains("RepeatUnits")) return {};
+
+  std::vector<std::vector<std::size_t>> units{};
+  try
+  {
+    units = parsed_data["RepeatUnits"].get<std::vector<std::vector<std::size_t>>>();
+  }
+  catch (std::exception const &e)
+  {
+    throw std::runtime_error(
+        std::format("[Component reader]: 'RepeatUnits' must be an array of atom-index lists: {}\n", e.what()));
+  }
+
+  const std::size_t numberOfBeads = definedAtoms.size();
+  const std::size_t numberOfUnits = units.size();
+  if (numberOfUnits < 2)
+  {
+    throw std::runtime_error(std::format("[Component reader]: 'RepeatUnits' needs at least two repeat units\n"));
+  }
+  const std::size_t unitSize = units.front().size();
+  if (unitSize == 0)
+  {
+    throw std::runtime_error(std::format("[Component reader]: 'RepeatUnits' entries must not be empty\n"));
+  }
+
+  // The units must form an ordered partition of the atoms into equally sized blocks.
+  std::vector<std::size_t> unitOf(numberOfBeads, 0);
+  std::vector<std::size_t> offsetOf(numberOfBeads, 0);
+  std::vector<bool> seen(numberOfBeads, false);
+  for (std::size_t k = 0; k != numberOfUnits; ++k)
+  {
+    if (units[k].size() != unitSize)
+    {
+      throw std::runtime_error(std::format("[Component reader]: all 'RepeatUnits' must have the same size\n"));
+    }
+    for (std::size_t j = 0; j != unitSize; ++j)
+    {
+      std::size_t atom = units[k][j];
+      if (atom >= numberOfBeads || seen[atom])
+      {
+        throw std::runtime_error(
+            std::format("[Component reader]: 'RepeatUnits' must partition the atom indices (atom {} invalid or "
+                        "listed twice)\n",
+                        atom));
+      }
+      seen[atom] = true;
+      unitOf[atom] = k;
+      offsetOf[atom] = j;
+    }
+  }
+  if (numberOfUnits * unitSize != numberOfBeads)
+  {
+    throw std::runtime_error(std::format("[Component reader]: 'RepeatUnits' must cover every atom of the molecule\n"));
+  }
+
+  // Shift periodicity of the chemistry: atom j of every unit must have the same pseudo-atom type
+  // and charge. Reptation relabels physical unit k+1 into the slots of unit k, so a chain with
+  // distinct end groups (caps, initiator fragments) is chemically not shift-periodic and cannot
+  // reptate by relabeling.
+  for (std::size_t k = 1; k != numberOfUnits; ++k)
+  {
+    for (std::size_t j = 0; j != unitSize; ++j)
+    {
+      const Atom &current = definedAtoms[units[k][j]].first;
+      const Atom &previous = definedAtoms[units[k - 1][j]].first;
+      if (current.type != previous.type || current.charge != previous.charge)
+      {
+        throw std::runtime_error(
+            std::format("[Component reader]: 'RepeatUnits' are not shift-periodic: atom {} of unit {} differs in "
+                        "type or charge from atom {} of unit {}\n",
+                        units[k][j], k, units[k - 1][j], k - 1));
+      }
+    }
+  }
+
+  auto shiftDown = [&](std::size_t atom) -> std::size_t { return units[unitOf[atom] - 1][offsetOf[atom]]; };
+
+  // Canonical form of an identifier tuple: a term and its reverse describe the same interaction.
+  auto normalized = [](std::vector<std::size_t> ids) -> std::vector<std::size_t>
+  {
+    std::vector<std::size_t> reversed(ids.rbegin(), ids.rend());
+    return std::min(ids, reversed);
+  };
+
+  // Shift periodicity of the topology: the set of terms living entirely in units 0..M-2 must equal
+  // the set of terms in units 1..M-1 shifted down by one unit. This single set equality covers the
+  // interior periodicity and the equality of the head and tail connections at once. (Potential
+  // parameters are generated from pseudo-atom type patterns, so identical types plus identical
+  // index topology imply identical parameters.)
+  // 'reversible': a term and its reverse are the same term (bonds, bends, torsions); the others are read
+  // in their declared order. Entries of an identifier list beyond the atoms (a handedness) shift along.
+  auto checkPeriodicTerms = [&](const auto& identifierLists, std::string_view name, bool reversible,
+                                std::size_t numberOfAtomEntries = std::numeric_limits<std::size_t>::max())
+  {
+    std::set<std::vector<std::size_t>> lowTerms;
+    std::set<std::vector<std::size_t>> shiftedTerms;
+    for (const auto &identifiers : identifierLists)
+    {
+      std::vector<std::size_t> ids(identifiers.begin(), identifiers.end());
+      const std::size_t atomEntries = std::min(ids.size(), numberOfAtomEntries);
+      const std::span<const std::size_t> atoms(ids.data(), atomEntries);
+      if (std::ranges::all_of(atoms, [&](std::size_t atom) { return unitOf[atom] <= numberOfUnits - 2; }))
+      {
+        lowTerms.insert(reversible ? normalized(ids) : ids);
+      }
+      if (std::ranges::all_of(atoms, [&](std::size_t atom) { return unitOf[atom] >= 1; }))
+      {
+        std::vector<std::size_t> shifted = ids;
+        std::transform(atoms.begin(), atoms.end(), shifted.begin(), shiftDown);
+        shiftedTerms.insert(reversible ? normalized(shifted) : shifted);
+      }
+    }
+    if (lowTerms != shiftedTerms)
+    {
+      throw std::runtime_error(std::format(
+          "[Component reader]: 'RepeatUnits' are not shift-periodic: the {} terms do not map onto themselves "
+          "under the one-unit shift\n",
+          name));
+    }
+  };
+
+  checkPeriodicTerms(connectivityTable.findAllBonds(), "connectivity", true);
+  checkPeriodicTerms(
+      intraMolecularPotentials.bonds | std::views::transform([](const BondPotential& p) { return p.identifiers; }),
+      "bond", true);
+  checkPeriodicTerms(intraMolecularPotentials.ureyBradleys |
+                         std::views::transform([](const UreyBradleyPotential& p) { return p.identifiers; }),
+                     "Urey-Bradley", true);
+  checkPeriodicTerms(
+      intraMolecularPotentials.bends | std::views::transform([](const BendPotential& p) { return p.identifiers; }),
+      "bend", true);
+  checkPeriodicTerms(intraMolecularPotentials.inversionBends |
+                         std::views::transform([](const InversionBendPotential& p) { return p.identifiers; }),
+                     "inversion-bend", false);
+  checkPeriodicTerms(intraMolecularPotentials.outOfPlaneBends |
+                         std::views::transform([](const OutOfPlaneBendPotential& p) { return p.identifiers; }),
+                     "out-of-plane-bend", false);
+  checkPeriodicTerms(intraMolecularPotentials.torsions |
+                         std::views::transform([](const TorsionPotential& p) { return p.identifiers; }),
+                     "torsion", true);
+  checkPeriodicTerms(intraMolecularPotentials.improperTorsions |
+                         std::views::transform([](const TorsionPotential& p) { return p.identifiers; }),
+                     "improper-torsion", false);
+  checkPeriodicTerms(
+      intraMolecularPotentials.cmaps | std::views::transform([](const CMAPPotential& p) { return p.identifiers; }),
+      "CMAP", false);
+  // a stereocentre shifts with its handedness: a syndiotactic chain is not shift-periodic
+  checkPeriodicTerms(intraMolecularPotentials.chiralCenters | std::views::transform(
+                                                                  [](const ChiralCenter& c)
+                                                                  {
+                                                                    return std::array<std::size_t, 5>{
+                                                                        c.ids[0], c.ids[1], c.ids[2], c.ids[3],
+                                                                        static_cast<std::size_t>(c.type)};
+                                                                  }),
+                     "chiral-centre", false, 4);
+  // the cross terms and the explicit pair terms were not checked: a cross term present in one unit only was accepted
+  checkPeriodicTerms(intraMolecularPotentials.bondBonds |
+                         std::views::transform([](const BondBondPotential& p) { return p.identifiers; }),
+                     "bond-bond", true);
+  checkPeriodicTerms(intraMolecularPotentials.bondBends |
+                         std::views::transform([](const BondBendPotential& p) { return p.identifiers; }),
+                     "bond-bend", true);
+  checkPeriodicTerms(intraMolecularPotentials.bondTorsions |
+                         std::views::transform([](const BondTorsionPotential& p) { return p.identifiers; }),
+                     "bond-torsion", true);
+  checkPeriodicTerms(intraMolecularPotentials.bendBends |
+                         std::views::transform([](const BendBendPotential& p) { return p.identifiers; }),
+                     "bend-bend", true);
+  checkPeriodicTerms(intraMolecularPotentials.bendTorsions |
+                         std::views::transform([](const BendTorsionPotential& p) { return p.identifiers; }),
+                     "bend-torsion", true);
+  checkPeriodicTerms(intraMolecularPotentials.vanDerWaals |
+                         std::views::transform([](const VanDerWaalsPotential& p) { return p.identifiers; }),
+                     "Van der Waals pair", true);
+  checkPeriodicTerms(intraMolecularPotentials.coulombs |
+                         std::views::transform([](const CoulombPotential& p) { return p.identifiers; }),
+                     "Coulomb pair", true);
+  // (the excluded pairs follow from the connectivity and the rigid fragments, checked above and below)
+
+  // The terms that map onto each other under the shift carry the same potential. A term is given by a pattern of
+  // pseudo-atom types or by the indices of its atoms, and by index one unit can be given another force constant
+  // or another functional form than the next: the move relabels the chain by one unit and takes the bonded
+  // energy among the surviving units as unchanged, so the running energy drifted and the acceptance was that of
+  // another molecule. 'symmetric': the parameters do not depend on the order the atoms are named in; for the
+  // others a term named in the opposite order to its shifted counterpart is left to the reader of the terms.
+  auto checkPeriodicParameters = [&](const auto& potentials, std::string_view name, bool symmetric, auto&& signature)
+  {
+    std::map<std::vector<std::size_t>, std::pair<std::vector<double>, bool>> lowTerms;
+    std::map<std::vector<std::size_t>, std::pair<std::vector<double>, bool>> shiftedTerms;
+    for (const auto& potential : potentials)
+    {
+      const std::vector<std::size_t> ids(potential.identifiers.begin(), potential.identifiers.end());
+      const std::vector<double> parameters = signature(potential);
+      if (std::ranges::all_of(ids, [&](std::size_t atom) { return unitOf[atom] <= numberOfUnits - 2; }))
+      {
+        const std::vector<std::size_t> key = normalized(ids);
+        lowTerms[key] = {parameters, key != ids};
+      }
+      if (std::ranges::all_of(ids, [&](std::size_t atom) { return unitOf[atom] >= 1; }))
+      {
+        std::vector<std::size_t> shifted = ids;
+        std::transform(ids.begin(), ids.end(), shifted.begin(), shiftDown);
+        const std::vector<std::size_t> key = normalized(shifted);
+        shiftedTerms[key] = {parameters, key != shifted};
+      }
+    }
+    for (const auto& [key, low] : lowTerms)
+    {
+      const auto found = shiftedTerms.find(key);
+      if (found == shiftedTerms.end()) continue;  // the topology itself was checked above
+      if (!symmetric && low.second != found->second.second) continue;
+      if (low.first != found->second.first)
+      {
+        std::string atoms{};
+        for (std::size_t atom : key) atoms += std::format(" {}", atom);
+        throw std::runtime_error(std::format(
+            "[Component reader]: 'RepeatUnits' are not shift-periodic: the {} term of atoms{} has another type or "
+            "other parameters than the same term one unit on\n",
+            name, atoms));
+      }
+    }
+  };
+  auto typeAndParameters = [](const auto& potential)
+  {
+    std::vector<double> result{static_cast<double>(std::to_underlying(potential.type))};
+    result.insert(result.end(), potential.parameters.begin(), potential.parameters.end());
+    return result;
+  };
+  checkPeriodicParameters(intraMolecularPotentials.bonds, "bond", true, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.ureyBradleys, "Urey-Bradley", true, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.bends, "bend", true, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.torsions, "torsion", true, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.inversionBends, "inversion-bend", false, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.improperTorsions, "improper-torsion", false, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.bondBonds, "bond-bond", false, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.bondBends, "bond-bend", false, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.bondTorsions, "bond-torsion", false, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.bendBends, "bend-bend", false, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.bendTorsions, "bend-torsion", false, typeAndParameters);
+  checkPeriodicParameters(intraMolecularPotentials.vanDerWaals, "Van der Waals pair", true,
+                          [](const VanDerWaalsPotential& potential)
+                          { return std::vector<double>{potential.scaling, potential.pair14 ? 1.0 : 0.0}; });
+  checkPeriodicParameters(intraMolecularPotentials.coulombs, "Coulomb pair", true,
+                          [](const CoulombPotential& potential)
+                          {
+                            return std::vector<double>{static_cast<double>(std::to_underlying(potential.type)),
+                                                       potential.scaling};
+                          });
+
+  // Rigid fragments must lie inside a single repeat unit, map onto rigid fragments under the shift,
+  // and be congruent to their shifted counterparts (the relabeled body must fit the slot's rigid
+  // reference geometry exactly).
+  for (const auto &fragment : fragmentGraph.fragments)
+  {
+    if (!fragment.isRigidBody()) continue;
+    std::size_t unit = unitOf[fragment.atoms.front()];
+    for (std::size_t atom : fragment.atoms)
+    {
+      if (unitOf[atom] != unit)
+      {
+        throw std::runtime_error(std::format(
+            "[Component reader]: 'RepeatUnits' invalid: rigid fragment straddles two repeat units (atom {})\n",
+            atom));
+      }
+    }
+    if (unit == 0) continue;
+
+    const auto &shiftedFragment = fragmentGraph.fragments[fragmentGraph.atomFragmentIds[shiftDown(fragment.atoms.front())]];
+    std::set<std::size_t> shiftedAtoms{};
+    for (std::size_t atom : fragment.atoms) shiftedAtoms.insert(shiftDown(atom));
+    if (std::set<std::size_t>(shiftedFragment.atoms.begin(), shiftedFragment.atoms.end()) != shiftedAtoms)
+    {
+      throw std::runtime_error(std::format(
+          "[Component reader]: 'RepeatUnits' are not shift-periodic: rigid fragments do not map onto each other\n"));
+    }
+    for (std::size_t a = 0; a != fragment.atoms.size(); ++a)
+    {
+      for (std::size_t b = a + 1; b != fragment.atoms.size(); ++b)
+      {
+        double distance =
+            (definedAtoms[fragment.atoms[a]].first.position - definedAtoms[fragment.atoms[b]].first.position).length();
+        double shiftedDistance = (definedAtoms[shiftDown(fragment.atoms[a])].first.position -
+                                  definedAtoms[shiftDown(fragment.atoms[b])].first.position)
+                                     .length();
+        if (std::abs(distance - shiftedDistance) > 1e-6)
+        {
+          throw std::runtime_error(
+              std::format("[Component reader]: 'RepeatUnits' are not shift-periodic: rigid fragment reference "
+                          "geometries differ between units\n"));
         }
       }
     }
   }
 
-  std::vector<std::array<std::size_t, 2>> found_van_der_waals =
-      parsed_data.contains("IntraVanDerWaalsPairs")
-          ? readExplicitIntraPairs(parsed_data, "IntraVanDerWaalsPairs", atoms.size())
-          : connectivityTable.findAllVanDerWaals();
-
-  for (std::array<std::size_t, 2> &found_van_der_waal : found_van_der_waals)
+  // The chain that remains after removing an end unit must be connected, so that the CBMC growth of
+  // the arriving unit has a well-defined anchored plan.
+  std::array<std::vector<std::size_t>, 2> endPlacedSets{};
+  for (std::size_t end = 0; end != 2; ++end)
   {
-    std::size_t A = found_van_der_waal[0];
-    std::size_t B = found_van_der_waal[1];
-
-    // pairs inside the same rigid group have a fixed distance; their energy is a constant
-    if (isInsideRigidFragment(found_van_der_waal)) continue;
-
-    std::size_t typeA = static_cast<std::size_t>(atoms[A].type);
-    std::size_t typeB = static_cast<std::size_t>(atoms[B].type);
-
-    [[maybe_unused]] VDWParameters::Type potentialType = forceField(typeA, typeB).type;
-    double4 parameters = forceField(typeA, typeB).parameters;
-
-    // FIX: unit conversion
-    VanDerWaalsPotential potential = VanDerWaalsPotential(
-        {A, B}, VanDerWaalsType::LennardJones,
-        {parameters.x * Units::EnergyToKelvin, parameters.y, parameters.z, parameters.w}, 1.0);
-
-    van_der_waals_potentials.push_back(potential);
-  }
-
-  return van_der_waals_potentials;
-}
-
-std::vector<CoulombPotential> Component::readCoulombPotentials(
-    const ForceField &forceField, const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data)
-{
-  std::vector<CoulombPotential> coulomb_potentials{};
-
-  if(!forceField.useCharge) return coulomb_potentials;
-
-  if (parsed_data.contains("IntraCoulombPairs") &&
-      parsed_data.contains("Intra14ChargeChargeScalingValue"))
-  {
-    throw std::runtime_error(
-        "[Component reader]: IntraCoulombPairs and Intra14ChargeChargeScalingValue are mutually exclusive\n");
-  }
-
-  if (parsed_data.contains("Intra14ChargeChargeScalingValue"))
-  {
-    if(parsed_data["Intra14ChargeChargeScalingValue"].is_number_float())
+    const std::vector<std::size_t> &endUnit = (end == 0) ? units.front() : units.back();
+    std::vector<bool> inEndUnit(numberOfBeads, false);
+    for (std::size_t atom : endUnit) inEndUnit[atom] = true;
+    for (std::size_t atom = 0; atom != numberOfBeads; ++atom)
     {
-      double scaling = parsed_data["Intra14ChargeChargeScalingValue"].get<double>();
+      if (!inEndUnit[atom]) endPlacedSets[end].push_back(atom);
+    }
+    if (!connectivityTable.checkIsConnectedSubgraph(endPlacedSets[end]))
+    {
+      throw std::runtime_error(std::format(
+          "[Component reader]: 'RepeatUnits' invalid: removing an end unit disconnects the molecule\n"));
+    }
+  }
 
-      if(scaling > 0.0)
+  // Reptation pairs the Rosenbluth weight of a tail-plan growth against a head-plan retrace (and
+  // vice versa). Flexible acyclic steps draw their trial conformations from the exact bonded-
+  // Boltzmann base sampler, so that pairing satisfies detailed balance for ANY pair of plans: no
+  // congruence between the two end plans is required. Rigid-body and ring-closure steps still use
+  // approximate internal-MC samplers whose deviations depend on the step structure; those deviations
+  // cancel only when grow and retrace share the plan, so repeat units whose end plans contain such
+  // steps must have congruent head and tail plans (same step sequence: step kind, rigid-body flag,
+  // number and types of grown beads, and per-step counts of the filtered potential terms).
+  {
+    const std::vector<CBMC::GrowStep> &headPlan = growthPlan(endPlacedSets[0]);
+    const std::vector<CBMC::GrowStep> &tailPlan = growthPlan(endPlacedSets[1]);
+    auto usesApproximateSampler = [](const CBMC::GrowStep &step)
+    { return step.rigidBody || step.kind == CBMC::GrowStep::Kind::CloseRing; };
+    bool needsCongruence = std::any_of(headPlan.begin(), headPlan.end(), usesApproximateSampler) ||
+                           std::any_of(tailPlan.begin(), tailPlan.end(), usesApproximateSampler);
+    if (needsCongruence)
+    {
+      auto stepSignature = [&](const CBMC::GrowStep &step)
       {
-        std::vector<std::array<std::size_t, 4>> found_14_coulombs = connectivityTable.findAllTorsions();
-        for (std::array<std::size_t, 4> &found_14_coulomb : found_14_coulombs)
-        {
-          std::size_t A = found_14_coulomb[0];
-          std::size_t B = found_14_coulomb[3];
-
-          if (isInsideRigidFragment(std::array<std::size_t, 2>{A, B})) continue;
-
-          double chargeA = atoms[A].charge;
-          double chargeB = atoms[B].charge;
-          
-          CoulombPotential potential = CoulombPotential({A, B}, CoulombType::Coulomb, chargeA, chargeB, scaling);
-
-          coulomb_potentials.push_back(potential);
-        }
+        std::vector<std::size_t> grownTypes{};
+        for (std::size_t bead : step.nextBeads) grownTypes.push_back(definedAtoms[bead].first.type);
+        std::sort(grownTypes.begin(), grownTypes.end());
+        return std::make_tuple(step.kind, step.rigidBody, grownTypes, step.intra.bonds.size(), step.intra.bends.size(),
+                               step.intra.torsions.size(), step.intra.vanDerWaals.size(), step.intra.coulombs.size());
+      };
+      bool congruent = headPlan.size() == tailPlan.size();
+      for (std::size_t i = 0; congruent && i != headPlan.size(); ++i)
+      {
+        congruent = stepSignature(headPlan[i]) == stepSignature(tailPlan[i]);
+      }
+      if (!congruent)
+      {
+        throw std::runtime_error(std::format(
+            "[Component reader]: 'RepeatUnits' invalid for reptation: the repeat unit contains rigid-body or "
+            "ring-closure growth steps and its head and tail growth plans are not congruent. Those steps use "
+            "approximate internal-MC trial samplers whose deviations only cancel between grow and retrace on the "
+            "same plan; pairing them across non-congruent plans (as reptation does) would bias the sampled "
+            "intramolecular distributions\n"));
       }
     }
   }
 
-  std::vector<std::array<std::size_t, 2>> found_coulombs =
-      parsed_data.contains("IntraCoulombPairs")
-          ? readExplicitIntraPairs(parsed_data, "IntraCoulombPairs", atoms.size())
-          : connectivityTable.findAllVanDerWaals();
+  return units;
+}
 
-  for (std::array<std::size_t, 2> &found_coulomb : found_coulombs)
+std::vector<std::size_t> Component::backboneAtoms() const
+{
+  if (!endToEndAtoms.has_value()) return {};
+  return connectivityTable.shortestPath(endToEndAtoms.value()[0], endToEndAtoms.value()[1]);
+}
+
+std::optional<std::array<std::size_t, 2>> Component::determineEndToEndAtoms(
+    const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data) const
+{
+  const std::size_t numberOfBeads = definedAtoms.size();
+
+  // Explicit specification always wins.
+  if (parsed_data.contains("EndToEndAtoms"))
   {
-    std::size_t A = found_coulomb[0];
-    std::size_t B = found_coulomb[1];
-
-    if (isInsideRigidFragment(found_coulomb)) continue;
-
-    double chargeA = atoms[A].charge;
-    double chargeB = atoms[B].charge;
-
-    CoulombPotential potential = CoulombPotential({A, B}, CoulombType::Coulomb, chargeA, chargeB, 1.0);
-
-    coulomb_potentials.push_back(potential);
+    std::array<std::size_t, 2> pair{};
+    try
+    {
+      pair = parsed_data["EndToEndAtoms"].get<std::array<std::size_t, 2>>();
+    }
+    catch (std::exception const &e)
+    {
+      throw std::runtime_error(
+          std::format("[Component reader]: 'EndToEndAtoms' must be an array of two atom indices: {}\n", e.what()));
+    }
+    if (pair[0] >= numberOfBeads || pair[1] >= numberOfBeads || pair[0] == pair[1])
+    {
+      throw std::runtime_error(std::format(
+          "[Component reader]: 'EndToEndAtoms' [{}, {}] must be two distinct atom indices below {}\n", pair[0],
+          pair[1], numberOfBeads));
+    }
+    return pair;
   }
 
-  return coulomb_potentials;
+  if (numberOfBeads < 2) return std::nullopt;
+
+  // A chain declared with 'RepeatUnits': the ends are the backbone entry bead of the first unit and
+  // the backbone exit bead of the last unit. The units are shift-periodic, so the (unique up to
+  // slots) bond crossing the first junction identifies both backbone slots: the slot bonding
+  // FORWARD into the next unit (exit) and the slot receiving that bond (entry). This deliberately
+  // skips side-chain atoms, which can form the longest graph path but are not the polymer ends.
+  if (repeatUnits.size() >= 2)
+  {
+    const std::vector<std::size_t> &firstUnit = repeatUnits.front();
+    const std::vector<std::size_t> &secondUnit = repeatUnits[1];
+    for (std::size_t slotA = 0; slotA != firstUnit.size(); ++slotA)
+    {
+      for (std::size_t slotB = 0; slotB != secondUnit.size(); ++slotB)
+      {
+        if (connectivityTable[firstUnit[slotA], secondUnit[slotB]])
+        {
+          // slotA bonds forward (exit), slotB receives (entry).
+          return std::array<std::size_t, 2>{firstUnit[slotB], repeatUnits.back()[slotA]};
+        }
+      }
+    }
+    // Validated repeat units are always connected; not reached.
+  }
+
+  // General molecule: the endpoints of the topological diameter of the bond graph (the two termini
+  // of a linear chain; for branched molecules an explicit 'EndToEndAtoms' may be preferable).
+  return connectivityTable.graphDiameterEndpoints();
+}
+
+std::vector<ReactiveSite> Component::readReactiveSites(
+    const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data) const
+{
+  std::vector<ReactiveSite> sites{};
+  if (!parsed_data.contains("ReactiveSites")) return sites;
+
+  const auto &list = parsed_data["ReactiveSites"];
+  if (!list.is_array())
+  {
+    throw std::runtime_error(
+        std::format("[Component reader]: 'ReactiveSites' must be an array, got {}\n", list.dump()));
+  }
+
+  for (const auto &item : list)
+  {
+    ReactiveSite site{};
+    try
+    {
+      if (item.is_array())
+      {
+        if (item.size() < 2 || item.size() > 3)
+        {
+          throw std::runtime_error("expected [atom, \"type\"] or [atom, \"type\", valence]");
+        }
+        site.atom = item[0].get<std::size_t>();
+        site.siteType = item[1].get<std::string>();
+        if (item.size() == 3) site.valence = item[2].get<std::size_t>();
+      }
+      else if (item.is_object())
+      {
+        site.atom = item.at("Atom").get<std::size_t>();
+        site.siteType = item.at("Type").get<std::string>();
+        if (item.contains("Valence")) site.valence = item["Valence"].get<std::size_t>();
+        if (item.contains("LinkBend"))
+        {
+          const auto &bend = item["LinkBend"];
+          if (!bend.is_array() || bend.size() != 2)
+          {
+            throw std::runtime_error("'LinkBend' must be [\"POTENTIAL\", [parameters...]]");
+          }
+          std::string bendName = bend[0].get<std::string>();
+          std::ranges::transform(bendName, bendName.begin(), [](unsigned char c) { return std::toupper(c); });
+          if (!BendPotential::definitionForString.contains(bendName))
+          {
+            throw std::runtime_error(std::format("unknown bend potential '{}'", bend[0].get<std::string>()));
+          }
+          site.linkBend = BendPotential({0, 1, 2}, BendPotential::definitionForString.at(bendName),
+                                        bend[1].get<std::vector<double>>());
+        }
+      }
+      else
+      {
+        throw std::runtime_error("expected an array or an object");
+      }
+    }
+    catch (std::exception const &e)
+    {
+      throw std::runtime_error(
+          std::format("[Component reader]: error in 'ReactiveSites' entry {}: {}\n", item.dump(), e.what()));
+    }
+
+    if (site.atom >= definedAtoms.size())
+    {
+      throw std::runtime_error(
+          std::format("[Component reader]: 'ReactiveSites' entry {}: atom index {} out of range (molecule has {} "
+                      "atoms)\n",
+                      item.dump(), site.atom, definedAtoms.size()));
+    }
+    if (site.valence == 0)
+    {
+      throw std::runtime_error(
+          std::format("[Component reader]: 'ReactiveSites' entry {}: the valence must be at least 1\n", item.dump()));
+    }
+    if (std::ranges::any_of(sites, [&](const ReactiveSite &other) { return other.atom == site.atom; }))
+    {
+      throw std::runtime_error(std::format(
+          "[Component reader]: 'ReactiveSites' entry {}: atom {} is listed twice\n", item.dump(), site.atom));
+    }
+    sites.push_back(site);
+  }
+  return sites;
+}
+
+std::vector<ReactiveGroup> Component::readReactiveGroups(
+    const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data) const
+{
+  std::vector<ReactiveGroup> groups{};
+  if (parsed_data.contains("PolymerizationSites"))
+  {
+    throw std::runtime_error(
+        "[Component reader]: 'PolymerizationSites' is no longer read; declare the groups with 'ReactiveGroups' "
+        "({\"Type\" : \"name\", \"State\" : \"monomer\", \"Atoms\" : {\"role\" : index, ...}}) and the "
+        "chemistry with the 'Reactions' of the 'Polymerization' block\n");
+  }
+  if (!parsed_data.contains("ReactiveGroups")) return groups;
+
+  const auto &list = parsed_data["ReactiveGroups"];
+  if (!list.is_array())
+  {
+    throw std::runtime_error(
+        std::format("[Component reader]: 'ReactiveGroups' must be an array of objects, got {}\n", list.dump()));
+  }
+
+  for (const auto &item : list)
+  {
+    ReactiveGroup group{};
+    try
+    {
+      if (!item.is_object()) throw std::runtime_error("expected an object");
+      group.type = item.at("Type").get<std::string>();
+      if (item.contains("State")) group.initialState = item["State"].get<std::string>();
+      const auto &roleAtoms = item.at("Atoms");
+      if (!roleAtoms.is_object() || roleAtoms.empty()) throw std::runtime_error("'Atoms' must be a non-empty object {role : index}");
+      for (const auto &[role, index] : roleAtoms.items())
+      {
+        if (!index.is_number_unsigned()) throw std::runtime_error(std::format("the atom of role '{}' must be an index", role));
+        group.atoms.emplace_back(role, index.get<std::size_t>());
+      }
+    }
+    catch (std::exception const &e)
+    {
+      throw std::runtime_error(
+          std::format("[Component reader]: error in 'ReactiveGroups' entry {}: {}\n", item.dump(), e.what()));
+    }
+
+    if (group.type.empty() || group.initialState.empty())
+    {
+      throw std::runtime_error(std::format(
+          "[Component reader]: 'ReactiveGroups' entry {}: 'Type' and 'State' must be non-empty names\n", item.dump()));
+    }
+    for (std::size_t i = 0; i < group.atoms.size(); ++i)
+    {
+      const auto &[role, atom] = group.atoms[i];
+      if (atom >= definedAtoms.size())
+      {
+        throw std::runtime_error(std::format(
+            "[Component reader]: 'ReactiveGroups' entry {}: atom index {} of role '{}' out of range (molecule has {} "
+            "atoms)\n",
+            item.dump(), atom, role, definedAtoms.size()));
+      }
+      for (std::size_t j = 0; j < i; ++j)
+      {
+        if (group.atoms[j].first == role)
+        {
+          throw std::runtime_error(std::format(
+              "[Component reader]: 'ReactiveGroups' entry {}: the role '{}' is listed twice\n", item.dump(), role));
+        }
+        if (group.atoms[j].second == atom)
+        {
+          throw std::runtime_error(std::format(
+              "[Component reader]: 'ReactiveGroups' entry {}: atom {} is listed twice\n", item.dump(), atom));
+        }
+      }
+      if (std::ranges::any_of(groups, [&](const ReactiveGroup &other) { return other.contains(atom); }))
+      {
+        throw std::runtime_error(std::format(
+            "[Component reader]: 'ReactiveGroups' entry {}: atom {} is shared with another group\n", item.dump(), atom));
+      }
+    }
+    groups.push_back(std::move(group));
+  }
+  return groups;
 }
 
 std::vector<std::vector<std::size_t>> Component::readPartialReinsertionFixedAtoms(
@@ -1978,15 +3752,39 @@ std::vector<std::vector<std::size_t>> Component::readPartialReinsertionFixedAtom
     }
   }
 
+  // A fixed set need not be connected: fixed atoms on both sides of a regrown part make it a
+  // fixed-endpoint regrowth (the interior segment is grown from one side and closed onto the other,
+  // see cbmc_bridge_closure). It must be a proper, non-empty set of valid atoms that leaves something
+  // to regrow; whether the regrown part can be grown (no rigid body or ring closed onto a second
+  // fixed atom, no bead bonded to three fixed atoms) is decided when its growth plan is built below.
   for (const std::vector<std::size_t> &config_move : config_moves)
   {
-    if (!connectivityTable.checkIsConnectedSubgraph(config_move))
+    std::stringstream result{};
+    std::copy(config_move.begin(), config_move.end(), std::ostream_iterator<std::size_t>(result, " "));
+
+    if (config_move.empty())
     {
-      std::stringstream result{};
-      std::copy(config_move.begin(), config_move.end(), 
-                  std::ostream_iterator<std::size_t>(result, " "));
+      throw std::runtime_error("Error in defined partial reinsertion (an empty fixed set)\n");
+    }
+    for (std::size_t atom : config_move)
+    {
+      if (atom >= connectivityTable.numberOfBeads)
+      {
+        throw std::runtime_error(std::format(
+            "Error in defined partial reinsertion ({}): atom index {} out of range (molecule has {} atoms)\n",
+            result.str(), atom, connectivityTable.numberOfBeads));
+      }
+    }
+    if (std::set<std::size_t>(config_move.begin(), config_move.end()).size() != config_move.size())
+    {
       throw std::runtime_error(
-          std::format("Error in defined partial reinsertion ({} is not connected)\n", result.str()));
+          std::format("Error in defined partial reinsertion ({}): an atom is listed twice\n", result.str()));
+    }
+    if (config_move.size() >= connectivityTable.numberOfBeads)
+    {
+      throw std::runtime_error(
+          std::format("Error in defined partial reinsertion ({}): every atom is fixed, nothing to regrow\n",
+                      result.str()));
     }
   }
 
@@ -2070,6 +3868,21 @@ std::vector<ChiralCenter> Component::readChiralCenters(const nlohmann::basic_jso
           "[Component reader]: the four atom indices of a chiral center must be distinct ({})\n", item.dump()));
     }
 
+    // A centre is a tetrahedral atom with three of its bonded neighbours: the CBMC growth decides a centre's
+    // parity at the step that places its neighbours around it, and the moves that rotate a part of the molecule
+    // rigidly about a bond (the pivots) move such a centre as a whole or not at all. A quadruple that reaches
+    // past the bonded neighbours would be enforced by neither.
+    for (std::size_t k = 1; k != 4; ++k)
+    {
+      if (!connectivityTable[ids[0], ids[k]])
+      {
+        throw std::runtime_error(std::format(
+            "[Component reader]: chiral center ({}): atom {} is not bonded to the center atom {}; a chiral center is "
+            "a tetrahedral atom with three of its bonded neighbors\n",
+            item.dump(), ids[k], ids[0]));
+      }
+    }
+
     // The handedness follows from the reference geometry: the signed volume of the tetrahedron
     // spanned by the three neighbors relative to the center. A (near-)planar center carries no
     // handedness and cannot be preserved during growth.
@@ -2105,6 +3918,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Compon
   archive << c.filename;
 
   archive << c.blockingPockets;
+  archive << c.automaticBlockingPockets;
 
   archive << c.rigid;
   archive << c.translationalDegreesOfFreedom;
@@ -2119,15 +3933,32 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Compon
 
   archive << c.totalMass;
   archive << c.fugacityCoefficient;
+  archive << c.fugacityCoefficientGiven;
+  archive << c.chemicalPotential;
+  archive << c.lnPartitionFunctionSpecies;
+  archive << c.lnPartitionFunctionFromJANAF;
   archive << c.amountOfExcessMolecules;
   archive << c.bulkFluidDensity;
   archive << c.compressibility;
 
   archive << c.idealGasRosenbluthWeight;
   archive << c.idealGasEnergy;
+  archive << c.crossSection;
+  archive << c.liquidVolume;
+  archive << c.saturationPressure;
 
   archive << c.netCharge;
   archive << c.startingBead;
+  archive << c.pivotRandomizationFraction;
+  archive << c.pivotCBMCNumberOfTrialAngles;
+  archive << c.pivotCBMCRandomizationFraction;
+  archive << c.numberOfTrialMolecules;
+  archive << c.crankshaftRandomizationFraction;
+  archive << c.crankshaftMaxSegmentSize;
+  archive << c.concertedRotationRandomizationFraction;
+  archive << c.beadFlipRandomizationFraction;
+  archive << c.repeatUnits;
+  archive << c.endToEndAtoms;
   archive << c.definedAtoms;
 
   archive << c.inertiaVector;
@@ -2137,10 +3968,13 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Compon
 
   archive << c.connectivityTable;
   archive << c.intraMolecularPotentials;
+  archive << c.intra14VanDerWaalsScaling;
+  archive << c.intra14ChargeChargeScaling;
   archive << c.fragmentGraph;
   archive << c.partialReinsertionFixedAtoms;
   archive << c.identityChanges;
   archive << c.gibbsIdentityChanges;
+  archive << c.identitySwitches;
 
   archive << c.initialNumberOfMolecules;
 
@@ -2154,7 +3988,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Compon
   archive << c.mc_moves_statistics;
   archive << c.mc_moves_cputime;
 
-  archive << c.cbmc_moves_statistics;
+  archive << c.cbmcMoveStatistics;
 
   archive << c.averageRosenbluthWeights;
   archive << c.averageGibbsRosenbluthWeights;
@@ -2175,6 +4009,15 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Compon
   archive << c.lambdaGroupSwap;
   archive << c.lambdaGroupSwapCB;
 
+  archive << c.reactiveSites;
+  archive << c.reactiveGroups;
+  archive << c.pseudoAtomMasses;  // version 2
+
+  archive << c.moleculePropertiesSettings;
+  archive << c.moleculeShapeSettings;
+  archive << c.moleculeBackboneSettings;
+  archive << c.endToEndACFSettings;
+
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 #endif
@@ -2186,9 +4029,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  // The version-5 layout is incompatible with older archives (scratch/duplicated fields were
-  // dropped), so a mismatched version cannot be read field-by-field and must be rejected outright.
-  if (versionNumber != c.versionNumber)
+  if (versionNumber > c.versionNumber)
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format(
@@ -2203,6 +4044,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
   archive >> c.filename;
 
   archive >> c.blockingPockets;
+  archive >> c.automaticBlockingPockets;
 
   archive >> c.rigid;
   archive >> c.translationalDegreesOfFreedom;
@@ -2217,15 +4059,32 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
 
   archive >> c.totalMass;
   archive >> c.fugacityCoefficient;
+  archive >> c.fugacityCoefficientGiven;
+  archive >> c.chemicalPotential;
+  archive >> c.lnPartitionFunctionSpecies;
+  archive >> c.lnPartitionFunctionFromJANAF;
   archive >> c.amountOfExcessMolecules;
   archive >> c.bulkFluidDensity;
   archive >> c.compressibility;
 
   archive >> c.idealGasRosenbluthWeight;
   archive >> c.idealGasEnergy;
+  archive >> c.crossSection;
+  archive >> c.liquidVolume;
+  archive >> c.saturationPressure;
 
   archive >> c.netCharge;
   archive >> c.startingBead;
+  archive >> c.pivotRandomizationFraction;
+  archive >> c.pivotCBMCNumberOfTrialAngles;
+  archive >> c.pivotCBMCRandomizationFraction;
+  archive >> c.numberOfTrialMolecules;
+  archive >> c.crankshaftRandomizationFraction;
+  archive >> c.crankshaftMaxSegmentSize;
+  archive >> c.concertedRotationRandomizationFraction;
+  archive >> c.beadFlipRandomizationFraction;
+  archive >> c.repeatUnits;
+  archive >> c.endToEndAtoms;
   archive >> c.definedAtoms;
 
   archive >> c.inertiaVector;
@@ -2235,10 +4094,13 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
 
   archive >> c.connectivityTable;
   archive >> c.intraMolecularPotentials;
+  archive >> c.intra14VanDerWaalsScaling;
+  archive >> c.intra14ChargeChargeScaling;
   archive >> c.fragmentGraph;
   archive >> c.partialReinsertionFixedAtoms;
   archive >> c.identityChanges;
   archive >> c.gibbsIdentityChanges;
+  archive >> c.identitySwitches;
 
   archive >> c.initialNumberOfMolecules;
 
@@ -2252,7 +4114,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
   archive >> c.mc_moves_statistics;
   archive >> c.mc_moves_cputime;
 
-  archive >> c.cbmc_moves_statistics;
+  archive >> c.cbmcMoveStatistics;
 
   archive >> c.averageRosenbluthWeights;
   archive >> c.averageGibbsRosenbluthWeights;
@@ -2272,6 +4134,23 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
 
   archive >> c.lambdaGroupSwap;
   archive >> c.lambdaGroupSwapCB;
+
+  archive >> c.reactiveSites;
+  archive >> c.reactiveGroups;
+  if (versionNumber >= 2)
+  {
+    archive >> c.pseudoAtomMasses;
+  }
+  else
+  {
+    // a version-1 restart: the table is unknown, 'atomMass' falls back to the defined bead masses
+    c.pseudoAtomMasses.clear();
+  }
+
+  archive >> c.moleculePropertiesSettings;
+  archive >> c.moleculeShapeSettings;
+  archive >> c.moleculeBackboneSettings;
+  archive >> c.endToEndACFSettings;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
@@ -2296,7 +4175,7 @@ Component Component::makeMethane(const ForceField &forceField, std::size_t id)
         std::format("[ReadForceFieldSelfInteractions]: unknown pseudo-atom '{}', please define\n", "CH4"));
   }
 
-  return Component(forceField, "methane", 190.564, 45599200, 0.01142, 
+  return Component(forceField, "methane", 190.564, 4599200, 0.01142, 
                    {Atom({0, 0, 0}, 0.0, 1.0, 0, static_cast<std::uint16_t>(type_ch4.value()), static_cast<std::uint8_t>(id), false, false)},
                    {}, {}, 5, 21);
 }
@@ -2326,6 +4205,60 @@ Component Component::makeCO2(const ForceField &forceField, std::size_t id, bool 
        Atom({0, 0,  0.000},  qC, 1.0, 0, static_cast<std::uint16_t>(type_c_co2.value()), static_cast<std::uint8_t>(id), false, false),
        Atom({0, 0, -1.149},  qO, 1.0, 0, static_cast<std::uint16_t>(type_o_co2.value()), static_cast<std::uint8_t>(id), false, false)},
       {}, {}, 5, 21);
+}
+
+Component Component::makeN2(const ForceField &forceField, std::size_t id, bool useCharges)
+{
+  std::optional<std::size_t> type_n_n2 = forceField.findPseudoAtom("N_n2");
+  if (!type_n_n2.has_value())
+  {
+    throw std::runtime_error(
+        std::format("[ReadForceFieldSelfInteractions]: unknown pseudo-atom '{}', please define\n", "N_n2"));
+  }
+
+  std::optional<std::size_t> type_n_com = forceField.findPseudoAtom("N_com");
+  if (!type_n_com.has_value())
+  {
+    throw std::runtime_error(
+        std::format("[ReadForceFieldSelfInteractions]: unknown pseudo-atom '{}', please define\n", "N_com"));
+  }
+
+  const double qN = useCharges ? forceField.pseudoAtoms[type_n_n2.value()].charge : 0.0;
+  const double qCom = useCharges ? forceField.pseudoAtoms[type_n_com.value()].charge : 0.0;
+
+  Component component(
+      forceField, "N2", 126.192, 3395800.0, 0.0372,
+      {Atom({0, 0,  0.55}, qN, 1.0, 0, static_cast<std::uint16_t>(type_n_n2.value()), static_cast<std::uint8_t>(id), false, false),
+       Atom({0, 0,  0.00}, qCom, 1.0, 0, static_cast<std::uint16_t>(type_n_com.value()), static_cast<std::uint8_t>(id), false, false),
+       Atom({0, 0, -0.55}, qN, 1.0, 0, static_cast<std::uint16_t>(type_n_n2.value()), static_cast<std::uint8_t>(id), false, false)},
+      {}, {}, 5, 21);
+  component.crossSection = 16.2;
+  component.liquidVolume = 57.7;
+  component.saturationPressure = 101325.0;
+  return component;
+}
+
+Component Component::makeSphericalProbe(const ForceField &forceField, std::size_t id, std::string_view typeName)
+{
+  const std::string name(typeName);
+  std::optional<std::size_t> type = forceField.findPseudoAtom(name);
+  if (!type.has_value())
+  {
+    throw std::runtime_error(
+        std::format("[ReadForceFieldSelfInteractions]: unknown pseudo-atom '{}', please define\n", name));
+  }
+
+  Component component(
+      forceField, name, 126.192, 3395800.0, 0.0372,
+      {Atom({0, 0, 0}, 0.0, 1.0, 0, static_cast<std::uint16_t>(type.value()), static_cast<std::uint8_t>(id), false,
+            false)},
+      {}, {}, 5, 21);
+  if (!(component.totalMass > 0.0))
+  {
+    component.totalMass = 28.0134;
+    if (!component.definedAtoms.empty()) component.definedAtoms.front().second = 28.0134;
+  }
+  return component;
 }
 
 Component Component::makeWater(const ForceField &forceField, std::size_t id, bool useCharges)

@@ -112,7 +112,13 @@ RunningEnergy Interactions::computeFrameworkMoleculeHessian(
   const bool useCharge = forceField.useCharge;
   const double cutOffFrameworkVDWSquared = forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW;
   const double cutOffChargeSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
-  const bool flexibleFramework = !mixed && layout.numberOfFrameworkAtoms() == frameworkAtoms.size();
+  // Flexible when the framework atoms have coordinates of their own in the layout, and not when the layout merely
+  // counts them: the driver hands over the count of a rigid framework too, whose atoms have none, and every
+  // host-guest pair was then sent to the flexible scatter, which found no framework coordinate and dropped it.
+  // The minimizer stepped a rigid framework's guests on a Hessian without their host.
+  const bool flexibleFramework = !mixed && !frameworkAtoms.empty() &&
+                                 layout.numberOfFrameworkAtoms() == frameworkAtoms.size() &&
+                                 layout.frameworkAtomDof(0, MinimizationDofAxis::X).has_value();
 
   for (std::span<const Atom>::iterator it1 = moleculeAtoms.begin(); it1 != moleculeAtoms.end(); ++it1)
   {
@@ -137,7 +143,9 @@ RunningEnergy Interactions::computeFrameworkMoleculeHessian(
           moleculeDynamics[static_cast<std::size_t>(it1 - moleculeAtoms.begin())].gradient +=
               factors.firstDerivativeFactor * dr;
         }
-        if (frameworkDynamics.size() == frameworkAtoms.size())
+        // a lab-fixed atom of a mixed framework carries no gradient, as in the gradient routines
+        if (frameworkDynamics.size() == frameworkAtoms.size() &&
+            !(framework != nullptr && framework->isFixedAtom(frameworkAtom)))
         {
           frameworkDynamics[frameworkAtom].gradient -= factors.firstDerivativeFactor * dr;
         }
@@ -175,6 +183,17 @@ RunningEnergy Interactions::computeFrameworkMoleculeHessian(
           Minimization::scatterSitePositionStrainIsotropic(hessian, layout, rigidCache, moleculeIndex, localAtom, rigid,
                                                            1.0, factors.firstDerivativeFactor,
                                                            factors.secondDerivativeFactor, dr, drStrainDerivative);
+          if (flexibleFramework)
+          {
+            // the framework atom is the partner site (gradient -f1 dr) and has no rigid offset
+            const double3 positionStrain = factors.firstDerivativeFactor * (dr + drStrainDerivative) +
+                                           (factors.secondDerivativeFactor * double3::dot(dr, drStrainDerivative)) * dr;
+            const std::size_t frameworkBase = *layout.frameworkAtomDof(frameworkAtom, MinimizationDofAxis::X);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+              hessian.addPositionStrain(frameworkBase + axis, 0, -(&positionStrain.x)[axis]);
+            }
+          }
           Minimization::scatterAtomicStrainStrainIsotropic(hessian, factors.firstDerivativeFactor,
                                                            factors.secondDerivativeFactor, dr, it1->position, comA,
                                                            it2->position, it2->position, rigid, false);

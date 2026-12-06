@@ -4,6 +4,8 @@ module integrators_update;
 
 import std;
 
+import ewald_structure_factor;
+
 import molecule;
 import double3;
 import atom;
@@ -26,6 +28,53 @@ import randomnumbers;
 import units;
 import interpolation_energy_grid;
 import framework;
+import cross_links;
+import interactions_cross_link;
+import polymer_links;
+import interactions_polymer_link;
+
+// molecule.velocity / centerOfMassPosition are what VACF and MSD read. Rigid molecules integrate
+// those fields directly. Semi-flexible and flexible molecules integrate groups and atoms; the
+// molecule record has to be the mass-weighted centre of mass of those degrees of freedom.
+void Integrators::syncNonRigidMoleculeCenterOfMass(Molecule& molecule, std::span<const Atom> atoms,
+                                                   std::span<const AtomDynamics> dynamics, const Component& component,
+                                                   std::span<const GroupState> groupData, std::size_t groupIndex)
+{
+  if (component.rigid) return;
+
+  double3 com{};
+  double3 momentum{};
+  if (component.isSemiFlexible() && !groupData.empty())
+  {
+    std::size_t rigidRank{};
+    for (const Fragment& group : component.fragmentGraph.fragments)
+    {
+      if (!group.isRigidBody()) continue;
+      const GroupState& state = groupData[groupIndex + rigidRank];
+      com += group.mass * state.centerOfMassPosition;
+      momentum += group.mass * state.velocity;
+      ++rigidRank;
+    }
+    for (std::size_t i = 0; i != atoms.size(); ++i)
+    {
+      if (component.rigidFragmentContaining(i).has_value()) continue;
+      const double mass = component.atomMass(i, atoms[i]);
+      com += mass * atoms[i].position;
+      momentum += mass * dynamics[i].velocity;
+    }
+  }
+  else
+  {
+    for (std::size_t i = 0; i != atoms.size(); ++i)
+    {
+      const double mass = component.atomMass(i, atoms[i]);
+      com += mass * atoms[i].position;
+      momentum += mass * dynamics[i].velocity;
+    }
+  }
+  molecule.centerOfMassPosition = com * molecule.invMass;
+  molecule.velocity = momentum * molecule.invMass;
+}
 
 void Integrators::scaleVelocities(std::span<Molecule> moleculeData, std::span<Atom> moleculeAtomPositions,
                                   std::span<AtomDynamics> moleculeDynamics, const std::vector<Component>& components,
@@ -133,6 +182,7 @@ void Integrators::removeCenterOfMassVelocityDrift(std::span<Molecule> moleculeDa
       if (component.isSemiFlexible())
       {
         std::span<const AtomDynamics> span = std::span(&moleculeDynamics[index], molecule.numberOfAtoms);
+        std::span<const Atom> atoms = std::span(&moleculeAtomPositions[index], molecule.numberOfAtoms);
         std::size_t rigidRank{};
         for (const Fragment& group : component.fragmentGraph.fragments)
         {
@@ -148,7 +198,7 @@ void Integrators::removeCenterOfMassVelocityDrift(std::span<Molecule> moleculeDa
         {
           if (!component.rigidFragmentContaining(i).has_value())
           {
-            double mass = component.definedAtoms[i].second;
+            double mass = component.atomMass(i, atoms[i]);
             totalMass += mass;
             totalMomentum += mass * span[i].velocity;
           }
@@ -180,7 +230,7 @@ void Integrators::removeCenterOfMassVelocityDrift(std::span<Molecule> moleculeDa
         totalMomentum += mass * frameworkDynamics[i].velocity;
       }
     }
-    totalVelocity = totalMomentum / totalMass;
+    totalVelocity = totalMass > 0.0 ? totalMomentum / totalMass : double3{};
   }
   else
   {
@@ -283,6 +333,7 @@ void Integrators::updatePositions(std::span<Molecule> moleculeData, std::span<At
           span[i].position += dt * spanDynamics[i].velocity;
         }
       }
+      syncNonRigidMoleculeCenterOfMass(molecule, span, spanDynamics, component, groupData, groupIndex);
       groupIndex += component.numberOfRigidFragments();
       index += molecule.numberOfAtoms;
       continue;
@@ -299,6 +350,7 @@ void Integrators::updatePositions(std::span<Molecule> moleculeData, std::span<At
       {
         span[i].position += dt * spanDynamics[i].velocity;
       }
+      syncNonRigidMoleculeCenterOfMass(molecule, span, spanDynamics, component, {}, 0);
     }
     index += molecule.numberOfAtoms;
   }
@@ -355,14 +407,16 @@ void Integrators::updateVelocities(std::span<Molecule> moleculeData, std::span<A
         }
       }
       std::span<AtomDynamics> span = std::span(&moleculeDynamics[index], molecule.numberOfAtoms);
+      std::span<const Atom> atoms = std::span(&moleculeAtomPositions[index], molecule.numberOfAtoms);
       for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
       {
         if (!component.rigidFragmentContaining(i).has_value())
         {
-          double mass = component.definedAtoms[i].second;
+          double mass = component.atomMass(i, atoms[i]);
           span[i].velocity -= 0.5 * dt * span[i].gradient / mass;
         }
       }
+      syncNonRigidMoleculeCenterOfMass(molecule, atoms, span, component, groupData, groupIndex);
       groupIndex += component.numberOfRigidFragments();
       index += molecule.numberOfAtoms;
       continue;
@@ -375,11 +429,13 @@ void Integrators::updateVelocities(std::span<Molecule> moleculeData, std::span<A
     if (!component.rigid)
     {
       std::span<AtomDynamics> span = std::span(&moleculeDynamics[index], molecule.numberOfAtoms);
+      std::span<const Atom> atoms = std::span(&moleculeAtomPositions[index], molecule.numberOfAtoms);
       for (std::size_t i = 0; i != span.size(); i++)
       {
-        double mass = component.definedAtoms[i].second;
+        double mass = component.atomMass(i, atoms[i]);
         span[i].velocity -= 0.5 * dt * span[i].gradient / mass;
       }
+      syncNonRigidMoleculeCenterOfMass(molecule, atoms, span, component, {}, 0);
     }
     index += molecule.numberOfAtoms;
   }
@@ -410,6 +466,7 @@ void Integrators::updateVelocities(std::span<Molecule> moleculeData, std::span<A
 }
 
 void Integrators::initializeMoleculeVelocity(RandomNumber& random, Molecule& molecule,
+                                             std::span<const Atom> moleculeAtoms,
                                              std::span<AtomDynamics> moleculeDynamics, const Component& component,
                                              double temperature)
 {
@@ -435,12 +492,12 @@ void Integrators::initializeMoleculeVelocity(RandomNumber& random, Molecule& mol
   }
   else
   {
-    if (moleculeDynamics.size() != molecule.numberOfAtoms)
+    if (moleculeDynamics.size() != molecule.numberOfAtoms || moleculeAtoms.size() != molecule.numberOfAtoms)
       throw std::runtime_error("Flexible-molecule dynamics span has the wrong size");
     double3 momentum{};
     for (std::size_t i = 0; i != moleculeDynamics.size(); i++)
     {
-      const double mass = component.definedAtoms[i].second;
+      const double mass = component.atomMass(i, moleculeAtoms[i]);
       moleculeDynamics[i].velocity =
           double3(random.Gaussian(), random.Gaussian(), random.Gaussian()) * std::sqrt(Units::KB * temperature / mass);
       momentum += mass * moleculeDynamics[i].velocity;
@@ -495,9 +552,8 @@ void Integrators::initializeFrameworkGroupVelocity(RandomNumber& random, GroupSt
 }
 
 void Integrators::initializeVelocities(RandomNumber& random, std::span<Molecule> moleculeData,
-                                       [[maybe_unused]] std::span<Atom> moleculeAtomPositions,
-                                       std::span<AtomDynamics> moleculeDynamics,
-                                       const std::vector<Component> components, double temperature,
+                                       std::span<Atom> moleculeAtomPositions, std::span<AtomDynamics> moleculeDynamics,
+                                       const std::vector<Component>& components, double temperature,
                                        const std::optional<Framework>& framework,
                                        std::span<const Atom> frameworkAtomPositions,
                                        std::span<AtomDynamics> frameworkDynamics, const ForceField* forceField,
@@ -509,6 +565,7 @@ void Integrators::initializeVelocities(RandomNumber& random, std::span<Molecule>
   {
     const Component& component = components[molecule.componentId];
     std::span<AtomDynamics> dynamics = moleculeDynamics.subspan(index, molecule.numberOfAtoms);
+    std::span<const Atom> atoms = moleculeAtomPositions.subspan(index, molecule.numberOfAtoms);
 
     if (component.isSemiFlexible())
     {
@@ -530,16 +587,17 @@ void Integrators::initializeVelocities(RandomNumber& random, std::span<Molecule>
           dynamics[i].velocity = double3(0.0, 0.0, 0.0);
           continue;
         }
-        double mass = component.definedAtoms[i].second;
+        double mass = component.atomMass(i, atoms[i]);
         dynamics[i].velocity =
             double3(random.Gaussian(), random.Gaussian(), random.Gaussian()) * std::sqrt(Units::KB * temperature / mass);
       }
+      syncNonRigidMoleculeCenterOfMass(molecule, atoms, dynamics, component, groupData, groupIndex);
       groupIndex += component.numberOfRigidFragments();
       index += molecule.numberOfAtoms;
       continue;
     }
 
-    initializeMoleculeVelocity(random, molecule, dynamics, component, temperature);
+    initializeMoleculeVelocity(random, molecule, atoms, dynamics, component, temperature);
     index += molecule.numberOfAtoms;
   }
   if (framework && framework->hasMobileAtoms())
@@ -570,7 +628,7 @@ void Integrators::initializeVelocities(RandomNumber& random, std::span<Molecule>
 }
 
 void Integrators::createCartesianPositions(std::span<Molecule> moleculeData,
-                                           std::span<Atom> moleculeAtomPositions, std::vector<Component> components,
+                                           std::span<Atom> moleculeAtomPositions, const std::vector<Component>& components,
                                            std::span<const GroupState> groupData,
                                            const std::optional<Framework>& framework,
                                            std::span<Atom> frameworkAtomPositions,
@@ -606,7 +664,7 @@ void Integrators::createCartesianPositions(std::span<Molecule> moleculeData,
       double3 com{};
       for (std::size_t i = 0; i != span.size(); i++)
       {
-        com += component.definedAtoms[i].second * span[i].position;
+        com += component.atomMass(i, span[i]) * span[i].position;
       }
       molecule.centerOfMassPosition = com * molecule.invMass;
       groupIndex += component.numberOfRigidFragments();
@@ -631,7 +689,7 @@ void Integrators::createCartesianPositions(std::span<Molecule> moleculeData,
       double3 com{};
       for (std::size_t i = 0; i != span.size(); i++)
       {
-        double mass = component.definedAtoms[i].second;
+        double mass = component.atomMass(i, span[i]);
         com += mass * span[i].position;
       }
       molecule.centerOfMassPosition = com * molecule.invMass;
@@ -652,7 +710,7 @@ void Integrators::createCartesianPositions(std::span<Molecule> moleculeData,
   integratorsCPUTime.createCartesianPositions += end - begin;
 }
 
-void Integrators::noSquishFreeRotorOrderTwo(std::span<Molecule> moleculeData, const std::vector<Component> components,
+void Integrators::noSquishFreeRotorOrderTwo(std::span<Molecule> moleculeData, const std::vector<Component>& components,
                                             double dt, std::span<GroupState> groupData,
                                             const std::optional<Framework>& framework,
                                             std::span<GroupState> frameworkGroupData)
@@ -711,7 +769,7 @@ void Integrators::noSquishFreeRotorOrderTwo(std::span<Molecule> moleculeData, co
 void Integrators::updateCenterOfMassAndQuaternionVelocities(std::span<Molecule> moleculeData,
                                                             std::span<Atom> moleculeAtomPositions,
                                                             std::span<const AtomDynamics> moleculeDynamics,
-                                                            std::vector<Component> components,
+                                                            const std::vector<Component>& components,
                                                             [[maybe_unused]] std::span<GroupState> groupData)
 {
   std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
@@ -721,11 +779,12 @@ void Integrators::updateCenterOfMassAndQuaternionVelocities(std::span<Molecule> 
   {
     std::span<Atom> span = std::span(&moleculeAtomPositions[index], molecule.numberOfAtoms);
     std::span<const AtomDynamics> spanDynamics = std::span(&moleculeDynamics[index], molecule.numberOfAtoms);
+    const Component& component = components[molecule.componentId];
 
     double3 com{};
     for (std::size_t i = 0; i != span.size(); i++)
     {
-      double mass = components[molecule.componentId].definedAtoms[i].second;
+      double mass = component.atomMass(i, span[i]);
       com += mass * span[i].position;
     }
     com = com * molecule.invMass;
@@ -734,7 +793,7 @@ void Integrators::updateCenterOfMassAndQuaternionVelocities(std::span<Molecule> 
     double3 angularMomentum{};
     for (std::size_t i = 0; i != span.size(); i++)
     {
-      double mass = components[molecule.componentId].definedAtoms[i].second;
+      double mass = component.atomMass(i, span[i]);
       com_velocity += mass * spanDynamics[i].velocity;
 
       double3 dr = span[i].position - com;
@@ -756,7 +815,7 @@ void Integrators::updateCenterOfMassAndQuaternionVelocities(std::span<Molecule> 
 void Integrators::updateCenterOfMassAndQuaternionGradients(std::span<Molecule> moleculeData,
                                                            std::span<Atom> moleculeAtomPositions,
                                                            std::span<const AtomDynamics> moleculeDynamics,
-                                                           std::vector<Component> components,
+                                                           const std::vector<Component>& components,
                                                            std::span<GroupState> groupData,
                                                            const std::optional<Framework>& framework,
                                                            std::span<const AtomDynamics> frameworkDynamics,
@@ -885,14 +944,14 @@ void Integrators::updateCenterOfMassAndQuaternionGradients(std::span<Molecule> m
 RunningEnergy Integrators::updateGradients(
     std::span<const Molecule> moleculeData, std::span<const Atom> moleculeAtomPositions,
     std::span<AtomDynamics> moleculeDynamics, std::span<const Atom> frameworkAtomPositions, const ForceField& forceField,
-    const SimulationBox& simulationBox, const std::vector<Component> components,
+    const SimulationBox& simulationBox, const std::vector<Component>& components,
     std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
     std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>>& trialEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>>& fixedFrameworkStoredEik,
+    EwaldStructureFactor& trialEik,
+    EwaldStructureFactor& fixedFrameworkStoredEik,
     const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
     const std::vector<std::size_t> numberOfMoleculesPerComponent, const std::optional<Framework>& framework,
-    std::span<AtomDynamics> frameworkDynamics)
+    std::span<AtomDynamics> frameworkDynamics, const CrossLinkTable* crossLinks, PolymerLinkTable* polymerLinks)
 {
   std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
 
@@ -939,10 +998,25 @@ RunningEnergy Integrators::updateGradients(
     if (numberOfMoleculesPerComponent[i] > 0)
     {
       std::span<const Molecule> span_molecules = {&moleculeData[molecule_index], numberOfMoleculesPerComponent[i]};
-      internal_energies += Interactions::computeIntraMolecularGradient(
-          components[i].intraMolecularPotentials, span_molecules, moleculeAtomPositions, moleculeDynamics);
+      internal_energies += Interactions::computeIntraMolecularGradient(forceField, simulationBox,
+                                                                       components[i].intraMolecularPotentials,
+                                                                       span_molecules, moleculeAtomPositions,
+                                                                       moleculeDynamics);
     }
     molecule_index += numberOfMoleculesPerComponent[i];
+  }
+  if (crossLinks && !crossLinks->empty())
+  {
+    internal_energies += Interactions::computeCrossLinkGradient(forceField, simulationBox, components,
+                                                                numberOfMoleculesPerComponent, moleculeAtomPositions,
+                                                                moleculeDynamics, *crossLinks);
+  }
+  if (polymerLinks && !polymerLinks->empty())
+  {
+    internal_energies += Interactions::computePolymerLinkGradient(forceField, simulationBox, components,
+                                                                  numberOfMoleculesPerComponent, moleculeAtomPositions,
+                                                                  moleculeDynamics, *polymerLinks, nullptr, nullptr,
+                                                                  true);
   }
 
   std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();

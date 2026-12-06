@@ -51,6 +51,29 @@ export const int chosenConfidenceLevel = int(confidenceLevel::percent_95);
 constexpr double standardNormalDeviate = standardNormalDeviates[numberOfBins - 1][chosenConfidenceLevel];
 
 /**
+ * \brief Two-sided critical value of the Student t-distribution for the chosen confidence level.
+ *
+ * Taken from 'standardNormalDeviates' up to 20 degrees of freedom; beyond the table (more than 21 blocks) from the
+ * Cornish-Fisher expansion of the t quantile around the normal quantile z, which agrees with the tabulated values
+ * to about 1e-4 at 21 degrees of freedom and improves as the number of degrees of freedom grows.
+ */
+export inline double studentTCriticalValue(std::size_t degreesOfFreedom)
+{
+  if (degreesOfFreedom < standardNormalDeviates.size())
+  {
+    return standardNormalDeviates[degreesOfFreedom][chosenConfidenceLevel];
+  }
+  // two-sided normal quantiles for the 80, 90, 95, 98, and 99% confidence levels
+  constexpr std::array<double, 5> normalQuantiles{1.2815515655446004, 1.6448536269514722, 1.959963984540054,
+                                                  2.3263478740408408, 2.5758293035489004};
+  const double z = normalQuantiles[chosenConfidenceLevel];
+  const double z2 = z * z;
+  const double nu = static_cast<double>(degreesOfFreedom);
+  return z + z * (z2 + 1.0) / (4.0 * nu) + z * ((5.0 * z2 + 16.0) * z2 + 3.0) / (96.0 * nu * nu) +
+         z * (((3.0 * z2 + 19.0) * z2 + 17.0) * z2 - 15.0) / (384.0 * nu * nu * nu);
+}
+
+/**
  * \brief Component-wise sum of two pairs.
  *
  * Adds the corresponding members of two \c std::pair values. Serves as the reduction operator for
@@ -79,14 +102,21 @@ std::pair<A, B> pairSum(const std::pair<A, B> &lhs, const std::pair<A, B> &rhs)
  */
 export inline std::pair<double, double> meanConfidence(std::vector<double> &data)
 {
+  // No data has no mean, and fewer than three blocks give no error estimate (as in blockErrorEstimate): both are
+  // reported as zero rather than as the 0/0 of the formulas, a not-a-number that the fast-math build cannot test
+  // for and that the JSON writer then printed as a bare 'nan' token.
+  if (data.empty()) return {0.0, 0.0};
   double size = static_cast<double>(data.size());
   double mean = std::accumulate(data.begin(), data.end(), 0.0) / size;
+  if (data.size() < 3) return {mean, 0.0};
   double sumOfSquaresDiff = std::accumulate(data.begin(), data.end(), 0.0,
                                             [mean](double acc, double x) { return acc + (x - mean) * (x - mean); });
 
   double standardError = std::sqrt(sumOfSquaresDiff / (size * (size - 1.0)));
 
-  return {mean, standardError * standardNormalDeviate};
+  // the Student-t value of the blocks actually given (the callers pass the defined blocks only, not always all of
+  // them): the constant of the configured number of blocks overstated or understated the interval otherwise
+  return {mean, standardError * studentTCriticalValue(data.size() - 1)};
 }
 
 /**
@@ -161,7 +191,7 @@ T blockErrorEstimate(const std::vector<T> &blockAverages, const T &average)
     std::size_t degreesOfFreedom = numberOfSamples - 1;
     T standardDeviation = sqrt((1.0 / static_cast<double>(degreesOfFreedom)) * sumOfSquares);
     T standardError = (1.0 / std::sqrt(static_cast<double>(numberOfSamples))) * standardDeviation;
-    double intermediateStandardNormalDeviate = standardNormalDeviates[degreesOfFreedom][chosenConfidenceLevel];
+    double intermediateStandardNormalDeviate = studentTCriticalValue(degreesOfFreedom);
     confidenceIntervalError = intermediateStandardNormalDeviate * standardError;
   }
 
@@ -187,10 +217,11 @@ export template <BlockAverageable T, typename BookKeeping, typename PerBlockAver
 T blockErrorEstimate(const BookKeeping &bookKeeping, const T &average, PerBlockAverage perBlockAverage)
 {
   std::vector<T> blockAverages;
-  double reference = std::max(1.0, bookKeeping.empty() ? 1.0 : bookKeeping.front().second);
+  // the weights of a biased run are at most one: a reference of max(1, first weight) dropped all its blocks
+  const double reference = bookKeeping.empty() ? 0.0 : bookKeeping.front().second;
   for (std::size_t blockIndex = 0; blockIndex != bookKeeping.size(); ++blockIndex)
   {
-    if (bookKeeping[blockIndex].second / reference > 0.5)
+    if (bookKeeping[blockIndex].second > 0.0 && bookKeeping[blockIndex].second > 0.5 * reference)
     {
       blockAverages.push_back(perBlockAverage(blockIndex));
     }
@@ -224,7 +255,7 @@ std::vector<T> blockErrorEstimate(const std::vector<std::vector<T>> &blockAverag
   if (numberOfSamples >= 3)
   {
     std::size_t degreesOfFreedom = numberOfSamples - 1;
-    double intermediateStandardNormalDeviate = standardNormalDeviates[degreesOfFreedom][chosenConfidenceLevel];
+    double intermediateStandardNormalDeviate = studentTCriticalValue(degreesOfFreedom);
     for (std::size_t binIndex = 0; binIndex != average.size(); ++binIndex)
     {
       T sumOfSquares = 0.0 * average[binIndex];
@@ -287,14 +318,20 @@ export struct BlockErrorEstimation
   /**
    * \brief Updates the current sample and bin index.
    *
-   * Sets the current sample index and updates the current bin index if the sample reaches the next bin boundary.
+   * Sets the current sample index and the bin it falls in: the number of bin boundaries at or below it, at most the
+   * last bin. Derived from the sample alone, so a run resumed past a boundary (a restart), boundaries that coincide
+   * (fewer samples than bins) and samples in any order all land in the right bin; stepping to the next boundary only on
+   * equality stranded the bin in all three cases, and could step past the last bin.
    *
    * \param sample The current sample index.
    */
   void setCurrentSample(std::size_t sample)
   {
     currentSample = sample;
-    if (currentSample == nextBin[currentBin]) ++currentBin;
+    if (numberOfBins == 0) return;
+    const std::size_t boundariesPassed =
+        static_cast<std::size_t>(std::upper_bound(nextBin.begin(), nextBin.end(), sample) - nextBin.begin());
+    currentBin = std::min(boundariesPassed, numberOfBins - 1);
   }
 
   bool operator==(BlockErrorEstimation const &) const = default;

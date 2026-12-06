@@ -48,7 +48,7 @@ export struct BendPotential
 
   std::array<std::size_t, 3> identifiers;                        ///< Identifiers of the two particles forming the bend.
   BendType type;                                                 ///< The type of bend potential.
-  std::array<double, maximumNumberOfBendParameters> parameters;  ///< Parameters associated with the bend potential.
+  std::array<double, maximumNumberOfBendParameters> parameters{};  ///< Parameters associated with the bend potential.
 
   /**
    * \brief Default constructor for BendPotential.
@@ -83,7 +83,9 @@ export struct BendPotential
    *
    * A static vector indicating the number of parameters needed for each bend type.
    */
-  static inline std::array<std::size_t, 11> numberOfBendParameters{1, 2, 2, 4, 4, 2, 3, 3, 1, 2, 2};
+  // in the order of BendType: Rigid, Fixed, Harmonic, CoreShell, Quartic, CFF_Quartic, HarmonicCosine, Cosine,
+  // Tafipolsky, MM3, MM3_inplane (the counts the constructor reads)
+  static inline std::array<std::size_t, 11> numberOfBendParameters{1, 1, 2, 2, 4, 4, 2, 3, 1, 2, 2};
 
   /**
    * \brief Mapping of bend type strings to BendType enums.
@@ -104,6 +106,26 @@ export struct BendPotential
       {"MM3_INPLANE", BendType::MM3_inplane}};
 
   double generateBendAngle(RandomNumber &random, double beta) const;
+
+  /**
+   * \brief Multiplies every parameter with units of energy by 'factor'.
+   *
+   * The potential energy is homogeneous of degree one in these parameters, so the energy, its
+   * derivatives and the CBMC sampling of the term are all scaled by the same factor (used by
+   * solute tempering, which scales the intramolecular Hamiltonian of one component).
+   */
+  void scaleEnergy(double factor);
+
+  /**
+   * \brief The log of the solid-angle normalization of the cone direction shaped by this bend.
+   *
+   * Returns log(2 pi Int_0^pi sin(theta) exp(-beta u(theta)) dtheta), the normalization of the
+   * direction density sampled by placing a bead on a cone with the angle from generateBendAngle
+   * and a uniform azimuth; delta-distributed types (Fixed, Rigid) contribute log(2 pi sin
+   * theta_0). Memoized per (type, parameters, beta). Used by CBMC to normalize the
+   * base-conformation sampler density across different growth plans (reptation).
+   */
+  double logBoltzmannConeNormalization(double beta) const;
 
   double calculateEnergy(const double3 &posA, const double3 &posB, const double3 &posc,
                          const std::optional<const double3> &posD) const;

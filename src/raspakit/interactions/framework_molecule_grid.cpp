@@ -27,11 +27,26 @@ import triquintic_derivative_factor;
 import framework;
 import component;
 
-double Interactions::calculateEnergyAtPosition(ForceField::InterpolationGridType interpolationGridType,
+namespace
+{
+// The EwaldReal grid stores the real-space Coulomb term, which is truncated at the Coulomb cutoff;
+// the Lennard-Jones grids are truncated at the framework-molecule VDW cutoff.
+double interpolationGridCutOffSquared(ForceFieldSettings::InterpolationGridType interpolationGridType,
+                                      const ForceField &forceField)
+{
+  if (interpolationGridType == ForceFieldSettings::InterpolationGridType::EwaldReal)
+  {
+    return forceField.cutOffCoulomb * forceField.cutOffCoulomb;
+  }
+  return forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW;
+}
+}  // namespace
+
+double Interactions::calculateEnergyAtPosition(ForceFieldSettings::InterpolationGridType interpolationGridType,
                                                const ForceField &forceField, const SimulationBox &simulationBox,
                                                double3 posA, std::size_t typeA, std::span<const Atom> frameworkAtoms)
 {
-  const double cutOffFrameworkVDWSquared = forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW;
+  const double cutOffSquared = interpolationGridCutOffSquared(interpolationGridType, forceField);
 
   double energy{0.0};
   Potentials::TricubicDerivativeFactor v{};
@@ -46,22 +61,20 @@ double Interactions::calculateEnergyAtPosition(ForceField::InterpolationGridType
     dr = simulationBox.applyPeriodicBoundaryConditions(dr);
     double rr = std::max(0.1, double3::dot(dr, dr));
 
-    if (rr < cutOffFrameworkVDWSquared)
+    if (rr < cutOffSquared)
     {
       switch (interpolationGridType)
       {
-        case ForceField::InterpolationGridType::LennardJones:
+        case ForceFieldSettings::InterpolationGridType::LennardJones:
           v = Potentials::potentialLennardJonesTricubicDerivative(forceField, rr, typeA, typeB);
           break;
-        case ForceField::InterpolationGridType::LennardJonesRepulsion:
-          v = Potentials::potentialLennardJonesRepulsionTricubicDerivative(forceField, rr, cutOffFrameworkVDWSquared,
-                                                                           typeA, typeB);
+        case ForceFieldSettings::InterpolationGridType::LennardJonesRepulsion:
+          v = Potentials::potentialLennardJonesRepulsionTricubicDerivative(forceField, rr, typeA, typeB);
           break;
-        case ForceField::InterpolationGridType::LennardJonesAttraction:
-          v = Potentials::potentialLennardJonesAttractionTricubicDerivative(forceField, rr, cutOffFrameworkVDWSquared,
-                                                                            typeA, typeB);
+        case ForceFieldSettings::InterpolationGridType::LennardJonesAttraction:
+          v = Potentials::potentialLennardJonesAttractionTricubicDerivative(forceField, rr, typeA, typeB);
           break;
-        case ForceField::InterpolationGridType::EwaldReal:
+        case ForceFieldSettings::InterpolationGridType::EwaldReal:
           v = Potentials::potentialRealEwaldTricubicDerivative(forceField, rr, std::sqrt(rr), 1.0, chargeB);
           break;
       }
@@ -75,12 +88,12 @@ double Interactions::calculateEnergyAtPosition(ForceField::InterpolationGridType
 
 std::tuple<double, std::array<double, 3>, std::array<std::array<double, 3>, 3>,
            std::array<std::array<std::array<double, 3>, 3>, 3>>
-Interactions::calculateTricubicDerivativeAtPosition(ForceField::InterpolationGridType interpolationGridType,
+Interactions::calculateTricubicDerivativeAtPosition(ForceFieldSettings::InterpolationGridType interpolationGridType,
                                                     const ForceField &forceField, const SimulationBox &simulationBox,
                                                     double3 posA, std::size_t typeA,
                                                     std::span<const Atom> frameworkAtoms)
 {
-  const double cutOffFrameworkVDWSquared = forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW;
+  const double cutOffSquared = interpolationGridCutOffSquared(interpolationGridType, forceField);
 
   double energy{0.0};
   std::array<double, 3> first_derivative{};
@@ -98,22 +111,20 @@ Interactions::calculateTricubicDerivativeAtPosition(ForceField::InterpolationGri
     dr = simulationBox.applyPeriodicBoundaryConditions(dr);
     double rr = std::max(0.1, double3::dot(dr, dr));
 
-    if (rr < cutOffFrameworkVDWSquared)
+    if (rr < cutOffSquared)
     {
       switch (interpolationGridType)
       {
-        case ForceField::InterpolationGridType::LennardJones:
+        case ForceFieldSettings::InterpolationGridType::LennardJones:
           v = Potentials::potentialLennardJonesTricubicDerivative(forceField, rr, typeA, typeB);
           break;
-        case ForceField::InterpolationGridType::LennardJonesRepulsion:
-          v = Potentials::potentialLennardJonesRepulsionTricubicDerivative(forceField, rr, cutOffFrameworkVDWSquared,
-                                                                           typeA, typeB);
+        case ForceFieldSettings::InterpolationGridType::LennardJonesRepulsion:
+          v = Potentials::potentialLennardJonesRepulsionTricubicDerivative(forceField, rr, typeA, typeB);
           break;
-        case ForceField::InterpolationGridType::LennardJonesAttraction:
-          v = Potentials::potentialLennardJonesAttractionTricubicDerivative(forceField, rr, cutOffFrameworkVDWSquared,
-                                                                            typeA, typeB);
+        case ForceFieldSettings::InterpolationGridType::LennardJonesAttraction:
+          v = Potentials::potentialLennardJonesAttractionTricubicDerivative(forceField, rr, typeA, typeB);
           break;
-        case ForceField::InterpolationGridType::EwaldReal:
+        case ForceFieldSettings::InterpolationGridType::EwaldReal:
           v = Potentials::potentialRealEwaldTricubicDerivative(forceField, rr, std::sqrt(rr), 1.0, chargeB);
           break;
       }
@@ -144,7 +155,7 @@ Interactions::calculateTricubicDerivativeAtPosition(ForceField::InterpolationGri
 }
 
 std::array<double, 8> Interactions::calculateTricubicCartesianAtPosition(
-    ForceField::InterpolationGridType interpolationGridType, const ForceField &forceField,
+    ForceFieldSettings::InterpolationGridType interpolationGridType, const ForceField &forceField,
     const SimulationBox &simulationBox, double3 posA, std::size_t typeA, std::span<const Atom> frameworkAtoms)
 {
   auto [energy, first_derivative, second_derivative, third_derivative, fourth_derivative, firth_derivative,
@@ -166,11 +177,11 @@ std::array<double, 8> Interactions::calculateTricubicCartesianAtPosition(
 }
 
 std::array<double, 8> Interactions::calculateTricubicFractionalAtPosition(
-    ForceField::InterpolationGridType interpolationGridType, const ForceField &forceField,
+    ForceFieldSettings::InterpolationGridType interpolationGridType, const ForceField &forceField,
     const SimulationBox &simulationBox, double3 posA, std::size_t typeA, const SimulationBox &frameworkBox,
     std::span<const Atom> frameworkAtoms)
 {
-  const double cutOffFrameworkVDWSquared = forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW;
+  const double cutOffSquared = interpolationGridCutOffSquared(interpolationGridType, forceField);
   double energy{0.0};
   double first_derivative_x{};
   double first_derivative_y{};
@@ -199,22 +210,20 @@ std::array<double, 8> Interactions::calculateTricubicFractionalAtPosition(
         dr = simulationBox.applyPeriodicBoundaryConditions(dr);
         double rr = std::max(0.1, double3::dot(dr, dr));
 
-        if (rr < cutOffFrameworkVDWSquared)
+        if (rr < cutOffSquared)
         {
           switch (interpolationGridType)
           {
-            case ForceField::InterpolationGridType::LennardJones:
+            case ForceFieldSettings::InterpolationGridType::LennardJones:
               v = Potentials::potentialLennardJonesTricubicDerivative(forceField, rr, typeA, typeB);
               break;
-            case ForceField::InterpolationGridType::LennardJonesRepulsion:
-              v = Potentials::potentialLennardJonesRepulsionTricubicDerivative(forceField, rr,
-                                                                               cutOffFrameworkVDWSquared, typeA, typeB);
+            case ForceFieldSettings::InterpolationGridType::LennardJonesRepulsion:
+              v = Potentials::potentialLennardJonesRepulsionTricubicDerivative(forceField, rr, typeA, typeB);
               break;
-            case ForceField::InterpolationGridType::LennardJonesAttraction:
-              v = Potentials::potentialLennardJonesAttractionTricubicDerivative(
-                  forceField, rr, cutOffFrameworkVDWSquared, typeA, typeB);
+            case ForceFieldSettings::InterpolationGridType::LennardJonesAttraction:
+              v = Potentials::potentialLennardJonesAttractionTricubicDerivative(forceField, rr, typeA, typeB);
               break;
-            case ForceField::InterpolationGridType::EwaldReal:
+            case ForceFieldSettings::InterpolationGridType::EwaldReal:
               v = Potentials::potentialRealEwaldTricubicDerivative(forceField, rr, std::sqrt(rr), 1.0, chargeB);
               break;
           }
@@ -286,12 +295,12 @@ std::tuple<double, std::array<double, 3>, std::array<std::array<double, 3>, 3>,
            std::array<std::array<std::array<std::array<double, 3>, 3>, 3>, 3>,
            std::array<std::array<std::array<std::array<std::array<double, 3>, 3>, 3>, 3>, 3>,
            std::array<std::array<std::array<std::array<std::array<std::array<double, 3>, 3>, 3>, 3>, 3>, 3>>
-Interactions::calculateTriquinticDerivativeAtPosition(ForceField::InterpolationGridType interpolationGridType,
+Interactions::calculateTriquinticDerivativeAtPosition(ForceFieldSettings::InterpolationGridType interpolationGridType,
                                                       const ForceField &forceField, const SimulationBox &simulationBox,
                                                       double3 posA, std::size_t typeA,
                                                       std::span<const Atom> frameworkAtoms)
 {
-  const double cutOffFrameworkVDWSquared = forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW;
+  const double cutOffSquared = interpolationGridCutOffSquared(interpolationGridType, forceField);
 
   double energy{0.0};
   std::array<double, 3> first_derivative{};
@@ -312,20 +321,20 @@ Interactions::calculateTriquinticDerivativeAtPosition(ForceField::InterpolationG
     dr = simulationBox.applyPeriodicBoundaryConditions(dr);
     double rr = std::max(0.1, double3::dot(dr, dr));
 
-    if (rr < cutOffFrameworkVDWSquared)
+    if (rr < cutOffSquared)
     {
       switch (interpolationGridType)
       {
-        case ForceField::InterpolationGridType::LennardJones:
+        case ForceFieldSettings::InterpolationGridType::LennardJones:
           v = Potentials::potentialLennardJonesTriquinticDerivative(forceField, rr, typeA, typeB);
           break;
-        case ForceField::InterpolationGridType::LennardJonesRepulsion:
-          v = Potentials::potentialLennardJonesTriquinticDerivative(forceField, rr, typeA, typeB);
+        case ForceFieldSettings::InterpolationGridType::LennardJonesRepulsion:
+          v = Potentials::potentialLennardJonesRepulsionTriquinticDerivative(forceField, rr, typeA, typeB);
           break;
-        case ForceField::InterpolationGridType::LennardJonesAttraction:
-          v = Potentials::potentialLennardJonesTriquinticDerivative(forceField, rr, typeA, typeB);
+        case ForceFieldSettings::InterpolationGridType::LennardJonesAttraction:
+          v = Potentials::potentialLennardJonesAttractionTriquinticDerivative(forceField, rr, typeA, typeB);
           break;
-        case ForceField::InterpolationGridType::EwaldReal:
+        case ForceFieldSettings::InterpolationGridType::EwaldReal:
           v = Potentials::potentialRealEwaldTriquinticDerivative(forceField, rr, std::sqrt(rr), 1.0, chargeB);
           break;
       }
@@ -503,7 +512,7 @@ Interactions::calculateTriquinticDerivativeAtPosition(ForceField::InterpolationG
 }
 
 std::array<double, 27> Interactions::calculateTriquinticCartesianAtPosition(
-    ForceField::InterpolationGridType interpolationGridType, const ForceField &forceField,
+    ForceFieldSettings::InterpolationGridType interpolationGridType, const ForceField &forceField,
     const SimulationBox &simulationBox, double3 posA, std::size_t typeA, std::span<const Atom> frameworkAtoms)
 {
   auto [energy, first_derivative, second_derivative, third_derivative, fourth_derivative, fifth_derivative,
@@ -547,11 +556,11 @@ std::array<double, 27> Interactions::calculateTriquinticCartesianAtPosition(
 }
 
 std::array<double, 27> Interactions::calculateTriquinticFractionalAtPosition(
-    ForceField::InterpolationGridType interpolationGridType, const ForceField &forceField,
+    ForceFieldSettings::InterpolationGridType interpolationGridType, const ForceField &forceField,
     const SimulationBox &simulationBox, double3 posA, std::size_t typeA, const SimulationBox &frameworkBox,
     std::span<const Atom> frameworkAtoms)
 {
-  const double cutOffFrameworkVDWSquared = forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW;
+  const double cutOffSquared = interpolationGridCutOffSquared(interpolationGridType, forceField);
   std::array<double, 27> derivatives{};
   double energy_fractional{0.0};
   std::array<double, 3> first_derivative_fractional{};
@@ -577,20 +586,20 @@ std::array<double, 27> Interactions::calculateTriquinticFractionalAtPosition(
         dr = simulationBox.applyPeriodicBoundaryConditions(dr);
         double rr = std::max(0.1, double3::dot(dr, dr));
 
-        if (rr < cutOffFrameworkVDWSquared)
+        if (rr < cutOffSquared)
         {
           switch (interpolationGridType)
           {
-            case ForceField::InterpolationGridType::LennardJones:
+            case ForceFieldSettings::InterpolationGridType::LennardJones:
               v = Potentials::potentialLennardJonesTriquinticDerivative(forceField, rr, typeA, typeB);
               break;
-            case ForceField::InterpolationGridType::LennardJonesRepulsion:
-              v = Potentials::potentialLennardJonesTriquinticDerivative(forceField, rr, typeA, typeB);
+            case ForceFieldSettings::InterpolationGridType::LennardJonesRepulsion:
+              v = Potentials::potentialLennardJonesRepulsionTriquinticDerivative(forceField, rr, typeA, typeB);
               break;
-            case ForceField::InterpolationGridType::LennardJonesAttraction:
-              v = Potentials::potentialLennardJonesTriquinticDerivative(forceField, rr, typeA, typeB);
+            case ForceFieldSettings::InterpolationGridType::LennardJonesAttraction:
+              v = Potentials::potentialLennardJonesAttractionTriquinticDerivative(forceField, rr, typeA, typeB);
               break;
-            case ForceField::InterpolationGridType::EwaldReal:
+            case ForceFieldSettings::InterpolationGridType::EwaldReal:
               v = Potentials::potentialRealEwaldTriquinticDerivative(forceField, rr, std::sqrt(rr), 1.0, chargeB);
               break;
           }
@@ -649,15 +658,15 @@ std::array<double, 27> Interactions::calculateTriquinticFractionalAtPosition(
                              v.fifthDerivativeFactor * dr[0] * dr[0] * dr[2] * dr[2] +
                              v.fifthDerivativeFactor * dr[0] * dr[0] * dr[1] * dr[1] +
                              v.fourthDerivativeFactor * dr[0] * dr[0] + v.fourthDerivativeFactor * dr[1] * dr[1] +
-                             v.fourthDerivativeFactor * dr[2] * dr[2];
+                             v.fourthDerivativeFactor * dr[2] * dr[2] + v.thirdDerivativeFactor;
         }
       }
 
       return {derivatives[0],
 
               derivatives[1] * frameworkCell[0][0],
-              derivatives[2] * frameworkCell[0][0],
-              derivatives[3] * frameworkCell[0][0],
+              derivatives[2] * frameworkCell[1][1],
+              derivatives[3] * frameworkCell[2][2],
 
               derivatives[4] * frameworkCell[0][0] * frameworkCell[0][0],
               derivatives[5] * frameworkCell[0][0] * frameworkCell[1][1],

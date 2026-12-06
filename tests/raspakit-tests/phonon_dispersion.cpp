@@ -663,6 +663,56 @@ TEST(phonon_dispersion, rigid_molecule_dispersion_is_time_reversal_symmetric_and
   }
 }
 
+// A linear rigid molecule has no rotation about its axis. The metric discards it, and it stayed in the dynamical
+// matrix as a branch of zero frequency at every k: a flat band in the dispersion and a peak at zero in the density
+// of states that are no vibration. The dispersion along a path and the density of states leave these branches
+// out; what remains are the other eigenvalues, unchanged.
+TEST(phonon_dispersion, the_discarded_rotations_of_linear_molecules_are_no_bands)
+{
+  System system = makeRigidMoleculeChainSystem();
+
+  const std::array<double3, 2> kPath = {double3(0.3, 0.0, 0.0), double3(0.1, 0.2, 0.4)};
+  const std::vector<PhononModes> all = computePhononDispersion(system, kPath);
+  const std::vector<PhononModes> bands = computePhononDispersion(system, kPath, true);
+  ASSERT_EQ(all.size(), 2u);
+  ASSERT_EQ(bands.size(), 2u);
+  for (std::size_t index = 0; index < 2; ++index)
+  {
+    ASSERT_EQ(all[index].eigenvalues.size(), 18u);
+    ASSERT_EQ(bands[index].eigenvalues.size(), 15u);
+    double scale = 0.0;
+    for (const double value : all[index].eigenvalues) scale = std::max(scale, std::abs(value));
+    ASSERT_GT(scale, 0.0);
+
+    // three eigenvalues of the full matrix are zero, away from Gamma where no acoustic mode is
+    std::vector<double> kept;
+    std::size_t zeros = 0;
+    for (const double value : all[index].eigenvalues)
+    {
+      if (std::abs(value) < 1.0e-9 * scale) ++zeros;
+      else kept.push_back(value);
+    }
+    EXPECT_EQ(zeros, 3u);
+    ASSERT_EQ(kept.size(), 15u);
+    for (std::size_t mode = 0; mode < 15u; ++mode)
+    {
+      EXPECT_NEAR(bands[index].eigenvalues[mode], kept[mode], 1.0e-9 * scale) << "index=" << index << " mode=" << mode;
+    }
+  }
+
+  // the dispersion along a path and the density of states are without them
+  const std::array<PhononPathNode, 2> nodes = {PhononPathNode{double3(0.0, 0.0, 0.0), "G"},
+                                               PhononPathNode{double3(0.5, 0.0, 0.0), "X"}};
+  const PhononDispersionResult dispersion = computePhononDispersionAlongPath(system, nodes, 4);
+  for (const PhononModes& modes : dispersion.modes) EXPECT_EQ(modes.eigenvalues.size(), 15u);
+
+  const PhononDensityOfStates dos = computePhononDensityOfStates(system, int3(3, 1, 1), 400, 2.0);
+  ASSERT_GT(dos.frequency.size(), 1u);
+  double integral = 0.0;
+  for (const double value : dos.dos) integral += value * (dos.frequency[1] - dos.frequency[0]);
+  EXPECT_NEAR(integral, 15.0, 0.05);
+}
+
 TEST(phonon_dispersion, gamma_point_matches_normal_modes_charged_rigid_molecules)
 {
   System system = makeChargedRigidMoleculeChainSystem();
@@ -684,6 +734,42 @@ TEST(phonon_dispersion, gamma_point_matches_normal_modes_charged_rigid_molecules
   for (const double value : modes.eigenvalues) scale = std::max(scale, std::abs(value));
   ASSERT_GT(scale, 0.0);
 
+  for (std::size_t mode = 0; mode < modes.numberOfModes; ++mode)
+  {
+    EXPECT_NEAR(dispersion[0].eigenvalues[mode], modes.eigenvalues[mode], 1e-6 * scale + 1e-10) << "mode=" << mode;
+  }
+}
+
+// A bent, charged rigid molecule: unlike a linear dipole it has three orientational DOFs, and the Ewald exclusion
+// correction of its intramolecular pairs has to cancel exactly in the rigid-body projection.
+TEST(phonon_dispersion, gamma_point_matches_normal_modes_bent_charged_rigid_molecules)
+{
+  ForceField forceField({{"P", false, 16.0, 0.5, 0.0, 8, false}, {"N", false, 16.0, -1.0, 0.0, 8, false}},
+                        {{80.0, 3.0}, {80.0, 3.0}}, ForceField::MixingRule::Lorentz_Berthelot, 4.0, 4.0, 4.0, true,
+                        false, true);
+  const SimulationBox box(9.0, 9.0, 9.0);
+  Component trimer(forceField, "trimer", 48.0, 1.0e6, 0.02,
+                   {Atom({-0.8, 0.0, -0.3}, 0.5, 1.0, 0, 0, 0, false, false),
+                    Atom({0.0, 0.0, 0.3}, -1.0, 1.0, 0, 1, 0, false, false),
+                    Atom({0.8, 0.0, -0.3}, 0.5, 1.0, 0, 0, 0, false, false)},
+                   ConnectivityTable(3), Potentials::IntraMolecularPotentials{}, 0, 0);
+  trimer.rigid = true;
+  System system(forceField, box, false, 300.0, 1e4, 1.0, {}, {trimer}, {}, {3}, 5);
+  const std::array<double3, 3> centersOfMass = {double3(1.5, 4.5, 4.5), double3(4.5, 5.3, 4.0),
+                                                double3(7.5, 3.8, 5.0)};
+  for (std::size_t moleculeIndex = 0; moleculeIndex < 3; ++moleculeIndex)
+  {
+    system.moleculeData[moleculeIndex].centerOfMassPosition = centersOfMass[moleculeIndex];
+    system.moleculeData[moleculeIndex].orientation = simd_quatd(0.0, 0.0, 0.0, 1.0);
+    setRigidMoleculePositions(system, moleculeIndex);
+  }
+
+  const NormalModesResult modes = computeNormalModes(system);
+  const std::vector<PhononModes> dispersion = computePhononDispersion(system, std::array<double3, 1>{double3(0.0, 0.0, 0.0)});
+  ASSERT_EQ(dispersion[0].eigenvalues.size(), modes.numberOfModes);
+  double scale = 0.0;
+  for (const double value : modes.eigenvalues) scale = std::max(scale, std::abs(value));
+  ASSERT_GT(scale, 0.0);
   for (std::size_t mode = 0; mode < modes.numberOfModes; ++mode)
   {
     EXPECT_NEAR(dispersion[0].eigenvalues[mode], modes.eigenvalues[mode], 1e-6 * scale + 1e-10) << "mode=" << mode;
@@ -906,4 +992,156 @@ TEST(phonon_dispersion, gamma_point_with_ewald_matches_normal_modes_charged_flex
   {
     EXPECT_NEAR(dispersion[0].eigenvalues[mode], modes.eigenvalues[mode], 1e-6 * scale + 1e-10) << "mode=" << mode;
   }
+}
+
+
+namespace
+{
+// The ions of 'makeChargedIonSystem' in a cell of 16 Å, repeated 'copies' times along x.
+System makeChargedIonCrystal(std::size_t copies)
+{
+  ForceField forceField({{"P", false, 15.0, 0.8, 0.0, 8, false}, {"N", false, 14.0, -0.4, 0.0, 8, false}},
+                        {{60.0, 3.0}, {40.0, 3.2}}, ForceField::MixingRule::Lorentz_Berthelot, 7.5, 7.5, 7.5, true,
+                        false, true);
+  const double edge = 16.0;
+  const SimulationBox box(edge * static_cast<double>(copies), edge, edge);
+
+  Component cation(forceField, "cation", 100.0, 1e6, 0.2,
+                   {Atom({0.0, 0.0, 0.0}, 0.8, 1.0, 0, 0, 0, false, false)}, ConnectivityTable(1),
+                   Potentials::IntraMolecularPotentials{}, 0, 0);
+  cation.rigid = false;
+  Component anion(forceField, "anion", 100.0, 1e6, 0.2,
+                  {Atom({0.0, 0.0, 0.0}, -0.4, 1.0, 0, 1, 0, false, false)}, ConnectivityTable(1),
+                  Potentials::IntraMolecularPotentials{}, 0, 0);
+  anion.rigid = false;
+
+  System system(forceField, box, false, 300.0, 1e4, 1.0, {}, {cation, anion}, {}, {copies, 2 * copies}, 5);
+  std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+  for (std::size_t copy = 0; copy < copies; ++copy)
+  {
+    const double3 shift(edge * static_cast<double>(copy), 0.0, 0.0);
+    atoms[copy].position = double3(5.4, 7.2, 8.7) + shift;
+    atoms[copies + 2 * copy].position = double3(9.1, 6.3, 5.8) + shift;
+    atoms[copies + 2 * copy + 1].position = double3(7.6, 10.0, 9.2) + shift;
+  }
+  return system;
+}
+}  // namespace
+
+// A cell doubled along x has at Gamma the modes of the single cell at k = 0 and at k = (1/2, 0, 0) together. With
+// Ewald charges that holds only with the G = 0 term of the reciprocal sum, which off Gamma is at q = k and is not
+// nought: it was skipped along with the self term of G = 0, and the single cell at the zone boundary had modes the
+// doubled cell does not.
+TEST(phonon_dispersion, a_doubled_cell_with_ewald_folds_the_zone_boundary_onto_gamma)
+{
+  System single = makeChargedIonCrystal(1);
+  System doubled = makeChargedIonCrystal(2);
+  // the same splitting of the sum in both cells
+  ASSERT_NEAR(single.forceField.EwaldAlpha, doubled.forceField.EwaldAlpha, 1e-12);
+
+  const std::vector<PhononModes> primitive =
+      computePhononDispersion(single, std::array<double3, 2>{double3(0.0, 0.0, 0.0), double3(0.5, 0.0, 0.0)});
+  const std::vector<PhononModes> folded = computePhononDispersion(doubled, std::array<double3, 1>{double3(0, 0, 0)});
+  ASSERT_EQ(primitive.size(), 2u);
+  ASSERT_EQ(folded.size(), 1u);
+  ASSERT_EQ(folded[0].eigenvalues.size(), 18u);
+
+  std::vector<double> together = primitive[0].eigenvalues;
+  together.insert(together.end(), primitive[1].eigenvalues.begin(), primitive[1].eigenvalues.end());
+  std::ranges::sort(together);
+  std::vector<double> reference = folded[0].eigenvalues;
+  std::ranges::sort(reference);
+  ASSERT_EQ(together.size(), reference.size());
+
+  double scale = 0.0;
+  for (const double value : reference) scale = std::max(scale, std::abs(value));
+  ASSERT_GT(scale, 0.0);
+  for (std::size_t mode = 0; mode < reference.size(); ++mode)
+  {
+    EXPECT_NEAR(together[mode], reference[mode], 1e-4 * scale) << "mode=" << mode;
+  }
+}
+
+namespace
+{
+// A flexible chain of five atoms, bonded 1.4 A apart along the cell of 8 A, whose two ends meet through the cell
+// boundary: 5.6 A apart inside the cell, 2.4 A apart at the nearest image, which is where the van der Waals pair
+// of the two ends is taken. With the bonds that closes a ring around the cell. 'copies' cells along x. With a
+// cutoff of 3 A no other pair of the chain is in range, the pair of the ends is out of range inside one molecule
+// of the doubled cell, and the same contact is there between the two molecules.
+System makeChainThroughTheBoundary(std::size_t copies)
+{
+  ForceField forceField({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{100.0, 2.2}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 3.0, 3.0, 3.0, false, false, false);
+  const double edge = 8.0;
+  const SimulationBox box(edge * static_cast<double>(copies), 9.0, 9.0);
+  const std::uint16_t carbon = static_cast<std::uint16_t>(*forceField.findPseudoAtom("C"));
+
+  const std::array<double3, 5> chain = {double3(1.0, 3.0, 3.0), double3(2.4, 3.2, 3.1), double3(3.8, 3.0, 2.9),
+                                        double3(5.2, 3.2, 3.0), double3(6.6, 3.1, 3.2)};
+  ConnectivityTable connectivity(5);
+  Potentials::IntraMolecularPotentials potentials{};
+  std::vector<Atom> definedAtoms;
+  for (std::size_t atom = 0; atom < 5; ++atom)
+  {
+    definedAtoms.emplace_back(chain[atom] - chain[0], 0.0, 1.0, 0, carbon, 0, false, false);
+    if (atom == 0) continue;
+    connectivity[atom - 1, atom] = true;
+    connectivity[atom, atom - 1] = true;
+    potentials.bonds.emplace_back(std::array<std::size_t, 2>{atom - 1, atom}, BondType::Harmonic,
+                                  std::vector<double>{1500.0, 1.4});
+  }
+  const Component molecule(forceField, "chain-through-the-boundary", 100.0, 1.0e6, 0.2, definedAtoms, connectivity,
+                           potentials, 0, 0);
+
+  std::vector<double3> positions;
+  for (std::size_t copy = 0; copy < copies; ++copy)
+  {
+    for (const double3& position : chain) positions.push_back(position + double3(edge * static_cast<double>(copy), 0.0, 0.0));
+  }
+  return System(forceField, box, false, 300.0, 1e4, 1.0, {}, {molecule}, {positions}, {0}, 5);
+}
+}  // namespace
+
+// The non-bonded pairs inside a molecule are taken at the nearest image of the pair. In a molecule longer than half
+// the cell that is the copy of the partner a lattice vector away, and the coupling belongs in the force constants
+// of that image, where it takes its phase off Gamma. It was filed under the home image with the bonded terms, and
+// took none: the ring the chain closes around the cell was a ring inside it. A cell doubled along x, where the
+// same contact is between two molecules, has at Gamma the modes of the single cell at k = 0 and at
+// k = (1/2, 0, 0) together.
+TEST(phonon_dispersion, a_pair_inside_a_molecule_through_the_boundary_takes_its_phase)
+{
+  System single = makeChainThroughTheBoundary(1);
+  System doubled = makeChainThroughTheBoundary(2);
+  ASSERT_FALSE(single.components[0].rigid);
+
+  const std::vector<PhononModes> primitive =
+      computePhononDispersion(single, std::array<double3, 2>{double3(0.0, 0.0, 0.0), double3(0.5, 0.0, 0.0)});
+  const std::vector<PhononModes> folded = computePhononDispersion(doubled, std::array<double3, 1>{double3(0, 0, 0)});
+  ASSERT_EQ(primitive.size(), 2u);
+  ASSERT_EQ(folded.size(), 1u);
+  ASSERT_EQ(primitive[0].eigenvalues.size(), 15u);
+  ASSERT_EQ(folded[0].eigenvalues.size(), 30u);
+
+  std::vector<double> together = primitive[0].eigenvalues;
+  together.insert(together.end(), primitive[1].eigenvalues.begin(), primitive[1].eigenvalues.end());
+  std::ranges::sort(together);
+  std::vector<double> reference = folded[0].eigenvalues;
+  std::ranges::sort(reference);
+
+  double scale = 0.0;
+  for (const double value : reference) scale = std::max(scale, std::abs(value));
+  ASSERT_GT(scale, 0.0);
+  for (std::size_t mode = 0; mode < reference.size(); ++mode)
+  {
+    EXPECT_NEAR(together[mode], reference[mode], 1e-8 * scale) << "mode=" << mode;
+  }
+
+  // the contact of the ends is what carries the phase: the zone boundary is not Gamma
+  double difference = 0.0;
+  for (std::size_t mode = 0; mode < 15u; ++mode)
+  {
+    difference = std::max(difference, std::abs(primitive[1].eigenvalues[mode] - primitive[0].eigenvalues[mode]));
+  }
+  EXPECT_GT(difference, 1e-4 * scale);
 }

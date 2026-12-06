@@ -22,6 +22,13 @@ import minimization_dof_layout;
 import minimization_evaluate_derivatives;
 import normal_modes;
 import phonon_dynamical_matrix;
+import phonon_force_constants;
+import minimization_generalized_coordinates;
+import running_energy;
+import energy_status;
+import interactions_hessian_ewald;
+import interactions_ewald;
+import interactions_hessian_intramolecular;
 
 namespace
 {
@@ -266,6 +273,45 @@ void expectHessianMatchesFiniteDifference(System& system, double absoluteToleran
 }
 }  // namespace
 
+// The rigid groups of a mixed framework move with a generalized displacement whether or not the system keeps
+// authoritative group states: without them the state is derived from the atoms, as it is for semi-flexible molecules.
+TEST(minimization_hessian_mixed_framework, generalized_displacement_moves_the_rigid_groups_without_group_states)
+{
+  System withGroupStates = makeMixedFrameworkSystem(false);
+  withGroupStates.initializeFrameworkGroupData();
+  ASSERT_FALSE(withGroupStates.frameworkGroupData.empty());
+  System withoutGroupStates = makeMixedFrameworkSystem(false);
+  withoutGroupStates.frameworkGroupData.clear();
+  const std::vector<double3> original = captureBaseState(withoutGroupStates).frameworkPositions;
+
+  const MinimizationDofLayout layout = makeMixedLayout(withGroupStates);
+  std::vector<double> displacement(layout.numDofs(), 0.0);
+  const std::size_t comBase = *layout.frameworkAtomRigidComDof(1);
+  displacement[comBase + 0] = 0.10;
+  displacement[comBase + 1] = -0.05;
+  displacement[comBase + 4] = 0.20;
+  ::applyGeneralizedDisplacement(withGroupStates, layout, displacement);
+  ::applyGeneralizedDisplacement(withoutGroupStates, layout, displacement);
+
+  const std::span<const Atom> expected = withGroupStates.spanOfFrameworkAtoms();
+  const std::span<const Atom> actual = withoutGroupStates.spanOfFrameworkAtoms();
+  for (const std::size_t atom : {1uz, 2uz, 3uz})
+  {
+    EXPECT_GT((expected[atom].position - original[atom]).length(), 0.05) << "atom " << atom;
+    EXPECT_NEAR(actual[atom].position.x, expected[atom].position.x, 1e-10) << "atom " << atom;
+    EXPECT_NEAR(actual[atom].position.y, expected[atom].position.y, 1e-10) << "atom " << atom;
+    EXPECT_NEAR(actual[atom].position.z, expected[atom].position.z, 1e-10) << "atom " << atom;
+  }
+}
+
+// A mixed framework carries generalized degrees of freedom (none for its fixed atoms, six per rigid group), so the
+// Cartesian force constants refuse it like they refuse rigid molecules.
+TEST(minimization_hessian_mixed_framework, real_space_force_constants_refuse_a_mixed_framework)
+{
+  System system = makeMixedFrameworkSystem(false);
+  EXPECT_THROW(computeRealSpaceForceConstants(system), std::runtime_error);
+}
+
 TEST(minimization_hessian_mixed_framework, generalized_gradient_matches_finite_difference)
 {
   System system = makeMixedFrameworkSystem(false);
@@ -382,4 +428,158 @@ TEST(minimization_hessian_mixed_framework, writes_normal_mode_movies)
   }
   EXPECT_EQ(fileCount, modes.numberOfModes);
   std::filesystem::remove_all(directory);
+}
+
+// The system under the molecular strain: the Fixed and Flexible atoms scale affinely, a Rigid group through its center
+// of mass only.
+System scaledMixedSystem(const System& system, const MixedBaseState& base, double scale)
+{
+  System copy = system;
+  copy.simulationBox = system.simulationBox.scaled(scale);
+  copy.forceField.initializeEwaldParameters(copy.simulationBox);
+  std::span<Atom> frameworkAtoms = copy.spanOfFrameworkAtoms();
+  for (std::size_t i = 0; i < frameworkAtoms.size(); ++i) frameworkAtoms[i].position = scale * base.frameworkPositions[i];
+  for (std::size_t g = 0; g < copy.framework->groups.size(); ++g)
+  {
+    const FrameworkGroup& group = copy.framework->groups[g];
+    if (!group.isRigidBody()) continue;
+    for (const std::size_t atom : group.atoms)
+    {
+      frameworkAtoms[atom].position =
+          scale * base.rigidGroupCenters[g] + (base.frameworkPositions[atom] - base.rigidGroupCenters[g]);
+    }
+  }
+  std::span<Atom> moleculeAtoms = copy.spanOfMoleculeAtoms();
+  for (std::size_t i = 0; i < moleculeAtoms.size(); ++i) moleculeAtoms[i].position = scale * base.moleculePositions[i];
+  copy.precomputeTotalRigidEnergy();
+  return copy;
+}
+
+// The Ewald strain first derivative of a mixed framework is the derivative of the Ewald energy under the molecular
+// strain: the Fixed and Flexible atoms scale affinely and a Rigid group scales through its center of mass only, so
+// the exclusion pairs inside the group do not strain.
+TEST(minimization_hessian_mixed_framework, ewald_strain_gradient_matches_finite_difference)
+{
+  System system = makeMixedFrameworkSystem(true);
+  const MinimizationDofLayout layout = makeMixedLayout(system);
+  const MixedBaseState base = captureBaseState(system);
+
+  const auto evaluate = [&](double scale, double3x3& strain)
+  {
+    System copy = scaledMixedSystem(system, base, scale);
+
+    GeneralizedHessian hessian(layout.numDofs(), 0);
+    std::vector<AtomDynamics> moleculeDynamics(copy.spanOfMoleculeAtoms().size());
+    std::vector<AtomDynamics> frameworkDynamics(copy.spanOfFrameworkAtoms().size());
+    const RunningEnergy energy = Interactions::computeEwaldFourierHessian(
+        copy.forceField, copy.simulationBox, copy.framework, copy.fixedFrameworkStoredEik, copy.netChargeFramework,
+        copy.moleculeData, copy.components, copy.spanOfFrameworkAtoms(), copy.spanOfMoleculeAtoms(), layout, hessian,
+        moleculeDynamics, frameworkDynamics);
+    strain = hessian.strainGradient();
+    return energy.ewald_fourier + energy.ewald_self + energy.ewald_exclusion;
+  };
+
+  double3x3 strain{};
+  double3x3 ignored{};
+  (void)evaluate(1.0, strain);
+  const double delta = 1.0e-4;
+  const double fd = (evaluate(std::exp(delta), ignored) - evaluate(std::exp(-delta), ignored)) / (2.0 * delta);
+  ASSERT_GT(std::abs(fd), 1.0e-3);
+  EXPECT_NEAR(strain.trace(), fd, 1.0e-5 * std::abs(fd) + 1.0e-4);
+}
+
+// The same for the framework intramolecular terms, whose junction bonds, bends and torsions reach into the Rigid group.
+TEST(minimization_hessian_mixed_framework, framework_intramolecular_strain_gradient_matches_finite_difference)
+{
+  System system = makeMixedFrameworkSystem(true);
+  const MinimizationDofLayout layout = makeMixedLayout(system);
+  const MixedBaseState base = captureBaseState(system);
+
+  const auto evaluate = [&](double scale, double3x3& strain)
+  {
+    System copy = scaledMixedSystem(system, base, scale);
+    GeneralizedHessian hessian(layout.numDofs(), 0);
+    std::vector<AtomDynamics> frameworkDynamics(copy.spanOfFrameworkAtoms().size());
+    const RunningEnergy energy = Interactions::computeFrameworkIntraMolecularHessian(
+        copy.forceField, *copy.framework, copy.simulationBox, copy.spanOfFrameworkAtoms(), layout, hessian,
+        frameworkDynamics);
+    strain = hessian.strainGradient();
+    return energy.potentialEnergy();
+  };
+
+  double3x3 strain{};
+  double3x3 ignored{};
+  (void)evaluate(1.0, strain);
+  const double delta = 1.0e-5;
+  const double fd = (evaluate(std::exp(delta), ignored) - evaluate(std::exp(-delta), ignored)) / (2.0 * delta);
+  ASSERT_GT(std::abs(fd), 1.0e-3);
+  EXPECT_NEAR(strain.trace(), fd, 1.0e-5 * std::abs(fd) + 1.0e-4);
+}
+
+// The molecular pressure of a framework with a Rigid group is the derivative of the total energy under the molecular
+// strain. The group scales through its center of mass, so every force on its atoms enters the center-of-mass virial,
+// including the real-space forces of the adsorbate.
+TEST(minimization_hessian_mixed_framework, molecular_pressure_matches_finite_difference_with_rigid_group)
+{
+  for (const bool charged : {false, true})
+  {
+    System system = makeMixedFrameworkSystem(charged);
+    const MixedBaseState base = captureBaseState(system);
+
+    const auto energyAtScale = [&](double scale)
+    {
+      System copy = scaledMixedSystem(system, base, scale);
+      return copy.computeTotalEnergies().potentialEnergy();
+    };
+    const double delta = 1.0e-5;
+    const double scalePlus = std::cbrt(1.0 + delta);
+    const double scaleMinus = std::cbrt(1.0 - delta);
+    const double volumePlus = system.simulationBox.scaled(scalePlus).volume;
+    const double volumeMinus = system.simulationBox.scaled(scaleMinus).volume;
+    const double fd = -(energyAtScale(scalePlus) - energyAtScale(scaleMinus)) / (volumePlus - volumeMinus);
+    ASSERT_GT(std::abs(fd), 1.0e-6);
+
+    const double3x3 virial = system.computeMolecularPressure().second;
+    EXPECT_NEAR(virial.trace() / (3.0 * system.simulationBox.volume), fd, 1.0e-4 * std::abs(fd) + 1.0e-8)
+        << "charged " << charged;
+  }
+}
+
+// The energy status of the molecular pressure holds the energy of a framework with mobile atoms with itself (its
+// bonded terms, intra-framework pairs and the Ewald terms among its own charges): its total is the potential energy of
+// the running energies (it left the framework out, so the average energies disagreed with the running energies).
+TEST(minimization_hessian_mixed_framework, energy_status_of_the_pressure_holds_the_framework_energy)
+{
+  for (const bool charged : {false, true})
+  {
+    System system = makeMixedFrameworkSystem(charged);
+    const double potentialEnergy = system.computeTotalEnergies().potentialEnergy();
+    EnergyStatus status = system.computeMolecularPressure().first;
+    status.sumTotal();
+    EXPECT_NE(status.frameworkEnergy.energy, 0.0);
+    EXPECT_NEAR(status.totalEnergy.energy, potentialEnergy, 1.0e-8 * std::abs(potentialEnergy) + 1.0e-8)
+        << "charged " << charged;
+  }
+}
+
+// The lab-fixed atom of a mixed framework carries no gradient: the pair, bonded and Fourier routines skip it, and so do
+// the Ewald exclusion corrections of the excluded pairs it is in (the fixed atom 0 is bonded to the rigid atom 1).
+// The exclusion force was left on it, which the force-based radial distribution function then read.
+TEST(minimization_hessian_mixed_framework, lab_fixed_atoms_carry_no_exclusion_gradient)
+{
+  System system = makeMixedFrameworkSystem(true);
+  ASSERT_TRUE(system.framework->isFixedAtom(0));
+  system.precomputeTotalRigidEnergy();
+  for (AtomDynamics& dynamics : system.spanOfFrameworkDynamics()) dynamics.gradient = double3(0.0, 0.0, 0.0);
+  static_cast<void>(Interactions::computeEwaldFourierGradient(
+      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.fixedFrameworkStoredEik,
+      system.forceField, system.simulationBox, system.components, system.numberOfMoleculesPerComponent,
+      system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.netChargeFramework, system.framework,
+      system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics()));
+  // the exclusion of the pair 0-1 acts on the mobile atom 1 and not on the fixed atom 0
+  EXPECT_NE(system.spanOfFrameworkDynamics()[1].gradient.x, 0.0);
+  const double3 gradient = system.spanOfFrameworkDynamics()[0].gradient;
+  EXPECT_EQ(gradient.x, 0.0);
+  EXPECT_EQ(gradient.y, 0.0);
+  EXPECT_EQ(gradient.z, 0.0);
 }

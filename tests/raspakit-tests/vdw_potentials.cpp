@@ -37,6 +37,9 @@ std::vector<PotentialTestCase> testCases()
       {VDWParameters::Type::BornHugginsMeyer, {6.0e4, 3.15, 2.34, 1.0e6, 2.0e6}, {3.0, 4.0, 4.5, 6.0}},
       {VDWParameters::Type::LennardJonesShiftedForce, {119.8, 3.405}, {3.0, 3.405, 3.8, 5.0}},
       {VDWParameters::Type::LennardJonesSecondOrderTaylorShifted, {119.8, 3.405}, {3.0, 3.405, 3.8, 5.0}},
+      // switched on [10, 12] (the default switching distance of 2 below the cutoff)
+      {VDWParameters::Type::LennardJonesSwitched, {119.8, 3.405}, {3.0, 3.405, 5.0, 10.7, 11.5}},
+      {VDWParameters::Type::LennardJonesForceSwitched, {119.8, 3.405}, {3.0, 3.405, 5.0, 10.7, 11.5}},
       {VDWParameters::Type::Potential12_6, {6.0e7, 2.5e4}, {3.2, 3.66, 4.0, 5.0}},
       {VDWParameters::Type::Potential12_6_2_0, {6.0e7, -2.5e4, -100.0, 0.0}, {3.2, 3.66, 4.0, 5.0}},
       {VDWParameters::Type::CFF9_6, {1.0e6, 2.0e4}, {3.2, 3.68, 4.0, 5.0}},
@@ -122,6 +125,34 @@ double referenceEnergyInKelvin(const PotentialTestCase &testCase, double r)
       return 4.0 * p[0] *
              (u6 * u6 - u6 - (c6 * c6 - c6) + linearCoefficient * displacement -
               0.5 * quadraticCoefficient * displacement * displacement);
+    }
+    case VDWParameters::Type::LennardJonesSwitched:
+    {
+      // OpenMM / GROMACS potential switch: U(r) S(r), S = 1 - 10 x^3 + 15 x^4 - 6 x^5, x = (r - rs) / (rc - rs)
+      double rc = 12.0, rs = 10.0;
+      double u6 = std::pow(p[1] / r, 6);
+      double energy = 4.0 * p[0] * (u6 * u6 - u6);
+      if (r <= rs) return energy;
+      if (r >= rc) return 0.0;
+      double x = (r - rs) / (rc - rs);
+      return energy * (1.0 - 10.0 * std::pow(x, 3) + 15.0 * std::pow(x, 4) - 6.0 * std::pow(x, 5));
+    }
+    case VDWParameters::Type::LennardJonesForceSwitched:
+    {
+      // CHARMM force switch (Steinbach and Brooks 1994), C12 = 4 eps sigma^12, C6 = 4 eps sigma^6
+      double rc = 12.0, rs = 10.0;
+      double c6 = 4.0 * p[0] * std::pow(p[1], 6);
+      double c12 = c6 * std::pow(p[1], 6);
+      if (r >= rc) return 0.0;
+      if (r <= rs)
+      {
+        return c12 * (std::pow(r, -12) - 1.0 / (std::pow(rc, 6) * std::pow(rs, 6))) -
+               c6 * (std::pow(r, -6) - 1.0 / (std::pow(rc, 3) * std::pow(rs, 3)));
+      }
+      double d6 = std::pow(r, -6) - std::pow(rc, -6);
+      double d3 = std::pow(r, -3) - std::pow(rc, -3);
+      return c12 * std::pow(rc, 6) / (std::pow(rc, 6) - std::pow(rs, 6)) * d6 * d6 -
+             c6 * std::pow(rc, 3) / (std::pow(rc, 3) - std::pow(rs, 3)) * d3 * d3;
     }
     case VDWParameters::Type::Potential12_6:
       return p[0] / std::pow(r, 12) - p[1] / std::pow(r, 6);
@@ -376,4 +407,27 @@ TEST(vdw_potentials, second_order_taylor_shifted_energy_gradient_and_hessian_van
   EXPECT_NEAR(value.energy, 0.0, 1e-14);
   EXPECT_NEAR(value.firstDerivativeFactor, 0.0, 1e-14);
   EXPECT_NEAR(hessian.secondDerivativeFactor, 0.0, 1e-14);
+}
+
+// RepulsiveHarmonic couples to lambda like the other forms without a soft core, U = s u with dU/ds = u, and is
+// shifted at a cutoff inside its range. It was returned unscaled, with dU/dlambda = 0 and without the shift: a
+// fractional molecule at lambda = 0 felt all of it.
+TEST(vdw_potentials, repulsive_harmonic_scales_with_lambda_and_is_shifted)
+{
+  PseudoAtom pseudoAtom("A", false, 12.0, 0.0, 0.0, 6, false);
+  const VDWParameters vdw(VDWParameters::Type::RepulsiveHarmonic, {500.0, 4.0});
+  const ForceField full({pseudoAtom}, {vdw}, ForceField::MixingRule::Lorentz_Berthelot, 12.0, 12.0, 12.0, false, false,
+                        false);
+  const double rr = 2.0 * 2.0;
+  const double u = Potentials::potentialVDW<0>(full, 1.0, 1.0, rr, 0, 0).energy;
+  ASSERT_GT(u, 0.0);
+  const Potentials::PairDerivatives<1> half = Potentials::potentialVDW<1>(full, 0.5, 1.0, rr, 0, 0);
+  EXPECT_NEAR(half.energy, 0.5 * u, 1e-12 * u);
+  EXPECT_NEAR(half.dUdlambda, u, 1e-12 * u);
+  EXPECT_EQ(Potentials::potentialVDW<0>(full, 0.0, 1.0, rr, 0, 0).energy, 0.0);
+
+  // shifted at a cutoff of 3 inside the range of 4: zero at the cutoff
+  const ForceField shifted({pseudoAtom}, {vdw}, ForceField::MixingRule::Lorentz_Berthelot, 3.0, 3.0, 3.0, true, false,
+                           false);
+  EXPECT_NEAR(Potentials::potentialVDW<0>(shifted, 1.0, 1.0, 3.0 * 3.0, 0, 0).energy, 0.0, 1e-12 * u);
 }

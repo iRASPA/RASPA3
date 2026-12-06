@@ -1,5 +1,7 @@
 module;
 
+#include <cassert>
+
 export module symmetric_matrix_layout;
 
 import std;
@@ -7,7 +9,7 @@ import std;
 export struct layout_symmetric_matrix
 {
   template <class Extents>
-    requires(Extents::rank() = 2)
+    requires(Extents::rank() == 2)
 
   struct mapping
   {

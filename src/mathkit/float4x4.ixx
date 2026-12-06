@@ -56,8 +56,8 @@ export union float4x4
 
         };
 
-  float4x4(const float4x4&);             // copy constructor
-  float4x4& operator=(const float4x4&);  // assignment operator
+  float4x4(const float4x4&) = default;
+  float4x4& operator=(const float4x4&) = default;
   float4x4(float4 v1, float4 v2, float4 v3, float4 v4) : v{v1, v2, v3, v4} {}
   float4x4(const float3x3&);
   float4x4(const double3x3&);
@@ -73,7 +73,7 @@ export union float4x4
 
     return equal;
   };
-  inline bool operator!=(const double4x4& b) const { return !(*this == b); }
+  inline bool operator!=(const float4x4& b) const { return !(*this == b); }
 
   float4x4 const transpose(void);
   static float4x4 const inverse(const float4x4& right);
@@ -83,6 +83,8 @@ export union float4x4
   static float4x4 Identity(void);
   static float4x4 AffinityMatrixToTransformationAroundArbitraryPoint(float4x4 m, float3 p);
   static float4x4 Rotationfloat4x4FromQuaternion(simd_quatd q);
+
+  friend std::ostream& operator<<(std::ostream& stream, const float4x4& v);
 };
 
 export inline float4x4 operator*(const float4x4& a, const float4x4& b)

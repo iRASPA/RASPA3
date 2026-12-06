@@ -20,7 +20,9 @@ import minimization_baker;
 import minimization_dof_layout;
 import minimization_generalized_coordinates;
 import minimization;
+import phonon_dynamical_matrix;
 import sample_movies;
+import cross_links;
 
 namespace
 {
@@ -79,6 +81,26 @@ TEST(minimization_driver, baker_step_filters_zero_modes_and_clips)
   EXPECT_NEAR(step.displacement[0], 0.0, 1e-14);
   EXPECT_LT(step.displacement[1], 0.0);
   EXPECT_NEAR(step.stepNorm, 0.25, 1e-12);
+}
+
+// Below a negative lowest eigenvalue the secular residual sum_i g_i^2/(lambda - e_i) - lambda falls monotonically,
+// with its root arbitrarily close below the eigenvalue for a small gradient along that mode and far below it for a
+// large one. The shift has to be the root, not an endpoint of a fixed bracket.
+TEST(minimization_driver, baker_shift_solves_the_secular_equation_for_small_and_large_gradients)
+{
+  MinimizationOptions options{};
+  options.maximumStepLength = 1.0e6;
+  options.convergenceFactor = 0.0;
+  const std::array<double, 4> hessian = {-1.0, 0.0, 0.0, 2.0};
+  for (const double gradientAlongTheNegativeMode : {0.01, 1000.0})
+  {
+    SCOPED_TRACE(gradientAlongTheNegativeMode);
+    const std::array<double, 2> gradient = {gradientAlongTheNegativeMode, 1.0};
+    const BakerStep step = computeBakerStep(hessian, gradient, options);
+    EXPECT_LT(step.shift, -1.0);
+    const double residual = gradient[0] * gradient[0] / (step.shift + 1.0) + 1.0 / (step.shift - 2.0) - step.shift;
+    EXPECT_NEAR(residual, 0.0, 1e-8 * std::max(1.0, std::abs(step.shift)));
+  }
 }
 
 TEST(minimization_driver, baker_positive_definite_step_and_convergence_classification)
@@ -253,4 +275,247 @@ TEST(minimization_driver, flexible_methane_pair_reaches_local_minimum)
   EXPECT_TRUE(minimization.results[0].converged);
   EXPECT_LT(minimization.results[0].finalEnergy, minimization.results[0].initialEnergy);
   EXPECT_EQ(minimization.results[0].negativeModes, 0u);
+}
+
+// The phonon primitive-cell reduction keyed the symmetry species on the pseudo-atom type alone: a CsCl-like cell of one
+// type with charges +0.5 and -0.5 reduced to a one-atom cell (the body centre looked like a lattice translation) with
+// the charge of the first atom. With (type, charge) species the two atoms stay inequivalent with their own charges.
+TEST(minimization_driver, primitive_reduction_keeps_atoms_of_one_type_with_distinct_charges)
+{
+  ForceField forceField({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{100.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 10.0, false, false, false);
+  const SimulationBox box(6.0, 6.0, 6.0);
+  const Atom atomA({0.0, 0.0, 0.0}, 0.5, 1.0, 0, 0, 0, 0, true);
+  const Atom atomB({0.5, 0.5, 0.5}, -0.5, 1.0, 0, 0, 0, 0, true);
+  Framework framework(forceField, "cscl", box, 1, {atomA, atomB}, {atomA, atomB}, int3(1, 1, 1));
+  framework.rigid = false;
+  framework.frameworkDefinitionName = "cscl";
+  System system(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {}, {}, {}, 5);
+
+  MinimizationOptions options{};
+  options.maximumNumberOfSteps = 20;
+  options.printEvery = 100;
+  options.computePhononDispersion = true;
+  options.phononDispersionPointsPerSegment = 2;
+  Minimization minimization(options, {system}, false);
+  ASSERT_NO_THROW(minimization.run());
+  ASSERT_TRUE(minimization.results[0].converged);
+
+  const std::span<const Atom> atoms = minimization.systems[0].spanOfFrameworkAtoms();
+  ASSERT_EQ(atoms.size(), 2u);
+  EXPECT_NEAR(atoms[0].charge + atoms[1].charge, 0.0, 1e-12);
+  EXPECT_NEAR(std::abs(atoms[0].charge - atoms[1].charge), 1.0, 1e-12);
+}
+
+// The bonded terms of a framework are found per pair of atoms, at the nearest image. A chain of eight equal atoms
+// along the cell has eight bonds; its primitive cell holds one atom, bonded to its own images, and has none. The
+// phonon reduction took that cell all the same and gave the three bands of an atom on no spring. It is taken only
+// when it keeps every bonded term, and the bands here are those of the simulation cell.
+TEST(minimization_driver, primitive_reduction_that_would_lose_bonded_terms_is_not_taken)
+{
+  ForceField forceField({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{0.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 10.0, 10.0, 10.0, false, false, false);
+  const SimulationBox box(12.0, 8.0, 8.0);
+  std::vector<Atom> atoms;
+  for (std::size_t i = 0; i != 8; ++i)
+  {
+    atoms.emplace_back(double3(static_cast<double>(i) / 8.0, 0.5, 0.5), 0.0, 1.0, 0, 0, 0, 0, true);
+  }
+  Framework framework(forceField, "chain", box, 1, atoms, atoms, int3(1, 1, 1));
+  framework.rigid = false;
+  framework.frameworkDefinitionName = "chain";
+  framework.bondDefinitions = {FrameworkPotentialDefinition<2>{{0, 0}, "HARMONIC", {1000.0, 1.5}}};
+  framework.excludeIntra12Interactions = true;
+  framework.generateIntraMolecularPotentials(forceField);
+  ASSERT_EQ(framework.intraMolecularPotentials.bonds.size(), 8u);
+  System system(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {}, {}, {}, 5);
+
+  MinimizationOptions options{};
+  options.maximumNumberOfSteps = 20;
+  options.printEvery = 100;
+  options.computePhononDispersion = true;
+  options.phononDispersionPointsPerSegment = 2;
+  Minimization minimization(options, {system}, false);
+  ASSERT_NO_THROW(minimization.run());
+
+  EXPECT_EQ(minimization.systems[0].spanOfFrameworkAtoms().size(), 8u);
+  ASSERT_TRUE(minimization.results[0].phononDispersion.has_value());
+  for (const PhononModes& modes : minimization.results[0].phononDispersion->modes)
+  {
+    EXPECT_EQ(modes.eigenvalues.size(), 24u);
+  }
+}
+
+// In a cell narrower than twice the cutoff a pair of framework atoms meets through more than one image, and the
+// list of those images follows the atoms: here the second atom is moved along the narrow axis until a second image
+// of the pair is inside the cutoff. At a fixed cell the list stayed that of the starting geometry for the whole
+// run, and the pair that came inside was in no energy, gradient or Hessian.
+TEST(minimization_driver, the_framework_pair_images_follow_the_atoms_at_a_fixed_cell)
+{
+  ForceField forceField({{"C", false, 12.0, 0.0, 0.0, 6, false}}, {{50.0, 3.0}},
+                        ForceField::MixingRule::Lorentz_Berthelot, 5.0, 5.0, 5.0, false, false, false);
+  const SimulationBox box(6.0, 20.0, 20.0);
+  const auto makeSystem = [&](double x)
+  {
+    const Atom atomA({0.5 / 6.0, 0.50, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+    const Atom atomB({x / 6.0, 0.65, 0.5}, 0.0, 1.0, 0, 0, 0, 0, true);
+    Framework framework(forceField, "pair", box, 1, {atomA, atomB}, {atomA, atomB}, int3(1, 1, 1));
+    framework.rigid = false;
+    framework.frameworkDefinitionName = "pair";
+    framework.generateIntraMolecularPotentials(forceField);
+    return System(forceField, box, false, 300.0, 1.0e4, 1.0, {framework}, {}, {}, {}, 5);
+  };
+
+  // 3.04 A apart, the next image 6.3 A away: one image inside the cutoff of 5 A
+  System system = makeSystem(1.0);
+  system.framework->regenerateVanDerWaalsImageList(system.forceField, system.simulationBox,
+                                                   system.forceField.cutOffFrameworkVDW, system.spanOfFrameworkAtoms());
+  ASSERT_EQ(system.framework->intraMolecularPotentials.vanDerWaals.size(), 1u);
+
+  // moved to the middle of the cell: 4.24 A from the atom and from its image on the other side
+  const MinimizationDofLayout layout =
+      buildMinimizationDofLayout(system.moleculeData, system.components, system.spanOfFrameworkAtoms().size());
+  ASSERT_EQ(layout.numberOfCellDofs(), 0u);
+  std::vector<double> displacement(layout.numDofs(), 0.0);
+  displacement[*layout.frameworkAtomDof(1, MinimizationDofAxis::X)] = 2.5;
+  applyGeneralizedDisplacement(system, layout, displacement);
+  EXPECT_EQ(system.framework->intraMolecularPotentials.vanDerWaals.size(), 2u);
+
+  // the energy is that of a framework set up there
+  System reference = makeSystem(3.5);
+  reference.framework->regenerateVanDerWaalsImageList(reference.forceField, reference.simulationBox,
+                                                      reference.forceField.cutOffFrameworkVDW,
+                                                      reference.spanOfFrameworkAtoms());
+  ASSERT_EQ(reference.framework->intraMolecularPotentials.vanDerWaals.size(), 2u);
+  const double energy = system.computeTotalEnergies().potentialEnergy();
+  EXPECT_LT(energy, -1.0e-3);
+  EXPECT_NEAR(energy, reference.computeTotalEnergies().potentialEnergy(), 1.0e-10);
+}
+
+// Minimization has no cross-link or polymer-link terms and refuses them instead of pulling linked atoms apart.
+TEST(minimization_driver, minimization_refuses_cross_links)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  Component methane = Component::makeMethane(forceField, 0);
+  System system =
+      System(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {2}, 5);
+  system.crossLinks.bondTypes.push_back(CrossLinkBondType{});
+  system.crossLinks.bondTypes.back().bond = BondPotential({0, 0}, BondType::Harmonic, {1000.0, 3.0});
+  system.crossLinks.links.push_back(CrossLink{{0, 0, 0}, {0, 1, 0}, 0});
+  system.crossLinks.rebuildIndex();
+  MinimizationOptions options{};
+  options.printEvery = 100;
+  Minimization minimization(options, {system}, false);
+  EXPECT_THROW(minimization.run(), std::runtime_error);
+}
+
+// Three methanes on a line are a symmetric saddle of a fixed-cell minimization: the gradient lies along the line, the
+// bending mode is negative with no gradient along it, and the rational-function step shrinks to zero there. The
+// negative-mode escape (before: only for a variable cell) bends the chain off the hilltop into a minimum.
+TEST(minimization_driver, fixed_cell_minimization_escapes_a_symmetric_saddle)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  Component methane = Component::makeMethane(forceField, 0);
+  System system =
+      System(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {3}, 5);
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    system.moleculeData[i].centerOfMassPosition = double3(8.3 + 4.2 * static_cast<double>(i), 12.5, 12.5);
+    setRigidMoleculePositions(system, i);
+  }
+
+  MinimizationOptions options{};
+  options.maximumNumberOfSteps = 500;
+  options.maximumStepLength = 0.2;
+  options.convergenceFactor = 0.0;
+  options.rmsGradientTolerance = 1e-7;
+  options.maxGradientTolerance = 1e-6;
+  options.printEvery = 500;
+  Minimization minimization(options, {system}, false);
+  ASSERT_NO_THROW(minimization.run());
+
+  ASSERT_EQ(minimization.results.size(), 1u);
+  EXPECT_TRUE(minimization.results[0].converged);
+  EXPECT_EQ(minimization.results[0].negativeModes, 0u);
+
+  // off the line: the middle methane left the axis through the outer two
+  const std::span<const Molecule> molecules = minimization.systems[0].moleculeData;
+  const double3 axis = molecules[2].centerOfMassPosition - molecules[0].centerOfMassPosition;
+  const double3 middle = molecules[1].centerOfMassPosition - molecules[0].centerOfMassPosition;
+  const double3 offAxis = middle - (double3::dot(middle, axis) / double3::dot(axis, axis)) * axis;
+  EXPECT_GT(std::sqrt(double3::dot(offAxis, offAxis)), 0.5);
+}
+
+// The derivative evaluation has no external-field term, so a minimization with an external field is refused for a
+// fixed cell as it was for a variable cell.
+TEST(minimization_driver, minimization_refuses_an_external_field_for_a_fixed_cell)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  Component methane = Component::makeMethane(forceField, 0);
+  System system =
+      System(forceField, SimulationBox(25.0, 25.0, 25.0), false, 300.0, 1e4, 1.0, {}, {methane}, {}, {2}, 5);
+  system.moleculeData[0].centerOfMassPosition = double3(10.0, 12.5, 12.5);
+  system.moleculeData[1].centerOfMassPosition = double3(13.0, 12.5, 12.5);
+  setRigidMoleculePositions(system, 0);
+  setRigidMoleculePositions(system, 1);
+  system.hasExternalField = true;
+
+  MinimizationOptions options{};
+  options.maximumNumberOfSteps = 5;
+  options.printEvery = 5;
+  Minimization minimization(options, {system}, false);
+  try
+  {
+    minimization.run();
+    ADD_FAILURE() << "the minimization ran";
+  }
+  catch (const std::runtime_error& error)
+  {
+    EXPECT_NE(std::string(error.what()).find("external field"), std::string::npos) << error.what();
+  }
+}
+
+// A soft positive mode under a large gradient (|g_1| / e_1 = 10^4): the shift is the root of the secular equation
+// below the lowest eigenvalue, as for a negative one. The fixed-point iteration used for positive eigenvalues settled
+// into a two-cycle here and returned whichever iterate it stopped on.
+TEST(minimization_driver, baker_shift_solves_the_secular_equation_on_a_soft_positive_mode)
+{
+  MinimizationOptions options{};
+  options.maximumStepLength = 1.0e6;
+  const std::array<double, 4> hessian = {0.01, 0.0, 0.0, 2.0};
+  const std::array<double, 2> gradient = {100.0, 1.0};
+  const BakerStep step = computeBakerStep(hessian, gradient, options);
+  EXPECT_LT(step.shift, 0.01);
+  const double residual =
+      gradient[0] * gradient[0] / (step.shift - 0.01) + gradient[1] * gradient[1] / (step.shift - 2.0) - step.shift;
+  EXPECT_NEAR(residual, 0.0, 1e-8 * std::max(1.0, std::abs(step.shift)));
+}
+
+// Near a saddle the shift settles within g^2/|e| of the negative eigenvalue: g = 0.01 along e = -1 puts it 1e-4
+// below. That component of the step is the escape from the saddle; it was skipped as a zero mode (the denominator
+// under 'minimumEigenvalue') and the step relaxed along the stable mode only, onto the saddle.
+TEST(minimization_driver, baker_step_near_a_saddle_moves_along_the_unstable_mode)
+{
+  MinimizationOptions options{};
+  options.maximumStepLength = 0.1;
+  options.convergenceFactor = 0.0;
+  const std::array<double, 4> hessian = {-1.0, 0.0, 0.0, 2.0};
+  const std::array<double, 2> gradient = {0.01, 0.5};
+  const BakerStep step = computeBakerStep(hessian, gradient, options);
+  ASSERT_EQ(step.negativeModes, 1u);
+  EXPECT_LT(std::abs(step.shift + 1.0), options.minimumEigenvalue);
+  // downhill along the unstable mode (against its gradient), and that is most of the step
+  EXPECT_LT(step.displacement[0], 0.0);
+  EXPECT_GT(std::abs(step.displacement[0]), std::abs(step.displacement[1]));
+}
+
+// The root mean square of the gradient is |g| / sqrt(N), not |g| / N.
+TEST(minimization_driver, baker_rms_gradient_is_the_root_mean_square)
+{
+  MinimizationOptions options{};
+  const std::array<double, 16> hessian = {1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                                          0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0};
+  const std::array<double, 4> gradient = {1.0, -1.0, 1.0, -1.0};
+  const BakerStep step = computeBakerStep(hessian, gradient, options);
+  EXPECT_NEAR(step.rmsGradient, 1.0, 1e-14);
 }

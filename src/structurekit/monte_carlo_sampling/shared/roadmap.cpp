@@ -182,6 +182,53 @@ class WayBatch
 };
 }  // namespace
 
+std::vector<std::uint8_t> hopsToBend(std::size_t numberOfPockets, std::span<const PocketHop> hops,
+                                     std::size_t perPocket)
+{
+  std::vector<std::uint8_t> bend(hops.size(), 0);
+  if (perPocket == 0) return bend;
+
+  // The ways that end at each pocket, at either end.
+  std::vector<std::vector<std::size_t>> endingAt(numberOfPockets);
+  for (std::size_t h = 0; h < hops.size(); ++h)
+  {
+    if (hops[h].from < numberOfPockets) endingAt[hops[h].from].push_back(h);
+    if (hops[h].to != hops[h].from && hops[h].to < numberOfPockets) endingAt[hops[h].to].push_back(h);
+  }
+
+  // The widest of them for each, the earlier of two as wide as each other, so that which are chosen is settled
+  // by the ways and not by how the sort happened to leave them.
+  for (std::vector<std::size_t> &own : endingAt)
+  {
+    const std::size_t chosen = std::min(perPocket, own.size());
+    std::partial_sort(own.begin(), own.begin() + static_cast<std::ptrdiff_t>(chosen), own.end(),
+                      [&](std::size_t p, std::size_t q)
+                      { return hops[p].radius > hops[q].radius || (hops[p].radius == hops[q].radius && p < q); });
+    for (std::size_t n = 0; n < chosen; ++n) bend[own[n]] = 1;
+  }
+  return bend;
+}
+
+std::vector<std::pair<std::size_t, std::size_t>> waysToSeekBetweenPieces(std::span<const std::uint8_t> runsThrough)
+{
+  std::vector<std::pair<std::size_t, std::size_t>> ways;
+  for (std::size_t piece = 0; piece < runsThrough.size(); ++piece)
+  {
+    if (runsThrough[piece] != 0) continue;
+
+    ways.emplace_back(piece, piece);
+    for (std::size_t other = 0; other < runsThrough.size(); ++other)
+    {
+      if (other == piece) continue;
+      // Two pieces that run nowhere are each a place to start from, and the lower of the two is the one that
+      // does.
+      if (runsThrough[other] == 0 && other < piece) continue;
+      ways.emplace_back(piece, other);
+    }
+  }
+  return ways;
+}
+
 SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const SamplingBackend &backend,
                                      std::optional<std::size_t> numberOfIterations,
                                      std::optional<std::size_t> numberOfInnerSteps)
@@ -270,7 +317,7 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
   {
     double3 s = unitCell.inverseCell * atom;
     network.atomPositionsFractional.push_back(
-        double3(s.x - std::floor(s.x), s.y - std::floor(s.y), s.z - std::floor(s.z)));
+        double3::fract(s));
   }
 
   network.nodes.resize(numberOfNodes);
@@ -285,8 +332,8 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
   }
 
   // Every hop goes in both ways round, as the network's own builders store theirs, and carries where its
-  // narrowest point is and which way it runs there. The diagram routes can only supply that for an
-  // Apollonius edge; here every hop has it, because every hop was measured along rather than solved for.
+  // narrowest point is and which way it runs there, as the edges of the diagram routes do. Here it comes
+  // from having measured along every hop rather than from solving for it.
   auto addLink = [&](std::size_t from, std::size_t to, const int3 &delta, const SampledWay &way, double length)
   {
     VoronoiEdge forward;
@@ -300,10 +347,16 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
     forward.hasBottleneckGeometry = true;
     network.edges.push_back(forward);
 
+    // The narrowest point is in the frame where `from` is at its own position, and the other way round the hop is
+    // read from where `to` is at its own, which is one lattice translation away. It runs the other way too.
     VoronoiEdge backward = forward;
     backward.from = to;
     backward.to = from;
     backward.delta = int3(-delta.x, -delta.y, -delta.z);
+    backward.bottleneckPosition =
+        way.position -
+        cell * double3(static_cast<double>(delta.x), static_cast<double>(delta.y), static_cast<double>(delta.z));
+    backward.bottleneckDirection = -way.direction;
     network.edges.push_back(backward);
   };
 
@@ -316,14 +369,35 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
   // The image of one sample that lies nearest another, and which image that is.
   auto nearestImage = [&](const double3 &from, const double3 &to)
   {
-    double3 dr = to - from;
-    double3 s = unitCell.inverseCell * dr;
-    int3 image(static_cast<std::int32_t>(std::rint(s.x)), static_cast<std::int32_t>(std::rint(s.y)),
-               static_cast<std::int32_t>(std::rint(s.z)));
-    double3 displacement =
-        dr - cell * double3(static_cast<double>(image.x), static_cast<double>(image.y),
-                            static_cast<double>(image.z));
+    // Nearest in Ångström. The copy nearest in fractions of the cell is another one, in a skewed cell, as
+    // often as the two ends are most of a cell apart.
+    int3 image(0, 0, 0);
+    double3 displacement = unitCell.shortestImage(to - from, &image);
     return std::pair<int3, double3>{int3(-image.x, -image.y, -image.z), displacement};
+  };
+
+  // Every image of `to` within `reach` of `from`, as the image and the displacement to it, and that is one image at
+  // most unless the cell is narrower than twice the reach. A fraction f along an axis is at least f times the width
+  // of the cell across that axis long, which is what bounds the images to look at, whatever the shape of the cell.
+  const double3 widths = unitCell.perpendicularWidths();
+  auto forEachImageWithin = [&](const double3 &from, const double3 &to, double reach, auto &&take)
+  {
+    const double3 dr = to - from;
+    const double3 s = unitCell.inverseCell * dr;
+    const double3 span(reach / widths.x, reach / widths.y, reach / widths.z);
+    for (double nz = std::ceil(s.z - span.z); nz <= s.z + span.z; nz += 1.0)
+    {
+      for (double ny = std::ceil(s.y - span.y); ny <= s.y + span.y; ny += 1.0)
+      {
+        for (double nx = std::ceil(s.x - span.x); nx <= s.x + span.x; nx += 1.0)
+        {
+          const double3 displacement = dr - cell * double3(nx, ny, nz);
+          if (double3::dot(displacement, displacement) >= reach * reach) continue;
+          take(int3(-static_cast<std::int32_t>(nx), -static_cast<std::int32_t>(ny), -static_cast<std::int32_t>(nz)),
+               displacement);
+        }
+      }
+    }
   };
 
   // The bins of the grid that can hold a neighbour of a point, given where in the grid it sits.
@@ -374,14 +448,19 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
         {
           std::size_t other = grid.contents[slot];
 
-          // Each pair is looked at once, by the lower of the two.
-          if (other <= i) continue;
+          // Each pair is looked at once, by the lower of the two. A sample can be paired with itself, one image
+          // of it being in reach of another where the cell is narrow enough, and that is looked at once too, by
+          // taking the one of each image and its opposite that comes first.
+          if (other < i) continue;
 
-          auto [delta, displacement] = nearestImage(position[i], position[other]);
-          if (double3::dot(displacement, displacement) >= self.linkDistance * self.linkDistance) continue;
-
-          hops.add(Candidate{.from = i, .to = other, .delta = delta, .displacement = displacement, .seed = 0},
-                   position[i], keepOpenHop);
+          forEachImageWithin(position[i], position[other], self.linkDistance,
+                             [&](const int3 &delta, const double3 &displacement)
+                             {
+                               if (other == i && !(delta.x > 0 || (delta.x == 0 && (delta.y > 0 || (delta.y == 0 && delta.z > 0)))))
+                                 return;
+                               hops.add(Candidate{.from = i, .to = other, .delta = delta, .displacement = displacement, .seed = 0},
+                                        position[i], keepOpenHop);
+                             });
         }
       }
     }
@@ -455,7 +534,8 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
         const VoronoiNode &pocket = network.nodes[kept];
         double3 dr =
             unitCell.applyPeriodicBoundaryConditions(candidate.maximalPosition - pocket.maximalPosition);
-        if (double3::dot(dr, dr) < pocket.maximalRadius * pocket.maximalRadius)
+        // (lengths and not their squares: with no atoms the room is the largest double, and its square none)
+        if (dr.length() < pocket.maximalRadius)
         {
           insideARoomierOne = true;
           break;
@@ -481,7 +561,7 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
   for (std::size_t node : pocketOf)
   {
     double3 s = unitCell.inverseCell * network.nodes[node].maximalPosition;
-    double3 wrapped(s.x - std::floor(s.x), s.y - std::floor(s.y), s.z - std::floor(s.z));
+    double3 wrapped = double3::fract(s);
 
     VoronoiNode centre;
     centre.fractional = wrapped;
@@ -501,13 +581,33 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
   // are the ones that stand for a real passage, open or merely bent, so those are the ones tried again with
   // the line allowed to bend.
   {
-    // Per pocket, its straight hops ranked by how nearly they succeeded, so that only the best of them are
-    // paid for again.
-    std::vector<std::vector<std::pair<double, Candidate>>> straightOf(pocketOf.size());
+    // Every straight way tried, with what came of it.
+    struct StraightHop
+    {
+      SampledWay way;
+      Candidate candidate;
+    };
+    std::vector<StraightHop> straightHops;
 
     WayBatch straight(backend, structure, false);
     auto rank = [&](const Candidate &candidate, const SampledWay &way)
-    { straightOf[candidate.from - firstPocketNode].push_back({way.radius, candidate}); };
+    { straightHops.push_back(StraightHop{way, candidate}); };
+
+    // The copies of the far pocket that are tried: the one nearest in Ångström and the ones next to it, a step
+    // either way along each vector of the compact cell of the lattice, which is the obtuse superbase the unit
+    // cell keeps. For a pocket and itself they are its own next repeats.
+    //
+    // They used to be the copies one cell either way along the vectors of the cell as given. In a compact cell
+    // those are the same copies. In a cell given by vectors that lean along one another they are not the near
+    // ones: the next repeat of a pocket along a direction of the lattice may be two cells back along one vector
+    // and one along another, and was then never tried, the way through the crystal in that direction being
+    // left to the hops between scattered points.
+    //
+    // One step is all, and not every copy within the distance above. In a cell much shorter one way than
+    // another that would be the same straight channel tried at every multiple of its repeat, each as wide as
+    // the last, and those would take the places among a pocket's best that are there for the ways worth bending.
+    const double3x3 &compact = unitCell.obtuseCell;
+    const double3x3 &inGivenCells = unitCell.obtuseSteps;  // whole numbers: compact = cell * inGivenCells
 
     for (std::size_t a = 0; a < pocketOf.size(); ++a)
     {
@@ -517,6 +617,10 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
       for (std::size_t b = a; b < pocketOf.size(); ++b)
       {
         std::size_t to = firstPocketNode + b;
+
+        // The nearest copy, which for a pocket and itself is the pocket.
+        std::pair<int3, double3> nearest{int3(0, 0, 0), double3(0.0, 0.0, 0.0)};
+        if (a != b) nearest = nearestImage(origin, network.nodes[to].position);
 
         for (std::int32_t nz = -1; nz <= 1; ++nz)
         {
@@ -528,18 +632,22 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
               // other way round is the hop already made.
               if (a == b && (nx < 0 || (nx == 0 && (ny < 0 || (ny == 0 && nz <= 0))))) continue;
 
-              double3 displacement = network.nodes[to].position +
-                                     cell * double3(static_cast<double>(nx), static_cast<double>(ny),
-                                                    static_cast<double>(nz)) -
-                                     origin;
+              const double3 steps(static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz));
+              const double3 displacement = nearest.second + compact * steps;
 
-              if (double3::dot(displacement, displacement) > pocketLinkDistance * pocketLinkDistance) continue;
+              // (not asked of a pocket and its own repeats, which are the thirteen steps of the compact cell and
+              // no more: the distance is the longest edge of the cell, and in a cell of edges alike every repeat
+              // along a face or a body diagonal was past it, so that a straight channel along [110] or [111] with
+              // one pocket to the cell had no way of its own and was left to the scattered points)
+              if (a != b && double3::dot(displacement, displacement) > pocketLinkDistance * pocketLinkDistance)
+                continue;
 
-              straight.add(Candidate{.from = from,
-                                     .to = to,
-                                     .delta = int3(nx, ny, nz),
-                                     .displacement = displacement,
-                                     .seed = 0},
+              const double3 cells = inGivenCells * steps;
+              const int3 delta(nearest.first.x + static_cast<std::int32_t>(std::lround(cells.x)),
+                               nearest.first.y + static_cast<std::int32_t>(std::lround(cells.y)),
+                               nearest.first.z + static_cast<std::int32_t>(std::lround(cells.z)));
+
+              straight.add(Candidate{.from = from, .to = to, .delta = delta, .displacement = displacement, .seed = 0},
                            origin, rank);
             }
           }
@@ -548,44 +656,35 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
     }
     straight.flush(rank);
 
-    // The best few of each pocket's hops, bent; the rest kept as the straight line left them.
+    // The best few of each pocket's hops, bent; the rest kept as the straight line left them. A hop is one of
+    // a pocket's whichever end of it the pocket is. Filed under the roomier end alone, as they were, a hop was
+    // bent or not by how it stood among that pocket's hops, and the smaller pocket's own best way out was left
+    // straight wherever the roomier one had enough wider ways of its own.
+    std::vector<PocketHop> tried;
+    tried.reserve(straightHops.size());
+    for (const StraightHop &hop : straightHops)
+    {
+      tried.push_back(PocketHop{.from = hop.candidate.from - firstPocketNode,
+                                .to = hop.candidate.to - firstPocketNode,
+                                .radius = hop.way.radius});
+    }
+    const std::vector<std::uint8_t> bend = hopsToBend(pocketOf.size(), tried, refinedHopsPerPocket);
+
     WayBatch bent(backend, structure, true);
     std::uint32_t seed = 0;
-
-    for (std::size_t a = 0; a < pocketOf.size(); ++a)
+    for (std::size_t h = 0; h < straightHops.size(); ++h)
     {
-      std::vector<std::pair<double, Candidate>> &hops = straightOf[a];
-
-      std::size_t refined = std::min(refinedHopsPerPocket, hops.size());
-      std::partial_sort(hops.begin(), hops.begin() + static_cast<std::ptrdiff_t>(refined), hops.end(),
-                        [](const auto &p, const auto &q) { return p.first > q.first; });
-
-      for (std::size_t rankIndex = 0; rankIndex < hops.size(); ++rankIndex)
+      if (bend[h] != 0)
       {
-        if (rankIndex < refined)
-        {
-          Candidate candidate = hops[rankIndex].second;
-          candidate.seed = seed++;
-          bent.add(candidate, network.nodes[candidate.from].position, keepOpenHop);
-        }
-        else if (hops[rankIndex].first > 0.0)
-        {
-          // Nothing more will be learnt about these, so they go in as they are. The direction is the line
-          // itself and the narrowest point is where the sphere was smallest along it, which is what the
-          // straight pass already found; it is recovered from the geometry rather than kept, the ranking
-          // above having no use for it.
-          const Candidate &candidate = hops[rankIndex].second;
-          double length = candidate.displacement.length();
-          SampledWay way{.radius = hops[rankIndex].first,
-                         .position = network.nodes[candidate.from].position + 0.5 * candidate.displacement,
-                         .direction = length > 0.0 ? (1.0 / length) * candidate.displacement
-                                                   : double3(0.0, 0.0, 1.0)};
-          addLink(candidate.from, candidate.to, candidate.delta, way, length);
-        }
+        Candidate candidate = straightHops[h].candidate;
+        candidate.seed = seed++;
+        bent.add(candidate, network.nodes[candidate.from].position, keepOpenHop);
       }
-
-      hops.clear();
-      hops.shrink_to_fit();
+      else
+      {
+        // Nothing more will be learnt about these, so they go in as the straight line left them.
+        keepOpenHop(straightHops[h].candidate, straightHops[h].way);
+      }
     }
     bent.flush(keepOpenHop);
   }
@@ -609,12 +708,12 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
         {
           std::size_t other = grid.contents[slot];
 
-          auto [delta, displacement] = nearestImage(origin, position[other]);
-          if (double3::dot(displacement, displacement) >= self.linkDistance * self.linkDistance) continue;
-
-          hops.add(
-              Candidate{.from = from, .to = other, .delta = delta, .displacement = displacement, .seed = 0},
-              origin, keepOpenHop);
+          forEachImageWithin(origin, position[other], self.linkDistance,
+                             [&](const int3 &delta, const double3 &displacement)
+                             {
+                               hops.add(Candidate{.from = from, .to = other, .delta = delta, .displacement = displacement, .seed = 0},
+                                        origin, keepOpenHop);
+                             });
         }
       }
     }
@@ -633,16 +732,28 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
   // a pocket; a way that stays shut leaves the pocket a pocket, and now for a reason rather than for want
   // of a hop. Joining changes what the components are, so it is done twice over.
   //
+  // A way is sought from each such component to its own next repeats as well. A stretch of channel whose
+  // continuation is its own copy in the next cell runs nowhere until that way is found, and no other
+  // component can show it: where the whole of the void came out as one piece that ran nowhere there was no
+  // other component at all, nothing was tried, and the void went down as one pocket nothing can reach. The
+  // pockets were tried against their own repeats above, but bent only where that was among a pocket's best
+  // hops, and a piece with no pocket in it was never tried at this range at all.
+  //
   // No way is ever invented, every one of them being measured, so this can only ever join and never split.
+  // (one run of seeds through both rounds: begun again from the number of pieces, the second round's ran into
+  // those the first had used and bent its ways the same directions that had failed)
+  std::uint32_t seed = static_cast<std::uint32_t>(numberOfNodes);
   for (std::size_t round = 0; round < 2; ++round)
   {
     ChannelAnalysis components = ChannelAnalysis::compute(network, 0.0);
-    if (components.numberOfPockets == 0 || components.pores.size() < 2) break;
+    if (components.numberOfPockets == 0) break;
 
     // One node stands for each component: the roomiest of them, which is the likeliest end of a way and the
     // furthest from the walls at either end of it.
     std::vector<std::size_t> representative;
+    std::vector<std::uint8_t> runsThrough;
     representative.reserve(components.pores.size());
+    runsThrough.reserve(components.pores.size());
     for (const VoronoiPore &pore : components.pores)
     {
       std::size_t best = pore.nodeIndices.front();
@@ -651,6 +762,7 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
         if (network.nodes[node].radius > network.nodes[best].radius) best = node;
       }
       representative.push_back(best);
+      runsThrough.push_back(pore.isChannel ? 1 : 0);
     }
 
     std::size_t joined = 0;
@@ -662,27 +774,73 @@ SampledRoadmap SampledRoadmap::build(const SampledStructure &structure, const Sa
     };
 
     WayBatch ways(backend, structure, true);
-    std::uint32_t seed = static_cast<std::uint32_t>(numberOfNodes + round * components.pores.size());
 
-    for (std::size_t pore = 0; pore < components.pores.size(); ++pore)
+    const double3x3 &compact = unitCell.obtuseCell;
+    const double3x3 &inGivenCells = unitCell.obtuseSteps;  // whole numbers: compact = cell * inGivenCells
+
+    // Each pair of pieces is in here once, so no way goes in twice. Two pieces that run nowhere used to be
+    // tried from each of them, and a way that opened between them was put in from both and counted as two.
+    for (const auto &[pore, other] : waysToSeekBetweenPieces(runsThrough))
     {
-      if (components.pores[pore].isChannel) continue;
-
       std::size_t from = representative[pore];
+      std::size_t to = representative[other];
       const double3 &origin = network.nodes[from].position;
 
-      for (std::size_t other = 0; other < components.pores.size(); ++other)
+      if (other != pore)
       {
-        if (other == pore) continue;
+        // The copy of the other piece nearest in Ångström and the ones next to it within reach, as between the
+        // pockets above, and not the nearest alone. Two cavities along a channel are joined through the neck
+        // between them in this cell and through the next neck to the other's copy in the cell beside it, and the
+        // channel is the two ways together: with the nearest alone the first was found, the two became one
+        // piece that ran nowhere, and the second was never sought, a piece being tried after that against its
+        // own repeats only. An open channel went down as a pocket and had a blocking sphere put in it.
+        const auto [nearestDelta, nearestDisplacement] = nearestImage(origin, network.nodes[to].position);
+        for (std::int32_t nz = -1; nz <= 1; ++nz)
+        {
+          for (std::int32_t ny = -1; ny <= 1; ++ny)
+          {
+            for (std::int32_t nx = -1; nx <= 1; ++nx)
+            {
+              const double3 steps(static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz));
+              const double3 displacement = nearestDisplacement + compact * steps;
+              if (double3::dot(displacement, displacement) > pocketLinkDistance * pocketLinkDistance) continue;
 
-        std::size_t to = representative[other];
+              const double3 cells = inGivenCells * steps;
+              const int3 delta(nearestDelta.x + static_cast<std::int32_t>(std::lround(cells.x)),
+                               nearestDelta.y + static_cast<std::int32_t>(std::lround(cells.y)),
+                               nearestDelta.z + static_cast<std::int32_t>(std::lround(cells.z)));
+              ways.add(
+                  Candidate{.from = from, .to = to, .delta = delta, .displacement = displacement, .seed = seed++},
+                  origin, keepJoin);
+            }
+          }
+        }
+        continue;
+      }
 
-        auto [delta, displacement] = nearestImage(origin, network.nodes[to].position);
-        if (double3::dot(displacement, displacement) > pocketLinkDistance * pocketLinkDistance) continue;
+      // Its own next repeats: a step either way along each vector of the compact cell, one of each repeat and
+      // its opposite, as for a pocket and itself above.
+      for (std::int32_t nz = -1; nz <= 1; ++nz)
+      {
+        for (std::int32_t ny = -1; ny <= 1; ++ny)
+        {
+          for (std::int32_t nx = -1; nx <= 1; ++nx)
+          {
+            if (nx < 0 || (nx == 0 && (ny < 0 || (ny == 0 && nz <= 0)))) continue;
 
-        ways.add(
-            Candidate{.from = from, .to = to, .delta = delta, .displacement = displacement, .seed = seed++},
-            origin, keepJoin);
+            const double3 steps(static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz));
+            const double3 displacement = compact * steps;
+            // (every one of its own repeats, as above)
+
+            const double3 cells = inGivenCells * steps;
+            const int3 delta(static_cast<std::int32_t>(std::lround(cells.x)),
+                             static_cast<std::int32_t>(std::lround(cells.y)),
+                             static_cast<std::int32_t>(std::lround(cells.z)));
+            ways.add(
+                Candidate{.from = from, .to = from, .delta = delta, .displacement = displacement, .seed = seed++},
+                origin, keepJoin);
+          }
+        }
       }
     }
     ways.flush(keepJoin);

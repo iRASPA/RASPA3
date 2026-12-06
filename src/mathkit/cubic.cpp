@@ -41,21 +41,47 @@ int cubic(double A[4], double X[3], int* L)
   // define cubic root as statement function
   //  In C, the function is defined outside of the cubic fct
 
+  // relative rounding tolerance of the quantities below; a repeated root makes p, Q or DIS vanish exactly
+  // only when the coefficients are dyadic, otherwise they come out a few ulps away from zero
+  const double epsilon = 16.0 * std::numeric_limits<double>::epsilon();
+
   // ====determine the degree of the polynomial ====
 
   if (A[3] != 0.0)
   {
-    // cubic problem
+    // cubic problem: x = t - W turns it into the depressed cubic t^3 + 3 p t - 2 Q = 0
     W = A[2] / A[3] * THIRD;
-    P = std::pow((A[1] / A[3] * THIRD - std::pow(W, 2)), 3);
-    Q = -.5 * (2.0 * std::pow(W, 3) - (A[1] * W - A[0]) / A[3]);
-    DIS = std::pow(Q, 2) + P;
-    if (DIS < 0.0)
+    const double p = A[1] / A[3] * THIRD - W * W;
+    P = p * p * p;
+    Q = -.5 * (2.0 * W * W * W - (A[1] * W - A[0]) / A[3]);
+    DIS = Q * Q + P;
+    // p and Q are differences of terms of these magnitudes, so they carry rounding errors of that size
+    const double pScale = std::abs(A[1] / A[3]) * THIRD + W * W;
+    const double qScale = 2.0 * std::abs(W * W * W) + (std::abs(A[1] * W) + std::abs(A[0])) / std::abs(A[3]);
+    if (std::abs(p) <= epsilon * pScale && std::abs(Q) <= epsilon * qScale)
+    {
+      // triple root
+      X[0] = X[1] = X[2] = -W;
+      *L = 3;
+    }
+    else if (p < 0.0 && std::abs(DIS) <= epsilon * (3.0 * p * p * pScale + 2.0 * std::abs(Q) * qScale))
+    {
+      // vanishing discriminant: the depressed cubic has the double root d = -cbrt(Q) = -sign(Q) sqrt(-p) and
+      // the simple root -2 d (a small p > 0 with a small Q leaves a single real root, DIS = Q^2 + p^3 > 0, which
+      // the branch below handles); the trigonometric form
+      // below would split the double root by sqrt(|DIS|) through the ill-conditioned acos near +-1
+      const double d = std::copysign(std::sqrt(-p), -Q);
+      X[0] = std::min(-2.0 * d, d) - W;
+      X[1] = d - W;
+      X[2] = std::max(-2.0 * d, d) - W;
+      *L = 3;
+    }
+    else if (DIS < 0.0)
     {
       // three real solutions!
       // Confine the argument of ACOS to the interval [-1;1]!
       PHI = std::acos(std::min(1.0, std::max(-1.0, Q / std::sqrt(-P))));
-      P = 2.0 * std::pow((-P), (5.e-1 * THIRD));
+      P = 2.0 * std::sqrt(-p);
       for (i = 0; i < 3; i++) U[i] = P * std::cos((PHI + 2.0 * (static_cast<double>(i)) * PI) * THIRD) - W;
       X[0] = std::min(U[0], std::min(U[1], U[2]));
       X[1] = std::max(std::min(U[0], U[1]), std::max(std::min(U[0], U[2]), std::min(U[1], U[2])));
@@ -75,9 +101,9 @@ int cubic(double A[4], double X[3], int* L)
     // quadratic problem
     P = 0.5 * A[1] / A[2];
     DIS = std::pow(P, 2) - A[0] / A[2];
-    if (DIS > 0.0)
+    if (DIS >= 0.0)
     {
-      // 2 real solutions
+      // 2 real solutions (equal ones for DIS == 0, a repeated root)
       X[0] = -P - std::sqrt(DIS);
       X[1] = -P + std::sqrt(DIS);
       *L = 2;
@@ -90,8 +116,8 @@ int cubic(double A[4], double X[3], int* L)
   }
   else if (A[1] != 0.0)
   {
-    // linear equation
-    X[0] = A[0] / A[1];
+    // linear equation A[0] + A[1] x = 0
+    X[0] = -A[0] / A[1];
     *L = 1;
   }
   else
@@ -105,8 +131,15 @@ int cubic(double A[4], double X[3], int* L)
    */
   for (i = 0; i < *L; i++)
   {
-    X[i] =
-        X[i] - (A[0] + X[i] * (A[1] + X[i] * (A[2] + X[i] * A[3]))) / (A[1] + X[i] * (2.0 * A[2] + X[i] * 3.0 * A[3]));
+    // at a repeated root the derivative is rounding noise (it vanishes exactly only for dyadic coefficients)
+    // and the step would be O(1) garbage: skip it there, and keep a step only when it lowers the residual
+    const double derivative = A[1] + X[i] * (2.0 * A[2] + X[i] * 3.0 * A[3]);
+    const double derivativeScale =
+        std::abs(A[1]) + std::abs(X[i]) * (2.0 * std::abs(A[2]) + std::abs(X[i]) * 3.0 * std::abs(A[3]));
+    if (std::abs(derivative) <= epsilon * derivativeScale) continue;
+    const double residual = A[0] + X[i] * (A[1] + X[i] * (A[2] + X[i] * A[3]));
+    const double refined = X[i] - residual / derivative;
+    if (std::abs(A[0] + refined * (A[1] + refined * (A[2] + refined * A[3]))) < std::abs(residual)) X[i] = refined;
     //  printf("\n X inside cubic %.15e\n", X[i]);
   }
 

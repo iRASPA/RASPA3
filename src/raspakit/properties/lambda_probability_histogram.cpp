@@ -71,7 +71,7 @@ PropertyLambdaProbabilityHistogram::result()
   std::pair<std::vector<double>, std::vector<double>> histogram_avg = averageProbabilityHistogram();
 
   double totalHistogram = std::accumulate(histogram_avg.first.begin(), histogram_avg.first.end(), 0.0);
-  double normalize = static_cast<double>(numberOfSamplePoints) / totalHistogram;
+  double normalize = totalHistogram > 0.0 ? static_cast<double>(numberOfSamplePoints) / totalHistogram : 0.0;
 
   for (double &value : histogram_avg.first)
   {
@@ -92,14 +92,16 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
   std::ostringstream stream;
 
   double conv = Units::EnergyToKelvin;
+  // (a histogram without sample points has nothing to report, and no last bin)
+  if (numberOfSamplePoints == 0uz) return {};
   std::size_t lastBin = numberOfSamplePoints - 1;
 
   std::print(stream, "    Lambda histogram and bias:\n");
-  std::print(stream, "    ---------------------------------------------------------------------------\n");
+  std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
   std::pair<std::vector<double>, std::vector<double>> histogram_avg = averageProbabilityHistogram();
 
   double totalHistogram = std::accumulate(histogram_avg.first.begin(), histogram_avg.first.end(), 0.0);
-  double normalize = static_cast<double>(numberOfSamplePoints) / totalHistogram;
+  double normalize = totalHistogram > 0.0 ? static_cast<double>(numberOfSamplePoints) / totalHistogram : 0.0;
   for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
   {
     std::print(stream, "{}{:2d}-{:4f} (lambda) P: {: .5e} +/- {:.5e} bias: {: .5e} [-]\n", "    ", i,
@@ -112,19 +114,29 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
 
   std::pair<std::vector<double>, std::vector<double>> freeEnergy = averageLandauFreeEnergyHistogram(beta);
   std::pair<double, double> excessChemicalPotential = averageExcessChemicalPotential(beta);
-  double excessChemicalPotentialBias = (biasFactor[lastBin] - biasFactor[0]) / beta;
+  // (without samples at both ends of the lambda path there is no estimate, and no bias to add to it: the bias
+  // difference alone was reported as the excess chemical potential)
+  double excessChemicalPotentialBias = sampledAtBothEnds() ? (biasFactor[lastBin] - biasFactor[0]) / beta : 0.0;
   std::pair<double, double> totalChemicalPotential = averageTotalChemicalPotential(beta, excessChemicalPotentialBias);
 
   std::pair<double, double> measuredFugacity = averageFugacity(beta, excessChemicalPotentialBias);
 
   std::print(stream, "    Lambda statistics:\n");
-  std::print(stream, "    ---------------------------------------------------------------------------\n");
+  std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
 
+  // the profile is reported relative to its minimum; the minimum is kept in internal energy units and
+  // converted with the profile (converting it alone, as was done, mixed units in the reduced-units branch)
+  // (over the sampled bins: an unsampled bin is left at zero, which is no free energy, and taken as the minimum
+  // it shifted the profile)
   double minimum_free_energy = 0.0;
-  auto minimum_iterator = std::ranges::min_element(freeEnergy.first);
-  if (minimum_iterator != freeEnergy.first.end())
   {
-    minimum_free_energy = conv * (*minimum_iterator);
+    bool found = false;
+    for (std::size_t bin = 0; bin < freeEnergy.first.size(); ++bin)
+    {
+      if (!(histogram_avg.first[bin] > 0.0)) continue;
+      if (!found || freeEnergy.first[bin] < minimum_free_energy) minimum_free_energy = freeEnergy.first[bin];
+      found = true;
+    }
   }
 
   switch (Units::unitSystem)
@@ -134,18 +146,21 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
       for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
       {
         std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [K]\n", "    ", i,
-                   static_cast<double>(i) * delta, conv * freeEnergy.first[i] - minimum_free_energy,
+                   static_cast<double>(i) * delta, conv * (freeEnergy.first[i] - minimum_free_energy),
                    conv * freeEnergy.second[i]);
       }
-      std::print(stream, "    ---------------------------------------------------------------------------\n");
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "    Excess chemical potential: (ln(P(lambda=1))-ln(P(lambda=0)))/Beta\n");
       for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
       {
-        double blockAverage = averagedExcessChemicalPotential(blockIndex, beta);
+        // (a block without samples at both ends has no estimate: zero, not the bias difference)
+        double blockAverage = blockSampledAtBothEnds(blockIndex)
+                                  ? averagedExcessChemicalPotential(blockIndex, beta)
+                                  : -excessChemicalPotentialBias;
         std::print(stream, "        Block[ {:2d}] {}\n", blockIndex,
                    conv * (blockAverage + excessChemicalPotentialBias));
       }
-      std::print(stream, "    ---------------------------------------------------------------------------\n");
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "    Excess chemical potential:    {: .6e} +/- {: .6e} [K]\n",
                  Units::EnergyToKelvin * (excessChemicalPotential.first + excessChemicalPotentialBias),
                  Units::EnergyToKelvin * excessChemicalPotential.second);
@@ -160,7 +175,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
         std::print(stream, "    Imposed chemical potential:   {: .6e} [K]\n",
                    Units::EnergyToKelvin * imposedChemicalPotential.value());
       }
-      std::print(stream, "    ---------------------------------------------------------------------------\n");
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "    Excess chemical potential:    {: .6e} +/- {: .6e} [kJ/mol]\n",
                  Units::EnergyToKJPerMol * (excessChemicalPotential.first + excessChemicalPotentialBias),
                  Units::EnergyToKJPerMol * excessChemicalPotential.second);
@@ -175,7 +190,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
         std::print(stream, "    Imposed chemical potential:   {: .6e} [kJ/mol]\n",
                    Units::EnergyToKJPerMol * imposedChemicalPotential.value());
       }
-      std::print(stream, "    ---------------------------------------------------------------------------\n");
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
       if (imposedFugacity)
       {
         std::print(stream, "    Imposed fugacity:             {: .6e} [Pa]\n",
@@ -194,15 +209,18 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
                    static_cast<double>(i) * delta, beta * (freeEnergy.first[i] - minimum_free_energy),
                    beta * freeEnergy.second[i]);
       }
-      std::print(stream, "    ---------------------------------------------------------------------------\n");
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "    Excess chemical potential: (ln(P(lambda=1))-ln(P(lambda=0)))\n");
       for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
       {
-        double blockAverage = averagedExcessChemicalPotential(blockIndex, beta);
+        // (a block without samples at both ends has no estimate: zero, not the bias difference)
+        double blockAverage = blockSampledAtBothEnds(blockIndex)
+                                  ? averagedExcessChemicalPotential(blockIndex, beta)
+                                  : -excessChemicalPotentialBias;
         std::print(stream, "        Block[ {:2d}] {}\n", blockIndex,
                    beta * (blockAverage + excessChemicalPotentialBias));
       }
-      std::print(stream, "    ---------------------------------------------------------------------------\n");
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "    Beta * Excess chemical potential:    {: .6e} +/- {: .6e} [-]\n",
                  beta * (excessChemicalPotential.first + excessChemicalPotentialBias),
                  beta * excessChemicalPotential.second);
@@ -215,7 +233,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
         std::print(stream, "    Beta * Imposed chemical potential:   {: .6e} [-]\n",
                    beta * imposedChemicalPotential.value());
       }
-      std::print(stream, "    ---------------------------------------------------------------------------\n");
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "    Excess chemical potential:    {: .6e} +/- {: .6e} [{}]\n",
                  (excessChemicalPotential.first + excessChemicalPotentialBias), excessChemicalPotential.second,
                  Units::unitOfEnergyString);
@@ -228,7 +246,7 @@ std::string PropertyLambdaProbabilityHistogram::writeAveragesStatistics(double b
         std::print(stream, "    Imposed chemical potential:   {: .6e} [{}]\n", imposedChemicalPotential.value(),
                    Units::unitOfEnergyString);
       }
-      std::print(stream, "    ---------------------------------------------------------------------------\n");
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
       if (imposedFugacity)
       {
         std::print(stream, "    Imposed fugacity:             {: .6e} [{}]\n",
@@ -254,7 +272,7 @@ std::string PropertyLambdaProbabilityHistogram::writeDUdLambdaStatistics(double 
   if (computeDUdlambda)
   {
     std::print(stream, "    Thermodynamic integration (dU/dlambda)\n");
-    std::print(stream, "    ===========================================================================\n\n");
+    std::print(stream, "    ====================================================================================================================\n\n");
 
     double conv = Units::EnergyToKelvin;
     std::pair<std::vector<double>, std::vector<double>> dudlambda = averageDuDlambda();
@@ -264,14 +282,14 @@ std::string PropertyLambdaProbabilityHistogram::writeDUdLambdaStatistics(double 
                  static_cast<double>(binIndex) * delta, conv * dudlambda.first[binIndex],
                  conv * dudlambda.second[binIndex]);
     }
-    std::print(stream, "    ---------------------------------------------------------------------------\n");
+    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     std::print(stream, "    Excess chemical potential: integral du/dlambda over lambda (Simpson's rule)\n");
     for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
     {
       double blockAverage = averagedExcessChemicalPotentialDUdlambda(blockIndex);
       std::print(stream, "        Block[ {:2d}] {}\n", blockIndex, Units::EnergyToKelvin * blockAverage);
     }
-    std::print(stream, "    ---------------------------------------------------------------------------\n");
+    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     std::pair<double, double> averageExcessChemicalPotentialDUDlambda = averageExcessChemicalPotentialDUdlambda();
     std::pair<double, double> averageIdealGasChemicalPotentialDUDlambda = averageIdealGasChemicalPotential(beta);
     std::pair<double, double> averageTotalChemicalPotentialDUDlambda = averageTotalChemicalPotential(beta);
@@ -291,7 +309,7 @@ std::string PropertyLambdaProbabilityHistogram::writeDUdLambdaStatistics(double 
       std::print(stream, "    Imposed chemical potential:  {: .6e} [K]\n",
                  Units::EnergyToKelvin * imposedChemicalPotential.value());
     }
-    std::print(stream, "    ---------------------------------------------------------------------------\n");
+    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     std::print(stream, "    Excess chemical potential:   {: .6e} +/- {: .6e} [kJ/mol]\n",
                Units::EnergyToKJPerMol * averageExcessChemicalPotentialDUDlambda.first,
                Units::EnergyToKJPerMol * averageExcessChemicalPotentialDUDlambda.second);
@@ -306,7 +324,7 @@ std::string PropertyLambdaProbabilityHistogram::writeDUdLambdaStatistics(double 
       std::print(stream, "    Imposed chemical potential:  {: .6e} [kJ/mol]\n",
                  Units::EnergyToKJPerMol * imposedChemicalPotential.value());
     }
-    std::print(stream, "    ---------------------------------------------------------------------------\n");
+    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     if (imposedFugacity)
     {
       std::print(stream, "    Imposed fugacity:            {: .6e} [Pa]\n",
@@ -351,13 +369,21 @@ void PropertyLambdaProbabilityHistogram::readBiasingFile(std::filesystem::path p
   if (parsed_lambda_bias_data.contains("bias") && parsed_lambda_bias_data["bias"].is_array())
   {
     std::vector<double> lambda_bias_data = parsed_lambda_bias_data["bias"].get<std::vector<double>>();
+    if (lambda_bias_data.empty())
+    {
+      throw std::runtime_error(std::format("[Lambda bias file]: '{}' holds no bias values\n", path.string()));
+    }
 
     // resample bias-factor to take different vector size into account
     for (std::size_t i = 0; i < biasFactor.size(); ++i)
     {
       double lambda = static_cast<double>(i) * delta;
 
-      std::size_t index = static_cast<std::size_t>(lambda * static_cast<double>(lambda_bias_data.size() - 1));
+      // the nearest sample: i delta (M - 1) lands just below an integer for most i (0.3 * 20 = 5.9999...), and
+      // truncating it read the preceding sample, so even a file of the same size came back shifted by one bin
+      std::size_t index =
+          std::min(static_cast<std::size_t>(std::llround(lambda * static_cast<double>(lambda_bias_data.size() - 1))),
+                   lambda_bias_data.size() - 1);
       biasFactor[i] = lambda_bias_data[index];
     }
   }
@@ -368,6 +394,8 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
 {
   nlohmann::json status;
 
+  // (a histogram without sample points has nothing to report, and no last bin)
+  if (numberOfSamplePoints == 0uz) return {};
   std::size_t lastBin = numberOfSamplePoints - 1;
 
   /*
@@ -384,14 +412,16 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
 
   std::pair<std::vector<double>, std::vector<double>> freeEnergy = averageLandauFreeEnergyHistogram(beta);
   std::pair<double, double> excessChemicalPotential = averageExcessChemicalPotential(beta);
-  double excessChemicalPotentialBias = (biasFactor[lastBin] - biasFactor[0]) / beta;
+  // (without samples at both ends of the lambda path there is no estimate, and no bias to add to it: the bias
+  // difference alone was reported as the excess chemical potential)
+  double excessChemicalPotentialBias = sampledAtBothEnds() ? (biasFactor[lastBin] - biasFactor[0]) / beta : 0.0;
   std::pair<double, double> totalChemicalPotential = averageTotalChemicalPotential(beta, excessChemicalPotentialBias);
 
   std::pair<double, double> measuredFugacity = averageFugacity(beta, excessChemicalPotentialBias);
 
   /*
   std::print(stream, "    Lambda statistics:\n");
-  std::print(stream, "    ---------------------------------------------------------------------------\n");
+  std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
   for (std::size_t i = 0; i < numberOfSamplePoints; ++i)
   {
     std::print(stream, "{}{:2d}-{:4f} (lambda) Free energy: {:.6e} +/- {:.6e} [K]\n", "    ", i,
@@ -402,7 +432,9 @@ nlohmann::json PropertyLambdaProbabilityHistogram::jsonAveragesStatistics(
   for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
   {
     excessChemicalPotentialBlocks[blockIndex] =
-        Units::EnergyToKelvin * averagedExcessChemicalPotential(blockIndex, beta);
+        blockSampledAtBothEnds(blockIndex)
+            ? Units::EnergyToKelvin * (averagedExcessChemicalPotential(blockIndex, beta) + excessChemicalPotentialBias)
+            : 0.0;
   }
 
   status["excessChemicalPotential"]["blocks"]["[K]"] = excessChemicalPotentialBlocks;

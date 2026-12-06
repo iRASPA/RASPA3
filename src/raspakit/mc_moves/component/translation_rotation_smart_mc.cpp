@@ -4,6 +4,10 @@ module mc_moves_translation_rotation_smart_mc;
 
 import std;
 
+import mc_moves_acceptance;
+
+import ewald_structure_factor;
+
 import component;
 import molecule;
 import atom;
@@ -19,6 +23,8 @@ import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
 import mc_moves_move_types;
+import mc_moves_cputime;
+import mc_moves_rotation_smart_mc;
 
 // Fills per-atom energy gradients on the selected molecule (framework + inter + Ewald). A single
 // gradient evaluation provides both the net force (for the translational drift) and the torque (for
@@ -27,17 +33,24 @@ import mc_moves_move_types;
 // configuration for the Metropolis-Hastings correction to keep the move exact.
 static void computeMoleculeGradients(
     System &system, std::span<const Atom> selectedAtoms,
-    const std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &structureFactor,
+    const EwaldStructureFactor &structureFactor, bool linked,
     std::vector<AtomDynamics> &dynamics)
 {
   dynamics.assign(selectedAtoms.size(), AtomDynamics{});
 
   Interactions::computeFrameworkMoleculeGradient(system.forceField, system.simulationBox,
                                                  system.spanOfFrameworkAtoms(), selectedAtoms, dynamics,
-                                                 system.interpolationGrids);
+                                                 system.interpolationGrids, system.framework);
 
-  Interactions::computeInterMolecularGradientMolecule(system.forceField, system.simulationBox,
-                                                      system.spanOfMoleculeAtoms(), selectedAtoms, dynamics);
+  // A cross-linked molecule: the pair sum below counts the pairs its links exclude (bonded neighbours an
+  // Angstrom apart), whose forces of r^-13 send the drift hundreds of Angstrom away. The drift is a bias only,
+  // any function of the configuration keeps the move exact, so the inter-molecular part is left out of it for
+  // such a molecule (linked or not is the same before and after the move).
+  if (!linked)
+  {
+    Interactions::computeInterMolecularGradientMolecule(system.forceField, system.simulationBox,
+                                                        system.spanOfMoleculeAtoms(), selectedAtoms, dynamics);
+  }
 
   Interactions::computeEwaldFourierGradientSingleMolecule(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                           structureFactor, system.forceField, system.simulationBox,
@@ -89,14 +102,15 @@ std::optional<RunningEnergy> MC_Moves::translationRotationSmartMCMove(RandomNumb
   Move::Types move = Move::Types::TranslationRotationSmartMC;
   Component &component = system.components[selectedComponent];
 
-  component.mc_moves_statistics.addTrial(move, 0);
-  component.mc_moves_statistics.addTrial(move, 1);
-
-  // Monoatomic species have no rotational degrees of freedom; use translation smart MC instead.
+  // Restriction: monoatomic species have no rotational degrees of freedom; use translation smart MC instead. This
+  // does not change during a simulation, so the attempts are not counted as trials.
   if (molecule.numberOfAtoms < 2)
   {
     return std::nullopt;
   }
+
+  component.mc_moves_statistics.addTrial(move, 0);
+  component.mc_moves_statistics.addTrial(move, 1);
 
   // Two independent step sizes: 'sigmaTranslation' (Angstrom) for the Gaussian part of the trial
   // displacement, 'sigmaRotation' (radians) for the Gaussian part of the trial rotation vector.
@@ -110,7 +124,7 @@ std::optional<RunningEnergy> MC_Moves::translationRotationSmartMCMove(RandomNumb
   // gradient evaluation (uses the maintained structure factor S_old).
   time_begin = std::chrono::steady_clock::now();
   std::vector<AtomDynamics> dynamicsOld;
-  computeMoleculeGradients(system, molecule_atoms, system.storedEik, dynamicsOld);
+  computeMoleculeGradients(system, molecule_atoms, system.storedEik, system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule), dynamicsOld);
   double3 forceOld = computeMoleculeForce(dynamicsOld);
   double3 torqueOld = computeMoleculeTorque(component, molecule, molecule_atoms, dynamicsOld);
   time_end = std::chrono::steady_clock::now();
@@ -144,33 +158,31 @@ std::optional<RunningEnergy> MC_Moves::translationRotationSmartMCMove(RandomNumb
   std::vector<double3> electricFieldMoleculeOld(molecule_atoms.size());
 
   // Exact energy difference of the move, using the same incremental machinery as the regular moves.
-  time_begin = std::chrono::steady_clock::now();
-  std::optional<RunningEnergy> externalFieldMolecule = Interactions::computeExternalFieldEnergyDifference(
-      system.hasExternalField, system.forceField, system.simulationBox, system.externalFieldInterpolationGrid,
-      trialMolecule.second, molecule_atoms);
-  time_end = std::chrono::steady_clock::now();
-  component.mc_moves_cputime[move][Move::Timing::ExternalFieldMolecule] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::ExternalFieldMolecule] += (time_end - time_begin);
+  std::optional<RunningEnergy> externalFieldMolecule =
+      timed(system, component, move, Move::Timing::ExternalFieldMolecule,
+            [&]
+            {
+              return Interactions::computeExternalFieldEnergyDifference(
+                  system.hasExternalField, system.forceField, system.simulationBox,
+                  system.externalFieldInterpolationGrid, trialMolecule.second, molecule_atoms);
+            });
   if (!externalFieldMolecule.has_value()) return std::nullopt;
 
-  time_begin = std::chrono::steady_clock::now();
-  std::optional<RunningEnergy> frameworkMolecule;
-  if (system.forceField.computePolarization)
-  {
-    frameworkMolecule = Interactions::computeFrameworkMoleculeEnergyDifference(
-        system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-        system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second,
-        molecule_atoms);
-  }
-  else
-  {
-    frameworkMolecule = Interactions::computeFrameworkMoleculeEnergyDifference(
-        system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-        system.spanOfFrameworkAtoms(), trialMolecule.second, molecule_atoms);
-  }
-  time_end = std::chrono::steady_clock::now();
-  component.mc_moves_cputime[move][Move::Timing::FrameworkMolecule] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::FrameworkMolecule] += (time_end - time_begin);
+  std::optional<RunningEnergy> frameworkMolecule =
+      timed(system, component, move, Move::Timing::FrameworkMolecule,
+            [&]() -> std::optional<RunningEnergy>
+            {
+              if (system.forceField.computePolarization)
+              {
+                return Interactions::computeFrameworkMoleculeEnergyDifference(
+                    system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+                    system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld,
+                    trialMolecule.second, molecule_atoms);
+              }
+              return Interactions::computeFrameworkMoleculeEnergyDifference(
+                  system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+                  system.frameworkCellList(), system.spanOfFrameworkAtoms(), trialMolecule.second, molecule_atoms);
+            });
   if (!frameworkMolecule.has_value()) return std::nullopt;
 
   time_begin = std::chrono::steady_clock::now();
@@ -181,12 +193,14 @@ std::optional<RunningEnergy> MC_Moves::translationRotationSmartMCMove(RandomNumb
     electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
     interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
         system.forceField, system.simulationBox, electricFieldNeighborDelta, electricFieldMoleculeNew,
-        electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), trialMolecule.second, molecule_atoms);
+        electricFieldMoleculeOld, system.spanOfMoleculeAtoms(), trialMolecule.second, molecule_atoms,
+        !system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule));
   }
   else
   {
     interMolecule = Interactions::computeInterMolecularEnergyDifference(
-        system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), trialMolecule.second, molecule_atoms);
+        system.forceField, system.simulationBox, system.cellList(), system.spanOfMoleculeAtoms(), trialMolecule.second,
+        molecule_atoms, !system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule));
   }
   time_end = std::chrono::steady_clock::now();
   component.mc_moves_cputime[move][Move::Timing::MoleculeMolecule] += (time_end - time_begin);
@@ -195,24 +209,21 @@ std::optional<RunningEnergy> MC_Moves::translationRotationSmartMCMove(RandomNumb
 
   // Ewald energy difference. This also fills 'system.trialEik' with the updated total structure factor S_new
   // (S_new = S_old - S_molecule_old + S_molecule_new); most terms cancel, so only the moved molecule contributes.
-  time_begin = std::chrono::steady_clock::now();
-  RunningEnergy ewaldFourierEnergy;
-  if (system.forceField.computePolarization)
-  {
-    ewaldFourierEnergy = Interactions::energyDifferenceEwaldFourier(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, electricFieldMoleculeNew, electricFieldMoleculeOld,
-        trialMolecule.second, molecule_atoms);
-  }
-  else
-  {
-    ewaldFourierEnergy = Interactions::energyDifferenceEwaldFourier(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-        system.simulationBox, trialMolecule.second, molecule_atoms);
-  }
-  time_end = std::chrono::steady_clock::now();
-  component.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
+  RunningEnergy ewaldFourierEnergy =
+      timed(system, component, move, Move::Timing::Ewald,
+            [&]() -> RunningEnergy
+            {
+              if (system.forceField.computePolarization)
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik,
+                    system.storedEik, system.trialEik, system.forceField, system.simulationBox, system.components,
+                    electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second, molecule_atoms);
+              }
+              return Interactions::energyDifferenceEwaldFourier(
+                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
+                  system.forceField, system.simulationBox, system.components, trialMolecule.second, molecule_atoms);
+            });
 
   RunningEnergy polarizationDifference;
   if (system.forceField.computePolarization)
@@ -228,15 +239,17 @@ std::optional<RunningEnergy> MC_Moves::translationRotationSmartMCMove(RandomNumb
     }
   }
 
-  RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
-                                   ewaldFourierEnergy + polarizationDifference;
+  RunningEnergy energyDifference =
+      externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + ewaldFourierEnergy +
+      polarizationDifference +
+      system.crossLinkEnergyDifference(selectedComponent, selectedMolecule, trialMolecule.second, molecule_atoms);
 
   // Force and torque on the selected molecule in the trial configuration (uses the updated structure
   // factor S_new). The other molecules are unchanged, so the current 'spanOfMoleculeAtoms()' (still
   // holding the old positions of the moved molecule) is used; the self-interaction is excluded by molecule id.
   time_begin = std::chrono::steady_clock::now();
   std::vector<AtomDynamics> dynamicsNew;
-  computeMoleculeGradients(system, trialMolecule.second, system.trialEik, dynamicsNew);
+  computeMoleculeGradients(system, trialMolecule.second, system.trialEik, system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule), dynamicsNew);
   double3 forceNew = computeMoleculeForce(dynamicsNew);
   double3 torqueNew = computeMoleculeTorque(component, trialMolecule.first, trialMolecule.second, dynamicsNew);
   time_end = std::chrono::steady_clock::now();
@@ -257,14 +270,13 @@ std::optional<RunningEnergy> MC_Moves::translationRotationSmartMCMove(RandomNumb
       (forwardDeviationTranslation.length_squared() - reverseDeviationTranslation.length_squared()) /
       (2.0 * sigmaTranslation * sigmaTranslation);
 
-  double3 forwardDeviationRotation = angularDisplacement - bRotation * torqueOld;
-  double3 reverseDeviationRotation = angularDisplacement + bRotation * torqueNew;
-  double logBiasRotation = (forwardDeviationRotation.length_squared() - reverseDeviationRotation.length_squared()) /
-                           (2.0 * sigmaRotation * sigmaRotation);
+  // the rotation: the asymmetric proposal on SO(3), its aliased rotation vectors included
+  const double logBiasRotation =
+      logRotationProposalRatio(angularDisplacement, bRotation * torqueOld, bRotation * torqueNew, sigmaRotation);
 
   double logBias = logBiasTranslation + logBiasRotation;
 
-  if (random.uniform() < std::exp(-system.beta * energyDifference.potentialEnergy() + logBias))
+  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy() + logBias))
   {
     component.mc_moves_statistics.addAccepted(move, 0);
     component.mc_moves_statistics.addAccepted(move, 1);
@@ -272,6 +284,7 @@ std::optional<RunningEnergy> MC_Moves::translationRotationSmartMCMove(RandomNumb
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
 
     std::copy(trialMolecule.second.cbegin(), trialMolecule.second.cend(), molecule_atoms.begin());
+    system.cellListAtomsMoved(molecule_atoms);
     molecule = trialMolecule.first;
 
     if (system.forceField.computePolarization)

@@ -59,11 +59,18 @@ ProbeEnergyGrid ProbeEnergyGridOpenCL::compute(const PairInteractions &interacti
 
   grid.ceiling = probeEnergyCeilingInKelvin * Units::KelvinToEnergy;
 
-  std::size_t numberOfVoxels = gridSize.x * gridSize.y * gridSize.z;
+  std::size_t numberOfVoxels = static_cast<std::size_t>(gridSize.x) * gridSize.y * gridSize.z;
+  // the device kernels index the grid with a 32-bit int
+  if (numberOfVoxels > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+  {
+    throw std::runtime_error(
+        std::format("ProbeEnergyGridOpenCL: a grid of {} voxels is more than the device kernels can index ({})\n",
+                    numberOfVoxels, std::numeric_limits<std::int32_t>::max()));
+  }
   grid.energy.assign(numberOfVoxels, 0.0f);
   grid.strongestAtom.assign(numberOfVoxels, -1);
 
-  std::vector<double3> fractionalPositions = framework.fractionalPositions;
+  std::vector<double3> fractionalPositions = framework.fractionalPositionsOfAtoms();
   if (fractionalPositions.empty()) return grid;
 
   // The mixing is the force field's own, taken for the pair rather than assembled here, so that the field
@@ -115,7 +122,7 @@ ProbeEnergyGrid ProbeEnergyGridOpenCL::compute(const PairInteractions &interacti
   if (err != CL_SUCCESS)
   {
     std::size_t length;
-    char buffer[2048];
+    char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
     clGetProgramBuildInfo(program, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer, &length);
     throw std::runtime_error(std::format("ProbeEnergyGridOpenCL: OpenCL failed to build program at {} (error: {})\n",
                                          __LINE__, std::string(buffer)));
@@ -144,7 +151,7 @@ ProbeEnergyGrid ProbeEnergyGridOpenCL::compute(const PairInteractions &interacti
   cl_mem strongestBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
                                           sizeof(cl_int) * numberOfVoxels, nullptr, &strongestError);
   if (positionError != CL_SUCCESS || epsilonError != CL_SUCCESS || sigmaError != CL_SUCCESS ||
-      energyError != CL_SUCCESS || strongestError != CL_SUCCESS)
+      shiftError != CL_SUCCESS || energyError != CL_SUCCESS || strongestError != CL_SUCCESS)
   {
     throw std::runtime_error(std::format("ProbeEnergyGridOpenCL: OpenCL clCreateBuffer failed at {}\n", __LINE__));
   }
@@ -318,12 +325,19 @@ __kernel void ProbeEnergyField(__global const float4 *position,
           rr = fmax(rr, 1.0e-6f);
           closest = fmin(closest, rr);
 
-          float ratio = sigma2 / rr;
-          float ratio3 = ratio * ratio * ratio;
+          // A pair with no strength has no dispersion energy at any separation and is left out rather than
+          // worked out. The product below is formed left to right, so with no strength it is nought before
+          // the ratio is squared and nothing overflows; the skip keeps it that way under a build that is
+          // allowed to reorder floating-point products, and saves the work besides.
+          if(epsilon4 != 0.0f)
+          {
+            float ratio = sigma2 / rr;
+            float ratio3 = ratio * ratio * ratio;
 
-          // Each term is held down before it is added rather than the sum afterwards, so that no term ever
-          // overflows to something a later addition would turn into a value that is not a number.
-          contribution += min(epsilon4 * ratio3 * (ratio3 - 1.0f) - shift, ceiling);
+            // Each term is held down before it is added rather than the sum afterwards, so that no term ever
+            // overflows to something a later addition would turn into a value that is not a number.
+            contribution += min(epsilon4 * ratio3 * (ratio3 - 1.0f) - shift, ceiling);
+          }
         }
       }
     }
@@ -344,6 +358,7 @@ __kernel void ProbeEnergyField(__global const float4 *position,
 
   int voxel = (iz * gridSize.y + iy) * gridSize.x + ix;
   energy[voxel] = min(total, ceiling);
-  strongestAtom[voxel] = (pullingAtom >= 0) ? pullingAtom : nearestAtom;
+  // (a point the framework pushes away on balance is in a wall, and is the nearest atom's)
+  strongestAtom[voxel] = (pullingAtom >= 0 && total <= 0.0f) ? pullingAtom : nearestAtom;
 }
 )foo";

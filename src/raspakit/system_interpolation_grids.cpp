@@ -12,6 +12,7 @@ import double3x3;
 import atom;
 import framework;
 import forcefield;
+import vdwparameters;
 import simulationbox;
 import units;
 import interpolation_energy_grid;
@@ -29,145 +30,157 @@ void System::createExternalFieldInterpolationGrid(std::ostream& stream, std::siz
   // use local random-number generator (so that it does not interfere with a binary-restart)
   RandomNumber random{std::nullopt};
 
-  std::size_t numberOfGridTestPoints = forceField.numberOfGridTestPoints;
+  std::size_t numberOfGridTestPoints = forceField.settings.numberOfGridTestPoints;
 
   if(hasExternalField)
   {
-    if(forceField.useExternalFieldGrid)
+    // A confining geometry (CylinderX/Y/Z, RectangleX/Y/Z) is a hard wall, not an energy surface: tabulated it
+    // would be zero everywhere and, read first by the energy routines, switch the confinement off.
+    const bool confiningGeometry =
+        forceField.potentialEnergySurfaceType >= ForceField::PotentialEnergySurfaceType::CylinderX &&
+        forceField.potentialEnergySurfaceType <= ForceField::PotentialEnergySurfaceType::RectangleZ;
+    if (forceField.settings.useExternalFieldGrid && !confiningGeometry)
     {
-      // int3 numberOfExternalFieldGridPoints  = forceField.numberOfExternalFieldGridPoints;
-      uint3 numberOfExternalFieldGridPoints = InterpolationEnergyGrid::parseExternalFieldGridDimensions(forceField.externalFieldGridFileName);
+      // a field read from file sets the grid dimensions, an analytic field is tabulated on the requested grid
+      const bool fieldFromFile = forceField.potentialEnergySurfaceType == ForceField::PotentialEnergySurfaceType::GridFile;
+      uint3 numberOfExternalFieldGridPoints = fieldFromFile ? InterpolationEnergyGrid::externalFieldGridDimensions(
+                                                                  forceField.externalFieldGridFileName, simulationBox)
+                                                            : forceField.settings.numberOfExternalFieldGridPoints;
 
       externalFieldInterpolationGrid = InterpolationEnergyGrid(simulationBox, forceField.potentialEnergySurfaceOrigin,
-                                                      numberOfExternalFieldGridPoints, forceField.interpolationScheme);
+                                                      numberOfExternalFieldGridPoints, forceField.settings.interpolationScheme);
 
       std::print(stream, "Generating an external field interpolation grid ({}x{}x{})\n",
                  externalFieldInterpolationGrid->numberOfGridPoints.x, 
                  externalFieldInterpolationGrid->numberOfGridPoints.y, 
                  externalFieldInterpolationGrid->numberOfGridPoints.z);
-      std::print(stream, "===============================================================================\n");
+      std::print(stream, "========================================================================================================================\n");
       externalFieldInterpolationGrid->makeExternalFieldInterpolationGrid(stream, forceField, simulationBox);
 
-      double count{};
-      double summed_errors{};
-      double boltzmann_weighted_difference_squared_summed{};
-      double boltzmann_weighted_full_squared_summed{};
-
-      for (std::size_t i = 0; i < numberOfGridTestPoints; ++i)
+      // a field read from file has no analytic expression to test the grid against
+      if (!fieldFromFile)
       {
-        // generate random position in super cell
-        double3 s = double3(random.uniform(), random.uniform(), random.uniform());
-        double3 pos = simulationBox.cell * s;
+        double count{};
+        double summed_errors{};
+        double boltzmann_weighted_difference_squared_summed{};
+        double boltzmann_weighted_full_squared_summed{};
 
-        auto [interpolated_energy, interpolated_gradient, interpolated_hessian] =
-            externalFieldInterpolationGrid->interpolateHessian(pos);
-
-        // convert to Kelvin
-        interpolated_energy *= Units::EnergyToKelvin;
-
-        interpolated_gradient.x *= Units::EnergyToKelvin;
-        interpolated_gradient.y *= Units::EnergyToKelvin;
-        interpolated_gradient.z *= Units::EnergyToKelvin;
-
-        interpolated_hessian.ax *= Units::EnergyToKelvin;
-        interpolated_hessian.ay *= Units::EnergyToKelvin;
-        interpolated_hessian.az *= Units::EnergyToKelvin;
-        interpolated_hessian.bx *= Units::EnergyToKelvin;
-        interpolated_hessian.by *= Units::EnergyToKelvin;
-        interpolated_hessian.bz *= Units::EnergyToKelvin;
-        interpolated_hessian.cx *= Units::EnergyToKelvin;
-        interpolated_hessian.cy *= Units::EnergyToKelvin;
-        interpolated_hessian.cz *= Units::EnergyToKelvin;
-
-        double analytical_energy{};
-        double3 analytical_gradient{};
-        double3x3 analytical_hessian{};
-        switch (forceField.interpolationScheme)
+        for (std::size_t i = 0; i < numberOfGridTestPoints; ++i)
         {
-          case ForceField::InterpolationScheme::Polynomial:
+          // generate random position in super cell
+          double3 s = double3(random.uniform(), random.uniform(), random.uniform());
+          double3 pos = simulationBox.cell * s;
+
+          auto [interpolated_energy, interpolated_gradient, interpolated_hessian] =
+              externalFieldInterpolationGrid->interpolateHessian(pos);
+
+          // convert to Kelvin
+          interpolated_energy *= Units::EnergyToKelvin;
+
+          interpolated_gradient.x *= Units::EnergyToKelvin;
+          interpolated_gradient.y *= Units::EnergyToKelvin;
+          interpolated_gradient.z *= Units::EnergyToKelvin;
+
+          interpolated_hessian.ax *= Units::EnergyToKelvin;
+          interpolated_hessian.ay *= Units::EnergyToKelvin;
+          interpolated_hessian.az *= Units::EnergyToKelvin;
+          interpolated_hessian.bx *= Units::EnergyToKelvin;
+          interpolated_hessian.by *= Units::EnergyToKelvin;
+          interpolated_hessian.bz *= Units::EnergyToKelvin;
+          interpolated_hessian.cx *= Units::EnergyToKelvin;
+          interpolated_hessian.cy *= Units::EnergyToKelvin;
+          interpolated_hessian.cz *= Units::EnergyToKelvin;
+
+          double analytical_energy{};
+          double3 analytical_gradient{};
+          double3x3 analytical_hessian{};
+          switch (forceField.settings.interpolationScheme)
           {
-            std::array<double, 8> analytical_polynomial = Interactions::calculateTricubicFractionalAtPositionExternalField(
-                 forceField, simulationBox, pos + forceField.potentialEnergySurfaceOrigin);
+            case ForceFieldSettings::InterpolationScheme::Polynomial:
+            {
+              std::array<double, 8> analytical_polynomial = Interactions::calculateTricubicFractionalAtPositionExternalField(
+                   forceField, simulationBox, pos + forceField.potentialEnergySurfaceOrigin);
 
-            analytical_energy = analytical_polynomial[0] * Units::EnergyToKelvin;
+              analytical_energy = analytical_polynomial[0] * Units::EnergyToKelvin;
+            }
+            break;
+            case ForceFieldSettings::InterpolationScheme::Tricubic:
+            {
+              std::array<double, 8> analytical_tricubic = Interactions::calculateTricubicFractionalAtPositionExternalField(
+                   forceField, simulationBox, pos + forceField.potentialEnergySurfaceOrigin);
+
+              analytical_energy = analytical_tricubic[0] * Units::EnergyToKelvin;
+
+              // convert gradient from fractional to Cartesian
+              analytical_gradient =
+                  simulationBox.inverseCell.transpose() *
+                  double3(analytical_tricubic[1], analytical_tricubic[2], analytical_tricubic[3]);
+
+              analytical_gradient.x *= Units::EnergyToKelvin;
+              analytical_gradient.y *= Units::EnergyToKelvin;
+              analytical_gradient.z *= Units::EnergyToKelvin;
+            }
+            break;
+            case ForceFieldSettings::InterpolationScheme::Triquintic:
+            {
+              std::array<double, 27> analytical_triquintic = Interactions::calculateTriquinticFractionalAtPositionExternalField(
+                   forceField, simulationBox, pos + forceField.potentialEnergySurfaceOrigin);
+
+              analytical_energy = analytical_triquintic[0] * Units::EnergyToKelvin;
+
+              // convert gradient from fractional to Cartesian
+              analytical_gradient =
+                  simulationBox.inverseCell.transpose() *
+                  double3(analytical_triquintic[1], analytical_triquintic[2], analytical_triquintic[3]);
+
+              analytical_gradient.x *= Units::EnergyToKelvin;
+              analytical_gradient.y *= Units::EnergyToKelvin;
+              analytical_gradient.z *= Units::EnergyToKelvin;
+
+              double3x3 hessian =
+                  double3x3(analytical_triquintic[4], analytical_triquintic[5], analytical_triquintic[6],
+                            analytical_triquintic[5], analytical_triquintic[7], analytical_triquintic[8],
+                            analytical_triquintic[6], analytical_triquintic[8], analytical_triquintic[9]);
+              analytical_hessian =
+                  simulationBox.inverseCell.transpose() * hessian * simulationBox.inverseCell;
+
+              analytical_hessian.ax *= Units::EnergyToKelvin;
+              analytical_hessian.ay *= Units::EnergyToKelvin;
+              analytical_hessian.az *= Units::EnergyToKelvin;
+              analytical_hessian.bx *= Units::EnergyToKelvin;
+              analytical_hessian.by *= Units::EnergyToKelvin;
+              analytical_hessian.bz *= Units::EnergyToKelvin;
+              analytical_hessian.cx *= Units::EnergyToKelvin;
+              analytical_hessian.cy *= Units::EnergyToKelvin;
+              analytical_hessian.cz *= Units::EnergyToKelvin;
+            }
+            break;
           }
-          break;
-          case ForceField::InterpolationScheme::Tricubic:
-          {
-            std::array<double, 8> analytical_tricubic = Interactions::calculateTricubicFractionalAtPositionExternalField(
-                 forceField, simulationBox, pos + forceField.potentialEnergySurfaceOrigin);
 
-            analytical_energy = analytical_tricubic[0] * Units::EnergyToKelvin;
+          double boltzmann_weight_value = std::exp(-beta * analytical_energy * Units::KelvinToEnergy);
+          double difference = analytical_energy - interpolated_energy;
 
-            // convert gradient from fractional to Cartesian
-            analytical_gradient =
-                framework->simulationBox.inverseCell.transpose() *
-                double3(analytical_tricubic[1], analytical_tricubic[2], analytical_tricubic[3]);
+          summed_errors += std::fabs(difference);
+          count += 1.0;
 
-            analytical_gradient.x *= Units::EnergyToKelvin;
-            analytical_gradient.y *= Units::EnergyToKelvin;
-            analytical_gradient.z *= Units::EnergyToKelvin;
-          }
-          break;
-          case ForceField::InterpolationScheme::Triquintic:
-          {
-            std::array<double, 27> analytical_triquintic = Interactions::calculateTriquinticFractionalAtPositionExternalField(
-                 forceField, simulationBox, pos + forceField.potentialEnergySurfaceOrigin);
-
-            analytical_energy = analytical_triquintic[0] * Units::EnergyToKelvin;
-
-            // convert gradient from fractional to Cartesian
-            analytical_gradient =
-                framework->simulationBox.inverseCell.transpose() *
-                double3(analytical_triquintic[1], analytical_triquintic[2], analytical_triquintic[3]);
-
-            analytical_gradient.x *= Units::EnergyToKelvin;
-            analytical_gradient.y *= Units::EnergyToKelvin;
-            analytical_gradient.z *= Units::EnergyToKelvin;
-
-            double3x3 hessian =
-                double3x3(analytical_triquintic[4], analytical_triquintic[5], analytical_triquintic[6],
-                          analytical_triquintic[5], analytical_triquintic[7], analytical_triquintic[8],
-                          analytical_triquintic[6], analytical_triquintic[8], analytical_triquintic[9]);
-            analytical_hessian =
-                framework->simulationBox.inverseCell.transpose() * hessian * framework->simulationBox.inverseCell;
-
-            analytical_hessian.ax *= Units::EnergyToKelvin;
-            analytical_hessian.ay *= Units::EnergyToKelvin;
-            analytical_hessian.az *= Units::EnergyToKelvin;
-            analytical_hessian.bx *= Units::EnergyToKelvin;
-            analytical_hessian.by *= Units::EnergyToKelvin;
-            analytical_hessian.bz *= Units::EnergyToKelvin;
-            analytical_hessian.cx *= Units::EnergyToKelvin;
-            analytical_hessian.cy *= Units::EnergyToKelvin;
-            analytical_hessian.cz *= Units::EnergyToKelvin;
-          }
-          break;
+          boltzmann_weighted_difference_squared_summed += difference * difference * boltzmann_weight_value;
+          boltzmann_weighted_full_squared_summed += boltzmann_weight_value;
         }
 
-        double boltzmann_weight_value = std::exp(-beta * analytical_energy);
-        double difference = analytical_energy - interpolated_energy;
+        std::print(stream, "Testing external-field interpolation grid ({}x{}x{})\n", numberOfExternalFieldGridPoints.x,
+                   numberOfExternalFieldGridPoints.y, numberOfExternalFieldGridPoints.z);
+        std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
+        std::print(stream, "(Using {} points for testing)\n\n", numberOfGridTestPoints);
 
-        summed_errors += std::fabs(difference);
-        count += 1.0;
-
-        boltzmann_weighted_difference_squared_summed += difference * difference * boltzmann_weight_value;
-        boltzmann_weighted_full_squared_summed += boltzmann_weight_value;
+        std::print(stream, "Absolute error energy:                  {}\n\n", summed_errors / count);
+        std::print(stream, "Boltzmann weighted error energy:        {}\n\n",
+                          std::sqrt(boltzmann_weighted_difference_squared_summed / 
+                                    boltzmann_weighted_full_squared_summed));
       }
-
-      std::print(stream, "Testing external-field interpolation grid ({}x{}x{})\n", numberOfExternalFieldGridPoints.x,
-                 numberOfExternalFieldGridPoints.y, numberOfExternalFieldGridPoints.z);
-      std::print(stream, "-------------------------------------------------------------------------------\n");
-      std::print(stream, "(Using {} points for testing)\n\n", numberOfGridTestPoints);
-
-      std::print(stream, "Absolute error energy:                  {}\n\n", summed_errors / count);
-      std::print(stream, "Boltzmann weighted error energy:        {}\n\n",
-                        std::sqrt(boltzmann_weighted_difference_squared_summed / 
-                                  boltzmann_weighted_full_squared_summed));
     }
   }
 
-  if(forceField.writeExternalFieldInterpolationGrid)
+  if (forceField.settings.writeExternalFieldInterpolationGrid && externalFieldInterpolationGrid.has_value())
   {
     externalFieldInterpolationGrid->writeOutput(systemId, simulationBox, forceField);
   }
@@ -178,62 +191,92 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
   // use local random-number generator (so that it does not interfere with a binary-restart)
   RandomNumber random{std::nullopt};
 
-  std::size_t numberOfGridTestPoints = forceField.numberOfGridTestPoints;
+  std::size_t numberOfGridTestPoints = forceField.settings.numberOfGridTestPoints;
 
   if (framework.has_value())
   {
-    uint3 numberOfCoulombGridPoints{};
-    if (forceField.numberOfVDWGridPoints.has_value())
+    // With polarization the framework-molecule interaction is evaluated pairwise everywhere (the electric field
+    // at the molecule atoms needs the framework atoms). The CBMC growth must then see the same pairwise
+    // interaction, otherwise its running energies carry the grid interpolation error against the recomputed total.
+    if (forceField.computePolarization && !forceField.settings.gridPseudoAtomIndices.empty())
     {
-      numberOfCoulombGridPoints = forceField.numberOfCoulombGridPoints.value();
+      std::print(stream,
+                 "Framework interpolation grids are not used with 'ComputePolarization': the framework-molecule\n"
+                 "interaction is evaluated pairwise together with the electric field.\n\n");
+      return;
+    }
+
+    uint3 numberOfCoulombGridPoints{};
+    if (forceField.settings.numberOfCoulombGridPoints.has_value())
+    {
+      numberOfCoulombGridPoints = forceField.settings.numberOfCoulombGridPoints.value();
     }
     else
     {
       const double3 perpendicular_widths = framework->simulationBox.perpendicularWidths();
       numberOfCoulombGridPoints.x =
-          static_cast<std::size_t>(perpendicular_widths.x / forceField.spacingCoulombGrid + 0.5);
+          static_cast<std::size_t>(perpendicular_widths.x / forceField.settings.spacingCoulombGrid + 0.5);
       numberOfCoulombGridPoints.y =
-          static_cast<std::size_t>(perpendicular_widths.y / forceField.spacingCoulombGrid + 0.5);
+          static_cast<std::size_t>(perpendicular_widths.y / forceField.settings.spacingCoulombGrid + 0.5);
       numberOfCoulombGridPoints.z =
-          static_cast<std::size_t>(perpendicular_widths.z / forceField.spacingCoulombGrid + 0.5);
+          static_cast<std::size_t>(perpendicular_widths.z / forceField.settings.spacingCoulombGrid + 0.5);
     }
 
-    // also create a Charge grid when needed
-    if (!forceField.gridPseudoAtomIndices.empty())
+    // also create a Charge grid when needed (not when the simulation carries no charges at all)
+    if (!forceField.settings.gridPseudoAtomIndices.empty() && forceField.useCharge)
     {
       std::print(stream, "Generating an Ewald Real interpolation grid ({}x{}x{}) for a unit charge\n",
                  numberOfCoulombGridPoints.x, numberOfCoulombGridPoints.y, numberOfCoulombGridPoints.z);
-      std::print(stream, "===============================================================================\n");
+      std::print(stream, "========================================================================================================================\n");
 
       interpolationGrids.back() =
           InterpolationEnergyGrid(framework->simulationBox, forceField.potentialEnergySurfaceOrigin,
-                                  numberOfCoulombGridPoints, forceField.interpolationScheme);
-      interpolationGrids.back()->makeFrameworkInterpolationGrid(stream, ForceField::InterpolationGridType::EwaldReal, forceField,
+                                  numberOfCoulombGridPoints, forceField.settings.interpolationScheme);
+      interpolationGrids.back()->makeFrameworkInterpolationGrid(stream, ForceFieldSettings::InterpolationGridType::EwaldReal, forceField,
                                                        framework.value(), forceField.cutOffCoulomb, 0);
     }
 
     uint3 numberOfVDWGridPoints{};
-    if (forceField.numberOfVDWGridPoints.has_value())
+    if (forceField.settings.numberOfVDWGridPoints.has_value())
     {
-      numberOfVDWGridPoints = forceField.numberOfVDWGridPoints.value();
+      numberOfVDWGridPoints = forceField.settings.numberOfVDWGridPoints.value();
     }
     else
     {
       const double3 perpendicular_widths = framework->simulationBox.perpendicularWidths();
-      numberOfVDWGridPoints.x = static_cast<std::size_t>(perpendicular_widths.x / forceField.spacingVDWGrid + 0.5);
-      numberOfVDWGridPoints.y = static_cast<std::size_t>(perpendicular_widths.y / forceField.spacingVDWGrid + 0.5);
-      numberOfVDWGridPoints.z = static_cast<std::size_t>(perpendicular_widths.z / forceField.spacingVDWGrid + 0.5);
+      numberOfVDWGridPoints.x = static_cast<std::size_t>(perpendicular_widths.x / forceField.settings.spacingVDWGrid + 0.5);
+      numberOfVDWGridPoints.y = static_cast<std::size_t>(perpendicular_widths.y / forceField.settings.spacingVDWGrid + 0.5);
+      numberOfVDWGridPoints.z = static_cast<std::size_t>(perpendicular_widths.z / forceField.settings.spacingVDWGrid + 0.5);
     }
 
-    for (const std::size_t& index : forceField.gridPseudoAtomIndices)
+    // The VDW grid tabulates the 12-6 Lennard-Jones form of every framework-guest pair (and nothing for a pair
+    // without interaction): a pair of any other form (Buckingham, Mie, Feynman-Hibbs, the switched and
+    // shifted-force forms, ...) would be interpolated as a Lennard-Jones potential it is not.
+    for (const std::size_t& index : forceField.settings.gridPseudoAtomIndices)
+    {
+      for (const Atom& atom : framework->unitCellAtoms)
+      {
+        const VDWParameters::Type type = forceField(index, static_cast<std::size_t>(atom.type)).type;
+        if (type != VDWParameters::Type::LennardJones && type != VDWParameters::Type::None)
+        {
+          throw std::runtime_error(std::format(
+              "[Interpolation grids]: the framework-{} interaction of '{}' is of the form '{}', and the VDW "
+              "interpolation grid only tabulates Lennard-Jones; switch off 'UseInterpolationGrids' for it\n",
+              forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].name, forceField.pseudoAtoms[index].name,
+              VDWParameters::nameOfType(type)));
+        }
+      }
+    }
+
+    for (const std::size_t& index : forceField.settings.gridPseudoAtomIndices)
     {
       std::print(stream, "Generating an VDW interpolation grid ({}x{}x{}) for {}\n", numberOfVDWGridPoints.x,
                  numberOfVDWGridPoints.y, numberOfVDWGridPoints.z, forceField.pseudoAtoms[index].name);
-      std::print(stream, "===============================================================================\n");
+      std::print(stream, "========================================================================================================================\n");
 
       interpolationGrids[index] =
-          InterpolationEnergyGrid(framework->simulationBox, forceField.potentialEnergySurfaceOrigin, numberOfVDWGridPoints, forceField.interpolationScheme);
-      interpolationGrids[index]->makeFrameworkInterpolationGrid(stream, ForceField::InterpolationGridType::LennardJones,
+          InterpolationEnergyGrid(framework->simulationBox, forceField.potentialEnergySurfaceOrigin, numberOfVDWGridPoints, forceField.settings.interpolationScheme);
+      interpolationGrids[index]->makeFrameworkInterpolationGrid(stream, ForceFieldSettings::InterpolationGridType::LennardJones,
                                                        forceField, framework.value(), forceField.cutOffFrameworkVDW,
                                                        index);
 
@@ -296,21 +339,21 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
         double analytical_vdw_energy{};
         double3 analytical_vdw_gradient{};
         double3x3 analytical_vdw_hessian{};
-        switch (forceField.interpolationScheme)
+        switch (forceField.settings.interpolationScheme)
         {
-          case ForceField::InterpolationScheme::Polynomial:
+          case ForceFieldSettings::InterpolationScheme::Polynomial:
           {
             double analytical_vdw_quintic =
-                Interactions::calculateEnergyAtPosition(ForceField::InterpolationGridType::LennardJones, forceField,
+                Interactions::calculateEnergyAtPosition(ForceFieldSettings::InterpolationGridType::LennardJones, forceField,
                                                         simulationBox, pos, index, spanOfFrameworkAtoms());
 
             analytical_vdw_energy = analytical_vdw_quintic * Units::EnergyToKelvin;
           }
           break;
-          case ForceField::InterpolationScheme::Tricubic:
+          case ForceFieldSettings::InterpolationScheme::Tricubic:
           {
             std::array<double, 8> analytical_vdw_tricubic = Interactions::calculateTricubicFractionalAtPosition(
-                ForceField::InterpolationGridType::LennardJones, forceField, simulationBox, pos, index,
+                ForceFieldSettings::InterpolationGridType::LennardJones, forceField, simulationBox, pos, index,
                 framework->simulationBox, spanOfFrameworkAtoms());
 
             analytical_vdw_energy = analytical_vdw_tricubic[0] * Units::EnergyToKelvin;
@@ -325,10 +368,10 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
             analytical_vdw_gradient.z *= Units::EnergyToKelvin;
           }
           break;
-          case ForceField::InterpolationScheme::Triquintic:
+          case ForceFieldSettings::InterpolationScheme::Triquintic:
           {
             std::array<double, 27> analytical_vdw_triquintic = Interactions::calculateTriquinticFractionalAtPosition(
-                ForceField::InterpolationGridType::LennardJones, forceField, simulationBox, pos, index,
+                ForceFieldSettings::InterpolationGridType::LennardJones, forceField, simulationBox, pos, index,
                 framework->simulationBox, spanOfFrameworkAtoms());
 
             analytical_vdw_energy = analytical_vdw_triquintic[0] * Units::EnergyToKelvin;
@@ -362,7 +405,7 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
           break;
         }
 
-        double boltzmann_weight_vdw = std::exp(-beta * analytical_vdw_energy);
+        double boltzmann_weight_vdw = std::exp(-beta * analytical_vdw_energy * Units::KelvinToEnergy);
 
         boltzmann_weight_summed_vdw += boltzmann_weight_vdw;
 
@@ -449,7 +492,7 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
 
         // test charges when no VDW overlap detected (putting a unit charge on top of negative framework atom can lead
         // to very negative energies)
-        if (analytical_vdw_energy < forceField.energyOverlapCriteria)
+        if (forceField.useCharge && analytical_vdw_energy * Units::KelvinToEnergy < forceField.energyOverlapCriteria)
         {
           double charge = forceField.pseudoAtoms[index].charge;
           auto [interpolated_value_real_ewald, interpolated_gradient_real_ewald, interpolated_hessian_real_ewald] =
@@ -472,21 +515,21 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
           double analytical_real_ewald_energy{};
           double3 analytical_real_ewald_gradient{};
           double3x3 analytical_real_ewald_hessian{};
-          switch (forceField.interpolationScheme)
+          switch (forceField.settings.interpolationScheme)
           {
-            case ForceField::InterpolationScheme::Polynomial:
+            case ForceFieldSettings::InterpolationScheme::Polynomial:
             {
               double analytical_real_ewald_tricubic =
-                  Interactions::calculateEnergyAtPosition(ForceField::InterpolationGridType::EwaldReal, forceField,
+                  Interactions::calculateEnergyAtPosition(ForceFieldSettings::InterpolationGridType::EwaldReal, forceField,
                                                           simulationBox, pos, index, spanOfFrameworkAtoms());
 
               analytical_real_ewald_energy = charge * analytical_real_ewald_tricubic * Units::EnergyToKelvin;
             }
             break;
-            case ForceField::InterpolationScheme::Tricubic:
+            case ForceFieldSettings::InterpolationScheme::Tricubic:
             {
               std::array<double, 8> analytical_real_ewald_tricubic =
-                  Interactions::calculateTricubicFractionalAtPosition(ForceField::InterpolationGridType::EwaldReal,
+                  Interactions::calculateTricubicFractionalAtPosition(ForceFieldSettings::InterpolationGridType::EwaldReal,
                                                                       forceField, simulationBox, pos, index,
                                                                       framework->simulationBox, spanOfFrameworkAtoms());
 
@@ -502,11 +545,11 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
               analytical_real_ewald_gradient.z *= (charge * Units::EnergyToKelvin);
             }
             break;
-            case ForceField::InterpolationScheme::Triquintic:
+            case ForceFieldSettings::InterpolationScheme::Triquintic:
             {
               std::array<double, 27> analytical_real_ewald_triquintic =
                   Interactions::calculateTriquinticFractionalAtPosition(
-                      ForceField::InterpolationGridType::EwaldReal, forceField, simulationBox, pos, index,
+                      ForceFieldSettings::InterpolationGridType::EwaldReal, forceField, simulationBox, pos, index,
                       framework->simulationBox, spanOfFrameworkAtoms());
 
               analytical_real_ewald_energy = charge * analytical_real_ewald_triquintic[0] * Units::EnergyToKelvin;
@@ -542,7 +585,7 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
             break;
           }
 
-          double boltzmann_weight_real_ewald = std::exp(-beta * analytical_vdw_energy);
+          double boltzmann_weight_real_ewald = std::exp(-beta * analytical_vdw_energy * Units::KelvinToEnergy);
 
           boltzmann_weight_summed_real_ewald += boltzmann_weight_real_ewald;
 
@@ -652,7 +695,7 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
 
       std::print(stream, "Testing VDW interpolation grid ({}x{}x{}) for {}\n", numberOfVDWGridPoints.x,
                  numberOfVDWGridPoints.y, numberOfVDWGridPoints.z, forceField.pseudoAtoms[index].name);
-      std::print(stream, "-------------------------------------------------------------------------------\n");
+      std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "(Using {} points for testing)\n\n", numberOfGridTestPoints);
 
       std::print(stream, "Boltzmann average energy VDW (table):      {}\n",
@@ -663,8 +706,8 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
           stream, "Boltzmann relative error:                  {}\n\n",
           std::sqrt(boltzmann_weighted_difference_squared_summed_vdw / boltzmann_weighted_full_squared_summed_vdw));
 
-      if (forceField.interpolationScheme == ForceField::InterpolationScheme::Tricubic ||
-          forceField.interpolationScheme == ForceField::InterpolationScheme::Triquintic)
+      if (forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Tricubic ||
+          forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Triquintic)
       {
         std::print(stream, "Boltzmann average gradient(x) VDW (table): {}\n",
                    boltzmann_weighted_gradient_interpolated_summed_vdw.x / boltzmann_weight_summed_vdw);
@@ -691,7 +734,7 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
                              boltzmann_weighted_full_squared_summed_vdw_gradient.z));
       }
 
-      if (forceField.interpolationScheme == ForceField::InterpolationScheme::Triquintic)
+      if (forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Triquintic)
       {
         std::print(stream, "Boltzmann average hessian(ax) VDW (table): {}\n",
                    boltzmann_weighted_hessian_interpolated_summed_vdw.ax / boltzmann_weight_summed_vdw);
@@ -742,9 +785,16 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
                              boltzmann_weighted_full_squared_summed_vdw_hessian.cz));
       }
 
+      if (!forceField.useCharge)
+      {
+        std::print(stream, "\n");
+        std::flush(stream);
+        continue;
+      }
+
       std::print(stream, "Testing Coulomb interpolation grid ({}x{}x{}) for {}\n", numberOfCoulombGridPoints.x,
                  numberOfCoulombGridPoints.y, numberOfCoulombGridPoints.z, forceField.pseudoAtoms[index].name);
-      std::print(stream, "-------------------------------------------------------------------------------\n");
+      std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "(Using {} points for testing)\n\n", numberOfGridTestPoints);
 
       std::print(stream, "Boltzmann average energy Real Ewald (table):      {}\n",
@@ -755,8 +805,8 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
                  std::sqrt(boltzmann_weighted_difference_squared_summed_real_ewald /
                            boltzmann_weighted_full_squared_summed_real_ewald));
 
-      if (forceField.interpolationScheme == ForceField::InterpolationScheme::Tricubic ||
-          forceField.interpolationScheme == ForceField::InterpolationScheme::Triquintic)
+      if (forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Tricubic ||
+          forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Triquintic)
       {
         std::print(stream, "Boltzmann average gradient(x) Real Ewald (table): {}\n",
                    boltzmann_weighted_gradient_interpolated_summed_real_ewald.x / boltzmann_weight_summed_real_ewald);
@@ -783,7 +833,7 @@ void System::createFrameworkInterpolationGrids(std::ostream& stream)
                              boltzmann_weighted_full_squared_summed_real_ewald_gradient.z));
       }
 
-      if (forceField.interpolationScheme == ForceField::InterpolationScheme::Triquintic)
+      if (forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Triquintic)
       {
         std::print(stream, "Boltzmann average Hessian(ax) Real Ewald (table): {}\n",
                    boltzmann_weighted_hessian_interpolated_summed_real_ewald.ax / boltzmann_weight_summed_real_ewald);

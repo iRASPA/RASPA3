@@ -48,7 +48,7 @@ export struct BendTorsionPotential
   std::array<std::size_t, 4> identifiers;  ///< Identifiers of the two particles forming the bend_torsion.
   BendTorsionType type;                    ///< The type of bend_torsion potential.
   std::array<double, maximumNumberOfBendTorsionParameters>
-      parameters;  ///< Parameters associated with the bend_torsion potential.
+      parameters{};  ///< Parameters associated with the bend_torsion potential.
 
   /**
    * \brief Default constructor for BendTorsionPotential.
@@ -90,6 +90,15 @@ export struct BendTorsionPotential
   static inline std::array<std::size_t, 8> numberOfBendTorsionParameters{3, 3, 3, 3, 3, 3, 3, 3};
 
   /**
+   * \brief Multiplies every parameter with units of energy by 'factor'.
+   *
+   * The potential energy is homogeneous of degree one in these parameters, so the energy, its
+   * derivatives and the CBMC sampling of the term are all scaled by the same factor (used by
+   * solute tempering, which scales the intramolecular Hamiltonian of one component).
+   */
+  void scaleEnergy(double factor);
+
+  /**
    * \brief Mapping of bend_torsion type strings to BendTorsionType enums.
    *
    * A static map that associates bend_torsion type names with their corresponding BendTorsionType enumeration values.
@@ -104,6 +113,9 @@ export struct BendTorsionPotential
       {"SMOOTHED_CFF3", BendTorsionType::SmoothedCFF3},
       {"SMOOTHED_CFF_BEND_TORSION_CROSS", BendTorsionType::SmoothedCFF3},
       {"CVFF", BendTorsionType::CVFF}};
+
+  /// True when a smoothed term vanishes with its derivatives (a bend at 180 degrees), where the dihedral is undefined.
+  static bool smoothingVanishes(BendTorsionType type, double theta1, double theta2);
 
   double calculateEnergy(const double3 &posA, const double3 &posB, const double3 &posc, const double3 &posD) const;
 

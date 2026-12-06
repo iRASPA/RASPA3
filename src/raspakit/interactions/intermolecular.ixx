@@ -14,6 +14,7 @@ import simulationbox;
 import forcefield;
 import component;
 import interactions_pair_kernel;
+export import mc_cell_list;
 
 export namespace Interactions
 {
@@ -27,9 +28,41 @@ export namespace Interactions
  * \param simulationBox The simulation box containing the atoms.
  * \param moleculeAtoms A span of atoms for which to compute inter-molecular energies.
  * \return The total inter-molecular energy contributions.
+ *
+ * The sum runs over a structure-of-arrays copy of the atoms ('Interactions::computeAllPairsInterMolecularEnergy':
+ * the pairs within the cut-off filtered by distance first, then SIMD lanes for fully coupled Lennard-Jones / Ewald
+ * systems); the same pairs and pair terms as the scalar loop 'computeInterMolecularEnergyScalar'.
  */
 RunningEnergy computeInterMolecularEnergy(const ForceField& forceField, const SimulationBox& simulationBox,
                                           std::span<const Atom> moleculeAtoms) noexcept;
+
+/// The scalar triangular pair loop over all atom pairs: the reference of the structure-of-arrays sums.
+RunningEnergy computeInterMolecularEnergyScalar(const ForceField& forceField, const SimulationBox& simulationBox,
+                                                std::span<const Atom> moleculeAtoms) noexcept;
+
+/**
+ * \brief The pair sum of 'computeInterMolecularEnergy' with the overlap test of the difference kernels.
+ *
+ * For a trial state that is evaluated outside a difference kernel (the pairs inside a group of molecules that
+ * change together), so that an overlap refuses the move instead of being priced: empty when a van der Waals
+ * pair exceeds 'ForceField::energyOverlapCriteria', as 'computeInterMolecularEnergyDifference' is. The difference
+ * routines take 'checkOverlap': a move of a cross-linked molecule turns it off, since the atoms joined by a link sit at
+ * bond distance (an unexcluded pair far above the criterion that the cross-link term removes again); a genuine
+ * overlap is then left to the Metropolis test.
+ */
+[[nodiscard]] std::optional<RunningEnergy> computeInterMolecularEnergyWithOverlapCheck(
+    const ForceField& forceField, const SimulationBox& simulationBox, std::span<const Atom> moleculeAtoms) noexcept;
+
+/**
+ * \brief Cell-list variant of 'computeInterMolecularEnergy' (same result to the summation order).
+ *
+ * Each pair is visited once straight out of the cells of \p cellList, which must have been built over exactly
+ * \p moleculeAtoms ('Interactions::computeCellListInterMolecularEnergy'); a disabled or stale list falls back to
+ * the all-pairs sum.
+ */
+RunningEnergy computeInterMolecularEnergy(const ForceField& forceField, const SimulationBox& simulationBox,
+                                          const MCCellList& cellList, std::span<const Atom> moleculeAtoms,
+                                          bool* overlap = nullptr) noexcept;
 
 /**
  * \brief Computes the tail correction for inter-molecular van der Waals energy.
@@ -107,7 +140,21 @@ void updateEffectiveTypeCounts(std::vector<double>& effectiveTypeCounts,
  */
 [[nodiscard]] std::optional<RunningEnergy> computeInterMolecularEnergyDifference(
     const ForceField& forceField, const SimulationBox& simulationBox, std::span<const Atom> moleculeAtoms,
-    std::span<const Atom> newatoms, std::span<const Atom> oldatoms) noexcept;
+    std::span<const Atom> newatoms, std::span<const Atom> oldatoms, bool checkOverlap = true) noexcept;
+
+/**
+ * \brief Cell-list variant of 'computeInterMolecularEnergyDifference'.
+ *
+ * Same result (to the summation order): the background within the cut-off of the bounding sphere of the new
+ * and old positions is gathered once through the cell list into a structure-of-arrays 'Neighbourhood' (the
+ * periodic images resolved per cell) and both position sets are evaluated with its dense kernel. \p cellList
+ * must have been built over exactly \p moleculeAtoms in \p simulationBox (see 'System::cellList'); with a
+ * disabled or stale list the neighbourhood is gathered by a pass over all atoms instead.
+ */
+[[nodiscard]] std::optional<RunningEnergy> computeInterMolecularEnergyDifference(
+    const ForceField& forceField, const SimulationBox& simulationBox, const MCCellList& cellList,
+    std::span<const Atom> moleculeAtoms, std::span<const Atom> newatoms, std::span<const Atom> oldatoms,
+    bool checkOverlap = true) noexcept;
 
 /**
  * \brief Computes the difference in inter-molecular tail energy due to atom changes.
@@ -138,7 +185,9 @@ void updateEffectiveTypeCounts(std::vector<double>& effectiveTypeCounts,
 /**
  * \brief Tail correction difference when replacing one molecule type with another (identity change).
  *
- * Equivalent to RASPA2 TailMolecularEnergyDifferenceAddRemove.
+ * Equivalent to RASPA2 TailMolecularEnergyDifferenceAddRemove. Works from integer pseudo-atom counts, so it
+ * counts fractional molecules with weight one and yields no dU/dlambda: in boxes that may hold fractional
+ * molecules use computeInterMolecularTailEnergyDifferenceAggregated with the scaled effective type counts.
  */
 [[nodiscard]] RunningEnergy computeInterMolecularTailEnergyDifferenceAddRemove(
     const ForceField& forceField, const SimulationBox& simulationBox, std::span<const std::size_t> currentTypeCounts,
@@ -146,6 +195,9 @@ void updateEffectiveTypeCounts(std::vector<double>& effectiveTypeCounts,
 
 /**
  * \brief Tail correction difference for a reaction ensemble move (RASPA2 TailMolecularEnergyDifferenceRXMX).
+ *
+ * Integer-count variant with the same limitation as computeInterMolecularTailEnergyDifferenceAddRemove (no
+ * scaling, no dU/dlambda); the reaction moves use the aggregated scaled accounting instead.
  */
 [[nodiscard]] RunningEnergy computeInterMolecularTailEnergyDifferenceReaction(
     const ForceField& forceField, const SimulationBox& simulationBox, std::span<const std::size_t> currentTypeCounts,
@@ -212,6 +264,19 @@ std::pair<EnergyStatus, double3x3> computeInterMolecularEnergyStrainDerivative(
     const PolarizationFieldStrain* polarizationGather = nullptr) noexcept;
 
 /**
+ * \brief Cell-list variant of 'computeInterMolecularEnergyStrainDerivative' (same result to the summation order).
+ *
+ * The pair terms are visited once per pair through the cell pairs of \p cellList (built over exactly
+ * \p moleculeAtoms; a disabled or stale list falls back to the brute-force pair loop). The tail correction,
+ * which depends on the atom types only, is aggregated from per-component type counts instead of the O(N^2)
+ * pair loop of the brute-force routine.
+ */
+std::pair<EnergyStatus, double3x3> computeInterMolecularEnergyStrainDerivative(
+    const ForceField& forceField, const std::vector<Component>& components, const SimulationBox& simulationBox,
+    const MCCellList& cellList, std::span<const Atom> moleculeAtoms, std::span<AtomDynamics> moleculeDynamics,
+    const PolarizationFieldStrain* polarizationGather = nullptr) noexcept;
+
+/**
  * \brief Computes the inter-molecular electric potential for each atom.
  *
  * Calculates the electric potential at each atom in \p moleculeAtoms due to the charges of
@@ -242,7 +307,8 @@ void computeInterMolecularElectrostaticPotential(const ForceField& forceField, c
  */
 RunningEnergy computeInterMolecularElectricField(const ForceField& forceField, const SimulationBox& box,
                                                  std::span<double3> electricFieldMolecules,
-                                                 std::span<const Atom> moleculeAtoms) noexcept;
+                                                 std::span<const Atom> moleculeAtoms,
+                                                 bool* overlap = nullptr) noexcept;
 
 /**
  * \brief Computes the difference in inter-molecular electric field due to atom changes.
@@ -264,7 +330,7 @@ RunningEnergy computeInterMolecularElectricField(const ForceField& forceField, c
 std::optional<RunningEnergy> computeInterMolecularElectricFieldDifference(
     const ForceField& forceField, const SimulationBox& box, std::span<double3> electricFieldMolecules,
     std::span<double3> electricFieldMolecule, std::span<const Atom> moleculeAtoms, std::span<const Atom> newatoms,
-    std::span<const Atom> oldatoms) noexcept;
+    std::span<const Atom> oldatoms, bool checkOverlap = true) noexcept;
 
 /**
  * \brief Computes the inter-molecular energy and electric-field difference for a single-molecule move.
@@ -288,5 +354,6 @@ std::optional<RunningEnergy> computeInterMolecularElectricFieldDifference(
 [[nodiscard]] std::optional<RunningEnergy> computeInterMolecularPolarizationElectricFieldDifference(
     const ForceField& forceField, const SimulationBox& box, std::span<double3> electricFieldNeighborDelta,
     std::span<double3> electricFieldMoleculeNew, std::span<double3> electricFieldMoleculeOld,
-    std::span<const Atom> moleculeAtoms, std::span<const Atom> newatoms, std::span<const Atom> oldatoms) noexcept;
+    std::span<const Atom> moleculeAtoms, std::span<const Atom> newatoms, std::span<const Atom> oldatoms,
+    bool checkOverlap = true) noexcept;
 };  // namespace Interactions

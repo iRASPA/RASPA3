@@ -12,86 +12,149 @@ import simulationbox;
 import forcefield;
 import averages;
 
-void PropertyRadialDistributionFunction::sample(const SimulationBox &simulationBox,
+void PropertyRadialDistributionFunction::sample(const SimulationBox& simulationBox, double beta,
                                                 std::span<const Atom> frameworkAtoms,
-                                                std::span<const AtomDynamics> frameworkDynamics,
-                                                [[maybe_unused]] const std::vector<Molecule> &molecules,
+                                                std::span<const double3> frameworkGradients,
+                                                std::span<const std::uint8_t> frameworkMobile,
                                                 std::span<const Atom> moleculeAtoms,
-                                                std::span<const AtomDynamics> moleculeDynamics,
-                                                std::size_t currentCycle, std::size_t block)
+                                                std::span<const double3> moleculeGradients, std::size_t currentCycle,
+                                                std::size_t block, double weight)
 {
-  double3 dr, posA, posB;
-  double3 gradientA, gradientB;
-  double rr, r;
-
   if (currentCycle % sampleEvery != 0uz) return;
 
   if (moleculeAtoms.empty()) return;
 
-  // Site forces must already be present in frameworkDynamics / moleculeDynamics (MD integrator, or
+  // Site forces must already be present in the gradients (MD integrator, or
   // System::sampleForceBasedRDFWithFullGradients for MC). This sampler does not evaluate forces.
+  //
+  // Borgis et al., Mol. Phys. 111, 3486 (2013): integrating the Yvon-Born-Green relation from g(0) = 0,
+  //
+  //   g_AB(r) = beta V / (8 pi P_AB) < sum_{i in A, j in B} H(r - r_ij) (F_i - F_j) . r_ij / r_ij^3 >
+  //
+  // over the ordered pairs, with P_AB their number (the normalisation of the conventional RDF). A fixed site i does
+  // not move: its force is replaced by -F_j, the one-body relation of the site j around it.
+  const std::size_t numberOfChannels = numberOfPseudoAtoms * numberOfPseudoAtoms;
+  std::vector<double> sums(numberOfChannels * numberOfBins);
+  std::vector<std::size_t> pairs(numberOfChannels);
 
-  auto accumulatePair = [&](std::size_t typeA, std::size_t typeB, const double3 &gradA, const double3 &gradB,
-                            const double3 &separation)
+  auto accumulatePair =
+      [&](std::size_t typeA, std::size_t typeB, const double3& gradA, const double3& gradB, const double3& separation)
   {
-    pairCount[channel(typeA, typeB)]++;
-    pairCount[channel(typeB, typeA)]++;
+    pairs[channel(typeA, typeB)]++;
+    pairs[channel(typeB, typeA)]++;
 
-    dr = simulationBox.applyPeriodicBoundaryConditions(separation);
-    rr = double3::dot(dr, dr);
-    r = std::sqrt(rr);
+    const double3 dr = simulationBox.applyPeriodicBoundaryConditions(separation);
+    const double rr = double3::dot(dr, dr);
+    const double r = std::sqrt(rr);
     if (!(r < range) || r < 1.0e-12) return;
 
-    // Borgis estimator: (∇U_A - ∇U_B)·(r_A - r_B) / r^3 accumulated for all bins with r_bin < r.
-    const double value = double3::dot(gradA - gradB, dr) / (rr * r);
-    for (std::size_t i = 0; i < numberOfBins; ++i)
+    // (F_A - F_B) . r_AB / r^3 with F = -gradient, added to every bin beyond the pair distance
+    const double value = double3::dot(gradB - gradA, dr) / (rr * r);
+    const std::size_t first = static_cast<std::size_t>(std::max(0.0, std::ceil(r / deltaR - 0.5)));
+    for (std::size_t i = first; i < numberOfBins; ++i)
     {
-      if ((static_cast<double>(i) + 0.5) * deltaR < r)
-      {
-        histogram(block, channel(typeA, typeB), i) += value;
-        histogram(block, channel(typeB, typeA), i) += value;
-      }
+      sums[channel(typeA, typeB) * numberOfBins + i] += value;
+      sums[channel(typeB, typeA) * numberOfBins + i] += value;
     }
   };
 
   for (std::size_t ia = 0; ia < frameworkAtoms.size(); ++ia)
   {
-    posA = frameworkAtoms[ia].position;
-      gradientA = ia < frameworkDynamics.size() ? frameworkDynamics[ia].gradient : double3();
-    std::size_t typeA = static_cast<std::size_t>(frameworkAtoms[ia].type);
+    const double3 posA = frameworkAtoms[ia].position;
+    const bool mobile = ia < frameworkMobile.size() && frameworkMobile[ia] != 0;
+    const std::size_t typeA = static_cast<std::size_t>(frameworkAtoms[ia].type);
     for (std::size_t ib = 0; ib < moleculeAtoms.size(); ++ib)
     {
-      posB = moleculeAtoms[ib].position;
-      gradientB = moleculeDynamics[ib].gradient;
-      std::size_t typeB = static_cast<std::size_t>(moleculeAtoms[ib].type);
-      accumulatePair(typeA, typeB, gradientA, gradientB, posA - posB);
+      // the distribution of the integer molecules: a fractional molecule is no member of the ensemble
+      if (moleculeAtoms[ib].isFractional) continue;
+      const double3 gradientB = moleculeGradients[ib];
+      const double3 gradientA = mobile ? frameworkGradients[ia] : -gradientB;
+      const std::size_t typeB = static_cast<std::size_t>(moleculeAtoms[ib].type);
+      accumulatePair(typeA, typeB, gradientA, gradientB, posA - moleculeAtoms[ib].position);
     }
   }
 
   for (std::size_t ia = 0; ia + 1 < moleculeAtoms.size(); ++ia)
   {
-    posA = moleculeAtoms[ia].position;
-    gradientA = moleculeDynamics[ia].gradient;
-    std::size_t molA = static_cast<std::size_t>(moleculeAtoms[ia].moleculeId);
-    std::size_t compA = static_cast<std::size_t>(moleculeAtoms[ia].componentId);
-    std::size_t typeA = static_cast<std::size_t>(moleculeAtoms[ia].type);
+    if (moleculeAtoms[ia].isFractional) continue;
+    const double3 posA = moleculeAtoms[ia].position;
+    const std::size_t molA = static_cast<std::size_t>(moleculeAtoms[ia].moleculeId);
+    const std::size_t compA = static_cast<std::size_t>(moleculeAtoms[ia].componentId);
+    const std::size_t typeA = static_cast<std::size_t>(moleculeAtoms[ia].type);
 
     for (std::size_t ib = ia + 1; ib < moleculeAtoms.size(); ++ib)
     {
-      std::size_t molB = static_cast<std::size_t>(moleculeAtoms[ib].moleculeId);
-      std::size_t compB = static_cast<std::size_t>(moleculeAtoms[ib].componentId);
+      if (moleculeAtoms[ib].isFractional) continue;
+      const std::size_t molB = static_cast<std::size_t>(moleculeAtoms[ib].moleculeId);
+      const std::size_t compB = static_cast<std::size_t>(moleculeAtoms[ib].componentId);
 
       // skip interactions within the same molecule
       if ((compA == compB) && (molA == molB)) continue;
 
-      posB = moleculeAtoms[ib].position;
-      gradientB = moleculeDynamics[ib].gradient;
-      std::size_t typeB = static_cast<std::size_t>(moleculeAtoms[ib].type);
-      accumulatePair(typeA, typeB, gradientA, gradientB, posA - posB);
+      const std::size_t typeB = static_cast<std::size_t>(moleculeAtoms[ib].type);
+      accumulatePair(typeA, typeB, moleculeGradients[ia], moleculeGradients[ib], posA - moleculeAtoms[ib].position);
     }
   }
 
-  histogram.addCount(block, 2.0);
+  // The force sums and the pair counts are accumulated apart and divided in 'result': g = <beta V sum / 8 pi> / <P>.
+  // A sample without pairs of a channel then adds nothing to either (dividing each sample by its own pair count and
+  // counting every sample scaled the channel by the fraction of samples that had such a pair, and weighted a sample
+  // with few pairs like one with many where the number of molecules or the volume fluctuates).
+  const double prefactor = weight * beta * simulationBox.volume / (8.0 * std::numbers::pi);
+  for (std::size_t c = 0; c != numberOfChannels; ++c)
+  {
+    pairCount[c] += pairs[c];
+    if (pairs[c] == 0uz) continue;
+    pairCountPerBlock[block][c] += weight * static_cast<double>(pairs[c]);
+    for (std::size_t i = 0; i != numberOfBins; ++i) histogram(block, c, i) += prefactor * sums[c * numberOfBins + i];
+  }
+  histogram.addCount(block, weight);
+}
+
+std::vector<double> PropertyRadialDistributionFunction::averagedProbabilityHistogram(std::size_t blockIndex,
+                                                                                     std::size_t atomTypeA,
+                                                                                     std::size_t atomTypeB) const
+{
+  const std::size_t c = channel(atomTypeA, atomTypeB);
+  std::vector<double> values(numberOfBins);
+  const double pairs = pairCountPerBlock[blockIndex][c];
+  if (pairs > 0.0)
+  {
+    for (std::size_t i = 0; i != numberOfBins; ++i) values[i] = histogram.bookKeeping[blockIndex][c][i] / pairs;
+  }
+  return values;
+}
+
+std::vector<double> PropertyRadialDistributionFunction::averagedProbabilityHistogram(std::size_t atomTypeA,
+                                                                                     std::size_t atomTypeB) const
+{
+  const std::size_t c = channel(atomTypeA, atomTypeB);
+  std::vector<double> values(numberOfBins);
+  double pairs = 0.0;
+  for (std::size_t block = 0; block != pairCountPerBlock.size(); ++block)
+  {
+    pairs += pairCountPerBlock[block][c];
+    for (std::size_t i = 0; i != numberOfBins; ++i) values[i] += histogram.bookKeeping[block][c][i];
+  }
+  for (double& value : values) value = pairs > 0.0 ? value / pairs : 0.0;
+  return values;
+}
+
+std::pair<std::vector<double>, std::vector<double>> PropertyRadialDistributionFunction::result(
+    std::size_t atomTypeA, std::size_t atomTypeB) const
+{
+  // a type past the last would alias the next row of channels, or read past the histogram
+  if (atomTypeA >= numberOfPseudoAtoms || atomTypeB >= numberOfPseudoAtoms)
+    throw std::out_of_range(std::format("PropertyRadialDistributionFunction: pseudo-atom types ({}, {}) out of range ({})",
+                                        atomTypeA, atomTypeB, numberOfPseudoAtoms));
+  const std::vector<double> mean = averagedProbabilityHistogram(atomTypeA, atomTypeB);
+  std::vector<std::vector<double>> blockAverages;
+  for (std::size_t block = 0; block != pairCountPerBlock.size(); ++block)
+  {
+    if (pairCountPerBlock[block][channel(atomTypeA, atomTypeB)] > 0.0)
+      blockAverages.push_back(averagedProbabilityHistogram(block, atomTypeA, atomTypeB));
+  }
+  return {mean, blockErrorEstimate(blockAverages, mean)};
 }
 
 void PropertyRadialDistributionFunction::writeOutput(const ForceField &forceField, std::size_t systemId,
@@ -124,12 +187,10 @@ void PropertyRadialDistributionFunction::writeOutput(const ForceField &forceFiel
         [[maybe_unused]] double avg_n_pairs =
             static_cast<double>(pairCount[channel(atomTypeA, atomTypeB)] + pairCount[channel(atomTypeB, atomTypeA)]) /
             histogram.totalNumberOfCounts;
-        double normalization = 1.0 / std::abs(average[0]);
-
         for (std::size_t bin = 0; bin != numberOfBins; ++bin)
         {
-          stream_rdf_output << std::format("{} {} {}\n", (static_cast<double>(bin) + 0.5) * deltaR,
-                                           1.0 + average[bin] * normalization, error[bin] * normalization);
+          stream_rdf_output << std::format("{} {} {}\n", (static_cast<double>(bin) + 0.5) * deltaR, average[bin],
+                                           error[bin]);
         }
       }
     }
@@ -148,6 +209,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
   archive << rdf.writeEvery;
   archive << rdf.histogram;
   archive << rdf.pairCount;
+  archive << rdf.pairCountPerBlock;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -168,6 +230,15 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyRadi
                     location.line(), location.file_name()));
   }
 
+  // up to version 2 every sample was divided by its own pair count before it was accumulated: those sums cannot be
+  // continued with the pair counts kept apart
+  if (versionNumber < 3)
+  {
+    throw std::runtime_error(
+        "PropertyRadialDistributionFunction: the restart file holds a force-based RDF of an older version, which "
+        "cannot be continued (its samples were normalised one by one); restart without 'ComputeRDF' or start anew\n");
+  }
+
   archive >> rdf.numberOfPseudoAtoms;
   archive >> rdf.numberOfBins;
   archive >> rdf.range;
@@ -176,6 +247,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyRadi
   archive >> rdf.writeEvery;
   archive >> rdf.histogram;
   archive >> rdf.pairCount;
+  archive >> rdf.pairCountPerBlock;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

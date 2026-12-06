@@ -48,9 +48,22 @@ void BruteForceStructure::prepare()
   // less the largest radius, is under `spread` as well.
   double reach = 2.0 * this->spread + this->maximumRadius;
 
+  // Which images can be in contact with an atom, which is a question the same list has to answer for whatever
+  // walks the pairs: an atom's nearest image of another is within half a cell along each axis or a little more on an
+  // oblique cell, and from there the contact reaches on by the two radii. That is not limited the way the search for
+  // the nearest atom is. A cell thin along one axis has an image in contact every step along it for as far as the
+  // radii reach, and it can have plenty of void around all of them.
+  const double contact = 2.0 * this->maximumRadius;
+
   double3 widths = this->unitCell.perpendicularWidths();
   auto along = [&](double width)
-  { return static_cast<std::int32_t>(std::clamp(std::ceil(reach / std::max(width, 1.0e-9)), 1.0, 8.0)); };
+  {
+    const double safeWidth = std::max(width, 1.0e-9);
+    // not capped: a cell thin along an axis needs that many steps along it before an image is surely farther than
+    // the nearest atom (a cap of eight missed nearer images and over-reported the clearance)
+    return static_cast<std::int32_t>(
+        std::max({std::ceil(reach / safeWidth), 1.0, std::ceil(contact / safeWidth) + 1.0}));
+  };
 
   this->shell = int3(along(widths.x), along(widths.y), along(widths.z));
 
@@ -70,16 +83,134 @@ void BruteForceStructure::prepare()
   }
 
   std::ranges::sort(this->imageList, {}, &Image::distance);
+
+  // An image left out is at least one step past the shell along some axis, which is that many widths of the
+  // cell away, and an atom in it is nearer by no more than the ordinary displacement and its own radius.
+  const double nearestLeftOut = std::min({static_cast<double>(this->shell.x + 1) * widths.x,
+                                          static_cast<double>(this->shell.y + 1) * widths.y,
+                                          static_cast<double>(this->shell.z + 1) * widths.z});
+  this->covered = nearestLeftOut - this->spread - this->maximumRadius;
+}
+
+// At each turn the twenty-six lattice directions about the current point are tried at the current step, and
+// so are the directions the nearest atoms single out. The lattice directions alone are not enough. The
+// clearance is the least of the distances to the atoms, so where two or three of them are equally near it
+// rises only along the crease between them: for two, the plane they are equidistant from, and for three, the
+// line. A crease that lies between the lattice directions is one no lattice step climbs, since every such
+// step brings one of the atoms nearer faster than it takes the walk along the crease, and the walk stops on
+// the crease short of the vertex at its top, reporting a sphere smaller than the one that fits. So the
+// bisector of each pair of the nearest atoms and the line along which each triple of them stays equidistant
+// are tried as well, each with the sign that moves away from the atoms; along those the clearance rises until
+// the next atom joins in, and at a vertex, where four do, nothing rises and the walk is done. Deterministic,
+// so that two runs of the check agree with each other as well as with what they are checking.
+std::pair<double3, double> BruteForceStructure::walkUphill(const double3 &from, double startingStep) const
+{
+  double3 best = from;
+  double bestClearance = this->clearance(best);
+  double step = startingStep;
+
+  std::vector<double3> directions;
+  std::vector<std::pair<double, double3>> nearest;  // the room past an atom, and the unit vector away from it
+  std::vector<Neighbour> within;
+
+  while (step > 1.0e-10)
+  {
+    directions.clear();
+    for (std::int32_t k = -1; k <= 1; ++k)
+    {
+      for (std::int32_t j = -1; j <= 1; ++j)
+      {
+        for (std::int32_t i = -1; i <= 1; ++i)
+        {
+          if (i == 0 && j == 0 && k == 0) continue;
+          double3 direction(static_cast<double>(i), static_cast<double>(j), static_cast<double>(k));
+          directions.push_back((1.0 / direction.length()) * direction);
+        }
+      }
+    }
+
+    // The atoms within a step of being the nearest, the four nearest of them, and an atom here is a copy of
+    // one: two copies of the same atom bound the room as two atoms do, and the ridge between them is a ridge.
+    // Taking each atom by its nearest copy alone left those ridges out, and in a cell of one atom, or of few,
+    // where the room at a point is bounded by copies of the same one, a walk that came onto such a ridge had
+    // only the fixed directions to follow it by and stopped wherever none of them ran near enough along it:
+    // in a cubic cell of one atom turned off the axes, one walk in nine stopped short, by up to a quarter of
+    // the room at the peak.
+    nearest.clear();
+    if (this->atomsWithin(best, bestClearance + step, within))
+    {
+      for (const Neighbour &atom : within)
+      {
+        double length = atom.fromCentre.length();
+        if (length <= 0.0) continue;
+        nearest.emplace_back(length - atom.radius, (1.0 / length) * atom.fromCentre);
+      }
+    }
+    else
+    {
+      // Further than the copies kept reach, which is further than any walk in a void goes: each atom by its
+      // nearest copy, as before.
+      for (std::size_t j = 0; j < this->positions.size(); ++j)
+      {
+        double3 away = -1.0 * this->nearestImage(best, this->positions[j]);
+        double length = away.length();
+        if (length <= 0.0) continue;
+        double room = length - this->radii[j];
+        if (room > bestClearance + step) continue;
+        nearest.emplace_back(room, (1.0 / length) * away);
+      }
+    }
+    std::ranges::sort(nearest, [](const auto &a, const auto &b) { return a.first < b.first; });
+    if (nearest.size() > 4) nearest.resize(4);
+
+    for (std::size_t a = 0; a < nearest.size(); ++a)
+    {
+      for (std::size_t b = a + 1; b < nearest.size(); ++b)
+      {
+        double3 bisector = nearest[a].second + nearest[b].second;
+        double bisectorLength = bisector.length();
+        if (bisectorLength > 1.0e-12) directions.push_back((1.0 / bisectorLength) * bisector);
+
+        for (std::size_t c = b + 1; c < nearest.size(); ++c)
+        {
+          double3 crease = double3::cross(nearest[a].second - nearest[b].second, nearest[a].second - nearest[c].second);
+          double creaseLength = crease.length();
+          if (creaseLength <= 1.0e-12) continue;
+          crease = (1.0 / creaseLength) * crease;
+          if (double3::dot(crease, nearest[a].second) < 0.0) crease = -1.0 * crease;
+          directions.push_back(crease);
+        }
+      }
+    }
+
+    bool moved = false;
+    for (const double3 &direction : directions)
+    {
+      double3 trial = best + step * direction;
+      double clearance = this->clearance(trial);
+      if (clearance > bestClearance)
+      {
+        bestClearance = clearance;
+        best = trial;
+        moved = true;
+      }
+    }
+    if (!moved) step *= 0.5;
+  }
+
+  return {best, bestClearance};
 }
 
 double3 BruteForceStructure::wrappedFractional(const double3 &position) const
 {
   double3 s = this->unitCell.inverseCell * position;
-  return double3(s.x - std::floor(s.x), s.y - std::floor(s.y), s.z - std::floor(s.z));
+  return double3::fract(s);
 }
 
-// The displacement from `position` to atom `j`, with the fractional difference brought into [-1/2, 1/2)
-// along each axis. Every image of that atom is this plus a lattice translation.
+// The displacement to `position` from atom `j`, the position less the atom, with the fractional difference
+// brought into [-1/2, 1/2) along each axis. From every other image of that atom it is this plus a lattice
+// translation. Which way it runs matters wherever a direction is laid against it: the atom is at minus this
+// from the position.
 double3 BruteForceStructure::baseDisplacement(const double3 &fractional, std::size_t j) const
 {
   double3 ds = fractional - this->fractionalPositions[j];
@@ -111,6 +242,31 @@ double BruteForceStructure::clearance(const double3 &position) const
   return smallest;
 }
 
+bool BruteForceStructure::atomsWithin(const double3 &position, double reach, std::vector<Neighbour> &found) const
+{
+  found.clear();
+  if (reach > this->covered) return false;
+
+  double3 s = this->unitCell.inverseCell * position;
+
+  for (std::size_t j = 0; j < this->positions.size(); ++j)
+  {
+    double3 base = this->baseDisplacement(s, j);
+    double nearest = base.length() + this->radii[j];
+
+    for (const Image &image : this->imageList)
+    {
+      // Every image from here on is at least this far off, and they are in order.
+      if (image.distance - nearest > reach) break;
+
+      double3 dr = base + image.translation;
+      if (dr.length() - this->radii[j] <= reach) found.push_back(Neighbour{dr, this->radii[j]});
+    }
+  }
+
+  return true;
+}
+
 bool BruteForceStructure::hasRoomFor(const double3 &position, double bound) const
 {
   double3 s = this->unitCell.inverseCell * position;
@@ -126,7 +282,8 @@ bool BruteForceStructure::hasRoomFor(const double3 &position, double bound) cons
       if (image.distance - reach >= bound) break;
 
       double3 dr = base + image.translation;
-      if (double3::dot(dr, dr) < limit * limit) return false;
+      // a zero-radius site with a negative bound has a negative limit: nothing is within it (squared, it was not)
+      if (limit > 0.0 && double3::dot(dr, dr) < limit * limit) return false;
     }
   }
 
@@ -162,10 +319,30 @@ double3 BruteForceStructure::nearestImage(const double3 &from, const double3 &to
 
 double BruteForceStructure::segmentClearance(const double3 &origin, const double3 &displacement) const
 {
-  double3 s = this->unitCell.inverseCell * origin;
-
   double lengthSquared = double3::dot(displacement, displacement);
   double length = std::sqrt(lengthSquared);
+
+  // The images kept are those that can hold what is nearest a point, and the far end of a segment is another
+  // point: an atom of an image left out is at least `covered` from the start, so at least that less the length
+  // from the segment, and the answer found among the images kept stands only while it is no more than that.
+  // It is never more than `spread`, the room at the start being no more, so a segment no longer than `covered`
+  // less `spread` is safe as it is and a longer one is taken in pieces of that length, each from its own start.
+  // Taken whole, a segment of a cell or more read the room along its far end from atoms that were not the
+  // nearest there.
+  const double safeLength = this->covered - this->spread;
+  if (safeLength > 0.0 && length > safeLength)
+  {
+    const std::size_t pieces = static_cast<std::size_t>(std::ceil(length / safeLength));
+    const double3 step = displacement / static_cast<double>(pieces);
+    double least = std::numeric_limits<double>::max();
+    for (std::size_t piece = 0; piece < pieces; ++piece)
+    {
+      least = std::min(least, this->segmentClearance(origin + static_cast<double>(piece) * step, step));
+    }
+    return least;
+  }
+
+  double3 s = this->unitCell.inverseCell * origin;
 
   double smallest = std::numeric_limits<double>::max();
 
@@ -198,37 +375,48 @@ double BruteForceStructure::segmentClearance(const double3 &origin, const double
 std::optional<double> BruteForceStructure::firstExit(const double3 &origin, const double3 &direction,
                                                      double limit) const
 {
-  double3 s = this->unitCell.inverseCell * origin;
-
   // Every atom the ray passes through gives the interval of the ray that is inside it. Sorted and merged,
   // the first gap is the first place the ray is outside everything.
   std::vector<std::pair<double, double>> intervals;
 
-  for (std::size_t j = 0; j < this->positions.size(); ++j)
+  // The images kept hold every atom within `covered` of a point and no further, so the ray is read a stretch
+  // of that length at a time, each from its own start. Read whole from the origin, a ray longer than that
+  // passed through atoms of images that were not kept, and came out of the framework where it was still in it.
+  const double stretch = this->covered > 0.0 ? this->covered : limit;
+  for (double start = 0.0; start < limit; start += stretch)
   {
-    double3 base = this->baseDisplacement(s, j);
-    double reach = base.length() + this->radii[j] + limit;
+    const double3 s = this->unitCell.inverseCell * (origin + start * direction);
+    const double within = std::min(stretch, limit - start);
 
-    for (const Image &image : this->imageList)
+    for (std::size_t j = 0; j < this->positions.size(); ++j)
     {
-      if (image.distance >= reach) break;
+      double3 base = this->baseDisplacement(s, j);
+      double reach = base.length() + this->radii[j] + within;
 
-      double3 toOrigin = -1.0 * (base + image.translation);  // from the atom to the ray's origin
+      for (const Image &image : this->imageList)
+      {
+        if (image.distance >= reach) break;
 
-      // |toOrigin + t d|² = r², solved for t.
-      double b = double3::dot(toOrigin, direction);
-      double c = double3::dot(toOrigin, toOrigin) - this->radii[j] * this->radii[j];
+        // From the atom to the stretch's start, which is the way the displacement already runs. Turned round,
+        // as it was here, it is from the start to the atom, and the ray laid along it below is the ray sent
+        // the other way: the distance came back for the direction opposite the one asked.
+        double3 toOrigin = base + image.translation;
 
-      double discriminant = b * b - c;
-      if (discriminant <= 0.0) continue;
+        // |toOrigin + t d|² = r², solved for t.
+        double b = double3::dot(toOrigin, direction);
+        double c = double3::dot(toOrigin, toOrigin) - this->radii[j] * this->radii[j];
 
-      double root = std::sqrt(discriminant);
-      double enter = -b - root;
-      double leave = -b + root;
+        double discriminant = b * b - c;
+        if (discriminant <= 0.0) continue;
 
-      if (leave <= 0.0 || enter >= limit) continue;
+        double root = std::sqrt(discriminant);
+        double enter = -b - root;
+        double leave = -b + root;
 
-      intervals.emplace_back(std::max(enter, 0.0), std::min(leave, limit));
+        if (leave <= 0.0 || enter >= within) continue;
+
+        intervals.emplace_back(start + std::max(enter, 0.0), start + std::min(leave, within));
+      }
     }
   }
 

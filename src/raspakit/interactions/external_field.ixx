@@ -16,6 +16,11 @@ import interpolation_energy_grid;
 
 export namespace Interactions
 {
+/// The energy of the analytic potential energy surface at 'position', evaluated at 'position' plus
+/// ForceField::potentialEnergySurfaceOrigin as in the interpolation grid. Zero for the types without a surface
+/// energy (the confining geometries, and a field that only exists as a grid).
+[[nodiscard]] double analyticExternalFieldEnergy(const ForceField &forceField, const double3 &position);
+
 /**
  * \brief Computes the external field energy contribution for the system.
  *
@@ -30,7 +35,8 @@ export namespace Interactions
  */
 void computeExternalFieldEnergy(bool hasExternalField, const ForceField &forceField, const SimulationBox &simulationBox,
                                 std::span<const Atom> moleculeAtoms, RunningEnergy &energyStatus,
-                                const std::optional<InterpolationEnergyGrid> &externalFieldGrid) noexcept;
+                                const std::optional<InterpolationEnergyGrid> &externalFieldGrid,
+                                bool *overlap = nullptr) noexcept;
 
 /**
  * \brief Computes the tail correction for the external field energy.
@@ -53,7 +59,9 @@ void computeExternalFieldTailEnergy(bool hasExternalField, const ForceField &for
  *
  * Calculates the energy difference due to an external field when atoms have moved or changed,
  * which is useful for evaluating Monte Carlo moves. Returns an optional RunningEnergy,
- * which is `std::nullopt` if the energy exceeds the overlap criteria.
+ * which is `std::nullopt` if a new position lies outside a confining geometry. The field
+ * couples through the VDW scaling of the atoms (U = scalingVDW * U_ext, dU/dlambda factor U_ext),
+ * so lambda changes of a fractional molecule at a fixed position carry an energy difference.
  *
  * \param hasExternalField Flag indicating if the external field is active.
  * \param forceField The force field parameters.

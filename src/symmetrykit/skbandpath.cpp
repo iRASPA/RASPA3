@@ -43,20 +43,6 @@ CellParameters cellParameters(const double3x3& cell)
                         double3::dot(v1, v2) / (a * b)};
 }
 
-// Build a cell (columns are lattice vectors) from cell parameters (angles in radians).
-double3x3 cellFromParameters(double a, double b, double c, double alpha, double beta, double gamma)
-{
-  double ca = std::cos(alpha);
-  double cb = std::cos(beta);
-  double cg = std::cos(gamma);
-  double sg = std::sin(gamma);
-  double volumeFactor = std::sqrt(std::max(0.0, 1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg));
-  double3 va(a, 0.0, 0.0);
-  double3 vb(b * cg, b * sg, 0.0);
-  double3 vc(c * cb, c * (ca - cb * cg) / sg, c * volumeFactor / sg);
-  return double3x3(va, vb, vc);
-}
-
 // Reciprocal lattice (columns are reciprocal vectors), without the 2*pi factor: (cell^{-1})^T.
 double3x3 reciprocalLattice(const double3x3& cell) { return cell.inverse().transpose(); }
 
@@ -195,9 +181,24 @@ std::pair<std::string, double3x3> standardizeTriclinic(const double3x3& conventi
 
   // Sign-flip matrix M3 to make the reciprocal angles all-acute or all-obtuse.
   AngleCosines recip3 = columnAngleCosines(reciprocalLattice(realCell3));
-  bool a = recip3.alpha > 0.0;
-  bool b = recip3.beta > 0.0;
-  bool g = recip3.gamma > 0.0;
+  // A reciprocal angle of 90 degrees is on both sides: its cosine is zero up to the rounding of the reduction and
+  // the inversion, and the sign of that rounding decided, through the flip below, between aP2 and aP3 for one and
+  // the same cell (obtuse, obtuse and +1e-17 was flipped to all-acute, with -1e-17 it stayed all-obtuse). A right
+  // angle goes with the other angles when they agree, and counts as not acute otherwise.
+  constexpr double rightAngleTolerance = 1.0e-8;
+  const std::array<double, 3> cosines = {recip3.alpha, recip3.beta, recip3.gamma};
+  std::size_t numberAcute = 0, numberObtuse = 0;
+  for (const double cosine : cosines)
+  {
+    if (cosine > rightAngleTolerance) ++numberAcute;
+    if (cosine < -rightAngleTolerance) ++numberObtuse;
+  }
+  const bool rightAnglesAreAcute = numberAcute > 0 && numberObtuse == 0;
+  auto acute = [&](double cosine)
+  { return std::abs(cosine) <= rightAngleTolerance ? rightAnglesAreAcute : cosine > 0.0; };
+  bool a = acute(recip3.alpha);
+  bool b = acute(recip3.beta);
+  bool g = acute(recip3.gamma);
   double3x3 M3 = double3x3::identity();
   if ((a && b && g) || (!a && !b && !g))
   {
@@ -218,7 +219,10 @@ std::pair<std::string, double3x3> standardizeTriclinic(const double3x3& conventi
   double3x3 realCellFinal = realCell3 * M3;
 
   AngleCosines recipFinal = columnAngleCosines(reciprocalLattice(realCellFinal));
-  std::string ext = (recipFinal.alpha <= 0.0 && recipFinal.beta <= 0.0 && recipFinal.gamma <= 0.0) ? "aP2" : "aP3";
+  std::string ext = (recipFinal.alpha <= rightAngleTolerance && recipFinal.beta <= rightAngleTolerance &&
+                     recipFinal.gamma <= rightAngleTolerance)
+                        ? "aP2"
+                        : "aP3";
   return {ext, realCellFinal};
 }
 
@@ -671,7 +675,12 @@ Tables buildTables(const std::string& ext, const CellParameters& cp)
     double kE = 0.5 - 2.0 * kZ * c * cosBeta / a;
     double kF = kE / 2.0 + a * a / (4.0 * b * b) + a * c * cosBeta / (2.0 * b * b);
     double kU = 2.0 * kF - kZ;
-    double kW = c / (2.0 * a * cosBeta) * (1.0 - 4.0 * kU + a * a * sin2Beta / (b * b));
+    // c / (2 a cos(beta)) (1 - 4 kU + a^2 sin^2(beta) / b^2) with the factor cos(beta) of the bracket divided out:
+    // written with the division it is 0 / 0 at beta = 90 degrees, and a difference of nearly equal numbers over a
+    // small one close to it
+    double kW = c / (2.0 * a) *
+                (cosBeta * (1.0 / sin2Beta - a * a / (b * b)) + a / (c * sin2Beta) + 8.0 * kZ * c / a -
+                 4.0 * a * c / (b * b));
     double kD = -0.25 + kW / 2.0 - kZ * c * cosBeta / a;
     t.p("GAMMA", 0, 0, 0);
     t.p("Y", 0.5, 0.5, 0);
@@ -771,6 +780,12 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 conventionalCell, std::s
 {
   if (spaceGroupNumber < 1 || spaceGroupNumber > 230) return std::nullopt;
 
+  // a cell without volume has no reciprocal lattice: the path came back with points and cells that are not numbers
+  {
+    const double edges = conventionalCell[0].length() * conventionalCell[1].length() * conventionalCell[2].length();
+    if (!(edges > 0.0) || !(std::abs(conventionalCell.determinant()) > 1.0e-12 * edges)) return std::nullopt;
+  }
+
   char family = crystalFamilyLetter(spaceGroupNumber);
   char centring = centringLetter(spaceGroupNumber);
   std::string bravais = std::string{family} + std::string{centring};
@@ -839,9 +854,12 @@ std::optional<SKBandPath> SKBrillouinZonePath(double3x3 unitCell,
     hasInversionSymmetry = SKPointGroup::pointGroupData[pointGroupNumber].centrosymmetric();
   }
 
-  // Build a canonical conventional cell (columns are lattice vectors) from the standardized cell parameters.
-  const SKSymmetryCell& c = found->cell;
-  double3x3 conventionalCell = cellFromParameters(c.a(), c.b(), c.c(), c.alpha(), c.beta(), c.gamma());
+  // The conventional cell in the Cartesian frame of the unit cell that was passed in: the found cell stands in the
+  // canonical orientation (a along x, b in the xy-plane), and the rotation that the search reports takes it back,
+  // unitCell = rotationMatrix * found->cell * transformationMatrix. Built from the cell parameters alone, the
+  // conventional and primitive cells and the Cartesian wavevectors were those of a crystal turned away from the
+  // one given whenever its conventional axes are not the canonical ones (a permutation of the axes is enough).
+  const double3x3 conventionalCell = found->rotationMatrix * found->cell.unitCell();
 
   std::optional<SKBandPath> path =
       SKBrillouinZonePath(conventionalCell, spaceGroupNumber, hasInversionSymmetry, withTimeReversal, threshold);

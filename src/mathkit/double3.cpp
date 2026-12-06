@@ -6,53 +6,21 @@ import std;
 
 import archive;
 
-double3 double3::normalized()
+double3 double3::normalized() const
 {
   double magnitude = std::sqrt((x * x) + (y * y) + (z * z));
 
   if (magnitude != 0)
   {
-    x /= magnitude;
-    y /= magnitude;
-    z /= magnitude;
+    return double3(x / magnitude, y / magnitude, z / magnitude);
   }
   return *this;
 }
 
 double3 double3::fract() const
 {
-  double3 s = double3(x, y, z);
-  s.x -= std::rint(x);
-  s.y -= std::rint(y);
-  s.z -= std::rint(z);
-
-  if (s.x < 0.0)
-  {
-    s.x += 1.0;
-  }
-  if (s.x > 1.0)
-  {
-    s.x -= 1.0;
-  }
-
-  if (s.y < 0.0)
-  {
-    s.y += 1.0;
-  }
-  if (s.y > 1.0)
-  {
-    s.y -= 1.0;
-  }
-
-  if (s.z < 0.0)
-  {
-    s.z += 1.0;
-  }
-  if (s.z > 1.0)
-  {
-    s.z -= 1.0;
-  }
-  return s;
+  // one implementation: x - floor(x), with 1.0 (the rounding of a tiny negative x plus one) wrapped to 0.0
+  return double3::fract(*this);
 }
 
 std::string double3::to_string()
@@ -72,9 +40,11 @@ std::ostream &operator<<(std::ostream &out, const double3 &vec)  // output
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const double3 &vec)
 {
+  // the four words of the memory image (the padding word among them), so that a vector of these streams in bulk
   archive << vec.x;
   archive << vec.y;
   archive << vec.z;
+  archive << vec.w;
   return archive;
 }
 
@@ -83,5 +53,6 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, double3 &vec
   archive >> vec.x;
   archive >> vec.y;
   archive >> vec.z;
+  archive >> vec.w;
   return archive;
 }

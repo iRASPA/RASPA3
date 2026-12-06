@@ -18,6 +18,21 @@ import atom;
 import atom_dynamics;
 import molecule;
 import component;
+import framework;
+import thermobarostat;
+
+namespace
+{
+// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
+// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
+// away with it.)
+[[maybe_unused]] bool isFiniteNumber(const double& value)
+{
+  std::uint64_t bits{};
+  std::memcpy(&bits, &value, sizeof(bits));
+  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
+}
+}  // namespace
 
 namespace
 {
@@ -64,9 +79,26 @@ std::vector<double> pseudoInverse(const std::vector<double>& matrix, std::size_t
 }
 }  // namespace
 
-std::array<double, 36> computeAffineBornTensor(const System& system)
+void throwIfMixedFramework(const System& system)
+{
+  if (system.framework && system.framework->isMixed())
+  {
+    throw std::runtime_error(
+        "Elastic constants do not support mixed fixed/rigid/flexible frameworks: the cell derivatives are not "
+        "implemented for them");
+  }
+}
+
+namespace
+{
+// The affine Born tensor from the Hessian H of the energy in the log strain L (F = exp(L)) and its gradient g:
+// subtracting 'geometricFactor' times g : d2F/dL2 gives the infinitesimal-strain tensor C~ = (H - g) / V for a factor
+// of one (F = I + epsilon) and the Green-Lagrange tensor C^eta = (H - 2 g) / V for two (eta = (F^T F - I) / 2): in one
+// dimension d2U/dL2 = U'' + U', d2U/deps2 = U'' and d2U/deta2 = U'' - U' at the reference state.
+std::array<double, 36> affineBornTensor(const System& system, double geometricFactor)
 {
   if (system.hasExternalField) throw std::runtime_error("Elastic constants do not support an external field");
+  throwIfMixedFramework(system);
 
   System derivativeSystem = system;
   derivativeSystem.pressure = 0.0;
@@ -77,7 +109,8 @@ std::array<double, 36> computeAffineBornTensor(const System& system)
                                                          ? derivativeSystem.spanOfFrameworkAtoms().size()
                                                          : 0;
   const MinimizationDofLayout layout = buildMinimizationDofLayout(
-      derivativeSystem.moleculeData, derivativeSystem.components, numberOfFlexibleFrameworkAtoms, cellLayout.size());
+      derivativeSystem.moleculeData, derivativeSystem.components, numberOfFlexibleFrameworkAtoms, cellLayout.size(),
+      derivativeSystem.framework ? &*derivativeSystem.framework : nullptr);
   GeneralizedHessian hessian(layout.numDofs(), 0);
   std::vector<double> gradient(layout.numDofs(), 0.0);
   DerivativeCapabilities capabilities{.energy = true, .gradient = true, .hessianPositionPosition = true};
@@ -99,14 +132,55 @@ std::array<double, 36> computeAffineBornTensor(const System& system)
       double geometricTerm = 0.0;
       for (std::size_t coordinate = 0; coordinate < elasticVoigtSize; ++coordinate)
         geometricTerm += secondCoordinates[coordinate] * gradient[*layout.cellDof(coordinate)];
-      elasticAt(born, row, column) = (logStrainHessian - geometricTerm) * inverseVolume;
+      elasticAt(born, row, column) = (logStrainHessian - geometricFactor * geometricTerm) * inverseVolume;
     }
   }
   symmetrizeElasticTensor(born);
   return born;
 }
+}  // namespace
 
-double3x3 computeMolecularKineticVirial(const System& system)
+std::array<double, 36> computeAffineBornTensor(const System& system) { return affineBornTensor(system, 1.0); }
+
+std::array<double, 36> computeGreenLagrangeBornTensor(const System& system) { return affineBornTensor(system, 2.0); }
+
+MoleculeCenterOfMass moleculeCenterOfMass(const System& system, const Molecule& molecule, std::size_t groupIndex)
+{
+  const Component& component = system.components[molecule.componentId];
+  if (component.rigid) return {molecule.mass, molecule.centerOfMassPosition, molecule.velocity};
+
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms().subspan(molecule.atomIndex, molecule.numberOfAtoms);
+  const std::span<const AtomDynamics> dynamics =
+      system.spanOfMoleculeDynamics().subspan(molecule.atomIndex, molecule.numberOfAtoms);
+  const std::span<const GroupState> groupData = system.spanOfGroupData();
+  const bool semiFlexible = component.isSemiFlexible() && !groupData.empty();
+
+  // positions are stored unwrapped per molecule, so no minimum image is needed
+  double mass{};
+  double3 weightedPosition{};
+  double3 momentum{};
+  for (std::size_t i = 0; i < atoms.size(); ++i)
+  {
+    const double atomMass = system.forceField.pseudoAtoms[static_cast<std::size_t>(atoms[i].type)].mass;
+    mass += atomMass;
+    weightedPosition += atomMass * atoms[i].position;
+    if (!semiFlexible || !component.rigidFragmentContaining(i).has_value()) momentum += atomMass * dynamics[i].velocity;
+  }
+  if (semiFlexible)
+  {
+    // the atoms of a rigid group carry no velocities of their own; the group state does
+    std::size_t rigidRank{};
+    for (const Fragment& group : component.fragmentGraph.fragments)
+    {
+      if (!group.isRigidBody()) continue;
+      momentum += group.mass * groupData[groupIndex + rigidRank].velocity;
+      ++rigidRank;
+    }
+  }
+  return {mass, weightedPosition / mass, momentum / mass};
+}
+
+double3x3 computeMolecularKineticVirial(const System& system, BarostatCoupling coupling)
 {
   double3x3 stress{};
   const auto add = [&stress](double mass, const double3& velocity)
@@ -132,6 +206,13 @@ double3x3 computeMolecularKineticVirial(const System& system)
     if (component.rigid)
     {
       add(molecule.mass, molecule.velocity);
+    }
+    else if (coupling == BarostatCoupling::Molecular)
+    {
+      // Molecular coupling: the whole molecule is one coupled point, its centre of mass.
+      const MoleculeCenterOfMass com = moleculeCenterOfMass(system, molecule, groupIndex);
+      add(com.mass, com.velocity);
+      if (component.isSemiFlexible() && !groupData.empty()) groupIndex += component.numberOfRigidFragments();
     }
     else if (component.isSemiFlexible() && !groupData.empty())
     {
@@ -166,15 +247,154 @@ double3x3 computeMolecularKineticVirial(const System& system)
   {
     const std::span<const Atom> atoms = system.spanOfFrameworkAtoms();
     const std::span<const AtomDynamics> dynamics = system.spanOfFrameworkDynamics();
-    for (std::size_t i = 0; i < atoms.size(); ++i)
-      add(system.forceField.pseudoAtoms[atoms[i].type].mass, dynamics[i].velocity);
+    const std::span<const GroupState> frameworkGroups = system.spanOfFrameworkGroupData();
+    if (system.framework->isMixed())
+    {
+      for (std::size_t i = 0; i < atoms.size(); ++i)
+      {
+        if (system.framework->isFlexibleAtom(i))
+          add(system.forceField.pseudoAtoms[atoms[i].type].mass, dynamics[i].velocity);
+      }
+      std::size_t rigidRank{};
+      for (const FrameworkGroup& group : system.framework->groups)
+      {
+        if (!group.isRigidBody()) continue;
+        add(group.mass, frameworkGroups[rigidRank].velocity);
+        ++rigidRank;
+      }
+    }
+    else
+    {
+      for (std::size_t i = 0; i < atoms.size(); ++i)
+        add(system.forceField.pseudoAtoms[atoms[i].type].mass, dynamics[i].velocity);
+    }
   }
   return stress;
 }
 
+double3x3 computeBarostatVirial(const System& system, const double3x3& molecularVirial, BarostatCoupling coupling)
+{
+  // sum_k (R_k - R_com) outer G_k over the coupled points k of every non-rigid molecule, G the total
+  // gradient (minus the force) on the point; the virial is the molecular one minus this sum. Rows are the
+  // arm, columns the gradient, the convention of the atomic-to-molecular correction of the pressure code.
+  // With molecular coupling every molecule is coupled at its centre of mass and the sum is empty.
+  double3x3 armGradient{};
+  const auto add = [&armGradient](const double3& arm, const double3& gradient)
+  {
+    armGradient.ax += arm.x * gradient.x;
+    armGradient.ay += arm.x * gradient.y;
+    armGradient.az += arm.x * gradient.z;
+    armGradient.bx += arm.y * gradient.x;
+    armGradient.by += arm.y * gradient.y;
+    armGradient.bz += arm.y * gradient.z;
+    armGradient.cx += arm.z * gradient.x;
+    armGradient.cy += arm.z * gradient.y;
+    armGradient.cz += arm.z * gradient.z;
+  };
+
+  const std::span<const Atom> moleculeAtoms = system.spanOfMoleculeAtoms();
+  const std::span<const AtomDynamics> moleculeDynamics = system.spanOfMoleculeDynamics();
+  const std::span<const GroupState> groupData = system.spanOfGroupData();
+  std::vector<double> masses;
+  for (const Molecule& molecule : system.moleculeData)
+  {
+    if (coupling == BarostatCoupling::Molecular) break;
+    const Component& component = system.components[molecule.componentId];
+    if (component.rigid) continue;  // one coupled point, the center of mass itself
+
+    const std::span<const Atom> atoms = moleculeAtoms.subspan(molecule.atomIndex, molecule.numberOfAtoms);
+    const std::span<const AtomDynamics> dynamics = moleculeDynamics.subspan(molecule.atomIndex, molecule.numberOfAtoms);
+
+    // The mass-weighted center of mass of the molecule as the pressure code defines it (positions are
+    // stored unwrapped per molecule, so no minimum image is needed).
+    masses.resize(atoms.size());
+    double totalMass = 0.0;
+    double3 com(0.0, 0.0, 0.0);
+    for (std::size_t i = 0; i < atoms.size(); ++i)
+    {
+      masses[i] = system.forceField.pseudoAtoms[static_cast<std::size_t>(atoms[i].type)].mass;
+      com += masses[i] * atoms[i].position;
+      totalMass += masses[i];
+    }
+    com = com / totalMass;
+
+    if (component.isSemiFlexible() && !groupData.empty())
+    {
+      // Rigid groups: coupled at their center of mass with the total gradient on the group.
+      for (const Fragment& group : component.fragmentGraph.fragments)
+      {
+        if (!group.isRigidBody()) continue;
+        double groupMass = 0.0;
+        double3 groupCom(0.0, 0.0, 0.0);
+        double3 groupGradient(0.0, 0.0, 0.0);
+        for (const std::size_t i : group.atoms)
+        {
+          groupMass += masses[i];
+          groupCom += masses[i] * atoms[i].position;
+          groupGradient += dynamics[i].gradient;
+        }
+        add(groupCom / groupMass - com, groupGradient);
+      }
+      // Flexible atoms: coupled individually.
+      for (std::size_t i = 0; i < atoms.size(); ++i)
+      {
+        if (!component.rigidFragmentContaining(i).has_value()) add(atoms[i].position - com, dynamics[i].gradient);
+      }
+    }
+    else
+    {
+      for (std::size_t i = 0; i < atoms.size(); ++i) add(atoms[i].position - com, dynamics[i].gradient);
+    }
+  }
+
+  // The virial of a rotation-invariant energy is symmetric; the molecular virial is handed over symmetrized
+  // (its antisymmetric part, the torques on the molecules, is what the conversion term also carries), so
+  // the result is symmetrized as well.
+  double3x3 virial = molecularVirial - armGradient;
+  double temp = 0.5 * (virial.ay + virial.bx);
+  virial.ay = virial.bx = temp;
+  temp = 0.5 * (virial.az + virial.cx);
+  virial.az = virial.cx = temp;
+  temp = 0.5 * (virial.bz + virial.cy);
+  virial.bz = virial.cy = temp;
+  return virial;
+}
+
+std::size_t barostatTranslationalDegreesOfFreedom(const System& system, BarostatCoupling coupling)
+{
+  if (coupling == BarostatCoupling::Molecular)
+  {
+    std::size_t degreesOfFreedom = 3 * system.moleculeData.size();
+    if (system.framework && system.framework->hasMobileAtoms())
+    {
+      // framework atoms are coupled as they enter the molecular virial: atomically (rigid groups as a whole)
+      degreesOfFreedom += system.framework->isMixed()
+                              ? 3 * system.framework->flexibleAtomCount + 3 * system.framework->numberOfRigidGroups()
+                              : 3 * system.numberOfFrameworkAtoms;
+    }
+    return degreesOfFreedom - std::min(degreesOfFreedom, system.translationalCenterOfMassConstraint);
+  }
+  return system.translationalDegreesOfFreedom -
+         std::min(system.translationalDegreesOfFreedom, system.translationalCenterOfMassConstraint);
+}
+
+double3x3 barostatPressureTensor(const System& system, const double3x3& molecularVirial, BarostatCoupling coupling,
+                                 std::size_t translationalDegreesOfFreedom)
+{
+  const double volume = system.simulationBox.volume;
+  double3x3 pressure = computeBarostatVirial(system, molecularVirial, coupling) / volume;
+  // every coupled point once: the degrees of freedom plus those taken by the centre-of-mass constraint, if any
+  const double ideal = static_cast<double>(translationalDegreesOfFreedom + system.translationalCenterOfMassConstraint) /
+                       (3.0 * system.beta * volume);
+  pressure.ax += ideal;
+  pressure.by += ideal;
+  pressure.cz += ideal;
+  return pressure;
+}
+
 ElasticConstantsResult computeElasticConstants(const System& system, double relativeEigenvalueTolerance)
 {
-  if (!(relativeEigenvalueTolerance > 0.0) || !std::isfinite(relativeEigenvalueTolerance))
+  if (!(relativeEigenvalueTolerance > 0.0) || !isFiniteNumber(relativeEigenvalueTolerance))
   {
     throw std::invalid_argument("Elastic-constant eigenvalue tolerance must be finite and positive");
   }
@@ -182,6 +402,7 @@ ElasticConstantsResult computeElasticConstants(const System& system, double rela
   {
     throw std::runtime_error("Elastic constants do not support an external field");
   }
+  throwIfMixedFramework(system);
 
   const double externalPressure = system.pressure;
   System derivativeSystem = system;
@@ -194,7 +415,8 @@ ElasticConstantsResult computeElasticConstants(const System& system, double rela
                                                          ? derivativeSystem.spanOfFrameworkAtoms().size()
                                                          : 0;
   const MinimizationDofLayout layout = buildMinimizationDofLayout(
-      derivativeSystem.moleculeData, derivativeSystem.components, numberOfFlexibleFrameworkAtoms, cellLayout.size());
+      derivativeSystem.moleculeData, derivativeSystem.components, numberOfFlexibleFrameworkAtoms, cellLayout.size(),
+      derivativeSystem.framework ? &*derivativeSystem.framework : nullptr);
   const std::size_t numberOfPositionDofs = layout.numberOfPositionDofs();
   const std::size_t numberOfDofs = layout.numDofs();
 
@@ -259,11 +481,17 @@ ElasticConstantsResult computeElasticConstants(const System& system, double rela
   symmetrizeElasticTensor(result.born);
   symmetrizeElasticTensor(result.relaxation);
 
-  for (std::size_t direction = 0; direction < 3; ++direction)
+  // Barron-Klein stress-strain coefficients at the hydrostatic stress -P from the infinitesimal-strain tensor C~:
+  // B = C~ + P delta_ij delta_kl - P/2 (delta_ik delta_jl + delta_il delta_jk), in Voigt notation +P between different
+  // normal strains, 0 on the normal diagonal and -P/2 on the shear diagonal. (The RASPA2 correction, -P on the normal
+  // and -P/2 on the shear diagonal, left every normal entry P too low: an ideal gas came out with bulk modulus zero.)
+  for (std::size_t row = 0; row < 3; ++row)
   {
-    elasticAt(result.pressureCorrection, direction, direction) = -externalPressure;
+    for (std::size_t column = 0; column < 3; ++column)
+    {
+      if (row != column) elasticAt(result.pressureCorrection, row, column) = externalPressure;
+    }
   }
-  // Born-Klein hydrostatic correction in engineering-shear Voigt notation.
   for (std::size_t shear = 3; shear < elasticVoigtSize; ++shear)
   {
     elasticAt(result.pressureCorrection, shear, shear) = -0.5 * externalPressure;

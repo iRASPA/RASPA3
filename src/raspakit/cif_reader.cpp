@@ -6,6 +6,7 @@ import std;
 
 import double3;
 import skspacegroup;
+import skspacegroupdatabase;
 import skdefinitions;
 import skseitzmatrix;
 import skelement;
@@ -95,7 +96,7 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
     cif_reader.fractionalAtoms[i].moleculeId = static_cast<std::uint32_t>(i);
   }
 
-  std::vector<Atom> atoms = CIFReader::expandDefinedAtomsToUnitCell(simulation_box, cif_reader.spaceGroupHallNumber.value_or(1), cif_reader.fractionalAtoms);
+  std::vector<Atom> atoms = CIFReader::expandDefinedAtomsToUnitCell(simulation_box, cif_reader.spaceGroupHallNumber.value_or(1), cif_reader.fractionalAtoms, cif_reader.symmetryOperationStrings);
 
   if (useChargesFrom == UseChargesFrom::ChargeEquilibration)
   {
@@ -117,7 +118,27 @@ auto CIFReader::readCIFString(const std::string& content, const ForceField& forc
     }
     for (std::size_t i = 0; i < cif_reader.fractionalAtoms.size(); ++i)
     {
-      cif_reader.fractionalAtoms[i].charge = sum_charge[i] / static_cast<double>(count_charge[i]);
+      if (count_charge[i] > 0)
+      {
+        cif_reader.fractionalAtoms[i].charge = sum_charge[i] / static_cast<double>(count_charge[i]);
+      }
+    }
+    // a defined atom whose whole orbit was removed as duplicates of a later atom's (a redundant symmetry-equivalent
+    // site, or disorder) has no atom of its own in the unit cell: its charge is that of the site it coincides with
+    // (the average over none used to be 0/0, NaN); an atom that coincides with nothing keeps the charge it had
+    for (std::size_t i = 0; i < cif_reader.fractionalAtoms.size(); ++i)
+    {
+      if (count_charge[i] > 0) continue;
+      const double3 position = simulation_box.cell * cif_reader.fractionalAtoms[i].position;
+      for (const Atom& atom : unit_cell_atoms_cartesian)
+      {
+        const double3 dr = simulation_box.applyPeriodicBoundaryConditions(position - atom.position);
+        if (double3::dot(dr, dr) < 0.1 * 0.1)
+        {
+          cif_reader.fractionalAtoms[i].charge = cif_reader.fractionalAtoms[atom.moleculeId].charge;
+          break;
+        }
+      }
     }
     for (Atom& atom : atoms)
     {
@@ -172,14 +193,18 @@ void CIFReader::parseSymmetry(std::string& string)
   }
 
   // prefer setting spacegroup based on Hall-symbol
+  // the IUCr core dictionary names it '_space_group_name_Hall' (CIF1) and '_space_group.name_Hall' (CIF2 / DDLm);
+  // '_symmetry_space_group_name_Hall' is the older, deprecated name
   if ((string == std::string("_symmetry_space_group_name_Hall")) ||
-      (string == std::string("_symmetry.space_group_name_Hall")))
+      (string == std::string("_symmetry.space_group_name_Hall")) || (string == std::string("_space_group_name_Hall")) ||
+      (string == std::string("_space_group.name_Hall")))
   {
     std::optional<std::string> possibleString = scanString();
 
     if (possibleString)
     {
       spaceGroupHallNumber = SKSpaceGroup::HallNumber(*possibleString);
+      spaceGroupHallNumberFromHallSymbol = spaceGroupHallNumber.has_value();
     }
   }
 
@@ -214,9 +239,85 @@ void CIFReader::parseSymmetry(std::string& string)
   }
 }
 
+namespace
+{
+/// The setting whose operations are exactly the given ones, or nothing if no setting reproduces them.
+///
+/// This is deliberately not SKSpaceGroup::matchSpaceGroup, which is free to change basis and so answers
+/// "which group is this" rather than "which setting are these coordinates in"; asked the latter about
+/// ferrierite it returns the standard Pnnm for a file written in Pmnn. Two settings of one group differ
+/// by a permutation of the axes or a shift of the origin, both of which move a general point, so the
+/// orbit of a point lying on no symmetry element distinguishes them.
+std::optional<std::size_t> settingFromSymmetryOperations(const std::vector<SKSeitzMatrix>& operations)
+{
+  const double3 generalPoint(0.13411, 0.25703, 0.38119);
+
+  auto gather = [](std::vector<double3> positions)
+  {
+    std::vector<double3> unique{};
+    for (const double3& position : positions)
+    {
+      const double3 wrapped = double3::fract(position);
+      const bool seen = std::ranges::any_of(unique,
+                                            [&](const double3& other)
+                                            {
+                                              double3 delta = wrapped - other;
+                                              delta.x -= std::rint(delta.x);
+                                              delta.y -= std::rint(delta.y);
+                                              delta.z -= std::rint(delta.z);
+                                              return delta.length_squared() < 1.0e-8;
+                                            });
+      if (!seen) unique.push_back(wrapped);
+    }
+    return unique;
+  };
+
+  std::vector<double3> fromFile{};
+  fromFile.reserve(operations.size());
+  for (const SKSeitzMatrix& operation : operations)
+  {
+    fromFile.push_back(operation.rotation * generalPoint + operation.translation);
+  }
+  const std::vector<double3> target = gather(fromFile);
+
+  for (std::size_t hallNumber = 1; hallNumber < SKSpaceGroupDataBase::spaceGroupData.size(); ++hallNumber)
+  {
+    const std::vector<double3> candidate = gather(SKSpaceGroup(hallNumber).listOfSymmetricPositions(generalPoint));
+    if (candidate.size() != target.size()) continue;
+
+    if (std::ranges::all_of(target,
+                            [&](const double3& position)
+                            {
+                              return std::ranges::any_of(candidate,
+                                                         [&](const double3& other)
+                                                         {
+                                                           double3 delta = position - other;
+                                                           delta.x -= std::rint(delta.x);
+                                                           delta.y -= std::rint(delta.y);
+                                                           delta.z -= std::rint(delta.z);
+                                                           return delta.length_squared() < 1.0e-8;
+                                                         });
+                            }))
+    {
+      return hallNumber;
+    }
+  }
+
+  return std::nullopt;
+}
+}  // namespace
+
 void CIFReader::resolveSpaceGroupHallNumber(const SimulationBox& simulation_box)
 {
   if (symmetryOperationStrings.empty())
+  {
+    return;
+  }
+
+  // A Hall symbol names one setting and nothing else, so it is already the answer. A Hermann-Mauguin
+  // symbol is not: forty of them cover more than one setting, mostly the pairs that differ only in
+  // where the origin sits. Those are settled below, from the operations the file lists.
+  if (spaceGroupHallNumberFromHallSymbol)
   {
     return;
   }
@@ -237,16 +338,27 @@ void CIFReader::resolveSpaceGroupHallNumber(const SimulationBox& simulation_box)
     return;
   }
 
+  // the centring of the setting named by the file, from the Hall or Hermann-Mauguin symbol (a setting found by
+  // the latter knows its own centring, which also covers the rhombohedral axes and H-prefixed spellings)
   Centring centering = Centring::primitive;
-  if (!hmSymbol.empty())
-  {
-    centering = SKSpaceGroup::centringFromHMString(hmSymbol);
-  }
-  else if (spaceGroupHallNumber)
+  if (spaceGroupHallNumber)
   {
     centering = SKSpaceGroup(spaceGroupHallNumber.value()).spaceGroupSetting().centring();
   }
+  else if (!hmSymbol.empty())
+  {
+    centering = SKSpaceGroup::centringFromHMString(hmSymbol);
+  }
 
+  // The setting that reproduces the listed operations, when there is one.
+  if (const std::optional<std::size_t> hallNumber = settingFromSymmetryOperations(operations))
+  {
+    spaceGroupHallNumber = hallNumber;
+    return;
+  }
+
+  // Otherwise fall back on identifying the group, which tolerates a change of basis and so still says
+  // something useful about a file whose operations match no tabulated setting exactly.
   if (const std::optional<std::size_t> hallNumber = SKSpaceGroup::HallNumberFromSymmetryOperations(
           operations, simulation_box.cell, centering, spaceGroupInternationalNumber))
   {
@@ -282,17 +394,26 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
       tags.push_back(tag);
       previousScanLocation = scanner.scanLocation();
     }
+    else
+    {
+      // a comment among the tags runs to the end of its line: its words are not tags, and reading them as the
+      // first value ended the header there
+      skipComment();
+      previousScanLocation = scanner.scanLocation();
+    }
   }
 
   // set scanner back to the first <value>
   scanner.setScanLocation(previousScanLocation);
 
-  const bool isSymmetryLoop = std::ranges::any_of(
-      tags,
-      [](const std::string& tag)
-      {
-        return tag == std::string("_symmetry_equiv_pos_as_xyz") || tag == std::string("_symmetry.equiv_pos_as_xyz");
-      });
+  // the operations under their DDL1 and DDL2 names, and under the current IUCr names of the space-group dictionary
+  const auto isSymmetryOperationTag = [](const std::string& tag)
+  {
+    return tag == std::string("_symmetry_equiv_pos_as_xyz") || tag == std::string("_symmetry.equiv_pos_as_xyz") ||
+           tag == std::string("_space_group_symop_operation_xyz") ||
+           tag == std::string("_space_group_symop.operation_xyz");
+  };
+  const bool isSymmetryLoop = std::ranges::any_of(tags, isSymmetryOperationTag);
 
   if (isSymmetryLoop)
   {
@@ -301,7 +422,7 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
     {
       for (const std::string& tag : tags)
       {
-        if (tag == std::string("_symmetry_equiv_pos_as_xyz") || tag == std::string("_symmetry.equiv_pos_as_xyz"))
+        if (isSymmetryOperationTag(tag))
         {
           symmetryValue = parseValue();
           if (symmetryValue)
@@ -328,65 +449,76 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
     {
       if ((value1 = parseValue()))
       {
-        dictionary[tag] = *value1;
+        // the DDL2 tags (_atom_site.fract_x) are read as their DDL1 equivalents (_atom_site_fract_x)
+        if (tag.starts_with("_atom_site."))
+        {
+          dictionary["_atom_site_" + tag.substr(std::string_view("_atom_site.").size())] = *value1;
+        }
+        else
+        {
+          dictionary[tag] = *value1;
+        }
       }
     }
 
     if (value1)
     {
-      if (std::map<std::string, std::string>::iterator index = dictionary.find(std::string("_atom_site_type_symbol"));
-          (index != dictionary.end()))
+      // an atom row has a type symbol or a site label (CSD, ICSD and RASPA2 files often give the label only)
+      const std::map<std::string, std::string>::iterator index = dictionary.find(std::string("_atom_site_type_symbol"));
+      if (index != dictionary.end() || dictionary.contains("_atom_site_label"))
       {
-        // at least _atom_site_type_symbol is present
-        std::string chemicalElement = index->second;
-
-        if (chemicalElement.size() > 0)
-        {
-          std::replace_if(chemicalElement.begin(), chemicalElement.end(), [](char c) { return std::isdigit(c); }, ' ');
-
-          // First character to uppercase
-          chemicalElement[0] = static_cast<char>(std::toupper(chemicalElement[0]));
-        }
+        // the type symbol is kept as written, so that a pseudo-atom named after the full symbol (O2-, Zn2+) is
+        // found before the symbol is stripped to its element
+        const std::string chemicalElement = index != dictionary.end() ? index->second : std::string{};
 
         Atom atom = Atom();
 
+        auto lookUpExact = [&](const std::string& name) -> std::optional<std::size_t>
+        { return name.empty() ? std::nullopt : forceField.findPseudoAtom(name); };
+        auto lookUpStripped = [&](std::string name) -> std::optional<std::size_t>
+        {
+          // the digits of a label (Zn1, O12) and the oxidation state of a type symbol in either notation (Zn2+,
+          // O2-, Na+, Cl-, Zn+2, O-2) go; what is left in front is the name
+          std::replace_if(
+              name.begin(), name.end(),
+              [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || c == '+' || c == '-'; }, ' ');
+          std::istringstream stripped(name);
+          std::string token;
+          if (!(stripped >> token) || token.empty()) return std::nullopt;
+          return forceField.findPseudoAtom(token);
+        };
+
+        // The site label names the pseudo-atom when the force field has one of that name (Zn1 with its own
+        // oxidation state next to a generic Zn, as in RASPA2 force fields); the element, _atom_site_type_symbol,
+        // used to be tried first and took the generic type for the site. A label that is only a name (T1, O1 in
+        // the IZA files) is not a pseudo-atom, and the element is used, as before. Digits are stripped last, so
+        // that an exact type never loses to a stripped label or element.
+        std::string siteLabel;
         if (std::map<std::string, std::string>::iterator atomSiteIndex =
                 dictionary.find(std::string("_atom_site_label"));
             (atomSiteIndex != dictionary.end()))
         {
-          std::string tempString1 = atomSiteIndex->second;
-          // std::replace_if(tempString1.begin(), tempString1.end(), [](char c) { return std::isdigit(c); }, ' ');
-          std::istringstream ss(tempString1);
-          std::string value2;
-          if (ss >> value2)
-          {
-            std::optional<std::size_t> index1 = forceField.findPseudoAtom(value2);
-
-            // find by stripping of numbers
-            if (!index1.has_value())
-            {
-              std::replace_if(tempString1.begin(), tempString1.end(), [](char c) { return std::isdigit(c); }, ' ');
-              std::istringstream ss2(tempString1);
-              ss2 >> value2;
-              index1 = forceField.findPseudoAtom(value2);
-            }
-
-            // TODO: add pseudoAtom if not found
-            if (!index1.has_value())
-            {
-              return std::unexpected(CIFReader::ParseError::invalidForceField);
-              //throw std::runtime_error(std::format("[cif reader]: atom type {} not recognized\n", value2));
-            }
-
-            if (index1.has_value())
-            {
-              atom.type = static_cast<std::uint16_t>(index1.value());
-            }
-          }
-
-          //  atom->setDisplayName(atomSiteIndex->second);
-          //  atom->setUniqueForceFieldName(atomSiteIndex->second);
+          siteLabel = atomSiteIndex->second;
         }
+        std::optional<std::size_t> index1 = lookUpExact(siteLabel);
+        if (!index1.has_value()) index1 = lookUpExact(chemicalElement);
+        if (!index1.has_value()) index1 = lookUpStripped(siteLabel);
+        if (!index1.has_value()) index1 = lookUpStripped(chemicalElement);
+        if (!index1.has_value() && !chemicalElement.empty())
+        {
+          // an element symbol in the wrong case (ZN, CL, zn): a capital first letter and lower-case rest; only the
+          // type symbol is normalised, a label like CO1 must not turn into cobalt
+          std::string normalized = chemicalElement;
+          normalized[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(normalized[0])));
+          std::transform(normalized.begin() + 1, normalized.end(), normalized.begin() + 1,
+                         [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+          index1 = lookUpStripped(normalized);
+        }
+        if (!index1.has_value())
+        {
+          return std::unexpected(CIFReader::ParseError::invalidForceField);
+        }
+        atom.type = static_cast<std::uint16_t>(index1.value());
 
         if (std::map<std::string, std::string>::iterator atomSiteForceFieldIndex =
                 dictionary.find(std::string("_atom_site_forcefield_label"));
@@ -442,55 +574,6 @@ std::expected<void, CIFReader::ParseError> CIFReader::parseLoop([[maybe_unused]]
 
         fractionalAtoms.push_back(atom);
       }
-      else
-      {
-        if (std::map<std::string, std::string>::iterator index2 =
-                dictionary.find(std::string("_atom_site.type_symbol"));
-            (index2 != dictionary.end()))
-        {
-          Atom atom = Atom();
-
-          if (std::map<std::string, std::string>::iterator atomSiteIndex =
-                  dictionary.find(std::string("_atom_site.id"));
-              (atomSiteIndex != dictionary.end()))
-          {
-            // atom->setDisplayName(atomSiteIndex->second);
-            // atom->setUniqueForceFieldName(atomSiteIndex->second);
-          }
-
-          if (std::map<std::string, std::string>::iterator atomSiteForceFieldIndex =
-                  dictionary.find(std::string("_atom_site.forcefield_label"));
-              (atomSiteForceFieldIndex != dictionary.end()))
-          {
-            // atom->setUniqueForceFieldName(atomSiteForceFieldIndex->second);
-          }
-
-          std::map<std::string, std::string>::iterator atom_site_x = dictionary.find(std::string("_atom_site.fract_x"));
-          std::map<std::string, std::string>::iterator atom_site_y = dictionary.find(std::string("_atom_site.fract_y"));
-          std::map<std::string, std::string>::iterator atom_site_z = dictionary.find(std::string("_atom_site.fract_z"));
-          if ((atom_site_x != dictionary.end()) && (atom_site_y != dictionary.end()) &&
-              (atom_site_z != dictionary.end()))
-          {
-            // double3 position;
-            // bool succes = false;
-            // position.x = atom_site_x->second.split('(').at(0).toDouble(&succes);
-            // position.y = atom_site_y->second.split('(').at(0).toDouble(&succes);
-            // position.z = atom_site_z->second.split('(').at(0).toDouble(&succes);
-            // atom->setPosition(position);
-          }
-
-          std::map<std::string, std::string>::iterator atom_charge = dictionary.find(std::string("_atom_site.charge"));
-          if (atom_charge != dictionary.end())
-          {
-            // double charge = 0.0;
-            // bool succes = false;
-            // charge = atom_charge->second.split('(').at(0).toDouble(&succes);
-            // atom->setCharge(charge);
-          }
-
-          fractionalAtoms.push_back(atom);
-        }
-      }
     }
   } while (value1);
 
@@ -516,16 +599,33 @@ std::optional<std::string> CIFReader::parseValue()
   // std::string keyword = tempString.toLower();
   std::string keyword = tempString;
 
-  if ((keyword.starts_with(std::string("_")) || keyword.starts_with(std::string("loop_"))))
+  // a tag, or a keyword that ends the loop: the next loop_, a data block, a save frame, or the STAR stop_ and global_
+  std::string lowered = keyword;
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+  if (lowered.starts_with("_") || lowered.starts_with("loop_") || lowered.starts_with("data_") ||
+      lowered.starts_with("save_") || lowered.starts_with("stop_") || lowered.starts_with("global_"))
   {
     scanner.setScanLocation(previousScanLocation);
 
     return std::nullopt;
   }
-  else
+
+  // A quoted value ('P 1', '-x, y+1/2, -z') holds whitespace: it runs on to the word that ends with its quote. The
+  // words were each taken for a value of their own, which shifted every later column of the row.
+  if (!tempString.empty() && (tempString.front() == '\'' || tempString.front() == '"'))
   {
-    return tempString;
+    const char quote = tempString.front();
+    std::string word;
+    while ((tempString.size() < 2 || tempString.back() != quote) &&
+           scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), word))
+    {
+      tempString += ' ';
+      tempString += word;
+    }
+    if (tempString.size() >= 2 && tempString.back() == quote) tempString = tempString.substr(1, tempString.size() - 2);
   }
+  return tempString;
 }
 
 std::size_t CIFReader::scanInt()
@@ -533,7 +633,7 @@ std::size_t CIFReader::scanInt()
   std::string tempString;
   if (scanner.scanUpToCharacters(CharacterSet::whitespaceAndNewlineCharacterSet(), tempString))
   {
-    std::replace_if(tempString.begin(), tempString.end(), [](char c) { return !std::isalnum(c); }, ' ');
+    std::replace_if(tempString.begin(), tempString.end(), [](unsigned char c) { return !std::isalnum(c); }, ' ');
 
     std::istringstream ss(tempString);
     std::size_t value;
@@ -586,21 +686,53 @@ std::optional<std::string> CIFReader::scanString()
   return std::nullopt;
 }
 
-std::vector<Atom> CIFReader::expandDefinedAtomsToUnitCell(const SimulationBox &simulation_box, std::size_t spaceGroupHallNumber, const std::vector<Atom> &definedAtoms)
+std::vector<Atom> CIFReader::expandDefinedAtomsToUnitCell(const SimulationBox &simulation_box, std::size_t spaceGroupHallNumber, const std::vector<Atom> &definedAtoms, const std::vector<std::string> &symmetryOperationStrings)
 {
-  SKSpaceGroup spaceGroup = SKSpaceGroup(spaceGroupHallNumber);
+  // A file that spells out its symmetry operations is also telling us which setting its coordinates are
+  // written in, and that is not recoverable from the space-group number alone. Ferrierite arrives as
+  // Pmnn, a non-standard setting of Pnnm (#58); generating positions from the standard setting instead
+  // puts four of the thirty-six silicons on top of existing atoms, where the overlap test below removes
+  // them, and the framework then has holes that read as very deep adsorption sites. So the operations in
+  // the file win, and the database is the fallback for files that name a group without listing them.
+  std::vector<SKSeitzMatrix> operations{};
+  operations.reserve(symmetryOperationStrings.size());
+  for (const std::string& symmetryOperationString : symmetryOperationStrings)
+  {
+    if (const std::optional<SKSeitzMatrix> operation =
+            SKSpaceGroup::parseCifSymmetryOperation(symmetryOperationString))
+    {
+      operations.push_back(*operation);
+    }
+  }
 
   // expand the fractional atoms based on the space-group
   std::vector<Atom> fractional_expanded_atoms{};
   fractional_expanded_atoms.reserve(definedAtoms.size() * 256);
 
-  for (Atom atomCopy : definedAtoms)
+  if (!operations.empty())
   {
-    std::vector<double3> listOfPositions = spaceGroup.listOfSymmetricPositions(atomCopy.position);
-    for (const double3& pos : listOfPositions)
+    for (Atom atomCopy : definedAtoms)
     {
-      atomCopy.position = pos.fract();
-      fractional_expanded_atoms.push_back(atomCopy);
+      const double3 definedPosition = atomCopy.position;
+      for (const SKSeitzMatrix& operation : operations)
+      {
+        atomCopy.position = (operation.rotation * definedPosition + operation.translation).fract();
+        fractional_expanded_atoms.push_back(atomCopy);
+      }
+    }
+  }
+  else
+  {
+    SKSpaceGroup spaceGroup = SKSpaceGroup(spaceGroupHallNumber);
+
+    for (Atom atomCopy : definedAtoms)
+    {
+      std::vector<double3> listOfPositions = spaceGroup.listOfSymmetricPositions(atomCopy.position);
+      for (const double3& pos : listOfPositions)
+      {
+        atomCopy.position = pos.fract();
+        fractional_expanded_atoms.push_back(atomCopy);
+      }
     }
   }
 

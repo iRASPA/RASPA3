@@ -23,6 +23,7 @@ struct WidomTrialResult
 {
   double weight{};
   std::optional<double> insertionEnergy{};
+  operator double() const noexcept { return weight; }
 };
 
 /**

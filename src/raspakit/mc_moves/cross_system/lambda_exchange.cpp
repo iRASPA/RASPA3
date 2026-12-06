@@ -4,6 +4,8 @@ module mc_moves_lambda_exchange;
 
 import std;
 
+import mc_moves_acceptance;
+
 import component;
 import atom;
 import double3;
@@ -66,12 +68,11 @@ static std::vector<std::pair<std::size_t, std::size_t>> pinnedFractionalMolecule
     {
       for (std::size_t member = 0; member < system.components.size(); ++member)
       {
-        if (system.groupSwapLambdaDriver(member, Move::Types::GroupSwapCFCMC) != tiComponentId)
-        {
-          continue;
-        }
-        const std::size_t begin = system.indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(member);
-        for (std::size_t k = 0; k < system.numberOfGroupSwapFractionalMoleculesPerComponent_CFCMC[member]; ++k)
+        // the sub-slots of this member that belong to this group (a member may be shared with another group)
+        const auto [first, count] =
+            system.groupSwapFractionalSubSlotRange(member, tiComponentId, Move::Types::GroupSwapCFCMC);
+        const std::size_t begin = system.indexOfGroupSwapFractionalMoleculesPerComponent_CFCMC(member) + first;
+        for (std::size_t k = 0; k < count; ++k)
         {
           molecules.emplace_back(member, begin + k);
         }
@@ -91,17 +92,6 @@ static double scaledChargeDifference(std::span<const Atom> newAtoms, std::span<c
   return charge;
 }
 
-// per-group summed (unscaled) charge of the dU/dlambda group-tagged atoms
-static std::array<double, maximumNumberOfDUDlambdaGroups> groupChargeSum(std::span<const Atom> atoms)
-{
-  std::array<double, maximumNumberOfDUDlambdaGroups> charge{};
-  for (const Atom &atom : atoms)
-  {
-    if (atom.groupId != 0) charge[atom.groupId - 1] += atom.charge;
-  }
-  return charge;
-}
-
 // external-field + framework + intermolecular energy difference for replacing 'oldAtoms' by 'newAtoms'
 static std::optional<RunningEnergy> computeNonEwaldEnergyDifference(System &system, std::span<const Atom> newAtoms,
                                                                     std::span<const Atom> oldAtoms)
@@ -112,12 +102,12 @@ static std::optional<RunningEnergy> computeNonEwaldEnergyDifference(System &syst
   if (!externalFieldDifference.has_value()) return std::nullopt;
 
   std::optional<RunningEnergy> frameworkDifference = Interactions::computeFrameworkMoleculeEnergyDifference(
-      system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+      system.forceField, system.simulationBox, system.interpolationGrids, system.framework, system.frameworkCellList(),
       system.spanOfFrameworkAtoms(), newAtoms, oldAtoms);
   if (!frameworkDifference.has_value()) return std::nullopt;
 
   std::optional<RunningEnergy> moleculeDifference = Interactions::computeInterMolecularEnergyDifference(
-      system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), newAtoms, oldAtoms);
+      system.forceField, system.simulationBox, system.cellList(), system.spanOfMoleculeAtoms(), newAtoms, oldAtoms);
   if (!moleculeDifference.has_value()) return std::nullopt;
 
   return externalFieldDifference.value() + frameworkDifference.value() + moleculeDifference.value();
@@ -147,11 +137,12 @@ struct LambdaRescaleTrial
   RunningEnergy energyDifference;                       // U(newLambda) - U(oldLambda)
 };
 
-static void restoreLambdaRescale(LambdaRescaleTrial &trial)
+static void restoreLambdaRescale(System &system, LambdaRescaleTrial &trial)
 {
   for (std::size_t i = 0; i < trial.molecules.size(); ++i)
   {
     std::copy(trial.oldAtoms[i].begin(), trial.oldAtoms[i].end(), trial.molecules[i].begin());
+    system.cellListAtomsMoved(trial.molecules[i]);
   }
 }
 
@@ -172,19 +163,10 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
     trial.oldAtoms.emplace_back(molecule.begin(), molecule.end());
   }
 
-  // group-tagged charge of all pinned molecules; per-molecule the 'external' part is the total
-  // minus its own contribution (needed for the dU/dlambda-consistent Ewald net-charge correction)
-  std::array<double, maximumNumberOfDUDlambdaGroups> totalGroupCharge{};
-  for (const std::vector<Atom> &oldMolecule : trial.oldAtoms)
-  {
-    const std::array<double, maximumNumberOfDUDlambdaGroups> own = groupChargeSum(oldMolecule);
-    for (std::size_t g = 0; g < maximumNumberOfDUDlambdaGroups; ++g) totalGroupCharge[g] += own[g];
-  }
-
   std::vector<double> tailEffectiveCounts = system.effectiveNumberOfPseudoAtomsVDW;
   std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> tailGroupCounts =
       system.fractionalPseudoAtomCountsPerGroup;
-  double runningNetCharge = system.netCharge;
+  double runningNetCharge = system.ewaldMoveNetCharge();
 
   for (std::size_t i = 0; i < trial.molecules.size(); ++i)
   {
@@ -192,25 +174,38 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
     const std::vector<Atom> &oldMolecule = trial.oldAtoms[i];
 
     for (Atom &atom : molecule) atom.setScaling(newLambda);
+    // The cell list caches the scaling of every atom. This move is driven outside 'MC_Moves::performRandomMove'
+    // (no 'settleCellLists' afterwards), so the list must follow every in-place edit: an accepted exchange leaves
+    // the rescaled molecules in place, and the cell-list moves that follow would otherwise see the old lambda.
+    system.cellListAtomsMoved(molecule);
+
+    // The pocket radius scales with the VDW scaling: a molecule outside every pocket at its own lambda can be
+    // inside one at the larger lambda of the partner replica.
+    if (system.insideBlockedPockets(system.components[moleculeIds[i].first], molecule))
+    {
+      restoreLambdaRescale(system, trial);
+      return std::nullopt;
+    }
 
     std::optional<RunningEnergy> nonEwaldDifference = computeNonEwaldEnergyDifference(system, molecule, oldMolecule);
     if (!nonEwaldDifference.has_value())
     {
-      restoreLambdaRescale(trial);
+      restoreLambdaRescale(system, trial);
       return std::nullopt;
     }
     trial.energyDifference += nonEwaldDifference.value();
 
-    std::array<double, maximumNumberOfDUDlambdaGroups> externalGroupCharge = totalGroupCharge;
-    const std::array<double, maximumNumberOfDUDlambdaGroups> ownGroupCharge = groupChargeSum(oldMolecule);
-    for (std::size_t g = 0; g < maximumNumberOfDUDlambdaGroups; ++g) externalGroupCharge[g] -= ownGroupCharge[g];
-
+    // the dU/dlambda-tagged charge outside this molecule, the pinned molecules (rescaled in place, in their state in
+    // the chain) and every other fractional molecule alike
     // chain the Ewald state: the first molecule starts from storedEik, later ones from trialEik
     trial.energyDifference += Interactions::energyDifferenceEwaldFourier(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
-        (i == 0) ? system.storedEik : system.trialEik, system.trialEik, system.forceField, system.simulationBox,
-        molecule, oldMolecule, runningNetCharge, externalGroupCharge);
-    runningNetCharge += scaledChargeDifference(molecule, oldMolecule);
+        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, (i == 0) ? system.storedEik : system.trialEik,
+        system.trialEik, system.forceField, system.simulationBox, system.components, molecule, oldMolecule,
+        runningNetCharge, system.ewaldMoveChargeDerivative(molecule));
+    // under 'omitInterInteractions' the handed-over charge is the framework's and stays fixed
+    if (!system.forceField.omitInterInteractions) runningNetCharge += scaledChargeDifference(molecule, oldMolecule);
+    // the molecule is rescaled in place: its intramolecular Coulomb kernel changes with the Fourier term
+    trial.energyDifference += system.intraCoulombRescaleDifference(molecule, oldMolecule);
 
     trial.energyDifference +=
         computeTailEnergyDifference(system, tailEffectiveCounts, tailGroupCounts, molecule, oldMolecule);
@@ -251,6 +246,7 @@ static std::optional<LambdaRescaleTrial> rescaleToLambda(System &system, std::si
 
 static void acceptLambdaRescale(System &system, const LambdaRescaleTrial &trial)
 {
+  // the atoms are already at the new scaling and the cell list was refreshed when they were rescaled
   Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
 
   if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
@@ -301,6 +297,9 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::LambdaExchange(
   std::optional<LambdaRescaleTrial> trialA = rescaleToLambda(systemA, tiComponentA.value(), lambdaValueB);
   if (!trialA.has_value())
   {
+    std::chrono::steady_clock::time_point time_end = std::chrono::steady_clock::now();
+    systemA.mc_moves_cputime[move][Move::Timing::Total] += (time_end - time_begin);
+    systemB.mc_moves_cputime[move][Move::Timing::Total] += (time_end - time_begin);
     return std::nullopt;
   }
 
@@ -308,7 +307,10 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::LambdaExchange(
   std::optional<LambdaRescaleTrial> trialB = rescaleToLambda(systemB, tiComponentB.value(), lambdaValueA);
   if (!trialB.has_value())
   {
-    restoreLambdaRescale(trialA.value());
+    restoreLambdaRescale(systemA, trialA.value());
+    std::chrono::steady_clock::time_point time_end = std::chrono::steady_clock::now();
+    systemA.mc_moves_cputime[move][Move::Timing::Total] += (time_end - time_begin);
+    systemB.mc_moves_cputime[move][Move::Timing::Total] += (time_end - time_begin);
     return std::nullopt;
   }
 
@@ -318,7 +320,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::LambdaExchange(
   const double exponent = -systemA.beta * trialA->energyDifference.potentialEnergy() -
                           systemB.beta * trialB->energyDifference.potentialEnergy();
 
-  if (random.uniform() < std::exp(exponent))
+  if (random.uniform() < MC_Moves::boundedExp(exponent))
   {
     acceptLambdaRescale(systemA, trialA.value());
     acceptLambdaRescale(systemB, trialB.value());
@@ -342,8 +344,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::LambdaExchange(
     return std::make_pair(trialA->energyDifference, trialB->energyDifference);
   }
 
-  restoreLambdaRescale(trialA.value());
-  restoreLambdaRescale(trialB.value());
+  restoreLambdaRescale(systemA, trialA.value());
+  restoreLambdaRescale(systemB, trialB.value());
 
   std::chrono::steady_clock::time_point time_end = std::chrono::steady_clock::now();
   systemA.mc_moves_cputime[move][Move::Timing::Total] += (time_end - time_begin);

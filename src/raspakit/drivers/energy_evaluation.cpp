@@ -99,19 +99,19 @@ void EnergyEvaluation::run()
 
     std::array<double, 7> mbxTerms{};
     const RunningEnergy energy =
-        system.useMBX ? system.computeTotalEnergies(std::span<double>(mbxTerms)) : system.computeTotalEnergies();
+        system.usesMBX() ? system.computeTotalEnergies(std::span<double>(mbxTerms)) : system.computeTotalEnergies();
 
     std::print(std::cout, "Energy evaluation for system {}\n{}", systemId, energy.printMC());
 
     nlohmann::json systemOutput{
         {"systemId", systemId},
-        {"model", system.useMBX ? "MBX" : "Classical"},
+        {"model", system.usesMBX() ? "MBX" : "Classical"},
         {"simulationBox", system.simulationBox.jsonStatus()},
         {"moleculeCounts", moleculeCounts(system)},
         {"energy", energy.jsonMC()},
     };
 
-    if (system.useMBX)
+    if (system.usesMBX())
     {
       systemOutput["mbxRawEnergyTerms [kcal/mol]"] = rawMBXTerms(mbxTerms);
       systemOutput["mbxEnergyConvention"] =

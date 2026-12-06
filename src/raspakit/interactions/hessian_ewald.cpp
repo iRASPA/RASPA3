@@ -4,6 +4,8 @@ module interactions_hessian_ewald;
 
 import std;
 
+import ewald_structure_factor;
+
 import double3;
 import double3x3;
 import units;
@@ -19,6 +21,7 @@ import minimization_hessian_scatter;
 import minimization_rigid_kinematics;
 import minimization_cell_layout;
 import potential_coulomb_real_space;
+import interactions_ewald;
 import interactions_ewald_kvector;
 
 namespace
@@ -155,6 +158,38 @@ EwaldSite makeExclusionSite(const MinimizationDofLayout& layout, const Minimizat
   return site;
 }
 
+// The same site of a (global) atom of a mixed framework; the offset of a rigid-group atom is relative to the group
+// center of mass, a fixed atom has no degrees of freedom.
+EwaldSite makeFrameworkExclusionSite(const MinimizationDofLayout& layout,
+                                     const Minimization::RigidDerivativeCache& rigidCache,
+                                     std::span<const Atom> frameworkAtoms, std::size_t atom)
+{
+  const Minimization::HessianSite hessianSite = Minimization::makeFrameworkHessianSite(layout, rigidCache, atom);
+  EwaldSite site{};
+  site.positionBase = hessianSite.positionBase;
+  site.orientationBase = hessianSite.orientationBase;
+  site.derivatives = hessianSite.derivatives;
+  site.rigid = hessianSite.orientationBase.has_value();
+  if (site.rigid) site.internalOffset = frameworkAtoms[atom].position - rigidCache.frameworkBodyCenterOfMass(atom);
+  return site;
+}
+
+// The strain first derivative of a radial pair with gradient 'gradient' on its first atom and virial arm 'arm'.
+double3x3 radialPairStrain(const double3& arm, const double3& gradient)
+{
+  double3x3 strain{};
+  strain.ax = arm.x * gradient.x;
+  strain.bx = arm.y * gradient.x;
+  strain.cx = arm.z * gradient.x;
+  strain.ay = arm.x * gradient.y;
+  strain.by = arm.y * gradient.y;
+  strain.cy = arm.z * gradient.y;
+  strain.az = arm.x * gradient.z;
+  strain.bz = arm.y * gradient.z;
+  strain.cz = arm.z * gradient.z;
+  return strain;
+}
+
 // Intra-molecular exclusion / completion Hessian for the finite-cutoff shifted charge methods (Wolf,
 // damped-shifted-force, modified-shifted-force, zero-dipole). These have no reciprocal space, so this mirrors
 // the erf-based Ewald exclusion block but uses the shifted real-space potential completion
@@ -190,7 +225,8 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
   }
   if (liveFramework)
   {
-    for (const Atom& atom : frameworkAtoms)
+    // the mobile framework atoms only: the lab-fixed ones are left out of the Ewald live atoms as well
+    for (const Atom& atom : frameworkAtoms.subspan(framework->numberOfFixedAtoms()))
     {
       const double scaledCharge = atom.scalingCoulomb * atom.charge;
       energySum.ewald_self += selfPrefactor * scaledCharge * scaledCharge;
@@ -243,11 +279,16 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
     std::span<const Atom> span = moleculeAtoms.subspan(molecule.atomIndex, molecule.numberOfAtoms);
     std::span<AtomDynamics> dynamicsSpan = moleculeDynamics.subspan(molecule.atomIndex, molecule.numberOfAtoms);
 
-    for (std::size_t i = 0; i != span.size() - 1; ++i)
+    // the excluded pairs of the molecule (IntraMolecularExclusions); the other intramolecular pairs are regular
+    // pairs evaluated by the intramolecular pair terms of the component
+    for (const std::array<std::uint32_t, 2>& excludedPair :
+         components[molecule.componentId].intraMolecularPotentials.exclusions.pairs)
     {
-      for (std::size_t j = i + 1; j != span.size(); ++j)
+      const std::size_t i = excludedPair[0];
+      const std::size_t j = excludedPair[1];
       {
-        double3 dr = simulationBox.applyPeriodicBoundaryConditions(span[i].position - span[j].position);
+        // the separation of the two atoms in the molecule, not the minimum image (see 'addChargeExclusionPairEnergy')
+        double3 dr = span[i].position - span[j].position;
         const double rr = double3::dot(dr, dr);
         if (rr >= cutOffSquared) continue;
         const double r = std::sqrt(rr);
@@ -332,34 +373,7 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
   // Ewald framework exclusion block but uses the shifted completion q_i q_j (V(r) - 1/r).
   if (liveFramework)
   {
-    std::set<std::array<std::size_t, 2>> excludedPairs;
-    std::map<std::array<std::size_t, 2>, double> coulombScaling;
-    for (const CoulombPotential& potential : framework->intraMolecularPotentials.coulombs)
-    {
-      coulombScaling[{std::min(potential.identifiers[0], potential.identifiers[1]),
-                      std::max(potential.identifiers[0], potential.identifiers[1])}] = potential.scaling;
-    }
-    const auto excludeIfAbsentOrScaled = [&](const std::array<std::size_t, 2>& pair)
-    {
-      const auto scaling = coulombScaling.find(pair);
-      if (scaling == coulombScaling.end() || scaling->second != 1.0) excludedPairs.insert(pair);
-    };
-    if (!framework->connectivityTable.table.empty())
-    {
-      for (const std::array<std::size_t, 2>& bond : framework->connectivityTable.findAllBonds())
-      {
-        excludeIfAbsentOrScaled({std::min(bond[0], bond[1]), std::max(bond[0], bond[1])});
-      }
-      for (const std::array<std::size_t, 3>& bend : framework->connectivityTable.findAllBends())
-      {
-        excludeIfAbsentOrScaled({std::min(bend[0], bend[2]), std::max(bend[0], bend[2])});
-      }
-      for (const std::array<std::size_t, 4>& torsion : framework->connectivityTable.findAllTorsions())
-      {
-        excludeIfAbsentOrScaled({std::min(torsion[0], torsion[3]), std::max(torsion[0], torsion[3])});
-      }
-    }
-    for (const std::array<std::size_t, 2>& pair : excludedPairs)
+    for (const std::array<std::size_t, 2>& pair : Interactions::frameworkExcludedChargePairs(*framework))
     {
       const std::size_t i = pair[0];
       const std::size_t j = pair[1];
@@ -382,38 +396,51 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
       const double3 gradientI = f1 * dr;
       if (frameworkDynamics.size() == frameworkAtoms.size())
       {
-        frameworkDynamics[i].gradient += gradientI;
-        frameworkDynamics[j].gradient -= gradientI;
+        // a lab-fixed atom carries no gradient, as in the gradient routines
+        if (!framework->isFixedAtom(i)) frameworkDynamics[i].gradient += gradientI;
+        if (!framework->isFixedAtom(j)) frameworkDynamics[j].gradient -= gradientI;
       }
-
-      double3x3 strain{};
-      strain.ax = dr.x * gradientI.x;
-      strain.bx = dr.y * gradientI.x;
-      strain.cx = dr.z * gradientI.x;
-      strain.ay = dr.x * gradientI.y;
-      strain.by = dr.y * gradientI.y;
-      strain.cy = dr.z * gradientI.y;
-      strain.az = dr.x * gradientI.z;
-      strain.bz = dr.y * gradientI.z;
-      strain.cz = dr.z * gradientI.z;
-      hessian.strainGradient() += strain;
 
       if (mixed)
       {
-        const Minimization::HessianSite siteI = Minimization::makeFrameworkHessianSite(layout, rigidCache, i);
-        const Minimization::HessianSite siteJ = Minimization::makeFrameworkHessianSite(layout, rigidCache, j);
-        // Both fixed, or the same rigid group: fixed separation, energy only.
-        if (!siteI.positionBase && !siteJ.positionBase) continue;
-        if (siteI.orientationBase && siteJ.orientationBase && siteI.positionBase == siteJ.positionBase) continue;
-        Minimization::scatterRadialHessianSites(hessian, {siteI, siteJ}, {gradientI, -gradientI}, f1, f2, dr);
+        const EwaldSite siteI = makeFrameworkExclusionSite(layout, rigidCache, frameworkAtoms, i);
+        const EwaldSite siteJ = makeFrameworkExclusionSite(layout, rigidCache, frameworkAtoms, j);
+        // The same rigid group: fixed separation under the molecular strain as well, energy only.
+        if (siteI.rigid && siteJ.rigid && siteI.positionBase == siteJ.positionBase) continue;
+        const double3 arm = dr - siteI.internalOffset + siteJ.internalOffset;
+        hessian.strainGradient() += radialPairStrain(arm, gradientI);
+        Minimization::scatterRadialHessianSites(hessian,
+                                                {Minimization::makeFrameworkHessianSite(layout, rigidCache, i),
+                                                 Minimization::makeFrameworkHessianSite(layout, rigidCache, j)},
+                                                {gradientI, -gradientI}, f1, f2, dr);
+        if (numberOfCellDofs != 0)
+        {
+          addExclusionPairCellDerivatives(hessian, layout, cellLayout, siteI, siteJ, f1, f2, dr, arm);
+        }
         continue;
       }
+      hessian.strainGradient() += radialPairStrain(dr, gradientI);
       Minimization::scatterAtomicPositionPositionByDof(hessian, *layout.frameworkAtomDof(i, MinimizationDofAxis::X),
                                                        *layout.frameworkAtomDof(j, MinimizationDofAxis::X), f1, f2, dr);
       if (numberOfCellDofs != 0)
       {
         addFlexiblePairCellDerivatives(*layout.frameworkAtomDof(i, MinimizationDofAxis::X),
                                        *layout.frameworkAtomDof(j, MinimizationDofAxis::X), f1, f2, dr);
+      }
+      if (computeStrain)
+      {
+        // the isotropic strain blocks, as the erf exclusion of the framework pairs (there were none): flexible
+        // framework atoms scale with the cell, the pair couples as a flexible pair
+        const double3 positionStrain = (f2 * rr) * dr + 2.0 * f1 * dr;
+        const std::size_t baseI = *layout.frameworkAtomDof(i, MinimizationDofAxis::X);
+        const std::size_t baseJ = *layout.frameworkAtomDof(j, MinimizationDofAxis::X);
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+          hessian.addPositionStrain(baseI + axis, 0, (&positionStrain.x)[axis]);
+          hessian.addPositionStrain(baseJ + axis, 0, -(&positionStrain.x)[axis]);
+        }
+        Minimization::scatterAtomicStrainStrainIsotropic(hessian, f1, f2, dr, dr, dr, double3{}, double3{}, false,
+                                                         false);
       }
     }
   }
@@ -422,10 +449,10 @@ void addShiftedExclusionHessian(RunningEnergy& energySum, const ForceField& forc
 
 RunningEnergy Interactions::computeEwaldFourierHessian(
     const ForceField& forceField, const SimulationBox& simulationBox, const std::optional<Framework>& framework,
-    std::span<const std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> fixedFrameworkStoredEik,
-    double netChargeFramework, std::span<const Molecule> moleculeData, std::span<const Component> components,
-    std::span<const Atom> frameworkAtoms, std::span<const Atom> moleculeAtoms, const MinimizationDofLayout& layout,
-    GeneralizedHessian& hessian, std::span<AtomDynamics> moleculeDynamics, std::span<AtomDynamics> frameworkDynamics,
+    const EwaldStructureFactor& fixedFrameworkStoredEik, double netChargeFramework,
+    std::span<const Molecule> moleculeData, std::span<const Component> components, std::span<const Atom> frameworkAtoms,
+    std::span<const Atom> moleculeAtoms, const MinimizationDofLayout& layout, GeneralizedHessian& hessian,
+    std::span<AtomDynamics> moleculeDynamics, std::span<AtomDynamics> frameworkDynamics,
     const CellMinimizationLayout& cellLayout)
 {
   RunningEnergy energySum{};
@@ -456,6 +483,14 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
   const std::size_t frameworkOffset =
       flexibleFramework ? frameworkAtoms.size() : (mixed ? framework->numberOfMobileAtoms() : 0);
   const bool liveFramework = frameworkOffset > 0;
+  // as in computeEwaldFourierEnergy: 'omitInterInteractions' would subtract the mobile framework atoms with the
+  // molecules
+  if (liveFramework && forceField.omitInterInteractions)
+  {
+    throw std::logic_error(
+        "'omitInterInteractions' is not supported with mobile (flexible or rigid-group) framework "
+        "atoms in the Ewald sum");
+  }
   // The Fourier sums run over the live framework and molecule atoms as one indexed array;
   // assemble that view locally so the spans need not be contiguous in memory.
   std::vector<Atom> combinedAtoms{};
@@ -666,7 +701,7 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
           }
 
           const std::complex<double> rigidSF = (useStoredEik && nvec < fixedFrameworkStoredEik.size())
-                                                   ? fixedFrameworkStoredEik[nvec].first
+                                                   ? fixedFrameworkStoredEik.sum[nvec]
                                                    : std::complex<double>(0.0, 0.0);
 
           std::complex<double> total = rigidSF + cksum;
@@ -921,7 +956,9 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
             // Strain-strain: prefactor curvature + rigid-site corrections.
             double strainStrain = energyThisWaveVector * (traceTheta * traceTheta - rksq / alpha_squared);
             strainStrain += strainStrainSites;
-            strainStrain += 2.0 * temp * std::norm(rigidPhaseSum);
+            // (the pair term among the live sites, as in the position block above: it is the |C|^2 channel, which
+            // cancels against the one subtracted when intermolecular interactions are left out)
+            if (!omitInterInteractions) strainStrain += 2.0 * temp * std::norm(rigidPhaseSum);
             hessian.addStrainStrain(0, 0, strainStrain);
 
             // Position-strain: -traceTheta * gradient - pair coupling to rigid phases + site terms.
@@ -930,7 +967,9 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
               const std::complex<double> va = dofPhase[a];
               const double gradientProjection = 2.0 * temp * (va.real() * total.imag() - va.imag() * total.real());
               const double rigidPairCoupling =
-                  2.0 * temp * (va.real() * rigidPhaseSum.real() + va.imag() * rigidPhaseSum.imag());
+                  omitInterInteractions
+                      ? 0.0
+                      : 2.0 * temp * (va.real() * rigidPhaseSum.real() + va.imag() * rigidPhaseSum.imag());
               const double value = -traceTheta * gradientProjection - rigidPairCoupling + positionStrainScratch[a];
               if (value != 0.0)
               {
@@ -970,12 +1009,17 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
       std::span<const Atom> span = atoms.subspan(frameworkOffset + molecule.atomIndex, molecule.numberOfAtoms);
       std::span<AtomDynamics> dynamicsSpan = moleculeDynamics.subspan(molecule.atomIndex, molecule.numberOfAtoms);
 
-      for (std::size_t i = 0; i != span.size() - 1; ++i)
+      // the excluded pairs of the molecule (IntraMolecularExclusions); the other intramolecular pairs are regular
+      // pairs evaluated by the intramolecular pair terms of the component
+      for (const std::array<std::uint32_t, 2>& excludedPair :
+           components[molecule.componentId].intraMolecularPotentials.exclusions.pairs)
       {
-        for (std::size_t j = i + 1; j != span.size(); ++j)
+        const std::size_t i = excludedPair[0];
+        const std::size_t j = excludedPair[1];
         {
-          double3 dr = span[i].position - span[j].position;
-          dr = simulationBox.applyPeriodicBoundaryConditions(dr);
+          // the separation of the two atoms in the molecule, not the minimum image (see
+          // 'addChargeExclusionPairEnergy')
+          const double3 dr = span[i].position - span[j].position;
           const double rr = double3::dot(dr, dr);
           const double r = std::sqrt(rr);
 
@@ -1064,35 +1108,7 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
 
     if (flexibleFramework || mixed)
     {
-      std::set<std::array<std::size_t, 2>> excludedPairs;
-      std::map<std::array<std::size_t, 2>, double> coulombScaling;
-      for (const CoulombPotential& potential : framework->intraMolecularPotentials.coulombs)
-      {
-        coulombScaling[{std::min(potential.identifiers[0], potential.identifiers[1]),
-                        std::max(potential.identifiers[0], potential.identifiers[1])}] = potential.scaling;
-      }
-      const auto excludeIfAbsentOrScaled = [&](const std::array<std::size_t, 2>& pair)
-      {
-        const auto scaling = coulombScaling.find(pair);
-        if (scaling == coulombScaling.end() || scaling->second != 1.0) excludedPairs.insert(pair);
-      };
-      if (!framework->connectivityTable.table.empty())
-      {
-        for (const std::array<std::size_t, 2>& bond : framework->connectivityTable.findAllBonds())
-        {
-          excludeIfAbsentOrScaled({std::min(bond[0], bond[1]), std::max(bond[0], bond[1])});
-        }
-        for (const std::array<std::size_t, 3>& bend : framework->connectivityTable.findAllBends())
-        {
-          excludeIfAbsentOrScaled({std::min(bend[0], bend[2]), std::max(bend[0], bend[2])});
-        }
-        for (const std::array<std::size_t, 4>& torsion : framework->connectivityTable.findAllTorsions())
-        {
-          const std::array<std::size_t, 2> pair{std::min(torsion[0], torsion[3]), std::max(torsion[0], torsion[3])};
-          excludeIfAbsentOrScaled(pair);
-        }
-      }
-      for (const std::array<std::size_t, 2>& pair : excludedPairs)
+      for (const std::array<std::size_t, 2>& pair : Interactions::frameworkExcludedChargePairs(*framework))
       {
         const std::size_t i = pair[0];
         const std::size_t j = pair[1];
@@ -1103,39 +1119,38 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
         const double chargeProduct = Units::CoulombicConversionFactor * frameworkAtoms[i].scalingCoulomb *
                                      frameworkAtoms[j].scalingCoulomb * frameworkAtoms[i].charge *
                                      frameworkAtoms[j].charge;
-        const double erfTerm = std::erf(alpha * r);
-        const double gaussTerm = 2.0 * alpha * std::numbers::inv_sqrtpi * std::exp(-alpha_squared * rr);
-        energySum.ewald_exclusion -= chargeProduct * erfTerm / r;
-        const double f1 = -chargeProduct * (gaussTerm / rr - erfTerm / (r * rr));
-        const double f2 = chargeProduct * (2.0 * alpha_squared * gaussTerm / rr + 3.0 * gaussTerm / (rr * rr) -
-                                           3.0 * erfTerm / (r * rr * rr));
+        // erf(alpha r)/r and its derivative factors from the kernel that takes the series at small r (the closed
+        // forms are 0/0 for two sites on top of each other)
+        const Potentials::EwaldExclusionFactors exclusion = Potentials::ewaldExclusionFactors(alpha, 1.0, r);
+        energySum.ewald_exclusion -= chargeProduct * exclusion.potential;
+        const double f1 = -chargeProduct * exclusion.firstDerivativeFactor;
+        const double f2 = -chargeProduct * exclusion.secondDerivativeFactor;
         const double3 gradientI = f1 * dr;
         if (frameworkDynamics.size() == frameworkAtoms.size())
         {
-          frameworkDynamics[i].gradient += gradientI;
-          frameworkDynamics[j].gradient -= gradientI;
+          // a lab-fixed atom carries no gradient, as in the gradient routines
+          if (!framework->isFixedAtom(i)) frameworkDynamics[i].gradient += gradientI;
+          if (!framework->isFixedAtom(j)) frameworkDynamics[j].gradient -= gradientI;
         }
-        double3x3 strain{};
-        strain.ax = dr.x * gradientI.x;
-        strain.bx = dr.y * gradientI.x;
-        strain.cx = dr.z * gradientI.x;
-        strain.ay = dr.x * gradientI.y;
-        strain.by = dr.y * gradientI.y;
-        strain.cy = dr.z * gradientI.y;
-        strain.az = dr.x * gradientI.z;
-        strain.bz = dr.y * gradientI.z;
-        strain.cz = dr.z * gradientI.z;
-        hessian.strainGradient() += strain;
         if (mixed)
         {
-          const Minimization::HessianSite siteI = Minimization::makeFrameworkHessianSite(layout, rigidCache, i);
-          const Minimization::HessianSite siteJ = Minimization::makeFrameworkHessianSite(layout, rigidCache, j);
-          // Both fixed, or the same rigid group: fixed separation, energy only.
-          if (!siteI.positionBase && !siteJ.positionBase) continue;
-          if (siteI.orientationBase && siteJ.orientationBase && siteI.positionBase == siteJ.positionBase) continue;
-          Minimization::scatterRadialHessianSites(hessian, {siteI, siteJ}, {gradientI, -gradientI}, f1, f2, dr);
+          const EwaldSite siteI = makeFrameworkExclusionSite(layout, rigidCache, frameworkAtoms, i);
+          const EwaldSite siteJ = makeFrameworkExclusionSite(layout, rigidCache, frameworkAtoms, j);
+          // The same rigid group: fixed separation under the molecular strain as well, energy only.
+          if (siteI.rigid && siteJ.rigid && siteI.positionBase == siteJ.positionBase) continue;
+          const double3 arm = dr - siteI.internalOffset + siteJ.internalOffset;
+          hessian.strainGradient() += radialPairStrain(arm, gradientI);
+          Minimization::scatterRadialHessianSites(hessian,
+                                                  {Minimization::makeFrameworkHessianSite(layout, rigidCache, i),
+                                                   Minimization::makeFrameworkHessianSite(layout, rigidCache, j)},
+                                                  {gradientI, -gradientI}, f1, f2, dr);
+          if (numberOfCellDofs != 0)
+          {
+            addExclusionPairCellDerivatives(hessian, layout, cellLayout, siteI, siteJ, f1, f2, dr, arm);
+          }
           continue;
         }
+        hessian.strainGradient() += radialPairStrain(dr, gradientI);
         Minimization::scatterAtomicPositionPositionByDof(hessian, *layout.frameworkAtomDof(i, MinimizationDofAxis::X),
                                                          *layout.frameworkAtomDof(j, MinimizationDofAxis::X), f1, f2,
                                                          dr);
@@ -1143,6 +1158,20 @@ RunningEnergy Interactions::computeEwaldFourierHessian(
         {
           addFlexiblePairCellDerivatives(*layout.frameworkAtomDof(i, MinimizationDofAxis::X),
                                          *layout.frameworkAtomDof(j, MinimizationDofAxis::X), f1, f2, dr);
+        }
+        if (computeStrain)
+        {
+          // flexible framework atoms scale with the cell: the pair couples as a flexible pair
+          const double3 positionStrain = (f2 * rr) * dr + 2.0 * f1 * dr;
+          const std::size_t baseI = *layout.frameworkAtomDof(i, MinimizationDofAxis::X);
+          const std::size_t baseJ = *layout.frameworkAtomDof(j, MinimizationDofAxis::X);
+          for (std::size_t axis = 0; axis < 3; ++axis)
+          {
+            hessian.addPositionStrain(baseI + axis, 0, (&positionStrain.x)[axis]);
+            hessian.addPositionStrain(baseJ + axis, 0, -(&positionStrain.x)[axis]);
+          }
+          Minimization::scatterAtomicStrainStrainIsotropic(hessian, f1, f2, dr, dr, dr, double3{}, double3{}, false,
+                                                           false);
         }
       }
     }

@@ -16,8 +16,8 @@ export struct RandomNumber
 
   RandomNumber(std::optional<std::size_t> s)
   {
-    std::random_device rd;
-    seed = s.has_value() ? s.value() : rd();
+    // the device is opened only when no seed is given (it is a system call)
+    seed = s.has_value() ? s.value() : std::random_device{}();
     mt = std::mt19937_64(seed);
     uniformDistribution = std::uniform_real_distribution<double>(0.0, 1.0);
     normalDistribution = std::normal_distribution<double>();
@@ -28,11 +28,22 @@ export struct RandomNumber
     return (mt == rhs.mt) && (seed == rhs.seed) && (count == rhs.count);
   }
 
+  /// Marker that starts the archive record (a sanity check that the stream is positioned at a RandomNumber).
+  static constexpr std::uint64_t archiveMarker{0x52414E444F4D2121};  // "RANDOM!!"
+  /// Archive format version (1: seed, count, and the engine state as its standard textual representation).
+  static constexpr std::uint64_t versionNumber{1};
+
   std::mt19937_64 mt;
   std::size_t seed{1400};
-  std::size_t count{0};
+  std::size_t count{0};  ///< Number of draws since seeding (diagnostic; the restart no longer replays it).
   std::uniform_real_distribution<double> uniformDistribution;
-  std::normal_distribution<double> normalDistribution;
+  /// mutable: writing a restart file resets the cached Box-Muller value (see the archive operator).
+  mutable std::normal_distribution<double> normalDistribution;
+
+  /// Standard textual representation of the engine state (portable across standard libraries and platforms).
+  std::string engineState() const;
+  /// Restores the engine from its textual representation.
+  void setEngineState(const std::string &state);
 
   inline double uniform()
   {
@@ -68,27 +79,22 @@ export struct RandomNumber
   std::pair<std::size_t, std::size_t> randomPairAdjacentIntegers(std::size_t size)
   {
     if (size <= 1) return std::make_pair(0, 0);
-    std::size_t first = static_cast<std::size_t>(static_cast<double>(size - 1) * uniform());
-    std::size_t second = first + 1;
-    if (uniform() < 0.5) std::swap(first, second);
-    return std::make_pair(first, second);
+    // The first of the pair is uniform over all the integers, the second one of its neighbours. Drawing the
+    // lower of the pair from [0, size-2] and swapping the two with probability one half made the first and the
+    // last integer the first of the pair half as often as the ones in between: of three systems the middle one
+    // took half the steps. The order of the pair is not symmetric at the two ends, so what is done with a pair
+    // may not depend on it (the moves between two systems draw their own direction).
+    const std::size_t first = std::min(static_cast<std::size_t>(static_cast<double>(size) * uniform()), size - 1);
+    const bool up = uniform() < 0.5;
+    if (first == 0) return std::make_pair(first, first + 1);
+    if (first == size - 1) return std::make_pair(first, first - 1);
+    return std::make_pair(first, up ? first + 1 : first - 1);
   }
 
-  inline double3 UnitSphere()
-  {
-    double ran1, ran2, ranh, ransq;
-
-    do
-    {
-      ran1 = 2.0 * uniform();
-      ran2 = 2.0 * uniform();
-      ransq = ran1 * ran1 + ran2 * ran2;
-    } while (ransq >= 1.0);
-
-    ranh = 2.0 * std::sqrt(1.0 - ransq);
-
-    return double3(ran1 * ranh, ran2 * ranh, 1.0 - 2.0 * ransq);
-  }
+  /// Uniformly distributed unit vector (Marsaglia). Same as 'randomVectorOnUnitSphere'; kept for the call sites
+  /// that use this name. The earlier inline version dropped the '- 1.0' of the Marsaglia draws and therefore only
+  /// returned directions with x >= 0 and y >= 0, which broke the symmetry of the pair/group insertion proposals.
+  inline double3 UnitSphere() { return randomVectorOnUnitSphere(); }
 
   double3 randomVectorOnUnitSphere();
   double3 randomVectorOnCone(double3 v, double angle);
@@ -99,11 +105,36 @@ export struct RandomNumber
   simd_quatd randomSimdQuatd();
   simd_quatd smallRandomQuaternion(double angleRange);
 
-  std::size_t categoricalDistribution(const std::vector<double> &probabilities)
+  /// Draws an index with probability proportional to its weight: the draw of 'std::discrete_distribution' step
+  /// for step (the weights normalized, their cumulative sums, the upper bound of one uniform double), so that a
+  /// seeded sequence is the one that distribution gave, without its allocation of the cumulative table on every
+  /// call: the table is a per-thread scratch vector that is only ever grown.
+  std::size_t categoricalDistribution(std::span<const double> weights)
   {
     ++count;
-    std::discrete_distribution<std::size_t> d(probabilities.begin(), probabilities.end());
-    return d(mt);
+    // Running sums of the weights themselves, and the draw scaled to their total: dividing each weight by the total
+    // first left the last sum a rounding short of one, and a draw above it fell through to the last category even
+    // when that had no weight at all. A zero weight adds a zero-width interval, which upper_bound never lands in;
+    // a draw that rounds up to the total steps back to the last category that has weight.
+    thread_local std::vector<double> cumulative{};
+    const std::size_t n = weights.size();
+    cumulative.resize(n);
+    double total = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+      total += weights[i];
+      cumulative[i] = total;
+    }
+    if (!(total > 0.0))
+    {
+      throw std::invalid_argument("RandomNumber::categoricalDistribution: the weights must have a positive sum");
+    }
+    const double draw = uniformDistribution(mt) * total;
+    std::size_t index =
+        static_cast<std::size_t>(std::upper_bound(cumulative.begin(), cumulative.end(), draw) - cumulative.begin());
+    if (index >= n) index = n - 1;
+    while (!(weights[index] > 0.0)) --index;
+    return index;
   }
 
   friend Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const RandomNumber &r);

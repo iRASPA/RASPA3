@@ -4,6 +4,8 @@ export module integrators_update;
 
 import std;
 
+import ewald_structure_factor;
+
 import molecule;
 import molecule;
 import atom;
@@ -15,6 +17,8 @@ import forcefield;
 import randomnumbers;
 import interpolation_energy_grid;
 import framework;
+import cross_links;
+import polymer_links;
 
 export namespace Integrators
 {
@@ -56,6 +60,15 @@ void removeCenterOfMassVelocityDrift(std::span<Molecule> moleculeData, std::span
                                      std::span<AtomDynamics> frameworkDynamics = {},
                                      const ForceField* forceField = nullptr, std::span<GroupState> groupData = {},
                                      std::span<GroupState> frameworkGroupData = {});
+
+/**
+ * \brief Rebuilds the centre-of-mass position and velocity record of a flexible or semi-flexible molecule from its
+ *        integration variables (rigid fragments and flexible atoms); the record is what the VACF, MSD and
+ *        centre-of-mass routines read. A rigid molecule is left alone, its record is the integration variable.
+ */
+void syncNonRigidMoleculeCenterOfMass(Molecule& molecule, std::span<const Atom> atoms,
+                                      std::span<const AtomDynamics> dynamics, const Component& component,
+                                      std::span<const GroupState> groupData, std::size_t groupIndex);
 /**
  * \brief Updates the positions of molecules based on their velocities.
  *
@@ -107,17 +120,15 @@ void updateVelocities(std::span<Molecule> moleculeData, std::span<Atom> molecule
  * center-of-mass velocity).
  *
  * \param random A random number generator
- * \param moleculeData Span of molecules to initialize velocity for.
- * \param moleculeAtomPositions Span of atoms corresponding to the molecules.
- * \param components Components to get the inertiaVector
+ * \param molecule The molecule to initialize the velocity of.
+ * \param moleculeAtoms The atoms of the molecule (their current types give the atom masses of a flexible molecule).
+ * \param moleculeDynamics The per-atom dynamics of the molecule.
+ * \param component Component to get the inertiaVector
  * \param temperature Temperature to set velocities to.
- * \param framework Optional framework definition.
- * \param frameworkAtomPositions Framework atoms used to obtain pseudo-atom masses.
- * \param frameworkDynamics Per-framework-atom velocities to initialize.
- * \param forceField Force field containing framework pseudo-atom masses.
  */
-void initializeMoleculeVelocity(RandomNumber& random, Molecule& molecule, std::span<AtomDynamics> moleculeDynamics,
-                                const Component& component, double temperature);
+void initializeMoleculeVelocity(RandomNumber& random, Molecule& molecule, std::span<const Atom> moleculeAtoms,
+                                std::span<AtomDynamics> moleculeDynamics, const Component& component,
+                                double temperature);
 
 /**
  * \brief Initializes one rigid group's center-of-mass velocity and orientation momentum from the
@@ -131,7 +142,7 @@ void initializeFrameworkGroupVelocity(RandomNumber& random, GroupState& state, c
 
 void initializeVelocities(RandomNumber& random, std::span<Molecule> moleculeData,
                           std::span<Atom> moleculeAtomPositions, std::span<AtomDynamics> moleculeDynamics,
-                          const std::vector<Component> components, double temperature,
+                          const std::vector<Component>& components, double temperature,
                           const std::optional<Framework>& framework = std::nullopt,
                           std::span<const Atom> frameworkAtomPositions = {},
                           std::span<AtomDynamics> frameworkDynamics = {}, const ForceField* forceField = nullptr,
@@ -149,7 +160,7 @@ void initializeVelocities(RandomNumber& random, std::span<Molecule> moleculeData
  * \param components Vector of component definitions.
  */
 void createCartesianPositions(std::span<Molecule> moleculeData, std::span<Atom> moleculeAtomPositions,
-                              std::vector<Component> components, std::span<const GroupState> groupData = {},
+                              const std::vector<Component>& components, std::span<const GroupState> groupData = {},
                               const std::optional<Framework>& framework = std::nullopt,
                               std::span<Atom> frameworkAtomPositions = {},
                               std::span<const GroupState> frameworkGroupData = {});
@@ -161,7 +172,7 @@ void createCartesianPositions(std::span<Molecule> moleculeData, std::span<Atom> 
  * \param components Vector of component definitions.
  * \param dt Time step for the integration.
  */
-void noSquishFreeRotorOrderTwo(std::span<Molecule> moleculeData, const std::vector<Component> components, double dt,
+void noSquishFreeRotorOrderTwo(std::span<Molecule> moleculeData, const std::vector<Component>& components, double dt,
                                std::span<GroupState> groupData = {}, const std::optional<Framework>& framework = std::nullopt,
                                std::span<GroupState> frameworkGroupData = {});
 
@@ -174,7 +185,7 @@ void noSquishFreeRotorOrderTwo(std::span<Molecule> moleculeData, const std::vect
  */
 void updateCenterOfMassAndQuaternionVelocities(std::span<Molecule> moleculeData, std::span<Atom> moleculeAtomPositions,
                                                std::span<const AtomDynamics> moleculeDynamics,
-                                               std::vector<Component> components,
+                                               const std::vector<Component>& components,
                                                std::span<GroupState> groupData = {});
 
 /**
@@ -186,7 +197,7 @@ void updateCenterOfMassAndQuaternionVelocities(std::span<Molecule> moleculeData,
  */
 void updateCenterOfMassAndQuaternionGradients(std::span<Molecule> moleculeData, std::span<Atom> moleculeAtomPositions,
                                               std::span<const AtomDynamics> moleculeDynamics,
-                                              std::vector<Component> components,
+                                              const std::vector<Component>& components,
                                               std::span<GroupState> groupData = {},
                                               const std::optional<Framework>& framework = std::nullopt,
                                               std::span<const AtomDynamics> frameworkDynamics = {},
@@ -211,13 +222,14 @@ void updateCenterOfMassAndQuaternionGradients(std::span<Molecule> moleculeData, 
 RunningEnergy updateGradients(
     std::span<const Molecule> moleculeData, std::span<const Atom> moleculeAtomPositions,
     std::span<AtomDynamics> moleculeDynamics, std::span<const Atom> frameworkAtomPositions, const ForceField& forceField,
-    const SimulationBox& simulationBox, const std::vector<Component> components,
+    const SimulationBox& simulationBox, const std::vector<Component>& components,
     std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
     std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>>& trialEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>>& fixedFrameworkStoredEik,
+    EwaldStructureFactor& trialEik,
+    EwaldStructureFactor& fixedFrameworkStoredEik,
     const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
     const std::vector<std::size_t> numberOfMoleculesPerComponent,
     const std::optional<Framework>& framework = std::nullopt,
-    std::span<AtomDynamics> frameworkDynamics = {});
+    std::span<AtomDynamics> frameworkDynamics = {}, const CrossLinkTable* crossLinks = nullptr,
+    PolymerLinkTable* polymerLinks = nullptr);
 }  // namespace Integrators

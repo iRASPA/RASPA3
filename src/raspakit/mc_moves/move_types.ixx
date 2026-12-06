@@ -22,37 +22,53 @@ export struct Move
     ReinsertionCBMC = 11,
     PartialReinsertionCBMC = 12,
     IdentityChangeCBMC = 13,
-    Swap = 14,
-    SwapCBMC = 15,
-    SwapCFCMC = 16,
-    SwapCBCFCMC = 17,
-    GibbsVolume = 18,
-    GibbsSwapCBMC = 19,
-    GibbsConventionalCFCMC = 20,      // parallel CFCMC Gibbs
-    GibbsConventionalCBCFCMC = 21,    // parallel CFCMC/CBMC Gibbs
-    GibbsSwapCFCMC = 22,              // serial CFCMC Gibbs
-    GibbsSwapCBCFCMC = 23,            // serial CFCMC/CBMC Gibbs
-    GibbsIdentityChangeCBMC = 24,
-    Widom = 25,
-    WidomCFCMC = 26,
-    WidomCBCFCMC = 27,
-    ParallelTempering = 28,
-    HybridMC = 29,
-    ReactionCBMC = 30,
-    ReactionConventionalCFCMC = 31,    // parallel CFCMC reaction MC
-    ReactionConventionalCBCFCMC = 32,  // parallel CFCMC/CBMC reaction MC
-    ReactionCFCMC = 33,                // serial CFCMC reaction MC
-    ReactionCBCFCMC = 34,              // serial CFCMC/CBMC reaction MC
-    PairSwap = 35,
-    PairSwapCBMC = 36,
-    PairSwapCFCMC = 37,
-    PairSwapCBCFCMC = 38,
-    GroupSwap = 39,                   // insertion/deletion of a neutral group of molecules (conventional)
-    GroupSwapCBMC = 40,               // insertion/deletion of a neutral group of molecules (CBMC)
-    GroupSwapCFCMC = 41,              // CFCMC insertion/deletion of a neutral group of molecules
-    GroupSwapCBCFCMC = 42,            // CB/CFCMC insertion/deletion of a neutral group of molecules
-    TetheredProtonHop = 43,           // relocation of a tethered proton among its discrete candidate sites
-    Count = 44
+    IdentitySwitchCBMC = 14,          // canonical pair identity exchange (MCCCS-MN 'swatch')
+    Swap = 15,
+    SwapCBMC = 16,
+    SwapCFCMC = 17,
+    SwapCBCFCMC = 18,
+    GibbsVolume = 19,
+    GibbsSwapCBMC = 20,
+    GibbsConventionalCFCMC = 21,      // parallel CFCMC Gibbs
+    GibbsConventionalCBCFCMC = 22,    // parallel CFCMC/CBMC Gibbs
+    GibbsSwapCFCMC = 23,              // serial CFCMC Gibbs
+    GibbsSwapCBCFCMC = 24,            // serial CFCMC/CBMC Gibbs
+    GibbsIdentityChangeCBMC = 25,
+    Widom = 26,
+    WidomCFCMC = 27,
+    WidomCBCFCMC = 28,
+    ParallelTempering = 29,
+    HybridMC = 30,
+    ReactionCBMC = 31,
+    ReactionConventionalCFCMC = 32,    // parallel CFCMC reaction MC
+    ReactionConventionalCBCFCMC = 33,  // parallel CFCMC/CBMC reaction MC
+    ReactionCFCMC = 34,                // serial CFCMC reaction MC
+    ReactionCBCFCMC = 35,              // serial CFCMC/CBMC reaction MC
+    PairSwap = 36,
+    PairSwapCBMC = 37,
+    PairSwapCFCMC = 38,
+    PairSwapCBCFCMC = 39,
+    GroupSwap = 40,                   // insertion/deletion of a neutral group of molecules (conventional)
+    GroupSwapCBMC = 41,               // insertion/deletion of a neutral group of molecules (CBMC)
+    GroupSwapCFCMC = 42,              // CFCMC insertion/deletion of a neutral group of molecules
+    GroupSwapCBCFCMC = 43,            // CB/CFCMC insertion/deletion of a neutral group of molecules
+    TetheredProtonHop = 44,           // relocation of a tethered proton among its discrete candidate sites
+    Pivot = 45,                       // rotation of a chain part about a randomly selected non-ring bond
+    Crankshaft = 46,                  // rotation of a small chain segment about the axis through its two anchors
+    Reptation = 47,                   // slithering-snake move: one repeat unit removed at one chain end, regrown at the other
+    ConcertedRotation = 48,           // ConRot: driver torsion change with re-bridging of the following trimer (Dodd, Boone, Theodorou)
+    BeadDisplacement = 49,            // Random displacement of a single flexible bead
+    BeadFlip = 50,                    // Bond-length-preserving rotation of a single bead (kink jump / end rotation)
+    DoubleBridging = 51,              // Connectivity-altering exchange of chain tails between two chains (Karayiannis, Mavrantzas, Theodorou)
+    IntramolecularDoubleRebridging = 52,  // Connectivity-altering reversal of a chain segment via two closures (IDR)
+    CrossLinkSwap = 53,                   // Bond-count-conserving relocation of one end of a cross-link (system move)
+    CrossLinkFormationScission = 54,      // Formation or scission of a cross-link between two reactive sites (system move)
+    CrossLinkExchange = 55,               // Two cross-links trade partners, (a,b)+(c,d) -> (a,c)+(b,d) (system move)
+    PivotCBMC = 56,                       // Pivot with Rosenbluth selection of the rotation angle among k trial angles
+    SwapMultiTrialCBMC = 57,              // Multiple-try CBMC insertion/deletion: M trial molecules, selection by weight
+    ReinsertionMultiTrialCBMC = 58,       // Multiple-try CBMC reinsertion
+    GibbsSwapMultiTrialCBMC = 59,         // Multiple-try CBMC Gibbs swap (cross-system move)
+    Count = 60
   };
 
   /**
@@ -126,7 +142,19 @@ export inline std::unordered_set<Move::Types> componentMoves = {Move::Types::Tra
                                                                 Move::Types::RotationSmartMC,
                                                                 Move::Types::TranslationRotationSmartMC,
                                                                 Move::Types::ReinsertionCBMC,    Move::Types::PartialReinsertionCBMC,
-                                                                Move::Types::IdentityChangeCBMC, Move::Types::Swap,
+                                                                Move::Types::ReinsertionMultiTrialCBMC,
+                                                                Move::Types::SwapMultiTrialCBMC,
+                                                                Move::Types::Pivot,
+                                                                Move::Types::PivotCBMC,
+                                                                Move::Types::Crankshaft,
+                                                                Move::Types::Reptation,
+                                                                Move::Types::ConcertedRotation,
+                                                                Move::Types::BeadDisplacement,
+                                                                Move::Types::BeadFlip,
+                                                                Move::Types::DoubleBridging,
+                                                                Move::Types::IntramolecularDoubleRebridging,
+                                                                Move::Types::IdentityChangeCBMC,
+                                                                Move::Types::IdentitySwitchCBMC, Move::Types::Swap,
                                                                 Move::Types::SwapCBMC,           Move::Types::PairSwapCBMC,
                                                                 Move::Types::PairSwap,
                                                                 Move::Types::GroupSwap,          Move::Types::GroupSwapCBMC,
@@ -139,7 +167,9 @@ export inline std::unordered_set<Move::Types> componentMoves = {Move::Types::Tra
 
 export inline std::unordered_set<Move::Types> systemMoves = {Move::Types::VolumeChange, Move::Types::AnisotropicVolumeChange,
                                                            Move::Types::HybridMC, Move::Types::TranslationSmartMCAll,
-                                                           Move::Types::RotationSmartMCAll};
+                                                           Move::Types::RotationSmartMCAll, Move::Types::CrossLinkSwap,
+                                                           Move::Types::CrossLinkFormationScission,
+                                                           Move::Types::CrossLinkExchange};
 
 export inline std::unordered_set<Move::Types> crossSystemMoves = {Move::Types::GibbsVolume, Move::Types::GibbsSwapCBMC,
                                                                   Move::Types::GibbsSwapCFCMC,
@@ -147,6 +177,7 @@ export inline std::unordered_set<Move::Types> crossSystemMoves = {Move::Types::G
                                                                   Move::Types::GibbsConventionalCFCMC,
                                                                   Move::Types::GibbsConventionalCBCFCMC,
                                                                   Move::Types::GibbsIdentityChangeCBMC,
+                                                                  Move::Types::GibbsSwapMultiTrialCBMC,
                                                                   Move::Types::ParallelTempering};
 
 export inline std::unordered_set<Move::Types> groupMoves = {Move::Types::ReactionCBMC, Move::Types::ReactionConventionalCFCMC,

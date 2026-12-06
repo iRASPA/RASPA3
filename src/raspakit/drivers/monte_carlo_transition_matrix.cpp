@@ -9,6 +9,7 @@ import hardware_info;
 import archive;
 import graceful_shutdown;
 import system;
+import framework;
 import randomnumbers;
 import input_reader;
 import component;
@@ -36,7 +37,6 @@ import mc_moves_cputime;
 import mc_moves_statistics;
 import property_pressure;
 import transition_matrix;
-import transition_matrix_nd;
 import interactions_ewald;
 import equation_of_states;
 import interpolation_energy_grid;
@@ -47,30 +47,31 @@ namespace
 
 bool isTMMCCrossSystemMove(Move::Types moveType)
 {
-  switch (moveType)
-  {
-    case Move::Types::GibbsVolume:
-    case Move::Types::GibbsSwapCBMC:
-    case Move::Types::GibbsSwapCFCMC:
-    case Move::Types::GibbsSwapCBCFCMC:
-    case Move::Types::GibbsConventionalCFCMC:
-    case Move::Types::GibbsConventionalCBCFCMC:
-      return true;
-    default:
-      return false;
-  }
+  // every move that acts on two systems (a list of its own left out the parallel-tempering swap and the Gibbs
+  // identity change, after which the second system was not sampled)
+  return crossSystemMoves.contains(moveType);
 }
 
 void sampleTMMCState(System& system, std::size_t componentId, bool adjustBias)
 {
-  system.tmmc.numberOfSteps++;
   if (system.tmmc.joint)
   {
+    ++system.tmmc.numberOfSteps;
     system.tmmc.joint->updateHistogram(system.numberOfIntegerMoleculesPerComponent,
                                        system.runningEnergies.potentialEnergy());
     return;
   }
-  system.tmmc.updateHistogram(system.numberOfIntegerMoleculesPerComponent[componentId]);
+  const std::size_t N = system.numberOfIntegerMoleculesPerComponent[componentId];
+  const std::size_t lambdaBin =
+      (system.tmmc.lambdaChain() && componentId < system.components.size())
+          ? system.components[componentId].lambdaGC.currentBin
+          : 0uz;
+  system.tmmc.updateHistogram(N, lambdaBin);
+  system.tmmc.numberOfSteps++;
+  // While Wang-Landau owns the bias (tmmc.useWangLandau, off unless set on the system) every visit lowers
+  // the bias of the visited state and the collection-matrix rebuild of adjustBias leaves the bias alone;
+  // production hands the bias to the transition matrix (switchToTMBias). Without the flag the visit is inert.
+  system.tmmc.visitWangLandau(N, lambdaBin);
   if (adjustBias)
   {
     system.tmmc.adjustBias();
@@ -86,10 +87,10 @@ MonteCarloTransitionMatrix::MonteCarloTransitionMatrix(InputReader& reader) noex
       numberOfPreInitializationCycles(reader.numberOfPreInitializationCycles),
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
-      printEvery(reader.printEvery),
+      printEvery(std::max(1uz, reader.printEvery)),
       writeBinaryRestartEvery(reader.writeBinaryRestartEvery),
-      rescaleWangLandauEvery(reader.rescaleWangLandauEvery),
-      optimizeMCMovesEvery(reader.optimizeMCMovesEvery),
+      rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
+      optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
       systems(std::move(reader.systems)),
       random(reader.randomSeed),
       outputJsons(systems.size()),
@@ -103,15 +104,44 @@ MonteCarloTransitionMatrix::MonteCarloTransitionMatrix(const SimulationSchedule&
       numberOfPreInitializationCycles(schedule.numberOfPreInitializationCycles),
       numberOfInitializationCycles(schedule.numberOfInitializationCycles),
       numberOfEquilibrationCycles(schedule.numberOfEquilibrationCycles),
-      printEvery(schedule.printEvery),
+      printEvery(std::max(1uz, schedule.printEvery)),
       writeBinaryRestartEvery(schedule.writeBinaryRestartEvery),
-      rescaleWangLandauEvery(schedule.rescaleWangLandauEvery),
-      optimizeMCMovesEvery(schedule.optimizeMCMovesEvery),
+      rescaleWangLandauEvery(std::max(1uz, schedule.rescaleWangLandauEvery)),
+      optimizeMCMovesEvery(std::max(1uz, schedule.optimizeMCMovesEvery)),
       systems(systems),
       random(randomSeed),
       outputJsons(systems.size()),
       estimation(numberOfBlocks, schedule.numberOfProductionCycles)
 {
+  // What the input reader sets up for a TMMC system, for systems put together in code as well. A CFCMC swap on
+  // several lambda bins walks the (N, lambda) chain: left on the plain N chain the move refuses itself
+  // (System::cfcmcSwapFitsTMMC). And each box writes its own statistics file: under the one default name the
+  // boxes of a Gibbs run wrote over each other.
+  for (std::size_t i = 0uz; i < this->systems.size(); ++i)
+  {
+    System& system = this->systems[i];
+    if (!system.tmmc.doTMMC || system.tmmc.joint || system.components.empty()) continue;
+    const Component& component = system.components[system.tmmcComponent()];
+    const bool usesCFCMCSwap = component.mc_moves_probabilities.getProbability(Move::Types::SwapCFCMC) > 0.0 ||
+                               component.mc_moves_probabilities.getProbability(Move::Types::SwapCBCFCMC) > 0.0;
+    if (usesCFCMCSwap && component.lambdaGC.numberOfSamplePoints > 1uz && !system.tmmc.lambdaChain())
+    {
+      system.tmmc.numberOfLambdaBins = component.lambdaGC.numberOfSamplePoints;
+    }
+    if (this->systems.size() > 1uz && system.tmmc.statisticsFileName == TransitionMatrix{}.statisticsFileName)
+    {
+      system.tmmc.statisticsFileName = std::format("tmmc/tmmc_statistics.s{}.txt", i);
+    }
+    // the bias of a Gibbs transfer is that of one box of the pair, a rule for two boxes
+    // (System::gibbsTransferTMMCBiasFactor)
+    if (this->systems.size() > 2uz && system.tmmcTracksGibbsTransfers())
+    {
+      throw std::runtime_error(std::format(
+          "[MonteCarloTransitionMatrix]: system {} makes Gibbs transfers of its TMMC component among {} systems; "
+          "the transition-matrix bias of a Gibbs transfer satisfies detailed balance between two boxes only\n",
+          i, this->systems.size()));
+    }
+  }
 }
 
 System& MonteCarloTransitionMatrix::randomSystem()
@@ -123,7 +153,7 @@ void MonteCarloTransitionMatrix::run()
 {
   for (const System& system : systems)
   {
-    if (system.useMBX && systems.size() != 1) throw std::runtime_error("MBX TMMC requires one simulation box");
+    if (system.usesMBX() && systems.size() != 1) throw std::runtime_error("MBX TMMC requires one simulation box");
     system.validateMBXMonteCarloConfiguration(true);
   }
   switch (simulationStage)
@@ -137,12 +167,12 @@ void MonteCarloTransitionMatrix::run()
     case SimulationStage::Production:
       goto continueProductionStage;
     case SimulationStage::Uninitialized:
+      setup();
       break;
     default:
       // an unlisted stage (e.g. a newly added stage without resume dispatch) must fail loudly
       // instead of silently rerunning the simulation from the beginning
-      throw std::runtime_error(
-          "MonteCarloTransitionMatrix::run(): no resume dispatch for the checkpointed simulation stage");
+      throw std::runtime_error("MonteCarloTransitionMatrix::run(): no resume dispatch for the checkpointed simulation stage");
   }
 
 continuePreInitializationStage:
@@ -157,12 +187,124 @@ continueProductionStage:
   output();
 }
 
+void MonteCarloTransitionMatrix::setup()
+{
+  // this case only happens at first run, not when using a binary-restart file (same as MonteCarlo::setup)
+  for (std::size_t system_id{0}; System& system : systems)
+  {
+    system.forceField.initializeAutomaticCutOff(system.simulationBox);
+    system.forceField.initializeEwaldParameters(system.simulationBox);
+
+    // The input reader refuses this combination; a system put together in code reaches the driver without that
+    // check. The polarization field of the framework is taken from the structure factor of its lab-fixed atoms:
+    // the charges of mobile framework atoms are missing from the Monte Carlo field differences, and the energies
+    // drift.
+    if (system.forceField.computePolarization && system.framework.has_value() && system.framework->hasMobileAtoms())
+    {
+      throw std::runtime_error(
+          "Monte Carlo with 'ComputePolarization' is not supported with a flexible or mixed framework (its mobile "
+          "atoms are not part of the framework field)\n");
+    }
+
+    // The serial Gibbs swap shares one active fractional molecule between its boxes: on in the first box, off in
+    // the others. Every other system (independent boxes with their own CFCMC moves, the conventional Gibbs swap
+    // with a fractional molecule in each box) owns its fractional molecules and keeps them active.
+    system.setContainsTheFractionalMolecules(!(system.usesGibbsSwapCFCMC() && system_id != 0uz));
+
+    // inactive fractional molecules must not contribute dUdlambda: set their groupId to zero
+    system.initializeGibbsSwapFractionalMoleculeGroupIds();
+
+    if (system.usesGibbsConventionalCFCMC())
+    {
+      // the second box holds the complementary lambda (lambda_A + lambda_B = 1)
+      system.initializeGibbsConventionalFractionalMolecules(system_id != 0uz);
+      system.precomputeTotalRigidEnergy();
+      system.runningEnergies = system.computeTotalEnergies();
+    }
+
+    // if a gradient-based move is on (MC/MD hybrid or translation/rotation smart MC), make sure that the
+    // interpolation method includes gradients
+    bool usesGradientMove = system.mc_moves_probabilities.getProbability(Move::Types::HybridMC) > 0.0 ||
+                            system.mc_moves_probabilities.getProbability(Move::Types::TranslationSmartMCAll) > 0.0 ||
+                            system.mc_moves_probabilities.getProbability(Move::Types::RotationSmartMCAll) > 0.0;
+    for (const Component& component : system.components)
+    {
+      usesGradientMove |=
+          component.mc_moves_probabilities.getProbability(Move::Types::TranslationSmartMC) > 0.0 ||
+          component.mc_moves_probabilities.getProbability(Move::Types::RotationSmartMC) > 0.0 ||
+          component.mc_moves_probabilities.getProbability(Move::Types::TranslationRotationSmartMC) > 0.0;
+    }
+    if (usesGradientMove &&
+        system.forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Polynomial)
+    {
+      system.forceField.settings.interpolationScheme = ForceFieldSettings::InterpolationScheme::Tricubic;
+    }
+
+    ++system_id;
+  }
+
+  createOutputFiles();
+  writeOutputHeader();
+
+  createInterpolationGrids();
+}
+
+void MonteCarloTransitionMatrix::writeOutputHeader()
+{
+  for (std::size_t system_id{0}; const System& system : systems)
+  {
+    std::ostream stream(streams[system_id].rdbuf());
+
+    std::print(stream, "{}", system.writeOutputHeader());
+    std::print(stream, "Random seed: {}\n\n", random.seed);
+    std::print(stream, "{}\n", HardwareInfo::writeInfo());
+    std::print(stream, "{}", Units::printStatus());
+    std::print(stream, "{}", system.writeSystemStatus());
+    std::print(stream, "{}", system.forceField.printPseudoAtomStatus());
+    std::print(stream, "{}", system.forceField.printForceFieldStatus());
+    std::print(stream, "{}", system.writeComponentStatus());
+    std::print(stream, "{}", system.reactions.printStatus());
+    std::print(stream, "{}", system.crossLinks.printStatus());
+
+#ifdef VERSION
+#define QUOTE(str) #str
+#define EXPAND_AND_QUOTE(str) QUOTE(str)
+    outputJsons[system_id]["version"] = EXPAND_AND_QUOTE(VERSION);
+#endif
+
+    outputJsons[system_id]["seed"] = random.seed;
+    outputJsons[system_id]["initialization"]["hardwareInfo"] = HardwareInfo::jsonInfo();
+    outputJsons[system_id]["initialization"]["units"] = Units::jsonStatus();
+    outputJsons[system_id]["initialization"]["initialConditions"] = system.jsonSystemStatus();
+    outputJsons[system_id]["initialization"]["forceField"] = system.forceField.jsonForceFieldStatus();
+    outputJsons[system_id]["initialization"]["forceField"]["pseudoAtoms"] = system.forceField.jsonPseudoAtomStatus();
+    outputJsons[system_id]["initialization"]["components"] = system.jsonComponentStatus();
+    outputJsons[system_id]["initialization"]["reactions"] = system.reactions.jsonStatus();
+    outputJsons[system_id]["initialization"]["crossLinks"] = system.crossLinks.jsonStatus();
+
+    std::ofstream json(outputJsonFileNames[system_id]);
+    json << outputJsons[system_id].dump(4);
+
+    ++system_id;
+  }
+}
+
+void MonteCarloTransitionMatrix::createInterpolationGrids()
+{
+  // the grids are not stored in the binary restart file: also called after a restart (run_simulation)
+  for (std::size_t system_id{0}; System& system : systems)
+  {
+    std::ostream stream(streams[system_id].rdbuf());
+    system.createExternalFieldInterpolationGrid(stream, system_id);
+    system.createFrameworkInterpolationGrids(stream);
+
+    ++system_id;
+  }
+}
+
 void MonteCarloTransitionMatrix::createOutputFiles(bool append)
 {
-  // Fresh TMMC runs create their files after setting the pre-initialization stage, so stage state alone
-  // cannot distinguish a new run from a resume. The caller must request append explicitly.
   const std::ios::openmode mode = append ? std::ios::app : std::ios::out;
-
   std::filesystem::create_directories("output");
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -177,20 +319,20 @@ void MonteCarloTransitionMatrix::createOutputFiles(bool append)
   }
 }
 
-void MonteCarloTransitionMatrix::checkpointIfDue(std::size_t cycle)
+void MonteCarloTransitionMatrix::checkpointIfDue(std::size_t currentCycle)
 {
   if (simulationStage == SimulationStage::Equilibration || simulationStage == SimulationStage::Production)
   {
     for (System& system : systems)
     {
       if (!system.tmmc.joint) continue;
-      const auto completedCycles = cycle + 1;
+      const auto completedCycles = currentCycle + 1;
       system.tmmc.joint->adjustBias(completedCycles);
       if (completedCycles % system.tmmc.joint->writeTMMCEvery == 0) system.tmmc.writeStatistics();
     }
   }
   // periodic binary restart file
-  if (cycle % writeBinaryRestartEvery == 0uz)
+  if (writeBinaryRestartEvery != 0uz && currentCycle % writeBinaryRestartEvery == 0uz)
   {
     writeBinaryRestartFile(*this);
   }
@@ -217,7 +359,34 @@ void MonteCarloTransitionMatrix::performCycle()
       [](const System& system) { return system.numberOfMolecules(); });
   totalNumberOfComponents = systems.front().numerOfAdsorbateComponents();
 
-  numberOfStepsPerCycle = std::max(totalNumberOfMolecules, 20uz) * totalNumberOfComponents;
+  // a step picks a component and draws its move from the table of that component, the moves of the system
+  // included: without a component there is nothing to pick (the input reader refuses it as well)
+  if (systems.front().components.empty())
+  {
+    throw std::runtime_error(
+        "a Monte Carlo simulation needs at least one component: the moves, those of the system included, are "
+        "drawn through the components\n");
+  }
+  // a step addresses the component of the two paired systems by one index: they must hold the same components
+  if (std::ranges::any_of(
+          systems, [&](const System& system) { return system.components.size() != systems.front().components.size(); }))
+  {
+    throw std::runtime_error(
+        "the systems of a Monte Carlo simulation must have the same components: a step pairs two systems and "
+        "addresses the component of both by one index\n");
+  }
+  numberOfStepsPerCycle = ProductionCycleLength::adaptive(totalNumberOfMolecules, totalNumberOfComponents);
+  if (simulationStage == SimulationStage::Production)
+  {
+    // a production cycle has a fixed number of steps: a length that follows the live molecule count
+    // biases the cycle-sampled averages of an open ensemble (see 'ProductionCycleLength'). A restart
+    // file that predates the fixed length fixes it here, from the count it resumes with.
+    if (!productionCycleLength.fixed)
+    {
+      productionCycleLength.fix(totalNumberOfMolecules, totalNumberOfComponents);
+    }
+    numberOfStepsPerCycle = productionCycleLength.stepsPerCycle;
+  }
 
   for (std::size_t j = 0uz; j != numberOfStepsPerCycle; j++)
   {
@@ -228,6 +397,8 @@ void MonteCarloTransitionMatrix::performCycle()
     std::pair<std::size_t, std::size_t> selectedSystemPair = random.randomPairAdjacentIntegers(systems.size());
     System& selectedSystem = systems[selectedSystemPair.first];
     System& selectedSecondSystem = systems[selectedSystemPair.second];
+    // with a single system both references alias the same system: sample it once, not twice
+    const bool hasSecondSystem = &selectedSecondSystem != &selectedSystem;
 
     std::size_t selectedComponent = selectedSystem.randomComponent(random);
     Move::Types performedMove = Move::Types::Count;
@@ -244,58 +415,93 @@ void MonteCarloTransitionMatrix::performCycle()
         performedMove = MC_Moves::performRandomMoveInitialization(random, selectedSystem, selectedSecondSystem,
                                                                   selectedComponent, fractionalMoleculeSystem);
 
-        sampleTMMCState(selectedSystem, selectedComponent, false);
-        if (isTMMCCrossSystemMove(performedMove) && &selectedSecondSystem != &selectedSystem)
+        // the bias follows the collection matrix from the start: initialization recorded its transitions under
+        // a bias of zero, and the walk stayed in the adsorption well it started in
+        sampleTMMCState(selectedSystem, selectedSystem.tmmcComponent(), true);
+        if (isTMMCCrossSystemMove(performedMove) && hasSecondSystem)
         {
-          sampleTMMCState(selectedSecondSystem, selectedComponent, false);
+          sampleTMMCState(selectedSecondSystem, selectedSecondSystem.tmmcComponent(), true);
         }
         break;
       case SimulationStage::Equilibration:
         performedMove = MC_Moves::performRandomMoveEquilibration(random, selectedSystem, selectedSecondSystem,
                                                                  selectedComponent, fractionalMoleculeSystem);
 
-        sampleTMMCState(selectedSystem, selectedComponent, true);
-        if (isTMMCCrossSystemMove(performedMove) && &selectedSecondSystem != &selectedSystem)
+        sampleTMMCState(selectedSystem, selectedSystem.tmmcComponent(), true);
+        if (isTMMCCrossSystemMove(performedMove) && hasSecondSystem)
         {
-          sampleTMMCState(selectedSecondSystem, selectedComponent, true);
+          sampleTMMCState(selectedSecondSystem, selectedSecondSystem.tmmcComponent(), true);
         }
 
-        selectedSystem.components[selectedComponent].lambdaGC.WangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample, selectedSystem.containsTheFractionalMolecule);
-        selectedSecondSystem.components[selectedComponent].lambdaGC.WangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample,
-            selectedSecondSystem.containsTheFractionalMolecule);
-
+        // Wang-Landau biasing of the CFCMC lambda moves. Off when the transition matrix is of the (N, lambda)
+        // chain and flattens lambda itself: a second bias on lambda would bias the endpoint jumps twice.
+        // (only of the TMMC component: a CFCMC co-adsorbate keeps its own Wang-Landau bias)
+        if (!(selectedSystem.tmmc.lambdaChain() && selectedComponent == selectedSystem.tmmcComponent()))
+        {
+          selectedSystem.components[selectedComponent].lambdaGC.WangLandauIteration(
+              PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample,
+              selectedSystem.lambdaWangLandauIsActive(selectedComponent));
+        }
+        if (selectedSystem.components[selectedComponent].usesGibbsConventionalCFCMC())
+        {
+          selectedSystem.components[selectedComponent].lambdaGibbs.WangLandauIteration(
+              PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample, true);
+        }
         selectedSystem.pairSwapLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
-        selectedSecondSystem.pairSwapLambdaWangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
-
         selectedSystem.reactionLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
-        selectedSecondSystem.reactionLambdaWangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
+        if (hasSecondSystem)
+        {
+          if (!(selectedSecondSystem.tmmc.lambdaChain() && selectedComponent == selectedSecondSystem.tmmcComponent()))
+          {
+            selectedSecondSystem.components[selectedComponent].lambdaGC.WangLandauIteration(
+                PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample,
+                selectedSecondSystem.lambdaWangLandauIsActive(selectedComponent));
+          }
+          if (selectedSecondSystem.components[selectedComponent].usesGibbsConventionalCFCMC())
+          {
+            selectedSecondSystem.components[selectedComponent].lambdaGibbs.WangLandauIteration(
+                PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample, true);
+          }
+          selectedSecondSystem.pairSwapLambdaWangLandauIteration(
+              PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
+          selectedSecondSystem.reactionLambdaWangLandauIteration(
+              PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
+        }
         break;
       case SimulationStage::Production:
         performedMove =
             MC_Moves::performRandomMoveProduction(random, selectedSystem, selectedSecondSystem, selectedComponent,
                                                   fractionalMoleculeSystem, estimation.currentBin);
 
-        sampleTMMCState(selectedSystem, selectedComponent, true);
-        if (isTMMCCrossSystemMove(performedMove) && &selectedSecondSystem != &selectedSystem)
+        sampleTMMCState(selectedSystem, selectedSystem.tmmcComponent(), true);
+        if (isTMMCCrossSystemMove(performedMove) && hasSecondSystem)
         {
-          sampleTMMCState(selectedSecondSystem, selectedComponent, true);
+          sampleTMMCState(selectedSecondSystem, selectedSecondSystem.tmmcComponent(), true);
         }
 
         numberOfSteps++;
         break;
     }
 
-    selectedSystem.components[selectedComponent].lambdaGC.sampleOccupancy(selectedSystem.containsTheFractionalMolecule);
-    selectedSecondSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
-        selectedSecondSystem.containsTheFractionalMolecule);
+    selectedSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
+        selectedSystem.gcFractionalMoleculeIsActive(selectedComponent));
+    if (selectedSystem.components[selectedComponent].usesGibbsConventionalCFCMC())
+    {
+      selectedSystem.components[selectedComponent].lambdaGibbs.sampleOccupancy(true);
+    }
     selectedSystem.pairSwapLambdaSampleOccupancy();
-    selectedSecondSystem.pairSwapLambdaSampleOccupancy();
     selectedSystem.reactionLambdaSampleOccupancy();
-    selectedSecondSystem.reactionLambdaSampleOccupancy();
+    if (hasSecondSystem)
+    {
+      selectedSecondSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
+          selectedSecondSystem.gcFractionalMoleculeIsActive(selectedComponent));
+      if (selectedSecondSystem.components[selectedComponent].usesGibbsConventionalCFCMC())
+      {
+        selectedSecondSystem.components[selectedComponent].lambdaGibbs.sampleOccupancy(true);
+      }
+      selectedSecondSystem.pairSwapLambdaSampleOccupancy();
+      selectedSecondSystem.reactionLambdaSampleOccupancy();
+    }
   }
 }
 
@@ -305,57 +511,6 @@ void MonteCarloTransitionMatrix::preInitialize()
 
   if (simulationStage == SimulationStage::PreInitialization) goto continuePreInitializationStage;
   simulationStage = SimulationStage::PreInitialization;
-
-  if (streams.empty())
-  {
-    createOutputFiles();
-
-    for (std::size_t system_id{0}; System& system : systems)
-    {
-      // switch the fractional molecule on in the first system, and off in all others
-      if (system_id == 0uz)
-        system.containsTheFractionalMolecule = true;
-      else
-        system.containsTheFractionalMolecule = false;
-
-      ++system_id;
-    }
-
-    for (std::size_t system_id{0}; const System& system : systems)
-    {
-      std::ostream stream(streams[system_id].rdbuf());
-
-      std::print(stream, "{}", system.writeOutputHeader());
-      std::print(stream, "Random seed: {}\n\n", random.seed);
-      std::print(stream, "{}\n", HardwareInfo::writeInfo());
-      std::print(stream, "{}", Units::printStatus());
-      std::print(stream, "{}", system.writeSystemStatus());
-      std::print(stream, "{}", system.forceField.printPseudoAtomStatus());
-      std::print(stream, "{}", system.forceField.printForceFieldStatus());
-      std::print(stream, "{}", system.writeComponentStatus());
-      std::print(stream, "{}", system.reactions.printStatus());
-
-#ifdef VERSION
-#define QUOTE(str) #str
-#define EXPAND_AND_QUOTE(str) QUOTE(str)
-      outputJsons[system_id]["version"] = EXPAND_AND_QUOTE(VERSION);
-#endif
-
-      outputJsons[system_id]["seed"] = random.seed;
-      outputJsons[system_id]["initialization"]["hardwareInfo"] = HardwareInfo::jsonInfo();
-      outputJsons[system_id]["initialization"]["units"] = Units::jsonStatus();
-      outputJsons[system_id]["initialization"]["initialConditions"] = system.jsonSystemStatus();
-      outputJsons[system_id]["initialization"]["forceField"] = system.forceField.jsonForceFieldStatus();
-      outputJsons[system_id]["initialization"]["forceField"]["pseudoAtoms"] = system.forceField.jsonPseudoAtomStatus();
-      outputJsons[system_id]["initialization"]["components"] = system.jsonComponentStatus();
-      outputJsons[system_id]["initialization"]["reactions"] = system.reactions.jsonStatus();
-
-      std::ofstream json(outputJsonFileNames[system_id]);
-      json << outputJsons[system_id].dump(4);
-
-      ++system_id;
-    }
-  }
 
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -419,57 +574,6 @@ void MonteCarloTransitionMatrix::initialize()
   if (simulationStage == SimulationStage::Initialization) goto continueInitializationStage;
   simulationStage = SimulationStage::Initialization;
 
-  if (streams.empty())
-  {
-    createOutputFiles();
-
-    for (std::size_t system_id{0}; System& system : systems)
-    {
-      // switch the fractional molecule on in the first system, and off in all others
-      if (system_id == 0uz)
-        system.containsTheFractionalMolecule = true;
-      else
-        system.containsTheFractionalMolecule = false;
-
-      ++system_id;
-    }
-
-    for (std::size_t system_id{0}; const System& system : systems)
-    {
-      std::ostream stream(streams[system_id].rdbuf());
-
-      std::print(stream, "{}", system.writeOutputHeader());
-      std::print(stream, "Random seed: {}\n\n", random.seed);
-      std::print(stream, "{}\n", HardwareInfo::writeInfo());
-      std::print(stream, "{}", Units::printStatus());
-      std::print(stream, "{}", system.writeSystemStatus());
-      std::print(stream, "{}", system.forceField.printPseudoAtomStatus());
-      std::print(stream, "{}", system.forceField.printForceFieldStatus());
-      std::print(stream, "{}", system.writeComponentStatus());
-      std::print(stream, "{}", system.reactions.printStatus());
-
-#ifdef VERSION
-#define QUOTE(str) #str
-#define EXPAND_AND_QUOTE(str) QUOTE(str)
-      outputJsons[system_id]["version"] = EXPAND_AND_QUOTE(VERSION);
-#endif
-
-      outputJsons[system_id]["seed"] = random.seed;
-      outputJsons[system_id]["initialization"]["hardwareInfo"] = HardwareInfo::jsonInfo();
-      outputJsons[system_id]["initialization"]["units"] = Units::jsonStatus();
-      outputJsons[system_id]["initialization"]["initialConditions"] = system.jsonSystemStatus();
-      outputJsons[system_id]["initialization"]["forceField"] = system.forceField.jsonForceFieldStatus();
-      outputJsons[system_id]["initialization"]["forceField"]["pseudoAtoms"] = system.forceField.jsonPseudoAtomStatus();
-      outputJsons[system_id]["initialization"]["components"] = system.jsonComponentStatus();
-      outputJsons[system_id]["initialization"]["reactions"] = system.reactions.jsonStatus();
-
-      std::ofstream json(outputJsonFileNames[system_id]);
-      json << outputJsons[system_id].dump(4);
-
-      ++system_id;
-    }
-  }
-
   for (std::size_t system_id{0}; System& system : systems)
   {
     system.tmmc.initialize();
@@ -532,6 +636,7 @@ void MonteCarloTransitionMatrix::equilibrate()
 
   if (simulationStage == SimulationStage::Equilibration) goto continueEquilibrationStage;
   simulationStage = SimulationStage::Equilibration;
+  productionCycleLength.clear();
 
   for (std::size_t system_id{0}; System& system : systems)
   {
@@ -543,9 +648,14 @@ void MonteCarloTransitionMatrix::equilibrate()
 
     for (Component& component : system.components)
     {
-      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize,
-                                             system.containsTheFractionalMolecule);
+      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize);
       component.lambdaGC.clear();
+      if (component.usesGibbsConventionalCFCMC())
+      {
+        component.lambdaGibbs.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize,
+                                                  true);
+        component.lambdaGibbs.clear();
+      }
     }
 
     system.pairSwapLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize);
@@ -562,6 +672,14 @@ void MonteCarloTransitionMatrix::equilibrate()
     t1 = std::chrono::steady_clock::now();
 
     performCycle();
+
+    // the molecule count of the second half of the equilibration sets the length of a production cycle
+    if (currentCycle >= numberOfEquilibrationCycles / 2uz)
+    {
+      productionCycleLength.sample(std::transform_reduce(
+          systems.begin(), systems.end(), 0uz, std::plus<>{},
+          [](const System& system) { return system.numberOfMolecules(); }));
+    }
 
     if (currentCycle % printEvery == 0uz)
     {
@@ -586,15 +704,24 @@ void MonteCarloTransitionMatrix::equilibrate()
       }
     }
 
-    if (currentCycle % rescaleWangLandauEvery == 0uz)
+    if ((currentCycle + 1uz) % rescaleWangLandauEvery == 0uz)
     {
       for (System& system : systems)
       {
-        for (Component& component : system.components)
+        for (std::size_t componentId = 0; Component& component : system.components)
         {
-          component.lambdaGC.WangLandauIteration(
-              PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors,
-              system.containsTheFractionalMolecule);
+          // the (N, lambda) chain flattens the lambda of the TMMC component only
+          if (!(system.tmmc.lambdaChain() && componentId == system.tmmcComponent()))
+          {
+            component.lambdaGC.WangLandauIteration(
+                PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
+          }
+          if (component.usesGibbsConventionalCFCMC())
+          {
+            component.lambdaGibbs.WangLandauIteration(
+                PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors, true);
+          }
+          ++componentId;
         }
 
         system.pairSwapLambdaWangLandauIteration(
@@ -618,7 +745,6 @@ void MonteCarloTransitionMatrix::equilibrate()
 
 void MonteCarloTransitionMatrix::production()
 {
-  double minBias{0uz};
   std::chrono::steady_clock::time_point t1, t2;
 
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
@@ -631,7 +757,18 @@ void MonteCarloTransitionMatrix::production()
     system.runningEnergies = system.computeTotalEnergies();
 
     system.tmmc.numberOfSteps = 0;
+    // Wang-Landau, when it owned the bias, has explored the range during initialization and equilibration;
+    // from here on the bias is -ln Pi from the collection matrix. Inert when Wang-Landau was never on.
     if (system.tmmc.joint) system.tmmc.joint->startProduction();
+    else system.tmmc.switchToTMBias();
+    // The bias is kept, the statistics behind it are not (as in ParallelTMMC): they were taken on configurations
+    // that had not relaxed into the deep adsorption sites, whose deletion acceptances are overestimated by
+    // orders of magnitude, and a row of the collection matrix is a heavy-tailed mean that such entries dominate
+    // however long production runs. Production starts its collection matrix from zero.
+    if (numberOfInitializationCycles + numberOfEquilibrationCycles > 0uz)
+    {
+      system.tmmc.clearStatisticsKeepBias();
+    }
 
     system.mc_moves_statistics.clearMoveStatistics();
     system.mc_moves_cputime.clearTimingStatistics();
@@ -641,9 +778,13 @@ void MonteCarloTransitionMatrix::production()
       component.mc_moves_statistics.clearMoveStatistics();
       component.mc_moves_cputime.clearTimingStatistics();
 
-      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Finalize,
-                                             system.containsTheFractionalMolecule);
+      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Finalize);
       component.lambdaGC.clear();
+      if (component.usesGibbsConventionalCFCMC())
+      {
+        component.lambdaGibbs.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Finalize, true);
+        component.lambdaGibbs.clear();
+      }
     }
 
     system.pairSwapLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Finalize);
@@ -655,39 +796,19 @@ void MonteCarloTransitionMatrix::production()
     ++system_id;
   }
 
-  minBias = std::numeric_limits<double>::max();
-  for (System& system : systems)
-  {
-    for (Component& component : system.components)
-    {
-      double currentMinBias =
-          *std::min_element(component.lambdaGC.biasFactor.cbegin(), component.lambdaGC.biasFactor.cend());
-      minBias = currentMinBias < minBias ? currentMinBias : minBias;
-    }
+  // every lambda bias to a minimum of zero, histogram by histogram (see System::normalizeLambdaBiasFactors)
+  System::normalizeLambdaBiasFactors(systems);
 
-    const double pairSwapMinBias = system.pairSwapLambdaMinBias();
-    if (pairSwapMinBias < minBias)
-    {
-      minBias = pairSwapMinBias;
-    }
-
-    if (system.usesReactionConventionalCFCMC())
-    {
-      const double reactionMinBias = system.reactionLambdaMinBias();
-      if (reactionMinBias < minBias)
-      {
-        minBias = reactionMinBias;
-      }
-    }
-  }
-  for (System& system : systems)
+  // the number of steps of a production cycle is fixed here (see 'ProductionCycleLength')
+  productionCycleLength.fix(
+      std::transform_reduce(systems.begin(), systems.end(), 0uz, std::plus<>{},
+                            [](const System& system) { return system.numberOfMolecules(); }),
+      systems.front().numerOfAdsorbateComponents());
+  for (std::size_t system_id{0}; system_id != streams.size(); ++system_id)
   {
-    for (Component& component : system.components)
-    {
-      component.lambdaGC.normalize(minBias);
-    }
-    system.pairSwapLambdaNormalize(minBias);
-    system.reactionLambdaNormalize(minBias);
+    std::ostream stream(streams[system_id].rdbuf());
+    std::print(stream, "Production: {} Monte Carlo steps per cycle (fixed for the whole production stage)\n\n",
+               productionCycleLength.stepsPerCycle);
   }
 
   numberOfSteps = 0uz;
@@ -701,7 +822,20 @@ void MonteCarloTransitionMatrix::production()
 
     for (std::size_t system_id{0}; System& system : systems)
     {
-      system.sampleProperties(system_id, estimation.currentBin, currentCycle);
+      // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
+      // the pressure averages, and computed after it the first cycle sampled no virial and the others an earlier one
+      std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
+      std::chrono::steady_clock::duration freshPressureTime{};
+      if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
+      {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        freshPressure = system.computeMolecularPressure();
+        system.currentEnergyStatus = freshPressure->first;
+        system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
+        freshPressureTime = std::chrono::steady_clock::now() - start;
+      }
+      // (the pressure is sampled in the cycles its tensor was computed for)
+      system.sampleProperties(system_id, estimation.currentBin, currentCycle, false, freshPressure.has_value());
       if (system.forceBasedRDFSampleDue(currentCycle))
       {
         system.sampleForceBasedRDFWithFullGradients(currentCycle, estimation.currentBin);
@@ -709,15 +843,13 @@ void MonteCarloTransitionMatrix::production()
 
       if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
       {
-        std::chrono::steady_clock::time_point time1 = std::chrono::steady_clock::now();
-        std::pair<EnergyStatus, double3x3> molecularPressure = system.computeMolecularPressure();
-        system.currentEnergyStatus = molecularPressure.first;
-        system.currentExcessPressureTensor = molecularPressure.second / system.simulationBox.volume;
-        std::chrono::steady_clock::time_point time2 = std::chrono::steady_clock::now();
+        const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
 
-        system.mc_moves_cputime.energyPressureComputation += (time2 - time1);
+        system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
         system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
       }
+
+      system.writeSampledPropertiesMC(system_id, currentCycle);
 
       ++system_id;
     }
@@ -731,7 +863,9 @@ void MonteCarloTransitionMatrix::production()
             LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent, system.simulationBox);
 
         std::string status_line{std::format("Current cycle: {} out of {}\n", currentCycle, numberOfProductionCycles)};
-        std::print(stream, "{}", system.writeProductionStatusReportMC(status_line));
+        std::print(
+            stream, "{}",
+            system.writeProductionStatusReportMC(status_line, std::make_pair(currentCycle, numberOfProductionCycles)));
         std::flush(stream);
 
         ++system_id;
@@ -748,10 +882,16 @@ void MonteCarloTransitionMatrix::production()
   continueProductionStage:;
   }
 
-  // Write the collection matrix
-  for (System& system : systems)
+  // Write the collection matrix and the last state of the sampled properties
+  for (std::size_t system_id{0}; System& system : systems)
   {
+    // ln Pi and the bias from the collection matrix as it stands: they were last rebuilt at a multiple of
+    // 'TMMCUpdateEvery' steps (a million by default), so the file held the ln Pi of that moment, or of before
+    // production for a shorter run, next to the final collection matrix
+    if (system.tmmc.doTMMC && !system.tmmc.joint) system.tmmc.recomputeLnPiAndBias();
     system.tmmc.writeStatistics();
+    system.writeSampledPropertiesMC(system_id, currentCycle);
+    ++system_id;
   }
 }
 
@@ -780,19 +920,19 @@ void MonteCarloTransitionMatrix::output()
     std::print(stream, "\n\n");
 
     std::print(stream, "Monte-Carlo moves statistics\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", system.writeMCMoveStatistics());
 
     std::print(stream, "Production run counting of the MC moves summed over systems and components\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", countTotal.writeMCMoveStatistics(numberOfSteps));
 
     std::print(stream, "\n\n");
 
     std::print(stream, "Production run CPU timings of the MC moves\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
 
     for (std::size_t componentId{0}; const Component& component : system.components)
     {
@@ -802,7 +942,7 @@ void MonteCarloTransitionMatrix::output()
     std::print(stream, "{}", system.mc_moves_cputime.writeMCMoveCPUTimeStatistics());
 
     std::print(stream, "Production run CPU timings of the MC moves summed over systems and components\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", total.writeMCMoveCPUTimeStatistics(totalProductionSimulationTime));
     std::print(stream, "Pre-initialization simulation time: {:14f} [s]\n",
@@ -812,6 +952,77 @@ void MonteCarloTransitionMatrix::output()
     std::print(stream, "Production simulation time:     {:14f} [s]\n", totalProductionSimulationTime.count());
     std::print(stream, "Total simulation time:          {:14f} [s]\n", totalSimulationTime.count());
     std::print(stream, "\n\n");
+
+    // Under the TMMC bias the walk samples a flattened distribution of N, so the averages below are flat-histogram
+    // averages over the macrostate window, not grand-canonical properties at the fugacity of the run. The
+    // grand-canonical loading follows from ln Pi.
+    if (system.tmmc.doTMMC && !system.tmmc.joint)
+    {
+      const std::size_t trackedComponent = system.tmmcComponent();
+      system.tmmc.recomputeLnPiAndBias();
+      const std::optional<std::pair<double, double>> reweighted =
+          system.tmmc.reweightedMoleculeCountMeanAndVariance();
+      std::print(stream, "Transition-matrix reweighting\n");
+      std::print(stream, "========================================================================================================================\n\n");
+      if (system.tmmc.useBias)
+      {
+        std::print(stream,
+                   "    The walk ran under the TMMC bias: the energies, enthalpies, loadings, histograms and other\n"
+                   "    averages printed below are flat-histogram averages over the macrostate window [{}, {}], not\n"
+                   "    grand-canonical properties at the pressure of the run.\n",
+                   system.tmmc.minMacrostate, system.tmmc.maxMacrostate);
+      }
+      if (reweighted.has_value())
+      {
+        std::print(stream,
+                   "    Grand-canonical loading of '{}' from ln Pi at the pressure of the run (within the window):\n"
+                   "        <N> = {:.6f} molecules, var(N) = {:.6f}\n\n",
+                   system.components[trackedComponent].name, reweighted->first, reweighted->second);
+        outputJsons[system_id]["output"]["tmmcReweighted"]["meanNumberOfMolecules"] = reweighted->first;
+        outputJsons[system_id]["output"]["tmmcReweighted"]["varianceNumberOfMolecules"] = reweighted->second;
+        // ln Pi is one estimate only over a run of links with accepted transitions in both directions
+        const std::optional<std::pair<std::size_t, std::size_t>> visited = system.tmmc.visitedMoleculeRange();
+        const std::optional<std::pair<std::size_t, std::size_t>> supported = system.tmmc.supportedMoleculeRange();
+        if (visited.has_value() && supported.has_value())
+        {
+          outputJsons[system_id]["output"]["tmmcReweighted"]["supportedRange"] = {supported->first, supported->second};
+          if (supported.value() != visited.value())
+          {
+            std::print(stream,
+                       "    WARNING: the visited range N = {}-{} is not connected: a link between neighbouring states\n"
+                       "    has no accepted transition in one of its directions, and ln Pi is carried flat across it.\n"
+                       "    The loading above is over the longest connected run, N = {}-{} (column 'segment' of\n"
+                       "    '{}').\n\n",
+                       visited->first, visited->second, supported->first, supported->second,
+                       system.tmmc.statisticsFileName);
+          }
+        }
+      }
+      else
+      {
+        std::print(stream, "    No macrostate was visited; no reweighted loading.\n\n");
+      }
+      outputJsons[system_id]["output"]["tmmcReweighted"]["flatHistogramAverages"] = system.tmmc.useBias;
+    }
+
+    std::print(
+        stream, "{}",
+        system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components));
+    if (!(system.framework.has_value() && system.framework->rigid))
+    {
+      std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
+    }
+    std::print(
+        stream, "{}",
+        system.averageEnthalpiesOfAdsorption.writeAveragesStatistics(system.swappableComponents, system.components));
+    std::print(
+        stream, "{}",
+        system.averagePartialMolarProperties.writeAveragesStatistics(system.swappableComponents, system.components));
+    std::print(stream, "{}",
+               system.averageLoadings.writeAveragesStatistics(
+                   system.components, system.frameworkMass(),
+                   system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
+    std::flush(stream);
 
     // json statistics
     outputJsons[system_id]["output"]["runningEnergies"] = system.runningEnergies.jsonMC();
@@ -840,6 +1051,17 @@ void MonteCarloTransitionMatrix::output()
           component.mc_moves_cputime.jsonComponentMCMoveCPUTimeStatistics();
     }
 
+    outputJsons[system_id]["properties"]["averageEnergies"] =
+        system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
+    outputJsons[system_id]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+    outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
+        system.components, system.frameworkMass(),
+        system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
+    outputJsons[system_id]["properties"]["averageEnthalpy"] =
+        system.averageEnthalpiesOfAdsorption.jsonAveragesStatistics(system.swappableComponents, system.components);
+    outputJsons[system_id]["properties"]["averagePartialMolarProperties"] =
+        system.averagePartialMolarProperties.jsonAveragesStatistics(system.swappableComponents, system.components);
+
     std::ofstream json(outputJsonFileNames[system_id]);
     json << outputJsons[system_id].dump(4);
 
@@ -866,11 +1088,24 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
   archive << mc.simulationStage;
 
   archive << mc.systems;
+  // the JSON output so far: its header (version, seed, initial conditions) is written by setup(), which a resumed
+  // run skips, so the final output written after a restart lost it
+  {
+    std::vector<std::string> jsons;
+    for (const nlohmann::json& json : mc.outputJsons) jsons.push_back(json.dump());
+    archive << jsons;
+  }
   archive << mc.random;
 
   archive << mc.fractionalMoleculeSystem;
 
   archive << mc.estimation;
+
+  // version 2: the fixed number of steps of a production cycle
+  archive << mc.productionCycleLength.moleculeCountSum;
+  archive << mc.productionCycleLength.numberOfSamples;
+  archive << mc.productionCycleLength.stepsPerCycle;
+  archive << mc.productionCycleLength.fixed;
 
   archive << mc.totalPreInitializationSimulationTime;
   archive << mc.totalInitializationSimulationTime;
@@ -909,11 +1144,27 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarloTr
   archive >> mc.simulationStage;
 
   archive >> mc.systems;
+  {
+    std::vector<std::string> jsons;
+    archive >> jsons;
+    mc.outputJsons.clear();
+    for (const std::string& json : jsons) mc.outputJsons.push_back(nlohmann::json::parse(json));
+  }
   archive >> mc.random;
 
   archive >> mc.fractionalMoleculeSystem;
 
   archive >> mc.estimation;
+
+  // older restart files did not store it: a resumed production fixes its cycle length at its first cycle
+  mc.productionCycleLength.clear();
+  if (versionNumber >= 2)
+  {
+    archive >> mc.productionCycleLength.moleculeCountSum;
+    archive >> mc.productionCycleLength.numberOfSamples;
+    archive >> mc.productionCycleLength.stepsPerCycle;
+    archive >> mc.productionCycleLength.fixed;
+  }
 
   archive >> mc.totalPreInitializationSimulationTime;
   archive >> mc.totalInitializationSimulationTime;
@@ -935,10 +1186,11 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarloTr
     const auto& counts = system.numberOfIntegerMoleculesPerComponent;
     if (matrix.joint)
     {
-      matrix.joint->collectionRow(counts);  // Checks every tracked coordinate against its archived window.
+      matrix.joint->collectionRow(counts);
     }
-    else if (counts.size() != 1 ||
-             (matrix.rejectOutOfBound && (counts.front() < matrix.minMacrostate || counts.front() > matrix.maxMacrostate)))
+    else if (system.tmmcComponent() >= counts.size() ||
+             (matrix.rejectOutOfBound && (counts[system.tmmcComponent()] < matrix.minMacrostate ||
+                                         counts[system.tmmcComponent()] > matrix.maxMacrostate)))
     {
       throw std::runtime_error("TMMC checkpoint population is outside the archived scalar window");
     }

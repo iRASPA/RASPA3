@@ -1,5 +1,12 @@
 module;
 
+// the LAPACK integer: 64 bits for an ILP64 build of BLAS/LAPACK, 32 bits otherwise (as in double3x3.cpp)
+#ifdef BLAS_ILP64
+typedef long long blas_int;
+#else
+typedef int blas_int;
+#endif
+
 export module matrix;
 
 import std;
@@ -9,10 +16,10 @@ import ringmatrix;
 extern "C"
 {
   // LU decomoposition of a general matrix
-  void dgetrf_(std::size_t* M, std::size_t* N, double* A, std::size_t* lda, int* IPIV, int* INFO);
+  void dgetrf_(blas_int* M, blas_int* N, double* A, blas_int* lda, blas_int* IPIV, blas_int* INFO);
 
   // generate inverse of a matrix given its LU decomposition
-  void dgetri_(std::size_t* N, double* A, std::size_t* lda, int* IPIV, double* WORK, std::size_t* lwork, int* INFO);
+  void dgetri_(blas_int* N, double* A, blas_int* lda, blas_int* IPIV, double* WORK, blas_int* lwork, blas_int* INFO);
 }
 
 export class Matrix
@@ -35,22 +42,28 @@ export class Matrix
   //     a positive number whose meaning depends on the routine being called.
   //     For some routines, additional error information is encoded in arrays, often in allocated work, lwork or rwork
   //     arrays.
-  inline void inverse()
+  /// Inverts the matrix in place. Returns false when the matrix is singular (a zero pivot in the LU
+  /// factorization): the contents are then not an inverse (the LU factors, or a zero for a 1 x 1 matrix)
+  /// and must not be used. A matrix that is not square has no inverse either.
+  [[nodiscard]] inline bool inverse()
   {
-    std::size_t N = _rows;
-    if (N > 0)
+    if (_rows != _columns) return false;
+    if (_rows == 0) return true;
+
+    blas_int N = static_cast<blas_int>(_rows);
+    blas_int LWORK = N * N;
+    std::vector<blas_int> IPIV(_rows);
+    std::vector<double> WORK(_rows * _rows);
+    blas_int INFO = 0;
+
+    dgetrf_(&N, &N, _grid.data(), &N, IPIV.data(), &INFO);
+    bool invertible = (INFO == 0);
+    if (invertible)
     {
-      int* IPIV = new int[N];
-      std::size_t LWORK = N * N;
-      double* WORK = new double[LWORK];
-      int INFO;
-
-      dgetrf_(&N, &N, _grid.data(), &N, IPIV, &INFO);
-      dgetri_(&N, _grid.data(), &N, IPIV, WORK, &LWORK, &INFO);
-
-      delete[] IPIV;
-      delete[] WORK;
+      dgetri_(&N, _grid.data(), &N, IPIV.data(), WORK.data(), &LWORK, &INFO);
+      invertible = (INFO == 0);
     }
+    return invertible;
   }
 
  private:
@@ -61,17 +74,24 @@ export class Matrix
 
 export inline Matrix operator*(const RingMatrix& a, const Matrix& b)
 {
+  if (a.columns() != b.rows())
+  {
+    throw std::invalid_argument(
+        std::format("Matrix product: {} columns of the left factor do not match {} rows of the right factor",
+                    a.columns(), b.rows()));
+  }
   Matrix results = Matrix(a.rows(), b.columns(), 0);
+  // i, k, j: the inner loop runs along a row of b and the same row of the result at stride one (the sum over k
+  // of every entry is still taken in ascending k, so the values are the ones of the i, j, k order)
   for (std::size_t i = 0; i < a.rows(); i++)
   {
-    for (std::size_t j = 0; j < b.columns(); j++)
+    for (std::size_t k = 0; k < a.columns(); k++)
     {
-      double v = 0;
-      for (std::size_t k = 0; k < a.columns(); k++)
+      const double aik = a(i, k);
+      for (std::size_t j = 0; j < b.columns(); j++)
       {
-        v += a(i, k) * b(k, j);
+        results(i, j) += aik * b(k, j);
       }
-      results(i, j) = v;
     }
   }
   return results;
@@ -79,17 +99,24 @@ export inline Matrix operator*(const RingMatrix& a, const Matrix& b)
 
 export inline Matrix operator*(const Matrix& a, const RingMatrix& b)
 {
+  if (a.columns() != b.rows())
+  {
+    throw std::invalid_argument(
+        std::format("Matrix product: {} columns of the left factor do not match {} rows of the right factor",
+                    a.columns(), b.rows()));
+  }
   Matrix results = Matrix(a.rows(), b.columns(), 0);
+  // i, k, j: the inner loop runs along a row of b and the same row of the result at stride one (the sum over k
+  // of every entry is still taken in ascending k, so the values are the ones of the i, j, k order)
   for (std::size_t i = 0; i < a.rows(); i++)
   {
-    for (std::size_t j = 0; j < b.columns(); j++)
+    for (std::size_t k = 0; k < a.columns(); k++)
     {
-      double v = 0;
-      for (std::size_t k = 0; k < a.columns(); k++)
+      const double aik = a(i, k);
+      for (std::size_t j = 0; j < b.columns(); j++)
       {
-        v += a(i, k) * b(k, j);
+        results(i, j) += aik * b(k, j);
       }
-      results(i, j) = v;
     }
   }
   return results;

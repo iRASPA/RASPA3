@@ -5,6 +5,8 @@
 
 import std;
 
+import move_statistics;
+
 import int3;
 import double3;
 import double3x3;
@@ -19,6 +21,7 @@ import system;
 import monte_carlo;
 import simulationbox;
 import running_energy;
+import property_loading;
 import mc_moves_statistics;
 import mc_moves_move_types;
 import mc_moves_probabilities;
@@ -201,7 +204,7 @@ std::tuple<Component, Component, Component> makeMuvtComponents(const ForceField&
   probabilities_methane.setProbability(Move::Types::ReinsertionCBMC, 1.0);
   probabilities_methane.setProbability(swapMove, 1.0);
 
-  Component methane = Component(forceField, "methane", 190.564, 45599200, 0.01142,
+  Component methane = Component(forceField, "methane", 190.564, 4599200, 0.01142,
                                 {Atom({0, 0, 0}, 0.0, 1.0, 0, 2, 1, false, false)}, {}, {}, 5, 21,
                                 probabilities_methane, std::nullopt, methaneTi);
 
@@ -236,7 +239,7 @@ void runMuvtDrift(Move::Types swapMove, bool co2Ti, bool methaneTi)
 ForceField makeZeoliteForceFieldWithGrids()
 {
   ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
-  forceField.gridPseudoAtomIndices = {3, 4, 5, 6, 7, 8, 9};
+  forceField.settings.gridPseudoAtomIndices = {3, 4, 5, 6, 7, 8, 9};
   return forceField;
 }
 
@@ -437,4 +440,57 @@ TEST(MC_THERMODYNAMIC_INTEGRATION_DRIFT, DISABLED_gibbs_binary_propane_butane_sw
 
   std::vector<System> systems{systemVapor, systemLiquid};
   runGibbsMonteCarlo(systems);
+}
+
+// The lambda exchange of the parallel thermodynamic integration moves the lambdas between two replicas and leaves
+// the configurations where they are. The ensemble averages are those of a lambda: left with the replica they were
+// averages over its walk through the lambdas. They are swapped with the lambda.
+TEST(MC_THERMODYNAMIC_INTEGRATION_DRIFT, the_ensemble_averages_follow_the_lambda_of_an_exchange)
+{
+  const ForceField forceField = makeZeoliteAlkaneForceField();
+  const Component methane = Component::makeMethane(forceField, 0);
+  const SimulationBox box(30.0, 30.0, 30.0);
+  System systemA(forceField, box, false, 300.0, 1e4, 1.0, {}, {methane}, {}, {5}, 5);
+  System systemB(forceField, box, false, 300.0, 1e4, 1.0, {}, {methane}, {}, {9}, 5);
+
+  for (System* system : {&systemA, &systemB})
+  {
+    for (std::size_t block = 0; block != 5; ++block)
+    {
+      system->averageLoadings.addSample(
+          block, LoadingData(system->components.size(), system->numberOfIntegerMoleculesPerComponent,
+                             system->simulationBox),
+          1.0);
+    }
+  }
+  ASSERT_NEAR(systemA.averageLoadings.averageLoadingNumberOfMolecules(0).first, 5.0, 1e-12);
+  ASSERT_NEAR(systemB.averageLoadings.averageLoadingNumberOfMolecules(0).first, 9.0, 1e-12);
+
+  // the averages and the move statistics kept per component are those of the lambda as well
+  systemA.components[0].averageRosenbluthWeights.addWidomSample(0, 2.0, 5, box.volume, 1.0);
+  systemB.components[0].averageRosenbluthWeights.addWidomSample(0, 7.0, 9, box.volume, 1.0);
+  systemA.components[0].averageGibbsRosenbluthWeights.addWidomSample(0, 2.0, 5, box.volume, 1.0);
+  systemB.components[0].averageGibbsRosenbluthWeights.addWidomSample(0, 7.0, 9, box.volume, 1.0);
+  for (int trial = 0; trial < 3; ++trial) systemA.components[0].mc_moves_statistics.addTrial(Move::Types::Widom);
+  systemA.mc_moves_statistics.addTrial(Move::Types::VolumeChange);
+  auto trials = [](const MCMoveStatistics& statistics, Move::Types move)
+  { return std::get<MoveStatistics<double>>(statistics[move]).totalCounts; };
+  ASSERT_DOUBLE_EQ(trials(systemA.components[0].mc_moves_statistics, Move::Types::Widom), 3.0);
+
+  systemA.swapEnsembleAverages(systemB);
+
+  EXPECT_DOUBLE_EQ(systemA.components[0].averageRosenbluthWeights.averagedRosenbluthWeight(), 7.0);
+  EXPECT_DOUBLE_EQ(systemB.components[0].averageRosenbluthWeights.averagedRosenbluthWeight(), 2.0);
+  EXPECT_DOUBLE_EQ(systemA.components[0].averageGibbsRosenbluthWeights.averagedRosenbluthWeight(), 7.0);
+  EXPECT_DOUBLE_EQ(systemB.components[0].averageGibbsRosenbluthWeights.averagedRosenbluthWeight(), 2.0);
+  EXPECT_DOUBLE_EQ(trials(systemA.components[0].mc_moves_statistics, Move::Types::Widom), 0.0);
+  EXPECT_DOUBLE_EQ(trials(systemB.components[0].mc_moves_statistics, Move::Types::Widom), 3.0);
+  EXPECT_DOUBLE_EQ(trials(systemA.mc_moves_statistics, Move::Types::VolumeChange), 0.0);
+  EXPECT_DOUBLE_EQ(trials(systemB.mc_moves_statistics, Move::Types::VolumeChange), 1.0);
+
+  EXPECT_NEAR(systemA.averageLoadings.averageLoadingNumberOfMolecules(0).first, 9.0, 1e-12);
+  EXPECT_NEAR(systemB.averageLoadings.averageLoadingNumberOfMolecules(0).first, 5.0, 1e-12);
+  // the configurations stayed
+  EXPECT_EQ(systemA.numberOfIntegerMoleculesPerComponent[0], 5uz);
+  EXPECT_EQ(systemB.numberOfIntegerMoleculesPerComponent[0], 9uz);
 }

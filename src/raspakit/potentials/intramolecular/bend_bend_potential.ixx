@@ -39,7 +39,7 @@ export struct BendBendPotential
   std::array<std::size_t, 4> identifiers;  ///< Identifiers of the two particles forming the bend_bend.
   BendBendType type;                       ///< The type of bend_bend potential.
   std::array<double, maximumNumberOfBendBendParameters>
-      parameters;  ///< Parameters associated with the bend_bend potential.
+      parameters{};  ///< Parameters associated with the bend_bend potential.
 
   /**
    * \brief Default constructor for BendBendPotential.
@@ -78,6 +78,15 @@ export struct BendBendPotential
    * A static vector indicating the number of parameters needed for each bend_bend type.
    */
   static inline std::array<std::size_t, 3> numberOfBendBendParameters{3, 3, 3};
+
+  /**
+   * \brief Multiplies every parameter with units of energy by 'factor'.
+   *
+   * The potential energy is homogeneous of degree one in these parameters, so the energy, its
+   * derivatives and the CBMC sampling of the term are all scaled by the same factor (used by
+   * solute tempering, which scales the intramolecular Hamiltonian of one component).
+   */
+  void scaleEnergy(double factor);
 
   /**
    * \brief Mapping of bend_bend type strings to BendBendType enums.

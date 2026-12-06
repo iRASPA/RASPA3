@@ -20,8 +20,8 @@ export class RingMatrix
 
   RingMatrix transposed();
 
-  int& operator()(std::size_t row, std::size_t col) { return _grid.at(row * _columns + col); }
-  int operator()(std::size_t row, std::size_t col) const { return _grid.at(row * _columns + col); }
+  int& operator()(std::size_t row, std::size_t col) { return _grid[row * _columns + col]; }
+  int operator()(std::size_t row, std::size_t col) const { return _grid[row * _columns + col]; }
   static RingMatrix identity(std::size_t size);
   static RingMatrix zeros(std::size_t rows, std::size_t columns);
   static RingMatrix ones(std::size_t rows, std::size_t columns);
@@ -70,17 +70,31 @@ export class RingMatrix
 
 export inline RingMatrix operator*(const RingMatrix& a, const RingMatrix& b)
 {
+  // the inner sum reads b(k, j) for k below the columns of a: past its storage when the shapes do not match
+  if (a.columns() != b.rows())
+  {
+    throw std::invalid_argument(
+        std::format("RingMatrix product: {} columns of the left factor do not match {} rows of the right factor",
+                    a.columns(), b.rows()));
+  }
   RingMatrix results = RingMatrix(a.rows(), b.columns(), 0);
+  // i, k, j: the inner loop runs along a row of b and the same row of the result at stride one (the sum over k
+  // of every entry is still taken in ascending k, so the values are the ones of the i, j, k order)
   for (std::size_t i = 0; i < a.rows(); i++)
   {
-    for (std::size_t j = 0; j < b.columns(); j++)
+    for (std::size_t k = 0; k < a.columns(); k++)
     {
-      int v = 0;
-      for (std::size_t k = 0; k < a.columns(); k++)
+      const std::int64_t aik = a(i, k);
+      for (std::size_t j = 0; j < b.columns(); j++)
       {
-        v += a(i, k) * b(k, j);
+        // formed in 64 bits and checked: an int product or sum that wrapped gave a wrong matrix without any sign
+        const std::int64_t value = results(i, j) + aik * b(k, j);
+        if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())
+        {
+          throw std::overflow_error("RingMatrix product: an entry does not fit in an int\n");
+        }
+        results(i, j) = static_cast<int>(value);
       }
-      results(i, j) = v;
     }
   }
   return results;

@@ -19,7 +19,7 @@ std::string EnergyStatus::printEnergyStatus(const std::vector<Component> &compon
 
   double conv = Units::EnergyToKelvin;
   std::print(stream, "Energy status {}\n", label);
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "Total potential energy:  {: .6e}\n", conv * totalEnergy.energy);
   std::print(stream, "    framework-molecule Van der Waals:        {: .6e} [{}]\n",
              conv * frameworkMoleculeEnergy.VanDerWaals.energy, Units::displayedUnitOfEnergyString);
@@ -37,7 +37,14 @@ std::string EnergyStatus::printEnergyStatus(const std::vector<Component> &compon
              conv * interEnergy.CoulombicReal.energy, Units::displayedUnitOfEnergyString);
   std::print(stream, "    molecule-molecule  Coulombic Fourier:    {: .6e} [{}/-]\n",
              conv * interEnergy.CoulombicFourier.energy, Units::displayedUnitOfEnergyString);
+  if (mbxEnergy.energy != 0.0)
+    std::print(stream, "    MBX:                                     {: .6e} [{}]\n", conv * mbxEnergy.energy,
+               Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization:                            {: .6e} [{}/-]\n", conv * polarizationEnergy.energy,
+             Units::displayedUnitOfEnergyString);
+  std::print(stream, "    cross-links:                             {: .6e} [{}/-]\n", conv * crossLinkEnergy.energy,
+             Units::displayedUnitOfEnergyString);
+  std::print(stream, "    framework (mobile atoms):                {: .6e} [{}/-]\n", conv * frameworkEnergy.energy,
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda:                              {: .6e} [{}/-]\n", conv * totalEnergy.dUdlambda,
              Units::displayedUnitOfEnergyString);
@@ -47,13 +54,11 @@ std::string EnergyStatus::printEnergyStatus(const std::vector<Component> &compon
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    Nose-Hoover energy:                      {: .6e} [{}/-]\n", conv * noseHooverEnergy,
              Units::displayedUnitOfEnergyString);
-  std::print(stream, "    MBX energy:                              {: .6e} [{}/-]\n", conv * mbxEnergy,
-             Units::displayedUnitOfEnergyString);
 
   for (std::size_t i = 0; i < components.size(); ++i)
   {
     std::print(stream, "    Component: {} [{}]\n", i, components[i].name);
-    std::print(stream, "    ---------------------------------------------------------------------------\n\n");
+    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n\n");
     std::print(stream, "    Molecule bond:              {: .6e} [{}]\n", conv * intraComponentEnergies[i].bond,
                Units::displayedUnitOfEnergyString);
     std::print(stream, "    Molecule bend:              {: .6e} [{}]\n", conv * intraComponentEnergies[i].bend,
@@ -96,7 +101,7 @@ std::string EnergyStatus::printEnergyStatus(const std::vector<Component> &compon
       std::print(stream, "        Coulombic Fourier:    {: .6e} [{}]\n",
                  conv * interComponentEnergies[i * numberOfComponents + j].CoulombicFourier.energy,
                  Units::displayedUnitOfEnergyString);
-      std::print(stream, "        -----------------------------------------------------------------------\n");
+      std::print(stream, "        ----------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "        Sum                   {: .6e} [{}]\n\n",
                  conv * interComponentEnergies[i * numberOfComponents + j].totalInter.energy,
                  Units::displayedUnitOfEnergyString);
@@ -113,7 +118,7 @@ std::string EnergyStatus::repr() const
 
   double conv = Units::EnergyToKelvin;
   std::print(stream, "Energy status\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "Total potential energy:  {: .6e}\n", conv * totalEnergy.energy);
   std::print(stream, "    framework-molecule Van der Waals:        {: .6e} [{}]\n",
              conv * frameworkMoleculeEnergy.VanDerWaals.energy, Units::displayedUnitOfEnergyString);
@@ -131,7 +136,14 @@ std::string EnergyStatus::repr() const
              conv * interEnergy.CoulombicReal.energy, Units::displayedUnitOfEnergyString);
   std::print(stream, "    molecule-molecule  Coulombic Fourier:    {: .6e} [{}/-]\n",
              conv * interEnergy.CoulombicFourier.energy, Units::displayedUnitOfEnergyString);
+  if (mbxEnergy.energy != 0.0)
+    std::print(stream, "    MBX:                                     {: .6e} [{}]\n", conv * mbxEnergy.energy,
+               Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization:                            {: .6e} [{}/-]\n", conv * polarizationEnergy.energy,
+             Units::displayedUnitOfEnergyString);
+  std::print(stream, "    cross-links:                             {: .6e} [{}/-]\n", conv * crossLinkEnergy.energy,
+             Units::displayedUnitOfEnergyString);
+  std::print(stream, "    framework (mobile atoms):                {: .6e} [{}/-]\n", conv * frameworkEnergy.energy,
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda:                              {: .6e} [{}/-]\n", conv * totalEnergy.dUdlambda,
              Units::displayedUnitOfEnergyString);
@@ -141,15 +153,14 @@ std::string EnergyStatus::repr() const
              Units::displayedUnitOfEnergyString);
   std::print(stream, "    Nose-Hoover energy:                      {: .6e} [{}/-]\n", conv * noseHooverEnergy,
              Units::displayedUnitOfEnergyString);
-  std::print(stream, "    MBX energy:                              {: .6e} [{}/-]\n", conv * mbxEnergy,
-             Units::displayedUnitOfEnergyString);
 
   return stream.str();
 }
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const EnergyStatus &e)
 {
-  archive << e.versionNumber;
+  const std::uint64_t version = e.mbxEnergy.energy != 0.0 ? e.versionNumber : 2;
+  archive << version;
 
   archive << e.numberOfExternalFields;
   archive << e.numberOfFrameworks;
@@ -164,12 +175,13 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Energy
   archive << e.frameworkComponentEnergies;
   archive << e.interComponentEnergies;
   archive << e.polarizationEnergy;
+  archive << e.crossLinkEnergy;
+  archive << e.frameworkEnergy;
   archive << e.dUdlambda;
   archive << e.translationalKineticEnergy;
   archive << e.rotationalKineticEnergy;
   archive << e.noseHooverEnergy;
-  archive << e.useMBX;
-  archive << e.mbxEnergy;
+  if (version >= 3) archive << e.mbxEnergy;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -202,20 +214,14 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, EnergyStatus
   archive >> e.frameworkComponentEnergies;
   archive >> e.interComponentEnergies;
   archive >> e.polarizationEnergy;
+  archive >> e.crossLinkEnergy;
+  if (versionNumber >= 2) archive >> e.frameworkEnergy;
   archive >> e.dUdlambda;
   archive >> e.translationalKineticEnergy;
   archive >> e.rotationalKineticEnergy;
   archive >> e.noseHooverEnergy;
-  if (versionNumber >= 2)
-  {
-    archive >> e.useMBX;
-    archive >> e.mbxEnergy;
-  }
-  else
-  {
-    e.useMBX = false;
-    e.mbxEnergy = 0.0;
-  }
+  e.mbxEnergy = EnergyDuDlambda(0.0, 0.0);
+  if (versionNumber >= 3) archive >> e.mbxEnergy;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

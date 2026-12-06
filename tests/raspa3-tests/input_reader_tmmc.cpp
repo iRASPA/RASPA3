@@ -7,11 +7,25 @@
 import std;
 
 import input_reader;
+import transition_matrix;
+import component;
+import system;
+import forcefield;
+import int3;
 import json;
 import thermobarostat;
+import units;
+import parallel_tempering;
 
 namespace
 {
+
+void setBETProbeProperties(nlohmann::json& component)
+{
+  component["CrossSection"] = 16.2;
+  component["LiquidVolume"] = 57.7;
+  component["SaturationPressure"] = 101325.0;
+}
 
 class TemporaryInput
 {
@@ -71,7 +85,141 @@ nlohmann::json readTMMCExample() { return nlohmann::json::parse(input_reader_fix
 
 nlohmann::json readNVTExample() { return nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson); }
 
+// The transition-matrix example run as 'ParallelTMMC' instead: the same framework, component and macrostate
+// range, two windows, and nothing created (the walkers are grown into their windows).
+nlohmann::json readParallelTMMCExample()
+{
+  nlohmann::json input = readTMMCExample();
+  input["SimulationType"] = "ParallelTMMC";
+  input["NumberOfWindows"] = 2;
+  input["Components"][0].erase("CreateNuMberofmolecules");
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  return input;
+}
+
+// What reading the input says when it refuses it, or nothing when it does not.
+std::string refusalOf(nlohmann::json input, std::string_view suffix, const std::filesystem::path& directory)
+{
+  TemporaryInput temporary(std::move(input), suffix, directory);
+  try
+  {
+    InputReader reader(temporary.path().filename().string());
+    static_cast<void>(reader);
+  }
+  catch (const std::runtime_error& error)
+  {
+    return error.what();
+  }
+  return {};
+}
+
 }  // namespace
+
+TEST(INPUT_READER, rejects_component_name_with_directory_separator)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  workspace.write("top/methane.json", molecule_fixtures::kMethaneJson);
+  nlohmann::json input = readTMMCExample();
+  input["Components"][0]["Name"] = "top/methane";
+  TemporaryInput temporary(std::move(input), "component_path", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  try
+  {
+    InputReader reader(temporary.path().filename().string());
+    FAIL() << "expected InputReader to reject a component Name that is a path";
+  }
+  catch (const std::runtime_error& error)
+  {
+    const std::string message = error.what();
+    EXPECT_NE(message.find("directory separator"), std::string::npos);
+  }
+}
+
+TEST(INPUT_READER, rejects_framework_name_with_directory_separator)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = readTMMCExample();
+  input["Systems"][0]["Name"] = "top/tobacco-667";
+  TemporaryInput temporary(std::move(input), "framework_path", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  try
+  {
+    InputReader reader(temporary.path().filename().string());
+    FAIL() << "expected InputReader to reject a framework Name that is a path";
+  }
+  catch (const std::runtime_error& error)
+  {
+    const std::string message = error.what();
+    EXPECT_NE(message.find("directory separator"), std::string::npos);
+  }
+}
+
+TEST(INPUT_READER, component_file_name_loads_path_and_derives_name_from_stem)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  workspace.write("top/methane.json", molecule_fixtures::kMethaneJson);
+  nlohmann::json input = readTMMCExample();
+  input["Components"][0].erase("Name");
+  input["Components"][0]["FileName"] = "top/methane";
+  TemporaryInput temporary(std::move(input), "component_filename", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_EQ(reader.systems[0].components.size(), 1uz);
+  EXPECT_EQ(reader.systems[0].components[0].name, "methane");
+}
+
+TEST(INPUT_READER, component_name_overrides_stem_of_file_name)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  workspace.write("top/methane.json", molecule_fixtures::kMethaneJson);
+  nlohmann::json input = readTMMCExample();
+  input["Components"][0]["Name"] = "CH4-alias";
+  input["Components"][0]["FileName"] = "top/methane.json";
+  TemporaryInput temporary(std::move(input), "component_name_override", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_EQ(reader.systems[0].components.size(), 1uz);
+  EXPECT_EQ(reader.systems[0].components[0].name, "CH4-alias");
+}
+
+TEST(INPUT_READER, framework_file_name_loads_path_and_derives_name_from_stem)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  workspace.write("top/tobacco-667.cif", input_reader_fixtures::kTobacco667Cif);
+  nlohmann::json input = readTMMCExample();
+  input["Systems"][0].erase("Name");
+  input["Systems"][0]["FileName"] = "top/tobacco-667";
+  TemporaryInput temporary(std::move(input), "framework_filename", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_TRUE(reader.systems[0].framework.has_value());
+  EXPECT_EQ(reader.systems[0].framework->name, "tobacco-667");
+}
+
+TEST(INPUT_READER, rejects_duplicate_component_names)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = readTMMCExample();
+  input["Components"].push_back(input["Components"][0]);
+  TemporaryInput temporary(std::move(input), "duplicate_names", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  try
+  {
+    InputReader reader(temporary.path().filename().string());
+    FAIL() << "expected InputReader to reject duplicate component names";
+  }
+  catch (const std::runtime_error& error)
+  {
+    const std::string message = error.what();
+    EXPECT_NE(message.find("duplicate component name"), std::string::npos);
+  }
+}
 
 TEST(INPUT_READER_TMMC, rejects_multidimensional_component_moves)
 {
@@ -105,6 +253,190 @@ TEST(INPUT_READER_TMMC, rejects_non_nearest_neighbor_system_moves)
       std::runtime_error);
 }
 
+// 'ParallelTMMC' samples the same nearest-neighbour transition matrix, and the moves that do not fit it are
+// refused for it as they are for 'MonteCarloTransitionMatrix'. It turns the transition matrix on after the
+// moves are looked at, and they used to go through unlooked at.
+TEST(INPUT_READER_TMMC, parallel_tmmc_rejects_the_moves_the_transition_matrix_cannot_hold)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_EQ(refusalOf(readParallelTMMCExample(), "ptmmc_plain", workspace.path()), "");
+
+  nlohmann::json identity = readParallelTMMCExample();
+  identity["Components"][0]["IdentityChangeProbability"] = 1.0;
+  const std::string identityRefusal = refusalOf(std::move(identity), "ptmmc_identity", workspace.path());
+  EXPECT_NE(identityRefusal.find("IdentityChangeProbability"), std::string::npos) << identityRefusal;
+  EXPECT_NE(identityRefusal.find("must be zero"), std::string::npos) << identityRefusal;
+
+  nlohmann::json tempering = readParallelTMMCExample();
+  tempering["Systems"][0]["ParallelTemperingSwapProbability"] = 1.0;
+  const std::string temperingRefusal = refusalOf(std::move(tempering), "ptmmc_tempering", workspace.path());
+  EXPECT_NE(temperingRefusal.find("ParallelTemperingSwapProbability"), std::string::npos) << temperingRefusal;
+  EXPECT_NE(temperingRefusal.find("must be zero"), std::string::npos) << temperingRefusal;
+}
+
+// The parallel driver runs one scheme (Wang-Landau, then the transition-matrix bias, the statistics restarted at
+// production): a macrostate switch that asks for another was read and overwritten without a word.
+TEST(INPUT_READER_TMMC, parallel_tmmc_rejects_macrostate_switches_it_overrides)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  nlohmann::json imposed = readParallelTMMCExample();
+  imposed["Systems"][0]["MacroStateUseBias"] = true;
+  imposed["Systems"][0]["MacroStateUseWangLandau"] = true;
+  imposed["Systems"][0]["MacroStateRezeroAfterInitialization"] = false;
+  EXPECT_EQ(refusalOf(std::move(imposed), "ptmmc_flags_imposed", workspace.path()), "");
+
+  for (const auto& [keyword, value] : {std::pair{"MacroStateUseBias", false},
+                                       std::pair{"MacroStateUseWangLandau", false},
+                                       std::pair{"MacroStateRezeroAfterInitialization", true}})
+  {
+    nlohmann::json input = readParallelTMMCExample();
+    input["Systems"][0][keyword] = value;
+    const std::string refusal = refusalOf(std::move(input), "ptmmc_flags", workspace.path());
+    EXPECT_NE(refusal.find(keyword), std::string::npos) << keyword << ": " << refusal;
+  }
+}
+
+// A macrostate key of the wrong type was skipped without a word: "MacroStateUseBias": 1 left the bias of a
+// transition-matrix run off (the key being there kept the driver from switching it on), and a minimum or a
+// number of windows that is not an unsigned integer kept the default.
+TEST(INPUT_READER_TMMC, rejects_macrostate_keys_of_the_wrong_type)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_EQ(refusalOf(readTMMCExample(), "tmmc_types_reference", workspace.path()), "");
+
+  for (const nlohmann::json& value : {nlohmann::json(1), nlohmann::json("true")})
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Systems"][0]["MacroStateUseBias"] = value;
+    const std::string refusal = refusalOf(std::move(input), "tmmc_bias_type", workspace.path());
+    EXPECT_NE(refusal.find("MacroStateUseBias"), std::string::npos) << value.dump() << ": " << refusal;
+  }
+
+  for (const nlohmann::json& value : {nlohmann::json(-1), nlohmann::json(2.5), nlohmann::json("0")})
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Systems"][0]["MacroStateMinimumNumberOfMolecules"] = value;
+    const std::string refusal = refusalOf(std::move(input), "tmmc_minimum_type", workspace.path());
+    EXPECT_NE(refusal.find("MacroStateMinimumNumberOfMolecules"), std::string::npos)
+        << value.dump() << ": " << refusal;
+  }
+
+  for (const nlohmann::json& value : {nlohmann::json(-2), nlohmann::json(2.0), nlohmann::json("2")})
+  {
+    nlohmann::json input = readParallelTMMCExample();
+    input["NumberOfWindows"] = value;
+    const std::string refusal = refusalOf(std::move(input), "ptmmc_windows_type", workspace.path());
+    EXPECT_NE(refusal.find("NumberOfWindows"), std::string::npos) << value.dump() << ": " << refusal;
+  }
+}
+
+// Its walkers are grown into their windows, so what is created may lie below the macrostate range, which
+// for a single transition-matrix run it may not.
+TEST(INPUT_READER_TMMC, parallel_tmmc_may_create_fewer_molecules_than_the_range_starts_at)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  nlohmann::json parallel = readParallelTMMCExample();
+  parallel["Systems"][0]["MacroStateMinimumNumberOfMolecules"] = 5;
+  EXPECT_EQ(refusalOf(std::move(parallel), "ptmmc_below_range", workspace.path()), "");
+
+  nlohmann::json single = readTMMCExample();
+  single["Systems"][0]["MacroStateMinimumNumberOfMolecules"] = 5;
+  single["Components"][0].erase("CreateNuMberofmolecules");
+  single["Components"][0]["CreateNumberOfMolecules"] = 0;
+  EXPECT_NE(refusalOf(std::move(single), "tmmc_below_range", workspace.path()).find("macrostate"),
+            std::string::npos);
+}
+
+TEST(INPUT_READER_TMMC, enables_lambda_chain_for_cfcmc_swap)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = readTMMCExample();
+  input["NumberOfLambdaBins"] = 7;
+  input["Components"][0]["SwapProbability"] = 0.0;
+  input["Components"][0]["CFCMC_CBMC_SwapProbability"] = 1.0;
+  TemporaryInput temporary(std::move(input), "lambda_chain", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_EQ(reader.systems.size(), 1uz);
+  EXPECT_EQ(reader.systems[0].components[0].lambdaGC.numberOfSamplePoints, 7uz);
+  EXPECT_EQ(reader.systems[0].tmmc.numberOfLambdaBins, 7uz);
+}
+
+// An integer swap beside the CFCMC swap on a lambda chain jumps (N, k) -> (N +/- 1, k), which the (N, lambda)
+// matrix cannot hold; the mix is refused. With a single lambda bin the chain is plain N and the mix is fine.
+TEST(INPUT_READER_TMMC, rejects_integer_swaps_beside_a_cfcmc_swap_on_a_lambda_chain)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  {
+    nlohmann::json input = readTMMCExample();
+    input["NumberOfLambdaBins"] = 7;
+    input["Components"][0]["SwapProbability"] = 1.0;
+    input["Components"][0]["CFCMC_CBMC_SwapProbability"] = 1.0;
+    TemporaryInput temporary(std::move(input), "lambda_chain_mix", workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+
+    EXPECT_THROW(
+        {
+          InputReader reader(temporary.path().filename().string());
+          static_cast<void>(reader);
+        },
+        std::runtime_error);
+  }
+  {
+    nlohmann::json input = readTMMCExample();
+    input["NumberOfLambdaBins"] = 1;
+    input["Components"][0]["SwapProbability"] = 1.0;
+    input["Components"][0]["CFCMC_CBMC_SwapProbability"] = 1.0;
+    TemporaryInput temporary(std::move(input), "plain_chain_mix", workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+
+    InputReader reader(temporary.path().filename().string());
+    ASSERT_EQ(reader.systems.size(), 1uz);
+    EXPECT_FALSE(reader.systems[0].tmmc.lambdaChain());
+  }
+}
+
+// A CFCMC pair swap under TMMC walks its lambda inside one macrostate of the N chain: refused on several bins,
+// accepted as a direct crossing on a single bin.
+TEST(INPUT_READER_TMMC, rejects_cfcmc_pair_and_group_swaps_on_several_lambda_bins)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  {
+    nlohmann::json input = readTMMCExample();
+    input["NumberOfLambdaBins"] = 7;
+    input["Components"][0]["CFCMC_PairSwapProbability"] = 1.0;
+    TemporaryInput temporary(std::move(input), "cfcmc_pair_bins", workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+
+    EXPECT_THROW(
+        {
+          InputReader reader(temporary.path().filename().string());
+          static_cast<void>(reader);
+        },
+        std::runtime_error);
+  }
+  {
+    nlohmann::json input = readTMMCExample();
+    input["NumberOfLambdaBins"] = 1;
+    input["Components"][0]["CFCMC_PairSwapProbability"] = 1.0;
+    TemporaryInput temporary(std::move(input), "cfcmc_pair_crossing", workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+
+    InputReader reader(temporary.path().filename().string());
+    ASSERT_EQ(reader.systems.size(), 1uz);
+    EXPECT_FALSE(reader.systems[0].tmmc.lambdaChain());
+  }
+}
+
 TEST(INPUT_READER_TMMC, accepts_elastic_constant_minimization_options)
 {
   TemporaryDirectory workspace = makeTmmcWorkspace();
@@ -117,6 +449,44 @@ TEST(INPUT_READER_TMMC, accepts_elastic_constant_minimization_options)
   InputReader reader(temporary.path().filename().string());
   EXPECT_TRUE(reader.minimizationOptions.computeElasticConstants);
   EXPECT_DOUBLE_EQ(reader.minimizationOptions.elasticEigenvalueTolerance, 2.5e-9);
+}
+
+// The swap move of a Monte Carlo run exchanges the configurations of two neighbouring systems. With one system
+// the pair is that system twice (it was exchanged with itself, and its molecules came out twice over), and two
+// boxes of different size are exchanged only between systems that sample their volume (at constant volume the
+// boxes wandered over the systems, weighted with a pressure that plays no part in them).
+TEST(INPUT_READER, a_tempering_swap_needs_a_second_system_and_boxes_that_may_be_exchanged)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  nlohmann::json one = readNVTExample();
+  one["SimulationType"] = "MonteCarlo";
+  for (const char* key : {"Ensemble", "ComputeMSD", "SampleMSDEvery", "WriteMSDEvery"}) one["Systems"][0].erase(key);
+  one["Components"][0]["CreateNumberOfMolecules"] = 4;
+  EXPECT_EQ(refusalOf(one, "swap_none", workspace.path()), "");
+
+  one["Systems"][0]["ParallelTemperingSwapProbability"] = 1.0;
+  const std::string alone = refusalOf(one, "swap_alone", workspace.path());
+  EXPECT_NE(alone.find("needs a second system"), std::string::npos) << alone;
+
+  nlohmann::json two = one;
+  two["Systems"].push_back(one["Systems"][0]);
+  two["Systems"][1]["ExternalTemperature"] = 350.0;
+  two["Components"][0]["CreateNumberOfMolecules"] = {4, 4};
+  EXPECT_EQ(refusalOf(two, "swap_same_box", workspace.path()), "");
+
+  two["Systems"][1]["BoxLengths"] = {32.0, 32.0, 32.0};
+  const std::string differentBoxes = refusalOf(two, "swap_other_box", workspace.path());
+  EXPECT_NE(differentBoxes.find("boxes of different size"), std::string::npos) << differentBoxes;
+
+  // one of the two samples its volume: still refused; both: exchanged
+  two["Systems"][0]["ExternalPressure"] = 1.0e5;
+  two["Systems"][1]["ExternalPressure"] = 1.0e5;
+  two["Systems"][0]["VolumeMoveProbability"] = 0.1;
+  EXPECT_NE(refusalOf(two, "swap_one_volume", workspace.path()).find("boxes of different size"), std::string::npos);
+  two["Systems"][1]["VolumeMoveProbability"] = 0.1;
+  EXPECT_EQ(refusalOf(two, "swap_both_volume", workspace.path()), "");
 }
 
 TEST(INPUT_READER_MD, accepts_nvt_stress_fluctuation_elastic_constants)
@@ -173,6 +543,8 @@ TEST(INPUT_READER_MD, accepts_grand_canonical_molecular_dynamics_ensembles)
     nlohmann::json input = readNVTExample();
     input["Systems"][0]["Ensemble"] = test.name;
     input["Systems"][0]["ExternalPressure"] = 1.0e5;
+    // (the example samples the MSD, which follows the molecules by index: not with an insertion move)
+    input["Systems"][0].erase("ComputeMSD");
     if (test.ensemble == MolecularDynamicsEnsemble::MuPTPR)
       input["Systems"][0]["CellType"] = "RegularUpperTriangle";
     input["Components"][0]["SwapProbability"] = 1.0;
@@ -219,5 +591,1236 @@ TEST(INPUT_READER_MD, reads_grand_canonical_md_examples)
     ScopedCurrentPath currentPath(workspace.path());
     InputReader reader("simulation.json");
     EXPECT_TRUE(molecularDynamicsHasParticleExchange(reader.systems[0].molecularDynamicsEnsemble));
+  }
+}
+
+TEST(INPUT_READER, compute_bet_is_accepted_for_parallel_tmmc)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+  input["SimulationType"] = "ParallelTMMC";
+  input["ComputeBET"] = true;
+  input["NumberOfWindows"] = 2;
+  input["NumberOfInitializationCycles"] = 10;
+  input["NumberOfEquilibrationCycles"] = 10;
+  input["NumberOfProductionCycles"] = 10;
+  input["Systems"][0].erase("Ensemble");
+  input["Systems"][0].erase("ComputeMSD");
+  input["Systems"][0].erase("SampleMSDEvery");
+  input["Systems"][0].erase("WriteMSDEvery");
+  input["Systems"][0]["ExternalPressure"] = 1.0e5;
+  input["Systems"][0]["MacroStateMinimumNumberOfMolecules"] = 0;
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = 10;
+  input["Components"][0]["SwapProbability"] = 1.0;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  TemporaryInput temporary(std::move(input), "compute_bet", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_TRUE(reader.computeBET);
+  EXPECT_EQ(reader.simulationType, InputReader::SimulationType::ParallelTMMC);
+}
+
+TEST(INPUT_READER, compute_bte_alias_sets_compute_bet)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+  input["SimulationType"] = "ParallelTMMC";
+  input["ComputeBTE"] = true;
+  input["NumberOfWindows"] = 2;
+  input["Systems"][0].erase("Ensemble");
+  input["Systems"][0].erase("ComputeMSD");
+  input["Systems"][0].erase("SampleMSDEvery");
+  input["Systems"][0].erase("WriteMSDEvery");
+  input["Systems"][0]["ExternalPressure"] = 1.0e5;
+  input["Systems"][0]["MacroStateMinimumNumberOfMolecules"] = 0;
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = 10;
+  input["Components"][0]["SwapProbability"] = 1.0;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  TemporaryInput temporary(std::move(input), "compute_bte", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_TRUE(reader.computeBET);
+}
+
+TEST(INPUT_READER, compute_bet_rejected_for_molecular_dynamics)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+  input["ComputeBET"] = true;
+  TemporaryInput temporary(std::move(input), "compute_bet_md", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
+}
+
+TEST(INPUT_READER, compute_bet_accepts_auto_pressures_for_wham)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["ComputeBET"] = true;
+  input["ReweightingPressureRange"] = "auto";
+  input["NumberOfThreads"] = 16;
+  input["Systems"][0]["ExternalPressures"] = "auto";
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  TemporaryInput temporary(std::move(input), "wham_auto", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_TRUE(reader.computeBET);
+  EXPECT_TRUE(reader.autoExternalPressures);
+  EXPECT_TRUE(reader.autoReweightingPressureRange);
+  EXPECT_TRUE(reader.parallelTemperingPressures.empty());
+  EXPECT_EQ(reader.simulationType, InputReader::SimulationType::ReweightedHistogram);
+}
+
+TEST(INPUT_READER, compute_bet_omitted_pressures_imply_auto_for_wham)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["ComputeBET"] = true;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  TemporaryInput temporary(std::move(input), "wham_omit", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_TRUE(reader.autoExternalPressures);
+  EXPECT_TRUE(reader.autoReweightingPressureRange);
+  EXPECT_EQ(reader.parallelTemperingTemperatures.size(), 1uz);
+}
+
+TEST(INPUT_READER, auto_pressures_rejected_without_compute_bet)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["ReweightingPressureRange"] = "auto";
+  input["Systems"][0]["ExternalTemperatures"] = nlohmann::json::array({111.58, 120.0});
+  input["Systems"][0]["ExternalPressures"] = "auto";
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  TemporaryInput temporary(std::move(input), "auto_no_bet", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
+}
+
+TEST(INPUT_READER, compute_bet_omitted_range_implies_auto_for_tmmc)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ParallelTMMC";
+  input["ComputeBET"] = true;
+  input["NumberOfWindows"] = 2;
+  input["Components"][0].erase("CreateNuMberofmolecules");
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  TemporaryInput temporary(std::move(input), "tmmc_omit_range", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_TRUE(reader.computeBET);
+  EXPECT_TRUE(reader.autoReweightingPressureRange);
+  EXPECT_FALSE(reader.reweightingPressureRange.has_value());
+}
+
+// With 'ComputeBET' on a framework a macrostate maximum that is left out is automatic, placed by a scout
+// once the system exists. The checks of the range have to know that when they run: they used to run first,
+// against the transition matrix's default maximum of a hundred, and refused more than a hundred windows, or
+// a minimum of a hundred or more, in an input that had given no maximum to hold them to.
+TEST(INPUT_READER, compute_bet_omitted_maximum_is_automatic_before_the_range_is_checked)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  auto withoutMaximum = []()
+  {
+    nlohmann::json input = readParallelTMMCExample();
+    input["ComputeBET"] = true;
+    input["Systems"][0].erase("MacroStateMaximumNumberOfMolecules");
+    setBETProbeProperties(input["Components"][0]);
+    return input;
+  };
+
+  {
+    nlohmann::json input = withoutMaximum();
+    input["NumberOfWindows"] = 150;
+    TemporaryInput temporary(std::move(input), "ptmmc_many_windows", workspace.path());
+    InputReader reader(temporary.path().filename().string());
+    EXPECT_TRUE(reader.autoMacroStateMaximum);
+    EXPECT_EQ(reader.tmmcNumberOfWindows, 150uz);
+  }
+  {
+    nlohmann::json input = withoutMaximum();
+    input["Systems"][0]["MacroStateMinimumNumberOfMolecules"] = 120;
+    TemporaryInput temporary(std::move(input), "ptmmc_high_minimum", workspace.path());
+    InputReader reader(temporary.path().filename().string());
+    EXPECT_TRUE(reader.autoMacroStateMaximum);
+  }
+
+  // A maximum that is given is still held to: more windows than it has macrostates for are refused.
+  nlohmann::json given = readParallelTMMCExample();
+  given["ComputeBET"] = true;
+  setBETProbeProperties(given["Components"][0]);
+  given["NumberOfWindows"] = 150;
+  EXPECT_NE(refusalOf(std::move(given), "ptmmc_given_maximum", workspace.path()).find("NumberOfWindows"),
+            std::string::npos);
+}
+
+TEST(INPUT_READER, auto_reweighting_range_rejected_without_compute_bet)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+  input["SimulationType"] = "ParallelTMMC";
+  input["ReweightingPressureRange"] = "auto";
+  input["NumberOfWindows"] = 2;
+  input["Systems"][0].erase("Ensemble");
+  input["Systems"][0].erase("ComputeMSD");
+  input["Systems"][0].erase("SampleMSDEvery");
+  input["Systems"][0].erase("WriteMSDEvery");
+  input["Systems"][0]["ExternalPressure"] = 1.0e5;
+  input["Systems"][0]["MacroStateMinimumNumberOfMolecules"] = 0;
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = 10;
+  input["Components"][0]["SwapProbability"] = 1.0;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  TemporaryInput temporary(std::move(input), "tmmc_auto_no_bet", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
+}
+
+TEST(INPUT_READER, compute_bet_accepts_auto_macrostate_for_wham)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["ComputeBET"] = true;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = "auto";
+  TemporaryInput temporary(std::move(input), "wham_auto_nmax", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_TRUE(reader.autoMacroStateMaximum);
+}
+
+TEST(INPUT_READER, wham_tolerance_defaults_and_accepts_override)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["ComputeBET"] = true;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  TemporaryInput temporaryDefault(input, "wham_tol_default", workspace.path());
+  {
+    ScopedCurrentPath currentPath(workspace.path());
+    InputReader reader(temporaryDefault.path().filename().string());
+    EXPECT_DOUBLE_EQ(reader.whamTolerance, 1.0e-6);
+    EXPECT_EQ(reader.whamMaximumIterations, 1000000uz);
+    EXPECT_EQ(reader.betScoutMaximumCycles, 15000uz);
+  }
+
+  input["WHAMTolerance"] = 1.0e-5;
+  input["WHAMIterations"] = 500000;
+  input["BETScoutMaximumCycles"] = 30000;
+  TemporaryInput temporaryOverride(std::move(input), "wham_tol_override", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+  InputReader reader(temporaryOverride.path().filename().string());
+  EXPECT_DOUBLE_EQ(reader.whamTolerance, 1.0e-5);
+  EXPECT_EQ(reader.whamMaximumIterations, 500000uz);
+  EXPECT_EQ(reader.betScoutMaximumCycles, 30000uz);
+}
+
+TEST(INPUT_READER, wham_tolerance_rejects_non_positive)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["ComputeBET"] = true;
+  input["WHAMTolerance"] = 0.0;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  TemporaryInput temporary(std::move(input), "wham_tol_bad", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
+}
+
+TEST(INPUT_READER, wham_iterations_rejects_zero)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["ComputeBET"] = true;
+  input["WHAMIterations"] = 0;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  TemporaryInput temporary(std::move(input), "wham_iters_bad", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
+}
+
+TEST(INPUT_READER, bet_scout_maximum_cycles_rejects_zero)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ReweightedHistogram";
+  input["ComputeBET"] = true;
+  input["BETScoutMaximumCycles"] = 0;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  TemporaryInput temporary(std::move(input), "bet_scout_bad", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
+}
+
+TEST(INPUT_READER, compute_bet_accepts_auto_macrostate_for_tmmc)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ParallelTMMC";
+  input["ComputeBET"] = true;
+  input["NumberOfWindows"] = 2;
+  input["Components"][0].erase("CreateNuMberofmolecules");
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = "auto";
+  TemporaryInput temporary(std::move(input), "tmmc_auto_nmax", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_TRUE(reader.autoMacroStateMaximum);
+}
+
+TEST(INPUT_READER, compute_bet_omitted_macrostate_implies_auto)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ParallelTMMC";
+  input["ComputeBET"] = true;
+  input["NumberOfWindows"] = 2;
+  input["Components"][0].erase("CreateNuMberofmolecules");
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  setBETProbeProperties(input["Components"][0]);
+  input["Systems"][0].erase("MacroStateMaximumNumberOfMolecules");
+  TemporaryInput temporary(std::move(input), "tmmc_omit_nmax", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_TRUE(reader.autoMacroStateMaximum);
+}
+
+TEST(INPUT_READER, auto_macrostate_rejected_without_compute_bet)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kTmmcSimulationJson);
+  input["SimulationType"] = "ParallelTMMC";
+  input["NumberOfWindows"] = 2;
+  input["Components"][0].erase("CreateNuMberofmolecules");
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  input["Systems"][0]["MacroStateMaximumNumberOfMolecules"] = "auto";
+  TemporaryInput temporary(std::move(input), "auto_nmax_no_bet", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
+}
+
+TEST(INPUT_READER, number_of_unit_cells_auto_satisfies_minimum_image_convention)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  // Unit cell ~30.6 Å; CutOff 20 Å → need ceil(40 / 30.6) = 2 replicas per axis.
+  // The cut-off is a force-field option, so it is set in force_field.json.
+  nlohmann::json forceField = nlohmann::json::parse(input_reader_fixtures::kTmmcForceFieldJson);
+  forceField["CutOffVDW"] = 20.0;
+  workspace.write("force_field.json", forceField.dump(2));
+  nlohmann::json input = readTMMCExample();
+  input["Systems"][0]["NumberOfUnitCells"] = "auto";
+  TemporaryInput temporary(std::move(input), "unit_cells_auto", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_TRUE(reader.systems[0].framework.has_value());
+  const int3 cells = reader.systems[0].framework->numberOfUnitCells;
+  EXPECT_EQ(cells.x, 2);
+  EXPECT_EQ(cells.y, 2);
+  EXPECT_EQ(cells.z, 2);
+}
+
+TEST(INPUT_READER, number_of_unit_cells_rejects_invalid_string)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  nlohmann::json input = readTMMCExample();
+  input["Systems"][0]["NumberOfUnitCells"] = "automatic";
+  TemporaryInput temporary(std::move(input), "unit_cells_bad", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
+}
+
+namespace
+{
+std::string dcTSTInputError(bool crossLinked)
+{
+  TemporaryDirectory workspace;
+  workspace.write("force_field.json", input_reader_fixtures::kBoxForceFieldJson);
+  nlohmann::json molecule = nlohmann::json::parse(molecule_fixtures::kMethaneJson);
+  molecule["ReactiveSites"] = nlohmann::json::array({nlohmann::json::array({0, "X"})});
+  workspace.write("methane.json", molecule.dump());
+
+  nlohmann::json input = readNVTExample();
+  input["SimulationType"] = "DynamicallyCorrectedTST";
+  nlohmann::json& system = input["Systems"][0];
+  system.erase("Ensemble");
+  system.erase("ComputeMSD");
+  system.erase("SampleMSDEvery");
+  system.erase("WriteMSDEvery");
+  system["dcTST"] = {{"TaggedComponent", "methane"},
+                     {"BarrierPosition", {0.0, 0.5, 0.5}},
+                     {"BarrierNormal", {1.0, 0.0, 0.0}},
+                     {"LatticeDistance", 30.0}};
+  input["Components"][0]["CreateNumberOfMolecules"] = 4;
+  if (crossLinked)
+  {
+    system["CrossLinkBonds"] = nlohmann::json::array(
+        {{{"Sites", {"X", "X"}}, {"Bond", nlohmann::json::array({"HARMONIC", {100.0, 3.8}})}}});
+    system["InitialCrossLinks"] = nlohmann::json::array({{{0, 0, 0}, {0, 1, 0}}});
+  }
+  TemporaryInput temporary(std::move(input), "dctst_cross_links", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+  try
+  {
+    InputReader reader(temporary.path().filename().string());
+  }
+  catch (const std::exception& error)
+  {
+    return error.what();
+  }
+  return {};
+}
+}  // namespace
+
+// The tagged-molecule moves of dcTST leave the link energy out, while the trajectories include the link forces.
+TEST(INPUT_READER, dctst_rejects_cross_links)
+{
+  EXPECT_EQ(dcTSTInputError(false).find("cross-link"), std::string::npos) << dcTSTInputError(false);
+  EXPECT_NE(dcTSTInputError(true).find("cross-link"), std::string::npos) << dcTSTInputError(true);
+}
+
+namespace
+{
+constexpr std::string_view kCrossLinkMonomerJson = R"({
+  "CriticalTemperature" : 190.6,
+  "CriticalPressure" : 4599200.0,
+  "AcentricFactor" : 0.011,
+  "pseudoAtoms" : [["CH4", [0.0, 0.0, 0.0]]],
+  "ReactiveSites" : [{"Atom": 0, "Type": "X", "Valence": 2}]
+}
+)";
+
+constexpr std::string_view kCrossLinkMonomerWithBendJson = R"({
+  "CriticalTemperature" : 190.6,
+  "CriticalPressure" : 4599200.0,
+  "AcentricFactor" : 0.011,
+  "pseudoAtoms" : [["CH4", [0.0, 0.0, 0.0]]],
+  "ReactiveSites" : [{"Atom": 0, "Type": "X", "Valence": 2, "LinkBend": ["HARMONIC", [0.0, 120.0]]}]
+}
+)";
+
+nlohmann::json crossLinkInput()
+{
+  nlohmann::json input = readNVTExample();
+  input["SimulationType"] = "MonteCarlo";
+  input["Systems"][0]["CrossLinkBonds"] = {{{"Sites", {"X", "X"}}, {"Bond", {"HARMONIC", {1000.0, 1.5}}}}};
+  input["Components"][0]["Name"] = "monomer";
+  input["Components"][0]["CreateNumberOfMolecules"] = 4;
+  input["Systems"][0]["CrossLinkFormationProbability"] = 0.5;
+  return input;
+}
+}  // namespace
+
+// A reactive site that can carry two links forms the bend between its partners: the bend has to be given.
+TEST(INPUT_READER, cross_link_site_with_valence_above_one_needs_a_link_bend)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  workspace.write("monomer.json", kCrossLinkMonomerJson);
+  TemporaryInput temporary(crossLinkInput(), "cross_link_valence", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  try
+  {
+    InputReader reader(temporary.path().filename().string());
+    FAIL() << "expected InputReader to reject a valence-2 site without a 'LinkBend'";
+  }
+  catch (const std::runtime_error& error)
+  {
+    const std::string message = error.what();
+    EXPECT_NE(message.find("LinkBend"), std::string::npos) << message;
+    EXPECT_NE(message.find("valence 2"), std::string::npos) << message;
+  }
+}
+
+TEST(INPUT_READER, cross_link_site_with_valence_above_one_and_a_link_bend_is_accepted)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  workspace.write("monomer.json", kCrossLinkMonomerWithBendJson);
+  TemporaryInput temporary(crossLinkInput(), "cross_link_valence_bend", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_EQ(reader.systems.size(), 1uz);
+  ASSERT_EQ(reader.systems[0].components.size(), 1uz);
+  ASSERT_EQ(reader.systems[0].components[0].reactiveSites.size(), 1uz);
+  EXPECT_EQ(reader.systems[0].components[0].reactiveSites[0].valence, 2uz);
+  EXPECT_TRUE(reader.systems[0].components[0].reactiveSites[0].linkBend.has_value());
+}
+
+// The electric field of the induced-dipole model does not exclude the pairs a bond between molecules excludes.
+TEST(INPUT_READER, cross_links_and_polymerization_reject_polarization)
+{
+  for (const bool polymerization : {false, true})
+  {
+    TemporaryDirectory workspace = makeBoxMdWorkspace();
+    workspace.write("monomer.json", kCrossLinkMonomerWithBendJson);
+    nlohmann::json input = crossLinkInput();
+    input["Systems"][0]["ComputePolarization"] = true;
+    if (polymerization)
+    {
+      input["Systems"][0].erase("CrossLinkBonds");
+      input["Systems"][0].erase("CrossLinkFormationProbability");
+      input["Systems"][0]["Polymerization"] = {{"StartCycle", 0}};
+    }
+    TemporaryInput temporary(std::move(input), polymerization ? "polymerization_polarization" : "cross_link_polarization",
+                             workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+
+    try
+    {
+      InputReader reader(temporary.path().filename().string());
+      FAIL() << "expected InputReader to reject polarization with bonds between molecules (polymerization: "
+             << polymerization << ")";
+    }
+    catch (const std::runtime_error& error)
+    {
+      const std::string message = error.what();
+      EXPECT_NE(message.find("polarization is not supported for bonds between molecules"), std::string::npos)
+          << message;
+      EXPECT_NE(message.find(polymerization ? "'Polymerization'" : "'CrossLinkBonds'"), std::string::npos) << message;
+    }
+  }
+}
+
+// The Gibbs transfers, the reactions and the bridging moves carry no polarization terms: with
+// 'ComputePolarization' they are refused by name, for a component move and for a system move alike.
+TEST(INPUT_READER, moves_without_polarization_terms_are_refused_with_polarization)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  for (const bool systemMove : {false, true})
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Systems"][0]["ComputePolarization"] = true;
+    if (systemMove)
+    {
+      input["Systems"][0]["ReactionCBMCProbability"] = 1.0;
+    }
+    else
+    {
+      input["Components"][0]["GibbsSwapCBMCProbability"] = 1.0;
+    }
+    TemporaryInput temporary(std::move(input), systemMove ? "reaction_polarization" : "gibbs_polarization",
+                             workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    try
+    {
+      InputReader reader(temporary.path().filename().string());
+      FAIL() << "expected the reader to refuse the move with polarization";
+    }
+    catch (const std::runtime_error& error)
+    {
+      const std::string message = error.what();
+      EXPECT_NE(message.find("does not support polarization"), std::string::npos) << message;
+      EXPECT_NE(message.find(systemMove ? "Reaction" : "Gibbs"), std::string::npos) << message;
+    }
+  }
+}
+
+TEST(INPUT_READER, rejects_an_unknown_or_non_string_use_charges_from)
+{
+  // a 'UseChargesFrom' that matched none of the three values, or was not a string, fell back to the pseudo-atom
+  // charges without a word, which in a charge-equilibration set-up are all zero
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  nlohmann::json misspelt = readTMMCExample();
+  misspelt["Systems"][0]["UseChargesFrom"] = "Charge_Equilibration";
+  const std::string misspeltMessage = refusalOf(std::move(misspelt), "charges_from_misspelt", workspace.path());
+  EXPECT_NE(misspeltMessage.find("unknown 'UseChargesFrom' 'Charge_Equilibration'"), std::string::npos)
+      << misspeltMessage;
+
+  nlohmann::json number = readTMMCExample();
+  number["Systems"][0]["UseChargesFrom"] = 2;
+  const std::string numberMessage = refusalOf(std::move(number), "charges_from_number", workspace.path());
+  EXPECT_NE(numberMessage.find("'UseChargesFrom' must be a string"), std::string::npos) << numberMessage;
+
+  // the three values, in any case, and the misspelling that was accepted for a while
+  for (const std::string_view accepted : {"CIF_File", "cif_file", "PseudoAtoms", "PsuedoAtoms"})
+  {
+    nlohmann::json input = readTMMCExample();
+    input["Systems"][0]["UseChargesFrom"] = accepted;
+    EXPECT_EQ(refusalOf(std::move(input), "charges_from_accepted", workspace.path()), "") << accepted;
+  }
+}
+
+// A per-system 'ForceField' names the directory of that system's force field (there need not be a top-level one),
+// and the components are built with the force field of their system: a per-system 'ChargeMethod' of 'None' leaves
+// them without intramolecular Coulomb pairs.
+TEST(INPUT_READER, per_system_force_field_and_charge_method_reach_the_components)
+{
+  TemporaryDirectory workspace;
+  std::filesystem::create_directories(workspace.path() / "ff");
+  {
+    std::ofstream stream(workspace.path() / "ff" / "force_field.json");
+    stream << input_reader_fixtures::kBoxForceFieldJson;
+  }
+  workspace.write("methane.json", molecule_fixtures::kMethaneJson);
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+  input["Systems"][0]["ForceField"] = "ff";
+  input["Systems"][0]["ChargeMethod"] = "None";
+  TemporaryInput temporary(std::move(input), "per_system_force_field", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_EQ(reader.systems.size(), 1uz);
+  EXPECT_FALSE(reader.systems[0].forceField.useCharge);
+  ASSERT_EQ(reader.systems[0].components.size(), 1uz);
+  EXPECT_FALSE(reader.systems[0].components[0].intraMolecularPotentials.implicitParameters.useCharge);
+}
+
+// 'NumberOfTrialMolecules' survives the construction of the component, and an integer JSON number is a valid value
+// for a floating-point option such as 'TimeStep'.
+TEST(INPUT_READER, number_of_trial_molecules_and_integer_valued_floats_are_read)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+  input["Systems"][0]["TimeStep"] = 1;
+  input["Components"][0]["NumberOfTrialMolecules"] = 7;
+  TemporaryInput temporary(std::move(input), "trial_molecules", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  EXPECT_EQ(reader.systems[0].components[0].numberOfTrialMolecules, 7uz);
+  EXPECT_DOUBLE_EQ(reader.systems[0].timeStep, 1.0);
+}
+
+// A 'StartingBead' given in the input reroots the growth graph of the component at that bead.
+TEST(INPUT_READER, starting_bead_override_reroots_the_fragment_graph)
+{
+  TemporaryDirectory workspace;
+  nlohmann::json forceField = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+  forceField["PseudoAtoms"][0]["name"] = "CH3";
+  forceField["PseudoAtoms"].push_back(forceField["PseudoAtoms"][0]);
+  forceField["PseudoAtoms"][1]["name"] = "CH2";
+  forceField["SelfInteractions"][0]["name"] = "CH3";
+  forceField["SelfInteractions"].push_back(forceField["SelfInteractions"][0]);
+  forceField["SelfInteractions"][1]["name"] = "CH2";
+  workspace.write("force_field.json", forceField.dump(2));
+  workspace.write("propane.json", molecule_fixtures::kPropaneJson);
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+  input["Components"][0]["Name"] = "propane";
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  input["Components"][0]["StartingBead"] = 2;
+  TemporaryInput temporary(std::move(input), "starting_bead", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  const Component& propane = reader.systems[0].components[0];
+  EXPECT_EQ(propane.startingBead, 2uz);
+  ASSERT_EQ(propane.fragmentGraph.atomFragmentIds.size(), 3uz);
+  EXPECT_EQ(propane.fragmentGraph.rootFragment, propane.fragmentGraph.atomFragmentIds[2]);
+}
+
+// The evolution and binary-restart options are known options, and 'WriteVolumeEvolutionEvery' is read.
+TEST(INPUT_READER, evolution_and_binary_restart_options_pass_validation)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+  input["BinaryRestartFileName"] = "restart_data.bin";
+  input["Systems"][0]["ComputeNumberOfMoleculesEvolution"] = true;
+  input["Systems"][0]["SampleNumberOfMoleculesEvolutionEvery"] = 7;
+  input["Systems"][0]["WriteNumberOfMoleculesEvolutionEvery"] = 9;
+  input["Systems"][0]["ComputeVolumeEvolution"] = true;
+  input["Systems"][0]["SampleVolumeEvolutionEvery"] = 3;
+  input["Systems"][0]["WriteVolumeEvolutionEvery"] = 11;
+  TemporaryInput temporary(std::move(input), "evolution_options", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  ASSERT_TRUE(reader.systems[0].propertyVolumeEvolution.has_value());
+  EXPECT_EQ(reader.systems[0].propertyVolumeEvolution->sampleEvery, 3uz);
+  ASSERT_TRUE(reader.systems[0].propertyVolumeEvolution->writeEvery.has_value());
+  EXPECT_EQ(*reader.systems[0].propertyVolumeEvolution->writeEvery, 11uz);
+}
+
+// An empty list where a per-system list is expected is an input error, not an out-of-bounds read.
+TEST(INPUT_READER, an_empty_per_system_list_is_rejected)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+  input["Components"][0]["MolFraction"] = nlohmann::json::array();
+  TemporaryInput temporary(std::move(input), "empty_list", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(InputReader reader(temporary.path().filename().string()), std::runtime_error);
+}
+
+// The molecular-dynamics integrator evaluates no external-field or polarization forces: an input that asks for
+// either with a molecular-dynamics simulation type is refused by name instead of running without those forces.
+TEST(INPUT_READER, molecular_dynamics_refuses_external_fields_and_polarization)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  struct Case
+  {
+    std::string simulationType;
+    std::string key;
+    std::string feature;
+  };
+  for (const Case& testCase : {Case{"MolecularDynamics", "ExternalField", "external field"},
+                               Case{"MolecularDynamics", "ComputePolarization", "polarization"},
+                               Case{"ParallelTemperingMolecularDynamics", "ExternalField", "external field"}})
+  {
+    SCOPED_TRACE(testCase.simulationType + " " + testCase.key);
+    nlohmann::json input = nlohmann::json::parse(input_reader_fixtures::kNvtSimulationJson);
+    input["SimulationType"] = testCase.simulationType;
+    input["Systems"][0][testCase.key] = true;
+    if (testCase.simulationType == "ParallelTemperingMolecularDynamics")
+    {
+      input["Systems"][0]["ExternalTemperatures"] = {300.0, 330.0};
+    }
+    TemporaryInput temporary(std::move(input), "md_refuses_" + testCase.key, workspace.path());
+    try
+    {
+      InputReader reader(temporary.path().filename().string());
+      ADD_FAILURE() << "the input was accepted";
+    }
+    catch (const std::runtime_error& error)
+    {
+      EXPECT_NE(std::string(error.what()).find(testCase.feature), std::string::npos) << error.what();
+    }
+  }
+}
+
+// A Monte Carlo box with two swappable methane components (the second loaded under another name) at 250 K.
+nlohmann::json chemicalPotentialMixtureInput()
+{
+  nlohmann::json input = readNVTExample();
+  input["SimulationType"] = "MonteCarlo";
+  input["Systems"][0].erase("Ensemble");
+  // (the example samples the MSD, which follows the molecules by index: not with an insertion move)
+  input["Systems"][0].erase("ComputeMSD");
+  input["Systems"][0]["ExternalTemperature"] = 250.0;
+  input["Components"][0]["SwapProbability"] = 1.0;
+  input["Components"][0]["CreateNumberOfMolecules"] = 0;
+  input["Components"][1] = input["Components"][0];
+  input["Components"][1]["Name"] = "methane-b";
+  input["Components"][1]["FileName"] = "methane.json";
+  return input;
+}
+
+// A component 'ChemicalPotential' mu_i imposes beta*f_i = exp(beta*mu_i) on the swap acceptance of that component:
+// the reservoir becomes the ideal-gas mixture P = sum_i f_i, y_i = f_i / P, with fugacity coefficients of 1 rather
+// than the Peng-Robinson value or a given 'MolFraction'.
+TEST(INPUT_READER, component_chemical_potentials_set_each_fugacity_to_exp_beta_mu)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = chemicalPotentialMixtureInput();
+  const double temperature = 250.0;
+  const std::array<double, 2> betaMu{-15.0, -12.5};
+  input["Components"][0]["ChemicalPotential"] = betaMu[0] * Units::KB * temperature;
+  input["Components"][0]["MolFraction"] = 0.9;
+  input["Components"][1]["ChemicalPotential"] = nlohmann::json::array({betaMu[1] * Units::KB * temperature});
+  TemporaryInput temporary(std::move(input), "chemical_potential", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  const System& system = reader.systems[0];
+  ASSERT_EQ(system.components.size(), 2uz);
+  for (std::size_t i = 0; i != 2; ++i)
+  {
+    const Component& component = system.components[i];
+    ASSERT_TRUE(component.fugacityCoefficient.has_value());
+    EXPECT_DOUBLE_EQ(component.fugacityCoefficient.value(), 1.0);
+    const double betaFugacity =
+        system.beta * component.fugacityCoefficient.value() * component.molFraction * system.pressure;
+    EXPECT_NEAR(std::log(betaFugacity), betaMu[i], 1e-10) << "component " << i;
+  }
+  EXPECT_NEAR(system.beta * system.pressure, std::exp(betaMu[0]) + std::exp(betaMu[1]),
+              1e-12 * std::exp(betaMu[1]));
+}
+
+TEST(INPUT_READER, component_chemical_potential_refuses_an_external_pressure)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = chemicalPotentialMixtureInput();
+  input["Systems"][0]["ExternalPressure"] = 1.0e5;
+  input["Components"][0]["ChemicalPotential"] = -3000.0;
+  input["Components"][1]["ChemicalPotential"] = -3000.0;
+  TemporaryInput temporary(std::move(input), "chemical_potential_pressure", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(
+      {
+        InputReader reader(temporary.path().filename().string());
+        static_cast<void>(reader);
+      },
+      std::runtime_error);
+}
+
+// the system renormalizes the mole fractions over all swappable components, so a swappable component without a
+// chemical potential would pull the others away from theirs
+TEST(INPUT_READER, component_chemical_potential_is_required_on_every_swappable_component)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = chemicalPotentialMixtureInput();
+  input["Components"][0]["ChemicalPotential"] = -3000.0;
+  TemporaryInput temporary(std::move(input), "chemical_potential_partial", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(
+      {
+        InputReader reader(temporary.path().filename().string());
+        static_cast<void>(reader);
+      },
+      std::runtime_error);
+}
+
+TEST(INPUT_READER, chemical_potential_is_not_a_system_option)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = chemicalPotentialMixtureInput();
+  input["Systems"][0]["ChemicalPotential"] = -3000.0;
+  TemporaryInput temporary(std::move(input), "chemical_potential_system", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  EXPECT_THROW(
+      {
+        InputReader reader(temporary.path().filename().string());
+        static_cast<void>(reader);
+      },
+      std::runtime_error);
+}
+
+// The Gibbs moves pair a box with a neighbouring box: a single system has none (the volume exchange then scaled the
+// one box twice and a rejection restored the trial box), the two boxes share one temperature, and the volume
+// exchange scales molecules and not a framework.
+TEST(INPUT_READER, gibbs_moves_need_a_second_box_at_the_same_temperature)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  auto gibbsInput = [](std::size_t numberOfSystems, double secondTemperature)
+  {
+    nlohmann::json input = readNVTExample();
+    input["SimulationType"] = "MonteCarlo";
+    input["Systems"][0].erase("Ensemble");
+    input["Systems"][0]["GibbsVolumeMoveProbability"] = 0.1;
+    if (numberOfSystems == 2)
+    {
+      input["Systems"][1] = input["Systems"][0];
+      input["Systems"][1]["ExternalTemperature"] = secondTemperature;
+      input["Components"][0]["CreateNumberOfMolecules"] = nlohmann::json::array({10, 10});
+    }
+    return input;
+  };
+  auto read = [&](nlohmann::json input, std::string_view suffix)
+  {
+    TemporaryInput temporary(std::move(input), suffix, workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    InputReader reader(temporary.path().filename().string());
+    return reader.systems.size();
+  };
+
+  auto expectRefusal = [&](nlohmann::json input, std::string_view suffix, std::string_view message)
+  {
+    try
+    {
+      static_cast<void>(read(std::move(input), suffix));
+      ADD_FAILURE() << "accepted, expected '" << message << "'";
+    }
+    catch (const std::runtime_error& error)
+    {
+      EXPECT_NE(std::string(error.what()).find(message), std::string::npos) << error.what();
+    }
+  };
+  expectRefusal(gibbsInput(1, 300.0), "gibbs_single", "needs a second system");
+  expectRefusal(gibbsInput(2, 350.0), "gibbs_temperatures", "different temperatures");
+  EXPECT_EQ(read(gibbsInput(2, 300.0), "gibbs_pair"), 2uz);
+}
+
+// The conventional Gibbs CFCMC moves keep a fractional molecule in each box on one shared lambda, which pairs two
+// boxes only: among three, a box crossed a boundary of the lambda grid while its partner did not, and a molecule
+// was created or destroyed.
+TEST(INPUT_READER, conventional_gibbs_cfcmc_needs_exactly_two_boxes)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  auto gibbsInput = [](std::size_t numberOfSystems, std::size_t numberOfLambdaBins, std::string_view keyword)
+  {
+    nlohmann::json input = readNVTExample();
+    input["SimulationType"] = "MonteCarlo";
+    input["NumberOfLambdaBins"] = numberOfLambdaBins;
+    input["Systems"][0].erase("Ensemble");
+    // (the example samples the MSD, which follows the molecules by index: not with an insertion move)
+    input["Systems"][0].erase("ComputeMSD");
+    std::vector<std::size_t> created;
+    for (std::size_t i = 0; i != numberOfSystems; ++i)
+    {
+      input["Systems"][i] = input["Systems"][0];
+      created.push_back(10);
+    }
+    input["Components"][0]["CreateNumberOfMolecules"] = created;
+    input["Components"][0][std::string(keyword)] = 1.0;
+    return input;
+  };
+  auto refusal = [&](nlohmann::json input, std::string_view suffix) -> std::string
+  {
+    TemporaryInput temporary(std::move(input), suffix, workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    try
+    {
+      InputReader reader(temporary.path().filename().string());
+    }
+    catch (const std::runtime_error& error)
+    {
+      return error.what();
+    }
+    return {};
+  };
+  for (std::string_view keyword : {"GibbsConventionalCFCMCProbability", "GibbsConventionalCBCFCMCProbability"})
+  {
+    SCOPED_TRACE(std::string(keyword));
+    EXPECT_NE(refusal(gibbsInput(3, 21, keyword), "gibbs_conventional_three").find("needs exactly two systems"),
+              std::string::npos);
+    EXPECT_EQ(refusal(gibbsInput(2, 1, keyword), "gibbs_conventional_one_bin"), std::string{});
+    EXPECT_EQ(refusal(gibbsInput(2, 21, keyword), "gibbs_conventional_pair"), std::string{});
+  }
+}
+
+// The swap of replica-exchange molecular dynamics is the canonical one: a replica without a thermostat keeps the
+// energy it started with between the swaps and is at no temperature of the ladder.
+TEST(INPUT_READER, replica_exchange_molecular_dynamics_needs_a_thermostat)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  for (std::string_view ensemble : {"NVE", "NVT"})
+  {
+    SCOPED_TRACE(std::string(ensemble));
+    nlohmann::json input = readNVTExample();
+    input["SimulationType"] = "ParallelTemperingMolecularDynamics";
+    input["Systems"][0]["Ensemble"] = std::string(ensemble);
+    input["Systems"][0]["ExternalTemperatures"] = {300.0, 330.0};
+    TemporaryInput temporary(std::move(input), "remd_" + std::string(ensemble), workspace.path());
+    std::string message;
+    try
+    {
+      InputReader reader(temporary.path().filename().string());
+    }
+    catch (const std::runtime_error& error)
+    {
+      message = error.what();
+    }
+    if (ensemble == "NVE")
+    {
+      EXPECT_NE(message.find("needs the 'Ensemble' value 'NVT'"), std::string::npos) << message;
+    }
+    else
+    {
+      EXPECT_EQ(message, std::string{});
+    }
+  }
+}
+
+// The Monte Carlo moves are drawn per component, with the system moves merged into the component tables: a system
+// without components ran zero steps per cycle, so its volume moves never happened. It is refused instead.
+TEST(INPUT_READER, system_moves_without_components_are_refused)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = readNVTExample();
+  input["SimulationType"] = "MonteCarlo";
+  input["Systems"][0].erase("Ensemble");
+  input["Systems"][0]["ExternalPressure"] = 1.0e5;
+  input["Systems"][0]["VolumeMoveProbability"] = 1.0;
+  input["Components"] = nlohmann::json::array();
+  TemporaryInput temporary(std::move(input), "no_components", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  try
+  {
+    InputReader reader(temporary.path().filename().string());
+    ADD_FAILURE() << "a system with volume moves and no components was accepted";
+  }
+  catch (const std::runtime_error& error)
+  {
+    EXPECT_NE(std::string(error.what()).find("no components"), std::string::npos) << error.what();
+  }
+}
+
+// A negative count no longer wraps to a huge unsigned value, an unknown unit system no longer silently keeps the
+// default, and an unknown force-field mixing rule no longer falls back to Lorentz-Berthelot: each is refused.
+TEST(INPUT_READER_MD, rejects_negative_counts_unknown_units_and_unknown_mixing_rules)
+{
+  const auto expectRejected = [](nlohmann::json input, std::string_view forceField, std::string_view suffix)
+  {
+    TemporaryDirectory workspace = makeBoxMdWorkspace();
+    workspace.write("force_field.json", forceField);
+    TemporaryInput temporary(std::move(input), suffix, workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    EXPECT_THROW(
+        {
+          InputReader reader(temporary.path().filename().string());
+          static_cast<void>(reader);
+        },
+        std::runtime_error)
+        << suffix;
+  };
+
+  nlohmann::json negativeCount = readNVTExample();
+  negativeCount["Components"][0]["CreateNumberOfMolecules"] = -1;
+  expectRejected(std::move(negativeCount), input_reader_fixtures::kBoxForceFieldJson, "negative_count");
+
+  nlohmann::json unknownUnits = readNVTExample();
+  unknownUnits["Units"] = "SI";
+  expectRejected(std::move(unknownUnits), input_reader_fixtures::kBoxForceFieldJson, "unknown_units");
+
+  nlohmann::json forceField = nlohmann::json::parse(input_reader_fixtures::kBoxForceFieldJson);
+  forceField["MixingRule"] = "Geometric-Average";
+  expectRejected(readNVTExample(), forceField.dump(2), "unknown_mixing_rule");
+}
+
+// 'PairComponent' is a zero-based index into 'Components': an index past the last component is refused (the pair
+// deletion moves indexed the partner unchecked).
+TEST(INPUT_READER_MD, rejects_a_pair_component_out_of_range)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = readNVTExample();
+  input["Components"][0]["PairComponent"] = 1;
+  input["Components"][0]["MaximumPairDistance"] = 5.0;
+  TemporaryInput temporary(std::move(input), "pair_component_range", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+  EXPECT_THROW(
+      {
+        InputReader reader(temporary.path().filename().string());
+        static_cast<void>(reader);
+      },
+      std::runtime_error);
+}
+
+// The volume moves scale the molecules only: with a framework they are refused, as the barostats of molecular
+// dynamics and the Gibbs volume move are.
+TEST(INPUT_READER, rejects_volume_moves_on_a_framework)
+{
+  for (const char* key : {"VolumeMoveProbability", "AnisotropicVolumeMoveProbability"})
+  {
+    SCOPED_TRACE(key);
+    TemporaryDirectory workspace = makeTmmcWorkspace();
+    nlohmann::json input = readTMMCExample();
+    input["Systems"][0][key] = 0.1;
+    TemporaryInput temporary(std::move(input), std::string("framework_volume_") + key, workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    EXPECT_THROW(
+        {
+          InputReader reader(temporary.path().filename().string());
+          static_cast<void>(reader);
+        },
+        std::runtime_error);
+  }
+}
+
+namespace
+{
+nlohmann::json methaneMonteCarloInput(double temperature)
+{
+  nlohmann::json input = readNVTExample();
+  input["SimulationType"] = "MonteCarlo";
+  for (const char* key : {"Ensemble", "ComputeMSD", "SampleMSDEvery", "WriteMSDEvery"}) input["Systems"][0].erase(key);
+  input["Systems"][0]["ExternalTemperature"] = temperature;
+  input["Systems"][0]["ExternalPressure"] = 1.0e6;
+  input["Components"][0]["CreateNumberOfMolecules"] = 5;
+  // a swappable component: its fugacity coefficient is taken from the equation of state
+  input["Components"][0]["SwapProbability"] = 1.0;
+  return input;
+}
+}  // namespace
+
+// The replicas of a parallel-tempering run each run at their own temperature: their Peng-Robinson fugacity
+// coefficients are those of that temperature (the reader derived them at the first one, and every other replica
+// kept them), and a 'ChemicalPotential' imposes the fugacity kT exp(mu / kT) of each replica's temperature.
+TEST(INPUT_READER_MD, parallel_tempering_replicas_take_the_state_point_of_their_temperature)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+
+  nlohmann::json pt = methaneMonteCarloInput(250.0);
+  pt["SimulationType"] = "ParallelTempering";
+  pt["Systems"][0].erase("ExternalTemperature");
+  pt["Systems"][0]["ExternalTemperatures"] = {250.0, 350.0};
+  TemporaryInput ptInput(pt, "pt_state_point", workspace.path());
+  InputReader ptReader(ptInput.path().filename().string());
+  ParallelTempering simulation(ptReader);
+  ASSERT_EQ(simulation.systems.size(), 2uz);
+
+  TemporaryInput hotInput(methaneMonteCarloInput(350.0), "pt_reference_350", workspace.path());
+  InputReader hotReader(hotInput.path().filename().string());
+  const double expected = hotReader.systems[0].components[0].fugacityCoefficient.value();
+  const double cold = simulation.systems[0].components[0].fugacityCoefficient.value();
+  const double hot = simulation.systems[1].components[0].fugacityCoefficient.value();
+  EXPECT_GT(std::abs(hot - cold), 1.0e-6);
+  EXPECT_NEAR(hot, expected, 1.0e-12);
+
+  nlohmann::json mu = pt;
+  mu["Systems"][0].erase("ExternalPressure");
+  mu["Components"][0]["ChemicalPotential"] = -2500.0;
+  TemporaryInput muInput(mu, "pt_chemical_potential", workspace.path());
+  InputReader muReader(muInput.path().filename().string());
+  ParallelTempering muSimulation(muReader);
+  const System& coldReplica = muSimulation.systems[0];
+  const System& hotReplica = muSimulation.systems[1];
+  // the chemical potential in internal units, from the first replica's fugacity
+  const double kT0 = Units::KB * coldReplica.temperature;
+  const double kT1 = Units::KB * hotReplica.temperature;
+  const double muInternal = kT0 * std::log(coldReplica.pressure / kT0);
+  EXPECT_NEAR(hotReplica.pressure, kT1 * std::exp(muInternal / kT1), 1.0e-9 * hotReplica.pressure);
+  EXPECT_GT(std::abs(hotReplica.pressure - coldReplica.pressure), 1.0e-6 * coldReplica.pressure);
+}
+
+// "FugacityCoefficient" : 0 asks for the Peng-Robinson value, as documented; it used to be taken as a given
+// coefficient of zero, which sets the reservoir fugacity to zero.
+TEST(INPUT_READER, zero_fugacity_coefficient_asks_for_peng_robinson)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  nlohmann::json input = readNVTExample();
+  input["Components"][0]["FugacityCoefficient"] = 0.0;
+  TemporaryInput temporary(std::move(input), "zero_fugacity_coefficient", workspace.path());
+  ScopedCurrentPath currentPath(workspace.path());
+
+  InputReader reader(temporary.path().filename().string());
+  const Component& component = reader.systems[0].components[0];
+  EXPECT_FALSE(component.fugacityCoefficientGiven);
+  if (component.fugacityCoefficient.has_value()) EXPECT_NE(*component.fugacityCoefficient, 0.0);
+}
+
+// 'TMMCUpdateEvery' reached only ParallelTMMC: MonteCarloTransitionMatrix read it and kept rebuilding the bias every
+// million steps. A value of another type was skipped without a word.
+TEST(INPUT_READER_TMMC, tmmc_update_every_reaches_the_serial_driver)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  {
+    nlohmann::json input = readTMMCExample();
+    input["TMMCUpdateEvery"] = 2500;
+    TemporaryInput temporary(std::move(input), "update_every", workspace.path());
+    InputReader reader(temporary.path().filename().string());
+    ASSERT_EQ(reader.systems.size(), 1uz);
+    EXPECT_EQ(reader.systems[0].tmmc.updateTMEvery, 2500uz);
+  }
+  {
+    // not given: the default of the transition matrix stays
+    TemporaryInput temporary(readTMMCExample(), "update_every_default", workspace.path());
+    InputReader reader(temporary.path().filename().string());
+    EXPECT_EQ(reader.systems[0].tmmc.updateTMEvery, TransitionMatrix{}.updateTMEvery);
+  }
+  for (const nlohmann::json& value : {nlohmann::json(-5), nlohmann::json(2500.5), nlohmann::json("often")})
+  {
+    nlohmann::json input = readTMMCExample();
+    input["TMMCUpdateEvery"] = value;
+    EXPECT_NE(refusalOf(std::move(input), "update_every_type", workspace.path()).find("TMMCUpdateEvery"),
+              std::string::npos)
+        << value.dump();
+  }
+}
+
+// The serial Gibbs CFCMC swap of the TMMC component is refused at a single lambda bin as well (it was the
+// recommended setting): which box holds the shared fractional molecule is a biased coordinate the matrix cannot see.
+TEST(INPUT_READER_TMMC, rejects_the_serial_gibbs_cfcmc_swap_at_any_number_of_lambda_bins)
+{
+  TemporaryDirectory workspace = makeTmmcWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  for (const char* keyword : {"GibbsSwapCFCMCProbability", "GibbsSwapCBCFCMCProbability"})
+  {
+    for (const std::size_t bins : {1uz, 7uz})
+    {
+      nlohmann::json input = readTMMCExample();
+      input["Systems"][1] = input["Systems"][0];
+      input["NumberOfLambdaBins"] = bins;
+      input["Components"][0].erase("CreateNuMberofmolecules");
+      input["Components"][0]["CreateNumberOfMolecules"] = nlohmann::json::array({10, 10});
+      input["Components"][0]["SwapProbability"] = 0.0;
+      input["Components"][0][keyword] = 1.0;
+      const std::string refusal = refusalOf(std::move(input), "gibbs_cfcmc", workspace.path());
+      EXPECT_NE(refusal.find("at any 'NumberOfLambdaBins'"), std::string::npos)
+          << keyword << ", " << bins << " bins: " << refusal;
+    }
+  }
+}
+
+// An interval '...Every' is the divisor of 'cycle % interval'; zero passed the unsigned-integer check of every such
+// key and was a division by zero at the first cycle. Zero is refused, except where it switches the interval off.
+TEST(INPUT_READER, rejects_an_interval_of_zero_cycles)
+{
+  auto read = [](auto&& change, std::string_view label)
+  {
+    TemporaryDirectory workspace = makeTmmcWorkspace();
+    nlohmann::json input = readTMMCExample();
+    change(input);
+    TemporaryInput temporary(std::move(input), label, workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    InputReader reader(temporary.path().filename().string());
+  };
+  EXPECT_NO_THROW(read([](nlohmann::json&) {}, "interval_base"));
+  for (const char* key : {"PrintEvery", "OptimizeMCMovesEvery", "RescaleWangLandauEvery", "TMMCUpdateEvery",
+                          "printevery"})
+  {
+    EXPECT_THROW(read([&](nlohmann::json& input) { input[key] = 0; }, "interval_zero"), std::runtime_error) << key;
+    EXPECT_NO_THROW(read([&](nlohmann::json& input) { input[key] = 7; }, "interval_seven")) << key;
+  }
+  // inside a system block too
+  EXPECT_THROW(read([](nlohmann::json& input) { input["Systems"][0]["SampleEnergyHistogramEvery"] = 0; },
+                    "interval_system"),
+               std::runtime_error);
+  // zero switches the binary restart off
+  EXPECT_NO_THROW(read([](nlohmann::json& input) { input["WriteBinaryRestartEvery"] = 0; }, "interval_restart"));
+}
+
+// The MSD, VACF and end-to-end ACF follow the molecules by their index within a component. An insertion, a CFCMC
+// swap or a reaction changes the molecules of a component, also at the same total number of molecules, which the
+// samplers do not notice: such a combination is refused when the input is read.
+TEST(INPUT_READER, time_correlation_properties_refuse_the_moves_that_change_the_molecules_of_a_component)
+{
+  TemporaryDirectory workspace = makeBoxMdWorkspace();
+  for (const char* keyword : {"SwapProbability", "CFCMC_CBMC_SwapProbability"})
+  {
+    SCOPED_TRACE(keyword);
+    nlohmann::json input = readNVTExample();
+    input["SimulationType"] = "MonteCarlo";
+    input["Systems"][0].erase("Ensemble");
+    ASSERT_TRUE(input["Systems"][0].contains("ComputeMSD"));
+    input["Components"][0][keyword] = 1.0;
+    TemporaryInput temporary(std::move(input), "msd_with_swap", workspace.path());
+    ScopedCurrentPath currentPath(workspace.path());
+    try
+    {
+      InputReader reader(temporary.path().filename().string());
+      ADD_FAILURE() << "accepted";
+    }
+    catch (const std::runtime_error& error)
+    {
+      EXPECT_NE(std::string(error.what()).find("track molecules by their index"), std::string::npos) << error.what();
+    }
   }
 }

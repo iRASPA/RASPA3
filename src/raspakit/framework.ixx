@@ -144,7 +144,8 @@ export struct Framework
             std::size_t spaceGroupHallNumber, const std::vector<Atom>& definedAtoms,
             int3 numberOfUnitCells) noexcept(false);
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization purposes.
+  std::uint64_t versionNumber{3};  ///< Version number for serialization purposes (2: unit-cell mass and atoms;
+                                   ///< 3: intra-framework exclusions, 1-4 scalings, and potential definitions).
 
   SimulationBox simulationBox;          ///< Simulation box defining the unit cell dimensions.
   std::size_t spaceGroupHallNumber{1};  ///< Space group number according to the Hall notation.
@@ -236,7 +237,7 @@ export struct Framework
    * \param cutOffFrameworkVDW Finalized framework van der Waals cutoff distance.
    */
   void regenerateVanDerWaalsImageList(const ForceField& forceField, const SimulationBox& box,
-                                      double cutOffFrameworkVDW);
+                                      double cutOffFrameworkVDW, std::span<const Atom> currentAtoms = {});
 
   /**
    * Reads type-based intramolecular definitions and expands them over the framework supercell.

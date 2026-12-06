@@ -35,6 +35,13 @@ struct MoveStatistics
   T upperLimit{};
   bool optimize{true};
 
+  // Snapshot of the cumulative counters at the previous periodic status report; the difference with
+  // the current totals is the acceptance 'since the last report'. Marking a report is bookkeeping about
+  // the output, not a change of the statistics, hence mutable so the const report writers can update it.
+  mutable T reportedCounts{};       ///< totalCounts at the previous status report.
+  mutable T reportedConstructed{};  ///< totalConstructed at the previous status report.
+  mutable T reportedAccepted{};     ///< totalAccepted at the previous status report.
+
   /**
    * \brief Resets the statistical counters.
    *
@@ -49,7 +56,25 @@ struct MoveStatistics
     totalCounts = T{};
     totalConstructed = T{};
     totalAccepted = T{};
+    reportedCounts = T{};
+    reportedConstructed = T{};
+    reportedAccepted = T{};
   }
+
+  /// Records the current cumulative counters as the reference of the next 'since last report' window.
+  void markReported() const
+  {
+    reportedCounts = totalCounts;
+    reportedConstructed = totalConstructed;
+    reportedAccepted = totalAccepted;
+  }
+
+  /// Move attempts since the previous status report.
+  T windowCounts() const { return totalCounts - reportedCounts; }
+  /// Constructed moves since the previous status report.
+  T windowConstructed() const { return totalConstructed - reportedConstructed; }
+  /// Accepted moves since the previous status report.
+  T windowAccepted() const { return totalAccepted - reportedAccepted; }
 
   /**
    * \brief Optimizes the acceptance rate of moves.
@@ -71,8 +96,14 @@ struct MoveStatistics
       }
       else
       {
-        T scaling = clamp(ratio / targetAcceptance, T(0.5), T(1.5));
-        maxChange = clamp(maxChange * scaling, lowerLimit, upperLimit);
+        // Each channel is optimized on its own trials; a channel without trials in this window keeps its step,
+        // otherwise its zero acceptance would halve it at every optimization.
+        for (std::size_t d = 0; d != 3; ++d)
+        {
+          if (counts[d] == 0.0) continue;
+          double scaling = std::clamp(ratio[d] / targetAcceptance[d], 0.5, 1.5);
+          maxChange[d] = std::clamp(maxChange[d] * scaling, lowerLimit[d], upperLimit[d]);
+        }
       }
       counts = T{};
       constructed = T{};
@@ -90,6 +121,9 @@ struct MoveStatistics
     totalCounts += b.totalCounts;
     totalConstructed += b.totalConstructed;
     totalAccepted += b.totalAccepted;
+    reportedCounts += b.reportedCounts;
+    reportedConstructed += b.reportedConstructed;
+    reportedAccepted += b.reportedAccepted;
     maxChange = 0.5 * (maxChange + b.maxChange);
     targetAcceptance = 0.5 * (targetAcceptance + b.targetAcceptance);
     lowerLimit = 0.5 * (lowerLimit + b.lowerLimit);
@@ -116,6 +150,9 @@ inline MoveStatistics<T> operator+(const MoveStatistics<T> &a, const MoveStatist
   c.totalCounts = a.totalCounts + b.totalCounts;
   c.totalConstructed = a.totalConstructed + b.totalConstructed;
   c.totalAccepted = a.totalAccepted + b.totalAccepted;
+  c.reportedCounts = a.reportedCounts + b.reportedCounts;
+  c.reportedConstructed = a.reportedConstructed + b.reportedConstructed;
+  c.reportedAccepted = a.reportedAccepted + b.reportedAccepted;
   c.maxChange = 0.5 * (a.maxChange + b.maxChange);
   c.targetAcceptance = 0.5 * (a.targetAcceptance + b.targetAcceptance);
   c.lowerLimit = 0.5 * (a.lowerLimit + b.lowerLimit);
@@ -141,6 +178,10 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const MoveSt
   archive << m.lowerLimit;
   archive << m.upperLimit;
   archive << m.optimize;
+
+  archive << m.reportedCounts;
+  archive << m.reportedConstructed;
+  archive << m.reportedAccepted;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -173,6 +214,10 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, MoveStatisti
   archive >> m.lowerLimit;
   archive >> m.upperLimit;
   archive >> m.optimize;
+
+  archive >> m.reportedCounts;
+  archive >> m.reportedConstructed;
+  archive >> m.reportedAccepted;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

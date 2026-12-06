@@ -10,6 +10,8 @@ import archive;
 export union uint3
 {
   std::size_t v[3];
+  /// The archive form of this type is its memory image: containers of it are streamed in bulk.
+  static constexpr bool archiveIsMemoryImage = true;
   struct
   {
     std::size_t x, y, z;
@@ -85,11 +87,6 @@ export inline uint3 operator*(uint3 lhs, const std::size_t& rhs) { return uint3(
 export inline uint3 operator/(uint3 lhs, const std::size_t& rhs) { return uint3(lhs.x / rhs, lhs.y / rhs, lhs.z / rhs); }
 
 export inline bool operator<(const uint3& lhs, const uint3& rhs)
-{
-  return std::tie(lhs.x, lhs.y, lhs.z) < std::tie(rhs.x, rhs.y, rhs.z);
-}
-
-export inline bool operator<(const uint3 lhs, const uint3 rhs)
 {
   return std::tie(lhs.x, lhs.y, lhs.z) < std::tie(rhs.x, rhs.y, rhs.z);
 }

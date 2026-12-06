@@ -4,6 +4,8 @@ module mc_moves_parallel_tempering_swap;
 
 import std;
 
+import ewald_structure_factor;
+
 import component;
 import atom;
 import framework;
@@ -22,11 +24,21 @@ import property_widom;
 import property_loading;
 import averages;
 import forcefield;
+import vdwparameters;
 import interactions_framework_molecule;
 import interactions_intermolecular;
+import interactions_internal;
+import molecule;
 import interactions_ewald;
+import interactions_cross_link;
 import interactions_external_field;
 import mc_moves_move_types;
+import mc_moves_cputime;
+import mc_moves_volume;
+import integrators_compute;
+import integrators_update;
+import thermobarostat;
+import elastic_constants;
 
 namespace
 {
@@ -50,26 +62,164 @@ bool sameHamiltonian(const ForceField& forceFieldA, const ForceField& forceField
     normalizedB.reciprocalIntegerCutOffSquared = forceFieldA.reciprocalIntegerCutOffSquared;
     normalizedB.reciprocalCutOffSquared = forceFieldA.reciprocalCutOffSquared;
   }
+  // An automatic Coulomb cut-off (half the box, the default) is a box-derived cache as well: replicas at different
+  // volumes (NPT replica exchange) would otherwise never compare equal and every swap would be refused.
+  if (forceFieldA.cutOffCoulombAutomatic && forceFieldB.cutOffCoulombAutomatic)
+  {
+    normalizedB.cutOffCoulomb = forceFieldA.cutOffCoulomb;
+  }
+  // The same for the automatic Van der Waals cut-offs, whose shifts, tail corrections and switching constants follow
+  // them: after the first volume move every swap of an NPT run with 'CutOffVDW': 'Auto' was refused otherwise.
+  bool vdwCutOffNormalized = false;
+  if (forceFieldA.cutOffMoleculeVDWAutomatic && forceFieldB.cutOffMoleculeVDWAutomatic)
+  {
+    vdwCutOffNormalized = vdwCutOffNormalized || normalizedB.cutOffMoleculeVDW != forceFieldA.cutOffMoleculeVDW;
+    normalizedB.cutOffMoleculeVDW = forceFieldA.cutOffMoleculeVDW;
+  }
+  if (forceFieldA.cutOffFrameworkVDWAutomatic && forceFieldB.cutOffFrameworkVDWAutomatic)
+  {
+    vdwCutOffNormalized = vdwCutOffNormalized || normalizedB.cutOffFrameworkVDW != forceFieldA.cutOffFrameworkVDW;
+    normalizedB.cutOffFrameworkVDW = forceFieldA.cutOffFrameworkVDW;
+  }
+  if (vdwCutOffNormalized) normalizedB.preComputeCutOffDependentParameters();
   return forceFieldA == normalizedB;
+}
+
+bool anyNonzero(const std::vector<std::size_t>& counts)
+{
+  return std::ranges::any_of(counts, [](std::size_t count) { return count != 0; });
+}
+
+// Pair-swap, group-swap, Gibbs and reaction fractional slots need extra discrete state
+// and standard-state factors that this move does not evaluate. GC and pair-GC
+// (SwapCFCMC / SwapCBCFCMC) slots are supported when both replicas match.
+bool hasUnsupportedFractionalSlots(const System& system)
+{
+  return anyNonzero(system.numberOfPairSwapFractionalMoleculesPerComponent_CFCMC) ||
+         anyNonzero(system.numberOfPairSwapCBFractionalMoleculesPerComponent_CFCMC) ||
+         anyNonzero(system.numberOfGroupSwapFractionalMoleculesPerComponent_CFCMC) ||
+         anyNonzero(system.numberOfGroupSwapCBFractionalMoleculesPerComponent_CFCMC) ||
+         anyNonzero(system.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC) ||
+         anyNonzero(system.numberOfGibbsFractionalMoleculesPerComponent_CFCMC) ||
+         anyNonzero(system.numberOfParallelReactionFractionalMoleculesPerComponent_CFCMC) ||
+         anyNonzero(system.numberOfSerialReactionFractionalMoleculesPerComponent_CFCMC);
+}
+
+bool matchingGCFractionalLayout(const System& systemA, const System& systemB)
+{
+  return systemA.numberOfFractionalMoleculesPerComponent == systemB.numberOfFractionalMoleculesPerComponent &&
+         systemA.numberOfGCFractionalMoleculesPerComponent_CFCMC ==
+             systemB.numberOfGCFractionalMoleculesPerComponent_CFCMC &&
+         systemA.numberOfPairGCFractionalMoleculesPerComponent_CFCMC ==
+             systemB.numberOfPairGCFractionalMoleculesPerComponent_CFCMC;
+}
+
+bool matchingLambdaGrids(const System& systemA, const System& systemB)
+{
+  for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
+  {
+    const Component& componentA = systemA.components[componentId];
+    const Component& componentB = systemB.components[componentId];
+    if (!componentA.hasFractionalMolecule && !componentB.hasFractionalMolecule) continue;
+    if (componentA.hasFractionalMolecule != componentB.hasFractionalMolecule) return false;
+    // A pinned lambda (fixed-lambda thermodynamic integration) is a Hamiltonian parameter of the replica,
+    // not configuration state: the fractional atoms carry their scaling factors with the configuration,
+    // so an exchange between replicas pinned at different lambdas would leave replica A holding atoms
+    // scaled at lambda_B. Replicas at different pinned lambdas exchange through 'LambdaExchange'.
+    if (componentA.fixedLambdaBin != componentB.fixedLambdaBin) return false;
+    if (componentA.fixedLambdaBin.has_value() && componentA.fixedLambdaCoordinate != componentB.fixedLambdaCoordinate)
+    {
+      return false;
+    }
+    if (componentA.lambdaGC.numberOfSamplePoints != componentB.lambdaGC.numberOfSamplePoints) return false;
+    if (componentA.lambdaGC.biasFactor.size() != componentB.lambdaGC.biasFactor.size()) return false;
+    if (componentA.lambdaGC.currentBin >= componentA.lambdaGC.biasFactor.size()) return false;
+    if (componentB.lambdaGC.currentBin >= componentB.lambdaGC.biasFactor.size()) return false;
+  }
+  return true;
+}
+
+// Solute tempering: the replicas share the Hamiltonian except for the scaled pair parameters and
+// charges of the tempered component, which the exchange accounts for explicitly.
+// A replica that was never scaled (lambda = 1, no component recorded) is compatible with a scaled one.
+std::optional<std::size_t> temperedComponent(const System& systemA, const System& systemB)
+{
+  return systemA.soluteTemperingComponent.has_value() ? systemA.soluteTemperingComponent
+                                                      : systemB.soluteTemperingComponent;
+}
+
+bool sameSoluteTempering(const System& systemA, const System& systemB)
+{
+  if (systemA.soluteTemperingComponent.has_value() && systemB.soluteTemperingComponent.has_value())
+  {
+    return systemA.soluteTemperingComponent == systemB.soluteTemperingComponent;
+  }
+  return true;
+}
+
+bool sameHamiltonianUpToSoluteTempering(const System& systemA, const System& systemB)
+{
+  const std::optional<std::size_t> componentId = temperedComponent(systemA, systemB);
+  if (!componentId.has_value())
+  {
+    return sameHamiltonian(systemA.forceField, systemB.forceField);
+  }
+  // compare everything but the pair tables ('data' and the 1-4 table 'data14') and the charges of the
+  // solute's pseudo-atom types: these are exactly the fields ForceField::scaleSoluteInteractions scales
+  ForceField normalizedB = systemB.forceField;
+  if (normalizedB.data.size() != systemA.forceField.data.size() ||
+      normalizedB.data14.size() != systemA.forceField.data14.size() ||
+      normalizedB.pseudoAtoms.size() != systemA.forceField.pseudoAtoms.size())
+  {
+    return false;
+  }
+  const std::vector<bool> soluteTypes = systemA.pseudoAtomTypesOfComponent(componentId.value());
+  const std::size_t n = systemA.forceField.numberOfPseudoAtoms;
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    for (std::size_t j = 0; j < n; ++j)
+    {
+      if (soluteTypes[i] || soluteTypes[j])
+      {
+        normalizedB.data[i * n + j] = systemA.forceField.data[i * n + j];
+        if (!normalizedB.data14.empty()) normalizedB.data14[i * n + j] = systemA.forceField.data14[i * n + j];
+      }
+    }
+    if (soluteTypes[i]) normalizedB.pseudoAtoms[i].charge = systemA.forceField.pseudoAtoms[i].charge;
+  }
+  return sameHamiltonian(systemA.forceField, normalizedB);
+}
+
+bool sameAtomDefinitionUpToCharge(const Atom& atomA, const Atom& atomB)
+{
+  return atomA.position == atomB.position && atomA.type == atomB.type;
+}
+
+// An external field is part of the Hamiltonian the replicas share: its energy is in the running energies that
+// travel with the configuration and in the potential energy of the acceptance rule. It is the same field in both
+// replicas when its parameters are (they are in the force field, which is compared), when both tabulate it or
+// neither does, and when the box it is laid out in is the same (the field and its grid are defined in the box,
+// and without a framework the box travels with the configuration). Any external field used to refuse the swap:
+// the replica drivers that build and share the field between their replicas then ran without a single
+// accepted exchange, and without a word.
+bool sameExternalField(const System& systemA, const System& systemB)
+{
+  if (systemA.hasExternalField != systemB.hasExternalField) return false;
+  if (!systemA.hasExternalField) return true;
+  return systemA.externalFieldInterpolationGrid.has_value() == systemB.externalFieldInterpolationGrid.has_value() &&
+         !(systemA.simulationBox != systemB.simulationBox);
 }
 
 bool compatibleMobileTopology(const System& systemA, const System& systemB)
 {
-  auto hasFractionalSlots = [](const System& system)
-  {
-    return std::ranges::any_of(system.numberOfFractionalMoleculesPerComponent,
-                               [](std::size_t count) { return count != 0; });
-  };
-
-  // This implementation deliberately supports only rigid, whole-molecule replicas.
-  // Flexible intramolecular definitions, reaction coordinates, and fractional lambda
-  // state do not yet have a complete cross-replica compatibility comparator. Rejecting
-  // them before the random draw is conservative and preserves detailed balance.
-  if (!sameHamiltonian(systemA.forceField, systemB.forceField) || systemA.hasExternalField || systemB.hasExternalField ||
+  if (!sameSoluteTempering(systemA, systemB)) return false;
+  if (!sameHamiltonianUpToSoluteTempering(systemA, systemB) || !sameExternalField(systemA, systemB) ||
       systemA.components.size() != systemB.components.size() ||
       systemA.numberOfFrameworkAtoms != systemB.numberOfFrameworkAtoms ||
       !systemA.reactions.list.empty() || !systemB.reactions.list.empty() ||
-      hasFractionalSlots(systemA) || hasFractionalSlots(systemB))
+      hasUnsupportedFractionalSlots(systemA) || hasUnsupportedFractionalSlots(systemB) ||
+      !matchingGCFractionalLayout(systemA, systemB) || !matchingLambdaGrids(systemA, systemB) ||
+      systemA.crossLinks.bondTypes.size() != systemB.crossLinks.bondTypes.size())
   {
     return false;
   }
@@ -97,18 +247,28 @@ bool compatibleMobileTopology(const System& systemA, const System& systemB)
     }
   }
 
+  // Flexible components travel with the configuration like rigid ones: their conformation is in the
+  // atom positions, their topology (connectivity, bonded terms, rigid fragments) is in the component,
+  // which is the same definition in every replica, and their cross-links are swapped alongside. What
+  // stays with the replica is only what the replica derived for its own temperature (growth plans,
+  // recoil references, ideal-gas reservoirs), which is bias, not state.
   for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
   {
     const Component& componentA = systemA.components[componentId];
     const Component& componentB = systemB.components[componentId];
-    if (!componentA.rigid || !componentB.rigid || componentA.name != componentB.name ||
-        componentA.atoms.size() != componentB.atoms.size())
+    if (componentA.rigid != componentB.rigid || componentA.name != componentB.name ||
+        componentA.atoms.size() != componentB.atoms.size() ||
+        componentA.numberOfRigidFragments() != componentB.numberOfRigidFragments())
     {
       return false;
     }
+    const std::optional<std::size_t> temperedId = temperedComponent(systemA, systemB);
+    const bool tempered = temperedId.has_value() && temperedId.value() == componentId;
     for (std::size_t atomId = 0; atomId < componentA.atoms.size(); ++atomId)
     {
-      if (!sameAtomDefinition(componentA.atoms[atomId], componentB.atoms[atomId]))
+      const bool same = tempered ? sameAtomDefinitionUpToCharge(componentA.atoms[atomId], componentB.atoms[atomId])
+                                 : sameAtomDefinition(componentA.atoms[atomId], componentB.atoms[atomId]);
+      if (!same)
       {
         return false;
       }
@@ -117,146 +277,474 @@ bool compatibleMobileTopology(const System& systemA, const System& systemB)
   return true;
 }
 
-template <typename T>
-void swapMobileTail(std::vector<T>& dataA, std::size_t fixedSizeA, std::vector<T>& dataB, std::size_t fixedSizeB)
+// The change of the TMMC log-bias of 'replica' when its configuration 'from' is replaced by 'to', with the semantics
+// of TransitionMatrix::biasFactor exactly: a macrostate outside the window refuses the swap (empty) when the window
+// rejects out-of-bound states and leaves it unbiased (0) otherwise, whether or not a bias is in use; inside the
+// window the bias difference counts only while a bias is active. It is a logarithm that is added to the others
+// of the swap and compared as one: it is not clamped (the factor of a single-box move is, because it is
+// exponentiated on its own). Clamped per replica, +700 and -685 added up to 0 where the swap has +15.
+std::optional<double> tmmcLogBiasChange(const System& replica, const System& from, const System& to)
 {
-  std::vector<T> mobileA(std::make_move_iterator(dataA.begin() + static_cast<std::ptrdiff_t>(fixedSizeA)),
-                         std::make_move_iterator(dataA.end()));
-  std::vector<T> mobileB(std::make_move_iterator(dataB.begin() + static_cast<std::ptrdiff_t>(fixedSizeB)),
-                         std::make_move_iterator(dataB.end()));
-  dataA.erase(dataA.begin() + static_cast<std::ptrdiff_t>(fixedSizeA), dataA.end());
-  dataB.erase(dataB.begin() + static_cast<std::ptrdiff_t>(fixedSizeB), dataB.end());
-  dataA.insert(dataA.end(), std::make_move_iterator(mobileB.begin()), std::make_move_iterator(mobileB.end()));
-  dataB.insert(dataB.end(), std::make_move_iterator(mobileA.begin()), std::make_move_iterator(mobileA.end()));
+  if (!replica.tmmc.doTMMC) return 0.0;
+  if (replica.components.empty()) return 0.0;
+
+  // the chain is of the tracked component (the adsorbate), not of whatever component comes first
+  const std::size_t componentId = replica.tmmcComponent();
+  if (componentId >= from.components.size() || componentId >= to.components.size()) return 0.0;
+  auto indexOf = [&](const System& configuration)
+  {
+    const std::size_t moleculeCount = configuration.numberOfIntegerMoleculesPerComponent[componentId];
+    const std::size_t lambdaBin =
+        replica.tmmc.lambdaChain() ? configuration.components[componentId].lambdaGC.currentBin : 0uz;
+    return replica.tmmc.chainIndex(moleculeCount, lambdaBin);
+  };
+  const std::size_t oldIndex = indexOf(from);
+  const std::size_t newIndex = indexOf(to);
+  if (oldIndex >= replica.tmmc.bias.size() || newIndex >= replica.tmmc.bias.size())
+  {
+    if (replica.tmmc.rejectOutOfBound) return std::nullopt;
+    return 0.0;
+  }
+  if (!replica.tmmc.useBias || (!replica.tmmc.useTMBias && !replica.tmmc.useWangLandau)) return 0.0;
+  return replica.tmmc.bias[newIndex] - replica.tmmc.bias[oldIndex];
 }
 
-void rebuildConfigurationDerivedState(System& system)
+// Solute tempering: E_target(X) - E_holder(X) for the configuration X held by 'holder', i.e. the energy
+// change of switching the solute's pair parameters, charges and intramolecular potentials from the
+// Hamiltonian of 'holder' to that of 'target' at fixed positions. Only the solute-involving terms
+// differ: the solute's intramolecular energy and its pair interactions with everything (real space,
+// tail corrections, framework, Ewald Fourier/self/exclusion). The cost is that of a few
+// single-molecule energy evaluations. Empty when an energy routine reports an overlap.
+std::optional<double> soluteHamiltonianChange(const System& holder, const System& target);
+}  // namespace
+
+std::optional<double> MC_Moves::ParallelTemperingSoluteHamiltonianChange(const System& holder, const System& target)
 {
-  system.forceField.initializeEwaldParameters(system.simulationBox);
-  system.eik_x.clear();
-  system.eik_y.clear();
-  system.eik_z.clear();
-  system.eik_xy.clear();
-  system.storedEik.clear();
-  system.fixedFrameworkStoredEik.clear();
-  system.trialEik.clear();
-  system.precomputeTotalRigidEnergy();
-  system.runningEnergies = system.computeTotalEnergies();
-  system.trialEik = system.storedEik;
-  system.CoulombicFourierEnergySingleIon = Interactions::computeEwaldFourierEnergySingleIon(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.forceField, system.simulationBox,
-      double3(0.0, 0.0, 0.0), 1.0);
-  system.loadings =
-      LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent, system.simulationBox);
-  system.updateMoleculeAtomInformation();
-  system.computeNumberOfPseudoAtoms();
-  system.computeTailCorrectionCounts();
-  system.netCharge = system.netChargeFramework + system.netChargeAdsorbates;
-  system.checkMoleculeIds();
+  return soluteHamiltonianChange(holder, target);
+}
+
+namespace
+{
+std::optional<double> soluteHamiltonianChange(const System& holder, const System& target)
+{
+  const std::optional<std::size_t> temperedId = temperedComponent(holder, target);
+  if (!temperedId.has_value() || holder.soluteTemperingLambda == target.soluteTemperingLambda)
+  {
+    return 0.0;
+  }
+  const std::size_t componentId = temperedId.value();
+  const std::size_t numberOfSoluteMolecules = holder.numberOfMoleculesPerComponent[componentId];
+  if (numberOfSoluteMolecules == 0uz) return 0.0;
+  const double chargeFactor = std::sqrt(target.soluteTemperingLambda / holder.soluteTemperingLambda);
+
+  // The target Hamiltonian evaluated in the holder's box: its automatic cut-offs and Ewald parameters are box-derived
+  // and were derived for the target's own box (NPT replicas differ in volume), so they are derived again for this one
+  // (a cut-off beyond half the holder's box broke the minimum image, and a real-space alpha differing from the
+  // holder's reciprocal one mixed two Ewald splittings).
+  ForceField targetForceField = target.forceField;
+  targetForceField.initializeAutomaticCutOff(holder.simulationBox);
+  targetForceField.initializeEwaldParameters(holder.simulationBox);
+
+  // the configuration with the solute charges of the target Hamiltonian
+  std::span<const Atom> atoms = holder.spanOfMoleculeAtoms();
+  std::vector<Atom> atomsTarget(atoms.begin(), atoms.end());
+  std::vector<Atom> soluteHolder{};
+  std::vector<Atom> soluteTarget{};
+  for (Atom& atom : atomsTarget)
+  {
+    if (static_cast<std::size_t>(atom.componentId) != componentId) continue;
+    soluteHolder.push_back(atom);
+    atom.charge *= chargeFactor;
+    soluteTarget.push_back(atom);
+  }
+
+  // pair interactions of the solute molecules with all other molecules; the solute-solute pairs are
+  // counted twice in the molecule-by-molecule sum and corrected with the solute-only pair sum
+  auto soluteInterEnergy = [&](const ForceField& forceField, std::span<const Atom> all,
+                               std::span<const Atom> solute) -> std::optional<double>
+  {
+    std::optional<RunningEnergy> withAll =
+        Interactions::computeInterMolecularEnergyDifference(forceField, holder.simulationBox, all, solute, {});
+    if (!withAll.has_value()) return std::nullopt;
+    RunningEnergy soluteSolute = Interactions::computeInterMolecularEnergy(forceField, holder.simulationBox, solute);
+    return withAll->potentialEnergy() - soluteSolute.potentialEnergy();
+  };
+  const std::optional<double> interTarget = soluteInterEnergy(targetForceField, atomsTarget, soluteTarget);
+  const std::optional<double> interHolder = soluteInterEnergy(holder.forceField, atoms, soluteHolder);
+  if (!interTarget.has_value() || !interHolder.has_value()) return std::nullopt;
+  double change = interTarget.value() - interHolder.value();
+
+  // tail corrections: the solvent-solvent entries are equal in both force fields and cancel
+  change += Interactions::computeInterMolecularTailEnergy(targetForceField, holder.simulationBox, atoms).tail -
+            Interactions::computeInterMolecularTailEnergy(holder.forceField, holder.simulationBox, atoms).tail;
+
+  if (holder.framework.has_value())
+  {
+    std::span<const Atom> frameworkAtoms = holder.spanOfFrameworkAtoms();
+    // the grids of a replica tabulate the framework interaction of its own Hamiltonian (System::copyInterpolationGridsFrom)
+    std::optional<RunningEnergy> frameworkTarget = Interactions::computeFrameworkMoleculeEnergyDifference(
+        targetForceField, holder.simulationBox, target.interpolationGrids, holder.framework, frameworkAtoms,
+        soluteTarget, {});
+    std::optional<RunningEnergy> frameworkHolder = Interactions::computeFrameworkMoleculeEnergyDifference(
+        holder.forceField, holder.simulationBox, holder.interpolationGrids, holder.framework, frameworkAtoms,
+        soluteHolder, {});
+    if (!frameworkTarget.has_value() || !frameworkHolder.has_value()) return std::nullopt;
+    change += frameworkTarget->potentialEnergy() - frameworkHolder->potentialEnergy();
+    change +=
+        Interactions::computeFrameworkMoleculeTailEnergy(targetForceField, holder.simulationBox, frameworkAtoms, atoms)
+            .tail -
+        Interactions::computeFrameworkMoleculeTailEnergy(holder.forceField, holder.simulationBox, frameworkAtoms, atoms)
+            .tail;
+  }
+
+  // Ewald: Fourier, self, net-charge and intramolecular-exclusion terms of the rescaled solute charges
+  // (the Ewald parameters are the same in both replicas: same box, same cut-off)
+  {
+    std::vector<std::complex<double>> eik_x{};
+    std::vector<std::complex<double>> eik_y{};
+    std::vector<std::complex<double>> eik_z{};
+    std::vector<std::complex<double>> eik_xy{};
+    EwaldStructureFactor storedEik = holder.storedEik;
+    EwaldStructureFactor trialEik{};
+    change += Interactions::energyDifferenceEwaldFourier(eik_x, eik_y, eik_z, eik_xy, storedEik, trialEik,
+                                                         holder.forceField, holder.simulationBox, holder.components,
+                                                         soluteTarget, soluteHolder, holder.ewaldMoveNetCharge(),
+                                                         holder.ewaldMoveChargeDerivative(soluteHolder))
+                  .potentialEnergy();
+  }
+
+  // intramolecular energy of the solute molecules with the scaled potentials of either replica
+  std::size_t firstMolecule = 0uz;
+  for (std::size_t i = 0; i < componentId; ++i) firstMolecule += holder.numberOfMoleculesPerComponent[i];
+  std::span<const Molecule> soluteMolecules{&holder.moleculeData[firstMolecule], numberOfSoluteMolecules};
+  change += Interactions::computeIntraMolecularEnergy(targetForceField, holder.simulationBox,
+                                                      target.components[componentId].intraMolecularPotentials,
+                                                      soluteMolecules, atomsTarget)
+                .potentialEnergy() -
+            Interactions::computeIntraMolecularEnergy(holder.forceField, holder.simulationBox,
+                                                      holder.components[componentId].intraMolecularPotentials,
+                                                      soluteMolecules, atoms)
+                .potentialEnergy();
+
+  // The cross-links of the configuration (their table travels with it): their bonded terms are not tempered, but the
+  // pairs they exclude carry the scaled solute pair parameters and charges, so their correction differs between the
+  // two Hamiltonians.
+  if (!holder.crossLinks.empty())
+  {
+    change += Interactions::computeCrossLinkEnergy(targetForceField, holder.simulationBox, target.components,
+                                                   holder.numberOfMoleculesPerComponent, atomsTarget, holder.crossLinks)
+                  .potentialEnergy() -
+              Interactions::computeCrossLinkEnergy(holder.forceField, holder.simulationBox, holder.components,
+                                                   holder.numberOfMoleculesPerComponent, atoms, holder.crossLinks)
+                  .potentialEnergy();
+  }
+
+  return change;
+}
+
+// After a swap the replica holds momenta sampled at the temperature of the partner replica:
+// rescale them to the replica's own temperature and recompute everything the integrator derives
+// from the configuration (gradients, kinetic energies, extended-system energies).
+void rebuildMolecularDynamicsState(System& system, double velocityScaling)
+{
+  Integrators::scaleVelocities(system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(),
+                               system.components, {velocityScaling, velocityScaling}, system.framework,
+                               system.spanOfFrameworkDynamics(), system.spanOfGroupData(),
+                               system.spanOfFrameworkGroupData());
+
+  // the degrees of freedom travelled with the configuration (equal for equal molecule counts, but
+  // the swap also supports differing counts); the chain state of the heat bath is kept
+  if (system.thermostat.has_value())
+  {
+    system.thermostat->refreshDegreesOfFreedom(system.translationalDegreesOfFreedom,
+                                               system.rotationalDegreesOfFreedom,
+                                               system.translationalCenterOfMassConstraint);
+  }
+
+  system.precomputeTotalGradients();
+  Integrators::updateCenterOfMassAndQuaternionGradients(system.moleculeData, system.spanOfMoleculeAtoms(),
+                                                        system.spanOfMoleculeDynamics(), system.components,
+                                                        system.spanOfGroupData(), system.framework,
+                                                        system.spanOfFrameworkDynamics(),
+                                                        system.spanOfFrameworkGroupData());
+  system.runningEnergies.translationalKineticEnergy = Integrators::computeTranslationalKineticEnergy(
+      system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
+      system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(), &system.forceField,
+      system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+  system.runningEnergies.rotationalKineticEnergy =
+      Integrators::computeRotationalKineticEnergy(system.moleculeData, system.components, system.spanOfGroupData(),
+                                                  system.framework, system.spanOfFrameworkGroupData());
+  if (system.thermostat.has_value())
+  {
+    system.runningEnergies.NoseHooverEnergy = system.thermostat->getEnergy();
+  }
+  if (system.thermobarostat.has_value())
+  {
+    // the box travelled with the configuration (no framework): the barostat's volume coordinate and the
+    // molecule-based degrees of freedom it couples to are re-derived from the post-swap state, as the
+    // molecular-dynamics driver does when it (re)starts from a configuration
+    system.thermobarostat->refreshDegreesOfFreedom(
+        barostatTranslationalDegreesOfFreedom(system, system.thermobarostat->coupling),
+        system.translationalCenterOfMassConstraint, system.simulationBox.volume);
+    system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
+  }
+
+  // the conserved (extended-system) energy is discontinuous across a swap: restart the drift
+  // bookkeeping from the post-swap state
+  system.conservedEnergy = system.runningEnergies.conservedEnergy();
+  system.referenceEnergy = system.conservedEnergy;
 }
 
 }  // namespace
 
-std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperingSwap(RandomNumber &random,
-                                                                                       System &systemA, System &systemB)
+namespace
 {
-  std::chrono::steady_clock::time_point time_begin, time_end;
-  Move::Types move = Move::Types::ParallelTempering;
+// the insertions of a flexible molecule draw (or grow) its conformation from the intramolecular Boltzmann
+// distribution, so a replica samples the activity beta f / Z_intra(beta); the swap knows beta f only and the
+// ratio Z_intra(beta_B) / Z_intra(beta_A) per molecule exchanged is missing from its acceptance
+bool hasFlexibleOpenComponent(const System& system)
+{
+  return std::ranges::any_of(system.components, [](const Component& component)
+                             { return component.swappable && !component.rigid && component.atoms.size() > 1uz; });
+}
 
-  // Update swap move counts for both systems
-  systemA.mc_moves_statistics.addTrial(move);
+std::optional<std::string> unsupportedReason(const System& system, bool soluteTempering, bool checkFlexible)
+{
+  if (system.framework.has_value() && system.framework->hasMobileAtoms())
+  {
+    return std::string(
+        "a framework with mobile (flexible) atoms is not supported: the replica-exchange swap "
+        "exchanges the adsorbates only, and a replica would keep its own framework configuration "
+        "with the energies of its partner");
+  }
+  for (const VDWParameters& parameter : system.forceField.data)
+  {
+    if (parameter.type == VDWParameters::Type::FeynmannHibbs)
+    {
+      return std::string(
+          "temperature-dependent pair potentials (Feynman-Hibbs) are not supported: the replicas "
+          "then have different Hamiltonians, and the acceptance rule of the swap would need the "
+          "energy of each configuration under the potential of the other temperature");
+    }
+  }
+  if (std::ranges::any_of(system.components,
+                          [](const Component& component)
+                          {
+                            return component.idealGasRosenbluthWeight.has_value() &&
+                                   component.idealGasRosenbluthWeight.value() != 1.0;
+                          }))
+  {
+    return std::string(
+        "an 'IdealGasRosenbluthWeight' is the intramolecular partition function at one temperature and one "
+        "Hamiltonian: copied to every replica of a temperature or solute-tempering ladder it is wrong at the "
+        "others, and the insertions and the swaps then sample the wrong chemical potentials");
+  }
+  if (checkFlexible && hasFlexibleOpenComponent(system))
+  {
+    return std::string(
+        "an open ensemble with a flexible molecule is not supported: a replica samples the activity beta f over "
+        "the intramolecular partition function at its own temperature, which the swap of configurations with "
+        "different molecule counts does not know");
+  }
+  if (soluteTempering && system.forceField.computePolarization)
+  {
+    return std::string(
+        "solute tempering is not supported together with polarization: the change of the solute "
+        "Hamiltonian at a swap has no polarization term");
+  }
+  return std::nullopt;
+}
+}  // namespace
 
-  // A complete cross-Hamiltonian evaluator is not available here. Reject incompatible
-  // Hamiltonians and topologies before drawing an acceptance variate rather than mixing
-  // partial cross energies with full running energies.
+std::optional<std::string> MC_Moves::parallelTemperingUnsupportedReason(const System& system, bool soluteTempering)
+{
+  return unsupportedReason(system, soluteTempering, true);
+}
+
+std::optional<double> MC_Moves::ParallelTemperingLogAcceptance(const System& systemA, const System& systemB)
+{
+  // the cases the drivers refuse up front (see parallelTemperingUnsupportedReason). A flexible molecule is
+  // refused only across temperatures or Hamiltonians: between two replicas at one temperature and one
+  // Hamiltonian (a pressure ladder) both sample beta f / Z_intra(beta) with the same Z_intra, which cancels.
+  const bool soluteTempering = temperedComponent(systemA, systemB).has_value();
+  const bool checkFlexible = soluteTempering || systemA.beta != systemB.beta;
+  if (unsupportedReason(systemA, soluteTempering, checkFlexible).has_value() ||
+      unsupportedReason(systemB, soluteTempering, checkFlexible).has_value())
+  {
+    return std::nullopt;
+  }
   if (!compatibleMobileTopology(systemA, systemB))
   {
     return std::nullopt;
   }
 
-  // Swapping the configurations X_A <-> X_B between the ensembles (beta_A, f_A) and (beta_B, f_B):
+  // Symmetric exchange of configurations X_A ↔ X_B between ensembles (β_A, f_A) and (β_B, f_B).
+  // For a shared temperature-independent Hamiltonian the energy term is
+  // (β_B − β_A)(U(X_B) − U(X_A)). The activity uses integer molecule counts only: the
+  // fractional molecule is already in U and in the replica-local λ-bias.
   //
-  //     acc = [W_A(X_B) W_B(X_A)] / [W_A(X_A) W_B(X_B)]
-  //
-  // The potential-energy part gives exp[(beta_B - beta_A)(U_B - U_A)]. For open (grand-canonical)
-  // ensembles the weight carries (beta f_i V)^{N_i} per component (exp(beta mu) = beta f Lambda^3;
-  // the thermal wavelengths cancel within each ensemble), contributing
-  //
-  //     prod_i [(beta_A f_A,i) / (beta_B f_B,i)]^{N_B,i - N_A,i}
-  //
-  // with f_X,i = molFraction_i * fugacityCoefficient_X,i * P_X. This is the Yan & de Pablo
-  // hyper-parallel-tempering rule (JCP 111(21), 9509-9516, 1999) written in fugacities. For
-  // isobaric ensembles the boxes travel with the configurations and the PV work contributes
-  // exp[(beta_B P_B - beta_A P_A)(V_B - V_A)].
-  time_begin = std::chrono::steady_clock::now();
+  //     log R = (β_B − β_A)(U_B − U_A)
+  //           + Σ_i (N_B,i − N_A,i) log(a_A,i / a_B,i)
+  //           + (β_B P_B − β_A P_A)(V_B − V_A)          [variable-cell / no-framework only; with the
+  //                                                      anisotropic volume move the constant-stress work]
+  //           + Σ_q [B_A(λ_q(X_B)) − B_A(λ_q(X_A)) + B_B(λ_q(X_A)) − B_B(λ_q(X_B))]
+  //           + B^{TM}_A(X_B) − B^{TM}_A(X_A) + B^{TM}_B(X_A) − B^{TM}_B(X_B)
+  double logR = (systemB.beta - systemA.beta) *
+                (systemB.runningEnergies.potentialEnergy() - systemA.runningEnergies.potentialEnergy());
 
-  double acc = std::exp((systemB.beta - systemA.beta) *
-                        (systemB.runningEnergies.potentialEnergy() - systemA.runningEnergies.potentialEnergy()));
+  // Solute tempering: the replicas hold different Hamiltonians H_A, H_B (lambda ladder). With
+  // Δ_A(X_B) = E_A(X_B) − E_B(X_B) the energy change of configuration X_B under the Hamiltonian of A,
+  //
+  //     log R = β_A [E_A(X_A) − E_A(X_B)] + β_B [E_B(X_B) − E_B(X_A)]
+  //           = (β_B − β_A)(U_B − U_A) − β_A Δ_A(X_B) − β_B Δ_B(X_A)
+  //
+  // which reduces to the shared-Hamiltonian term above when the lambdas are equal.
+  if (systemA.soluteTemperingLambda != systemB.soluteTemperingLambda)
+  {
+    const std::optional<double> changeAOfB = soluteHamiltonianChange(systemB, systemA);
+    const std::optional<double> changeBOfA = soluteHamiltonianChange(systemA, systemB);
+    if (!changeAOfB.has_value() || !changeBOfA.has_value()) return std::nullopt;
+    logR -= systemA.beta * changeAOfB.value() + systemB.beta * changeBOfA.value();
+  }
 
   for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
   {
     const std::ptrdiff_t moleculeDifference =
         static_cast<std::ptrdiff_t>(systemB.numberOfIntegerMoleculesPerComponent[componentId]) -
         static_cast<std::ptrdiff_t>(systemA.numberOfIntegerMoleculesPerComponent[componentId]);
-    if (moleculeDifference != 0)
+    if (moleculeDifference == 0) continue;
+
+    const Component& componentA = systemA.components[componentId];
+    const Component& componentB = systemB.components[componentId];
+    const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) * systemA.pressure;
+    const double fugacityB = componentB.molFraction * componentB.fugacityCoefficient.value_or(1.0) * systemB.pressure;
+    // the activity the insertions sample: beta f over the ideal-gas Rosenbluth weight <W_IG>(beta) of the
+    // component (its intramolecular partition function), with which the insertions and deletions normalise
+    const double activityA = systemA.beta * fugacityA / componentA.idealGasRosenbluthWeight.value_or(1.0);
+    const double activityB = systemB.beta * fugacityB / componentB.idealGasRosenbluthWeight.value_or(1.0);
+    if (!(activityA > 0.0) || !(activityB > 0.0))
     {
-      const Component &componentA = systemA.components[componentId];
-      const Component &componentB = systemB.components[componentId];
-      const double fugacityA = componentA.molFraction * componentA.fugacityCoefficient.value_or(1.0) * systemA.pressure;
-      const double fugacityB = componentB.molFraction * componentB.fugacityCoefficient.value_or(1.0) * systemB.pressure;
-      acc *= std::pow((systemA.beta * fugacityA) / (systemB.beta * fugacityB),
-                      static_cast<double>(moleculeDifference));
+      return std::nullopt;
     }
+    logR += static_cast<double>(moleculeDifference) * (std::log(activityA) - std::log(activityB));
   }
 
-  // the simulation boxes are exchanged along with the configurations when there is no framework
+  // Volume travels with the configuration only when there is no framework. The PV term
+  // belongs to an isobaric ensemble; a fixed-framework μVT box keeps its cell.
+  // A replica with the anisotropic volume move samples the constant-stress enthalpy of that move,
+  // p V + V_0 sum_a (p_aa - p) (L_a / L_a^0 - 1) with p the mean of its pressure tensor and its own reference cell
+  // ('MC_Moves::anisotropicPressureWork'): the deviatoric part is a function of the box as well and changes when
+  // the boxes are exchanged. With p (V_B - V_A) alone the exchange broke the balance under a non-hydrostatic
+  // tensor, also on a pure temperature ladder at one tensor (the works of the two replicas then differ by the
+  // factor beta). For a hydrostatic tensor the work is p (V_new - V_old).
   if (!systemA.framework.has_value())
   {
-    acc *= std::exp((systemB.beta * systemB.pressure - systemA.beta * systemA.pressure) *
-                    (systemB.simulationBox.volume - systemA.simulationBox.volume));
+    auto pressureWork = [](const System& system, const SimulationBox& oldBox, const SimulationBox& newBox)
+    {
+      return system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0
+                 ? MC_Moves::anisotropicPressureWork(system, oldBox, newBox)
+                 : system.pressure * (newBox.volume - oldBox.volume);
+    };
+    logR -= systemA.beta * pressureWork(systemA, systemA.simulationBox, systemB.simulationBox) +
+            systemB.beta * pressureWork(systemB, systemB.simulationBox, systemA.simulationBox);
   }
 
-  time_end = std::chrono::steady_clock::now();
-  systemA.mc_moves_cputime[move][Move::Timing::Fugacity] += (time_end - time_begin);
+  for (std::size_t componentId = 0; componentId < systemA.components.size(); ++componentId)
+  {
+    const Component& componentA = systemA.components[componentId];
+    const Component& componentB = systemB.components[componentId];
+    if (!componentA.hasFractionalMolecule) continue;
+    const std::size_t binA = componentA.lambdaGC.currentBin;
+    const std::size_t binB = componentB.lambdaGC.currentBin;
+    // on an (N, lambda) chain the transition matrix owns the lambda of the tracked component (its bias is in the
+    // TMMC term above) and the single-box CFCMC swap does not apply the histogram's own bias
+    auto lambdaBias = [&](const System& system, const Component& component, std::size_t bin)
+    {
+      return (system.tmmcTracks(componentId) && system.tmmc.lambdaChain()) ? 0.0 : component.lambdaGC.biasFactor[bin];
+    };
+    logR += lambdaBias(systemA, componentA, binB) - lambdaBias(systemA, componentA, binA) +
+            lambdaBias(systemB, componentB, binA) - lambdaBias(systemB, componentB, binB);
+  }
 
-  // Update constructed move counts for both systems
+  const std::optional<double> tmmcA = tmmcLogBiasChange(systemA, systemA, systemB);
+  const std::optional<double> tmmcB = tmmcLogBiasChange(systemB, systemB, systemA);
+  if (!tmmcA.has_value() || !tmmcB.has_value())
+  {
+    return std::nullopt;
+  }
+  logR += *tmmcA + *tmmcB;
+
+  return logR;
+}
+
+std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperingSwap(RandomNumber &random,
+                                                                                       System &systemA, System &systemB)
+{
+  Move::Types move = Move::Types::ParallelTempering;
+
+  // A system is not exchanged with itself: the drivers that advance each system on its own lane hand the move
+  // the one system twice, and the exchange of a configuration with itself duplicated its molecules.
+  if (&systemA == &systemB)
+  {
+    return std::nullopt;
+  }
+
+  systemA.mc_moves_statistics.addTrial(move);
+
+  const std::optional<double> logAcceptance =
+      timed(systemA, move, Move::Timing::Fugacity, [&] { return ParallelTemperingLogAcceptance(systemA, systemB); });
+
+  if (!logAcceptance.has_value())
+  {
+    return std::nullopt;
+  }
+
   systemA.mc_moves_statistics.addConstructed(move);
 
-  // Apply acceptance/rejection rule
-  if (random.uniform() < acc)
+  const double logUniform = std::log(std::max(random.uniform(), std::numeric_limits<double>::min()));
+  if (logUniform < *logAcceptance)
   {
-    // Update accepted move counts for both systems
     systemA.mc_moves_statistics.addAccepted(move);
 
-    // Swap configuration-owned state. Thermodynamic state, force fields, move controls,
-    // accumulated statistics, and property samplers remain attached to their replicas.
-    swapMobileTail(systemA.atomData, systemA.numberOfFrameworkAtoms, systemB.atomData, systemB.numberOfFrameworkAtoms);
-    swapMobileTail(systemA.atomDynamics, systemA.numberOfFrameworkAtoms, systemB.atomDynamics,
-                   systemB.numberOfFrameworkAtoms);
-    std::swap(systemA.moleculeData, systemB.moleculeData);
-    if (!systemA.framework.has_value())
-    {
-      std::swap(systemA.simulationBox, systemB.simulationBox);
-    }
-    std::swap(systemA.numberOfMoleculesPerComponent, systemB.numberOfMoleculesPerComponent);
-    std::swap(systemA.numberOfIntegerMoleculesPerComponent, systemB.numberOfIntegerMoleculesPerComponent);
-    swapMobileTail(systemA.electricPotential, systemA.numberOfFrameworkAtoms, systemB.electricPotential,
-                   systemB.numberOfFrameworkAtoms);
-    swapMobileTail(systemA.electricField, systemA.numberOfFrameworkAtoms, systemB.electricField,
-                   systemB.numberOfFrameworkAtoms);
-    swapMobileTail(systemA.electricFieldNew, systemA.numberOfFrameworkAtoms, systemB.electricFieldNew,
-                   systemB.numberOfFrameworkAtoms);
-    std::swap(systemA.netChargeAdsorbates, systemB.netChargeAdsorbates);
-    std::swap(systemA.netChargePerComponent, systemB.netChargePerComponent);
-    std::swap(systemA.translationalCenterOfMassConstraint, systemB.translationalCenterOfMassConstraint);
-    std::swap(systemA.translationalDegreesOfFreedom, systemB.translationalDegreesOfFreedom);
-    std::swap(systemA.rotationalDegreesOfFreedom, systemB.rotationalDegreesOfFreedom);
+    // Swap configuration-owned state. Thermodynamic state, force fields, learned λ/TMMC
+    // biases, move controls, accumulated statistics, and property samplers stay put.
+    systemA.exchangeConfiguration(systemB);
 
-    rebuildConfigurationDerivedState(systemA);
-    rebuildConfigurationDerivedState(systemB);
+    // the atoms travelled with their charges; with solute tempering the charges belong to the Hamiltonian
+    // of the replica (lambda), so the solute charges are rescaled to the receiving replica
+    if (systemA.soluteTemperingLambda != systemB.soluteTemperingLambda)
+    {
+      // a replica that was never scaled is the lambda = 1 member of the ladder: record the component
+      if (!systemA.soluteTemperingComponent.has_value()) systemA.soluteTemperingComponent = systemB.soluteTemperingComponent;
+      if (!systemB.soluteTemperingComponent.has_value()) systemB.soluteTemperingComponent = systemA.soluteTemperingComponent;
+      systemA.rescaleSoluteCharges(std::sqrt(systemA.soluteTemperingLambda / systemB.soluteTemperingLambda));
+      systemB.rescaleSoluteCharges(std::sqrt(systemB.soluteTemperingLambda / systemA.soluteTemperingLambda));
+    }
+    systemA.rebuildConfigurationDerivedState();
+    systemB.rebuildConfigurationDerivedState();
 
     return std::make_pair(systemA.runningEnergies, systemB.runningEnergies);
   }
 
   return std::nullopt;
+}
+
+std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::ParallelTemperingSwapMolecularDynamics(
+    RandomNumber &random, System &systemA, System &systemB)
+{
+  const double temperatureA = systemA.temperature;
+  const double temperatureB = systemB.temperature;
+
+  // the configurational acceptance rule is the same as for Monte Carlo: with the momenta rescaled
+  // below, the kinetic parts of the Boltzmann factors cancel exactly
+  if (!ParallelTemperingSwap(random, systemA, systemB).has_value())
+  {
+    return std::nullopt;
+  }
+
+  // replica A now holds the momenta generated at T_B (and vice versa)
+  rebuildMolecularDynamicsState(systemA, std::sqrt(temperatureA / temperatureB));
+  rebuildMolecularDynamicsState(systemB, std::sqrt(temperatureB / temperatureA));
+
+  return std::make_pair(systemA.runningEnergies, systemB.runningEnergies);
 }

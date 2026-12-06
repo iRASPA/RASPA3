@@ -11,14 +11,11 @@ import system;
 import molecule;
 import atom;
 import cbmc;
-import cbmc_chain_data;
-import cbmc_interactions;
 import energy_status;
 import energy_status_inter;
 import property_lambda_probability_histogram;
 import property_widom;
 import averages;
-import running_energy;
 import forcefield;
 import component;
 import simulationbox;
@@ -27,12 +24,20 @@ import interactions_intermolecular;
 import interactions_ewald;
 import interactions_external_field;
 import mc_moves_move_types;
+import mc_moves_cputime;
+import mc_moves_acceptance;
+import mc_moves_gibbs_swap_serial_common;
 
 // All systems have a fractional molecule, only one of these is 'active', the others are switched off with 'lambda=0'.
-// Serial CFCMC: at most one simulation box has containsTheFractionalMolecule==true; systemA must be that box.
-// Integer insertions and deletions use CBMC grow and retrace.
+// Serial CFCMC: for each component at most one simulation box has 'containsTheFractionalMolecule(component)';
+// systemA must be that box for the selected component. The fractional molecules of the other components are not
+// touched by the move, in whichever box they are.
+// The interchange retraces the fractional molecule and grows a new integer molecule in the active box, and retraces
+// an integer molecule and grows a new fractional molecule in the other box; the shuffle retraces the fractional
+// molecule in the active box and grows it in the other box. Every CBMC operation has its mirror image in the reverse
+// move, so the acceptance rules are ratios of Rosenbluth weights.
 
-using GibbsSwapFractionalSnapshot = std::vector<std::pair<std::pair<std::size_t, std::size_t>, std::vector<Atom>>>;
+using namespace MC_Moves::GibbsSwapSerialCommon;
 
 class DualTMMCTrial
 {
@@ -41,35 +46,47 @@ class DualTMMCTrial
       : systemA_(systemA),
         systemB_(systemB),
         oldNA_(systemA.numberOfIntegerMoleculesPerComponent[selectedComponent]),
-        oldNB_(systemB.numberOfIntegerMoleculesPerComponent[selectedComponent])
+        oldNB_(systemB.numberOfIntegerMoleculesPerComponent[selectedComponent]),
+        selectedComponent_(selectedComponent)
   {
   }
 
+  // A transfer attempt that exits before its acceptance probability is known (overlap, empty box) is a
+  // rejected transfer for both boxes. The lambda-change and reinsertion sub-moves leave N unchanged in both
+  // boxes and record nothing (see the collection-matrix policy in mc_moves.cpp).
   ~DualTMMCTrial()
   {
-    if (!recorded_)
+    if (transferAttempted_ && !recorded_)
     {
-      systemA_.tmmc.updateMatrix(double3(0.0, 1.0, 0.0), oldNA_);
-      systemB_.tmmc.updateMatrix(double3(0.0, 1.0, 0.0), oldNB_);
+      if (systemA_.tmmcTracksIntegerSwap(selectedComponent_))
+        systemA_.tmmc.updateMatrix(double3(0.0, 1.0, 0.0), oldNA_);
+      if (systemB_.tmmcTracksIntegerSwap(selectedComponent_))
+        systemB_.tmmc.updateMatrix(double3(0.0, 1.0, 0.0), oldNB_);
     }
   }
 
+  void beginTransfer() { transferAttempted_ = true; }
+
   bool transferIsInBounds() const
   {
-    return (!systemA_.tmmc.doTMMC || !systemA_.tmmc.rejectOutOfBound || oldNA_ < systemA_.tmmc.maxMacrostate) &&
-           (!systemB_.tmmc.doTMMC || !systemB_.tmmc.rejectOutOfBound ||
+    return (!systemA_.tmmcTracksIntegerSwap(selectedComponent_) || !systemA_.tmmc.rejectOutOfBound ||
+            oldNA_ < systemA_.tmmc.maxMacrostate) &&
+           (!systemB_.tmmcTracksIntegerSwap(selectedComponent_) || !systemB_.tmmc.rejectOutOfBound ||
             (oldNB_ > 0 && oldNB_ - 1 >= systemB_.tmmc.minMacrostate));
   }
 
+  // one box carries the bias of the shared Gibbs macrostate (System::gibbsTransferTMMCBiasFactor)
   double biasFactor() const
   {
-    return systemA_.tmmc.biasFactor(oldNA_ + 1, oldNA_) * systemB_.tmmc.biasFactor(oldNB_ - 1, oldNB_);
+    return System::gibbsTransferTMMCBiasFactor(systemA_, systemB_, selectedComponent_, oldNA_, oldNB_);
   }
 
   void recordTransfer(double physicalAcceptance)
   {
-    systemA_.tmmc.updateMatrix(double3(0.0, 1.0 - physicalAcceptance, physicalAcceptance), oldNA_);
-    systemB_.tmmc.updateMatrix(double3(physicalAcceptance, 1.0 - physicalAcceptance, 0.0), oldNB_);
+    if (systemA_.tmmcTracksIntegerSwap(selectedComponent_))
+      systemA_.tmmc.updateMatrix(double3(0.0, 1.0 - physicalAcceptance, physicalAcceptance), oldNA_);
+    if (systemB_.tmmcTracksIntegerSwap(selectedComponent_))
+      systemB_.tmmc.updateMatrix(double3(physicalAcceptance, 1.0 - physicalAcceptance, 0.0), oldNB_);
     recorded_ = true;
   }
 
@@ -78,230 +95,25 @@ class DualTMMCTrial
   System& systemB_;
   std::size_t oldNA_;
   std::size_t oldNB_;
+  std::size_t selectedComponent_;
+  bool transferAttempted_{false};
   bool recorded_{false};
 };
-
-GibbsSwapFractionalSnapshot saveGibbsSwapFractionalMolecules(const System& system)
-{
-  GibbsSwapFractionalSnapshot snapshot;
-  for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
-  {
-    if (system.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId] == 0)
-    {
-      continue;
-    }
-    const std::size_t index = system.indexOfFractionalMoleculeForMove(Move::Types::GibbsSwapCBCFCMC, componentId);
-    std::span<const Atom> fractionalMolecule = system.spanOfMolecule(componentId, index);
-    snapshot.emplace_back(std::make_pair(componentId, index),
-                          std::vector<Atom>(fractionalMolecule.begin(), fractionalMolecule.end()));
-  }
-  return snapshot;
-}
-
-void restoreGibbsSwapFractionalMolecules(System& system, const GibbsSwapFractionalSnapshot& snapshot)
-{
-  for (const auto& [indices, moleculeAtoms] : snapshot)
-  {
-    const auto& [componentId, index] = indices;
-    std::span<Atom> fractionalMolecule = system.spanOfMolecule(componentId, index);
-    std::copy(moleculeAtoms.begin(), moleculeAtoms.end(), fractionalMolecule.begin());
-  }
-}
-
-// Brick-CFCMC-style aggregated tail-correction difference. The effective type counts are threaded across the
-// sequential sub-steps of the move: each call returns the difference for its (newAtoms, oldAtoms) change and then
-// advances the running counts so the next sub-step sees the updated background.
-static RunningEnergy computeTailEnergyDifference(
-    System& system, std::vector<double>& tailEffectiveCounts,
-    std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts, std::span<const Atom> newAtoms,
-    std::span<const Atom> oldAtoms)
-{
-  RunningEnergy result =
-      Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
-          system.forceField, system.simulationBox, tailEffectiveCounts, tailGroupCounts, newAtoms, oldAtoms) +
-      Interactions::computeFrameworkMoleculeTailEnergyDifference(system.forceField, system.simulationBox,
-                                                                system.spanOfFrameworkAtoms(), newAtoms, oldAtoms);
-  Interactions::updateEffectiveTypeCounts(tailEffectiveCounts, tailGroupCounts, newAtoms, oldAtoms);
-  return result;
-}
-
-std::optional<RunningEnergy> computeGibbsSwapFractionalMoleculesEnergyDifference(
-    System& system, std::vector<double>& tailEffectiveCounts,
-    std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts,
-    std::span<const Atom> newAtomsCombined, std::span<const Atom> oldAtomsCombined) noexcept
-{
-  std::optional<RunningEnergy> frameworkDifference = Interactions::computeFrameworkMoleculeEnergyDifference(
-      system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-      system.spanOfFrameworkAtoms(), newAtomsCombined, oldAtomsCombined);
-  if (!frameworkDifference.has_value())
-  {
-    return std::nullopt;
-  }
-
-  std::optional<RunningEnergy> moleculeDifference = Interactions::computeInterMolecularEnergyDifference(
-      system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), newAtomsCombined, oldAtomsCombined);
-  if (!moleculeDifference.has_value())
-  {
-    return std::nullopt;
-  }
-
-  RunningEnergy ewaldDifference = Interactions::energyDifferenceEwaldFourier(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, newAtomsCombined, oldAtomsCombined, system.netCharge);
-
-  RunningEnergy tailDifference =
-      computeTailEnergyDifference(system, tailEffectiveCounts, tailGroupCounts, newAtomsCombined, oldAtomsCombined);
-
-  return frameworkDifference.value() + moleculeDifference.value() + ewaldDifference + tailDifference;
-}
-
-std::optional<RunningEnergy> computeSerialFlagSwapFractionalEnergyDifference(
-    System& system, std::vector<double>& tailEffectiveCounts,
-    std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts,
-    const GibbsSwapFractionalSnapshot& beforeSnapshot, std::size_t selectedComponent, bool systemBecomesActive,
-    double selectedActiveLambda, const System& lambdaSourceSystem) noexcept
-{
-  std::vector<Atom> oldAtomsCombined;
-  for (const auto& [indices, moleculeAtoms] : beforeSnapshot)
-  {
-    (void)indices;
-    oldAtomsCombined.insert(oldAtomsCombined.end(), moleculeAtoms.begin(), moleculeAtoms.end());
-  }
-
-  // trial state: all fractional molecules take the scaling of the target activity state
-  std::vector<Atom> newAtomsCombined;
-  for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
-  {
-    if (system.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId] == 0)
-    {
-      continue;
-    }
-
-    const std::size_t indexFractionalMolecule =
-        system.indexOfFractionalMoleculeForMove(Move::Types::GibbsSwapCBCFCMC, componentId);
-    std::span<const Atom> fractionalMolecule = system.spanOfMolecule(componentId, indexFractionalMolecule);
-    for (Atom atom : fractionalMolecule)
-    {
-      if (systemBecomesActive)
-      {
-        const double lambda = (componentId == selectedComponent)
-                                  ? selectedActiveLambda
-                                  : lambdaSourceSystem.components[componentId].lambdaGC.lambdaValue();
-        atom.setScalingToFractional(lambda, system.components[componentId].lambdaGC.dUdlambdaGroupId);
-      }
-      else
-      {
-        // inactive fractional molecules must not contribute dUdlambda
-        atom.setScalingToInactiveFractional();
-      }
-      newAtomsCombined.push_back(atom);
-    }
-  }
-
-  return computeGibbsSwapFractionalMoleculesEnergyDifference(system, tailEffectiveCounts, tailGroupCounts,
-                                                             newAtomsCombined, oldAtomsCombined);
-}
-
-std::optional<RunningEnergy> computeSerialFlagSwapOtherComponentsEnergyDifference(
-    System& system, std::vector<double>& tailEffectiveCounts,
-    std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& tailGroupCounts,
-    const GibbsSwapFractionalSnapshot& beforeSnapshot, std::size_t selectedComponent, bool systemBecomesActive,
-    const System& lambdaSourceSystem) noexcept
-{
-  std::vector<Atom> oldAtomsCombined;
-  std::vector<Atom> newAtomsCombined;
-
-  for (const auto& [indices, moleculeAtoms] : beforeSnapshot)
-  {
-    const auto& [componentId, index] = indices;
-    (void)index;
-    if (componentId == selectedComponent)
-    {
-      continue;
-    }
-    oldAtomsCombined.insert(oldAtomsCombined.end(), moleculeAtoms.begin(), moleculeAtoms.end());
-
-    std::span<const Atom> fractionalMolecule = system.spanOfMolecule(componentId, index);
-    for (Atom atom : fractionalMolecule)
-    {
-      if (systemBecomesActive)
-      {
-        const double lambda = lambdaSourceSystem.components[componentId].lambdaGC.lambdaValue();
-        atom.setScalingToFractional(lambda, system.components[componentId].lambdaGC.dUdlambdaGroupId);
-      }
-      else
-      {
-        // inactive fractional molecules must not contribute dUdlambda
-        atom.setScalingToInactiveFractional();
-      }
-      newAtomsCombined.push_back(atom);
-    }
-  }
-
-  if (oldAtomsCombined.empty())
-  {
-    return RunningEnergy{};
-  }
-
-  return computeGibbsSwapFractionalMoleculesEnergyDifference(system, tailEffectiveCounts, tailGroupCounts,
-                                                             newAtomsCombined, oldAtomsCombined);
-}
-
-void applySerialGibbsFlagSwapScaling(System& system, std::size_t selectedComponent, bool systemBecomesActive,
-                                     double selectedActiveLambda, const System& lambdaSourceSystem)
-{
-  for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
-  {
-    if (system.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId] == 0)
-    {
-      continue;
-    }
-
-    const std::size_t indexFractionalMolecule =
-        system.indexOfFractionalMoleculeForMove(Move::Types::GibbsSwapCBCFCMC, componentId);
-    std::span<Atom> fractionalMolecule = system.spanOfMolecule(componentId, indexFractionalMolecule);
-    for (Atom& atom : fractionalMolecule)
-    {
-      if (systemBecomesActive)
-      {
-        const double lambda = (componentId == selectedComponent)
-                                  ? selectedActiveLambda
-                                  : lambdaSourceSystem.components[componentId].lambdaGC.lambdaValue();
-        atom.setScalingToFractional(lambda, system.components[componentId].lambdaGC.dUdlambdaGroupId);
-      }
-      else
-      {
-        // inactive fractional molecules must not contribute dUdlambda
-        atom.setScalingToInactiveFractional();
-      }
-    }
-  }
-}
-
-void syncOtherComponentLambdaBins(System& systemBecomingInactive, System& systemBecomingActive,
-                                  std::size_t selectedComponent)
-{
-  for (std::size_t componentId = 0; componentId < systemBecomingInactive.components.size(); ++componentId)
-  {
-    if (componentId == selectedComponent ||
-        systemBecomingInactive.numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId] == 0)
-    {
-      continue;
-    }
-
-    systemBecomingActive.components[componentId].lambdaGC.setCurrentBin(
-        systemBecomingInactive.components[componentId].lambdaGC.currentBin);
-  }
-}
 
 std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_CBCFCMC(
     RandomNumber& random, System& systemA, System& systemB, std::size_t selectedComponent,
     [[maybe_unused]] std::size_t& fractionalMoleculeSystem)
 {
-  std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::GibbsSwapCBCFCMC;
   Component& componentA = systemA.components[selectedComponent];
   Component& componentB = systemB.components[selectedComponent];
+  // Not a step of a transition matrix, at any number of lambda bins (the input reader refuses the mix up front;
+  // System::serialGibbsCFCMCFitsTMMC): the box that holds the fractional molecule is a coordinate of the walk the
+  // matrix does not see.
+  if (!systemA.serialGibbsCFCMCFitsTMMC(selectedComponent) || !systemB.serialGibbsCFCMCFitsTMMC(selectedComponent))
+  {
+    return std::nullopt;
+  }
   DualTMMCTrial tmmcTrial(systemA, systemB, selectedComponent);
 
   PropertyLambdaProbabilityHistogram& lambdaA = componentA.lambdaGC;
@@ -315,30 +127,25 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
 
   double switchValue = random.uniform();
 
-  // Determine cutoff distances based on whether dual cutoff is used (only used for the CBMC grow/retrace).
-  double cutOffFrameworkVDWA =
-      systemA.forceField.useDualCutOff ? systemA.forceField.dualCutOff : systemA.forceField.cutOffFrameworkVDW;
-  double cutOffMoleculeVDWA =
-      systemA.forceField.useDualCutOff ? systemA.forceField.dualCutOff : systemA.forceField.cutOffMoleculeVDW;
-  double cutOffCoulombA =
-      systemA.forceField.useDualCutOff ? systemA.forceField.dualCutOff : systemA.forceField.cutOffCoulomb;
-  double cutOffFrameworkVDWB =
-      systemB.forceField.useDualCutOff ? systemB.forceField.dualCutOff : systemB.forceField.cutOffFrameworkVDW;
-  double cutOffMoleculeVDWB =
-      systemB.forceField.useDualCutOff ? systemB.forceField.dualCutOff : systemB.forceField.cutOffMoleculeVDW;
-  double cutOffCoulombB =
-      systemB.forceField.useDualCutOff ? systemB.forceField.dualCutOff : systemB.forceField.cutOffCoulomb;
-
-  if (!systemA.containsTheFractionalMolecule || systemB.containsTheFractionalMolecule)
+  if (!systemA.containsTheFractionalMolecule(selectedComponent) ||
+      systemB.containsTheFractionalMolecule(selectedComponent))
   {
     return std::nullopt;
   }
 
   if (switchValue < 0.25)
   {
-    // Lambda interchange: fractional molecule exchange between boxes with CBMC grow (A) and retrace (B).
+    // Lambda interchange: the fractional molecule of A becomes an integer molecule and an integer molecule of B
+    // becomes the fractional molecule, both through CBMC. In A the fractional molecule is retraced at lambda and a
+    // new integer molecule is grown; in B a randomly selected integer molecule is retraced and a new fractional
+    // molecule is grown at the same lambda. The reverse move (with the roles of the boxes exchanged) regenerates
+    // the original configuration, so the acceptance rule is the ratio of the four Rosenbluth weights times the
+    // Boltzmann factor of the terms CBMC does not see (Ewald, tail). Every grow and
+    // retrace is evaluated against the same background as the matching operation of the reverse move (the integer
+    // molecules and the fractional molecules of the other components, which the move leaves as they are).
 
     componentA.mc_moves_statistics.addTrial(move, 0);
+    tmmcTrial.beginTransfer();
 
     if (systemB.numberOfIntegerMoleculesPerComponent[selectedComponent] == 0) return std::nullopt;
 
@@ -351,8 +158,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
 
     const std::vector<Atom> oldFractionalMoleculeA(fractionalMoleculeA.begin(), fractionalMoleculeA.end());
     const std::vector<Atom> oldFractionalMoleculeB(fractionalMoleculeB.begin(), fractionalMoleculeB.end());
-    const GibbsSwapFractionalSnapshot snapshotA = saveGibbsSwapFractionalMolecules(systemA);
-    const GibbsSwapFractionalSnapshot snapshotB = saveGibbsSwapFractionalMolecules(systemB);
+    const FractionalSnapshot snapshotA = saveFractionalMolecules(systemA, selectedComponent);
+    const FractionalSnapshot snapshotB = saveFractionalMolecules(systemB, selectedComponent);
 
     // Snapshot effective tail-correction counts for both systems; threaded through the sequential sub-steps.
     std::vector<double> tailEffA = systemA.effectiveNumberOfPseudoAtomsVDW;
@@ -361,304 +168,287 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     std::vector<double> tailEffB = systemB.effectiveNumberOfPseudoAtomsVDW;
     std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> tailGroupB =
         systemB.fractionalPseudoAtomCountsPerGroup;
+    // Coulomb-scaled net charge of each box, threaded across the chained Ewald sub-steps like the tail counts.
+    double netChargeA = systemA.ewaldMoveNetCharge();
+    double netChargeB = systemB.ewaldMoveNetCharge();
 
-    // System A: copy inactive fractional molecule from B into the active fractional slot
+    // System A, step 1: Ewald and tail contributions of removing the fractional molecule at lambda (the first Ewald
+    // sub-step of the move in A: storedEik -> trialEik). Its short-range and intra-molecular energies come from the
+    // CBMC retrace below.
+    RunningEnergy EwaldFourierDifferenceRetraceA =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeEwald,
+              [&]
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    systemA.eik_x, systemA.eik_y, systemA.eik_z, systemA.eik_xy, systemA.storedEik, systemA.trialEik,
+                    systemA.forceField, systemA.simulationBox, systemA.components, {}, oldFractionalMoleculeA,
+                    netChargeA, systemA.ewaldMoveChargeDerivative(oldFractionalMoleculeA));
+              });
+    if (!systemA.forceField.omitInterInteractions)
+      netChargeA += Interactions::scaledNetChargeDifference({}, oldFractionalMoleculeA);
+
+    RunningEnergy tailEnergyDifferenceRetraceA =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeTail,
+              [&] { return computeTailEnergyDifference(systemA, tailEffA, tailGroupA, {}, oldFractionalMoleculeA); });
+
+    // System A, step 3: the fractional slot takes the inactive placeholder of B, with
+    // the inactive scaling in memory, and the old fractional molecule is retraced at lambda against that background
+    // (its own slot is excluded by molecule id).
     std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeA.begin());
     for (Atom& atom : fractionalMoleculeA)
     {
+      atom.isFractional = true;
       atom.moleculeId =
           static_cast<std::uint32_t>(systemA.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeA));
     }
+    applyFlagSwapScaling(systemA, selectedComponent, false, oldLambda);
 
-    RunningEnergy intraFractionalDifferenceA =
-        componentA.intraMolecularPotentials.computeInternalEnergies(fractionalMoleculeA) -
-        componentA.intraMolecularPotentials.computeInternalEnergies(oldFractionalMoleculeA);
+    // Intra-molecular bookkeeping (zero for rigid molecules): the placeholder conformation of B enters A; the old
+    // fractional conformation leaves A through the retrace energies. Not part of the acceptance rule.
+    RunningEnergy intraEnergyPlaceholderA = componentA.intraMolecularPotentials.computeInternalEnergies(
+        systemA.forceField, systemA.simulationBox, fractionalMoleculeA);
 
-    RunningEnergy energyDifferenceA = intraFractionalDifferenceA;
+    const CBMC::GrowContext retraceContextA = systemA.makeGrowContext();
+    CBMC::RetraceResult retraceDataA =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeNonEwald,
+              [&] { return CBMC::retraceMolecule(random, retraceContextA, componentA, oldFractionalMoleculeA); });
 
-    // Combined flag-swap energy for all fractional molecules in A (selected: new position + off; others: off),
-    // computed and applied to memory before the grow so the grow sees the post-flag-swap background.
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<RunningEnergy> flagSwapFractionalDifferenceA = computeSerialFlagSwapFractionalEnergyDifference(
-        systemA, tailEffA, tailGroupA, snapshotA, selectedComponent, false, oldLambda, systemA);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
-    if (!flagSwapFractionalDifferenceA.has_value())
-    {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      return std::nullopt;
-    }
-    energyDifferenceA += flagSwapFractionalDifferenceA.value();
-
-    applySerialGibbsFlagSwapScaling(systemA, selectedComponent, false, oldLambda, systemA);
-
-    // System A: CBMC grow a new integer molecule
+    // System A, step 4: CBMC grow a new integer molecule against the same background.
     // Trial global molecule id (unique, not yet in the system); insertMolecule assigns the final id.
     std::size_t newMoleculeIndex = systemA.numberOfMolecules();
-    const CBMC::GrowContext growContextA{systemA.hasExternalField, systemA.forceField, systemA.simulationBox,
-                                         systemA.interpolationGrids, systemA.externalFieldInterpolationGrid,
-                                         systemA.framework, systemA.spanOfFrameworkAtoms(),
-                                         systemA.spanOfMoleculeAtoms(), systemA.beta, cutOffFrameworkVDWA,
-                                         cutOffMoleculeVDWA, cutOffCoulombA};
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<ChainGrowData> growData = CBMC::growMoleculeSwapInsertion(
-        random, growContextA, componentA, selectedComponent, newMoleculeIndex, 1.0, false, false);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
+    const CBMC::GrowContext growContextA = systemA.makeGrowContext();
+    std::optional<CBMC::GrowResult> growDataA =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeNonEwald,
+              [&]
+              {
+                return CBMC::growNewMolecule(random, growContextA, componentA,
+                                             {.componentId = selectedComponent, .moleculeId = newMoleculeIndex});
+              });
 
-    if (!growData)
+    if (!growDataA)
     {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
+      restoreFractionalMolecules(systemA, snapshotA);
       return std::nullopt;
     }
 
-    if (systemA.insideBlockedPockets(componentA, growData->atoms))
-    {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      return std::nullopt;
-    }
+    RunningEnergy EwaldFourierDifferenceGrowA =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeEwald,
+              [&]
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    systemA.eik_x, systemA.eik_y, systemA.eik_z, systemA.eik_xy, systemA.trialEik, systemA.trialEik,
+                    systemA.forceField, systemA.simulationBox, systemA.components,
+                    std::span(growDataA->atoms.begin(), growDataA->atoms.end()), {}, netChargeA,
+                    systemA.ewaldMoveChargeDerivative({}));
+              });
+    if (!systemA.forceField.omitInterInteractions)
+      netChargeA += Interactions::scaledNetChargeDifference(growDataA->atoms, {});
 
-    if (systemA.forceField.useDualCutOff)
-    {
-      // Dual cut-off scheme: correct the grown configuration from the inner cut-off to the full
-      // cut-offs, so that Rosenbluth weight and energies behave as if grown at the full cut-offs.
-      std::optional<RunningEnergy> correctionNew =
-          CBMC::computeDualCutOffCorrection(growContextA, componentA, growData->atoms);
-      if (!correctionNew.has_value())
-      {
-        restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-        return std::nullopt;
-      }
+    RunningEnergy tailEnergyDifferenceGrowA =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeTail,
+              [&]
+              {
+                return computeTailEnergyDifference(systemA, tailEffA, tailGroupA,
+                                                   std::span(growDataA->atoms.begin(), growDataA->atoms.end()), {});
+              });
 
-      growData->energies += correctionNew.value();
-      growData->RosenbluthWeight *= std::exp(-systemA.beta * correctionNew->potentialEnergy());
-    }
+    // Terms of A that enter the acceptance rule explicitly (everything the retrace and the grow do not see).
+    RunningEnergy unbiasedDifferenceA = EwaldFourierDifferenceRetraceA + tailEnergyDifferenceRetraceA + EwaldFourierDifferenceGrowA +
+                                        tailEnergyDifferenceGrowA;
 
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy EwaldFourierDifferenceGrowA = Interactions::energyDifferenceEwaldFourier(
-        systemA.eik_x, systemA.eik_y, systemA.eik_z, systemA.eik_xy, systemA.trialEik, systemA.trialEik,
-        systemA.forceField, systemA.simulationBox, std::span(growData->atoms.begin(), growData->atoms.end()), {},
-        systemA.netCharge);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeEwald] += (time_end - time_begin);
+    RunningEnergy energyDifferenceA =
+        -(retraceDataA.energies - EwaldFourierDifferenceRetraceA - tailEnergyDifferenceRetraceA) + intraEnergyPlaceholderA + growDataA->energies +
+        EwaldFourierDifferenceGrowA + tailEnergyDifferenceGrowA;
 
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy tailEnergyDifferenceGrowA = computeTailEnergyDifference(
-        systemA, tailEffA, tailGroupA, std::span(growData->atoms.begin(), growData->atoms.end()), {});
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeTail] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeTail] += (time_end - time_begin);
-
-    energyDifferenceA += growData->energies + EwaldFourierDifferenceGrowA + tailEnergyDifferenceGrowA;
-
-    double correctionFactorEwaldGrowA = std::exp(
-        -systemA.beta * (EwaldFourierDifferenceGrowA.potentialEnergy() + tailEnergyDifferenceGrowA.potentialEnergy()));
-
-    // System B: CBMC retrace a randomly selected integer molecule
+    // System B, step 1: CBMC retrace a randomly selected integer molecule (the fractional slot of the component in
+    // B is off).
     std::size_t indexSelectedIntegerMoleculeB = systemB.randomIntegerMoleculeOfComponent(random, selectedComponent);
-    std::span<Atom> selectedIntegerMoleculeB = systemB.spanOfMolecule(selectedComponent, indexSelectedIntegerMoleculeB);
-    std::vector<Atom> oldSelectedIntegerMoleculeB(selectedIntegerMoleculeB.begin(), selectedIntegerMoleculeB.end());
 
-    const CBMC::GrowContext retraceContextB{systemB.hasExternalField, systemB.forceField, systemB.simulationBox,
-                                            systemB.interpolationGrids, systemB.externalFieldInterpolationGrid,
-                                            systemB.framework, systemB.spanOfFrameworkAtoms(),
-                                            systemB.spanOfMoleculeAtoms(), systemB.beta, cutOffFrameworkVDWB,
-                                            cutOffMoleculeVDWB, cutOffCoulombB};
-    time_begin = std::chrono::steady_clock::now();
-    ChainRetraceData retraceData =
-        CBMC::retraceMoleculeSwapDeletion(random, retraceContextB, componentB, selectedIntegerMoleculeB);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
-
-    if (systemB.forceField.useDualCutOff)
+    // A cross-linked molecule can not become the fractional molecule (it leaves the box when lambda reaches zero,
+    // and only integer molecules carry links).
+    if (systemB.crossLinks.moleculeIsLinked(selectedComponent, indexSelectedIntegerMoleculeB))
     {
-      // Dual cut-off scheme: correct the retraced configuration from the inner cut-off to the full
-      // cut-offs, so that Rosenbluth weight and energies behave as if retraced at the full cut-offs.
-      std::optional<RunningEnergy> correctionOld =
-          CBMC::computeDualCutOffCorrection(retraceContextB, componentB, oldSelectedIntegerMoleculeB);
-      if (!correctionOld.has_value())
-      {
-        restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-        return std::nullopt;
-      }
-
-      retraceData.energies += correctionOld.value();
-      retraceData.RosenbluthWeight *= std::exp(-systemB.beta * correctionOld->potentialEnergy());
+      restoreFractionalMolecules(systemA, snapshotA);
+      return std::nullopt;
     }
 
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy EwaldFourierDifferenceRetraceB = Interactions::energyDifferenceEwaldFourier(
-        systemB.eik_x, systemB.eik_y, systemB.eik_z, systemB.eik_xy, systemB.storedEik, systemB.trialEik,
-        systemB.forceField, systemB.simulationBox, {}, selectedIntegerMoleculeB, systemB.netCharge);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeEwald] += (time_end - time_begin);
+    std::span<Atom> selectedIntegerMoleculeB = systemB.spanOfMolecule(selectedComponent, indexSelectedIntegerMoleculeB);
+    const std::vector<Atom> oldSelectedIntegerMoleculeB(selectedIntegerMoleculeB.begin(),
+                                                        selectedIntegerMoleculeB.end());
 
-    time_begin = std::chrono::steady_clock::now();
+    auto restoreB = [&]()
+    {
+      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
+      systemB.cellListAtomsMoved(fractionalMoleculeB);
+      std::copy(oldSelectedIntegerMoleculeB.begin(), oldSelectedIntegerMoleculeB.end(),
+                selectedIntegerMoleculeB.begin());
+      systemB.cellListAtomsMoved(selectedIntegerMoleculeB);
+    };
+
+    const CBMC::GrowContext retraceContextB = systemB.makeGrowContext();
+    CBMC::RetraceResult retraceDataB =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeNonEwald,
+              [&] { return CBMC::retraceMolecule(random, retraceContextB, componentB, selectedIntegerMoleculeB); });
+
+    RunningEnergy EwaldFourierDifferenceRetraceB =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeEwald,
+              [&]
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    systemB.eik_x, systemB.eik_y, systemB.eik_z, systemB.eik_xy, systemB.storedEik, systemB.trialEik,
+                    systemB.forceField, systemB.simulationBox, systemB.components, {}, selectedIntegerMoleculeB,
+                    netChargeB, systemB.ewaldMoveChargeDerivative(selectedIntegerMoleculeB));
+              });
+    if (!systemB.forceField.omitInterInteractions)
+      netChargeB += Interactions::scaledNetChargeDifference({}, selectedIntegerMoleculeB);
+
     RunningEnergy tailEnergyDifferenceRetraceB =
-        computeTailEnergyDifference(systemB, tailEffB, tailGroupB, {}, selectedIntegerMoleculeB);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeTail] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeTail] += (time_end - time_begin);
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeTail,
+              [&] { return computeTailEnergyDifference(systemB, tailEffB, tailGroupB, {}, selectedIntegerMoleculeB); });
 
-    double correctionFactorEwaldRetraceB = std::exp(systemB.beta * (EwaldFourierDifferenceRetraceB.potentialEnergy() +
-                                                                    tailEnergyDifferenceRetraceB.potentialEnergy()));
-
+    // System B, step 2: the retraced molecule leaves the background for the grow of the new fractional molecule.
     for (Atom& atom : selectedIntegerMoleculeB)
     {
       atom.setScalingOff();
-      atom.position = systemB.simulationBox.randomPosition(random);
+    }
+    systemB.cellListAtomsMoved(selectedIntegerMoleculeB);
+
+    // System B, step 3: CBMC grow the new fractional molecule at lambda into the fractional slot (the slot's own
+    // placeholder is excluded by molecule id).
+    const std::size_t globalFractionalMoleculeIndexB =
+        systemB.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeB);
+    const CBMC::GrowContext growContextB = systemB.makeGrowContext();
+    std::optional<CBMC::GrowResult> growDataB =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeNonEwald,
+              [&]
+              {
+                return CBMC::growNewMolecule(random, growContextB, componentB,
+                                             {.componentId = selectedComponent,
+                                              .moleculeId = globalFractionalMoleculeIndexB,
+                                              .scaling = oldLambda,
+                                              .groupId = componentB.lambdaGC.dUdlambdaGroupId,
+                                              .isFractional = true});
+              });
+
+    if (!growDataB)
+    {
+      restoreFractionalMolecules(systemA, snapshotA);
+      restoreB();
+      return std::nullopt;
     }
 
-    std::copy(oldSelectedIntegerMoleculeB.begin(), oldSelectedIntegerMoleculeB.end(), fractionalMoleculeB.begin());
+    std::copy(growDataB->atoms.begin(), growDataB->atoms.end(), fractionalMoleculeB.begin());
     for (Atom& atom : fractionalMoleculeB)
     {
-      atom.moleculeId =
-          static_cast<std::uint16_t>(systemB.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeB));
-      atom.setScalingToFractional(oldLambda, componentB.lambdaGC.dUdlambdaGroupId);
+      atom.moleculeId = static_cast<std::uint32_t>(globalFractionalMoleculeIndexB);
     }
+    systemB.cellListAtomsMoved(fractionalMoleculeB);
 
-    RunningEnergy intraFractionalDifferenceB =
-        componentB.intraMolecularPotentials.computeInternalEnergies(fractionalMoleculeB) -
-        componentB.intraMolecularPotentials.computeInternalEnergies(oldFractionalMoleculeB);
+    // Intra-molecular bookkeeping (zero for rigid molecules): the placeholder conformation leaves B; the grown
+    // conformation enters B through the grow energies. Not part of the acceptance rule.
+    RunningEnergy intraEnergyPlaceholderB = componentB.intraMolecularPotentials.computeInternalEnergies(
+        systemB.forceField, systemB.simulationBox, oldFractionalMoleculeB);
 
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<RunningEnergy> frameworkDifferenceB2 = Interactions::computeFrameworkMoleculeEnergyDifference(
-        systemB.forceField, systemB.simulationBox, systemB.interpolationGrids, systemB.framework,
-        systemB.spanOfFrameworkAtoms(), fractionalMoleculeB, oldFractionalMoleculeB);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
-    if (!frameworkDifferenceB2.has_value())
-    {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      std::copy(oldSelectedIntegerMoleculeB.begin(), oldSelectedIntegerMoleculeB.end(),
-                selectedIntegerMoleculeB.begin());
-      return std::nullopt;
-    }
+    RunningEnergy EwaldFourierDifferenceGrowB =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeEwald,
+              [&]
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    systemB.eik_x, systemB.eik_y, systemB.eik_z, systemB.eik_xy, systemB.trialEik, systemB.trialEik,
+                    systemB.forceField, systemB.simulationBox, systemB.components, fractionalMoleculeB,
+                    oldFractionalMoleculeB, netChargeB, systemB.ewaldMoveChargeDerivative(fractionalMoleculeB));
+              });
+    if (!systemB.forceField.omitInterInteractions)
+      netChargeB += Interactions::scaledNetChargeDifference(fractionalMoleculeB, oldFractionalMoleculeB);
 
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<RunningEnergy> moleculeDifferenceB2 = Interactions::computeInterMolecularEnergyDifference(
-        systemB.forceField, systemB.simulationBox, systemB.spanOfMoleculeAtoms(), fractionalMoleculeB,
-        oldFractionalMoleculeB);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeNonEwald] += (time_end - time_begin);
-    if (!moleculeDifferenceB2.has_value())
-    {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      std::copy(oldSelectedIntegerMoleculeB.begin(), oldSelectedIntegerMoleculeB.end(),
-                selectedIntegerMoleculeB.begin());
-      return std::nullopt;
-    }
+    RunningEnergy tailEnergyDifferenceGrowB =
+        timed(systemA, componentA, move, Move::Timing::LambdaInterchangeTail,
+              [&]
+              {
+                return computeTailEnergyDifference(systemB, tailEffB, tailGroupB, fractionalMoleculeB,
+                                                   oldFractionalMoleculeB);
+              });
 
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy EwaldFourierDifferenceB2 = Interactions::energyDifferenceEwaldFourier(
-        systemB.eik_x, systemB.eik_y, systemB.eik_z, systemB.eik_xy, systemB.trialEik, systemB.trialEik,
-        systemB.forceField, systemB.simulationBox, fractionalMoleculeB, oldFractionalMoleculeB, systemB.netCharge);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeEwald] += (time_end - time_begin);
-
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy tailEnergyDifferenceB2 =
-        computeTailEnergyDifference(systemB, tailEffB, tailGroupB, fractionalMoleculeB, oldFractionalMoleculeB);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeTail] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaInterchangeTail] += (time_end - time_begin);
-
-    std::optional<RunningEnergy> flagSwapOtherComponentsDifferenceB =
-        computeSerialFlagSwapOtherComponentsEnergyDifference(systemB, tailEffB, tailGroupB, snapshotB, selectedComponent,
-                                                             true, systemA);
-    if (!flagSwapOtherComponentsDifferenceB.has_value())
-    {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      std::copy(oldSelectedIntegerMoleculeB.begin(), oldSelectedIntegerMoleculeB.end(),
-                selectedIntegerMoleculeB.begin());
-      return std::nullopt;
-    }
+    // Terms of B that enter the acceptance rule explicitly (everything the retrace and the grow do not see).
+    RunningEnergy unbiasedDifferenceB = EwaldFourierDifferenceRetraceB + tailEnergyDifferenceRetraceB +
+                                        EwaldFourierDifferenceGrowB + tailEnergyDifferenceGrowB;
 
     RunningEnergy energyDifferenceB =
-        -(retraceData.energies - EwaldFourierDifferenceRetraceB - tailEnergyDifferenceRetraceB) +
-        frameworkDifferenceB2.value() + moleculeDifferenceB2.value() + EwaldFourierDifferenceB2 +
-        tailEnergyDifferenceB2 + intraFractionalDifferenceB + flagSwapOtherComponentsDifferenceB.value();
+        -(retraceDataB.energies - EwaldFourierDifferenceRetraceB - tailEnergyDifferenceRetraceB) + growDataB->energies +
+        EwaldFourierDifferenceGrowB + tailEnergyDifferenceGrowB -
+        intraEnergyPlaceholderB;
 
     double biasTerm = lambdaB.biasFactor[oldBin] - lambdaA.biasFactor[oldBin];
+    // One integer molecule moves from B to A and the fractional molecule from A to B: the volume factors of the
+    // two transfers cancel, leaving the molecule-count factor of the integer transfer.
     double preFactor = static_cast<double>(systemB.numberOfIntegerMoleculesPerComponent[selectedComponent]) /
                        (1.0 + static_cast<double>(systemA.numberOfIntegerMoleculesPerComponent[selectedComponent]));
-    double idealGasRosenbluthWeight = componentA.idealGasRosenbluthWeight.value_or(1.0);
 
     componentA.mc_moves_statistics.addConstructed(move, 0);
 
-    const double physicalAcceptance =
-        preFactor * (growData->RosenbluthWeight / idealGasRosenbluthWeight) / retraceData.RosenbluthWeight *
-        correctionFactorEwaldGrowA * correctionFactorEwaldRetraceB *
-        std::exp(-systemA.beta * (energyDifferenceA.potentialEnergy() + energyDifferenceB.potentialEnergy()));
+    // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero). The grow and
+    // retrace of an integer molecule (A and B) and of the fractional molecule at the same lambda (B and A) pair up,
+    // so the ideal-gas reference weights cancel; their energies are in the weights and must not be counted again.
+    // The logarithm of the physical acceptance is kept: the lambda bias compensates it, and each of the two can be
+    // far beyond the range of an exponential while their sum is of order one. An exponential clamped first lost
+    // the part beyond the clamp (a transfer never accepted in one direction, too rarely in the other).
+    const double logPhysicalAcceptance =
+        std::log(preFactor) + growDataA->logRosenbluthWeight - retraceDataA.logRosenbluthWeight +
+        growDataB->logRosenbluthWeight - retraceDataB.logRosenbluthWeight -
+        systemA.beta * (unbiasedDifferenceA.potentialEnergy() + unbiasedDifferenceB.potentialEnergy());
+    const MC_Moves::BiasedAcceptance acceptance = MC_Moves::biasedAcceptance(logPhysicalAcceptance, biasTerm);
+    const double physicalAcceptance = acceptance.physical;
     if (!tmmcTrial.transferIsInBounds())
     {
       tmmcTrial.recordTransfer(physicalAcceptance);
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      std::copy(oldSelectedIntegerMoleculeB.begin(), oldSelectedIntegerMoleculeB.end(),
-                selectedIntegerMoleculeB.begin());
+      restoreFractionalMolecules(systemA, snapshotA);
+      restoreB();
       return std::nullopt;
     }
     const double tmmcBias = tmmcTrial.biasFactor();
     tmmcTrial.recordTransfer(physicalAcceptance);
 
-    if (random.uniform() < physicalAcceptance * std::exp(biasTerm) * tmmcBias)
+    // (the bias is added to the exponent: the product with an exponential of its own can overflow)
+    if (MC_Moves::acceptedWithBias(random.uniform(), tmmcBias, acceptance.sampling))
     {
       componentA.mc_moves_statistics.addAccepted(move, 0);
 
-      std::copy(oldFractionalMoleculeA.begin(), oldFractionalMoleculeA.end(), fractionalMoleculeA.begin());
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      std::copy(oldSelectedIntegerMoleculeB.begin(), oldSelectedIntegerMoleculeB.end(),
-                selectedIntegerMoleculeB.begin());
-
-      syncOtherComponentLambdaBins(systemA, systemB, selectedComponent);
-      std::swap(systemA.containsTheFractionalMolecule, systemB.containsTheFractionalMolecule);
+      transferFractionalMoleculeOwnership(systemA, systemB, selectedComponent);
       std::swap(componentA.lambdaGC.currentBin, componentB.lambdaGC.currentBin);
 
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeA.begin());
-      for (Atom& atom : fractionalMoleculeA)
-      {
-        atom.moleculeId =
-            static_cast<std::uint16_t>(systemA.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeA));
-        atom.isFractional = true;
-      }
-
+      // System A: the grown integer molecule takes the fractional slot (the atoms of the retraced fractional
+      // molecule keep their tags, dynamics and field, as in a reinsertion; the slot's record keeps its atom index),
+      // the placeholder of B enters as a new molecule, and the two change slots.
       Interactions::acceptEwaldMove(systemA.forceField, systemA.storedEik, systemA.trialEik);
-      systemA.insertMolecule(selectedComponent, growData->molecule, growData->atoms);
-      systemA.moleculeData[systemA.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeA)] =
-          systemB.moleculeData[systemB.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeB)];
+      std::copy(growDataA->atoms.begin(), growDataA->atoms.end(), fractionalMoleculeA.begin());
+      Molecule& integerRecordA =
+          systemA.moleculeData[systemA.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeA)];
+      growDataA->molecule.atomIndex = integerRecordA.atomIndex;
+      integerRecordA = growDataA->molecule;
+      systemA.insertMolecule(selectedComponent, systemB.moleculeData[globalFractionalMoleculeIndexB],
+                             oldFractionalMoleculeB);
+      systemA.swapMolecules(selectedComponent, indexFractionalMoleculeA,
+                            systemA.numberOfMoleculesPerComponent[selectedComponent] - 1);
 
-      std::swap(
-          systemB.moleculeData[systemB.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeB)],
-          systemB.moleculeData[systemB.moleculeIndexOfComponent(selectedComponent, indexSelectedIntegerMoleculeB)]);
+      // System B: the grown fractional molecule takes the slot of the retraced integer molecule (whose atoms keep
+      // their tags), the placeholder returns to the fractional slot, the two change slots, and the placeholder is
+      // deleted.
       Interactions::acceptEwaldMove(systemB.forceField, systemB.storedEik, systemB.trialEik);
+      std::copy(fractionalMoleculeB.begin(), fractionalMoleculeB.end(), selectedIntegerMoleculeB.begin());
+      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
+      Molecule& fractionalRecordB =
+          systemB.moleculeData[systemB.moleculeIndexOfComponent(selectedComponent, indexSelectedIntegerMoleculeB)];
+      growDataB->molecule.atomIndex = fractionalRecordB.atomIndex;
+      fractionalRecordB = growDataB->molecule;
+      systemB.swapMolecules(selectedComponent, indexSelectedIntegerMoleculeB, indexFractionalMoleculeB);
       systemB.deleteMolecule(selectedComponent, indexSelectedIntegerMoleculeB, selectedIntegerMoleculeB);
 
-      std::copy(oldSelectedIntegerMoleculeB.begin(), oldSelectedIntegerMoleculeB.end(), fractionalMoleculeB.begin());
-      for (Atom& atom : fractionalMoleculeB)
-      {
-        atom.moleculeId =
-            static_cast<std::uint16_t>(systemB.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeB));
-        atom.isFractional = true;
-      }
-
+      // the fractional slots of the component take the scaling of their box's new activity state
       const double activeLambda = componentB.lambdaGC.lambdaValue();
-      applySerialGibbsFlagSwapScaling(systemA, selectedComponent, false, activeLambda, systemA);
-      applySerialGibbsFlagSwapScaling(systemB, selectedComponent, true, activeLambda, systemA);
-
-      systemA.updateMoleculeAtomInformation();
-      systemB.updateMoleculeAtomInformation();
+      applyFlagSwapScaling(systemA, selectedComponent, false, activeLambda);
+      applyFlagSwapScaling(systemB, selectedComponent, true, activeLambda);
+      // the placeholder now in A came with the coordinates of the other box: its image inside the box of A
+      parkInactiveFractionalMolecule(systemA, selectedComponent);
 
       systemA.computeTailCorrectionCounts();
       systemB.computeTailCorrectionCounts();
@@ -666,15 +456,18 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
       return std::make_pair(energyDifferenceA, energyDifferenceB);
     }
 
-    restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-    std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-    std::copy(oldSelectedIntegerMoleculeB.begin(), oldSelectedIntegerMoleculeB.end(), selectedIntegerMoleculeB.begin());
+    restoreFractionalMolecules(systemA, snapshotA);
+    restoreB();
 
     return std::nullopt;
   }
   else if (switchValue < 0.5)
   {
-    // Shuffle: move active fractional molecule from A to B using CBMC grow in B.
+    // Shuffle: move the active fractional molecule from A to B. The fractional molecule is CBMC-retraced in A and
+    // CBMC-grown in B, both at the current lambda, so the acceptance rule is the ratio of the two Rosenbluth weights
+    // times the Boltzmann factor of the terms CBMC does not see (Ewald, tail). The
+    // retrace and the grow see the fractional molecules of the other components as they are (the move does not
+    // touch them), which keeps the move symmetric with its reverse.
 
     componentA.mc_moves_statistics.addTrial(move, 1);
 
@@ -687,8 +480,8 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
 
     std::vector<Atom> oldFractionalMoleculeA(fractionalMoleculeA.begin(), fractionalMoleculeA.end());
     std::vector<Atom> oldFractionalMoleculeB(fractionalMoleculeB.begin(), fractionalMoleculeB.end());
-    const GibbsSwapFractionalSnapshot snapshotA = saveGibbsSwapFractionalMolecules(systemA);
-    const GibbsSwapFractionalSnapshot snapshotB = saveGibbsSwapFractionalMolecules(systemB);
+    const FractionalSnapshot snapshotA = saveFractionalMolecules(systemA, selectedComponent);
+    const FractionalSnapshot snapshotB = saveFractionalMolecules(systemB, selectedComponent);
 
     // Snapshot effective tail-correction counts for both systems; threaded through the sequential sub-steps.
     std::vector<double> tailEffA = systemA.effectiveNumberOfPseudoAtomsVDW;
@@ -697,95 +490,96 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     std::vector<double> tailEffB = systemB.effectiveNumberOfPseudoAtomsVDW;
     std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> tailGroupB =
         systemB.fractionalPseudoAtomCountsPerGroup;
+    // Coulomb-scaled net charge of each box, threaded across the chained Ewald sub-steps like the tail counts.
+    double netChargeA = systemA.ewaldMoveNetCharge();
+    double netChargeB = systemB.ewaldMoveNetCharge();
 
-    std::swap_ranges(fractionalMoleculeA.begin(), fractionalMoleculeA.end(), fractionalMoleculeB.begin());
+    // System A, step 1: Ewald and tail contributions of removing the fractional molecule at lambda (the first Ewald
+    // sub-step of the move in A: storedEik -> trialEik). Its short-range and intra-molecular energies come from the
+    // CBMC retrace below.
+    RunningEnergy EwaldFourierDifferenceRetraceA =
+        timed(systemA, componentA, move, Move::Timing::LambdaShuffleEwald,
+              [&]
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    systemA.eik_x, systemA.eik_y, systemA.eik_z, systemA.eik_xy, systemA.storedEik, systemA.trialEik,
+                    systemA.forceField, systemA.simulationBox, systemA.components, {}, oldFractionalMoleculeA,
+                    netChargeA, systemA.ewaldMoveChargeDerivative(oldFractionalMoleculeA));
+              });
+    if (!systemA.forceField.omitInterInteractions)
+      netChargeA += Interactions::scaledNetChargeDifference({}, oldFractionalMoleculeA);
 
-    // swap_ranges copies moleculeId across systems; restore the ids valid in each system so that
-    // self-exclusion in the span-based energy differences and the CBMC grow works correctly.
+    RunningEnergy tailEnergyDifferenceRetraceA =
+        timed(systemA, componentA, move, Move::Timing::LambdaShuffleTail,
+              [&] { return computeTailEnergyDifference(systemA, tailEffA, tailGroupA, {}, oldFractionalMoleculeA); });
+
+    // swap the active and the inactive fractional molecule
+    systemA.exchangeMolecule(systemB, selectedComponent, indexFractionalMoleculeA, indexFractionalMoleculeB);
+
     // System A becomes inactive: its fractional must not contribute dUdlambda (groupId 0).
     for (Atom& atom : fractionalMoleculeA)
     {
       atom.isFractional = true;
       atom.groupId = std::uint8_t{0};
-      atom.moleculeId =
-          static_cast<std::uint32_t>(systemA.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeA));
     }
     for (Atom& atom : fractionalMoleculeB)
     {
       atom.isFractional = true;
       atom.groupId = componentB.lambdaGC.dUdlambdaGroupId;
-      atom.moleculeId =
-          static_cast<std::uint32_t>(systemB.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeB));
     }
+    // keep the cell lists (used by the CBMC retrace and grow below) in step with the edited slots
+    systemA.cellListAtomsMoved(fractionalMoleculeA);
+    systemB.cellListAtomsMoved(fractionalMoleculeB);
 
-    RunningEnergy intraEnergyDifferenceA =
-        componentA.intraMolecularPotentials.computeInternalEnergies(fractionalMoleculeA) -
-        componentA.intraMolecularPotentials.computeInternalEnergies(oldFractionalMoleculeA);
-
-    // Combined flag-swap energy for all fractional molecules in A (selected: new position + off; others: off),
-    // computed in one batch to count the selected-other fractional cross-terms exactly once, and applied to
-    // memory so the remainder of the move sees the post-flag-swap background.
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<RunningEnergy> flagSwapFractionalDifferenceA = computeSerialFlagSwapFractionalEnergyDifference(
-        systemA, tailEffA, tailGroupA, snapshotA, selectedComponent, false, oldLambda, systemA);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaShuffleNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaShuffleNonEwald] += (time_end - time_begin);
-    if (!flagSwapFractionalDifferenceA.has_value())
+    // Rejection: the molecules back to their systems, then the pre-move state of the fractional slots.
+    auto undoExchange = [&]()
     {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
+      systemA.exchangeMolecule(systemB, selectedComponent, indexFractionalMoleculeA, indexFractionalMoleculeB);
+      restoreFractionalMolecules(systemA, snapshotA);
       std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      return std::nullopt;
-    }
+      systemB.cellListAtomsMoved(fractionalMoleculeB);
+    };
 
-    RunningEnergy energyDifferenceA = intraEnergyDifferenceA + flagSwapFractionalDifferenceA.value();
+    // Intra-molecular bookkeeping (zero for rigid molecules): the placeholder conformation of B enters A; the old
+    // fractional conformation leaves A through the retrace energies. Not part of the acceptance rule.
+    RunningEnergy intraEnergyPlaceholderA = componentA.intraMolecularPotentials.computeInternalEnergies(
+        systemA.forceField, systemA.simulationBox, fractionalMoleculeA);
 
-    applySerialGibbsFlagSwapScaling(systemA, selectedComponent, false, oldLambda, systemA);
+    // System A, step 3: the fractional slot of A takes the inactive scaling in memory, and the old fractional
+    // molecule is retraced at lambda against that background (its own slot is excluded by molecule id).
+    applyFlagSwapScaling(systemA, selectedComponent, false, oldLambda);
+
+    const CBMC::GrowContext retraceContextA = systemA.makeGrowContext();
+    CBMC::RetraceResult retraceDataA =
+        timed(systemA, componentA, move, Move::Timing::LambdaShuffleNonEwald,
+              [&] { return CBMC::retraceMolecule(random, retraceContextA, componentA, oldFractionalMoleculeA); });
+
+    // Terms of A that enter the acceptance rule explicitly (everything the retrace does not see).
+    RunningEnergy unbiasedDifferenceA =
+        EwaldFourierDifferenceRetraceA + tailEnergyDifferenceRetraceA;
+
+    RunningEnergy energyDifferenceA =
+        -(retraceDataA.energies - EwaldFourierDifferenceRetraceA - tailEnergyDifferenceRetraceA) + intraEnergyPlaceholderA;
 
     const std::size_t globalFractionalMoleculeIndexB =
         systemB.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeB);
-    const CBMC::GrowContext growContextB{systemB.hasExternalField, systemB.forceField, systemB.simulationBox,
-                                         systemB.interpolationGrids, systemB.externalFieldInterpolationGrid,
-                                         systemB.framework, systemB.spanOfFrameworkAtoms(),
-                                         systemB.spanOfMoleculeAtoms(), systemB.beta, cutOffFrameworkVDWB,
-                                         cutOffMoleculeVDWB, cutOffCoulombB};
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<ChainGrowData> growData = CBMC::growMoleculeSwapInsertion(
-        random, growContextB, componentB, selectedComponent, globalFractionalMoleculeIndexB, oldLambda,
-        componentB.lambdaGC.dUdlambdaGroupId, true);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaShuffleNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaShuffleNonEwald] += (time_end - time_begin);
+    const CBMC::GrowContext growContextB = systemB.makeGrowContext();
+    std::optional<CBMC::GrowResult> growData =
+        timed(systemA, componentA, move, Move::Timing::LambdaShuffleNonEwald,
+              [&]
+              {
+                return CBMC::growNewMolecule(random, growContextB, componentB,
+                                             {.componentId = selectedComponent,
+                                              .moleculeId = globalFractionalMoleculeIndexB,
+                                              .scaling = oldLambda,
+                                              .groupId = componentB.lambdaGC.dUdlambdaGroupId,
+                                              .isFractional = true});
+              });
 
     if (!growData)
     {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
+      undoExchange();
       return std::nullopt;
-    }
-
-    if (systemB.insideBlockedPockets(componentB, growData->atoms))
-    {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      return std::nullopt;
-    }
-
-    if (systemB.forceField.useDualCutOff)
-    {
-      // Dual cut-off scheme: correct the grown configuration from the inner cut-off to the full
-      // cut-offs, so that Rosenbluth weight and energies behave as if grown at the full cut-offs.
-      std::optional<RunningEnergy> correctionNew =
-          CBMC::computeDualCutOffCorrection(growContextB, componentB, growData->atoms);
-      if (!correctionNew.has_value())
-      {
-        restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-        std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-        return std::nullopt;
-      }
-
-      growData->energies += correctionNew.value();
-      growData->RosenbluthWeight *= std::exp(-systemB.beta * correctionNew->potentialEnergy());
     }
 
     std::copy(growData->atoms.begin(), growData->atoms.end(), fractionalMoleculeB.begin());
@@ -793,100 +587,74 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
     {
       atom.moleculeId = static_cast<std::uint32_t>(globalFractionalMoleculeIndexB);
     }
+    systemB.cellListAtomsMoved(fractionalMoleculeB);
 
-    RunningEnergy intraEnergyDifference =
-        componentB.intraMolecularPotentials.computeInternalEnergies(fractionalMoleculeB) -
-        componentB.intraMolecularPotentials.computeInternalEnergies(oldFractionalMoleculeB);
+    // Intra-molecular bookkeeping (zero for rigid molecules): the placeholder conformation leaves B; the grown
+    // conformation enters B through the grow energies. Not part of the acceptance rule.
+    RunningEnergy intraEnergyPlaceholderB = componentB.intraMolecularPotentials.computeInternalEnergies(
+        systemB.forceField, systemB.simulationBox, oldFractionalMoleculeB);
 
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<RunningEnergy> frameworkDifferenceB = Interactions::computeFrameworkMoleculeEnergyDifference(
-        systemB.forceField, systemB.simulationBox, systemB.interpolationGrids, systemB.framework,
-        systemB.spanOfFrameworkAtoms(), fractionalMoleculeB, oldFractionalMoleculeB);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaShuffleNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaShuffleNonEwald] += (time_end - time_begin);
-    if (!frameworkDifferenceB.has_value())
-    {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      return std::nullopt;
-    }
+    // The short-range (framework, inter-molecular) and intra-molecular energies of the grown molecule are in
+    // 'growData' (energies and Rosenbluth weight); only the Ewald, tail, and other-component terms remain.
+    RunningEnergy EwaldEnergyDifferenceB =
+        timed(systemA, componentA, move, Move::Timing::LambdaShuffleEwald,
+              [&]
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    systemB.eik_x, systemB.eik_y, systemB.eik_z, systemB.eik_xy, systemB.storedEik, systemB.trialEik,
+                    systemB.forceField, systemB.simulationBox, systemB.components, fractionalMoleculeB,
+                    oldFractionalMoleculeB, netChargeB, systemB.ewaldMoveChargeDerivative(fractionalMoleculeB));
+              });
+    EwaldEnergyDifferenceB += systemB.intraCoulombRescaleDifference(fractionalMoleculeB, oldFractionalMoleculeB);
+    if (!systemB.forceField.omitInterInteractions)
+      netChargeB += Interactions::scaledNetChargeDifference(fractionalMoleculeB, oldFractionalMoleculeB);
 
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<RunningEnergy> moleculeDifferenceB = Interactions::computeInterMolecularEnergyDifference(
-        systemB.forceField, systemB.simulationBox, systemB.spanOfMoleculeAtoms(), fractionalMoleculeB,
-        oldFractionalMoleculeB);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaShuffleNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaShuffleNonEwald] += (time_end - time_begin);
-    if (!moleculeDifferenceB.has_value())
-    {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      return std::nullopt;
-    }
-
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy EwaldEnergyDifferenceB = Interactions::energyDifferenceEwaldFourier(
-        systemB.eik_x, systemB.eik_y, systemB.eik_z, systemB.eik_xy, systemB.storedEik, systemB.trialEik,
-        systemB.forceField, systemB.simulationBox, fractionalMoleculeB, oldFractionalMoleculeB, systemB.netCharge);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaShuffleEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaShuffleEwald] += (time_end - time_begin);
-
-    time_begin = std::chrono::steady_clock::now();
     RunningEnergy tailEnergyDifferenceB =
-        computeTailEnergyDifference(systemB, tailEffB, tailGroupB, fractionalMoleculeB, oldFractionalMoleculeB);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaShuffleTail] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaShuffleTail] += (time_end - time_begin);
+        timed(systemA, componentA, move, Move::Timing::LambdaShuffleTail,
+              [&]
+              {
+                return computeTailEnergyDifference(systemB, tailEffB, tailGroupB, fractionalMoleculeB,
+                                                   oldFractionalMoleculeB);
+              });
 
-    std::optional<RunningEnergy> flagSwapOtherComponentsDifferenceB =
-        computeSerialFlagSwapOtherComponentsEnergyDifference(systemB, tailEffB, tailGroupB, snapshotB, selectedComponent,
-                                                             true, systemA);
-    if (!flagSwapOtherComponentsDifferenceB.has_value())
-    {
-      restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-      std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
-      return std::nullopt;
-    }
+    // Terms of B that enter the acceptance rule explicitly (everything the grow does not see).
+    RunningEnergy unbiasedDifferenceB =
+        EwaldEnergyDifferenceB + tailEnergyDifferenceB;
 
-    RunningEnergy energyDifferenceB = frameworkDifferenceB.value() + moleculeDifferenceB.value() +
-                                      EwaldEnergyDifferenceB + tailEnergyDifferenceB + intraEnergyDifference +
-                                      flagSwapOtherComponentsDifferenceB.value();
+    RunningEnergy energyDifferenceB = growData->energies + EwaldEnergyDifferenceB + tailEnergyDifferenceB - intraEnergyPlaceholderB;
 
     componentA.mc_moves_statistics.addConstructed(move, 1);
 
     double biasTerm = lambdaB.biasFactor[oldBin] - lambdaA.biasFactor[oldBin];
     double preFactor = systemB.simulationBox.volume / systemA.simulationBox.volume;
-    double idealGasRosenbluthWeight = componentB.idealGasRosenbluthWeight.value_or(1.0);
 
+    // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero). The grow in B
+    // and the retrace in A are both of the fractional molecule at the same lambda, so the ideal-gas reference weight
+    // cancels; their energies are in the weights and must not be counted again here.
     if (random.uniform() <
-        preFactor * (growData->RosenbluthWeight / idealGasRosenbluthWeight) *
-            std::exp(-systemA.beta * (energyDifferenceA.potentialEnergy() + energyDifferenceB.potentialEnergy()) +
-                     biasTerm))
+        MC_Moves::boundedExp(std::log(preFactor) + growData->logRosenbluthWeight - retraceDataA.logRosenbluthWeight -
+                 systemA.beta * (unbiasedDifferenceA.potentialEnergy() + unbiasedDifferenceB.potentialEnergy()) +
+                 biasTerm))
     {
       componentA.mc_moves_statistics.addAccepted(move, 1);
 
       Interactions::acceptEwaldMove(systemA.forceField, systemA.storedEik, systemA.trialEik);
       Interactions::acceptEwaldMove(systemB.forceField, systemB.storedEik, systemB.trialEik);
 
-      std::swap(systemA.moleculeData[systemA.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeA)],
-                systemB.moleculeData[systemB.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeB)]);
-      systemB.moleculeData[systemB.moleculeIndexOfComponent(selectedComponent, indexFractionalMoleculeB)] =
-          growData->molecule;
+      // the grown record carries the new center of mass and orientation; the slot keeps its atom index
+      Molecule& fractionalRecordB = systemB.moleculeData[globalFractionalMoleculeIndexB];
+      growData->molecule.atomIndex = fractionalRecordB.atomIndex;
+      fractionalRecordB = growData->molecule;
       std::copy(growData->atoms.begin(), growData->atoms.end(), fractionalMoleculeB.begin());
 
-      syncOtherComponentLambdaBins(systemA, systemB, selectedComponent);
-      std::swap(systemA.containsTheFractionalMolecule, systemB.containsTheFractionalMolecule);
+      transferFractionalMoleculeOwnership(systemA, systemB, selectedComponent);
       std::swap(componentA.lambdaGC.currentBin, componentB.lambdaGC.currentBin);
 
       const double activeLambda = componentB.lambdaGC.lambdaValue();
-      applySerialGibbsFlagSwapScaling(systemA, selectedComponent, false, activeLambda, systemA);
-      applySerialGibbsFlagSwapScaling(systemB, selectedComponent, true, activeLambda, systemA);
-
-      systemA.updateMoleculeAtomInformation();
-      systemB.updateMoleculeAtomInformation();
+      applyFlagSwapScaling(systemA, selectedComponent, false, activeLambda);
+      applyFlagSwapScaling(systemB, selectedComponent, true, activeLambda);
+      // the placeholder now in A came with the coordinates of the other box: its image inside the box of A
+      parkInactiveFractionalMolecule(systemA, selectedComponent);
 
       systemA.computeTailCorrectionCounts();
       systemB.computeTailCorrectionCounts();
@@ -894,8 +662,7 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
       return std::make_pair(energyDifferenceA, energyDifferenceB);
     }
 
-    restoreGibbsSwapFractionalMolecules(systemA, snapshotA);
-    std::copy(oldFractionalMoleculeB.begin(), oldFractionalMoleculeB.end(), fractionalMoleculeB.begin());
+    undoExchange();
 
     return std::nullopt;
   }
@@ -921,59 +688,72 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsSwapMove_C
                      return a;
                    });
 
+    // The pocket radius scales with the VDW scaling: a molecule that is outside every pocket at the old lambda can
+    // be inside one at a larger lambda (and at lambda = 0 it is never inside any).
+    if (systemA.insideBlockedPockets(componentA, trialPositions)) return std::nullopt;
+
     // Snapshot effective tail-correction counts; threaded through the sub-step.
     std::vector<double> tailEffA = systemA.effectiveNumberOfPseudoAtomsVDW;
     std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> tailGroupA =
         systemA.fractionalPseudoAtomCountsPerGroup;
 
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<RunningEnergy> frameworkEnergyDifference = Interactions::computeFrameworkMoleculeEnergyDifference(
-        systemA.forceField, systemA.simulationBox, systemA.interpolationGrids, systemA.framework,
-        systemA.spanOfFrameworkAtoms(), trialPositions, fractionalMoleculeA);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaChangeNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaChangeNonEwald] += (time_end - time_begin);
+    std::optional<RunningEnergy> externalFieldEnergyDifference =
+        timed(systemA, componentA, move, Move::Timing::LambdaChangeNonEwald,
+              [&] { return computeExternalFieldEnergyDifference(systemA, trialPositions, fractionalMoleculeA); });
+    if (!externalFieldEnergyDifference.has_value()) return std::nullopt;
+
+    std::optional<RunningEnergy> frameworkEnergyDifference =
+        timed(systemA, componentA, move, Move::Timing::LambdaChangeNonEwald,
+              [&]
+              {
+                return Interactions::computeFrameworkMoleculeEnergyDifference(
+                    systemA.forceField, systemA.simulationBox, systemA.interpolationGrids, systemA.framework,
+                    systemA.frameworkCellList(), systemA.spanOfFrameworkAtoms(), trialPositions, fractionalMoleculeA);
+              });
 
     if (!frameworkEnergyDifference.has_value()) return std::nullopt;
 
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<RunningEnergy> interEnergyDifference = Interactions::computeInterMolecularEnergyDifference(
-        systemA.forceField, systemA.simulationBox, systemA.spanOfMoleculeAtoms(), trialPositions, fractionalMoleculeA);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaChangeNonEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaChangeNonEwald] += (time_end - time_begin);
+    std::optional<RunningEnergy> interEnergyDifference =
+        timed(systemA, componentA, move, Move::Timing::LambdaChangeNonEwald,
+              [&]
+              {
+                return Interactions::computeInterMolecularEnergyDifference(
+                    systemA.forceField, systemA.simulationBox, systemA.cellList(), systemA.spanOfMoleculeAtoms(),
+                    trialPositions, fractionalMoleculeA);
+              });
 
     if (!interEnergyDifference.has_value()) return std::nullopt;
 
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy EwaldFourierDifference = Interactions::energyDifferenceEwaldFourier(
-        systemA.eik_x, systemA.eik_y, systemA.eik_z, systemA.eik_xy, systemA.storedEik, systemA.trialEik,
-        systemA.forceField, systemA.simulationBox, trialPositions, fractionalMoleculeA, systemA.netCharge);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaChangeEwald] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaChangeEwald] += (time_end - time_begin);
+    RunningEnergy EwaldFourierDifference =
+        timed(systemA, componentA, move, Move::Timing::LambdaChangeEwald,
+              [&]
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    systemA.eik_x, systemA.eik_y, systemA.eik_z, systemA.eik_xy, systemA.storedEik, systemA.trialEik,
+                    systemA.forceField, systemA.simulationBox, systemA.components, trialPositions, fractionalMoleculeA,
+                    systemA.ewaldMoveNetCharge(), systemA.ewaldMoveChargeDerivative(fractionalMoleculeA));
+              });
+    EwaldFourierDifference += systemA.intraCoulombRescaleDifference(trialPositions, fractionalMoleculeA);
 
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy tailEnergyDifference =
-        computeTailEnergyDifference(systemA, tailEffA, tailGroupA, trialPositions, fractionalMoleculeA);
-    time_end = std::chrono::steady_clock::now();
-    componentA.mc_moves_cputime[move][Move::Timing::LambdaChangeTail] += (time_end - time_begin);
-    systemA.mc_moves_cputime[move][Move::Timing::LambdaChangeTail] += (time_end - time_begin);
+    RunningEnergy tailEnergyDifference = timed(
+        systemA, componentA, move, Move::Timing::LambdaChangeTail, [&]
+        { return computeTailEnergyDifference(systemA, tailEffA, tailGroupA, trialPositions, fractionalMoleculeA); });
 
-    RunningEnergy energyDifference = frameworkEnergyDifference.value() + interEnergyDifference.value() +
-                                     EwaldFourierDifference + tailEnergyDifference;
+    RunningEnergy energyDifference = externalFieldEnergyDifference.value() + frameworkEnergyDifference.value() +
+                                     interEnergyDifference.value() + EwaldFourierDifference + tailEnergyDifference;
 
     componentA.mc_moves_statistics.addConstructed(move, 2);
 
     double biasTerm = lambdaA.biasFactor[newBin] - lambdaA.biasFactor[oldBin];
 
-    if (random.uniform() < std::exp(-systemA.beta * energyDifference.potentialEnergy() + biasTerm))
+    if (random.uniform() < MC_Moves::boundedExp(-systemA.beta * energyDifference.potentialEnergy() + biasTerm))
     {
       Interactions::acceptEwaldMove(systemA.forceField, systemA.storedEik, systemA.trialEik);
 
       componentA.mc_moves_statistics.addAccepted(move, 2);
 
       std::copy(trialPositions.begin(), trialPositions.end(), fractionalMoleculeA.begin());
+      systemA.cellListAtomsMoved(fractionalMoleculeA);
       systemA.computeTailCorrectionCounts();
 
       componentA.lambdaGC.setCurrentBin(newBin);

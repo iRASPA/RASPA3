@@ -10,6 +10,7 @@ import system;
 import input_reader;
 import running_energy;
 import archive;
+import simulation_schedule;
 import json;
 
 /**
@@ -22,7 +23,7 @@ import json;
  * pressure) grid spanned by the ladders 'ExternalTemperatures' x 'ExternalPressures'. The
  * pressures are converted to per-component fugacities internally through the Peng-Robinson
  * equation of state evaluated at each grid point. Every replica runs in its own thread with its
- * own random-number stream (no OpenMP; plain std::jthread worker threads). The threads only
+ * own random-number stream (plain std::jthread worker threads). The threads only
  * synchronize on a std::barrier every 'ParallelTemperingSwapEvery' cycles, where configuration
  * swaps between replicas at neighboring grid points are attempted with the Yan & de Pablo
  * acceptance rule
@@ -60,7 +61,7 @@ export struct HyperParallelTempering
    */
   HyperParallelTempering(InputReader& reader);
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization.
+  std::uint64_t versionNumber{2};  ///< Version number for serialization (2: productionCycleLengths).
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 
@@ -96,6 +97,10 @@ export struct HyperParallelTempering
   std::vector<RandomNumber> randoms; ///< Independent random-number stream per replica.
 
   std::vector<std::size_t> stepsPerReplica;  ///< Production MC steps performed per replica.
+  std::vector<ProductionCycleLength> productionCycleLengths;  ///< Fixed number of steps of a production cycle, per replica.
+  /// Per replica: an accepted configuration swap left the replica with the excess-pressure tensor of the
+  /// configuration it gave away; the next production cycle recomputes it before it is sampled.
+  std::vector<std::uint8_t> excessPressureIsStale;
 
   /// Cycles completed in the previous stages; the time-evolution properties (number of molecules,
   /// volume) are indexed by the absolute cycle number counted over all stages.

@@ -8,8 +8,6 @@ import double3;
 import component;
 import atom;
 import cbmc;
-import cbmc_chain_data;
-import cbmc_interactions;
 import randomnumbers;
 import system;
 import running_energy;
@@ -21,6 +19,8 @@ import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
 import mc_moves_move_types;
+import mc_moves_cputime;
+import mc_moves_acceptance;
 
 // Polarization energy change when the pair (molecule A, molecule B) is removed. The two removed molecules lose their
 // own polarization energy (evaluated with their full stored field, which already contains the framework, reciprocal
@@ -107,14 +107,19 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
   }
 
   const std::size_t componentB = componentA.pairComponentId.value();
-  if (selectedComponent >= componentB)
+  // an out-of-range partner is refused as in the pair insertion (the partner was indexed unchecked)
+  if (selectedComponent >= componentB || componentB >= system.components.size())
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
+  // the member of the pair whose count is the TMMC macrostate, the driving component or its partner: the pair
+  // changes that count by one either way, the ordinary step of the matrix (System::pairSwapTMMCMember)
+  const std::optional<std::size_t> tmmcMember = system.pairSwapTMMCMember(selectedComponent);
 
   Component& componentBRef = system.components[componentB];
   const double R_max = componentA.maximumPairDistance.value();
-  if (R_max <= 0.0)
+  // a sphere wider than the box wraps onto itself: the insertion would propose images the deletion counts once
+  if (R_max <= 0.0 || !system.pairSphereFitsBox(R_max))
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
@@ -127,6 +132,12 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
   }
 
   if (system.numberOfIntegerMoleculesPerComponent[componentB] == 0)
+  {
+    return {std::nullopt, double3(0.0, 1.0, 0.0)};
+  }
+
+  // A cross-linked molecule can not leave the system while it is bonded to another molecule.
+  if (system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule))
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
@@ -158,6 +169,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
 
   const std::size_t numberOfPartners = partnerMolecules.size();
   const std::size_t selectedMoleculeB = partnerMolecules[random.uniform_integer(0, numberOfPartners - 1)];
+  if (system.crossLinks.moleculeIsLinked(componentB, selectedMoleculeB))
+  {
+    return {std::nullopt, double3(0.0, 1.0, 0.0)};
+  }
   std::span<Atom> moleculeA = system.spanOfMolecule(selectedComponent, selectedMolecule);
   std::span<Atom> moleculeB = system.spanOfMolecule(componentB, selectedMoleculeB);
 
@@ -168,14 +183,6 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
-
-  // Determine cutoff distances based on whether dual cutoff is used.
-  const double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  const double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  const double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
 
   std::vector<Atom> backgroundWithoutPair;
   backgroundWithoutPair.reserve(system.spanOfMoleculeAtoms().size());
@@ -198,48 +205,21 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
   std::vector<Atom> backgroundForB = backgroundWithoutPair;
   backgroundForB.insert(backgroundForB.end(), moleculeA.begin(), moleculeA.end());
 
-  const CBMC::GrowContext retraceContextB{system.hasExternalField, system.forceField, system.simulationBox,
-                                          system.interpolationGrids, system.externalFieldInterpolationGrid,
-                                          system.framework, system.spanOfFrameworkAtoms(), backgroundForB,
-                                          system.beta, cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
+  const CBMC::GrowContext retraceContextB = system.makeGrowContext(backgroundForB);
 
-  const CBMC::GrowContext retraceContextA{system.hasExternalField, system.forceField, system.simulationBox,
-                                          system.interpolationGrids, system.externalFieldInterpolationGrid,
-                                          system.framework, system.spanOfFrameworkAtoms(), backgroundWithoutPair,
-                                          system.beta, cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
+  const CBMC::GrowContext retraceContextA = system.makeGrowContext(backgroundWithoutPair);
 
-  time_begin = std::chrono::steady_clock::now();
-  ChainRetraceData retraceDataB = CBMC::retraceMoleculePairSecondSwapDeletion(
-      retraceContextB, componentBRef, moleculeB);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[Move::Types::PairSwapCBMC][Move::Timing::NonEwald] += (time_end - time_begin);
-  componentA.mc_moves_cputime[Move::Types::PairSwapCBMC][Move::Timing::NonEwald] += (time_end - time_begin);
+  CBMC::RetraceResult retraceDataB =
+      timed(system, componentA, Move::Types::PairSwapCBMC, Move::Timing::NonEwald,
+            [&]
+            {
+              return CBMC::retraceMolecule(random, retraceContextB, componentBRef, moleculeB,
+                                           {.firstBead = CBMC::FirstBeadScheme::Fixed});
+            });
 
-  time_begin = std::chrono::steady_clock::now();
-  ChainRetraceData retraceDataA =
-      CBMC::retraceMoleculeSwapDeletion(random, retraceContextA, componentA, moleculeA);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[Move::Types::PairSwapCBMC][Move::Timing::NonEwald] += (time_end - time_begin);
-  componentA.mc_moves_cputime[Move::Types::PairSwapCBMC][Move::Timing::NonEwald] += (time_end - time_begin);
-
-  if (system.forceField.useDualCutOff)
-  {
-    // Dual cut-off scheme: correct the retraced configurations from the inner cut-off to the full
-    // cut-offs, using the same backgrounds as the retraces.
-    std::vector<Atom> moleculeBCopy(moleculeB.begin(), moleculeB.end());
-    std::optional<RunningEnergy> correctionB =
-        CBMC::computeDualCutOffCorrection(retraceContextB, componentBRef, moleculeBCopy);
-    std::vector<Atom> moleculeACopy(moleculeA.begin(), moleculeA.end());
-    std::optional<RunningEnergy> correctionA =
-        CBMC::computeDualCutOffCorrection(retraceContextA, componentA, moleculeACopy);
-    if (!correctionB.has_value() || !correctionA.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
-
-    retraceDataB.energies += correctionB.value();
-    retraceDataB.RosenbluthWeight *= std::exp(-system.beta * correctionB->potentialEnergy());
-    retraceDataA.energies += correctionA.value();
-    retraceDataA.RosenbluthWeight *= std::exp(-system.beta * correctionA->potentialEnergy());
-  }
-
+  CBMC::RetraceResult retraceDataA =
+      timed(system, componentA, Move::Types::PairSwapCBMC, Move::Timing::NonEwald,
+            [&] { return CBMC::retraceMolecule(random, retraceContextA, componentA, moleculeA); });
   const std::span<const Atom> oldMoleculeA = std::span<const Atom>(moleculeA.data(), moleculeA.size());
   const std::span<const Atom> oldMoleculeB = std::span<const Atom>(moleculeB.data(), moleculeB.size());
 
@@ -249,11 +229,18 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
   time_begin = std::chrono::steady_clock::now();
   RunningEnergy energyFourierDifferenceB = Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, {}, oldMoleculeB, system.netCharge);
+      system.simulationBox, system.components, {}, oldMoleculeB, system.ewaldMoveNetCharge(),
+      system.ewaldMoveChargeDerivative(oldMoleculeB));
   Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
   RunningEnergy energyFourierDifferenceA = Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, {}, oldMoleculeA, system.netCharge - system.components[componentB].netCharge);
+      system.simulationBox, system.components, {}, oldMoleculeA,
+      system.ewaldMoveNetCharge() -
+          (system.forceField.omitInterInteractions ? 0.0 : system.components[componentB].netCharge),
+      // the dU/dlambda-tagged charge besides A and B (B was taken out by step B)
+      system.ewaldMoveChargeDerivative(std::array<std::span<const Atom>, 2>{std::span<const Atom>(oldMoleculeA),
+                                                                            std::span<const Atom>(oldMoleculeB)},
+                                       {}));
   system.storedEik = savedStoredEik;
   system.trialEik = savedTrialEik;
   RunningEnergy energyFourierDifference = energyFourierDifferenceA + energyFourierDifferenceB;
@@ -261,28 +248,32 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
   system.mc_moves_cputime[Move::Types::PairSwapCBMC][Move::Timing::Ewald] += (time_end - time_begin);
   componentA.mc_moves_cputime[Move::Types::PairSwapCBMC][Move::Timing::Ewald] += (time_end - time_begin);
 
-  time_begin = std::chrono::steady_clock::now();
   RunningEnergy tailEnergyDifference =
-      Interactions::computeInterMolecularTailEnergyDifference(system.forceField, system.simulationBox,
-                                                              system.spanOfMoleculeAtoms(), {}, oldMoleculeA) +
-      Interactions::computeInterMolecularTailEnergyDifference(system.forceField, system.simulationBox,
-                                                              system.spanOfMoleculeAtoms(), {}, oldMoleculeB) +
-      Interactions::computeFrameworkMoleculeTailEnergyDifference(system.forceField, system.simulationBox,
-                                                                 system.spanOfFrameworkAtoms(), {}, oldMoleculeA) +
-      Interactions::computeFrameworkMoleculeTailEnergyDifference(system.forceField, system.simulationBox,
-                                                                 system.spanOfFrameworkAtoms(), {}, oldMoleculeB);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[Move::Types::PairSwapCBMC][Move::Timing::Tail] += (time_end - time_begin);
-  componentA.mc_moves_cputime[Move::Types::PairSwapCBMC][Move::Timing::Tail] += (time_end - time_begin);
+      timed(system, componentA, Move::Types::PairSwapCBMC, Move::Timing::Tail,
+            [&]
+            {
+              // Each molecule against the background it was retraced against: A against the molecules without the
+              // pair, B against those plus A, so the A-B tail cross term is removed exactly once (the full molecule
+              // span still contains both and would subtract it twice).
+              return Interactions::computeInterMolecularTailEnergyDifference(
+                         system.forceField, system.simulationBox, backgroundWithoutPair, {}, oldMoleculeA) +
+                     Interactions::computeInterMolecularTailEnergyDifference(
+                         system.forceField, system.simulationBox, backgroundForB, {}, oldMoleculeB) +
+                     Interactions::computeFrameworkMoleculeTailEnergyDifference(
+                         system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, oldMoleculeA) +
+                     Interactions::computeFrameworkMoleculeTailEnergyDifference(
+                         system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, oldMoleculeB);
+            });
 
   std::vector<double3> electricFieldNeighborDelta;
   RunningEnergy polarizationDifference =
       pairDeletionPolarizationDifference(system, selectedComponent, selectedMolecule, componentB, selectedMoleculeB,
                                          moleculeA, moleculeB, oldMoleculeA, oldMoleculeB, electricFieldNeighborDelta);
 
-  const double correctionFactorEwald =
-      std::exp(-system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
-                               polarizationDifference.potentialEnergy()));
+  // Ewald, tail and polarization energy differences in log space (see the pair insertion)
+  const double logCorrectionFactorEwald =
+      -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
+                      polarizationDifference.potentialEnergy());
 
   // Reverse of the insertion's radial proposal (r uniform in [0, R_max]): bias R_max^2 / (3 r^2)
   // relative to the sphere-volume factor V_s.
@@ -297,28 +288,32 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
 
   const double N_A = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
   const double k = double(numberOfPartners);
-  const double rosenbluthWeight = retraceDataA.RosenbluthWeight * retraceDataB.RosenbluthWeight;
+  // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero,
+  // which would turn the quotient below into +inf).
+  const double logRosenbluthWeight = retraceDataA.logRosenbluthWeight + retraceDataB.logRosenbluthWeight;
 
   // Exact reciprocal of the insertion prefactor: N_A/(beta*f_A*V) for A and k/(beta*f_B*V_s) for B.
-  const double preFactor = correctionFactorEwald *
-                           (N_A / (system.beta * fugacityA * system.simulationBox.volume)) *
+  const double preFactor = (N_A / (system.beta * fugacityA * system.simulationBox.volume)) *
                            (k * distanceBias / (system.beta * fugacityB * sphereVolume));
 
-  const double Pacc = preFactor * (idealGasA * idealGasB) / rosenbluthWeight;
+  const double Pacc = MC_Moves::boundedExp(logCorrectionFactorEwald + std::log(preFactor) + std::log(idealGasA * idealGasB) -
+                               logRosenbluthWeight);
 
-  const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
+  const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[tmmcMember.value_or(selectedComponent)];
 
-  if (system.tmmc.doTMMC && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
+  // the retrace is done: it is counted as constructed before the window of the transition matrix can turn it down
+  componentA.mc_moves_statistics.addConstructed(Move::Types::PairSwapCBMC, 1);
+
+  if (tmmcMember.has_value() && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
   {
     return {std::nullopt, double3(Pacc, 1.0 - Pacc, 0.0)};
   }
 
   const std::size_t newN = oldN == 0 ? 0 : oldN - 1;
-  const double biasTransitionMatrix = system.tmmc.biasFactor(newN, oldN);
+  const double biasTransitionMatrix =
+      tmmcMember.has_value() ? system.tmmcIntegerSwapBiasFactor(tmmcMember.value(), newN, oldN) : 1.0;
 
-  componentA.mc_moves_statistics.addConstructed(Move::Types::PairSwapCBMC, 1);
-
-  if (random.uniform() < biasTransitionMatrix * Pacc)
+  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
   {
     componentA.mc_moves_statistics.addAccepted(Move::Types::PairSwapCBMC, 1);
 
@@ -334,13 +329,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMoveCBMC(
 
     Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                system.storedEik, system.trialEik, system.forceField,
-                                               system.simulationBox, {}, oldMoleculeB);
+                                               system.simulationBox, system.components, {}, oldMoleculeB);
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
     system.deleteMolecule(componentB, selectedMoleculeB, moleculeB);
 
     Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                system.storedEik, system.trialEik, system.forceField,
-                                               system.simulationBox, {}, oldMoleculeA);
+                                               system.simulationBox, system.components, {}, oldMoleculeA);
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
     system.deleteMolecule(selectedComponent, selectedMolecule, moleculeA);
 
@@ -365,14 +360,19 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
   }
 
   const std::size_t componentB = componentA.pairComponentId.value();
-  if (selectedComponent >= componentB)
+  // an out-of-range partner is refused as in the pair insertion (the partner was indexed unchecked)
+  if (selectedComponent >= componentB || componentB >= system.components.size())
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
+  // the member of the pair whose count is the TMMC macrostate, the driving component or its partner: the pair
+  // changes that count by one either way, the ordinary step of the matrix (System::pairSwapTMMCMember)
+  const std::optional<std::size_t> tmmcMember = system.pairSwapTMMCMember(selectedComponent);
 
   Component& componentBRef = system.components[componentB];
   const double R_max = componentA.maximumPairDistance.value();
-  if (R_max <= 0.0)
+  // a sphere wider than the box wraps onto itself: the insertion would propose images the deletion counts once
+  if (R_max <= 0.0 || !system.pairSphereFitsBox(R_max))
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
@@ -385,6 +385,12 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
   }
 
   if (system.numberOfIntegerMoleculesPerComponent[componentB] == 0)
+  {
+    return {std::nullopt, double3(0.0, 1.0, 0.0)};
+  }
+
+  // A cross-linked molecule can not leave the system while it is bonded to another molecule.
+  if (system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule))
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
@@ -416,6 +422,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
 
   const std::size_t numberOfPartners = partnerMolecules.size();
   const std::size_t selectedMoleculeB = partnerMolecules[random.uniform_integer(0, numberOfPartners - 1)];
+  if (system.crossLinks.moleculeIsLinked(componentB, selectedMoleculeB))
+  {
+    return {std::nullopt, double3(0.0, 1.0, 0.0)};
+  }
   std::span<Atom> moleculeA = system.spanOfMolecule(selectedComponent, selectedMolecule);
   std::span<Atom> moleculeB = system.spanOfMolecule(componentB, selectedMoleculeB);
 
@@ -426,14 +436,6 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
-
-  // Determine cutoff distances based on whether dual cutoff is used.
-  const double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  const double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  const double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
 
   std::vector<Atom> backgroundWithoutPair;
   backgroundWithoutPair.reserve(system.spanOfMoleculeAtoms().size());
@@ -456,48 +458,21 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
   std::vector<Atom> backgroundForB = backgroundWithoutPair;
   backgroundForB.insert(backgroundForB.end(), moleculeA.begin(), moleculeA.end());
 
-  const CBMC::GrowContext retraceContextB{system.hasExternalField, system.forceField, system.simulationBox,
-                                          system.interpolationGrids, system.externalFieldInterpolationGrid,
-                                          system.framework, system.spanOfFrameworkAtoms(), backgroundForB,
-                                          system.beta, cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
+  const CBMC::GrowContext retraceContextB = system.makeGrowContext(backgroundForB);
 
-  const CBMC::GrowContext retraceContextA{system.hasExternalField, system.forceField, system.simulationBox,
-                                          system.interpolationGrids, system.externalFieldInterpolationGrid,
-                                          system.framework, system.spanOfFrameworkAtoms(), backgroundWithoutPair,
-                                          system.beta, cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
+  const CBMC::GrowContext retraceContextA = system.makeGrowContext(backgroundWithoutPair);
 
-  time_begin = std::chrono::steady_clock::now();
-  ChainRetraceData retraceDataB = CBMC::retraceMoleculePairSecondSwapDeletion(
-      retraceContextB, componentBRef, moleculeB);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[Move::Types::PairSwap][Move::Timing::NonEwald] += (time_end - time_begin);
-  componentA.mc_moves_cputime[Move::Types::PairSwap][Move::Timing::NonEwald] += (time_end - time_begin);
+  CBMC::RetraceResult retraceDataB =
+      timed(system, componentA, Move::Types::PairSwap, Move::Timing::NonEwald,
+            [&]
+            {
+              return CBMC::retraceMolecule(random, retraceContextB, componentBRef, moleculeB,
+                                           {.firstBead = CBMC::FirstBeadScheme::Fixed});
+            });
 
-  time_begin = std::chrono::steady_clock::now();
-  ChainRetraceData retraceDataA =
-      CBMC::retraceMoleculeSwapDeletion(random, retraceContextA, componentA, moleculeA);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[Move::Types::PairSwap][Move::Timing::NonEwald] += (time_end - time_begin);
-  componentA.mc_moves_cputime[Move::Types::PairSwap][Move::Timing::NonEwald] += (time_end - time_begin);
-
-  if (system.forceField.useDualCutOff)
-  {
-    // Dual cut-off scheme: correct the retraced configurations from the inner cut-off to the full
-    // cut-offs, using the same backgrounds as the retraces.
-    std::vector<Atom> moleculeBCopy(moleculeB.begin(), moleculeB.end());
-    std::optional<RunningEnergy> correctionB =
-        CBMC::computeDualCutOffCorrection(retraceContextB, componentBRef, moleculeBCopy);
-    std::vector<Atom> moleculeACopy(moleculeA.begin(), moleculeA.end());
-    std::optional<RunningEnergy> correctionA =
-        CBMC::computeDualCutOffCorrection(retraceContextA, componentA, moleculeACopy);
-    if (!correctionB.has_value() || !correctionA.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
-
-    retraceDataB.energies += correctionB.value();
-    retraceDataB.RosenbluthWeight *= std::exp(-system.beta * correctionB->potentialEnergy());
-    retraceDataA.energies += correctionA.value();
-    retraceDataA.RosenbluthWeight *= std::exp(-system.beta * correctionA->potentialEnergy());
-  }
-
+  CBMC::RetraceResult retraceDataA =
+      timed(system, componentA, Move::Types::PairSwap, Move::Timing::NonEwald,
+            [&] { return CBMC::retraceMolecule(random, retraceContextA, componentA, moleculeA); });
   const std::span<const Atom> oldMoleculeA = std::span<const Atom>(moleculeA.data(), moleculeA.size());
   const std::span<const Atom> oldMoleculeB = std::span<const Atom>(moleculeB.data(), moleculeB.size());
 
@@ -507,11 +482,18 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
   time_begin = std::chrono::steady_clock::now();
   RunningEnergy energyFourierDifferenceB = Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, {}, oldMoleculeB, system.netCharge);
+      system.simulationBox, system.components, {}, oldMoleculeB, system.ewaldMoveNetCharge(),
+      system.ewaldMoveChargeDerivative(oldMoleculeB));
   Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
   RunningEnergy energyFourierDifferenceA = Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, {}, oldMoleculeA, system.netCharge - system.components[componentB].netCharge);
+      system.simulationBox, system.components, {}, oldMoleculeA,
+      system.ewaldMoveNetCharge() -
+          (system.forceField.omitInterInteractions ? 0.0 : system.components[componentB].netCharge),
+      // the dU/dlambda-tagged charge besides A and B (B was taken out by step B)
+      system.ewaldMoveChargeDerivative(std::array<std::span<const Atom>, 2>{std::span<const Atom>(oldMoleculeA),
+                                                                            std::span<const Atom>(oldMoleculeB)},
+                                       {}));
   system.storedEik = savedStoredEik;
   system.trialEik = savedTrialEik;
   RunningEnergy energyFourierDifference = energyFourierDifferenceA + energyFourierDifferenceB;
@@ -519,28 +501,32 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
   system.mc_moves_cputime[Move::Types::PairSwap][Move::Timing::Ewald] += (time_end - time_begin);
   componentA.mc_moves_cputime[Move::Types::PairSwap][Move::Timing::Ewald] += (time_end - time_begin);
 
-  time_begin = std::chrono::steady_clock::now();
   RunningEnergy tailEnergyDifference =
-      Interactions::computeInterMolecularTailEnergyDifference(system.forceField, system.simulationBox,
-                                                              system.spanOfMoleculeAtoms(), {}, oldMoleculeA) +
-      Interactions::computeInterMolecularTailEnergyDifference(system.forceField, system.simulationBox,
-                                                              system.spanOfMoleculeAtoms(), {}, oldMoleculeB) +
-      Interactions::computeFrameworkMoleculeTailEnergyDifference(system.forceField, system.simulationBox,
-                                                                 system.spanOfFrameworkAtoms(), {}, oldMoleculeA) +
-      Interactions::computeFrameworkMoleculeTailEnergyDifference(system.forceField, system.simulationBox,
-                                                                 system.spanOfFrameworkAtoms(), {}, oldMoleculeB);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[Move::Types::PairSwap][Move::Timing::Tail] += (time_end - time_begin);
-  componentA.mc_moves_cputime[Move::Types::PairSwap][Move::Timing::Tail] += (time_end - time_begin);
+      timed(system, componentA, Move::Types::PairSwap, Move::Timing::Tail,
+            [&]
+            {
+              // Each molecule against the background it was retraced against: A against the molecules without the
+              // pair, B against those plus A, so the A-B tail cross term is removed exactly once (the full molecule
+              // span still contains both and would subtract it twice).
+              return Interactions::computeInterMolecularTailEnergyDifference(
+                         system.forceField, system.simulationBox, backgroundWithoutPair, {}, oldMoleculeA) +
+                     Interactions::computeInterMolecularTailEnergyDifference(
+                         system.forceField, system.simulationBox, backgroundForB, {}, oldMoleculeB) +
+                     Interactions::computeFrameworkMoleculeTailEnergyDifference(
+                         system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, oldMoleculeA) +
+                     Interactions::computeFrameworkMoleculeTailEnergyDifference(
+                         system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, oldMoleculeB);
+            });
 
   std::vector<double3> electricFieldNeighborDelta;
   RunningEnergy polarizationDifference =
       pairDeletionPolarizationDifference(system, selectedComponent, selectedMolecule, componentB, selectedMoleculeB,
                                          moleculeA, moleculeB, oldMoleculeA, oldMoleculeB, electricFieldNeighborDelta);
 
-  const double correctionFactorEwald =
-      std::exp(-system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
-                               polarizationDifference.potentialEnergy()));
+  // Ewald, tail and polarization energy differences in log space (see the pair insertion)
+  const double logCorrectionFactorEwald =
+      -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
+                      polarizationDifference.potentialEnergy());
 
   // Reverse of the insertion's uniform-in-sphere proposal: no radial bias.
   const double sphereVolume = (4.0 / 3.0) * std::numbers::pi * R_max * R_max * R_max;
@@ -553,28 +539,32 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
 
   const double N_A = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
   const double k = double(numberOfPartners);
-  const double rosenbluthWeight = retraceDataA.RosenbluthWeight * retraceDataB.RosenbluthWeight;
+  // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero,
+  // which would turn the quotient below into +inf).
+  const double logRosenbluthWeight = retraceDataA.logRosenbluthWeight + retraceDataB.logRosenbluthWeight;
 
   // Exact reciprocal of the insertion prefactor: N_A/(beta*f_A*V) for A and k/(beta*f_B*V_s) for B.
-  const double preFactor = correctionFactorEwald *
-                           (N_A / (system.beta * fugacityA * system.simulationBox.volume)) *
+  const double preFactor = (N_A / (system.beta * fugacityA * system.simulationBox.volume)) *
                            (k / (system.beta * fugacityB * sphereVolume));
 
-  const double Pacc = preFactor * (idealGasA * idealGasB) / rosenbluthWeight;
+  const double Pacc = MC_Moves::boundedExp(logCorrectionFactorEwald + std::log(preFactor) + std::log(idealGasA * idealGasB) -
+                               logRosenbluthWeight);
 
-  const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
+  const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[tmmcMember.value_or(selectedComponent)];
 
-  if (system.tmmc.doTMMC && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
+  // the retrace is done: it is counted as constructed before the window of the transition matrix can turn it down
+  componentA.mc_moves_statistics.addConstructed(Move::Types::PairSwap, 1);
+
+  if (tmmcMember.has_value() && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
   {
     return {std::nullopt, double3(Pacc, 1.0 - Pacc, 0.0)};
   }
 
   const std::size_t newN = oldN == 0 ? 0 : oldN - 1;
-  const double biasTransitionMatrix = system.tmmc.biasFactor(newN, oldN);
+  const double biasTransitionMatrix =
+      tmmcMember.has_value() ? system.tmmcIntegerSwapBiasFactor(tmmcMember.value(), newN, oldN) : 1.0;
 
-  componentA.mc_moves_statistics.addConstructed(Move::Types::PairSwap, 1);
-
-  if (random.uniform() < biasTransitionMatrix * Pacc)
+  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
   {
     componentA.mc_moves_statistics.addAccepted(Move::Types::PairSwap, 1);
 
@@ -590,13 +580,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::pairDeletionMove(Rand
 
     Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                system.storedEik, system.trialEik, system.forceField,
-                                               system.simulationBox, {}, oldMoleculeB);
+                                               system.simulationBox, system.components, {}, oldMoleculeB);
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
     system.deleteMolecule(componentB, selectedMoleculeB, moleculeB);
 
     Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                system.storedEik, system.trialEik, system.forceField,
-                                               system.simulationBox, {}, oldMoleculeA);
+                                               system.simulationBox, system.components, {}, oldMoleculeA);
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
     system.deleteMolecule(selectedComponent, selectedMolecule, moleculeA);
 

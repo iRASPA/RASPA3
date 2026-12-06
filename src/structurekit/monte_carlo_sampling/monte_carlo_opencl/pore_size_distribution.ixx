@@ -20,10 +20,10 @@ import sampled_structure;
 // each reporting the radius it found to a single atomic maximum.
 export struct MC_OpenCL_PoreSizeDistribution
 {
-  cl_program poreSizeDistributionProgram;
-  cl_kernel poreSizeDistributionKernel;
+  cl_program poreSizeDistributionProgram{nullptr};
+  cl_kernel poreSizeDistributionKernel{nullptr};
   static const char* poreSizeDistributionKernelSource;
-  size_t poreSizeDistributionWorkGroupSize;
+  size_t poreSizeDistributionWorkGroupSize{0};
 
   std::size_t numberOfBins;
   std::vector<double> histogram;
@@ -33,6 +33,10 @@ export struct MC_OpenCL_PoreSizeDistribution
 
   MC_OpenCL_PoreSizeDistribution(std::size_t numberOfBins);
   ~MC_OpenCL_PoreSizeDistribution();
+
+  // It holds a program and a kernel it lets go of when it goes, so there can be only one of it.
+  MC_OpenCL_PoreSizeDistribution(const MC_OpenCL_PoreSizeDistribution &) = delete;
+  MC_OpenCL_PoreSizeDistribution &operator=(const MC_OpenCL_PoreSizeDistribution &) = delete;
 
   void run(const SampledStructure& structure, std::optional<std::size_t> numberOfIterations,
            std::optional<std::size_t> numberOfInnerSteps, std::optional<double> maximumRange);

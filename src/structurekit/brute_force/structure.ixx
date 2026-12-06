@@ -68,12 +68,27 @@ export struct BruteForceStructure
   // to know whether there is room, not how much.
   bool hasRoomFor(const double3 &position, double bound) const;
 
+  // An atom of some image as a point sees it: where the point is from the atom's centre, and the atom's radius.
+  struct Neighbour
+  {
+    double3 fromCentre;
+    double radius;
+  };
+
+  // Every atom of every image whose surface is within `reach` of `position`, put in `found` in place of what
+  // was there. For a question asked many times over about the same neighbourhood, which the atoms far off
+  // have no say in: the room at any point within d of `position`, where it is no more than `reach` - d, is the
+  // room among these alone. Says false, and finds nothing, when `reach` goes further than the images held
+  // here are known to cover, and the caller is left to ask `clearance` instead.
+  bool atomsWithin(const double3 &position, double reach, std::vector<Neighbour> &found) const;
+
   // The nearest image displacement from `from` to `to`, searched over the shell rather than assumed.
   double3 nearestImage(const double3 &from, const double3 &to) const;
 
   // The smallest sphere about `position` that reaches no atom is zero when the position is inside one, so
   // this says which of the two it is without the caller having to compare against a tolerance.
-  bool insideAnAtom(const double3 &position) const { return this->clearance(position) < 0.0; }
+  // (the room check stops at the first atom in the way; the clearance would measure every one)
+  bool insideAnAtom(const double3& position) const { return !this->hasRoomFor(position, 0.0); }
 
   // Along the ray from `origin` in unit direction `direction`, the first distance at which the ray is
   // outside every atom, or nothing when it never is within `limit`. Every atom of every image contributes
@@ -87,6 +102,11 @@ export struct BruteForceStructure
 
   // The fractional coordinate of a Cartesian point, wrapped into the home cell.
   double3 wrappedFractional(const double3 &position) const;
+
+  // Walks uphill in the clearance from `from`, in steps starting at `startingStep` and halved whenever none
+  // of them finds more room, until the step is smaller than anything that could matter. Returns where the
+  // walk ended and the clearance there, which is the radius of the maximal sphere whose basin `from` is in.
+  std::pair<double3, double> walkUphill(const double3 &from, double startingStep) const;
 
   const std::vector<double3> &fractional() const { return this->fractionalPositions; }
   const std::vector<Image> &images() const { return this->imageList; }
@@ -102,4 +122,5 @@ export struct BruteForceStructure
   std::vector<Image> imageList;  // in order of how far off they are, the home cell first
   double maximumRadius{0.0};
   double spread{0.0};  // Å, the longest an ordinary nearest-image displacement can be
+  double covered{0.0};  // how far from a point an atom's surface can be and its image still be in the list
 };

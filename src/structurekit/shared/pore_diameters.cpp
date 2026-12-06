@@ -52,12 +52,23 @@ PercolatingPath widestPercolatingPath(const VoronoiNetwork& network, std::span<c
   std::sort(order.begin(), order.end(),
             [&](std::size_t a, std::size_t b) { return network.edges[a].radius > network.edges[b].radius; });
 
+  // The components are read off once every edge as wide as the bottleneck has been added, not when the
+  // first of them closed the loop: a node behind a neck exactly that wide is reachable at the bottleneck's
+  // radius, so it is on the path, and which of two tied edges the sort put first cannot decide that. The same
+  // goes for a second channel closing a loop of its own at that radius, so every loop closed at it is kept.
   PeriodicUnionFind unionFind(network.nodes.size());
-  std::size_t percolatingRoot = 0;
+  std::vector<std::size_t> percolatingMembers;
 
   for (std::size_t index : order)
   {
     const VoronoiEdge& edge = network.edges[index];
+    // an edge with no clearance is buried in the atoms (the network keeps them): no sphere passes it, so a
+    // structure that percolates only through such edges does not percolate
+    if (edge.radius <= 0.0) break;
+    if (path.percolates && edge.radius < path.radius) break;
+    // nor does one pass an edge that ends at a vertex inside the atoms, as the channel analysis has it
+    if (network.nodes[edge.from].radius <= 0.0 || network.nodes[edge.to].radius <= 0.0) continue;
+
     auto [rootFrom, accFrom] = unionFind.find(edge.from);
     auto [rootTo, accTo] = unionFind.find(edge.to);
 
@@ -66,11 +77,13 @@ PercolatingPath widestPercolatingPath(const VoronoiNetwork& network, std::span<c
       int3 net = accFrom + edge.delta - accTo;
       if (net.x != 0 || net.y != 0 || net.z != 0)
       {
-        path.percolates = true;
-        path.limitingEdge = index;
-        path.radius = edge.radius;
-        percolatingRoot = rootFrom;
-        break;
+        if (!path.percolates)
+        {
+          path.percolates = true;
+          path.limitingEdge = index;
+          path.radius = edge.radius;
+        }
+        percolatingMembers.push_back(edge.from);
       }
     }
     else
@@ -82,9 +95,11 @@ PercolatingPath widestPercolatingPath(const VoronoiNetwork& network, std::span<c
 
   if (!path.percolates) return path;
 
+  std::set<std::size_t> percolatingRoots;
+  for (std::size_t member : percolatingMembers) percolatingRoots.insert(unionFind.find(member).first);
   for (std::size_t node : nodes)
   {
-    if (unionFind.find(node).first == percolatingRoot) path.componentNodes.push_back(node);
+    if (percolatingRoots.contains(unionFind.find(node).first)) path.componentNodes.push_back(node);
   }
 
   return path;
@@ -103,7 +118,7 @@ PoreDiameters PoreDiameters::compute(const VoronoiNetwork& network)
 
   diameters.freeSphereDiameter = 2.0 * path.radius;
 
-  // Dif: the largest node radius reachable within the component that first percolated.
+  // Dif: the largest node radius reachable at the free sphere's width, in whichever channel it is.
   double maximumIncluded = 0.0;
   for (std::size_t node : path.componentNodes)
   {

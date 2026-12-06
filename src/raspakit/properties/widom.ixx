@@ -7,6 +7,7 @@ import std;
 import archive;
 import int3;
 import averages;
+import json;
 export import property_block_average;
 
 export struct WidomData
@@ -179,8 +180,19 @@ export struct PropertyWidom
                                                        std::optional<double> imposedFugacity) const;
   std::string writeAveragesZeroLoadingHeatOfAdsorptionStatistics(double beta) const;
 
+  /// JSON counterparts of the two text writers above (same quantities and units).
+  nlohmann::json jsonAveragesRosenbluthWeightStatistics(double temperature, double volume,
+                                                        std::optional<double> frameworkMass,
+                                                        std::optional<int3> number_of_unit_cells) const;
+  nlohmann::json jsonAveragesChemicalPotentialStatistics(double beta, std::optional<double> imposedChemicalPotential,
+                                                         std::optional<double> imposedFugacity) const;
+
   inline void addWidomSample(std::size_t blockIndex, double RosenbluthValue, std::size_t N, double V, double weight)
   {
+    // Sampling <W> and <N / V> separately (rather than <V / (N + 1) W>) uses the backward canonical identity
+    // (N / V) Q(N, V) = Q(N - 1, V) <W>_{N-1,V}: in open, osmotic, and Gibbs ensembles <N / V> = beta f <W> holds
+    // pointwise at every V without the (1 - P(N = 0)) low-loading bias of <V / (N + 1) W>, and at fixed N = 1 it
+    // preserves the exact Henry limit K_H = <N / V> / f = beta <W> (see also PropertyGibbsWidom::addWidomSample).
     rosenbluthWeight.addSample(blockIndex, RosenbluthValue, weight);
     chemicalPotentialTerms.addSample(blockIndex, WidomData(0.0, RosenbluthValue, static_cast<double>(N) / V), weight);
   }
@@ -204,9 +216,14 @@ export struct PropertyWidom
   /// Chemical potential as a non-linear function of the averaged raw terms.
   static WidomData chemicalPotentialTransform(const WidomData &terms, double beta)
   {
-    return WidomData(-(1.0 / beta) * std::log(terms.excess) + (1.0 / beta) * std::log(terms.idealGas),
-                     -(1.0 / beta) * std::log(terms.excess),
-                      (1.0 / beta) * std::log(terms.idealGas));
+    // without molecules (no ideal-gas density) or without an insertion weight there is no estimate: the term is
+    // left at zero rather than the infinity of log(0)
+    const double excess = terms.excess > 0.0 ? -(1.0 / beta) * std::log(terms.excess) : 0.0;
+    const double idealGas = terms.idealGas > 0.0 ? (1.0 / beta) * std::log(terms.idealGas) : 0.0;
+    // (the total needs both: with one of them missing it was the other one alone, the excess chemical potential
+    // reported as the total one of an empty box)
+    const bool estimated = terms.excess > 0.0 && terms.idealGas > 0.0;
+    return WidomData(estimated ? excess + idealGas : 0.0, excess, idealGas);
   }
 
   WidomData averagedChemicalPotential(double beta) const
@@ -229,6 +246,12 @@ export struct PropertyWidom
 
   static double fugacityTransform(const WidomData &terms, double beta)
   {
+    // no molecules, no fugacity: the ideal-gas chemical potential of an empty box is minus infinity (with the
+    // ideal-gas term left at zero, the excess term alone made an empty box report a fugacity of 1 / (beta W))
+    if (!(terms.idealGas > 0.0)) return 0.0;
+    // no insertion weight (every insertion overlapped), no estimate: the excess term left at zero made it the
+    // ideal-gas pressure <N / V> / beta
+    if (!(terms.excess > 0.0)) return 0.0;
     return std::exp(beta * chemicalPotentialTransform(terms, beta).total) / beta;
   }
 

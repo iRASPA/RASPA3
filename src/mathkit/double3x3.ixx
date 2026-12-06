@@ -12,22 +12,22 @@ import json;
 
 export union double3x3
 {
-  double m[16];
-  double mm[4][4];
-  double3 v[4];
+  // Three columns, each a 32-byte double3 (the fourth entry of a column is its padding): 96 bytes. The former
+  // fourth column (a translation that nothing used) made it 128, two cache lines copied on every value pass.
+  double m[12];
+  double mm[3][4];
+  double3 v[3];
   struct
   {
     double m11, m21, m31, m41,  // 1st column
         m12, m22, m32, m42,     // 2nd column
-        m13, m23, m33, m43,     // 3rd column
-        m14, m24, m34, m44;     // 4th column, {tx,ty,tz,1}
+        m13, m23, m33, m43;     // 3rd column
   };
   struct
   {
     double ax, ay, az, aw,  // 1st column
         bx, by, bz, bw,     // 2nd column
-        cx, cy, cz, cw,     // 3rd column
-        wx, wy, wz, ww;     // 4th column, {tx,ty,tz,1}
+        cx, cy, cz, cw;     // 3rd column
   };
 
   double3x3()
@@ -42,11 +42,7 @@ export union double3x3
         m13(0.0),
         m23(0.0),
         m33(0.0),
-        m43(0.0),
-        m14(0.0),
-        m24(0.0),
-        m34(0.0),
-        m44(0.0) {};
+        m43(0.0) {};
 
   explicit double3x3(double m11, double m22, double m33)
       : m11(m11),
@@ -60,11 +56,7 @@ export union double3x3
         m13(0.0),
         m23(0.0),
         m33(m33),
-        m43(0.0),
-        m14(0.0),
-        m24(0.0),
-        m34(0.0),
-        m44(0.0) {};
+        m43(0.0) {};
 
   explicit double3x3(double3 v)
       : m11(v.x),
@@ -78,11 +70,7 @@ export union double3x3
         m13(0.0),
         m23(0.0),
         m33(v.z),
-        m43(0.0),
-        m14(0.0),
-        m24(0.0),
-        m34(0.0),
-        m44(0.0) {};
+        m43(0.0) {};
 
   explicit double3x3(double m11, double m21, double m31, double m12, double m22, double m32, double m13, double m23,
                      double m33)
@@ -97,11 +85,7 @@ export union double3x3
         m13(m13),
         m23(m23),
         m33(m33),
-        m43(0.0),
-        m14(0.0),
-        m24(0.0),
-        m34(0.0),
-        m44(0.0) {
+        m43(0.0) {
 
         };
 
@@ -117,11 +101,7 @@ export union double3x3
         m13(v3.x),
         m23(v3.y),
         m33(v3.z),
-        m43(0.0),
-        m14(0.0),
-        m24(0.0),
-        m34(0.0),
-        m44(0.0) {
+        m43(0.0) {
 
         };
   double3x3(simd_quatd q);
@@ -130,7 +110,7 @@ export union double3x3
 
   double3x3(double lattice[3][3]);
 
-  bool operator==(double3x3 const& rhs)
+  bool operator==(double3x3 const& rhs) const
   {
     return (ax == rhs.ax) && (ay == rhs.ay) && (az == rhs.az) && (bx == rhs.bx) && (by == rhs.by) && (bz == rhs.bz) &&
            (cx == rhs.cx) && (cy == rhs.cy) && (cz == rhs.cz);
@@ -140,6 +120,18 @@ export union double3x3
   inline const double3& operator[](std::size_t i) const { return v[i]; }
 
   static double3x3 identity();
+
+  /// cos and sin of a cell angle evaluated through the complementary angle, cos(a) = sin(pi/2 - a) and
+  /// sin(a) = cos(pi/2 - a). For a right angle the argument is exactly zero, so the results are exactly 0 and 1
+  /// (std::cos(pi/2) is 6.1e-17, not 0; 90 degrees converts to the same double as pi/2).
+  static double cosCellAngle(double angle);
+  static double sinCellAngle(double angle);
+
+  /// The cell matrix (lattice vectors as columns, a along x, b in the xy-plane) of the cell parameters, with
+  /// exact zeros for right angles: see 'cosCellAngle'. A matrix formed with std::cos(pi/2) carries off-diagonal
+  /// elements of about 1e-15, and a wrap through it ('cell * fract(inverse * r)') moves a coordinate by one ulp
+  /// on every application.
+  static double3x3 fromCellParameters(double a, double b, double c, double alpha, double beta, double gamma);
 
   double determinant(void) const;
   double trace(void) const;
@@ -152,17 +144,9 @@ export union double3x3
 
   static double3x3 buildRotationMatrix(const simd_quatd& q);
   static double3x3 buildRotationMatrixInverse(const simd_quatd& q);
-  simd_quatd quaternion();
+  simd_quatd quaternion() const;
 
   inline double3x3 operator-() const { return double3x3(-this->v[0], -this->v[1], -this->v[2]); }
-  inline bool operator==(const double3x3& b) const
-  {
-    return ((std::fabs(this->m11 - b.m11) < 1e-5) && (std::fabs(this->m12 - b.m12) < 1e-5) &&
-            (std::fabs(this->m13 - b.m13) < 1e-5) && (std::fabs(this->m21 - b.m21) < 1e-5) &&
-            (std::fabs(this->m22 - b.m22) < 1e-5) && (std::fabs(this->m23 - b.m23) < 1e-5) &&
-            (std::fabs(this->m31 - b.m31) < 1e-5) && (std::fabs(this->m32 - b.m32) < 1e-5) &&
-            (std::fabs(this->m33 - b.m33) < 1e-5));
-  }
 
   inline int3x3 toInt3x3()
   {
@@ -371,17 +355,17 @@ export inline double3x3 operator*(const double3x3& a, const std::array<std::arra
 {
   double3x3 r{};
 
-  r.m11 = a.m11 * b[0][0] + a.m12 * b[0][1] + a.m13 * b[0][2];
-  r.m21 = a.m21 * b[0][0] + a.m22 * b[0][1] + a.m23 * b[0][2];
-  r.m31 = a.m31 * b[0][0] + a.m32 * b[0][1] + a.m33 * b[0][2];
+  r.m11 = a.m11 * b[0][0] + a.m12 * b[1][0] + a.m13 * b[2][0];
+  r.m21 = a.m21 * b[0][0] + a.m22 * b[1][0] + a.m23 * b[2][0];
+  r.m31 = a.m31 * b[0][0] + a.m32 * b[1][0] + a.m33 * b[2][0];
 
-  r.m12 = a.m11 * b[1][0] + a.m12 * b[1][1] + a.m13 * b[1][2];
-  r.m22 = a.m21 * b[1][0] + a.m22 * b[1][1] + a.m23 * b[1][2];
-  r.m32 = a.m31 * b[1][0] + a.m32 * b[1][1] + a.m33 * b[1][2];
+  r.m12 = a.m11 * b[0][1] + a.m12 * b[1][1] + a.m13 * b[2][1];
+  r.m22 = a.m21 * b[0][1] + a.m22 * b[1][1] + a.m23 * b[2][1];
+  r.m32 = a.m31 * b[0][1] + a.m32 * b[1][1] + a.m33 * b[2][1];
 
-  r.m13 = a.m11 * b[2][0] + a.m12 * b[2][1] + a.m13 * b[2][2];
-  r.m23 = a.m21 * b[2][0] + a.m22 * b[2][1] + a.m23 * b[2][2];
-  r.m33 = a.m31 * b[2][0] + a.m32 * b[2][1] + a.m33 * b[2][2];
+  r.m13 = a.m11 * b[0][2] + a.m12 * b[1][2] + a.m13 * b[2][2];
+  r.m23 = a.m21 * b[0][2] + a.m22 * b[1][2] + a.m23 * b[2][2];
+  r.m33 = a.m31 * b[0][2] + a.m32 * b[1][2] + a.m33 * b[2][2];
 
   return r;
 }
@@ -391,17 +375,17 @@ export inline double3x3 operator*(const std::array<std::array<double, 3>, 3>& a,
 {
   double3x3 r{};
 
-  r.m11 = a[0][0] * b.m11 + a[1][0] * b.m21 + a[2][0] * b.m31;
-  r.m21 = a[0][1] * b.m11 + a[1][1] * b.m21 + a[2][1] * b.m31;
-  r.m31 = a[0][2] * b.m11 + a[1][2] * b.m21 + a[2][2] * b.m31;
+  r.m11 = a[0][0] * b.m11 + a[0][1] * b.m21 + a[0][2] * b.m31;
+  r.m21 = a[1][0] * b.m11 + a[1][1] * b.m21 + a[1][2] * b.m31;
+  r.m31 = a[2][0] * b.m11 + a[2][1] * b.m21 + a[2][2] * b.m31;
 
-  r.m12 = a[0][0] * b.m12 + a[1][0] * b.m22 + a[2][0] * b.m32;
-  r.m22 = a[0][1] * b.m12 + a[1][1] * b.m22 + a[2][1] * b.m32;
-  r.m32 = a[0][2] * b.m12 + a[1][2] * b.m22 + a[2][2] * b.m32;
+  r.m12 = a[0][0] * b.m12 + a[0][1] * b.m22 + a[0][2] * b.m32;
+  r.m22 = a[1][0] * b.m12 + a[1][1] * b.m22 + a[1][2] * b.m32;
+  r.m32 = a[2][0] * b.m12 + a[2][1] * b.m22 + a[2][2] * b.m32;
 
-  r.m13 = a[0][0] * b.m13 + a[1][0] * b.m23 + a[2][0] * b.m33;
-  r.m23 = a[0][1] * b.m13 + a[1][1] * b.m23 + a[2][1] * b.m33;
-  r.m33 = a[0][2] * b.m13 + a[1][2] * b.m23 + a[2][2] * b.m33;
+  r.m13 = a[0][0] * b.m13 + a[0][1] * b.m23 + a[0][2] * b.m33;
+  r.m23 = a[1][0] * b.m13 + a[1][1] * b.m23 + a[1][2] * b.m33;
+  r.m33 = a[2][0] * b.m13 + a[2][1] * b.m23 + a[2][2] * b.m33;
 
   return r;
 }
@@ -489,4 +473,17 @@ export void to_json(nlohmann::json& j, const double3x3& a)
   j = nlohmann::json{{a.ax, a.ay, a.az}, {a.bx, a.by, a.bz}, {a.cx, a.cy, a.cz}};
 }
 
-export void from_json(const nlohmann::json& j, double3x3& a) { j.get_to(a); }
+export void from_json(const nlohmann::json& j, double3x3& a)
+{
+  std::array<std::array<double, 3>, 3> data;
+  j.get_to(data);
+  a.ax = data[0][0];
+  a.ay = data[0][1];
+  a.az = data[0][2];
+  a.bx = data[1][0];
+  a.by = data[1][1];
+  a.bz = data[1][2];
+  a.cx = data[2][0];
+  a.cy = data[2][1];
+  a.cz = data[2][2];
+}

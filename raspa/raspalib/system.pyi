@@ -39,12 +39,12 @@ class System:
         force_field: ForceField,
         simulation_box: SimulationBox | None = None,
         has_external_field: bool = False,
-        external_temperature: float = 300.0,
+        external_temperature: float = 298.0,
         external_pressure: float | None = None,
-        helium_void_fraction: float = 0.29,
+        helium_void_fraction: float = 0.0,
         framework_components: Framework | None = None,
         components: collections.abc.Sequence[Component] = [],
-        initial_positions: collections.abc.Sequence[tuple[float, float, float]] = [],
+        initial_positions: collections.abc.Sequence[collections.abc.Sequence[tuple[float, float, float]]] = [],
         initial_number_of_molecules: collections.abc.Sequence[int] = [],
         number_of_blocks: int = 5,
         system_probabilities: MCMoveProbabilities = MCMoveProbabilities(),
@@ -63,7 +63,8 @@ class System:
                 corrections/analysis.
             framework_components: Optional framework component definition.
             components: Sequence of mobile components in the system.
-            initial_positions: Optional initial positions.
+            initial_positions: Optional initial positions, per component the
+                atom positions of its initial molecules.
             initial_number_of_molecules: Initial molecule counts per component.
             number_of_blocks: Number of blocks used for block averaging.
             system_probabilities: Monte Carlo move probabilities at the system
@@ -136,16 +137,12 @@ class System:
 
     @property
     def property_number_of_molecules_histogram(self) -> PropertyNumberOfMoleculesHistogram | None:
-        """Return the number of molecule-histogram property, if configured."""
+        """Return the molecule-count histogram property, if configured."""
+        ...
 
     @property
     def average_energy_histogram(self) -> PropertyEnergyHistogram | None:
         """Return the energy-histogram property, if configured."""
-        ...
-
-    @property
-    def average_number_of_molecules_histogram(self) -> PropertyNumberOfMoleculesHistogram | None:
-        """Return the molecule-count histogram property, if configured."""
         ...
 
     @property
@@ -178,11 +175,11 @@ class System:
         """Return conserved-energy evolution property, if configured."""
         ...
 
-    def set_thermostat(self, rdf: Thermostat) -> None:
+    def set_thermostat(self, thermostat: Thermostat | None = None) -> None:
         """Attach thermostat settings to the system."""
         ...
 
-    def set_sample_pdb_movie(self, sample_movie: SampleMovie) -> None:
+    def set_sample_pdb_movie(self, property: SampleMovie | None = None) -> None:
         """Enable/configure PDB-movie sampling."""
         ...
 
@@ -218,6 +215,6 @@ class System:
         """Attach mean-squared-displacement property configuration."""
         ...
 
-    def set_property_msd(self, property: PropertyVelocityAutoCorrelationFunction) -> None:
+    def set_property_vacf(self, property: PropertyVelocityAutoCorrelationFunction | None = None) -> None:
         """Attach velocity-autocorrelation property configuration."""
         ...

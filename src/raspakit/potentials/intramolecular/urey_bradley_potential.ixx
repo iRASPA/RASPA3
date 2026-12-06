@@ -51,7 +51,7 @@ export struct UreyBradleyPotential
   std::array<std::size_t, 2> identifiers;  ///< Identifiers of the two particles forming the ureyBradley.
   UreyBradleyType type;                    ///< The type of ureyBradley potential.
   std::array<double, maximumNumberOfUreyBradleyParameters>
-      parameters;  ///< Parameters associated with the ureyBradley potential.
+      parameters{};  ///< Parameters associated with the ureyBradley potential.
 
   /**
    * \brief Default constructor for UreyBradleyPotential.
@@ -91,6 +91,15 @@ export struct UreyBradleyPotential
    * A static vector indicating the number of parameters needed for each ureyBradley type.
    */
   static inline std::array<std::size_t, 11> numberOfUreyBradleyParameters{1, 2, 1, 3, 2, 2, 3, 3, 4, 4, 2};
+
+  /**
+   * \brief Multiplies every parameter with units of energy by 'factor'.
+   *
+   * The potential energy is homogeneous of degree one in these parameters, so the energy, its
+   * derivatives and the CBMC sampling of the term are all scaled by the same factor (used by
+   * solute tempering, which scales the intramolecular Hamiltonian of one component).
+   */
+  void scaleEnergy(double factor);
 
   /**
    * \brief Mapping of ureyBradley type strings to UreyBradleyType enums.

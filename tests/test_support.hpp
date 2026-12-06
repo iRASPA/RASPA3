@@ -1,69 +1,60 @@
 #pragma once
 
-#include <atomic>
 #include <chrono>
-#include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
-#include <iterator>
-#include <stdexcept>
+#include <random>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 
-// Small RAII helpers shared by tests that need files with names expected by
-// the production readers.  Keep these helpers independent of the C++ std
-// module because this header is included before `import std;` in the tests.
+namespace test_support
+{
+inline std::string uniqueSuffix()
+{
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return std::format("{}_{}", std::chrono::steady_clock::now().time_since_epoch().count(), rng());
+}
+}  // namespace test_support
+
+// RAII helpers for materializing embedded fixture strings to the filesystem so that
+// production loaders (Component / ForceField / InputReader) can consume them.
 
 class TemporaryFile
 {
  public:
-  TemporaryFile(std::filesystem::path path, std::string_view contents) : path_(std::move(path))
+  TemporaryFile(std::string name, std::string_view contents)
+      : path_(std::filesystem::temp_directory_path() /
+              std::format("raspa3_test_{}_{}", test_support::uniqueSuffix(), std::move(name)))
   {
-    std::error_code error;
-    existed_ = std::filesystem::exists(path_, error);
-    if (error)
-    {
-      throw std::runtime_error("Unable to inspect temporary test file: " + path_.string());
-    }
-
-    if (existed_)
-    {
-      std::ifstream input(path_, std::ios::binary);
-      if (!input)
-      {
-        throw std::runtime_error("Unable to preserve existing test file: " + path_.string());
-      }
-      previousContents_.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-    }
-
-    write(contents);
+    std::ofstream stream(path_);
+    stream << contents;
   }
 
-  TemporaryFile(const TemporaryFile &) = delete;
-  TemporaryFile &operator=(const TemporaryFile &) = delete;
-  TemporaryFile(TemporaryFile &&) = delete;
-  TemporaryFile &operator=(TemporaryFile &&) = delete;
+  TemporaryFile(const TemporaryFile&) = delete;
+  TemporaryFile& operator=(const TemporaryFile&) = delete;
 
-  ~TemporaryFile()
+  TemporaryFile(TemporaryFile&& other) noexcept : path_(std::move(other.path_)) { other.path_.clear(); }
+
+  TemporaryFile& operator=(TemporaryFile&& other) noexcept
   {
-    if (existed_)
+    if (this != &other)
     {
-      std::ofstream output(path_, std::ios::binary | std::ios::trunc);
-      if (output) output << previousContents_;
+      remove();
+      path_ = std::move(other.path_);
+      other.path_.clear();
     }
-    else
-    {
-      std::error_code error;
-      std::filesystem::remove(path_, error);
-    }
+    return *this;
   }
 
-  [[nodiscard]] const std::filesystem::path &path() const noexcept { return path_; }
+  ~TemporaryFile() { remove(); }
 
-  // Component readers append the JSON extension; keep the containing directory.
-  [[nodiscard]] std::filesystem::path stemPath() const
+  const std::filesystem::path& path() const { return path_; }
+
+  // Path without the .json extension, matching the Component(fileName) convention.
+  std::filesystem::path stemPath() const
   {
     std::filesystem::path stem = path_;
     stem.replace_extension();
@@ -71,36 +62,35 @@ class TemporaryFile
   }
 
  private:
-  void write(std::string_view contents)
+  void remove()
   {
-    std::ofstream output(path_, std::ios::binary | std::ios::trunc);
-    if (!output)
+    if (!path_.empty())
     {
-      throw std::runtime_error("Unable to create temporary test file: " + path_.string());
-    }
-    output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-    if (!output)
-    {
-      throw std::runtime_error("Unable to write temporary test file: " + path_.string());
+      std::error_code ignored;
+      std::filesystem::remove(path_, ignored);
+      path_.clear();
     }
   }
 
   std::filesystem::path path_;
-  bool existed_{false};
-  std::string previousContents_;
 };
 
 class TemporaryDirectory
 {
  public:
-  TemporaryDirectory() : path_(makeUniqueDirectory()) {}
+  TemporaryDirectory()
+      : path_(std::filesystem::temp_directory_path() /
+              std::format("raspa3_test_dir_{}", test_support::uniqueSuffix()))
+  {
+    std::filesystem::create_directories(path_);
+  }
 
-  TemporaryDirectory(const TemporaryDirectory &) = delete;
-  TemporaryDirectory &operator=(const TemporaryDirectory &) = delete;
+  TemporaryDirectory(const TemporaryDirectory&) = delete;
+  TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
 
-  TemporaryDirectory(TemporaryDirectory &&other) noexcept : path_(std::move(other.path_)) { other.path_.clear(); }
+  TemporaryDirectory(TemporaryDirectory&& other) noexcept : path_(std::move(other.path_)) { other.path_.clear(); }
 
-  TemporaryDirectory &operator=(TemporaryDirectory &&other) noexcept
+  TemporaryDirectory& operator=(TemporaryDirectory&& other) noexcept
   {
     if (this != &other)
     {
@@ -113,58 +103,28 @@ class TemporaryDirectory
 
   ~TemporaryDirectory() { remove(); }
 
-  [[nodiscard]] const std::filesystem::path &path() const noexcept { return path_; }
+  const std::filesystem::path& path() const { return path_; }
 
-  void write(const std::filesystem::path &relativePath, std::string_view contents) const
+  void write(std::string_view relativeName, std::string_view contents) const
   {
-    const std::filesystem::path outputPath = path_ / relativePath;
-    std::error_code error;
-    std::filesystem::create_directories(outputPath.parent_path(), error);
-    if (error)
+    const std::filesystem::path filePath = path_ / relativeName;
+    if (filePath.has_parent_path())
     {
-      throw std::runtime_error("Unable to create temporary test directory: " + outputPath.parent_path().string());
+      std::filesystem::create_directories(filePath.parent_path());
     }
-
-    std::ofstream output(outputPath, std::ios::binary | std::ios::trunc);
-    if (!output)
-    {
-      throw std::runtime_error("Unable to create temporary test file: " + outputPath.string());
-    }
-    output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-    if (!output)
-    {
-      throw std::runtime_error("Unable to write temporary test file: " + outputPath.string());
-    }
+    std::ofstream stream(filePath);
+    stream << contents;
   }
 
  private:
-  static std::filesystem::path makeUniqueDirectory()
+  void remove()
   {
-    static std::atomic<std::uint64_t> counter{0};
-    const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const std::filesystem::path base = std::filesystem::temp_directory_path();
-
-    for (std::uint64_t attempt = 0; attempt < 128; ++attempt)
+    if (!path_.empty())
     {
-      const std::uint64_t sequence = counter.fetch_add(1, std::memory_order_relaxed);
-      const std::filesystem::path candidate =
-          base / ("raspa3-test-" + std::to_string(timestamp) + "-" + std::to_string(sequence));
-      std::error_code error;
-      if (std::filesystem::create_directory(candidate, error)) return candidate;
-      if (error && error != std::errc::file_exists)
-      {
-        throw std::runtime_error("Unable to create temporary test directory: " + error.message());
-      }
+      std::error_code ignored;
+      std::filesystem::remove_all(path_, ignored);
+      path_.clear();
     }
-
-    throw std::runtime_error("Unable to allocate a unique temporary test directory");
-  }
-
-  void remove() noexcept
-  {
-    if (path_.empty()) return;
-    std::error_code error;
-    std::filesystem::remove_all(path_, error);
   }
 
   std::filesystem::path path_;

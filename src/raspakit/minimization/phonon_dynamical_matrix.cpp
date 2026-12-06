@@ -12,6 +12,7 @@ import double3x3;
 import atom;
 import molecule;
 import component;
+import intra_molecular_exclusions;
 import framework;
 import forcefield;
 import simulationbox;
@@ -19,6 +20,7 @@ import system;
 import phonon_force_constants;
 import phonon_kpath;
 import hermitian_eigensolver;
+import symmetric_eigensolver;
 import threadpool;
 import generalized_hessian;
 import minimization_cell_layout;
@@ -29,9 +31,22 @@ import minimization_evaluate_derivatives;
 
 namespace
 {
+// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
+// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
+// away with it.)
+[[maybe_unused]] bool isFiniteNumber(const double& value)
+{
+  std::uint64_t bits{};
+  std::memcpy(&bits, &value, sizeof(bits));
+  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
+}
+}  // namespace
+
+namespace
+{
 double checkedInverseSqrtMass(double mass, std::string_view what)
 {
-  if (!(mass > 0.0) || !std::isfinite(mass))
+  if (!(mass > 0.0) || !isFiniteNumber(mass))
   {
     throw std::runtime_error(std::format("Phonon analysis requires positive masses, but {} has mass {}", what, mass));
   }
@@ -41,19 +56,16 @@ double checkedInverseSqrtMass(double mass, std::string_view what)
 /**
  * Evaluate `modeAt(index)` for every k-point and store the result at `output[index]`. The k-points are
  * independent, so the loop is parallelized according to the configured threading type:
- *   - OpenMP: an `omp parallel for` with `schedule(dynamic)`.
  *   - ThreadPool: fine-grained self-scheduling over k-points. The pool is created with
  *     `NumberOfThreads - 1` workers (the calling thread is the remaining slot); one drain task is
  *     enqueued per worker and the calling thread runs the same drain, so `NumberOfThreads: N` means
  *     N cores do useful work. A shared atomic cursor hands out the next k-index, which dynamically
  *     balances uneven eigensolve costs. The first exception is captured under a mutex and rethrown
  *     after the join. Falls back to serial if the pool has no workers.
- *   - Serial / GPU-Offload / no pool: a plain sequential loop.
- * Exceptions thrown inside an OpenMP region cannot cross the region boundary, so the first one is
- * captured under a critical section and rethrown afterwards (matching the serial first-failure
- * behaviour). Each worker builds its own dynamical matrix and LAPACK workspace; the shared inputs
- * (`system`, force constants, masses) are only read. For best scaling keep the BLAS/LAPACK backend
- * single-threaded so the parallelism lives here rather than inside each eigensolve.
+ *   - Serial / no pool: a plain sequential loop.
+ * Each worker builds its own dynamical matrix and LAPACK workspace; the shared inputs (`system`, force
+ * constants, masses) are only read. For best scaling keep the BLAS/LAPACK backend single-threaded so
+ * the parallelism lives here rather than inside each eigensolve.
  */
 template <typename ModeFunction>
   requires std::invocable<ModeFunction, std::size_t> &&
@@ -64,26 +76,6 @@ std::vector<PhononModes> evaluateModesAlongPath(std::size_t numberOfKPoints, Mod
 
   auto& pool = ThreadPool::ThreadPool<ThreadPool::details::default_function_type, std::jthread>::instance();
   const ThreadPool::ThreadingType threadingType = pool.getThreadingType();
-
-  if (threadingType == ThreadPool::ThreadingType::OpenMP)
-  {
-    std::exception_ptr firstError{};
-#pragma omp parallel for schedule(dynamic)
-    for (std::size_t index = 0; index < numberOfKPoints; ++index)
-    {
-      try
-      {
-        modes[index] = modeAt(index);
-      }
-      catch (...)
-      {
-#pragma omp critical(phononDispersionError)
-        if (!firstError) firstError = std::current_exception();
-      }
-    }
-    if (firstError) std::rethrow_exception(firstError);
-    return modes;
-  }
 
   // Fine-grained self-scheduling: getThreadCount() workers + the calling thread = NumberOfThreads
   // busy cores. Each executor pulls the next k-index from a shared atomic until the path is done.
@@ -193,20 +185,6 @@ std::vector<ChargedSite> gatherStaticFrameworkCharges(const System& system)
   return staticCharges;
 }
 
-// True when the system carries any generalized (non-Cartesian) degrees of freedom that require the
-// projected route: a fully rigid molecule, a semi-flexible molecule (rigid groups), or a mixed
-// Fixed/Rigid/Flexible framework (fixed atoms carry no DOFs, rigid groups carry six).
-bool systemHasRigidBodies(const System& system)
-{
-  if (system.framework && system.framework->isMixed()) return true;
-  return std::ranges::any_of(system.moleculeData,
-                             [&](const Molecule& molecule)
-                             {
-                               const Component& component = system.components[molecule.componentId];
-                               return component.rigid || component.isSemiFlexible();
-                             });
-}
-
 /**
  * Unweighted Cartesian reciprocal-space Ewald dynamical matrix D_recip(k), dimension 3 * (number of
  * charged sites), in force-constant site order (flexible framework atoms first, then molecule atoms). No
@@ -225,6 +203,16 @@ std::vector<std::complex<double>> ewaldReciprocalCartesianMatrix(const System& s
   const std::size_t dimension = 3 * numberOfAtoms;
   std::vector<std::complex<double>> matrix(dimension * dimension, std::complex<double>{});
   const std::vector<ChargedSite> staticCharges = gatherStaticFrameworkCharges(system);
+
+  // 'omitInterInteractions': the reciprocal energy keeps only the cross term of the molecules with the static
+  // framework charges, 2 Re[S_framework^* S_molecules], as Interactions::computeEwaldFourierHessian does: no pair
+  // term among the sites and a self term from the static charges alone. A mobile framework is refused there too.
+  const bool omitInter = forceField.omitInterInteractions;
+  if (omitInter && system.framework.has_value() && !system.framework->rigid)
+  {
+    throw std::runtime_error(
+        "ewaldReciprocalCartesianMatrix: 'omitInterInteractions' is not supported with a flexible framework\n");
+  }
 
   const SimulationBox& simulationBox = system.simulationBox;
   const double alpha = forceField.EwaldAlpha;
@@ -263,7 +251,7 @@ std::vector<std::complex<double>> ewaldReciprocalCartesianMatrix(const System& s
       for (int kz = -kzMax; kz <= kzMax; ++kz)
       {
         const std::size_t integerSquared = static_cast<std::size_t>(kx * kx + ky * ky + kz * kz);
-        if (integerSquared == 0uz || integerSquared > reciprocalIntegerCutOffSquared)
+        if (integerSquared > reciprocalIntegerCutOffSquared)
         {
           continue;
         }
@@ -272,12 +260,15 @@ std::vector<std::complex<double>> ewaldReciprocalCartesianMatrix(const System& s
                                          static_cast<double>(kz) * cStar);
 
         // --- Self term (uses G at k = 0); its G-set matches the Fourier sum, keeping the sum rule exact.
+        // (G = 0 has no self term. It does have a pair term off Gamma, where q = k is no longer nought: the
+        // macroscopic-field term, which is what splits the longitudinal from the transverse optical branches.
+        // Skipped with the self term, as it was, D(k) of a charged system was without it at every k.)
         const double gSquared = double3::dot(gVector, gVector);
-        if (gSquared < reciprocalCutOffSquared)
+        if (integerSquared != 0uz && gSquared < reciprocalCutOffSquared)
         {
           const double weight = coefficientPrefactor * std::exp(-0.25 * gSquared / alphaSquared) / gSquared;
           std::complex<double> structureFactor(0.0, 0.0);
-          for (std::size_t site = 0; site < numberOfAtoms; ++site)
+          for (std::size_t site = 0; site < numberOfAtoms && !omitInter; ++site)
           {
             const double argument = double3::dot(gVector, sites[site].position);
             structureFactor += sites[site].charge * std::polar(1.0, argument);
@@ -307,7 +298,7 @@ std::vector<std::complex<double>> ewaldReciprocalCartesianMatrix(const System& s
         // --- Pair term (uses q = k + G).
         const double3 qVector = kCartesian + gVector;
         const double qSquared = double3::dot(qVector, qVector);
-        if (qSquared < 1.0e-12 || qSquared >= reciprocalCutOffSquared)
+        if (omitInter || qSquared < 1.0e-12 || qSquared >= reciprocalCutOffSquared)
         {
           continue;
         }
@@ -384,7 +375,30 @@ struct SiteDofContribution
  * weighting with the generalized metric (mass for translations, inertia tensor for rotations) the
  * Hermitian matrix is diagonalized. At k = 0 this reproduces computeNormalModes exactly.
  */
-std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std::span<const double3> kPath)
+// The rotations the metric discards: about the axis of a linear rigid body, which has no inertia there (and
+// about every axis of a body that is a point). The metric block is the pseudo-inverse square root of the inertia
+// tensor, so these are its null directions. Returned as (first orientation DOF, unit vector).
+std::vector<std::pair<std::size_t, std::array<double, 3>>> discardedRotations(const MassMetric& metric)
+{
+  std::vector<std::pair<std::size_t, std::array<double, 3>>> directions;
+  for (const auto& [base, block] : metric.blocks)
+  {
+    const SymmetricEigenSystem eigensystem = diagonalizeSymmetric(block, 3);
+    const double largest = std::max({std::abs(eigensystem.eigenvalues[0]), std::abs(eigensystem.eigenvalues[1]),
+                                     std::abs(eigensystem.eigenvalues[2])});
+    for (std::size_t mode = 0; mode < 3; ++mode)
+    {
+      // a retained rotation has a weight of 1/sqrt(I) with I above the threshold of the metric: far from zero
+      if (std::abs(eigensystem.eigenvalues[mode]) > 1.0e-8 * largest) continue;
+      directions.push_back(
+          {base, {eigensystem.eigenvector(0, mode), eigensystem.eigenvector(1, mode), eigensystem.eigenvector(2, mode)}});
+    }
+  }
+  return directions;
+}
+
+std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std::span<const double3> kPath,
+                                                      bool withoutDiscardedRotations)
 {
   // Polarization is supported here at every k: the image-resolved Cartesian force constants and the
   // Cartesian gradient of the fully-flexible copy already include the polarization contribution, so the
@@ -404,7 +418,11 @@ std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std:
     if (component.rigid)
     {
       component.rigid = false;
+      // The bonded terms go, but the atom pairs stay excluded: a rigid molecule has no intramolecular pair terms, and
+      // the Ewald exclusion correction has to remove their reciprocal-space energy.
+      IntraMolecularExclusions exclusions = std::move(component.intraMolecularPotentials.exclusions);
       component.intraMolecularPotentials = {};
+      component.intraMolecularPotentials.exclusions = std::move(exclusions);
     }
     // Flatten to a fully-flexible Cartesian molecule: every atom becomes its own single-atom
     // fragment (no rigid bodies), so there is no rigid-body constraint left to project out here.
@@ -416,11 +434,15 @@ std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std:
   // becomes an independent Cartesian site. The reduced framework potentials already omit intra-
   // rigid-group terms (rigid internal geometry is a constraint, not a stiffness); the junction and
   // flexible terms are kept. The generalized projection below maps the Fixed/Rigid atoms back onto
-  // their true degrees of freedom (none for Fixed, six for each Rigid group).
+  // their true degrees of freedom (none for Fixed, six for each Rigid group). The Ewald exclusion of the
+  // pairs inside a Rigid group is dropped with the groups, from the force constants and from the Cartesian
+  // gradients alike: such a pair keeps its distance under every rigid-body motion, so its Hessian and
+  // gradient-curvature contributions cancel in the projection.
   const bool mixedFramework = system.framework && system.framework->isMixed();
   if (mixedFramework)
   {
     cartesianSystem.framework->groups.clear();
+    cartesianSystem.framework->atomGroupIds.clear();
     cartesianSystem.framework->mixed = false;
     cartesianSystem.framework->fixedAtomCount = 0;
     cartesianSystem.frameworkGroupData.clear();
@@ -569,6 +591,9 @@ std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std:
   }
 
   const MassMetric metric = buildMassMetric(system, generalizedLayout);
+  const std::vector<std::pair<std::size_t, std::array<double, 3>>> discarded =
+      withoutDiscardedRotations ? discardedRotations(metric)
+                                : std::vector<std::pair<std::size_t, std::array<double, 3>>>{};
   constexpr double twoPi = 2.0 * std::numbers::pi;
 
   // Charged rigid molecules: the long-ranged reciprocal-space Ewald term is a function of the atomic
@@ -662,9 +687,32 @@ std::vector<PhononModes> computeGeneralizedDispersion(const System& system, std:
           weighted[index] = std::complex<double>(weightedReal[index], weightedImaginary[index]);
         }
 
-        const HermitianEigenSystem eigensystem =
+        // A discarded rotation is a null vector of the weighted matrix at every k: a branch of zero frequency
+        // that is no vibration, flat across the zone and a peak at zero in the density of states. For the
+        // dispersion and the density of states it is taken out: lifted above every other eigenvalue (which
+        // leaves those as they are, the lifted vector being an eigenvector) and dropped from the top.
+        if (!discarded.empty())
+        {
+          double norm = 0.0;
+          for (const std::complex<double>& element : weighted) norm += std::norm(element);
+          const double lift = 2.0 * std::sqrt(norm) + 1.0;
+          for (const auto& [base, direction] : discarded)
+          {
+            for (std::size_t alpha = 0; alpha < 3; ++alpha)
+            {
+              for (std::size_t beta = 0; beta < 3; ++beta)
+              {
+                weighted[(base + alpha) * numberOfGeneralizedDofs + (base + beta)] +=
+                    lift * direction[alpha] * direction[beta];
+              }
+            }
+          }
+        }
+
+        HermitianEigenSystem eigensystem =
             diagonalizeHermitian(weighted, numberOfGeneralizedDofs, /*computeEigenvectors=*/false);
-        return PhononModes{.kFractional = kFractional, .eigenvalues = eigensystem.eigenvalues};
+        eigensystem.eigenvalues.resize(numberOfGeneralizedDofs - discarded.size());
+        return PhononModes{.kFractional = kFractional, .eigenvalues = std::move(eigensystem.eigenvalues)};
       });
 }
 }  // namespace
@@ -800,11 +848,12 @@ PhononModes computePhononModes(const System& system, const ForceConstants& force
   return PhononModes{.kFractional = kFractional, .eigenvalues = eigensystem.eigenvalues};
 }
 
-std::vector<PhononModes> computePhononDispersion(const System& system, std::span<const double3> kPath)
+std::vector<PhononModes> computePhononDispersion(const System& system, std::span<const double3> kPath,
+                                                 bool withoutDiscardedRotations)
 {
   if (systemHasRigidBodies(system))
   {
-    return computeGeneralizedDispersion(system, kPath);
+    return computeGeneralizedDispersion(system, kPath, withoutDiscardedRotations);
   }
 
   const ForceConstants forceConstants = computeRealSpaceForceConstants(system);
@@ -841,7 +890,7 @@ PhononDispersionResult computePhononDispersionAlongPath(const System& system, st
   kFractionalPoints.reserve(result.path.size());
   for (const PhononKPoint& point : result.path) kFractionalPoints.push_back(point.kFractional);
 
-  result.modes = computePhononDispersion(system, kFractionalPoints);
+  result.modes = computePhononDispersion(system, kFractionalPoints, /*withoutDiscardedRotations=*/true);
   return result;
 }
 
@@ -900,7 +949,8 @@ PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 me
   }
   result.numberOfQPoints = qPoints.size();
 
-  const std::vector<PhononModes> modes = computePhononDispersion(system, qPoints);
+  const std::vector<PhononModes> modes =
+      computePhononDispersion(system, qPoints, /*withoutDiscardedRotations=*/true);
 
   std::vector<double> frequencies;
   for (const PhononModes& mode : modes)
@@ -934,7 +984,8 @@ PhononDensityOfStates computePhononDensityOfStates(const System& system, int3 me
   }
 
   // Accumulate each mode frequency as a normalized Gaussian; dividing by the number of q-points makes the
-  // integral of the DOS equal to the number of branches (3N).
+  // integral of the DOS equal to the number of branches (the degrees of freedom, less the rotations a linear
+  // rigid molecule does not have).
   for (const double frequency : frequencies)
   {
     const int firstBin =
@@ -958,7 +1009,7 @@ std::string writePhononDensityOfStates(const PhononDensityOfStates& result)
       "\nPhonon density of states\n"
       "Q-mesh: {} x {} x {} ({} q-points)\n"
       "Frequencies are wavenumbers [{}]; negative values denote imaginary (unstable) modes.\n"
-      "The DOS integrates to the number of branches (3N).\n\n",
+      "The DOS integrates to the number of branches.\n\n",
       result.mesh.x, result.mesh.y, result.mesh.z, result.numberOfQPoints, reduced ? "reduced" : "cm^-1");
   output += std::format("    {:>18}  {:>18}\n", reduced ? "frequency" : "frequency [cm^-1]", "DOS");
   for (std::size_t index = 0; index < result.frequency.size(); ++index)

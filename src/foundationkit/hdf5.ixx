@@ -75,9 +75,27 @@ export class HDF5Writer
     H5::DataSet dataset = group.openDataSet(datasetName.c_str());
     H5::DataSpace dataspace = dataset.getSpace();
 
-    H5::DataSpace memspace(1, &indices[indices.size() - 1], NULL);
-    dataspace.selectElements(H5S_SELECT_SET, indices.size(), indices.data());
-    dataset.write(&value, getH5Type<T>(), memspace, dataspace);
+    // one element: 'indices' holds its coordinate, one entry per dimension of the dataset (the selection reads
+    // that many coordinates from 'indices', so fewer would be read past its end)
+    if (indices.size() != static_cast<std::size_t>(dataspace.getSimpleExtentNdims()))
+    {
+      throw std::invalid_argument(
+          std::format("HDF5Writer: dataset '{}/{}' has {} dimensions, but {} indices were given", groupName,
+                      datasetName, dataspace.getSimpleExtentNdims(), indices.size()));
+    }
+    const hsize_t oneElement = 1;
+    H5::DataSpace memspace(1, &oneElement, NULL);
+    dataspace.selectElements(H5S_SELECT_SET, 1, indices.data());
+    if constexpr (std::is_same_v<T, bool>)
+    {
+      // the memory type is NATIVE_HBOOL: the buffer is an hbool_t, whatever its size in this HDF5 build
+      const hbool_t converted = static_cast<hbool_t>(value);
+      dataset.write(&converted, getH5Type<T>(), memspace, dataspace);
+    }
+    else
+    {
+      dataset.write(&value, getH5Type<T>(), memspace, dataspace);
+    }
   }
 
   void writeMetaInfo(const std::string& groupName, const std::string& infoName, const std::string& infoValue)
@@ -113,32 +131,55 @@ export class HDF5Writer
  private:
   H5::H5File file;
 
+  // a whole-dataset write reads as many elements from the buffer as the dataset holds: a shorter vector would be
+  // read past its end
+  void checkElementCount(const std::string& groupName, const std::string& datasetName, const H5::DataSpace& dataspace,
+                         std::size_t count)
+  {
+    const std::size_t points = static_cast<std::size_t>(dataspace.getSimpleExtentNpoints());
+    if (count != points)
+    {
+      throw std::invalid_argument(std::format("HDF5Writer: dataset '{}/{}' holds {} elements, but {} were given",
+                                              groupName, datasetName, points, count));
+    }
+  }
+
   template <typename T>
   H5::PredType getH5Type()
   {
-    if (std::is_same<T, int>::value)
-    {
-      return H5::PredType::NATIVE_INT;
-    }
-    else if (std::is_same<T, float>::value)
-    {
-      return H5::PredType::NATIVE_FLOAT;
-    }
-    else if (std::is_same<T, double>::value)
-    {
-      return H5::PredType::NATIVE_DOUBLE;
-    }
-    else if (std::is_same<T, bool>::value)
+    // Integers by their width and signedness, not by their name: std::uint64_t is 'unsigned long long' on macOS and
+    // 'unsigned long' elsewhere, and only std::size_t (and int) were known, so a std::uint64_t was refused on macOS.
+    if constexpr (std::is_same_v<T, bool>)
     {
       return H5::PredType::NATIVE_HBOOL;
     }
-    else if (std::is_same<T, size_t>::value)
+    else if constexpr (std::is_same_v<T, float>)
     {
-      return H5::PredType::NATIVE_UINT;
+      return H5::PredType::NATIVE_FLOAT;
+    }
+    else if constexpr (std::is_same_v<T, double>)
+    {
+      return H5::PredType::NATIVE_DOUBLE;
+    }
+    else if constexpr (std::is_integral_v<T> && std::is_signed_v<T>)
+    {
+      static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8);
+      if constexpr (sizeof(T) == 1) return H5::PredType::NATIVE_INT8;
+      else if constexpr (sizeof(T) == 2) return H5::PredType::NATIVE_INT16;
+      else if constexpr (sizeof(T) == 4) return H5::PredType::NATIVE_INT32;
+      else return H5::PredType::NATIVE_INT64;
+    }
+    else if constexpr (std::is_integral_v<T>)
+    {
+      static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8);
+      if constexpr (sizeof(T) == 1) return H5::PredType::NATIVE_UINT8;
+      else if constexpr (sizeof(T) == 2) return H5::PredType::NATIVE_UINT16;
+      else if constexpr (sizeof(T) == 4) return H5::PredType::NATIVE_UINT32;
+      else return H5::PredType::NATIVE_UINT64;
     }
     else
     {
-      //throw std::runtime_error("Unsupported data type");
+      throw std::runtime_error("HDF5Writer: unsupported data type");
     }
   }
 };
@@ -150,6 +191,7 @@ void HDF5Writer::writeVector(const std::string& groupName, const std::string& da
   H5::DataSet dataset = group.openDataSet(datasetName.c_str());
   H5::DataSpace dataspace = dataset.getSpace();
   H5::PredType datatype = getH5Type<T>();
+  checkElementCount(groupName, datasetName, dataspace, data.size());
   dataset.write(data.data(), datatype);
 }
 
@@ -160,10 +202,13 @@ void HDF5Writer::writeVector<bool>(const std::string& groupName, const std::stri
   H5::DataSet dataset = group.openDataSet(datasetName.c_str());
   H5::DataSpace dataspace = dataset.getSpace();
   H5::PredType datatype = getH5Type<bool>();
+  checkElementCount(groupName, datasetName, dataspace, data.size());
 
-  std::vector<char> converted(data.size());
-  std::transform(data.begin(), data.end(), converted.begin(), [](bool b) { return static_cast<char>(b); });
-  dataset.write(converted.data(), datatype);
+  // the memory type is NATIVE_HBOOL, so the buffer holds hbool_t, whatever its size in this HDF5 build (an array,
+  // since hbool_t may be bool, whose std::vector has no contiguous buffer)
+  std::unique_ptr<hbool_t[]> converted = std::make_unique_for_overwrite<hbool_t[]>(data.size());
+  std::transform(data.begin(), data.end(), converted.get(), [](bool b) { return static_cast<hbool_t>(b); });
+  dataset.write(converted.get(), datatype);
 }
 
 template <>
@@ -175,6 +220,7 @@ void HDF5Writer::writeVector<std::string>(const std::string& groupName, const st
   H5::DataSpace dataspace = dataset.getSpace();
   H5::StrType strtype = dataset.getStrType();
   size_t maxLength = strtype.getSize();
+  checkElementCount(groupName, datasetName, dataspace, data.size());
 
   std::vector<char> buffer(data.size() * maxLength, '\0');
   for (size_t i = 0; i < data.size(); ++i)

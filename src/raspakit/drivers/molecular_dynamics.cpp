@@ -67,7 +67,11 @@ std::array<double, 6> stressVoigt(const double3x3& stress)
           0.5 * (stress.ay + stress.bx)};
 }
 
-void applyVelocityMatrix(System& system, const double3x3& matrix)
+// Barostat coupling of the velocities. With molecular coupling the cell acts on the centre-of-mass velocity V of
+// every molecule only: each atom (or rigid group) of a non-rigid molecule receives the same increment (S - 1) V, so
+// the velocities relative to the centre of mass are untouched. With atomic coupling every flexible atom is scaled
+// individually. Framework atoms are always coupled atomically (rigid groups through their centre of mass).
+void applyVelocityMatrix(System& system, const double3x3& matrix, BarostatCoupling coupling)
 {
   std::span<AtomDynamics> moleculeDynamics = system.spanOfMoleculeDynamics();
   std::span<GroupState> groupData = system.spanOfGroupData();
@@ -77,7 +81,33 @@ void applyVelocityMatrix(System& system, const double3x3& matrix)
   {
     const Component& component = system.components[molecule.componentId];
     molecule.velocity = matrix * molecule.velocity;
-    if (component.isSemiFlexible())
+    if (!component.rigid && coupling == BarostatCoupling::Molecular)
+    {
+      const double3 comVelocity = moleculeCenterOfMass(system, molecule, groupIndex).velocity;
+      const double3 increment = matrix * comVelocity - comVelocity;
+      if (component.isSemiFlexible())
+      {
+        std::size_t rigidRank{};
+        for (const Fragment& group : component.fragmentGraph.fragments)
+        {
+          if (group.isRigidBody())
+          {
+            groupData[groupIndex + rigidRank].velocity += increment;
+            ++rigidRank;
+          }
+        }
+        for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
+        {
+          if (!component.rigidFragmentContaining(i).has_value()) moleculeDynamics[atomIndex + i].velocity += increment;
+        }
+        groupIndex += component.numberOfRigidFragments();
+      }
+      else
+      {
+        for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i) moleculeDynamics[atomIndex + i].velocity += increment;
+      }
+    }
+    else if (component.isSemiFlexible())
     {
       // Semi-flexible molecule: the barostat couples to the rigid-group center-of-mass velocities and
       // to the flexible-atom velocities; orientation momenta are not coupled to the cell.
@@ -124,16 +154,23 @@ void applyVelocityMatrix(System& system, const double3x3& matrix)
   }
 }
 
-void propagateCell(System& system, const double3x3& cellVelocity)
+// Cell and position propagation. The coupled points (centres of mass of rigid molecules; with molecular coupling the
+// centres of mass of all molecules, with atomic coupling the rigid groups and the flexible atoms individually; the
+// mobile framework atoms) are propagated with the cell by 'propagateCellAndPosition'. With molecular coupling the
+// atoms and rigid groups of a non-rigid molecule then follow their centre of mass, R_com' - R_com, plus the plain
+// drift of their velocity relative to the centre of mass, dt (v - V): the internal geometry is not strained.
+void propagateCell(System& system, const double3x3& cellVelocity, BarostatCoupling coupling)
 {
   std::vector<double3> positions;
   std::vector<double3> velocities;
   std::vector<double3*> targets;
+  std::vector<double3> centerOfMassPositions;  // molecular coupling: R_com of every non-rigid molecule
   std::span<Atom> moleculeAtoms = system.spanOfMoleculeAtoms();
   std::span<AtomDynamics> moleculeDynamics = system.spanOfMoleculeDynamics();
   std::span<GroupState> groupData = system.spanOfGroupData();
   std::size_t atomIndex{};
   std::size_t groupIndex{};
+  const bool molecular = coupling == BarostatCoupling::Molecular;
   for (Molecule& molecule : system.moleculeData)
   {
     const Component& component = system.components[molecule.componentId];
@@ -142,6 +179,15 @@ void propagateCell(System& system, const double3x3& cellVelocity)
       positions.push_back(molecule.centerOfMassPosition);
       velocities.push_back(molecule.velocity);
       targets.push_back(&molecule.centerOfMassPosition);
+    }
+    else if (molecular)
+    {
+      const MoleculeCenterOfMass com = moleculeCenterOfMass(system, molecule, groupIndex);
+      positions.push_back(com.position);
+      velocities.push_back(com.velocity);
+      centerOfMassPositions.push_back(com.position);
+      targets.push_back(nullptr);
+      if (component.isSemiFlexible()) groupIndex += component.numberOfRigidFragments();
     }
     else if (component.isSemiFlexible())
     {
@@ -226,7 +272,58 @@ void propagateCell(System& system, const double3x3& cellVelocity)
   propagateCellAndPosition(cell, positions, velocities, cellVelocity, system.timeStep, upper);
   if (!std::isfinite(cell.determinant()) || cell.determinant() <= 1.0e-10)
     throw std::runtime_error("Thermobarostat produced an invalid or singular cell");
-  for (std::size_t i = 0; i != targets.size(); ++i) *targets[i] = positions[i];
+  for (std::size_t i = 0; i != targets.size(); ++i)
+  {
+    if (targets[i] != nullptr) *targets[i] = positions[i];
+  }
+  if (molecular)
+  {
+    // distribute the centre-of-mass displacement over the atoms and rigid groups of the non-rigid molecules (the
+    // molecules are the first entries of the coupled points, one per molecule)
+    const double dt = system.timeStep;
+    std::size_t point{};
+    std::size_t comIndex{};
+    atomIndex = 0;
+    groupIndex = 0;
+    for (Molecule& molecule : system.moleculeData)
+    {
+      const Component& component = system.components[molecule.componentId];
+      if (!component.rigid)
+      {
+        const double3 comDisplacement = positions[point] - centerOfMassPositions[comIndex];
+        const double3 comVelocity = velocities[point];
+        ++comIndex;
+        if (component.isSemiFlexible())
+        {
+          std::size_t rigidRank{};
+          for (const Fragment& group : component.fragmentGraph.fragments)
+          {
+            if (group.isRigidBody())
+            {
+              GroupState& state = groupData[groupIndex + rigidRank];
+              state.centerOfMassPosition += comDisplacement + dt * (state.velocity - comVelocity);
+              ++rigidRank;
+            }
+          }
+          for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
+          {
+            if (!component.rigidFragmentContaining(i).has_value())
+              moleculeAtoms[atomIndex + i].position +=
+                  comDisplacement + dt * (moleculeDynamics[atomIndex + i].velocity - comVelocity);
+          }
+          groupIndex += component.numberOfRigidFragments();
+        }
+        else
+        {
+          for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
+            moleculeAtoms[atomIndex + i].position +=
+                comDisplacement + dt * (moleculeDynamics[atomIndex + i].velocity - comVelocity);
+        }
+      }
+      ++point;
+      atomIndex += molecule.numberOfAtoms;
+    }
+  }
   system.simulationBox = SimulationBox(cell);
   const double3 widths = system.simulationBox.perpendicularWidths();
   const double requiredWidth =
@@ -239,20 +336,12 @@ void propagateCell(System& system, const double3x3& cellVelocity)
         widths.x, widths.y, widths.z, requiredWidth));
   system.forceField.initializeAutomaticCutOff(system.simulationBox);
   system.forceField.initializeEwaldParameters(system.simulationBox);
+  // The reciprocal mesh and the stored rigid-framework structure factor belong to the old cell.
+  system.precomputeTotalRigidEnergy();
 }
 
 // Offset of a molecule's rigid-group states inside System::groupData: the entries are ordered like
 // the molecules (component-major), with one GroupState per rigid group of the component.
-std::size_t groupDataOffsetOfMolecule(const System& system, std::size_t componentId, std::size_t moleculeId)
-{
-  std::size_t offset{};
-  for (std::size_t c = 0; c < componentId; ++c)
-  {
-    offset += system.numberOfMoleculesPerComponent[c] * system.components[c].numberOfRigidFragments();
-  }
-  return offset + moleculeId * system.components[componentId].numberOfRigidFragments();
-}
-
 void refreshParticleNumberDependentState(RandomNumber& random, System& system, std::size_t selectedComponent,
                                          MC_Moves::ParticleExchangeResult result, std::size_t exchangedMolecule)
 {
@@ -260,14 +349,8 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
 
   const Component& component = system.components[selectedComponent];
 
-  if (result == MC_Moves::ParticleExchangeResult::Deleted && component.numberOfRigidFragments() > 0)
-  {
-    // drop the rigid-group states of the deleted molecule; the entries of the molecules behind it
-    // shift down so that groupData stays aligned with the molecule layout
-    const std::size_t offset = groupDataOffsetOfMolecule(system, selectedComponent, exchangedMolecule);
-    const auto first = system.groupData.begin() + static_cast<std::ptrdiff_t>(offset);
-    system.groupData.erase(first, first + static_cast<std::ptrdiff_t>(component.numberOfRigidFragments()));
-  }
+  // the rigid-group states of a deleted molecule were dropped with it (System::deleteMolecule keeps groupData aligned
+  // with the molecule layout)
 
   if (result == MC_Moves::ParticleExchangeResult::Inserted)
   {
@@ -276,13 +359,13 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
         system.moleculeData[system.moleculeIndexOfComponent(selectedComponent, selectedMolecule)];
     std::span<AtomDynamics> dynamics =
         system.spanOfMoleculeDynamics().subspan(molecule.atomIndex, molecule.numberOfAtoms);
+    std::span<Atom> atoms = system.spanOfMolecule(selectedComponent, selectedMolecule);
 
     if (component.isSemiFlexible())
     {
       // Derive the rigid-group states of the freshly grown molecule from its atom positions and give
       // the groups thermal velocities; flexible atoms get per-atom thermal velocities and rigid-group
       // atoms carry no independent velocity (mirrors Integrators::initializeVelocities).
-      std::span<Atom> atoms = system.spanOfMolecule(selectedComponent, selectedMolecule);
       std::vector<GroupState> states;
       states.reserve(component.numberOfRigidFragments());
       for (std::size_t g = 0; g != component.fragmentGraph.fragments.size(); ++g)
@@ -294,9 +377,24 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
           states.push_back(state);
         }
       }
-      const std::size_t offset = groupDataOffsetOfMolecule(system, selectedComponent, selectedMolecule);
-      system.groupData.insert(system.groupData.begin() + static_cast<std::ptrdiff_t>(offset), states.begin(),
-                              states.end());
+      // System::insertMolecule gave the molecule its derived states (when groupData was in use, else none): they
+      // take the thermal velocities here
+      const std::size_t offset = system.groupDataOffsetOfMolecule(selectedComponent, selectedMolecule);
+      std::size_t expectedGroups{};
+      for (const Molecule& record : system.moleculeData)
+      {
+        const Component& recordComponent = system.components[record.componentId];
+        if (recordComponent.isSemiFlexible()) expectedGroups += recordComponent.numberOfRigidFragments();
+      }
+      if (system.groupData.size() == expectedGroups)
+      {
+        std::copy(states.begin(), states.end(), system.groupData.begin() + static_cast<std::ptrdiff_t>(offset));
+      }
+      else
+      {
+        system.groupData.insert(system.groupData.begin() + static_cast<std::ptrdiff_t>(offset), states.begin(),
+                                states.end());
+      }
 
       for (std::size_t i = 0; i != molecule.numberOfAtoms; ++i)
       {
@@ -305,34 +403,38 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
           dynamics[i].velocity = double3(0.0, 0.0, 0.0);
           continue;
         }
-        const double mass = component.definedAtoms[i].second;
+        const double mass = component.atomMass(i, atoms[i]);
         dynamics[i].velocity = double3(random.Gaussian(), random.Gaussian(), random.Gaussian()) *
                                std::sqrt(Units::KB * system.temperature / mass);
       }
+      // the molecule record (what the drift removal below and the VACF read) follows the fragments and atoms
+      Integrators::syncNonRigidMoleculeCenterOfMass(molecule, atoms, dynamics, component, system.spanOfGroupData(),
+                                                    offset);
     }
     else
     {
-      Integrators::initializeMoleculeVelocity(random, molecule, dynamics, component, system.temperature);
+      Integrators::initializeMoleculeVelocity(random, molecule, atoms, dynamics, component, system.temperature);
     }
   }
 
-  const bool flexibleFrameworkConstraint =
-      system.framework && !system.framework->rigid &&
-      system.numberOfFrameworkAtoms + system.spanOfMoleculeAtoms().size() > 1uz;
-  const bool moleculeConstraint = !system.framework.has_value() && system.numberOfMolecules() > 1uz;
-  system.translationalCenterOfMassConstraint =
-      flexibleFrameworkConstraint || moleculeConstraint ? std::min<std::size_t>(3, system.translationalDegreesOfFreedom)
-                                                       : 0;
+  // An inserted molecule brings thermal momentum and a deleted one takes its momentum along: while the centre-of-mass
+  // degrees of freedom are constrained, the momentum has to stay at the zero the constraint assumes.
+  if (system.conservesCenterOfMassMomentum())
+  {
+    Integrators::removeCenterOfMassVelocityDrift(
+        system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
+        system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(), &system.forceField,
+        system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+  }
+  system.updateCenterOfMassConstraint();
 
-  if (system.thermostat)
-    system.thermostat->refreshDegreesOfFreedom(system.translationalDegreesOfFreedom,
-                                                system.rotationalDegreesOfFreedom,
-                                                system.translationalCenterOfMassConstraint);
   if (system.thermobarostat)
   {
-    const std::size_t effectiveDegreesOfFreedom =
-        system.translationalDegreesOfFreedom - system.translationalCenterOfMassConstraint;
-    system.thermobarostat->refreshDegreesOfFreedom(random, effectiveDegreesOfFreedom, system.simulationBox.volume);
+    // the barostat couples to molecules (or rigid groups / flexible atoms), not to the thermostat's atomic
+    // degrees of freedom: the same count 'equilibrate' uses when the barostat is set up
+    system.thermobarostat->refreshDegreesOfFreedom(
+        barostatTranslationalDegreesOfFreedom(system, system.thermobarostat->coupling),
+        system.translationalCenterOfMassConstraint, system.simulationBox.volume);
   }
 
   system.precomputeTotalGradients();
@@ -343,34 +445,16 @@ void refreshParticleNumberDependentState(RandomNumber& random, System& system, s
                                                         system.spanOfFrameworkGroupData());
 }
 
-void attemptParticleExchange(RandomNumber& random, System& system)
-{
-  if (!molecularDynamicsHasParticleExchange(system.molecularDynamicsEnsemble) || system.components.empty()) return;
-
-  const std::size_t selectedComponent =
-      std::min(static_cast<std::size_t>(random.uniform() * static_cast<double>(system.components.size())),
-               system.components.size() - 1);
-  if (system.components[selectedComponent].mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) <= 0.0)
-    return;
-
-  std::size_t exchangedMolecule{};
-  const MC_Moves::ParticleExchangeResult result =
-      MC_Moves::performMolecularDynamicsSwap(random, system, selectedComponent, exchangedMolecule);
-  refreshParticleNumberDependentState(random, system, selectedComponent, result, exchangedMolecule);
-}
-
+// The barostat is driven by the virial of the points it couples to (molecular coupling: the centres of mass of
+// all molecules; atomic coupling: centers of mass of rigid molecules and rigid groups, flexible atoms
+// individually): see 'computeBarostatVirial'. Its kinetic partner is 'computeMolecularKineticVirial'.
 RunningEnergy thermobarostatVelocityVerlet(System& system)
 {
   Thermobarostat& barostat = *system.thermobarostat;
-  const auto pressureBefore = system.computeMolecularPressure();
-  const double3x3 kineticBefore = computeMolecularKineticVirial(system);
+  const double3x3 pressureBefore =
+      computeBarostatVirial(system, system.computeMolecularPressure().second, barostat.coupling);
 
-  const double barostatKinetic =
-      molecularDynamicsUsesIsotropicBarostat(barostat.ensemble)
-          ? 0.5 * barostat.logVolumeMass * barostat.logVolumeVelocity * barostat.logVolumeVelocity
-          : 0.5 * barostat.cellMass *
-                std::transform_reduce(&barostat.cellVelocity.m[0], &barostat.cellVelocity.m[16], 0.0, std::plus<>(),
-                                      [](double value) { return value * value; });
+  const double barostatKinetic = barostat.barostatKineticEnergy();
   const double chainScale = barostat.chainStep(barostatKinetic);
   barostat.logVolumeVelocity *= chainScale;
   barostat.cellVelocity = barostat.cellVelocity * chainScale;
@@ -388,15 +472,21 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
                                  system.components, scaling, system.framework, system.spanOfFrameworkDynamics(),
                                  system.spanOfGroupData(), system.spanOfFrameworkGroupData());
   }
+  // the barostat kick follows the particle chain (the mirror image of the closing half-step): it takes the kinetic
+  // virial of the scaled velocities
+  const double3x3 kineticBefore = computeMolecularKineticVirial(system, barostat.coupling);
 
   double3x3 cellRate{};
   if (molecularDynamicsUsesIsotropicBarostat(barostat.ensemble))
   {
     const double mtkFactor =
         1.0 + 3.0 / static_cast<double>(std::max<std::size_t>(1, barostat.translationalDegreesOfFreedom));
-    const double scalarForce = (pressureBefore.second.trace() + mtkFactor * kineticBefore.trace() -
-                                3.0 * barostat.pressure * system.simulationBox.volume) /
-                               barostat.logVolumeMass;
+    // x = ln(V) = 3 epsilon: xddot = 3 G_epsilon / W with G_epsilon = virial + alpha 2K - 3 P V (MTK)
+    const double scalarForce =
+        3.0 *
+        (pressureBefore.trace() + mtkFactor * kineticBefore.trace() + barostat.centerOfMassConstraintForce() -
+         3.0 * barostat.pressure * system.simulationBox.volume) /
+        barostat.logVolumeMass;
     barostat.logVolumeVelocity += 0.5 * system.timeStep * scalarForce;
     cellRate =
         double3x3(barostat.logVolumeVelocity / 3.0, barostat.logVolumeVelocity / 3.0, barostat.logVolumeVelocity / 3.0);
@@ -405,12 +495,13 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
   {
     double3x3 correctedKinetic = kineticBefore;
     const double mtkCorrection =
-        kineticBefore.trace() / static_cast<double>(std::max<std::size_t>(1, barostat.translationalDegreesOfFreedom));
+        kineticBefore.trace() / static_cast<double>(std::max<std::size_t>(1, barostat.translationalDegreesOfFreedom)) +
+        barostat.centerOfMassConstraintForce() / 3.0;
     correctedKinetic.ax += mtkCorrection;
     correctedKinetic.by += mtkCorrection;
     correctedKinetic.cz += mtkCorrection;
     const double3x3 acceleration =
-        cellForce(pressureBefore.second, correctedKinetic, system.simulationBox.volume, barostat.pressure,
+        cellForce(pressureBefore, correctedKinetic, system.simulationBox.volume, barostat.pressure,
                   barostat.cellMass, barostat.cellType, barostat.monoclinicAngle);
     barostat.cellVelocity += 0.5 * system.timeStep * acceleration;
     barostat.cellVelocity = projectCellTensor(barostat.cellVelocity, barostat.cellType, barostat.monoclinicAngle);
@@ -418,12 +509,13 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
   }
 
   applyVelocityMatrix(system,
-                      velocityPropagator(cellRate, 0.5 * system.timeStep, system.translationalDegreesOfFreedom));
+                      velocityPropagator(cellRate, 0.5 * system.timeStep, barostat.translationalDegreesOfFreedom),
+                      barostat.coupling);
   Integrators::updateVelocities(system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(),
                                 system.components, system.timeStep, system.framework, system.spanOfFrameworkAtoms(),
                                 system.spanOfFrameworkDynamics(), &system.forceField, system.spanOfGroupData(),
                                 system.spanOfFrameworkGroupData());
-  propagateCell(system, cellRate);
+  propagateCell(system, cellRate, barostat.coupling);
   if (molecularDynamicsUsesIsotropicBarostat(barostat.ensemble))
     barostat.logVolumePosition += system.timeStep * barostat.logVolumeVelocity;
   Integrators::noSquishFreeRotorOrderTwo(system.moleculeData, system.components, system.timeStep,
@@ -436,7 +528,8 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
       system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.spanOfFrameworkAtoms(),
       system.forceField, system.simulationBox, system.components, system.eik_x, system.eik_y, system.eik_z,
       system.eik_xy, system.trialEik, system.fixedFrameworkStoredEik, system.interpolationGrids,
-      system.numberOfMoleculesPerComponent, system.framework, system.spanOfFrameworkDynamics());
+      system.numberOfMoleculesPerComponent, system.framework, system.spanOfFrameworkDynamics(), &system.crossLinks,
+      &system.polymerLinks);
   Integrators::updateCenterOfMassAndQuaternionGradients(system.moleculeData, system.spanOfMoleculeAtoms(),
                                                         system.spanOfMoleculeDynamics(), system.components,
                                                         system.spanOfGroupData(), system.framework,
@@ -447,7 +540,8 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
                                 system.spanOfFrameworkDynamics(), &system.forceField, system.spanOfGroupData(),
                                 system.spanOfFrameworkGroupData());
   applyVelocityMatrix(system,
-                      velocityPropagator(cellRate, 0.5 * system.timeStep, system.translationalDegreesOfFreedom));
+                      velocityPropagator(cellRate, 0.5 * system.timeStep, barostat.translationalDegreesOfFreedom),
+                      barostat.coupling);
 
   energies.translationalKineticEnergy = Integrators::computeTranslationalKineticEnergy(
       system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
@@ -456,28 +550,33 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
   energies.rotationalKineticEnergy =
       Integrators::computeRotationalKineticEnergy(system.moleculeData, system.components, system.spanOfGroupData(),
                                                   system.framework, system.spanOfFrameworkGroupData());
-  const auto pressureAfter = system.computeMolecularPressure();
-  const double3x3 kineticAfter = computeMolecularKineticVirial(system);
+  const double3x3 pressureAfter =
+      computeBarostatVirial(system, system.computeMolecularPressure().second, barostat.coupling);
+  const double3x3 kineticAfter = computeMolecularKineticVirial(system, barostat.coupling);
   if (molecularDynamicsUsesIsotropicBarostat(barostat.ensemble))
   {
     const double mtkFactor =
         1.0 + 3.0 / static_cast<double>(std::max<std::size_t>(1, barostat.translationalDegreesOfFreedom));
-    const double scalarForce = (pressureAfter.second.trace() + mtkFactor * kineticAfter.trace() -
-                                3.0 * barostat.pressure * system.simulationBox.volume) /
-                               barostat.logVolumeMass;
+    // x = ln(V) = 3 epsilon: xddot = 3 G_epsilon / W with G_epsilon = virial + alpha 2K - 3 P V (MTK)
+    const double scalarForce =
+        3.0 *
+        (pressureAfter.trace() + mtkFactor * kineticAfter.trace() + barostat.centerOfMassConstraintForce() -
+         3.0 * barostat.pressure * system.simulationBox.volume) /
+        barostat.logVolumeMass;
     barostat.logVolumeVelocity += 0.5 * system.timeStep * scalarForce;
   }
   else
   {
     double3x3 correctedKinetic = kineticAfter;
     const double mtkCorrection =
-        kineticAfter.trace() / static_cast<double>(std::max<std::size_t>(1, barostat.translationalDegreesOfFreedom));
+        kineticAfter.trace() / static_cast<double>(std::max<std::size_t>(1, barostat.translationalDegreesOfFreedom)) +
+        barostat.centerOfMassConstraintForce() / 3.0;
     correctedKinetic.ax += mtkCorrection;
     correctedKinetic.by += mtkCorrection;
     correctedKinetic.cz += mtkCorrection;
     barostat.cellVelocity +=
         0.5 * system.timeStep *
-        cellForce(pressureAfter.second, correctedKinetic, system.simulationBox.volume, barostat.pressure,
+        cellForce(pressureAfter, correctedKinetic, system.simulationBox.volume, barostat.pressure,
                   barostat.cellMass, barostat.cellType, barostat.monoclinicAngle);
     barostat.cellVelocity = projectCellTensor(barostat.cellVelocity, barostat.cellType, barostat.monoclinicAngle);
   }
@@ -489,14 +588,13 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
     Integrators::scaleVelocities(system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(),
                                  system.components, scaling, system.framework, system.spanOfFrameworkDynamics(),
                                  system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+    // the reported kinetic energies are those of the scaled velocities, the state the chain energy belongs to
+    // (as in Integrators::velocityVerlet)
+    energies.translationalKineticEnergy *= scaling.first * scaling.first;
+    energies.rotationalKineticEnergy *= scaling.second * scaling.second;
     energies.NoseHooverEnergy = system.thermostat->getEnergy();
   }
-  const double finalBarostatKinetic =
-      molecularDynamicsUsesIsotropicBarostat(barostat.ensemble)
-          ? 0.5 * barostat.logVolumeMass * barostat.logVolumeVelocity * barostat.logVolumeVelocity
-          : 0.5 * barostat.cellMass *
-                std::transform_reduce(&barostat.cellVelocity.m[0], &barostat.cellVelocity.m[16], 0.0, std::plus<>(),
-                                      [](double value) { return value * value; });
+  const double finalBarostatKinetic = barostat.barostatKineticEnergy();
   const double finalScale = barostat.chainStep(finalBarostatKinetic);
   barostat.logVolumeVelocity *= finalScale;
   barostat.cellVelocity = barostat.cellVelocity * finalScale;
@@ -505,15 +603,41 @@ RunningEnergy thermobarostatVelocityVerlet(System& system)
 }
 }  // namespace
 
+MC_Moves::ParticleExchangeResult attemptParticleExchange(RandomNumber& random, System& system)
+{
+  if (!molecularDynamicsHasParticleExchange(system.molecularDynamicsEnsemble) || system.components.empty())
+    return MC_Moves::ParticleExchangeResult::Rejected;
+
+  const std::size_t selectedComponent =
+      std::min(static_cast<std::size_t>(random.uniform() * static_cast<double>(system.components.size())),
+               system.components.size() - 1);
+  if (system.components[selectedComponent].mc_moves_probabilities.getProbability(Move::Types::SwapCBMC) <= 0.0)
+    return MC_Moves::ParticleExchangeResult::Rejected;
+
+  std::size_t exchangedMolecule{};
+  const MC_Moves::ParticleExchangeResult result =
+      MC_Moves::performMolecularDynamicsSwap(random, system, selectedComponent, exchangedMolecule);
+  refreshParticleNumberDependentState(random, system, selectedComponent, result, exchangedMolecule);
+  return result;
+}
+
 RunningEnergy molecularDynamicsStep(System& system)
 {
-  if (system.thermobarostat) return thermobarostatVelocityVerlet(system);
-  return Integrators::velocityVerlet(
-      system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
-      system.timeStep, system.thermostat, system.spanOfFrameworkAtoms(), system.forceField, system.simulationBox,
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.trialEik, system.fixedFrameworkStoredEik,
-      system.interpolationGrids, system.numberOfMoleculesPerComponent, system.framework,
-      system.spanOfFrameworkDynamics(), system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+  RunningEnergy energies =
+      system.thermobarostat
+          ? thermobarostatVelocityVerlet(system)
+          : Integrators::velocityVerlet(
+                system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
+                system.timeStep, system.thermostat, system.spanOfFrameworkAtoms(), system.forceField,
+                system.simulationBox, system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.trialEik,
+                system.fixedFrameworkStoredEik, system.interpolationGrids, system.numberOfMoleculesPerComponent,
+                system.framework, system.spanOfFrameworkDynamics(), system.spanOfGroupData(),
+                system.spanOfFrameworkGroupData(), &system.crossLinks, &system.polymerLinks);
+
+  // The integrator returns the gradient-based energies, which exclude the VDW tail corrections. They do not affect
+  // the forces, but they are part of the potential energy (and, in NPT, of the conserved quantity through their
+  // volume dependence); add them after the step so the volume used is the updated one.
+  return energies + system.computeTailCorrectionEnergies();
 }
 
 MolecularDynamics::MolecularDynamics() : random(std::nullopt) {};
@@ -524,11 +648,11 @@ MolecularDynamics::MolecularDynamics(InputReader& reader) noexcept
       numberOfPreInitializationCycles(reader.numberOfPreInitializationCycles),
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
-      printEvery(reader.printEvery),
+      printEvery(std::max(1uz, reader.printEvery)),
       writeRestartEvery(reader.writeRestartEvery),
       writeBinaryRestartEvery(reader.writeBinaryRestartEvery),
-      rescaleWangLandauEvery(reader.rescaleWangLandauEvery),
-      optimizeMCMovesEvery(reader.optimizeMCMovesEvery),
+      rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
+      optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
       systems(std::move(reader.systems)),
       outputJsons(systems.size()),
       estimation(reader.numberOfBlocks, reader.numberOfProductionCycles)
@@ -544,15 +668,25 @@ MolecularDynamics::MolecularDynamics(const SimulationSchedule& schedule, const s
       numberOfPreInitializationCycles(schedule.numberOfPreInitializationCycles),
       numberOfInitializationCycles(schedule.numberOfInitializationCycles),
       numberOfEquilibrationCycles(schedule.numberOfEquilibrationCycles),
-      printEvery(schedule.printEvery),
+      printEvery(std::max(1uz, schedule.printEvery)),
       writeRestartEvery(schedule.writeRestartEvery),
       writeBinaryRestartEvery(schedule.writeBinaryRestartEvery),
-      rescaleWangLandauEvery(schedule.rescaleWangLandauEvery),
-      optimizeMCMovesEvery(schedule.optimizeMCMovesEvery),
+      rescaleWangLandauEvery(std::max(1uz, schedule.rescaleWangLandauEvery)),
+      optimizeMCMovesEvery(std::max(1uz, schedule.optimizeMCMovesEvery)),
       systems(systems),
       outputJsons(systems.size()),
       estimation(numberOfBlocks, schedule.numberOfProductionCycles)
 {
+  // the block of a sample comes from 'estimation': the systems must hold as many blocks of averages
+  for (const System& system : this->systems)
+  {
+    if (system.averageEnergies.numberOfBlocks != numberOfBlocks)
+    {
+      throw std::invalid_argument(
+          std::format("MolecularDynamics: number_of_blocks {} differs from the {} blocks of a system\n", numberOfBlocks,
+                      system.averageEnergies.numberOfBlocks));
+    }
+  }
 }
 
 System& MolecularDynamics::randomSystem()
@@ -617,17 +751,16 @@ void MolecularDynamics::createOutputFiles()
 
 void MolecularDynamics::checkpointIfDue(std::size_t cycle)
 {
-  // periodic binary restart file
-  if (cycle % writeBinaryRestartEvery == 0uz && outputToFiles)
+  const bool periodic =
+      writeBinaryRestartEvery != 0uz && currentCycle % writeBinaryRestartEvery == 0uz && outputToFiles;
+  if (periodic)
   {
     writeBinaryRestartFile(*this);
   }
 
-  // graceful shutdown: checkpoint at this cycle boundary and exit cleanly
   if (GracefulShutdown::requested())
   {
     writeBinaryRestartFile(*this);
-    // std::exit skips stack unwinding: flush the text output streams explicitly
     for (std::ofstream& outputStream : streams) std::flush(outputStream);
     GracefulShutdown::exitAfterCheckpoint();
   }
@@ -637,10 +770,18 @@ void MolecularDynamics::createInterpolationGrids()
 {
   for (std::size_t system_id{0}; System& system : systems)
   {
-    std::ostream stream(streams[system_id].rdbuf());
-
-    system.createExternalFieldInterpolationGrid(stream, system_id);
-    system.createFrameworkInterpolationGrids(stream);
+    if (outputToFiles)
+    {
+      std::ostream stream(streams[system_id].rdbuf());
+      system.createExternalFieldInterpolationGrid(stream, system_id);
+      system.createFrameworkInterpolationGrids(stream);
+    }
+    else
+    {
+      std::ostringstream local;
+      system.createExternalFieldInterpolationGrid(local, system_id);
+      system.createFrameworkInterpolationGrids(local);
+    }
 
     ++system_id;
   }
@@ -654,27 +795,38 @@ void MolecularDynamics::setup()
     {
       if (system.molecularDynamicsEnsemble != MolecularDynamicsEnsemble::NVT)
         throw std::runtime_error("Stress-fluctuation elastic constants require fixed-cell NVT molecular dynamics");
+      throwIfMixedFramework(system);
       if (system.elasticConstantsSampleEvery == 0)
         throw std::runtime_error("ElasticConstantsSampleEvery must be positive");
       if (system.hasExternalField || system.forceField.computePolarization)
         throw std::runtime_error("Stress-fluctuation elastic constants do not support external fields or polarization");
     }
+    // the integrator evaluates the pair, Ewald and intramolecular forces only
+    if (system.hasExternalField)
+      throw std::runtime_error(
+          "MolecularDynamics does not support an external field: the integrator evaluates no "
+          "external-field forces");
+    if (system.forceField.computePolarization)
+      throw std::runtime_error(
+          "MolecularDynamics does not support polarization: the integrator evaluates no "
+          "polarization forces");
+    if (const std::optional<std::string> reason = system.thermobarostatUnsupportedReason())
+      throw std::runtime_error(std::format("MolecularDynamics does not support {}\n", reason.value()));
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
 
-    // switch the fractional molecule on in the first system, and off in all others
-    if (system_id == 0uz)
-      system.containsTheFractionalMolecule = true;
-    else
-      system.containsTheFractionalMolecule = false;
+    // as in MonteCarlo::setup: the serial Gibbs swap shares one active fractional molecule between its boxes (on in
+    // the first, off in the others); every other system owns its fractional molecules and keeps them active (they
+    // were switched off in every system after the first, which stopped their dU/dlambda sampling)
+    system.setContainsTheFractionalMolecules(!(system.usesGibbsSwapCFCMC() && system_id != 0uz));
 
     // inactive fractional molecules must not contribute dUdlambda: set their groupId to zero
     system.initializeGibbsSwapFractionalMoleculeGroupIds();
 
     // if the MC/MD hybrid move is on, make sure that interpolation-method include gradients
-    if (system.forceField.interpolationScheme == ForceField::InterpolationScheme::Polynomial)
+    if (system.forceField.settings.interpolationScheme == ForceFieldSettings::InterpolationScheme::Polynomial)
     {
-      system.forceField.interpolationScheme = ForceField::InterpolationScheme::Tricubic;
+      system.forceField.settings.interpolationScheme = ForceFieldSettings::InterpolationScheme::Tricubic;
     }
 
     ++system_id;
@@ -697,6 +849,23 @@ void MolecularDynamics::setup()
       std::print(stream, "{}", system.forceField.printForceFieldStatus());
       std::print(stream, "{}", system.writeComponentStatus());
       std::print(stream, "{}", system.reactions.printStatus());
+      std::print(stream, "{}", system.crossLinks.printStatus());
+
+#ifdef VERSION
+#define QUOTE(str) #str
+#define EXPAND_AND_QUOTE(str) QUOTE(str)
+      outputJsons[system_id]["version"] = EXPAND_AND_QUOTE(VERSION);
+#endif
+
+      outputJsons[system_id]["seed"] = random.seed;
+      outputJsons[system_id]["initialization"]["hardwareInfo"] = HardwareInfo::jsonInfo();
+      outputJsons[system_id]["initialization"]["units"] = Units::jsonStatus();
+      outputJsons[system_id]["initialization"]["initialConditions"] = system.jsonSystemStatus();
+      outputJsons[system_id]["initialization"]["forceField"] = system.forceField.jsonForceFieldStatus();
+      outputJsons[system_id]["initialization"]["forceField"]["pseudoAtoms"] = system.forceField.jsonPseudoAtomStatus();
+      outputJsons[system_id]["initialization"]["components"] = system.jsonComponentStatus();
+      outputJsons[system_id]["initialization"]["reactions"] = system.reactions.jsonStatus();
+      outputJsons[system_id]["initialization"]["crossLinks"] = system.crossLinks.jsonStatus();
 
       ++system_id;
     }
@@ -755,7 +924,7 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
     system.runningEnergies = system.computeTotalEnergies();
   }
 
-  for (currentCycle = 0uz; currentCycle != numberOfPreInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
+  for (currentCycle = 0uz; currentCycle < numberOfPreInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
   {
     totalNumberOfMolecules = std::transform_reduce(
         systems.begin(), systems.end(), 0uz, [](const std::size_t& acc, const std::size_t& b) { return acc + b; },
@@ -776,9 +945,9 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
 
       for (System& system : systems)
       {
-        for (Component& component : system.components)
+        for (std::size_t componentId = 0; componentId != system.components.size(); ++componentId)
         {
-          component.lambdaGC.sampleOccupancy(system.containsTheFractionalMolecule);
+          system.components[componentId].lambdaGC.sampleOccupancy(system.gcFractionalMoleculeIsActive(componentId));
         }
       }
     }
@@ -846,7 +1015,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
     system.runningEnergies = system.computeTotalEnergies();
   }
 
-  for (currentCycle = 0uz; currentCycle != numberOfInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
+  for (currentCycle = 0uz; currentCycle < numberOfInitializationCycles; ++currentCycle, ++absoluteCurrentCycle)
   {
     totalNumberOfMolecules = std::transform_reduce(
         systems.begin(), systems.end(), 0uz, [](const std::size_t& acc, const std::size_t& b) { return acc + b; },
@@ -871,9 +1040,9 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
 
       for (System& system : systems)
       {
-        for (Component& component : system.components)
+        for (std::size_t componentId = 0; componentId != system.components.size(); ++componentId)
         {
-          component.lambdaGC.sampleOccupancy(system.containsTheFractionalMolecule);
+          system.components[componentId].lambdaGC.sampleOccupancy(system.gcFractionalMoleculeIsActive(componentId));
         }
       }
     }
@@ -943,26 +1112,25 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
                                       &system.forceField, system.spanOfGroupData(),
                                       system.spanOfFrameworkGroupData());
 
-    Integrators::removeCenterOfMassVelocityDrift(
-        system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
-        system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(), &system.forceField,
-        system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+    // Only a conserved momentum can be removed, and then its degrees of freedom go with it, with or without a
+    // thermostat. Lab-fixed atoms or an external field exert a net force, and a single molecule would freeze.
+    if (system.conservesCenterOfMassMomentum())
+    {
+      Integrators::removeCenterOfMassVelocityDrift(
+          system.moleculeData, system.spanOfMoleculeAtoms(), system.spanOfMoleculeDynamics(), system.components,
+          system.framework, system.spanOfFrameworkAtoms(), system.spanOfFrameworkDynamics(), &system.forceField,
+          system.spanOfGroupData(), system.spanOfFrameworkGroupData());
+    }
+    system.updateCenterOfMassConstraint();
     if (system.thermostat.has_value())
     {
-      const bool flexibleFrameworkConstraint =
-          system.framework && system.framework->hasMobileAtoms() &&
-          system.numberOfFrameworkAtoms + system.spanOfMoleculeAtoms().size() > 1uz;
-      if (flexibleFrameworkConstraint || (!system.framework.has_value() && system.numberOfMolecules() > 1uz))
-      {
-        system.translationalCenterOfMassConstraint = 3;
-        system.thermostat->translationalCenterOfMassConstraint = 3;
-      }
       system.thermostat->initialize(random);
     }
     if (system.thermobarostat.has_value())
     {
       system.thermobarostat->translationalDegreesOfFreedom =
-          system.translationalDegreesOfFreedom - system.translationalCenterOfMassConstraint;
+          barostatTranslationalDegreesOfFreedom(system, system.thermobarostat->coupling);
+      system.thermobarostat->centerOfMassConstraint = system.translationalCenterOfMassConstraint;
       system.thermobarostat->logVolumePosition = std::log(system.simulationBox.volume);
       system.thermobarostat->initialize(random);
     }
@@ -981,7 +1149,7 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
     }
     if (system.thermobarostat.has_value())
       system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
-    system.referenceEnergy = system.runningEnergies.conservedEnergy();
+    system.resetConservedEnergyBookkeeping();
 
     if (outputToFiles)
     {
@@ -992,40 +1160,21 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
 
     for (Component& component : system.components)
     {
-      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize,
-                                             system.containsTheFractionalMolecule);
+      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize);
       component.lambdaGC.clear();
     }
 
     ++system_id;
   };
 
-  for (currentCycle = 0uz; currentCycle != numberOfEquilibrationCycles; ++currentCycle, ++absoluteCurrentCycle)
+  for (currentCycle = 0uz; currentCycle < numberOfEquilibrationCycles; ++currentCycle, ++absoluteCurrentCycle)
   {
     for (System& system : systems)
     {
       if (currentCycle % 3uz == 0uz) attemptParticleExchange(random, system);
       system.runningEnergies = molecularDynamicsStep(system);
 
-      system.conservedEnergy = system.runningEnergies.conservedEnergy();
-      system.accumulatedDrift +=
-          std::abs((system.conservedEnergy - system.referenceEnergy) / system.referenceEnergy);
-
-      if (system.propertyElasticConstantsFluctuation && currentCycle % system.elasticConstantsSampleEvery == 0)
-      {
-        System samplingSystem = system;
-        const auto molecularPressure = samplingSystem.computeMolecularPressure();
-        system.currentEnergyStatus = molecularPressure.first;
-        system.currentExcessPressureTensor = molecularPressure.second / system.simulationBox.volume;
-        const double3x3 kineticPressure = computeMolecularKineticVirial(system) / system.simulationBox.volume;
-        const double effectiveKineticEntities =
-            static_cast<double>(system.translationalDegreesOfFreedom - system.translationalCenterOfMassConstraint) /
-            3.0;
-        const ElasticFluctuationTerms terms(stressVoigt(system.currentExcessPressureTensor),
-                                            stressVoigt(kineticPressure), computeAffineBornTensor(system), system.beta,
-                                            system.simulationBox.volume, effectiveKineticEntities);
-        system.propertyElasticConstantsFluctuation->addSample(estimation.currentBin, terms, 1.0);
-      }
+      system.accountConservedEnergy();
     }
 
     for (System& system : systems)
@@ -1060,15 +1209,14 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
       }
     }
 
-    if (currentCycle % rescaleWangLandauEvery == 0uz)
+    if ((currentCycle + 1uz) % rescaleWangLandauEvery == 0uz)
     {
       for (System& system : systems)
       {
         for (Component& component : system.components)
         {
           component.lambdaGC.WangLandauIteration(
-              PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors,
-              system.containsTheFractionalMolecule);
+              PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
         }
       }
     }
@@ -1081,14 +1229,8 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
       }
     }
 
-    if (currentCycle % printEvery == 0uz)
-    {
-      // write restart
-      if (outputToFiles)
-      {
-        writeBinaryRestartFile(*this);
-      }
-    }
+    checkpointIfDue(currentCycle);
+
   continueEquilibrationStage:;
   }
 }
@@ -1096,7 +1238,6 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
 void MolecularDynamics::production(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   std::chrono::steady_clock::time_point t1, t2;
-  double minBias{0.0};
 
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
   simulationStage = SimulationStage::Production;
@@ -1122,7 +1263,7 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
     }
     if (system.thermobarostat.has_value())
       system.runningEnergies.thermobarostatEnergy = system.thermobarostat->energy(system.simulationBox.volume);
-    system.referenceEnergy = system.runningEnergies.conservedEnergy();
+    system.resetConservedEnergyBookkeeping();
 
     if (outputToFiles)
     {
@@ -1142,39 +1283,64 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
       component.mc_moves_statistics.clearMoveStatistics();
       component.mc_moves_cputime.clearTimingStatistics();
 
-      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Finalize,
-                                             system.containsTheFractionalMolecule);
+      component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Finalize);
       component.lambdaGC.clear();
     }
 
     ++system_id;
   };
 
-  minBias = std::numeric_limits<double>::max();
-  for (System& system : systems)
-  {
-    for (Component& component : system.components)
-    {
-      double currentMinBias =
-          *std::min_element(component.lambdaGC.biasFactor.cbegin(), component.lambdaGC.biasFactor.cend());
-      minBias = currentMinBias < minBias ? currentMinBias : minBias;
-    }
-  }
-  for (System& system : systems)
-  {
-    for (Component& component : system.components)
-    {
-      component.lambdaGC.normalize(minBias);
-    }
-  }
+  // every lambda bias to a minimum of zero, histogram by histogram, as in MonteCarlo::production (see
+  // System::normalizeLambdaBiasFactors). One minimum over all systems and components was taken off the GC
+  // histograms alone: a histogram that lies above the deepest one kept a positive offset, and the weight
+  // exp(-bias) of its samples was smaller by that factor, down to zero for a large one.
+  System::normalizeLambdaBiasFactors(systems);
 
   numberOfSteps = 0uz;
-  for (currentCycle = 0uz; currentCycle != numberOfProductionCycles; ++currentCycle, ++absoluteCurrentCycle)
+  for (currentCycle = 0uz; currentCycle < numberOfProductionCycles; ++currentCycle, ++absoluteCurrentCycle)
   {
     t1 = std::chrono::steady_clock::now();
 
     estimation.setCurrentSample(currentCycle);
 
+    for (System& system : systems)
+    {
+      if (currentCycle % 3uz == 0uz) attemptParticleExchange(random, system);
+      system.runningEnergies = molecularDynamicsStep(system);
+      ++numberOfSteps;
+
+      system.accountConservedEnergy();
+
+      // Stress-fluctuation elastic constants are a production-phase average (the block estimator uses
+      // 'estimation.currentBin', which is only advanced during production).
+      if (system.propertyElasticConstantsFluctuation && currentCycle % system.elasticConstantsSampleEvery == 0)
+      {
+        System samplingSystem = system;
+        const auto molecularPressure = samplingSystem.computeMolecularPressure();
+        system.currentEnergyStatus = molecularPressure.first;
+        // The Born term is the affine stiffness of the atoms (with the bonded terms of flexible molecules in it), so
+        // the stress it is paired with is the atomic one, as is the kinetic stress: the molecular centre-of-mass
+        // virial leaves the intramolecular stress out, and its fluctuations then cannot cancel the stiff bonded
+        // modes of the Born term. (The gradients of the step just taken are those at the current positions.)
+        const double3x3 atomicStress =
+            computeBarostatVirial(system, molecularPressure.second, BarostatCoupling::Atomic) /
+            system.simulationBox.volume;
+        const double3x3 kineticPressure =
+            computeMolecularKineticVirial(system, BarostatCoupling::Atomic) / system.simulationBox.volume;
+        const double effectiveKineticEntities =
+            static_cast<double>(system.translationalDegreesOfFreedom - system.translationalCenterOfMassConstraint) /
+            3.0;
+        const ElasticFluctuationTerms terms(stressVoigt(atomicStress), stressVoigt(kineticPressure),
+                                            computeGreenLagrangeBornTensor(system), system.beta,
+                                            system.simulationBox.volume, effectiveKineticEntities);
+        system.propertyElasticConstantsFluctuation->addSample(estimation.currentBin, terms, 1.0);
+      }
+    }
+
+    // The energies and the pressure tensor of the configuration that is sampled below: computed after the step. They
+    // were computed before the particle exchange and the step of this cycle, and the excess pressure of that
+    // configuration was then averaged with the ideal-gas pressure N / (beta V) and the weight of the one after
+    // them, which a varying number of molecules, volume or weight does not survive.
     for ([[maybe_unused]] System& system : systems)
     {
       // add the sample energy to the averages
@@ -1184,31 +1350,39 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
         std::pair<EnergyStatus, double3x3> molecularPressure = system.computeMolecularPressure();
         system.currentEnergyStatus = molecularPressure.first;
         system.currentExcessPressureTensor = molecularPressure.second / system.simulationBox.volume;
+        // Under a barostat the reported pressure is the estimator it drives to the external pressure (the atomic
+        // pressure under atomic coupling), as in MolecularDynamicsSpatialDecomposition: the molecular pressure was
+        // reported whatever the coupling. 'sampleProperties' adds the ideal-gas part back.
+        if (system.thermobarostat.has_value())
+        {
+          const double volume = system.simulationBox.volume;
+          system.currentExcessPressureTensor =
+              barostatPressureTensor(system, molecularPressure.second, system.thermobarostat->coupling,
+                                     system.thermobarostat->translationalDegreesOfFreedom);
+          const double ideal = static_cast<double>(system.numberOfIdealGasPressurePoints()) / (system.beta * volume);
+          system.currentExcessPressureTensor.ax -= ideal;
+          system.currentExcessPressureTensor.by -= ideal;
+          system.currentExcessPressureTensor.cz -= ideal;
+        }
         std::chrono::steady_clock::time_point time2 = std::chrono::steady_clock::now();
         system.mc_moves_cputime.energyPressureComputation += (time2 - time1);
         system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
       }
     }
 
-    for (System& system : systems)
-    {
-      if (currentCycle % 3uz == 0uz) attemptParticleExchange(random, system);
-      system.runningEnergies = molecularDynamicsStep(system);
-
-      system.conservedEnergy = system.runningEnergies.conservedEnergy();
-      system.accumulatedDrift +=
-          std::abs((system.conservedEnergy - system.referenceEnergy) / system.referenceEnergy);
-    }
-
-    for (System& system : systems)
+    for (std::size_t system_id{0}; System& system : systems)
     {
       system.samplePropertiesEvolution(absoluteCurrentCycle);
+      system.writePropertiesEvolution(system_id, absoluteCurrentCycle);
+      ++system_id;
     }
 
     // sample properties
     for (std::size_t system_id{0}; System& system : systems)
     {
-      system.sampleProperties(system_id, estimation.currentBin, currentCycle);
+      // (the pressure is sampled in the cycles its tensor was computed for)
+      system.sampleProperties(system_id, estimation.currentBin, currentCycle, false,
+                              currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz);
       // MD forces from the integrator step above are current; reuse them for the force-based RDF.
       if (system.forceBasedRDFSampleDue(currentCycle))
       {
@@ -1279,25 +1453,40 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
         system.propertyVACF->writeOutput(system_id, system.components, currentCycle);
       }
 
+      if (system.propertyEndToEndACF.has_value())
+      {
+        system.propertyEndToEndACF->writeOutput(system_id, system.components, currentCycle);
+      }
+
       if (system.propertyMoleculeProperties.has_value())
       {
         system.propertyMoleculeProperties->writeOutput(system_id, system.components, currentCycle);
       }
 
+      if (system.propertyMoleculeShape.has_value())
+      {
+        system.propertyMoleculeShape->writeOutput(system_id, system.components, currentCycle);
+      }
+
+      if (system.propertyMoleculeBackbone.has_value())
+      {
+        system.propertyMoleculeBackbone->writeOutput(system_id, system.components, currentCycle);
+      }
+
       ++system_id;
     }
 
-    // write binary-restart file
-    if (currentCycle % printEvery == 0uz)
-    {
-      if (outputToFiles)
-      {
-        writeBinaryRestartFile(*this);
-      }
-    }
+    checkpointIfDue(currentCycle);
     t2 = std::chrono::steady_clock::now();
     totalSimulationTime += (t2 - t1);
   continueProductionStage:;
+  }
+
+  // the samples of the time-evolution properties collected over all stages
+  for (std::size_t system_id{0}; System& system : systems)
+  {
+    system.writePropertiesEvolution(system_id, absoluteCurrentCycle, true);
+    ++system_id;
   }
 
   // output properties to files
@@ -1330,9 +1519,24 @@ void MolecularDynamics::production(std::function<void()> call_back_function, std
       system.propertyVACF->writeOutput(system_id, system.components, currentCycle);
     }
 
+    if (system.propertyEndToEndACF.has_value())
+    {
+      system.propertyEndToEndACF->writeOutput(system_id, system.components, currentCycle);
+    }
+
     if (system.propertyMoleculeProperties.has_value())
     {
       system.propertyMoleculeProperties->writeOutput(system_id, system.components, currentCycle);
+    }
+
+    if (system.propertyMoleculeShape.has_value())
+    {
+      system.propertyMoleculeShape->writeOutput(system_id, system.components, currentCycle);
+    }
+
+    if (system.propertyMoleculeBackbone.has_value())
+    {
+      system.propertyMoleculeBackbone->writeOutput(system_id, system.components, currentCycle);
     }
 
     ++system_id;
@@ -1358,15 +1562,15 @@ void MolecularDynamics::output()
     std::ostream stream(streams[system_id].rdbuf());
 
     std::print(stream, "\n");
-    std::print(stream, "===============================================================================\n");
+    std::print(stream, "========================================================================================================================\n");
     std::print(stream, "                             Simulation finished!\n");
-    std::print(stream, "===============================================================================\n");
+    std::print(stream, "========================================================================================================================\n");
     std::print(stream, "\n");
 
-    std::string status_line{std::format("Final state after {} cycles\n\n", numberOfProductionCycles)};
+    std::print(stream, "Final state after {} cycles\n\n", numberOfProductionCycles);
 
     std::print(stream, "Production run CPU timings of the MD simulation\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
 
     for (std::size_t componentId{0}; const Component& component : system.components)
     {
@@ -1379,10 +1583,10 @@ void MolecularDynamics::output()
 
     std::print(stream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
-                                                              system.components, system.useMBX));
+                                                              system.components, system.usesMBX()));
 
     std::print(stream, "Temperature averages and statistics:\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
     std::print(stream, "{}", system.averageTemperature.writeAveragesStatistics("Total"));
     std::print(stream, "{}", system.averageTranslationalTemperature.writeAveragesStatistics("Translational"));
     std::print(stream, "{}", system.averageRotationalTemperature.writeAveragesStatistics("Rotational"));
@@ -1409,13 +1613,19 @@ void MolecularDynamics::output()
                    system.components, system.frameworkMass(),
                    system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; })));
 
-    if (system.propertyElasticConstantsFluctuation)
-    {
-      const std::string jsonFileName =
-          std::format("output/output_{}_{}.s{}.json", system.temperature, system.input_pressure, system_id);
-      std::ofstream json(jsonFileName);
-      json << outputJsons[system_id].dump(4);
-    }
+    outputJsons[system_id]["properties"]["averageEnergies"] =
+        system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
+    outputJsons[system_id]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+    outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
+        system.components, system.frameworkMass(),
+        system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
+    outputJsons[system_id]["properties"]["averageEnthalpy"] =
+        system.averageEnthalpiesOfAdsorption.jsonAveragesStatistics(system.swappableComponents, system.components);
+    outputJsons[system_id]["properties"]["averagePartialMolarProperties"] =
+        system.averagePartialMolarProperties.jsonAveragesStatistics(system.swappableComponents, system.components);
+    std::ofstream json(
+        std::format("output/output_{}_{}.s{}.json", system.temperature, system.input_pressure, system_id));
+    json << outputJsons[system_id].dump(4);
 
     ++system_id;
   }
@@ -1445,9 +1655,18 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Molecu
   archive << mc.simulationStage;
 
   archive << mc.systems;
+  // the JSON output so far: its header (version, seed, initial conditions) is written by setup(), which a resumed
+  // run skips, so the final output written after a restart lost it
+  {
+    std::vector<std::string> jsons;
+    for (const nlohmann::json& json : mc.outputJsons) jsons.push_back(json.dump());
+    archive << jsons;
+  }
   archive << mc.fractionalMoleculeSystem;
 
   archive << mc.estimation;
+  archive << mc.totalSimulationTime;
+  archive << integratorsCPUTime;
 
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
@@ -1485,9 +1704,17 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MolecularDyn
   archive >> mc.simulationStage;
 
   archive >> mc.systems;
+  {
+    std::vector<std::string> jsons;
+    archive >> jsons;
+    mc.outputJsons.clear();
+    for (const std::string& json : jsons) mc.outputJsons.push_back(nlohmann::json::parse(json));
+  }
   archive >> mc.fractionalMoleculeSystem;
 
   archive >> mc.estimation;
+  archive >> mc.totalSimulationTime;
+  archive >> integratorsCPUTime;
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

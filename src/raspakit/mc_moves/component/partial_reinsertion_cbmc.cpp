@@ -4,6 +4,8 @@ module mc_moves_partial_reinsertion;
 
 import std;
 
+import mc_moves_acceptance;
+
 import component;
 import atom;
 import molecule;
@@ -12,9 +14,7 @@ import double3x3;
 import simd_quatd;
 import simulationbox;
 import cbmc;
-import cbmc_chain_data;
-import cbmc_interactions;
-import cbmc_growth_context;
+import cross_links;
 import randomnumbers;
 import system;
 import energy_status;
@@ -30,16 +30,12 @@ import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
 import mc_moves_move_types;
+import mc_moves_cputime;
 
 std::optional<RunningEnergy> MC_Moves::partialReinsertionMove(RandomNumber &random, System &system,
                                                               std::size_t selectedComponent,
                                                               std::size_t selectedMolecule)
 {
-  std::span<Atom> molecule_atoms = system.spanOfMolecule(selectedComponent, selectedMolecule);
-  Molecule &molecule = system.moleculeData[system.moleculeIndexOfComponent(selectedComponent, selectedMolecule)];
-
-  // Variables to record timing for performance measurement.
-  std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::PartialReinsertionCBMC;
   Component &component = system.components[selectedComponent];
 
@@ -57,31 +53,40 @@ std::optional<RunningEnergy> MC_Moves::partialReinsertionMove(RandomNumber &rand
     return std::nullopt;
   }
 
-  // Determine cutoff distances based on whether dual cutoff is used.
-  double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
+  // only now: with no molecule of the component the span and the molecule index read past the molecule data
+  std::span<Atom> molecule_atoms = system.spanOfMolecule(selectedComponent, selectedMolecule);
+  Molecule& molecule = system.moleculeData[system.moleculeIndexOfComponent(selectedComponent, selectedMolecule)];
+
   std::size_t selected_configuration = random.uniform_integer(0, component.partialReinsertionFixedAtoms.size() - 1);
+  component.mc_moves_statistics.addSubTrial(move, selected_configuration,
+                                            component.partialReinsertionFixedAtoms.size());
 
-  const std::vector<std::size_t> beads_already_placed = component.partialReinsertionFixedAtoms[selected_configuration];
+  std::vector<std::size_t> beads_already_placed = component.partialReinsertionFixedAtoms[selected_configuration];
 
-  time_begin = std::chrono::steady_clock::now();
+  // A cross-linked molecule keeps its linked sites in place as well (added to the fixed atoms), and the
+  // links' terms enter the Rosenbluth weights through the tethers of the grow context. Nothing to
+  // regrow when every atom is fixed or a linked site.
+  std::vector<CrossLinkTether> tethers{};
+  if (system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule))
+  {
+    std::optional<std::vector<std::size_t>> placedSet =
+        system.crossLinkRegrowthPlacedSet(selectedComponent, selectedMolecule, beads_already_placed);
+    if (!placedSet.has_value()) return std::nullopt;
+    beads_already_placed = std::move(placedSet.value());
+    tethers = system.crossLinkTethers(selectedComponent, selectedMolecule);
+  }
+
+  const CBMC::GrowContext context = system.makeGrowContext().withCrossLinkTethers(tethers);
+
   // Attempt to grow the molecule using CBMC reinsertion.
-  std::optional<ChainGrowData> growData = CBMC::growMoleculePartialReinsertion(
-      random,
-      CBMC::GrowContext{system.hasExternalField, system.forceField, system.simulationBox, system.interpolationGrids,
-                        system.externalFieldInterpolationGrid, system.framework, system.spanOfFrameworkAtoms(),
-                        system.spanOfMoleculeAtoms(), system.beta, cutOffFrameworkVDW, cutOffMoleculeVDW,
-                        cutOffCoulomb},
-      component, selectedComponent, molecule, molecule_atoms, beads_already_placed);
-  time_end = std::chrono::steady_clock::now();
-
-  // Record CPU time taken for the non-Ewald part of the move.
-  component.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
+  std::optional<CBMC::GrowResult> growData =
+      timed(system, component, move, Move::Timing::NonEwald,
+            [&]
+            {
+              return CBMC::regrowMolecule(
+                  random, context, component, molecule, molecule_atoms,
+                  {.firstBead = CBMC::FirstBeadScheme::AlreadyPlaced, .beadsAlreadyPlaced = beads_already_placed});
+            });
 
   // If growth was unsuccessful, exit the move.
   if (!growData) return std::nullopt;
@@ -93,61 +98,33 @@ std::optional<RunningEnergy> MC_Moves::partialReinsertionMove(RandomNumber &rand
   std::vector<double3> old_electric_field = std::vector<double3>(old_molecule.size());
   std::vector<double3> new_electric_field = std::vector<double3>(old_molecule.size());
 
-  // Check if the new molecule is inside blocked pockets; if so, exit the move.
-  if (system.insideBlockedPockets(component, newMolecule))
-  {
-    return std::nullopt;
-  }
-
   // Increment the constructed moves count.
   component.mc_moves_statistics.addConstructed(move);
+  component.mc_moves_statistics.addSubConstructed(move, selected_configuration);
 
   // Retrace the old molecule configuration using CBMC retracing.
-  time_begin = std::chrono::steady_clock::now();
-  ChainRetraceData retraceData = CBMC::retraceMoleculePartialReinsertion(
-      random,
-      CBMC::GrowContext{system.hasExternalField, system.forceField, system.simulationBox, system.interpolationGrids,
-                        system.externalFieldInterpolationGrid, system.framework, system.spanOfFrameworkAtoms(),
-                        system.spanOfMoleculeAtoms(), system.beta, cutOffFrameworkVDW, cutOffMoleculeVDW,
-                        cutOffCoulomb},
-      component, molecule, molecule_atoms, beads_already_placed);
-  time_end = std::chrono::steady_clock::now();
+  CBMC::RetraceResult retraceData =
+      timed(system, component, move, Move::Timing::NonEwald,
+            [&]
+            {
+              return CBMC::retraceMolecule(
+                  random, context, component, molecule_atoms,
+                  {.firstBead = CBMC::FirstBeadScheme::AlreadyPlaced, .beadsAlreadyPlaced = beads_already_placed});
+            });
 
-  // Record CPU time taken for the retracing step.
-  component.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-
-  // Compute the energy difference in the Fourier space due to Ewald summation.
-  time_begin = std::chrono::steady_clock::now();
-  RunningEnergy energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, newMolecule, molecule_atoms);
-  time_end = std::chrono::steady_clock::now();
-
-  // Record CPU time taken for the Ewald Fourier part of the move.
-  component.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-
-  if (system.forceField.useDualCutOff)
-  {
-    // Dual cut-off scheme: correct the grown and retraced configurations from the inner cut-off to
-    // the full cut-offs, so that Rosenbluth weights and energies behave as if grown at the full
-    // cut-offs.
-    const CBMC::GrowContext context{system.hasExternalField, system.forceField, system.simulationBox,
-                                    system.interpolationGrids, system.externalFieldInterpolationGrid, system.framework,
-                                    system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), system.beta,
-                                    cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
-
-    std::optional<RunningEnergy> correctionNew =
-        CBMC::computeDualCutOffCorrection(context, component, growData->atoms);
-    std::optional<RunningEnergy> correctionOld = CBMC::computeDualCutOffCorrection(context, component, old_molecule);
-    if (!correctionNew.has_value() || !correctionOld.has_value()) return std::nullopt;
-
-    growData->energies += correctionNew.value();
-    growData->RosenbluthWeight *= std::exp(-system.beta * correctionNew->potentialEnergy());
-    retraceData.energies += correctionOld.value();
-    retraceData.RosenbluthWeight *= std::exp(-system.beta * correctionOld->potentialEnergy());
-  }
+  // Compute the energy difference in the Fourier space due to Ewald summation. Only the regrown beads
+  // changed position: the beads kept in place contribute identically to the new and the old structure
+  // factor, so the difference is evaluated for the moved beads alone (plus the exclusion corrections of
+  // the moved/kept pairs), instead of for the whole molecule.
+  const std::vector<std::size_t> movedIndices = Interactions::movedAtomIndices(newMolecule, molecule_atoms);
+  RunningEnergy energyFourierDifference =
+      timed(system, component, move, Move::Timing::Ewald,
+            [&]
+            {
+              return Interactions::energyDifferenceEwaldFourierMovedAtoms(
+                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
+                  system.forceField, system.simulationBox, system.components, newMolecule, molecule_atoms, movedIndices);
+            });
 
   std::vector<double3> electricFieldNeighborDelta;
   RunningEnergy polarizationDifference;
@@ -184,32 +161,45 @@ std::optional<RunningEnergy> MC_Moves::partialReinsertionMove(RandomNumber &rand
     }
   }
 
-  // Compute correction factor from the Fourier energy difference.
-  double correctionFactorFourier =
-      std::exp(-system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy()));
+  // Metropolis acceptance with the weight ratio evaluated in log space: the raw Rosenbluth weights of a
+  // long regrown segment underflow to zero, turning the raw quotient into NaN (silent reject) or inf
+  // (unconditional accept). The log difference is exact for any segment length.
+  double logAcceptance =
+      -system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy()) +
+      growData->logRosenbluthWeight - retraceData.logRosenbluthWeight;
 
   // Apply Metropolis acceptance criterion.
-  if (random.uniform() < correctionFactorFourier * growData->RosenbluthWeight / retraceData.RosenbluthWeight)
+  // the exponent held to the range of a double: a regrowth out of a high-energy state overflowed to infinity
+  if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
   {
     // Move is accepted; update statistics and state.
     component.mc_moves_statistics.addAccepted(move);
+    component.mc_moves_statistics.addSubAccepted(move, selected_configuration);
 
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
     std::copy(newMolecule.begin(), newMolecule.end(), molecule_atoms.begin());
+    system.cellListAtomsMoved(molecule_atoms);
 
-    if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
+    if (system.forceField.computePolarization)
     {
-      std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-      for (std::size_t i = 0; i < storedElectricField.size(); ++i)
+      if (!system.forceField.omitInterPolarization)
       {
-        storedElectricField[i] += electricFieldNeighborDelta[i];
+        std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
+        for (std::size_t i = 0; i < storedElectricField.size(); ++i)
+        {
+          storedElectricField[i] += electricFieldNeighborDelta[i];
+        }
       }
+
+      std::span<double3> electricFieldMolecule = system.spanElectricFieldOld(selectedComponent, selectedMolecule);
+      std::copy(new_electric_field.begin(), new_electric_field.end(), electricFieldMolecule.begin());
     }
 
-    std::span<double3> electricFieldMolecule = system.spanElectricFieldOld(selectedComponent, selectedMolecule);
-    std::copy(new_electric_field.begin(), new_electric_field.end(), electricFieldMolecule.begin());
-
+    // the grown record carries the new center of mass and orientation; the position of the molecule in the atom
+    // array is unchanged and is not part of a grow result
+    const std::size_t atomIndex = molecule.atomIndex;
     molecule = growData->molecule;
+    molecule.atomIndex = atomIndex;
 
     return (growData->energies - retraceData.energies) + energyFourierDifference + polarizationDifference;
   };

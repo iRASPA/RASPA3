@@ -39,7 +39,7 @@ SKPointGroup::SKPointGroup(SKPointSymmetrySet pointSymmetry) : _table(0, 0, 0, 0
   {
     std::make_signed_t<std::size_t> type =
         static_cast<typename std::underlying_type<SKRotationMatrix::RotationType>::type>(rotation.type());
-    table.occurrence[type] += 1;
+    table.occurrence[static_cast<std::size_t>(type + 6)] += 1;
   }
 
   for (const SKPointGroup& pointGroup : pointGroupData)
@@ -50,6 +50,13 @@ SKPointGroup::SKPointGroup(SKPointSymmetrySet pointSymmetry) : _table(0, 0, 0, 0
       return;
     }
   }
+}
+
+std::optional<SKPointGroup> SKPointGroup::fromPointSymmetry(const SKPointSymmetrySet& set)
+{
+  const SKPointGroup pointGroup(set);
+  if (pointGroup.number() == 0) return std::nullopt;
+  return pointGroup;
 }
 
 std::string SKPointGroup::holohedryString() const
@@ -283,10 +290,8 @@ const std::optional<SKTransformationMatrix> SKPointGroup::constructAxes(
       std::sort(orthogonalAxes.begin(), orthogonalAxes.end(),
                 [](const int3& a, const int3& b) -> bool { return a.length_squared() < b.length_squared(); });
 
-      // assert(!orthogonalAxes.empty());
-      if (orthogonalAxes.empty()) return std::nullopt;
-
-      // the second and thirs axis are the shortest orthogonal axes
+      // the second and third axis are the two shortest orthogonal axes, so there have to be two
+      if (orthogonalAxes.size() < 2) return std::nullopt;
       axes[0] = orthogonalAxes[0];
       axes[2] = orthogonalAxes[1];
 
@@ -472,7 +477,7 @@ std::vector<SKPointGroup> SKPointGroup::pointGroupData =
                                            Holohedry::hexagonal, Laue::laue_6mmm, false, true),
                               SKPointGroup(SKRotationalOccurrenceTable(0, 0, 0, 6, 0, 1, 1, 2, 0, 2), 25, "6mm", "C6v",
                                            Holohedry::hexagonal, Laue::laue_6mmm, false, false),
-                              SKPointGroup(SKRotationalOccurrenceTable(2, 0, 0, 4, 0, 1, 3, 2, 0, 0), 26, "-6m", "D3h",
+                              SKPointGroup(SKRotationalOccurrenceTable(2, 0, 0, 4, 0, 1, 3, 2, 0, 0), 26, "-6m2", "D3h",
                                            Holohedry::hexagonal, Laue::laue_6mmm, false, false),
                               SKPointGroup(SKRotationalOccurrenceTable(2, 0, 2, 7, 1, 1, 7, 2, 0, 2), 27, "6/mmm", "D6h",
                                            Holohedry::hexagonal, Laue::laue_6mmm, true, false),

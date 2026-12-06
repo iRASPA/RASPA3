@@ -19,6 +19,10 @@ import running_energy;
 
 export RunningEnergy molecularDynamicsStep(System& system);
 
+// One grand-canonical particle-exchange attempt (MuVT / MuPT / MuPTPR). On acceptance the particle-number
+// dependent state (group states, thermostat and barostat degrees of freedom, gradients) is refreshed.
+export MC_Moves::ParticleExchangeResult attemptParticleExchange(RandomNumber& random, System& system);
+
 /**
  * \brief Represents a molecular dynamics simulation.
  *
@@ -86,13 +90,13 @@ export struct MolecularDynamics
   RandomNumber random;             ///< Random number generator.
 
   std::size_t numberOfProductionCycles;                   ///< Total number of production cycles.
-  std::size_t numberOfSteps;                    ///< Total number of steps performed.
+  std::size_t numberOfSteps{0};                           ///< Total number of steps performed.
   std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
   
   std::size_t printEvery;                    ///< Frequency of printing output.
-  std::size_t writeRestartEvery;             ///< Frequency of writing restart files. 
+  std::size_t writeRestartEvery{5000};       ///< Frequency of writing restart files. 
   std::size_t writeBinaryRestartEvery;       ///< Frequency of writing binary restart files.
   std::size_t rescaleWangLandauEvery;        ///< Frequency of rescaling Wang-Landau factors.
   std::size_t optimizeMCMovesEvery;          ///< Frequency of optimizing Monte Carlo moves.

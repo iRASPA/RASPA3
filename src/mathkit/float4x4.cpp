@@ -11,25 +11,6 @@ import double3x3;
 import double4x4;
 import simd_quatd;
 
-float4x4::float4x4(const float4x4& a)  // copy constructor
-{
-  m11 = a.m11;
-  m21 = a.m21;
-  m31 = a.m31;
-  m41 = a.m41;
-  m12 = a.m12;
-  m22 = a.m22;
-  m32 = a.m32;
-  m42 = a.m42;
-  m13 = a.m13;
-  m23 = a.m23;
-  m33 = a.m33;
-  m43 = a.m43;
-  m14 = a.m14;
-  m24 = a.m24;
-  m34 = a.m34;
-  m44 = a.m44;
-}
 
 float4x4::float4x4(const float* v)
 {
@@ -39,29 +20,6 @@ float4x4::float4x4(const float* v)
   }
 }
 
-float4x4& float4x4::operator=(const float4x4& a)  // assignment operator
-{
-  if (this != &a)  // protect against self-assingment
-  {
-    m11 = a.m11;
-    m21 = a.m21;
-    m31 = a.m31;
-    m41 = a.m41;
-    m12 = a.m12;
-    m22 = a.m22;
-    m32 = a.m32;
-    m42 = a.m42;
-    m13 = a.m13;
-    m23 = a.m23;
-    m33 = a.m33;
-    m43 = a.m43;
-    m14 = a.m14;
-    m24 = a.m24;
-    m34 = a.m34;
-    m44 = a.m44;
-  }
-  return *this;
-}
 
 float4x4::float4x4(const float3x3& a)
 {
@@ -136,11 +94,11 @@ float4x4 const float4x4::transpose(void)
   res.m23 = m32;
   res.m24 = m42;
   res.m31 = m13;
-  res.m32 = m32;
+  res.m32 = m23;
   res.m33 = m33;
   res.m34 = m43;
   res.m41 = m14;
-  res.m42 = m42;
+  res.m42 = m24;
   res.m43 = m34;
   res.m44 = m44;
 
@@ -390,9 +348,8 @@ float4x4 float4x4::Rotationfloat4x4FromQuaternion(simd_quatd q)
 
 std::ostream& operator<<(std::ostream& stream, const float4x4& v)  // output
 {
-  stream << v.m11 << v.m21 << v.m31 << v.m41;
-  stream << v.m12 << v.m22 << v.m32 << v.m42;
-  stream << v.m13 << v.m23 << v.m33 << v.m43;
-  stream << v.m14 << v.m24 << v.m34 << v.m44;
+  stream << v.m11 << "," << v.m21 << "," << v.m31 << "," << v.m41 << "," << v.m12 << "," << v.m22 << "," << v.m32 << ","
+         << v.m42 << "," << v.m13 << "," << v.m23 << "," << v.m33 << "," << v.m43 << "," << v.m14 << "," << v.m24 << ","
+         << v.m34 << "," << v.m44;
   return stream;
 }

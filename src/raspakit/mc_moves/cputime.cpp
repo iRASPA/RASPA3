@@ -18,6 +18,13 @@ void MCMoveCpuTime::clearTimingStatistics()
   {
     moveTimings.fill(std::chrono::duration<double>::zero());
   }
+  propertySampling = std::chrono::duration<double>::zero();
+  energyPressureComputation = std::chrono::duration<double>::zero();
+  pressureFrameworkTime = std::chrono::duration<double>::zero();
+  pressureIntermolecularTime = std::chrono::duration<double>::zero();
+  pressureEwaldTime = std::chrono::duration<double>::zero();
+  pressureTailTime = std::chrono::duration<double>::zero();
+  pressureRestTime = std::chrono::duration<double>::zero();
 }
 
 const std::string MCMoveCpuTime::writeMCMoveCPUTimeStatistics() const
@@ -51,6 +58,24 @@ const std::string MCMoveCpuTime::writeMCMoveCPUTimeStatistics() const
       for (const Move::Timing& timing : Move::timingKeys[std::to_underlying(moveType)])
       {
         std::print(stream, "    {:<27s} {:14f} [s]\n", Move::timingNames[std::to_underlying(timing)],
+                   moveTimings[std::to_underlying(timing)].count());
+      }
+    }
+  }
+
+  // the reactions are moves of the system (their times are booked on it, not on a component): left out here, they were
+  // reported nowhere
+  for (const Move::Types& moveType : groupMoves)
+  {
+    const TimingRow& moveTimings = timingMap.at(std::to_underlying(moveType));
+    if (moveTimings[std::to_underlying(Move::Timing::Total)] > std::chrono::duration<double>::zero())
+    {
+      std::print(stream, "\n");
+      std::print(stream, "{:<32} {:14f} [s]\n", Move::moveNames[std::to_underlying(moveType)],
+                 moveTimings[std::to_underlying(Move::Timing::Total)].count());
+      for (const Move::Timing& timing : Move::timingKeys[std::to_underlying(moveType)])
+      {
+        std::print(stream, "    {:<28s} {:14f} [s]\n", Move::timingNames[std::to_underlying(timing)],
                    moveTimings[std::to_underlying(timing)].count());
       }
     }
@@ -159,6 +184,10 @@ const nlohmann::json MCMoveCpuTime::jsonSystemMCMoveCPUTimeStatistics() const
   {
     writeMove(moveType);
   }
+  for (const Move::Types& moveType : groupMoves)
+  {
+    writeMove(moveType);
+  }
 
   status["propertySampling"] = propertySampling.count();
   status["energyPressureSampling"] = energyPressureComputation.count();
@@ -229,8 +258,6 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MCMove
 {
   archive << t.versionNumber;
 
-  archive << t.propertySampling;
-  archive << t.energyPressureComputation;
   archive << t.timingMap;
 
   archive << t.propertySampling;
@@ -252,18 +279,36 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MCMoveCpuTim
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber != t.versionNumber)
+  if (versionNumber == 1)
   {
-    const std::source_location& location = std::source_location::current();
-    throw std::runtime_error(
-        std::format("Incompatible version {} reading 'MCMoveCpuTime' version {} at line {} in file {}; "
-                    "restart files from before the MBX timing-layout update cannot be reused\n",
-                    versionNumber, t.versionNumber, location.line(), location.file_name()));
+    // Upstream had the same moves and no final MBX column.
+    using UpstreamRow = std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)>;
+    for (auto& row : t.timingMap)
+    {
+      UpstreamRow times{};
+      archive >> times;
+      row = {};
+      std::ranges::copy(times, row.begin());
+    }
   }
-
-  archive >> t.propertySampling;
-  archive >> t.energyPressureComputation;
-  archive >> t.timingMap;
+  else if (versionNumber == 2)
+  {
+    // The old MBX fork had 44 moves. IdentitySwitchCBMC was later inserted before Swap.
+    t.timingMap = {};
+    for (std::size_t oldMove = 0; oldMove < 44; ++oldMove)
+    {
+      const auto move = oldMove < std::to_underlying(Move::Types::IdentitySwitchCBMC) ? oldMove : oldMove + 1;
+      archive >> t.timingMap[move];
+    }
+  }
+  else if (versionNumber == t.versionNumber)
+  {
+    archive >> t.timingMap;
+  }
+  else
+  {
+    throw std::runtime_error(std::format("Unsupported MCMoveCpuTime archive version {}", versionNumber));
+  }
 
   archive >> t.propertySampling;
   archive >> t.energyPressureComputation;

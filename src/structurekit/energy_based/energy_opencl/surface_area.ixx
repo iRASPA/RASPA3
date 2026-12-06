@@ -22,6 +22,7 @@ import float4;
 import double3x3;
 import pair_interactions;
 import crystal;
+import blocking_spheres;
 
 import energy_shared_isosurface;
 
@@ -30,30 +31,40 @@ export struct EnergyOpenCLSurfaceArea
   EnergyOpenCLSurfaceArea();
   ~EnergyOpenCLSurfaceArea();
 
-  cl_program energyGridProgram;
-  cl_kernel energyGridKernel;
+  cl_program energyGridProgram{};
+  cl_kernel energyGridKernel{};
   static const char *energyGridKernelSource;
-  size_t energyGridWorkGroupSize;
-
-  cl_program energyEnergyOpenCLSurfaceAreaProgram;
-  cl_kernel constructHPLevelKernel;
-  cl_kernel classifyCubesKernel;
-  cl_kernel traverseHPKernel[10];
-  size_t constructHPLevelKernelWorkGroupSize;
-  size_t classifyCubesKernelWorkGroupSize;
-  size_t traverseHPKernelWorkGroupSize[10];
-  static std::string marchingCubesKernelSource;
+  size_t energyGridWorkGroupSize{0};
 
   // Extracts the surface where an arbitrary field crosses 'isoValue'. Which field is handed in decides what
   // the area means: the energy field of a single probe atom gives the surface that atom sees, a molecular
   // free-energy field gives the surface a whole molecule sees once its orientations are averaged over.
   // The triangles themselves, three corners to a triangle, in fractional coordinates. Handing these back is
   // what lets a surface be divided among the atoms rather than only measured.
-  std::vector<double3> trianglesOfIsosurface(std::span<const float> field, uint3 gridSize, double isoValue);
+  //
+  // When `gradients` is given it is filled with the field's gradient at each of those same corners, held per
+  // grid step and pointing towards larger values of the field, which on an energy field is into the wall. That
+  // is the same sense the processor extractor uses, so the two are interchangeable and a consumer of either can
+  // be written once; `FieldSense` on the far side is what turns a gradient into an outward normal.
+  //
+  // The mesh itself is Lewiner's (see `trianglesOfLewinerIsosurface`); positions are interpolated in float, so
+  // they will not be bit-identical to the CPU extractor, but the cubes, tilings and interior vertices agree.
+  std::vector<double3> trianglesOfIsosurface(std::span<const float> field, uint3 gridSize, double isoValue,
+                                             std::vector<double3> *gradients = nullptr);
 
   IsosurfaceArea areaOfIsosurface(const Crystal &framework, std::span<const float> field, uint3 grid_size,
                                   double isoValue);
 
+  // The surface one probe atom sees. Blocking spheres are written onto the energy field before the surface is
+  // drawn through it, as the backend writes them onto every field it returns: a pocket the probe cannot reach
+  // is then walled off, and its inside is no part of the area. A point inside a sphere is given
+  // `blockedEnergyPerAngstrom` for every Ångström it is inside and no more than `ceiling`; nought for either
+  // is the usual figure, the ramp of `blockedEnergyPerAngstromInKelvin` and the ceiling every energy field
+  // is held at. A cell with no atoms in it has no surface, and is reported as having none.
   void run(const PairInteractions &interactions, const Crystal &framework, double isoValue,
-                         std::string probePseudoAtom, uint3 grid_size);
+           std::string probePseudoAtom, uint3 grid_size, std::span<const BlockingSphere> blockingSpheres = {},
+           double blockedEnergyPerAngstrom = 0.0, double ceiling = 0.0);
+
+  // The area of the surface, in Å² per unit cell, as last computed; also written to the output file.
+  double area{0.0};
 };

@@ -32,34 +32,93 @@ import triquintic_derivative_factor;
 import framework;
 import component;
 import interpolation_energy_grid;
+import mc_cell_list;
+import interactions_neighbourhood;
+
+namespace
+{
+// The grids are far larger than the caches and the atoms of a loop are spread over the whole box, so an
+// interpolation waits for memory. Loops over many atoms fetch the grid cells this many atoms ahead.
+constexpr std::size_t gridPrefetchDistance = 8;
+
+// An atom is read from the grids when it is fully coupled, the real-space charges are Ewald, and the grids it needs
+// exist: the Van der Waals grid of its type and, with charges on, the Coulomb grid (the last entry). A grid vector
+// shorter than the pseudo-atom table (a caller without grids) or a missing Coulomb grid falls back to the pairs.
+inline bool readsGrid(const ForceField& forceField,
+                      const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids, const Atom& atom)
+{
+  const std::size_t type = static_cast<std::size_t>(atom.type);
+  return atom.isFullyCoupled() && forceField.chargeMethod == ForceField::ChargeMethod::Ewald &&
+         type + 1 < interpolationGrids.size() && interpolationGrids[type].has_value() &&
+         (!forceField.useCharge || interpolationGrids.back().has_value());
+}
+
+inline void prefetchGridCell(const ForceField& forceField,
+                             const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
+                             std::span<const Atom> atoms, std::size_t index)
+{
+  if (index >= atoms.size()) return;
+  const Atom& atom = atoms[index];
+  if (!readsGrid(forceField, interpolationGrids, atom)) return;
+  interpolationGrids[static_cast<std::size_t>(atom.type)]->prefetch(atom.position);
+  if (forceField.useCharge) interpolationGrids.back()->prefetch(atom.position);
+}
+
+inline void prefetchGridCells(const ForceField& forceField,
+                              const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
+                              std::span<const Atom> atoms, std::size_t begin, std::size_t end)
+{
+  for (std::size_t index = begin; index < end; ++index)
+  {
+    prefetchGridCell(forceField, interpolationGrids, atoms, index);
+  }
+}
+
+// The grid energies of one atom (the Van der Waals grid of its type, and the Coulomb grid when charges are on).
+inline std::pair<double, double> gridEnergies(const ForceField& forceField,
+                                              const std::vector<std::optional<InterpolationEnergyGrid>>& grids,
+                                              const Atom& atom)
+{
+  const InterpolationEnergyGrid& grid = grids[static_cast<std::size_t>(atom.type)].value();
+  if (forceField.useCharge)
+  {
+    const auto [energyVDW, energyCoulomb] = grid.interpolate(grids.back().value(), atom.position);
+    return {energyVDW, atom.charge * energyCoulomb};
+  }
+  return {grid.interpolate(atom.position), 0.0};
+}
+}  // namespace
 
 RunningEnergy Interactions::computeFrameworkMoleculeEnergy(
     const ForceField& forceField, const SimulationBox& simulationBox,
     const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
-    const std::optional<Framework> framework, std::span<const Atom> frameworkAtoms,
-    std::span<const Atom> moleculeAtoms) noexcept
+    const std::optional<Framework>& framework, std::span<const Atom> frameworkAtoms,
+    std::span<const Atom> moleculeAtoms, bool* overlap) noexcept
 {
   RunningEnergy energySum{};
-
-  bool useCharge = forceField.useCharge;
 
   if (!framework.has_value()) return energySum;
   if (moleculeAtoms.empty()) return energySum;
 
-  for (const Atom& moleculeAtom : moleculeAtoms)
-  {
-    std::size_t typeB = static_cast<std::size_t>(moleculeAtom.type);
-    bool isFractional = static_cast<bool>(moleculeAtom.isFractional);
+  // 'overlap' is set by the test the moves of a single molecule apply: a pair (or the grid value of an atom) above
+  // the overlap criterion. The sums themselves grow with the system and say nothing about a single pair.
+  const double overlapCriteria = forceField.energyOverlapCriteria;
 
-    if (interpolationGrids[typeB].has_value() && !isFractional &&
-        forceField.chargeMethod == ForceField::ChargeMethod::Ewald)
+  // a grid holds the framework as it was built: a framework with mobile atoms is evaluated by pairs, as the
+  // gradient does
+  const bool gridsApply = !framework->hasMobileAtoms();
+  if (gridsApply) prefetchGridCells(forceField, interpolationGrids, moleculeAtoms, 0, gridPrefetchDistance);
+  for (std::size_t index = 0; index < moleculeAtoms.size(); ++index)
+  {
+    const Atom& moleculeAtom = moleculeAtoms[index];
+
+    if (gridsApply && readsGrid(forceField, interpolationGrids, moleculeAtom))
     {
-      energySum.frameworkMoleculeVDW += interpolationGrids[typeB]->interpolate(moleculeAtom.position);
-      if (useCharge)
-      {
-        energySum.frameworkMoleculeCharge +=
-            moleculeAtom.charge * interpolationGrids.back()->interpolate(moleculeAtom.position);
-      }
+      prefetchGridCell(forceField, interpolationGrids, moleculeAtoms, index + gridPrefetchDistance);
+      const auto [energyVDW, energyCoulomb] = gridEnergies(forceField, interpolationGrids, moleculeAtom);
+      if (overlap != nullptr && energyVDW > overlapCriteria) *overlap = true;
+      energySum.frameworkMoleculeVDW += energyVDW;
+      energySum.frameworkMoleculeCharge += energyCoulomb;
     }
     else
     {
@@ -67,6 +126,7 @@ RunningEnergy Interactions::computeFrameworkMoleculeEnergy(
           forceField, simulationBox, moleculeAtom, frameworkAtoms,
           [&](std::size_t, const Atom& frameworkAtom, const Potentials::PairDerivatives<0>& factors, const double3&)
           {
+            if (overlap != nullptr && factors.energy > overlapCriteria) *overlap = true;
             energySum.frameworkMoleculeVDW += factors.energy;
             energySum.addDudlambdaVDW(moleculeAtom.groupId, frameworkAtom.groupId, moleculeAtom.scalingVDW,
                                       frameworkAtom.scalingVDW, factors.dUdlambda);
@@ -82,29 +142,149 @@ RunningEnergy Interactions::computeFrameworkMoleculeEnergy(
   return energySum;
 }
 
+namespace
+{
+// The framework-molecule tail correction of a molecule atom B is sum_A s_A s_B 2 (2 pi / V) C_AB over all framework
+// atoms A, which depends on the framework only through the scalingVDW-weighted count of its atoms per type (and
+// per dU/dlambda group, for the rare framework atom that carries one). The framework is therefore reduced once to
+// per-type weights w_B = 2 (2 pi / V) sum_A N_A C_AB, and every molecule atom costs a lookup instead of a pass over
+// all framework atoms.
+struct FrameworkTailWeights
+{
+  std::vector<double> perType;                                                   // w_B
+  std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> perGroupType;  // w_B restricted to group g
+
+  FrameworkTailWeights(const ForceField& forceField, const SimulationBox& simulationBox,
+                       std::span<const Atom> frameworkAtoms)
+  {
+    const std::size_t numberOfPseudoAtoms = forceField.numberOfPseudoAtoms;
+    std::vector<double> counts(numberOfPseudoAtoms, 0.0);
+    std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> groupCounts{};
+    for (const Atom& atom : frameworkAtoms)
+    {
+      counts[static_cast<std::size_t>(atom.type)] += atom.scalingVDW;
+      if (atom.groupId != 0)
+      {
+        std::vector<double>& group = groupCounts[static_cast<std::size_t>(atom.groupId - 1)];
+        if (group.empty()) group.assign(numberOfPseudoAtoms, 0.0);
+        group[static_cast<std::size_t>(atom.type)] += atom.scalingVDW;
+      }
+    }
+
+    const double factor = 2.0 * (2.0 * std::numbers::pi / simulationBox.volume);
+    auto weights = [&](const std::vector<double>& typeCounts)
+    {
+      std::vector<double> w(numberOfPseudoAtoms, 0.0);
+      for (std::size_t typeB = 0; typeB < numberOfPseudoAtoms; ++typeB)
+      {
+        double sum = 0.0;
+        for (std::size_t typeA = 0; typeA < numberOfPseudoAtoms; ++typeA)
+        {
+          sum += typeCounts[typeA] * forceField(typeA, typeB).tailCorrectionEnergy;
+        }
+        w[typeB] = factor * sum;
+      }
+      return w;
+    };
+    perType = weights(counts);
+    for (std::size_t group = 0; group < maximumNumberOfDUDlambdaGroups; ++group)
+    {
+      if (!groupCounts[group].empty()) perGroupType[group] = weights(groupCounts[group]);
+    }
+  }
+
+  // Adds sign times the tail correction of 'atom' with the whole framework (energy and dU/dlambda).
+  void accumulate(RunningEnergy& energySum, const Atom& atom, double sign) const
+  {
+    const std::size_t typeB = static_cast<std::size_t>(atom.type);
+    const double scalingVDWB = atom.scalingVDW;
+    const double w = perType[typeB];
+
+    energySum.tail += sign * scalingVDWB * w;
+    // the molecule atom's group collects sum_A s_A * temp_AB = w_B; a framework group collects s_B times its share
+    if (atom.groupId != 0) energySum.dudlambdaVDW[static_cast<std::size_t>(atom.groupId - 1)] += sign * w;
+    for (std::size_t group = 0; group < maximumNumberOfDUDlambdaGroups; ++group)
+    {
+      if (!perGroupType[group].empty())
+      {
+        energySum.dudlambdaVDW[group] += sign * scalingVDWB * perGroupType[group][typeB];
+      }
+    }
+  }
+};
+
+// Whether any framework-molecule pair involving one of 'atoms' carries a tail correction at all; false lets the
+// callers skip the framework entirely (the common case: tail corrections off, or only between adsorbates).
+bool hasFrameworkTailCorrection(const ForceField& forceField, std::span<const Atom> atoms)
+{
+  const std::size_t numberOfPseudoAtoms = forceField.numberOfPseudoAtoms;
+  for (const Atom& atom : atoms)
+  {
+    const std::size_t typeB = static_cast<std::size_t>(atom.type);
+    for (std::size_t typeA = 0; typeA < numberOfPseudoAtoms; ++typeA)
+    {
+      if (forceField(typeA, typeB).tailCorrectionEnergy != 0.0) return true;
+    }
+  }
+  return false;
+}
+}  // namespace
+
 RunningEnergy Interactions::computeFrameworkMoleculeTailEnergy(const ForceField& forceField,
                                                                const SimulationBox& simulationBox,
                                                                std::span<const Atom> frameworkAtoms,
                                                                std::span<const Atom> moleculeAtoms) noexcept
 {
   RunningEnergy energySum{};
+  if (frameworkAtoms.empty() || moleculeAtoms.empty()) return energySum;
+  if (!hasFrameworkTailCorrection(forceField, moleculeAtoms)) return energySum;
 
-  double preFactor = 2.0 * std::numbers::pi / simulationBox.volume;
-  for (std::span<const Atom>::iterator it1 = frameworkAtoms.begin(); it1 != frameworkAtoms.end(); ++it1)
+  const FrameworkTailWeights weights(forceField, simulationBox, frameworkAtoms);
+  for (const Atom& atom : moleculeAtoms)
   {
-    std::size_t typeA = static_cast<std::size_t>(it1->type);
-    std::uint8_t groupIdA = it1->groupId;
-    double scalingVDWA = it1->scalingVDW;
+    weights.accumulate(energySum, atom, 1.0);
+  }
+  return energySum;
+}
 
-    for (std::span<const Atom>::iterator it2 = moleculeAtoms.begin(); it2 != moleculeAtoms.end(); ++it2)
+RunningEnergy Interactions::computeFrameworkMoleculeTailEnergyAggregated(
+    const ForceField& forceField, const SimulationBox& simulationBox, std::span<const Atom> frameworkAtoms,
+    std::span<const double> effectiveTypeCounts,
+    const std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& groupCounts) noexcept
+{
+  RunningEnergy energySum{};
+
+  if (frameworkAtoms.empty()) return energySum;
+
+  const std::size_t numberOfPseudoAtoms = forceField.numberOfPseudoAtoms;
+  const double preFactor = 2.0 * std::numbers::pi / simulationBox.volume;
+
+  // Effective per-type counts of the framework (framework atoms carry no dU/dlambda group).
+  std::vector<double> frameworkTypeCounts(numberOfPseudoAtoms, 0.0);
+  for (const Atom& atom : frameworkAtoms)
+  {
+    frameworkTypeCounts[static_cast<std::size_t>(atom.type)] += atom.scalingVDW;
+  }
+
+  for (std::size_t typeB = 0; typeB < numberOfPseudoAtoms; ++typeB)
+  {
+    // w_b = 2 * (2 pi / V) * sum_a N_framework[a] * C_ab
+    double wB = 0.0;
+    for (std::size_t typeA = 0; typeA < numberOfPseudoAtoms; ++typeA)
     {
-      std::size_t typeB = static_cast<std::size_t>(it2->type);
-      std::uint8_t groupIdB = it2->groupId;
-      double scalingVDWB = it2->scalingVDW;
+      wB += frameworkTypeCounts[typeA] * forceField(typeA, typeB).tailCorrectionEnergy;
+    }
+    wB *= 2.0 * preFactor;
 
-      double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
-      energySum.tail += scalingVDWA * scalingVDWB * temp;
-      energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, temp);
+    energySum.tail += effectiveTypeCounts[typeB] * wB;
+
+    for (std::size_t group = 0; group < maximumNumberOfDUDlambdaGroups; ++group)
+    {
+      const double nBg = groupCounts[group][typeB];
+      if (nBg != 0.0)
+      {
+        energySum.dudlambdaVDW[group] += nBg * wB;
+      }
     }
   }
 
@@ -117,7 +297,7 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergy(const ForceField&
 [[nodiscard]] std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDifference(
     const ForceField& forceField, const SimulationBox& simulationBox,
     const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
-    const std::optional<Framework> framework, std::span<const Atom> frameworkAtoms, std::span<const Atom> newatoms,
+    const std::optional<Framework>& framework, std::span<const Atom> frameworkAtoms, std::span<const Atom> newatoms,
     std::span<const Atom> oldatoms) noexcept
 {
   double3 dr, s, t;
@@ -131,30 +311,27 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergy(const ForceField&
   const double overlapCriteria = forceField.energyOverlapCriteria;
   const double cutOffFrameworkVDWSquared = forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW;
   const double cutOffChargeSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
+  // a framework with mobile atoms is evaluated by pairs (the grids hold it as it was built)
+  const bool gridsApply = !framework->hasMobileAtoms();
 
   for (auto& atom : newatoms)
   {
     double3 posB = atom.position;
     std::size_t typeB = static_cast<std::size_t>(atom.type);
     std::uint8_t groupIdB = atom.groupId;
-    bool isFractional = static_cast<bool>(atom.isFractional);
     double scalingVDWB = atom.scalingVDW;
     double scalingCoulombB = atom.scalingCoulomb;
     double chargeB = atom.charge;
 
-    if (interpolationGrids[typeB].has_value() && !isFractional &&
-        forceField.chargeMethod == ForceField::ChargeMethod::Ewald)
+    if (gridsApply && readsGrid(forceField, interpolationGrids, atom))
     {
-      double energy = interpolationGrids[typeB]->interpolate(posB);
-      if (energy > overlapCriteria)
+      const auto [energyVDW, energyCoulomb] = gridEnergies(forceField, interpolationGrids, atom);
+      if (energyVDW > overlapCriteria)
       {
         return std::nullopt;
       }
-      energySum.frameworkMoleculeVDW += energy;
-      if (useCharge)
-      {
-        energySum.frameworkMoleculeCharge += chargeB * interpolationGrids.back()->interpolate(posB);
-      }
+      energySum.frameworkMoleculeVDW += energyVDW;
+      energySum.frameworkMoleculeCharge += energyCoulomb;
     }
     else
     {
@@ -180,7 +357,8 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergy(const ForceField&
           energySum.frameworkMoleculeVDW += energyFactor.energy;
           energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, energyFactor.dUdlambda);
         }
-        if (useCharge && rr < cutOffChargeSquared)
+        if (useCharge && rr < cutOffChargeSquared && chargeA * chargeB != 0.0 &&
+            scalingCoulombA * scalingCoulombB != 0.0)
         {
           double r = std::sqrt(rr);
           Potentials::PairDerivatives<0> energyFactor =
@@ -198,19 +376,15 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergy(const ForceField&
     double3 posB = atom.position;
     std::size_t typeB = static_cast<std::size_t>(atom.type);
     std::uint8_t groupIdB = atom.groupId;
-    bool isFractional = static_cast<bool>(atom.isFractional);
     double scalingVDWB = atom.scalingVDW;
     double scalingCoulombB = atom.scalingCoulomb;
     double chargeB = atom.charge;
 
-    if (interpolationGrids[typeB].has_value() && !isFractional &&
-        forceField.chargeMethod == ForceField::ChargeMethod::Ewald)
+    if (gridsApply && readsGrid(forceField, interpolationGrids, atom))
     {
-      energySum.frameworkMoleculeVDW -= interpolationGrids[typeB]->interpolate(posB);
-      if (useCharge)
-      {
-        energySum.frameworkMoleculeCharge -= chargeB * interpolationGrids.back()->interpolate(posB);
-      }
+      const auto [energyVDW, energyCoulomb] = gridEnergies(forceField, interpolationGrids, atom);
+      energySum.frameworkMoleculeVDW -= energyVDW;
+      energySum.frameworkMoleculeCharge -= energyCoulomb;
     }
     else
     {
@@ -235,7 +409,8 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergy(const ForceField&
           energySum.frameworkMoleculeVDW -= energyFactor.energy;
           energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, -energyFactor.dUdlambda);
         }
-        if (useCharge && rr < cutOffChargeSquared)
+        if (useCharge && rr < cutOffChargeSquared && chargeA * chargeB != 0.0 &&
+            scalingCoulombA * scalingCoulombB != 0.0)
         {
           double r = std::sqrt(rr);
           Potentials::PairDerivatives<0> energyFactor =
@@ -251,10 +426,82 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergy(const ForceField&
   return std::optional{energySum};
 }
 
+[[nodiscard]] std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDifference(
+    const ForceField& forceField, const SimulationBox& simulationBox,
+    const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
+    const std::optional<Framework>& framework, const MCCellList& frameworkCellList,
+    std::span<const Atom> frameworkAtoms, std::span<const Atom> newatoms, std::span<const Atom> oldatoms) noexcept
+{
+  RunningEnergy energySum{};
+  if (!framework.has_value()) return energySum;
+
+  const bool useCharge = forceField.useCharge;
+  const double overlapCriteria = forceField.energyOverlapCriteria;
+
+  // The atoms read from a grid are settled here; the others go through the gathered neighbourhood (same grid
+  // rule as the brute-force loop above).
+  const bool gridsApply = !(framework.has_value() && framework->hasMobileAtoms());
+  auto atomReadsGrid = [&](const Atom& atom) { return gridsApply && readsGrid(forceField, interpolationGrids, atom); };
+  thread_local std::vector<Atom> pairNew{};
+  thread_local std::vector<Atom> pairOld{};
+  pairNew.clear();
+  pairOld.clear();
+  // the grid cells of both sets are fetched up front: a move touches a handful of atoms, each a memory wait
+  if (gridsApply)
+  {
+    prefetchGridCells(forceField, interpolationGrids, newatoms, 0, newatoms.size());
+    prefetchGridCells(forceField, interpolationGrids, oldatoms, 0, oldatoms.size());
+  }
+  for (const Atom& atom : newatoms)
+  {
+    if (!atomReadsGrid(atom))
+    {
+      pairNew.push_back(atom);
+      continue;
+    }
+    const auto [energyVDW, energyCoulomb] = gridEnergies(forceField, interpolationGrids, atom);
+    if (energyVDW > overlapCriteria) return std::nullopt;
+    energySum.frameworkMoleculeVDW += energyVDW;
+    energySum.frameworkMoleculeCharge += energyCoulomb;
+  }
+  for (const Atom& atom : oldatoms)
+  {
+    if (!atomReadsGrid(atom))
+    {
+      pairOld.push_back(atom);
+      continue;
+    }
+    const auto [energyVDW, energyCoulomb] = gridEnergies(forceField, interpolationGrids, atom);
+    energySum.frameworkMoleculeVDW -= energyVDW;
+    energySum.frameworkMoleculeCharge -= energyCoulomb;
+  }
+  if ((pairNew.empty() && pairOld.empty()) || frameworkAtoms.empty()) return energySum;
+
+  // The new and the old positions lie within the move's displacement of each other: the framework atoms within
+  // the cut-off of their common bounding sphere are gathered once and both sets are evaluated against them.
+  const bool usableList =
+      frameworkCellList.enabled && frameworkCellList.valid && frameworkCellList.numberOfAtoms == frameworkAtoms.size();
+  thread_local Neighbourhood scratch{};
+  const std::array<std::span<const Atom>, 2> sets{std::span<const Atom>(pairNew), std::span<const Atom>(pairOld)};
+  const auto [centre, radius] = Neighbourhood::boundingSphere(sets);
+  const double cutOff = std::max(forceField.cutOffFrameworkVDW, useCharge ? forceField.cutOffCoulomb : 0.0);
+  scratch.gatherFramework(simulationBox, usableList ? &frameworkCellList : nullptr, frameworkAtoms, centre, radius,
+                          cutOff);
+
+  std::optional<RunningEnergy> energyNew = computeNeighbourhoodEnergy(
+      forceField, simulationBox, scratch, pairNew, forceField.cutOffFrameworkVDW, forceField.cutOffCoulomb, 1.0, true);
+  if (!energyNew.has_value()) return std::nullopt;
+  std::optional<RunningEnergy> energyOld =
+      computeNeighbourhoodEnergy(forceField, simulationBox, scratch, pairOld, forceField.cutOffFrameworkVDW,
+                                 forceField.cutOffCoulomb, -1.0, false);
+
+  return std::optional{energySum + energyNew.value() + energyOld.value()};
+}
+
 std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDifference(
     const ForceField& forceField, const SimulationBox& simulationBox,
     [[maybe_unused]] const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
-    [[maybe_unused]] const std::optional<Framework> framework, std::span<const Atom> frameworkAtoms,
+    [[maybe_unused]] const std::optional<Framework>& framework, std::span<const Atom> frameworkAtoms,
     std::span<double3> electricFieldMoleculeNew, std::span<double3> electricFieldMoleculeOld,
     std::span<const Atom> newatoms, std::span<const Atom> oldatoms) noexcept
 {
@@ -302,11 +549,16 @@ std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDiffere
       if (useCharge && rr < cutOffChargeSquared)
       {
         double r = std::sqrt(rr);
-        Potentials::PairDerivatives<0> energyFactor =
-            Potentials::potentialCoulomb<0>(forceField, scalingCoulombA, scalingCoulombB, r, chargeA, chargeB);
 
-        energySum.frameworkMoleculeCharge += energyFactor.energy;
-        energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB, energyFactor.dUdlambda);
+        // energy/dU/dlambda follow the pair-kernel skip of uncharged or Coulomb-decoupled pairs; the field does not
+        if (chargeA * chargeB != 0.0 && scalingCoulombA * scalingCoulombB != 0.0)
+        {
+          Potentials::PairDerivatives<0> energyFactor =
+              Potentials::potentialCoulomb<0>(forceField, scalingCoulombA, scalingCoulombB, r, chargeA, chargeB);
+
+          energySum.frameworkMoleculeCharge += energyFactor.energy;
+          energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB, energyFactor.dUdlambda);
+        }
 
         Potentials::PairDerivatives<1> gradientFactor =
             Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
@@ -339,11 +591,15 @@ std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDiffere
       if (useCharge && rr < cutOffChargeSquared)
       {
         double r = std::sqrt(rr);
-        Potentials::PairDerivatives<0> energyFactor =
-            Potentials::potentialCoulomb<0>(forceField, scalingCoulombA, scalingCoulombB, r, chargeA, chargeB);
 
-        energySum.frameworkMoleculeCharge -= energyFactor.energy;
-        energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB, -energyFactor.dUdlambda);
+        if (chargeA * chargeB != 0.0 && scalingCoulombA * scalingCoulombB != 0.0)
+        {
+          Potentials::PairDerivatives<0> energyFactor =
+              Potentials::potentialCoulomb<0>(forceField, scalingCoulombA, scalingCoulombB, r, chargeA, chargeB);
+
+          energySum.frameworkMoleculeCharge -= energyFactor.energy;
+          energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB, -energyFactor.dUdlambda);
+        }
 
         Potentials::PairDerivatives<1> gradientFactor =
             Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
@@ -418,38 +674,21 @@ void Interactions::computeFrameworkMoleculeElectricFieldDifference(
     std::span<const Atom> newatoms, std::span<const Atom> oldatoms) noexcept
 {
   RunningEnergy energySum{};
-
-  double preFactor = 2.0 * std::numbers::pi / simulationBox.volume;
-
-  for (std::span<const Atom>::iterator it1 = frameworkAtoms.begin(); it1 != frameworkAtoms.end(); ++it1)
+  if (frameworkAtoms.empty()) return energySum;
+  if (!hasFrameworkTailCorrection(forceField, newatoms) && !hasFrameworkTailCorrection(forceField, oldatoms))
   {
-    std::size_t typeA = static_cast<std::size_t>(it1->type);
-    std::uint8_t groupIdA = it1->groupId;
-    double scalingVDWA = it1->scalingVDW;
-
-    for (const Atom& atom : newatoms)
-    {
-      std::size_t typeB = static_cast<std::size_t>(atom.type);
-      std::uint8_t groupIdB = atom.groupId;
-      double scalingVDWB = atom.scalingVDW;
-
-      double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
-      energySum.tail += scalingVDWA * scalingVDWB * temp;
-      energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, temp);
-    }
-
-    for (const Atom& atom : oldatoms)
-    {
-      std::size_t typeB = static_cast<std::size_t>(atom.type);
-      std::uint8_t groupIdB = atom.groupId;
-      double scalingVDWB = atom.scalingVDW;
-
-      double temp = 2.0 * preFactor * forceField(typeA, typeB).tailCorrectionEnergy;
-      energySum.tail -= scalingVDWA * scalingVDWB * temp;
-      energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, -temp);
-    }
+    return energySum;
   }
 
+  const FrameworkTailWeights weights(forceField, simulationBox, frameworkAtoms);
+  for (const Atom& atom : newatoms)
+  {
+    weights.accumulate(energySum, atom, 1.0);
+  }
+  for (const Atom& atom : oldatoms)
+  {
+    weights.accumulate(energySum, atom, -1.0);
+  }
   return energySum;
 }
 
@@ -462,31 +701,39 @@ RunningEnergy Interactions::computeFrameworkMoleculeGradient(
   RunningEnergy energySum{};
 
   bool useCharge = forceField.useCharge;
-  // Any mobile host atom disables energy grids and receives Newton's-third-law gradients.
-  const bool mobileFramework =
-      framework && framework->hasMobileAtoms() && frameworkDynamics.size() == frameworkAtoms.size();
+  // Any mobile host atom disables the energy grids, which hold the framework as it was built (as in the energy
+  // routines), and the mobile atoms take the reaction gradients when the caller asks for them. The two were one
+  // condition: a caller that wants the gradients of the molecule only (the smart Monte Carlo moves) then read the
+  // grids of the framework at its initial positions.
+  const bool liveFramework = framework && framework->hasMobileAtoms();
+  const bool mobileFramework = liveFramework && frameworkDynamics.size() == frameworkAtoms.size();
+  const bool gridsApply = !liveFramework;
 
   if (moleculeAtoms.empty()) return energySum;
 
+  if (gridsApply) prefetchGridCells(forceField, interpolationGrids, moleculeAtoms, 0, gridPrefetchDistance);
   for (std::span<const Atom>::iterator it1 = moleculeAtoms.begin(); it1 != moleculeAtoms.end(); ++it1)
   {
     std::size_t indexA = static_cast<std::size_t>(it1 - moleculeAtoms.begin());
     const Atom& moleculeAtom = *it1;
     std::size_t typeA = static_cast<std::size_t>(moleculeAtom.type);
-    bool isFractional = static_cast<bool>(moleculeAtom.isFractional);
 
-    if (!mobileFramework && interpolationGrids[typeA].has_value() && !isFractional &&
-        forceField.chargeMethod == ForceField::ChargeMethod::Ewald)
+    if (gridsApply && readsGrid(forceField, interpolationGrids, moleculeAtom))
     {
-      auto [energy_vdw, gradient_vdw] = interpolationGrids[typeA]->interpolateGradient(moleculeAtom.position);
-      energySum.frameworkMoleculeVDW += energy_vdw;
-      moleculeDynamics[indexA].gradient += gradient_vdw;
+      prefetchGridCell(forceField, interpolationGrids, moleculeAtoms, indexA + gridPrefetchDistance);
       if (useCharge)
       {
-        auto [energy_real_ewald, gradient_real_ewald] =
-            interpolationGrids.back()->interpolateGradient(moleculeAtom.position);
-        energySum.frameworkMoleculeCharge += moleculeAtom.charge * energy_real_ewald;
-        moleculeDynamics[indexA].gradient += moleculeAtom.charge * gradient_real_ewald;
+        const auto [vdw, realEwald] =
+            interpolationGrids[typeA]->interpolateGradient(interpolationGrids.back().value(), moleculeAtom.position);
+        energySum.frameworkMoleculeVDW += vdw.first;
+        energySum.frameworkMoleculeCharge += moleculeAtom.charge * realEwald.first;
+        moleculeDynamics[indexA].gradient += vdw.second + moleculeAtom.charge * realEwald.second;
+      }
+      else
+      {
+        auto [energy_vdw, gradient_vdw] = interpolationGrids[typeA]->interpolateGradient(moleculeAtom.position);
+        energySum.frameworkMoleculeVDW += energy_vdw;
+        moleculeDynamics[indexA].gradient += gradient_vdw;
       }
     }
     else
@@ -524,10 +771,9 @@ RunningEnergy Interactions::computeFrameworkMoleculeGradient(
 
 [[nodiscard]] std::pair<EnergyStatus, double3x3> Interactions::computeFrameworkMoleculeEnergyStrainDerivative(
     const ForceField& forceField, const std::optional<Framework>& framework,
-    const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
     const std::vector<Component>& components, const SimulationBox& simulationBox, std::span<const Atom> frameworkAtoms,
     std::span<const Atom> moleculeAtoms, std::span<AtomDynamics> moleculeDynamics,
-    const PolarizationFieldStrain* polarizationGather) noexcept
+    const PolarizationFieldStrain* polarizationGather, std::span<AtomDynamics> frameworkDynamics) noexcept
 {
   double3x3 strainDerivativeTensor;
   EnergyStatus energy(1, framework.has_value() ? 1 : 0, components.size());
@@ -539,14 +785,15 @@ RunningEnergy Interactions::computeFrameworkMoleculeGradient(
 
   if (moleculeAtoms.empty()) return std::make_pair(energy, strainDerivativeTensor);
 
-  // Framework atoms are fixed, so their gradient is never consumed and is not accumulated.
+  // The framework gradient is optional: only the virial correction of the rigid groups of a mixed framework needs it.
+  // The framework grids are deliberately not used: the virial is a sum over g_AB x PBC(r_A - r_B), and a grid
+  // only holds the summed gradient on atom A, from which the pair displacements cannot be recovered.
   for (std::span<const Atom>::iterator it1 = moleculeAtoms.begin(); it1 != moleculeAtoms.end(); ++it1)
   {
     std::size_t indexA = static_cast<std::size_t>(it1 - moleculeAtoms.begin());
     const double3 posA = it1->position;
     std::size_t compA = static_cast<std::size_t>(it1->componentId);
     std::size_t typeA = static_cast<std::size_t>(it1->type);
-    bool isFractional = static_cast<bool>(it1->isFractional);
     double scalingVDWA = it1->scalingVDW;
     double chargeA = it1->charge;
 
@@ -555,106 +802,72 @@ RunningEnergy Interactions::computeFrameworkMoleculeGradient(
     const double3 sigmaA =
         gatherFieldForAtom ? polarizationGather->centerOfMassOffset[indexA] : double3(0.0, 0.0, 0.0);
 
-    if (interpolationGrids[typeA].has_value() && !isFractional &&
-        forceField.chargeMethod == ForceField::ChargeMethod::Ewald)
+    for (std::span<const Atom>::iterator it2 = frameworkAtoms.begin(); it2 != frameworkAtoms.end(); ++it2)
     {
-      auto [energy_vdw, gradient_vdw] = interpolationGrids[typeA]->interpolateGradient(posA);
-      energy.frameworkComponentEnergy(0, compA).VanDerWaals += EnergyDuDlambda(energy_vdw, 0.0);
-      const double3 f = gradient_vdw;
+      std::size_t indexB = static_cast<std::size_t>(it2 - frameworkAtoms.begin());
+      std::size_t typeB = static_cast<std::size_t>(it2->type);
+      double scalingVDWB = it2->scalingVDW;
 
-      moleculeDynamics[indexA].gradient += f;
-      accumulateStrainDerivative(strainDerivativeTensor, f, posA);
+      EnergyDuDlambda temp(
+          preFactor * scalingVDWA * scalingVDWB * forceField(typeB, typeA).tailCorrectionEnergy, 0.0);
+      energy.frameworkComponentEnergy(0, compA).VanDerWaalsTailCorrection += 2.0 * temp;
 
-      if (useCharge)
+      const auto accumulateGradientAndStrain = [&](const double3& g, const double3& dr)
       {
-        auto [energy_real_ewald, gradient_real_ewald] = interpolationGrids.back()->interpolateGradient(posA);
-        energy.frameworkComponentEnergy(0, compA).CoulombicReal +=
-            EnergyDuDlambda(chargeA * energy_real_ewald, 0.0);
-        const double3 g = chargeA * gradient_real_ewald;
-
         moleculeDynamics[indexA].gradient += g;
-        accumulateStrainDerivative(strainDerivativeTensor, g, posA);
-      }
+        if (!frameworkDynamics.empty()) frameworkDynamics[indexB].gradient -= g;
+        accumulateStrainDerivative(strainDerivativeTensor, g, dr);
+      };
 
-      if (gatherFieldForAtom)
+      if (!gatherFieldForAtom)
       {
-        // The electric field is never grid-interpolated: walk the framework charges explicitly for the
-        // polarization field (matching computeTotalElectricField), even though the energy came from the grid.
-        for (const Atom& frameworkAtom : frameworkAtoms)
-        {
-          double3 dr = posA - frameworkAtom.position;
-          dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-          const double rr = double3::dot(dr, dr);
-          if (rr >= cutOffChargeSquared) continue;
-          const double r = std::sqrt(rr);
-          const Potentials::PairDerivatives<2> unitFactors =
-              Potentials::potentialCoulomb<2>(forceField, 1.0, 1.0, r, 1.0, 1.0);
-          accumulatePolarizationFieldStrain(*polarizationGather, indexA,
-                                            frameworkAtom.scalingCoulomb * frameworkAtom.charge, dr, dr - sigmaA,
-                                            unitFactors.firstDerivativeFactor, unitFactors.secondDerivativeFactor);
-        }
+        evaluatePair<1>(
+            forceField, simulationBox, *it1, *it2, cutOffFrameworkVDWSquared, cutOffChargeSquared, useCharge,
+            [&](const Potentials::PairDerivatives<1>& factors, const double3& dr)
+            {
+              energy.frameworkComponentEnergy(0, compA).VanDerWaals += EnergyDuDlambda(factors.energy, 0.0);
+              accumulateGradientAndStrain(factors.firstDerivativeFactor * dr, dr);
+            },
+            [&](const Potentials::PairDerivatives<1>& factors, const double3& dr)
+            {
+              energy.frameworkComponentEnergy(0, compA).CoulombicReal += EnergyDuDlambda(factors.energy, 0.0);
+              accumulateGradientAndStrain(factors.firstDerivativeFactor * dr, dr);
+            });
       }
-    }
-    else
-    {
-      for (std::span<const Atom>::iterator it2 = frameworkAtoms.begin(); it2 != frameworkAtoms.end(); ++it2)
+      else
       {
-        std::size_t typeB = static_cast<std::size_t>(it2->type);
-        double scalingVDWB = it2->scalingVDW;
+        // Fused polarization path: the same pair walk yields both the pair energy/virial and the
+        // polarization field with its strain response (scaled by the framework source charge only). The
+        // pair term is taken at order 1 so it is identical to the non-polarization branch above (the
+        // order-1 Ewald term is tabulated, the order-2 field factors are closed-form).
+        double3 dr = posA - it2->position;
+        dr = simulationBox.applyPeriodicBoundaryConditions(dr);
+        const double rr = double3::dot(dr, dr);
 
-        EnergyDuDlambda temp(
-            preFactor * scalingVDWA * scalingVDWB * forceField(typeB, typeA).tailCorrectionEnergy, 0.0);
-        energy.frameworkComponentEnergy(0, compA).VanDerWaalsTailCorrection += 2.0 * temp;
-
-        const auto accumulateGradientAndStrain = [&](const double3& g, const double3& dr)
+        if (rr < cutOffFrameworkVDWSquared)
         {
-          moleculeDynamics[indexA].gradient += g;
-          accumulateStrainDerivative(strainDerivativeTensor, g, dr);
-        };
-
-        if (!gatherFieldForAtom)
-        {
-          evaluatePair<1>(
-              forceField, simulationBox, *it1, *it2, cutOffFrameworkVDWSquared, cutOffChargeSquared, useCharge,
-              [&](const Potentials::PairDerivatives<1>& factors, const double3& dr)
-              {
-                energy.frameworkComponentEnergy(0, compA).VanDerWaals += EnergyDuDlambda(factors.energy, 0.0);
-                accumulateGradientAndStrain(factors.firstDerivativeFactor * dr, dr);
-              },
-              [&](const Potentials::PairDerivatives<1>& factors, const double3& dr)
-              {
-                energy.frameworkComponentEnergy(0, compA).CoulombicReal += EnergyDuDlambda(factors.energy, 0.0);
-                accumulateGradientAndStrain(factors.firstDerivativeFactor * dr, dr);
-              });
+          const Potentials::PairDerivatives<1> factors =
+              Potentials::potentialVDW<1>(forceField, scalingVDWA, scalingVDWB, rr, typeA, typeB);
+          energy.frameworkComponentEnergy(0, compA).VanDerWaals += EnergyDuDlambda(factors.energy, 0.0);
+          accumulateGradientAndStrain(factors.firstDerivativeFactor * dr, dr);
         }
-        else
+        if (rr < cutOffChargeSquared)
         {
-          // Fused polarization path: evaluate the Coulomb factors once at unit charge (order 2) so the
-          // same pair walk yields both the pair energy/virial (scaled by the charge product) and the
-          // polarization field with its strain response (scaled by the framework source charge only).
-          double3 dr = posA - it2->position;
-          dr = simulationBox.applyPeriodicBoundaryConditions(dr);
-          const double rr = double3::dot(dr, dr);
-
-          if (rr < cutOffFrameworkVDWSquared)
-          {
-            const Potentials::PairDerivatives<1> factors =
-                Potentials::potentialVDW<1>(forceField, scalingVDWA, scalingVDWB, rr, typeA, typeB);
-            energy.frameworkComponentEnergy(0, compA).VanDerWaals += EnergyDuDlambda(factors.energy, 0.0);
-            accumulateGradientAndStrain(factors.firstDerivativeFactor * dr, dr);
-          }
-          if (rr < cutOffChargeSquared)
+          // An uncharged framework site is no source (see 'evaluatePair'), and its factors diverge on an overlap.
+          const double scaledChargeB = it2->scalingCoulomb * it2->charge;
+          if (scaledChargeB != 0.0)
           {
             const double r = std::sqrt(rr);
+            if (it1->scalingCoulomb * chargeA != 0.0)
+            {
+              const Potentials::PairDerivatives<1> pairFactors = Potentials::potentialCoulomb<1>(
+                  forceField, it1->scalingCoulomb, it2->scalingCoulomb, r, chargeA, it2->charge);
+              energy.frameworkComponentEnergy(0, compA).CoulombicReal += EnergyDuDlambda(pairFactors.energy, 0.0);
+              accumulateGradientAndStrain(pairFactors.firstDerivativeFactor * dr, dr);
+            }
+
             const Potentials::PairDerivatives<2> unitFactors =
                 Potentials::potentialCoulomb<2>(forceField, 1.0, 1.0, r, 1.0, 1.0);
-            const double scaledChargeA = it1->scalingCoulomb * chargeA;
-            const double scaledChargeB = it2->scalingCoulomb * it2->charge;
-
-            energy.frameworkComponentEnergy(0, compA).CoulombicReal +=
-                EnergyDuDlambda(scaledChargeA * scaledChargeB * unitFactors.energy, 0.0);
-            accumulateGradientAndStrain(scaledChargeA * scaledChargeB * unitFactors.firstDerivativeFactor * dr, dr);
-
             accumulatePolarizationFieldStrain(*polarizationGather, indexA, scaledChargeB, dr, dr - sigmaA,
                                               unitFactors.firstDerivativeFactor, unitFactors.secondDerivativeFactor);
           }
@@ -699,7 +912,8 @@ void Interactions::computeFrameworkMoleculeElectrostaticPotential(const ForceFie
       {
         double r = std::sqrt(rr);
 
-        double potential = Potentials::potentialElectrostatics(forceField, 1.0, r, 1.0);
+        double potential =
+            Potentials::potentialElectrostatics(forceField, 1.0, r, 1.0, scalingCoulombA * it2->scalingCoulomb);
 
         std::size_t indexB = static_cast<std::size_t>(std::distance(moleculeAtoms.begin(), it2));
         electricPotentialMolecules[indexB] += scalingCoulombA * chargeA * potential;
@@ -712,7 +926,8 @@ RunningEnergy Interactions::computeFrameworkMoleculeElectricField(const ForceFie
                                                                   const SimulationBox& simulationBox,
                                                                   std::span<double3> electricFieldMolecules,
                                                                   std::span<const Atom> frameworkAtoms,
-                                                                  std::span<const Atom> moleculeAtoms) noexcept
+                                                                  std::span<const Atom> moleculeAtoms,
+                                                                  bool* overlap) noexcept
 {
   double3 dr, posA, posB, f;
   double rr;
@@ -720,10 +935,12 @@ RunningEnergy Interactions::computeFrameworkMoleculeElectricField(const ForceFie
   RunningEnergy energySum{};
 
   bool useCharge = forceField.useCharge;
+  const double overlapCriteria = forceField.energyOverlapCriteria;
   const double cutOffFrameworkVDWSquared = forceField.cutOffFrameworkVDW * forceField.cutOffFrameworkVDW;
   const double cutOffChargeSquared = forceField.cutOffCoulomb * forceField.cutOffCoulomb;
 
-  if (!useCharge) return energySum;
+  // the van der Waals sum is part of this evaluation (the total energies take it from here with polarization on):
+  // only the Coulomb energy and the field below depend on the charges
   if (moleculeAtoms.empty()) return energySum;
 
   for (std::span<const Atom>::iterator it1 = frameworkAtoms.begin(); it1 != frameworkAtoms.end(); ++it1)
@@ -753,17 +970,23 @@ RunningEnergy Interactions::computeFrameworkMoleculeElectricField(const ForceFie
         Potentials::PairDerivatives<0> energyFactor =
             Potentials::potentialVDW<0>(forceField, scalingVDWA, scalingVDWB, rr, typeA, typeB);
 
+        if (overlap != nullptr && energyFactor.energy > overlapCriteria) *overlap = true;
         energySum.frameworkMoleculeVDW += energyFactor.energy;
         energySum.addDudlambdaVDW(groupIdA, groupIdB, scalingVDWA, scalingVDWB, energyFactor.dUdlambda);
       }
       if (useCharge && rr < cutOffChargeSquared)
       {
         double r = std::sqrt(rr);
-        Potentials::PairDerivatives<0> energyFactor =
-            Potentials::potentialCoulomb<0>(forceField, scalingCoulombA, scalingCoulombB, r, chargeA, chargeB);
 
-        energySum.frameworkMoleculeCharge += energyFactor.energy;
-        energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB, energyFactor.dUdlambda);
+        // energy/dU/dlambda follow the pair-kernel skip of uncharged or Coulomb-decoupled pairs; the field does not
+        if (chargeA * chargeB != 0.0 && scalingCoulombA * scalingCoulombB != 0.0)
+        {
+          Potentials::PairDerivatives<0> energyFactor =
+              Potentials::potentialCoulomb<0>(forceField, scalingCoulombA, scalingCoulombB, r, chargeA, chargeB);
+
+          energySum.frameworkMoleculeCharge += energyFactor.energy;
+          energySum.addDudlambdaCharge(groupIdA, groupIdB, scalingCoulombA, scalingCoulombB, energyFactor.dUdlambda);
+        }
 
         Potentials::PairDerivatives<1> gradientFactor =
             Potentials::potentialCoulomb<1>(forceField, 1.0, 1.0, r, 1.0, 1.0);
@@ -838,7 +1061,7 @@ std::tuple<double, double3, double3x3> Interactions::calculateHessianAtPositionC
   for (std::span<const Atom>::iterator it1 = frameworkAtoms.begin(); it1 != frameworkAtoms.end(); ++it1)
   {
     double3 posB = it1->position;
-    double scalingB = it1->scalingVDW;
+    double scalingB = it1->scalingCoulomb;
     double chargeB = it1->charge;
 
     double3 dr = posA - posB;

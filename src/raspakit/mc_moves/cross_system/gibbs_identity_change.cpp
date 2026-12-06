@@ -4,6 +4,8 @@ module mc_moves_gibbs_identity_change;
 
 import std;
 
+import mc_moves_acceptance;
+
 import randomnumbers;
 import running_energy;
 import system;
@@ -12,8 +14,6 @@ import molecule;
 import component;
 import double3;
 import cbmc;
-import cbmc_chain_data;
-import cbmc_interactions;
 import forcefield;
 import simulationbox;
 import interactions_framework_molecule;
@@ -21,20 +21,21 @@ import interactions_intermolecular;
 import interactions_ewald;
 import interactions_polarization;
 import mc_moves_move_types;
+import mc_moves_cputime;
 
 namespace
 {
 
 struct BoxIdentityChangeData
 {
-  ChainGrowData growData;
-  ChainRetraceData retraceData;
+  CBMC::GrowResult growData;
+  CBMC::RetraceResult retraceData;
   RunningEnergy energyFourierDifference;
   RunningEnergy tailEnergyDifference;
   RunningEnergy polarizationDifference;
-  double correctionFactorEwald{1.0};
-  double rosenbluthNew{1.0};
-  double rosenbluthOld{1.0};
+  double logCorrectionFactorEwald{0.0};
+  double logRosenbluthNew{0.0};
+  double logRosenbluthOld{0.0};
   std::size_t oldComponent{};
   std::size_t newComponent{};
   std::size_t selectedMoleculeOld{};
@@ -42,6 +43,8 @@ struct BoxIdentityChangeData
   std::vector<Atom> oldMoleculeCopy;
   std::vector<double3> oldElectricField;
   std::vector<double3> newElectricField;
+  /// Change of the electric field on every other atom of the box (molecule-molecule polarization only).
+  std::vector<double3> electricFieldNeighborDelta;
 };
 
 bool performBoxIdentityChange(RandomNumber& random, System& system, Move::Types move, std::size_t oldComponent,
@@ -53,54 +56,29 @@ bool performBoxIdentityChange(RandomNumber& random, System& system, Move::Types 
   data.oldComponent = oldComponent;
   data.newComponent = newComponent;
   data.selectedMoleculeOld = system.randomIntegerMoleculeOfComponent(random, oldComponent);
+
+  // A cross-linked molecule can not change identity while it is bonded to another molecule.
+  if (system.crossLinks.moleculeIsLinked(oldComponent, data.selectedMoleculeOld)) return false;
+
   data.oldMoleculeAtoms = system.spanOfMolecule(oldComponent, data.selectedMoleculeOld);
   const Atom& oldStartingBead = data.oldMoleculeAtoms[oldComponentData.startingBead];
 
-  // Determine cutoff distances based on whether dual cutoff is used.
-  const double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  const double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  const double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
-
   const std::size_t oldGlobalMoleculeId = system.moleculeIndexOfComponent(oldComponent, data.selectedMoleculeOld);
   const std::size_t trialMoleculeId = system.numberOfMolecules();
-  const std::make_signed_t<std::size_t> skipBackgroundMolecule =
-      static_cast<std::make_signed_t<std::size_t>>(oldGlobalMoleculeId);
 
-  const CBMC::GrowContext growContext{system.hasExternalField, system.forceField, system.simulationBox,
-                                      system.interpolationGrids, system.externalFieldInterpolationGrid,
-                                      system.framework, system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
-                                      system.beta, cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
+  // The new molecule carries a fresh id while the old one is still in the background: exclude it.
+  const CBMC::GrowContext growContext = system.makeGrowContext().withSkippedMolecule(oldGlobalMoleculeId);
 
-  std::chrono::steady_clock::time_point time_begin = std::chrono::steady_clock::now();
-  std::optional<ChainGrowData> growData = CBMC::growMoleculeIdentityChangeInsertion(
-      random, growContext, newComponentData, newComponent, trialMoleculeId, oldStartingBead, 1.0, false, false,
-      skipBackgroundMolecule);
-  std::chrono::steady_clock::time_point time_end = std::chrono::steady_clock::now();
-  oldComponentData.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
+  std::optional<CBMC::GrowResult> growData =
+      MC_Moves::timed(system, oldComponentData, move, Move::Timing::NonEwald,
+            [&]
+            {
+              return CBMC::growNewMolecule(
+                  random, growContext, newComponentData, {.componentId = newComponent, .moleculeId = trialMoleculeId},
+                  {.firstBead = CBMC::FirstBeadScheme::Pinned, .firstBeadPosition = oldStartingBead.position});
+            });
 
-  if (!growData)
-  {
-    return false;
-  }
-
-  if (system.forceField.useDualCutOff)
-  {
-    // Dual cut-off scheme: correct the grown configuration from the inner cut-off to the full
-    // cut-offs, using the same background (the old molecule excluded) as the growth.
-    std::optional<RunningEnergy> correctionNew = CBMC::computeDualCutOffCorrection(
-        growContext, newComponentData, growData->atoms, skipBackgroundMolecule);
-    if (!correctionNew.has_value())
-    {
-      return false;
-    }
-
-    growData->energies += correctionNew.value();
-    growData->RosenbluthWeight *= std::exp(-system.beta * correctionNew->potentialEnergy());
-  }
+  if (!growData) return false;
 
   data.growData = std::move(*growData);
   const std::span<const Atom> newMolecule(data.growData.atoms.begin(), data.growData.atoms.end());
@@ -109,54 +87,37 @@ bool performBoxIdentityChange(RandomNumber& random, System& system, Move::Types 
   data.oldElectricField.resize(data.oldMoleculeCopy.size());
   data.newElectricField.resize(newMolecule.size());
 
-  if (system.insideBlockedPockets(newComponentData, newMolecule))
-  {
-    return false;
-  }
-
   oldComponentData.mc_moves_statistics.addConstructed(move);
 
-  time_begin = std::chrono::steady_clock::now();
-  data.retraceData =
-      CBMC::retraceMoleculeIdentityChangeDeletion(random, growContext, oldComponentData, data.oldMoleculeAtoms);
-  time_end = std::chrono::steady_clock::now();
-  oldComponentData.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
+  data.retraceData = MC_Moves::timed(system, oldComponentData, move, Move::Timing::NonEwald,
+                           [&]
+                           {
+                             return CBMC::retraceMolecule(random, growContext, oldComponentData, data.oldMoleculeAtoms,
+                                                          {.firstBead = CBMC::FirstBeadScheme::Pinned});
+                           });
+  data.energyFourierDifference = MC_Moves::timed(
+      system, oldComponentData, move, Move::Timing::Ewald,
+      [&]
+      {
+        return Interactions::energyDifferenceEwaldFourier(
+            system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
+            system.forceField, system.simulationBox, system.components, newMolecule, data.oldMoleculeAtoms,
+            system.ewaldMoveNetCharge(), system.ewaldMoveChargeDerivative(data.oldMoleculeAtoms));
+      });
 
-  if (system.forceField.useDualCutOff)
-  {
-    // Dual cut-off scheme: correct the retraced configuration from the inner cut-off to the full
-    // cut-offs (the old molecule excludes itself from the background through its molecule id).
-    std::optional<RunningEnergy> correctionOld =
-        CBMC::computeDualCutOffCorrection(growContext, oldComponentData, data.oldMoleculeCopy);
-    if (!correctionOld.has_value())
-    {
-      return false;
-    }
-
-    data.retraceData.energies += correctionOld.value();
-    data.retraceData.RosenbluthWeight *= std::exp(-system.beta * correctionOld->potentialEnergy());
-  }
-
-  time_begin = std::chrono::steady_clock::now();
-  data.energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, newMolecule, data.oldMoleculeAtoms, system.netCharge);
-  time_end = std::chrono::steady_clock::now();
-  oldComponentData.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-
-  time_begin = std::chrono::steady_clock::now();
+  // Tail correction from the scaled (scalingVDW) pseudo-atom composition of the box, so that coexisting
+  // fractional molecules count with their coupling and their dU/dlambda is carried along.
   data.tailEnergyDifference =
-      Interactions::computeInterMolecularTailEnergyDifferenceAddRemove(
-          system.forceField, system.simulationBox, system.totalNumberOfPseudoAtoms,
-          system.components[newComponent], system.components[oldComponent]) +
-      Interactions::computeFrameworkMoleculeTailEnergyDifference(system.forceField, system.simulationBox,
-                                                                 system.spanOfFrameworkAtoms(), newMolecule,
-                                                                 data.oldMoleculeAtoms);
-  time_end = std::chrono::steady_clock::now();
-  oldComponentData.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
+      MC_Moves::timed(system, oldComponentData, move, Move::Timing::Tail,
+            [&]
+            {
+              return Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
+                         system.forceField, system.simulationBox, system.effectiveNumberOfPseudoAtomsVDW,
+                         system.fractionalPseudoAtomCountsPerGroup, newMolecule, data.oldMoleculeAtoms) +
+                     Interactions::computeFrameworkMoleculeTailEnergyDifference(system.forceField, system.simulationBox,
+                                                                                system.spanOfFrameworkAtoms(),
+                                                                                newMolecule, data.oldMoleculeAtoms);
+            });
 
   if (system.forceField.computePolarization)
   {
@@ -170,15 +131,45 @@ bool performBoxIdentityChange(RandomNumber& random, System& system, Move::Types 
         system.trialEik, system.forceField, system.simulationBox, data.newElectricField, data.oldElectricField,
         data.growData.atoms, data.oldMoleculeCopy);
 
+    // Molecule-molecule polarization (as in the single-box identity change): the old and new molecule occupy the
+    // same slot, so the grown atoms are given the old molecule's id for the field difference so that the transformed
+    // molecule's own atoms are skipped; this adds the real-space inter-molecular field on the switched molecule and
+    // records the field change on the surrounding molecules. The inter-molecular energy itself is already accounted
+    // for through CBMC, so the returned energy is discarded.
+    if (!system.forceField.omitInterPolarization)
+    {
+      std::vector<Atom> newAtomsForField(data.growData.atoms.begin(), data.growData.atoms.end());
+      if (!data.oldMoleculeCopy.empty())
+      {
+        for (Atom& atom : newAtomsForField) atom.moleculeId = data.oldMoleculeCopy.front().moleculeId;
+      }
+
+      data.electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
+      [[maybe_unused]] std::optional<RunningEnergy> interPolarizationEnergy =
+          Interactions::computeInterMolecularPolarizationElectricFieldDifference(
+              system.forceField, system.simulationBox, data.electricFieldNeighborDelta, data.newElectricField,
+              data.oldElectricField, system.spanOfMoleculeAtoms(), newAtomsForField, data.oldMoleculeCopy);
+    }
+
     data.polarizationDifference = Interactions::computePolarizationEnergyDifference(
         system.forceField, data.newElectricField, data.oldElectricField, data.growData.atoms, data.oldMoleculeCopy);
+
+    if (!system.forceField.omitInterPolarization)
+    {
+      data.polarizationDifference += Interactions::computePolarizationEnergyNeighborDifference(
+          system.forceField, system.spanOfMoleculeElectricField(), data.electricFieldNeighborDelta,
+          system.spanOfMoleculeAtoms());
+    }
   }
 
-  data.correctionFactorEwald = std::exp(
-      -system.beta * (data.energyFourierDifference.potentialEnergy() + data.polarizationDifference.potentialEnergy()));
-  data.rosenbluthNew =
-      data.growData.RosenbluthWeight * std::exp(-system.beta * data.tailEnergyDifference.potentialEnergy());
-  data.rosenbluthOld = data.retraceData.RosenbluthWeight;
+  // kept in log space: the Boltzmann factor of the Fourier/self terms of charged molecules overflows or
+  // underflows on its own
+  data.logCorrectionFactorEwald =
+      -system.beta * (data.energyFourierDifference.potentialEnergy() + data.polarizationDifference.potentialEnergy());
+  // Rosenbluth weights are carried as exact logarithms: the raw weights of long chains underflow to zero.
+  data.logRosenbluthNew =
+      data.growData.logRosenbluthWeight - system.beta * data.tailEnergyDifference.potentialEnergy();
+  data.logRosenbluthOld = data.retraceData.logRosenbluthWeight;
 
   return true;
 }
@@ -186,6 +177,17 @@ bool performBoxIdentityChange(RandomNumber& random, System& system, Move::Types 
 void acceptBoxIdentityChange(System& system, BoxIdentityChangeData& data)
 {
   Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
+
+  // Apply the field changes on the surrounding molecules before the old molecule is removed and the new one added
+  // (the delta is indexed over the current atom array).
+  if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
+  {
+    std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
+    for (std::size_t i = 0; i < storedElectricField.size(); ++i)
+    {
+      storedElectricField[i] += data.electricFieldNeighborDelta[i];
+    }
+  }
 
   std::vector<Atom> acceptedAtoms(data.growData.atoms.begin(), data.growData.atoms.end());
   for (Atom& atom : acceptedAtoms)
@@ -221,6 +223,9 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsIdentityCh
   const Move::Types move = Move::Types::GibbsIdentityChangeCBMC;
   Component& startComponent = systemI.components[componentA];
 
+  // the one-dimensional N chain of TMMC cannot hold this move (the input reader refuses the mix up front)
+  if (systemI.tmmc.doTMMC || systemII.tmmc.doTMMC) return std::nullopt;
+
   if (startComponent.gibbsIdentityChanges.empty())
   {
     return std::nullopt;
@@ -247,6 +252,11 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsIdentityCh
   System& boxI = random.uniform() < 0.5 ? systemI : systemII;
   System& boxII = (&boxI == &systemI) ? systemII : systemI;
 
+  // An attempt on an empty component is an attempt: it is counted before it is turned down, as the swap moves
+  // count theirs (the acceptance ratio was taken over the attempts that found a molecule only).
+  boxI.components[componentA].mc_moves_statistics.addTrial(move);
+  boxII.components[componentB].mc_moves_statistics.addTrial(move);
+
   if (boxI.numberOfIntegerMoleculesPerComponent[componentA] == 0)
   {
     return std::nullopt;
@@ -256,8 +266,6 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsIdentityCh
     return std::nullopt;
   }
 
-  boxI.components[componentA].mc_moves_statistics.addTrial(move);
-  boxII.components[componentB].mc_moves_statistics.addTrial(move);
 
   const double numberOfMoleculesA_boxI =
       static_cast<double>(boxI.numberOfIntegerMoleculesPerComponent[componentA]);
@@ -281,9 +289,11 @@ std::optional<std::pair<RunningEnergy, RunningEnergy>> MC_Moves::GibbsIdentityCh
   }
 
   const double acceptanceProbability =
-      boxIData.correctionFactorEwald * boxIIData.correctionFactorEwald * boxIData.rosenbluthNew *
-      boxIIData.rosenbluthNew / (boxIData.rosenbluthOld * boxIIData.rosenbluthOld) * numberOfMoleculesA_boxI *
-      numberOfMoleculesB_boxII / ((numberOfMoleculesA_boxII + 1.0) * (numberOfMoleculesB_boxI + 1.0));
+      MC_Moves::boundedExp(boxIData.logCorrectionFactorEwald + boxIIData.logCorrectionFactorEwald +
+               boxIData.logRosenbluthNew + boxIIData.logRosenbluthNew - boxIData.logRosenbluthOld -
+               boxIIData.logRosenbluthOld +
+               std::log(numberOfMoleculesA_boxI * numberOfMoleculesB_boxII /
+                        ((numberOfMoleculesA_boxII + 1.0) * (numberOfMoleculesB_boxI + 1.0))));
 
   if (random.uniform() < acceptanceProbability)
   {

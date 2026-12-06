@@ -47,7 +47,7 @@ export struct InversionBendPotential
   std::array<std::size_t, 4> identifiers;  ///< Identifiers of the two particles forming the inversion_bend.
   InversionBendType type;                  ///< The type of inversion_bend potential.
   std::array<double, maximumNumberOfInversionBendParameters>
-      parameters;  ///< Parameters associated with the inversion_bend potential.
+      parameters{};  ///< Parameters associated with the inversion_bend potential.
 
   /**
    * \brief Default constructor for InversionBendPotential.
@@ -87,6 +87,15 @@ export struct InversionBendPotential
    * A static vector indicating the number of parameters needed for each inversion_bend type.
    */
   static inline std::array<std::size_t, 7> numberOfInversionBendParameters{2, 2, 1, 2, 2, 1, 2};
+
+  /**
+   * \brief Multiplies every parameter with units of energy by 'factor'.
+   *
+   * The potential energy is homogeneous of degree one in these parameters, so the energy, its
+   * derivatives and the CBMC sampling of the term are all scaled by the same factor (used by
+   * solute tempering, which scales the intramolecular Hamiltonian of one component).
+   */
+  void scaleEnergy(double factor);
 
   /**
    * \brief Mapping of inversion_bend type strings to InversionBendType enums.

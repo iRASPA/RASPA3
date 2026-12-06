@@ -4,6 +4,8 @@ module mc_moves_tethered_proton_hop;
 
 import std;
 
+import mc_moves_acceptance;
+
 import component;
 import molecule;
 import atom;
@@ -18,6 +20,7 @@ import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
 import mc_moves_move_types;
+import mc_moves_cputime;
 
 std::optional<RunningEnergy> MC_Moves::tetheredProtonHopMove(RandomNumber& random, System& system,
                                                              std::size_t selectedComponent,
@@ -29,17 +32,51 @@ std::optional<RunningEnergy> MC_Moves::tetheredProtonHopMove(RandomNumber& rando
 
   component.mc_moves_statistics.addTrial(move, 0);
 
-  // The candidate group of the selected proton. With one proton per tether site (one integer
-  // molecule per group) the molecule index selects the group directly.
-  if (selectedMolecule >= component.tetheredProtonHopSiteGroups.size()) return std::nullopt;
-  const std::vector<double3>& fractionalSites = component.tetheredProtonHopSiteGroups[selectedMolecule];
-  if (fractionalSites.size() < 2) return std::nullopt;
+  // Fractional molecules (a Widom or reaction slot of the component) come first among the molecules of a
+  // component and are not tethered protons.
+  if (selectedMolecule < system.numberOfFractionalMoleculesPerComponent[selectedComponent]) return std::nullopt;
+  if (component.tetheredProtonHopSiteGroups.empty()) return std::nullopt;
+  if (system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule)) return std::nullopt;
 
   std::span<Atom> molecule_atoms = system.spanOfMolecule(selectedComponent, selectedMolecule);
   Molecule& molecule = system.moleculeData[system.moleculeIndexOfComponent(selectedComponent, selectedMolecule)];
 
   const std::size_t startingBead = component.startingBead;
   const double3 currentPosition = molecule_atoms[startingBead].position;
+
+  // The candidate group of the selected proton is the group that holds the site nearest to it (minimum image).
+  // The molecule index does not tell: the fractional molecules of the component shift it, and a deletion moves
+  // the last molecule into the freed place, so the index named the group of another Al, whose site-to-site
+  // vector then carried the proton into the framework. A site listed in two groups goes to the first.
+  struct SiteOfGroup
+  {
+    std::size_t group;
+    std::size_t site;
+  };
+  const auto nearestSiteOfAllGroups = [&](const double3& position)
+  {
+    SiteOfGroup nearest{0, 0};
+    double nearestDistanceSquared = std::numeric_limits<double>::max();
+    for (std::size_t g = 0; g < component.tetheredProtonHopSiteGroups.size(); ++g)
+    {
+      const std::vector<double3>& sites = component.tetheredProtonHopSiteGroups[g];
+      for (std::size_t i = 0; i < sites.size(); ++i)
+      {
+        const double3 dr =
+            system.simulationBox.applyPeriodicBoundaryConditions(system.simulationBox.cell * sites[i] - position);
+        const double distanceSquared = dr.length_squared();
+        if (distanceSquared < nearestDistanceSquared)
+        {
+          nearestDistanceSquared = distanceSquared;
+          nearest = {g, i};
+        }
+      }
+    }
+    return nearest;
+  };
+  const SiteOfGroup current = nearestSiteOfAllGroups(currentPosition);
+  const std::vector<double3>& fractionalSites = component.tetheredProtonHopSiteGroups[current.group];
+  if (fractionalSites.size() < 2) return std::nullopt;
 
   // Candidate positions in Cartesian coordinates (sites are stored as fractional coordinates in the
   // simulation box).
@@ -48,31 +85,31 @@ std::optional<RunningEnergy> MC_Moves::tetheredProtonHopMove(RandomNumber& rando
   {
     cartesianSites[i] = system.simulationBox.cell * fractionalSites[i];
   }
-
-  // The site the proton currently occupies is the nearest candidate (minimum image).
-  std::size_t currentSite = 0;
-  double nearestDistanceSquared = std::numeric_limits<double>::max();
-  for (std::size_t i = 0; i < cartesianSites.size(); ++i)
-  {
-    const double3 dr = system.simulationBox.applyPeriodicBoundaryConditions(cartesianSites[i] - currentPosition);
-    const double distanceSquared = dr.length_squared();
-    if (distanceSquared < nearestDistanceSquared)
-    {
-      nearestDistanceSquared = distanceSquared;
-      currentSite = i;
-    }
-  }
+  const std::size_t currentSite = current.site;
 
   // Propose a different site of the same group, drawn uniformly among the remaining candidates.
   std::size_t targetSite = static_cast<std::size_t>(random.uniform_integer(0, cartesianSites.size() - 2));
   if (targetSite >= currentSite) ++targetSite;
 
-  // The displacement carries the proton from its current position to the chosen candidate site,
-  // wrapped to the minimum image so that the jump crosses periodic boundaries correctly.
+  // The displacement is the site-to-site vector (minimum image), not the vector from the current position
+  // to the target site: the proton keeps its thermal offset from the site centre. Combined with
+  // translation moves the proton is generally off-centre, and snapping it onto the exact centre would make
+  // the hop irreversible (the reverse hop could never regenerate the off-centre position), breaking
+  // detailed balance. With the site-to-site vector the reverse hop (target -> current) applies exactly the
+  // opposite displacement and restores the old position, so the proposal is symmetric.
   const double3 displacement =
-      system.simulationBox.applyPeriodicBoundaryConditions(cartesianSites[targetSite] - currentPosition);
+      system.simulationBox.applyPeriodicBoundaryConditions(cartesianSites[targetSite] - cartesianSites[currentSite]);
 
   std::pair<Molecule, std::vector<Atom>> trialMolecule = component.translate(molecule, molecule_atoms, displacement);
+
+  // The reverse hop must classify the trial position as belonging to the target site; when the offset is so
+  // large that the trial position is nearer to another site (the Voronoi cells of the sites differ in
+  // shape), the reverse proposal would never be generated and the move is rejected.
+  const SiteOfGroup reverse = nearestSiteOfAllGroups(trialMolecule.second[startingBead].position);
+  if (reverse.group != current.group || reverse.site != targetSite)
+  {
+    return std::nullopt;
+  }
 
   if (system.insideBlockedPockets(component, trialMolecule.second))
   {
@@ -83,34 +120,32 @@ std::optional<RunningEnergy> MC_Moves::tetheredProtonHopMove(RandomNumber& rando
   std::vector<double3> electricFieldMoleculeOld(molecule_atoms.size());
 
   // External-field contribution.
-  time_begin = std::chrono::steady_clock::now();
-  std::optional<RunningEnergy> externalFieldMolecule = Interactions::computeExternalFieldEnergyDifference(
-      system.hasExternalField, system.forceField, system.simulationBox, system.externalFieldInterpolationGrid,
-      trialMolecule.second, molecule_atoms);
-  time_end = std::chrono::steady_clock::now();
-  component.mc_moves_cputime[move][Move::Timing::ExternalFieldMolecule] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::ExternalFieldMolecule] += (time_end - time_begin);
+  std::optional<RunningEnergy> externalFieldMolecule =
+      timed(system, component, move, Move::Timing::ExternalFieldMolecule,
+            [&]
+            {
+              return Interactions::computeExternalFieldEnergyDifference(
+                  system.hasExternalField, system.forceField, system.simulationBox,
+                  system.externalFieldInterpolationGrid, trialMolecule.second, molecule_atoms);
+            });
   if (!externalFieldMolecule.has_value()) return std::nullopt;
 
   // Framework-molecule contribution.
-  time_begin = std::chrono::steady_clock::now();
-  std::optional<RunningEnergy> frameworkMolecule;
-  if (system.forceField.computePolarization)
-  {
-    frameworkMolecule = Interactions::computeFrameworkMoleculeEnergyDifference(
-        system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-        system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second,
-        molecule_atoms);
-  }
-  else
-  {
-    frameworkMolecule = Interactions::computeFrameworkMoleculeEnergyDifference(
-        system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-        system.spanOfFrameworkAtoms(), trialMolecule.second, molecule_atoms);
-  }
-  time_end = std::chrono::steady_clock::now();
-  component.mc_moves_cputime[move][Move::Timing::FrameworkMolecule] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::FrameworkMolecule] += (time_end - time_begin);
+  std::optional<RunningEnergy> frameworkMolecule =
+      timed(system, component, move, Move::Timing::FrameworkMolecule,
+            [&]() -> std::optional<RunningEnergy>
+            {
+              if (system.forceField.computePolarization)
+              {
+                return Interactions::computeFrameworkMoleculeEnergyDifference(
+                    system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+                    system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld,
+                    trialMolecule.second, molecule_atoms);
+              }
+              return Interactions::computeFrameworkMoleculeEnergyDifference(
+                  system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+                  system.frameworkCellList(), system.spanOfFrameworkAtoms(), trialMolecule.second, molecule_atoms);
+            });
   if (!frameworkMolecule.has_value()) return std::nullopt;
 
   // Molecule-molecule contribution.
@@ -127,7 +162,8 @@ std::optional<RunningEnergy> MC_Moves::tetheredProtonHopMove(RandomNumber& rando
   else
   {
     interMolecule = Interactions::computeInterMolecularEnergyDifference(
-        system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), trialMolecule.second, molecule_atoms);
+        system.forceField, system.simulationBox, system.cellList(), system.spanOfMoleculeAtoms(), trialMolecule.second,
+        molecule_atoms);
   }
   time_end = std::chrono::steady_clock::now();
   component.mc_moves_cputime[move][Move::Timing::MoleculeMolecule] += (time_end - time_begin);
@@ -135,24 +171,21 @@ std::optional<RunningEnergy> MC_Moves::tetheredProtonHopMove(RandomNumber& rando
   if (!interMolecule.has_value()) return std::nullopt;
 
   // Ewald reciprocal contribution.
-  time_begin = std::chrono::steady_clock::now();
-  RunningEnergy ewaldFourierEnergy;
-  if (system.forceField.computePolarization)
-  {
-    ewaldFourierEnergy = Interactions::energyDifferenceEwaldFourier(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, electricFieldMoleculeNew, electricFieldMoleculeOld,
-        trialMolecule.second, molecule_atoms);
-  }
-  else
-  {
-    ewaldFourierEnergy = Interactions::energyDifferenceEwaldFourier(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-        system.simulationBox, trialMolecule.second, molecule_atoms);
-  }
-  time_end = std::chrono::steady_clock::now();
-  component.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
+  RunningEnergy ewaldFourierEnergy =
+      timed(system, component, move, Move::Timing::Ewald,
+            [&]() -> RunningEnergy
+            {
+              if (system.forceField.computePolarization)
+              {
+                return Interactions::energyDifferenceEwaldFourier(
+                    system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik,
+                    system.storedEik, system.trialEik, system.forceField, system.simulationBox, system.components,
+                    electricFieldMoleculeNew, electricFieldMoleculeOld, trialMolecule.second, molecule_atoms);
+              }
+              return Interactions::energyDifferenceEwaldFourier(
+                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
+                  system.forceField, system.simulationBox, system.components, trialMolecule.second, molecule_atoms);
+            });
 
   RunningEnergy polarizationDifference;
   if (system.forceField.computePolarization)
@@ -174,7 +207,7 @@ std::optional<RunningEnergy> MC_Moves::tetheredProtonHopMove(RandomNumber& rando
   component.mc_moves_statistics.addConstructed(move, 0);
 
   // Symmetric proposal: plain Metropolis acceptance on the energy difference.
-  if (random.uniform() < std::exp(-system.beta * energyDifference.potentialEnergy()))
+  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
   {
     component.mc_moves_statistics.addAccepted(move, 0);
 
@@ -182,6 +215,7 @@ std::optional<RunningEnergy> MC_Moves::tetheredProtonHopMove(RandomNumber& rando
 
     std::copy(trialMolecule.second.cbegin(), trialMolecule.second.cend(), molecule_atoms.begin());
     molecule = trialMolecule.first;
+    system.cellListAtomsMoved(molecule_atoms);
 
     if (system.forceField.computePolarization)
     {

@@ -9,6 +9,8 @@ import stringutils;
 import archive;
 import json;
 
+thread_local IntegratorsCPUTime integratorsCPUTime;
+
 const std::string IntegratorsCPUTime::writeIntegratorsCPUTimeStatistics() const
 {
   std::ostringstream stream;
@@ -104,7 +106,7 @@ const std::string IntegratorsCPUTime::writeIntegratorsCPUTimeStatistics(
   std::ostringstream stream;
 
   std::print(stream, "Integrators CPU Time Statistics:\n");
-  std::print(stream, "-------------------------------------------------------------------------------\n");
+  std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
 
   std::print(stream, "Compute Translational Kinetic Energy: {:14f} [s]\n", computeTranslationalKineticEnergy.count());
   std::print(stream, "Compute Rotational Kinetic Energy:    {:14f} [s]\n", computeRotationalKineticEnergy.count());
@@ -112,7 +114,7 @@ const std::string IntegratorsCPUTime::writeIntegratorsCPUTimeStatistics(
   std::print(stream, "Compute Center of Mass Velocity:      {:14f} [s]\n", computeCenterOfMassVelocity.count());
   std::print(stream, "Compute Linear Momentum:              {:14f} [s]\n", computeLinearMomentum.count());
   std::print(stream, "Scale Velocities:                     {:14f} [s]\n", scaleVelocities.count());
-  std::print(stream, "Scale Velocities:                     {:14f} [s]\n", removeCenterOfMassVelocity.count());
+  std::print(stream, "Remove COM velocity:                  {:14f} [s]\n", removeCenterOfMassVelocity.count());
   std::print(stream, "Update Positions:                     {:14f} [s]\n", updatePositions.count());
   std::print(stream, "Update Velocities:                    {:14f} [s]\n", updateVelocities.count());
   std::print(stream, "Create Cartesian Positions:           {:14f} [s]\n", createCartesianPositions.count());

@@ -11,65 +11,42 @@ import double3x3;
 
 SKAsymmetricUnit::SKAsymmetricUnit() {}
 
-bool SKAsymmetricUnit::contains(double3 point)
+std::optional<double> SKAsymmetricUnit::coordinateInside(double point, std::pair<int, int> range,
+                                                         double tolerance) const
 {
-  return (isInsideRange(point.x, double(a.first) / 48.0, a.first % 2, double(a.second) / 48.0, a.second % 2) &&
-          isInsideRange(point.y, double(b.first) / 48.0, b.first % 2, double(b.second) / 48.0, b.second % 2) &&
-          isInsideRange(point.z, double(c.first) / 48.0, c.first % 2, double(c.second) / 48.0, c.second % 2));
+  // the bounds are in units of 1/48; an odd value marks an open boundary one unit above the even bound it encodes
+  // (49 is the open boundary at 48/48 = 1), so the parity is both the flag and an offset to strip
+  const bool openLeft = range.first % 2 != 0;
+  const bool openRight = range.second % 2 != 0;
+  const double left = double(range.first - std::abs(range.first % 2)) / 48.0;
+  const double right = double(range.second - std::abs(range.second % 2)) / 48.0;
+
+  const auto inside = [&](double x)
+  {
+    const bool aboveLeft = openLeft ? left < x : left - tolerance <= x;
+    const bool belowRight = openRight ? x < right : x <= right + tolerance;
+    return aboveLeft && belowRight;
+  };
+
+  // a point already in the range is its own image: a unit wider than one cell (e.g. [-1/2, 1)) holds two images of
+  // a point, and testing the shifted ones first moved points that needed no move
+  if (inside(point)) return point;
+
+  // the range may lie anywhere within [-1, 1], so the point is tested in all three of its images that can fall there
+  const double centred = point - std::rint(point);
+  for (const double shift : {0.0, 1.0, -1.0})
+  {
+    const double x = centred + shift;
+    if (inside(x)) return x;
+  }
+  return std::nullopt;
 }
 
-bool SKAsymmetricUnit::isInsideRange(double point, double leftBoundary, int equalLeft, double rightBoundary,
-                                     int equalRight)
+std::optional<double3> SKAsymmetricUnit::imageInside(double3 point, double tolerance) const
 {
-  double centeredPoint = point - std::rint(point);
-
-  if (equalLeft == 0 && equalRight == 0)
-  {
-    if (leftBoundary <= centeredPoint && centeredPoint <= rightBoundary)
-    {
-      return true;
-    }
-    if (leftBoundary <= (centeredPoint + 1.0) && (centeredPoint + 1.0) <= rightBoundary)
-    {
-      return true;
-    }
-  }
-
-  if (equalLeft != 0 && equalRight == 0)
-  {
-    if (leftBoundary < centeredPoint && centeredPoint <= rightBoundary)
-    {
-      return true;
-    }
-    if (leftBoundary < (centeredPoint + 1.0) && (centeredPoint + 1.0) <= rightBoundary)
-    {
-      return true;
-    }
-  }
-
-  if (equalLeft == 0 && equalRight != 0)
-  {
-    if (leftBoundary <= centeredPoint && centeredPoint < rightBoundary)
-    {
-      return true;
-    }
-    if (leftBoundary <= (centeredPoint + 1.0) && (centeredPoint + 1.0) < rightBoundary)
-    {
-      return true;
-    }
-  }
-
-  if (equalLeft != 0 && equalRight != 0)
-  {
-    if (leftBoundary < centeredPoint && centeredPoint < rightBoundary)
-    {
-      return true;
-    }
-    if (leftBoundary < (centeredPoint + 1.0) && (centeredPoint + 1.0) < rightBoundary)
-    {
-      return true;
-    }
-  }
-
-  return false;
+  const std::optional<double> x = coordinateInside(point.x, a, tolerance);
+  const std::optional<double> y = coordinateInside(point.y, b, tolerance);
+  const std::optional<double> z = coordinateInside(point.z, c, tolerance);
+  if (!x || !y || !z) return std::nullopt;
+  return double3(*x, *y, *z);
 }

@@ -34,7 +34,7 @@ jobs:
       - uses: conda-incubator/setup-miniconda@v3
         with:
           miniforge-version: latest
-          environment-file: env.yml
+          environment-file: env-mbx.yml
           activate-environment: raspa3-mbx
           auto-activate-base: false
       - name: Configure runtime

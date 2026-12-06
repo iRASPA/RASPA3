@@ -21,7 +21,8 @@ import simulation_schedule;
 // Histograms and thermodynamic observables are sampled by the caller at the retained endpoint.
 inline auto grandBlockState(System& s)
 {
-  return std::tie(s.atomData, s.atomDynamics, s.moleculeData, s.electricPotential, s.electricField, s.electricFieldNew,
+  return std::tie(s.atomData, s.atomDynamics, s.atomTags, s.atomIndexOfTag, s.lowestFreeTagBound,
+                  s.moleculeData, s.groupData, s.electricPotential, s.electricField, s.electricFieldNew,
                   s.numberOfMoleculesPerComponent, s.numberOfIntegerMoleculesPerComponent,
                   s.numberOfPseudoAtoms, s.totalNumberOfPseudoAtoms, s.effectiveNumberOfPseudoAtomsVDW,
                   s.fractionalPseudoAtomCountsPerGroup, s.netCharge, s.netChargeAdsorbates, s.netChargePerComponent,
@@ -38,7 +39,10 @@ struct MBXGrandBlockClock
   std::optional<PhysicalState> candidate;
   std::size_t completed{}, length{}, attempted{}, insertions{}, deletions{};
   double oldInduction{};
+  // Derived from a full endpoint calculation. Rebuilt on demand after a checkpoint.
+  std::optional<double> retainedInduction;
 };
+
 
 /**
  * \brief Performs Monte Carlo simulations for molecular systems.
@@ -101,7 +105,7 @@ export struct MonteCarlo
   MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
-  std::uint64_t versionNumber{3};  ///< Version number for serialization.
+  std::uint64_t versionNumber{6};  ///< Upstream layout with complete fixed-move MBX blocks.
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.
@@ -110,10 +114,12 @@ export struct MonteCarlo
   std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
-  std::size_t numberOfSteps{0};                    ///< Total number of steps performed.
+  std::size_t numberOfSteps;                    ///< Total number of steps performed.
 
   std::size_t printEvery;               ///< Frequency of printing status reports.
-  std::size_t writeRestartEvery{5000};  ///< Frequency of writing restart files (0 disables periodic writes).
+  /// Frequency of writing restart files. Not part of the binary restart: a driver read back from one has this
+  /// value, where it was left unset (and a zero is a division by zero in the cycle loop).
+  std::size_t writeRestartEvery{5000};
   std::size_t writeBinaryRestartEvery;  ///< Frequency of writing binary restart files.
   std::size_t rescaleWangLandauEvery;   ///< Frequency of rescaling Wang-Landau factors.
   std::size_t optimizeMCMovesEvery;     ///< Frequency of optimizing MC moves.
@@ -121,6 +127,7 @@ export struct MonteCarlo
   std::size_t currentCycle{0};                                      ///< Current cycle number.
   std::size_t absoluteCurrentCycle{0};                              ///< Current overall cycle number.
   SimulationStage simulationStage{SimulationStage::Uninitialized};  ///< Current simulation stage.
+  ProductionCycleLength productionCycleLength{};  ///< Fixed number of steps of a production cycle.
 
   std::vector<System> systems;              ///< Vector of systems to simulate.
   std::size_t fractionalMoleculeSystem{0};  // the system where the fractional molecule is located
@@ -130,6 +137,7 @@ export struct MonteCarlo
   std::vector<nlohmann::json> outputJsons;       ///< Output data in JSON format.
 
   MBXGrandBlockClock mbxBlockClock{};
+  void sampleProductionProperties(std::size_t sampleIndex);
   BlockErrorEstimation estimation{};  ///< Block error estimation object.
 
   std::chrono::duration<double> totalGridCreationTime{0};  ///< Total time for calculating the interpolation grid.
@@ -147,7 +155,7 @@ export struct MonteCarlo
   /**
    * \brief Writes the periodic binary restart file and services a pending shutdown signal.
    */
-  void checkpointIfDue(std::size_t cycle);
+  void checkpointIfDue(std::size_t currentCycle);
 
 
   /**
@@ -175,7 +183,6 @@ export struct MonteCarlo
    * and handles output generation and restart file writing.
    */
   void performCycle();
-  void sampleProductionProperties(std::size_t sampleIndex);
 
   /**
    * \brief Performs the pre-initialization stage of the simulation.

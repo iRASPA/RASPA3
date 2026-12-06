@@ -24,6 +24,46 @@ std::vector<BlockingSphere> exactBlockingSpheres(const ExactVoidSplit& split)
   return spheres;
 }
 
+std::vector<BlockingSphere> bareBlockingSpheres(const ExactVoidSplit& split, double probeRadius)
+{
+  std::vector<BlockingSphere> spheres;
+  spheres.reserve(split.pockets.size());
+  for (const PocketGeometry& pocket : split.pockets)
+  {
+    const double holds = pocket.coveringRadius + probeRadius;
+    const double clear = pocket.hasChannel() ? pocket.channelRadius - probeRadius : holds;
+    const double radius = std::min(holds, clear);
+    if (radius <= 0.0) continue;
+    spheres.push_back(BlockingSphere{pocket.centreFractional, radius});
+  }
+  return spheres;
+}
+
+std::vector<BlockingSphere> hybridBlockedBalls(const PoreAccessibility& probeAccessibility,
+                                               const ExactVoidSplit& split,
+                                               const std::vector<double3>& fractionalPositions,
+                                               const std::vector<double>& radii, double probeRadius,
+                                               std::size_t numberOfSamples)
+{
+  std::vector<BlockingSphere> spheres = measuredSpheresRefused(split).empty()
+                                            ? bareBlockingSpheres(split, probeRadius)
+                                            : computeBlockingSpheres(probeAccessibility, numberOfSamples, probeRadius);
+
+  // A ball wholly inside another adds nothing to the union the blocked diagram measures, and its centre can
+  // coincide exactly with the centre of the ball holding it: sealed symmetric structures put pocket centroids
+  // on special positions, which is where another pocket's centroid, or a framework atom, may sit to machine
+  // precision, and the diagram refuses coinciding sites. The combined list of atoms and spheres is filtered
+  // down to the balls with surface of their own.
+  std::vector<BlockingSphere> balls;
+  balls.reserve(fractionalPositions.size() + spheres.size());
+  for (std::size_t i = 0; i < fractionalPositions.size(); ++i)
+  {
+    balls.push_back(BlockingSphere{fractionalPositions[i], radii[i]});
+  }
+  balls.insert(balls.end(), spheres.begin(), spheres.end());
+  return withoutContainedSpheres(probeAccessibility.unitCell, std::move(balls));
+}
+
 std::string measuredSpheresRefused(const ExactVoidSplit& split)
 {
   if (!split.reliable) return split.rejection;
@@ -37,6 +77,14 @@ std::string measuredSpheresRefused(const ExactVoidSplit& split)
   {
     return std::format("{} of {} pockets have their centroid in a channel", adrift, split.pockets.size());
   }
+
+  // A cluster charged to no pocket leaves its room in one of them, and that pocket's centre and radii are
+  // then those of a region larger than it is.
+  if (split.unplacedSolids > 0)
+  {
+    return std::format("{} of {} clusters inside the pockets could not be charged to one of them",
+                       split.unplacedSolids, split.numberOfEnclosedSolids);
+  }
   return {};
 }
 
@@ -46,8 +94,36 @@ double periodicDistance(const UnitCell& unitCell, const double3& a, const double
   return delta.length();
 }
 
+std::vector<BlockingSphere> withoutContainedSpheres(const UnitCell& unitCell, std::vector<BlockingSphere> spheres)
+{
+  // Widest first, so a sphere only ever needs to be checked against ones already kept.
+  std::ranges::stable_sort(spheres,
+                           [](const BlockingSphere& a, const BlockingSphere& b) { return a.radius > b.radius; });
+
+  std::vector<BlockingSphere> kept;
+  kept.reserve(spheres.size());
+  for (const BlockingSphere& sphere : spheres)
+  {
+    const double3 centre = unitCell.cell * sphere.centerFractional;
+    bool contained = false;
+    for (const BlockingSphere& wider : kept)
+    {
+      double separation = periodicDistance(unitCell, centre, unitCell.cell * wider.centerFractional);
+      // (the margin is wider than the distance below which a diagram takes two sites for one, 1e-8 Å: two
+      // spheres nearer than that used to be both kept, and the diagram built on them refused them as coinciding)
+      if (separation + sphere.radius <= wider.radius + 1.0e-7)
+      {
+        contained = true;
+        break;
+      }
+    }
+    if (!contained) kept.push_back(sphere);
+  }
+  return kept;
+}
+
 std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& accessibility,
-                                                   std::size_t numberOfSamples)
+                                                   std::size_t numberOfSamples, double bareAllowance)
 {
   RandomNumber random{samplingSeed};
   const UnitCell& unitCell = accessibility.unitCell;
@@ -109,11 +185,13 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
 
   // The second is the mean spacing of the accessible samples alone, which is how far the distance to
   // the nearest of them can overstate the distance to the accessible region itself. It is held off the
-  // cap below. Both lengths fall away as the sampling densifies, which is what keeps the radii a
-  // property of the structure rather than of the number of samples drawn.
-  double channelMargin = accessiblePoints.empty()
-                             ? 0.0
-                             : std::cbrt(unitCell.volume / static_cast<double>(accessiblePoints.size()));
+  // cap below. The samples were thrown over the whole cell, so the ones that landed in the accessible
+  // region are as dense there as the sampling is everywhere, and their spacing is the resolution above:
+  // the cell's volume over their own count is not it, being larger by the cube root of the accessible
+  // fraction, and a margin of that size held every pocket's spheres short of the channel by the more the
+  // less of the cell was accessible. Both lengths fall away as the sampling densifies, which is what keeps
+  // the radii a property of the structure rather than of the number of samples drawn.
+  double channelMargin = accessiblePoints.empty() ? 0.0 : resolution;
 
   for (auto& [poreId, points] : pocketPoints)
   {
@@ -153,8 +231,9 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
         closestChannel = std::min(closestChannel, periodicDistance(unitCell, center, p));
 
       // Reaching the outermost point left to cover is all that is wanted, and there is nothing to gain
-      // by going further.
-      double wanted = furthestPocket + resolution;
+      // by going further. Among the bare atoms the cavity goes on a probe radius past the outermost
+      // position of the probe's centre, which is the allowance.
+      double wanted = furthestPocket + resolution + bareAllowance;
 
       // A sphere may not reach a position the probe can occupy from a channel, or the simulation loses
       // part of its pore rather than a pocket. Nothing else constrains it: swallowing the atoms around
@@ -162,13 +241,28 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
       // either. That is why a pocket with no channel anywhere in the structure gets a single sphere over
       // the whole of it.
       double admissible = accessiblePoints.empty() ? std::numeric_limits<double>::max()
-                                                   : closestChannel - channelMargin;
+                                                   : closestChannel - channelMargin - bareAllowance;
 
       // Whatever the two above say, a sphere of the clearance at the centre is always safe: it holds no
       // atom, so it lies in the free space, and being connected it cannot cross the neck that made this
       // a pocket, so it is inside the pocket by construction. That floor is what keeps a pocket from
       // being abandoned when the sampling puts an accessible point improbably close to its centre.
-      double radius = std::max(points[i].clearance, std::min(wanted, admissible));
+      double radius = std::max(points[i].clearance + bareAllowance, std::min(wanted, admissible));
+
+      // How far the sphere reaches among the positions of the probe's centre, which is what the points
+      // are. Among the bare atoms a position stands for the whole ball of the probe's radius about it, the
+      // cavity going on that far past it, and the sphere holds that ball only where the position is the
+      // allowance short of the sphere's surface. So that is how far the sphere counts, below, both for
+      // whether it is worth writing and for which points it has dealt with. With no allowance it is the
+      // radius.
+      double reach = radius - bareAllowance;
+
+      // a sphere of no radius blocks nothing (the first sphere of a pocket is otherwise written whatever its size)
+      if (!(radius > 0.0))
+      {
+        covered[i] = 1;
+        continue;
+      }
 
       // Near the rim of a pocket there is no room for a sphere worth writing, and the classification
       // there is the least certain anyway. Leaving those points uncovered is what bounds the count: the
@@ -176,7 +270,13 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
       // unboundedly many ever smaller spheres. What is given up are positions where the probe is already
       // touching an atom. The first sphere of a pocket is exempt, since a pocket narrow throughout is
       // still a pocket and closing it is the whole point.
-      if (radius < resolution && !first)
+      //
+      // It is the reach that is held to the resolution and not the radius. A sphere among the bare atoms
+      // is never thinner than the allowance, so its radius would pass every time, and a sphere at each
+      // point of the rim then follows, as near to the last as the samples are to each other: sites a
+      // diagram is then asked to tell apart. Held to its reach, a sphere written deals with every point
+      // within a sample's spacing of it, and no later centre is nearer than that.
+      if (reach < resolution && !first)
       {
         covered[i] = 1;
         continue;
@@ -185,9 +285,13 @@ std::vector<BlockingSphere> computeBlockingSpheres(const PoreAccessibility& acce
 
       spheres.push_back(BlockingSphere{double3::fract(unitCell.inverseCell * center), radius});
 
+      // A point is dealt with once its whole ball is inside the sphere. Counting it as soon as the point
+      // itself was inside left, wherever the channel had held the sphere short, a rind of the cavity as
+      // thick as the allowance outside every sphere: the points in the last of the sphere were struck off
+      // with their balls standing out of it, and nothing was ever centred there to take them in.
       for (std::size_t j = i; j < points.size(); ++j)
       {
-        if (covered[j] == 0 && periodicDistance(unitCell, center, points[j].position) < radius) covered[j] = 1;
+        if (covered[j] == 0 && periodicDistance(unitCell, center, points[j].position) < reach) covered[j] = 1;
       }
     }
   }
@@ -235,16 +339,14 @@ void writeBlockingSpheres(const std::string& frameworkName, const std::string& d
 }
 
 
-void VoronoiBlockingSpheres::run(const PairInteractions& interactions, const Crystal& framework,
-                                 std::string probePseudoAtom, std::optional<std::size_t> numberOfSamples)
+void VoronoiBlockingSpheres::compute(const PairInteractions& interactions, const Crystal& framework,
+                                     std::string probePseudoAtom, std::optional<std::size_t> numberOfSamples)
 {
   std::optional<std::size_t> probeType = interactions.findType(probePseudoAtom);
   if (!probeType.has_value())
   {
     throw std::runtime_error("VoronoiBlockingSpheres: Unknown probe-atom type\n");
   }
-  double probeRadius = 0.5 * interactions[probeType.value()].sizeParameter;
-
   std::vector<double3> fractionalPositions;
   std::vector<double> radii;
   for (const CrystalAtom& atom : framework.atoms)
@@ -254,10 +356,23 @@ void VoronoiBlockingSpheres::run(const PairInteractions& interactions, const Cry
     radii.push_back(0.5 * interactions(type, type).sizeParameter);
   }
 
-  PoreAccessibility accessibility =
-      PoreAccessibility::create(framework.unitCell, fractionalPositions, radii, probeRadius);
+  compute(framework.unitCell, fractionalPositions, radii, 0.5 * interactions[probeType.value()].sizeParameter,
+          numberOfSamples);
+}
 
-  double volume = framework.unitCell.volume;
+void VoronoiBlockingSpheres::compute(const UnitCell& unitCell, const std::vector<double3>& fractionalPositions,
+                                     const std::vector<double>& radii, double probeRadius,
+                                     std::optional<std::size_t> numberOfSamples)
+{
+  this->probeRadius = probeRadius;
+  // (an object used a second time kept the pockets of the first when the second fell back to sampling)
+  measured = false;
+  pockets.clear();
+
+  PoreAccessibility accessibility =
+      PoreAccessibility::create(unitCell, fractionalPositions, radii, probeRadius);
+
+  double volume = unitCell.volume;
 
   // The pockets come from the surface around them, which also says how far each may be blocked. Sampling is
   // what is left where that has to be refused: for the reasons the void fraction's division is refused, which
@@ -276,6 +391,12 @@ void VoronoiBlockingSpheres::run(const PairInteractions& interactions, const Cry
     std::size_t samples = numberOfSamples.value_or(static_cast<std::size_t>(200.0 * volume));
     spheres = computeBlockingSpheres(accessibility, samples);
   }
+}
+
+void VoronoiBlockingSpheres::run(const PairInteractions& interactions, const Crystal& framework,
+                                 std::string probePseudoAtom, std::optional<std::size_t> numberOfSamples)
+{
+  compute(interactions, framework, probePseudoAtom, numberOfSamples);
 
   writeBlockingSpheres(framework.name, "voronoi", probePseudoAtom, probeRadius, spheres, pockets, fallbackReason);
 }

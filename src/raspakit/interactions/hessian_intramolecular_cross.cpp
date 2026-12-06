@@ -15,6 +15,7 @@ import bond_bend_potential;
 import bend_bend_potential;
 import bond_torsion_potential;
 import bend_torsion_potential;
+import cmap_potential;
 import inversion_bend_potential;
 import out_of_plane_bend_potential;
 import generalized_hessian;
@@ -35,11 +36,12 @@ namespace
 // gradient-curvature term on rigid orientations), and the strain gradient is corrected to the
 // molecular (rigid-body) convention by removing the non-scaling internal-offset virial of every
 // rigid-group atom.
+template <std::size_t N = 4>
 void scatterSemiFlexibleCrossTerm(GeneralizedHessian& hessian, const MinimizationDofLayout& layout,
                                   const Minimization::RigidDerivativeCache& rigidCache, std::size_t moleculeIndex,
                                   std::span<const std::size_t> termAtoms, std::span<const double3> positions,
                                   std::span<const double3> gradients,
-                                  const std::array<std::array<CoordinateBlock, 4>, 4>& full)
+                                  const std::array<std::array<CoordinateBlock, N>, N>& full)
 {
   const std::size_t M = termAtoms.size();
 
@@ -67,6 +69,57 @@ void scatterSemiFlexibleCrossTerm(GeneralizedHessian& hessian, const Minimizatio
   Minimization::scatterCartesianTermSites(hessian, sites, gradients, local);
   Minimization::removeRigidOffsetStrainGradientSites(hessian, layout, rigidCache, moleculeIndex, termAtoms, positions,
                                                      gradients);
+
+  // The isotropic strain blocks (one strain degree of freedom): under exp(epsilon) a flexible atom scales with the
+  // cell and a rigid-group atom moves with its centre of mass (its internal offset does not scale), so
+  // dx_t/depsilon = d2x_t/depsilon2 = s_t, the position or the centre of mass. Then
+  //   d2U/depsilon2       = sum_tu s_t H_tu s_u + sum_t g_t . s_t
+  //   d2U/dq depsilon     = sum_tu (dx_t/dq) H_tu s_u + (ds_t/dq) . g_t,
+  // with ds_t/dq the identity on the translational degrees of freedom (the atom or the centre of mass) and zero on
+  // the orientations. An angle of a semi-flexible molecule that spans a rigid group changes under the strain; these
+  // blocks were missing.
+  if (hessian.numStrain() != 1) return;
+  std::vector<double3> strainDerivative(M);
+  for (std::size_t t = 0; t < M; ++t)
+  {
+    strainDerivative[t] = layout.atomRigidComDof(moleculeIndex, termAtoms[t]).has_value()
+                              ? rigidCache.bodyCenterOfMass(moleculeIndex, termAtoms[t])
+                              : positions[t];
+  }
+  std::vector<double3> curvature(M);  // sum_u H_tu s_u
+  for (std::size_t t = 0; t < M; ++t)
+  {
+    for (std::size_t u = 0; u < M; ++u)
+    {
+      for (std::size_t a = 0; a < 3; ++a)
+      {
+        for (std::size_t b = 0; b < 3; ++b)
+        {
+          (&curvature[t].x)[a] += full[t][u][a][b] * (&strainDerivative[u].x)[b];
+        }
+      }
+    }
+  }
+  double strainStrain = 0.0;
+  for (std::size_t t = 0; t < M; ++t)
+  {
+    strainStrain += double3::dot(strainDerivative[t], curvature[t]) + double3::dot(gradients[t], strainDerivative[t]);
+    const Minimization::HessianSite& site = sites[t];
+    if (!site.positionBase) continue;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+    {
+      hessian.addPositionStrain(*site.positionBase + axis, 0, (&curvature[t].x)[axis] + (&gradients[t].x)[axis]);
+    }
+    if (site.orientationBase && site.derivatives != nullptr)
+    {
+      const std::array<double3, 3> dVec = {site.derivatives->dVecX, site.derivatives->dVecY, site.derivatives->dVecZ};
+      for (std::size_t axis = 0; axis < 3; ++axis)
+      {
+        hessian.addPositionStrain(*site.orientationBase + axis, 0, double3::dot(dVec[axis], curvature[t]));
+      }
+    }
+  }
+  hessian.addStrainStrain(0, 0, strainStrain);
 }
 }  // namespace
 
@@ -472,6 +525,10 @@ RunningEnergy Interactions::computeIntraMolecularBendTorsionHessian(
       const InternalCoordinate theta2 =
           Minimization::angleInternalCoordinate(atom_span[B].position, atom_span[C].position, atom_span[D].position);
 
+      // a smoothed term vanishes with all its derivatives at a straight bend, where the dihedral (and its Wilson
+      // vectors) is undefined
+      if (BendTorsionPotential::smoothingVanishes(term.type, theta1.value, theta2.value)) continue;
+
       // Smoothed uses the signed angle phi; all other types are polynomials in cos(phi).
       const bool usesPhi = (term.type == BendTorsionType::Smoothed);
       const InternalCoordinate torsion =
@@ -628,6 +685,11 @@ RunningEnergy Interactions::computeIntraMolecularInversionBendHessian(
       const Dual<12> rab2 = dotDual(Rab, Rab);
       const Dual<12> e = dotDual(Rab, crossDual(Rbd, Rbc));
       const Dual<12> cosChi = sqrtDual(rab2 - (e * e) / c) / sqrtDual(rab2);
+      // chi from its sine e / (|r_ab| sqrt(c)), mirrored to |chi|: acos(cos chi) has an infinite derivative at a
+      // planar centre (cos chi = 1 exactly), which made the gradient and Hessian NaN there, while the signed sine
+      // passes through zero with a finite slope; mirrored, the powers of chi - chi_0 are exact for chi_0 = 0
+      const Dual<12> sinChi = e / sqrtDual(rab2 * c);
+      const Dual<12> chi = sinChi.v < 0.0 ? -1.0 * asinDual(sinChi) : asinDual(sinChi);
 
       const auto& p = term.parameters;
       Dual<12> U{};
@@ -636,7 +698,7 @@ RunningEnergy Interactions::computeIntraMolecularInversionBendHessian(
         case InversionBendType::Harmonic:
         case InversionBendType::Harmonic2:
         {
-          const Dual<12> t = acosDual(cosChi) - p[1];
+          const Dual<12> t = chi - p[1];
           U = 0.5 * p[0] * t * t;
           break;
         }
@@ -653,7 +715,7 @@ RunningEnergy Interactions::computeIntraMolecularInversionBendHessian(
           break;
         case InversionBendType::MM3:
         {
-          const Dual<12> t = (acosDual(cosChi) - p[1]) * Units::RadiansToDegrees;
+          const Dual<12> t = (chi - p[1]) * Units::RadiansToDegrees;
           const Dual<12> t2 = t * t;
           U = p[0] * t2 * (1.0 - 0.014 * t + 5.6e-5 * t2 - 7.0e-7 * (t * t2) + 2.2e-8 * (t2 * t2));
           break;
@@ -784,6 +846,71 @@ RunningEnergy Interactions::computeIntraMolecularOutOfPlaneBendHessian(
 
       scatterCartesianFourBody(hessian, layout, moleculeIndex, {A, B, C, D}, positions, analyticGradient,
                                analyticHessian);
+    }
+  }
+
+  return energies;
+}
+
+RunningEnergy Interactions::computeIntraMolecularCMAPHessian(
+    std::span<const Molecule> moleculeData, std::span<const Atom> atoms, std::span<const Component> components,
+    const MinimizationDofLayout& layout, GeneralizedHessian& hessian, std::span<AtomDynamics> dynamics)
+{
+  RunningEnergy energies{};
+
+  const Minimization::RigidDerivativeCache rigidCache =
+      Minimization::RigidDerivativeCache::build(moleculeData, components, atoms);
+
+  for (std::size_t moleculeIndex = 0; moleculeIndex < moleculeData.size(); ++moleculeIndex)
+  {
+    const Molecule& molecule = moleculeData[moleculeIndex];
+    if (components[molecule.componentId].rigid)
+    {
+      continue;
+    }
+    const bool semiFlexible = components[molecule.componentId].isSemiFlexible();
+
+    const Potentials::IntraMolecularPotentials& potentials = components[molecule.componentId].intraMolecularPotentials;
+    std::span<const Atom> atom_span = {&atoms[molecule.atomIndex], molecule.numberOfAtoms};
+    std::span<AtomDynamics> dynamics_span = {&dynamics[molecule.atomIndex], molecule.numberOfAtoms};
+
+    for (const CMAPPotential& term : potentials.cmaps)
+    {
+      const std::array<std::size_t, 5>& ids = term.identifiers;
+      const CMAPMap& map = potentials.cmapMaps[term.mapIndex];
+      const std::array<double3, 5> positions{atom_span[ids[0]].position, atom_span[ids[1]].position,
+                                             atom_span[ids[2]].position, atom_span[ids[3]].position,
+                                             atom_span[ids[4]].position};
+
+      auto [energy, gradient, strain] = term.potentialEnergyGradientStrain(map, positions[0], positions[1],
+                                                                           positions[2], positions[3], positions[4]);
+      energies.cmap += energy;
+      for (std::size_t k = 0; k < 5; ++k) dynamics_span[ids[k]].gradient += gradient[k];
+      hessian.strainGradient() += strain;
+
+      // the signed dihedral coordinates of the minimizer are the IUPAC angles the map is defined on
+      const InternalCoordinate phi =
+          Minimization::dihedralAngleInternalCoordinate(positions[0], positions[1], positions[2], positions[3]);
+      const InternalCoordinate psi =
+          Minimization::dihedralAngleInternalCoordinate(positions[1], positions[2], positions[3], positions[4]);
+
+      const CMAPMap::Evaluation value = map.evaluate(phi.value, psi.value);
+      const std::array<double, 3> dUdq{value.dPhi, value.dPsi, 0.0};
+      const std::array<std::array<double, 3>, 3> d2{{{value.dPhiPhi, value.dPhiPsi, 0.0},
+                                                     {value.dPhiPsi, value.dPsiPsi, 0.0},
+                                                     {0.0, 0.0, 0.0}}};
+      const std::vector<InternalCoordinate> coords{phi, psi};
+      const std::vector<std::array<std::size_t, 4>> slotMaps{{{0, 1, 2, 3}}, {{1, 2, 3, 4}}};
+
+      if (semiFlexible)
+      {
+        const auto full = assembleCrossCartesianHessian<5>(coords, slotMaps, dUdq, d2);
+        scatterSemiFlexibleCrossTerm<5>(hessian, layout, rigidCache, moleculeIndex, ids, positions, gradient, full);
+        continue;
+      }
+
+      scatterCrossHessian<5>(hessian, layout, moleculeIndex, {ids[0], ids[1], ids[2], ids[3], ids[4]}, coords,
+                             slotMaps, positions, dUdq, d2);
     }
   }
 

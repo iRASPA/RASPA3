@@ -4,16 +4,19 @@ module mc_moves_translation_smart_mc_all;
 
 import std;
 
+import mc_moves_acceptance;
+
 import component;
 import molecule;
 import atom;
+import atom_dynamics;
 import double3;
 import randomnumbers;
 import system;
 import running_energy;
-import integrators_update;
-import interactions_ewald;
+import ewald_structure_factor;
 import mc_moves_move_types;
+import mc_moves_volume;
 
 std::optional<RunningEnergy> MC_Moves::translationSmartMCMoveAll(RandomNumber &random, System &system)
 {
@@ -33,31 +36,85 @@ std::optional<RunningEnergy> MC_Moves::translationSmartMCMoveAll(RandomNumber &r
   double sigma = system.mc_moves_statistics.getMaxChange(move);
   double b = 0.5 * system.beta * sigma * sigma;
 
-  // Preserve the maintained running energy so that tail/polarization baselines are kept: only the
-  // gradient-based potential difference is applied to it on acceptance.
-  RunningEnergy savedRunningEnergy = system.runningEnergies;
+  std::span<Atom> atomData = system.spanOfMoleculeAtoms();
+  std::span<const AtomDynamics> dynamics = system.spanOfMoleculeDynamics();
 
-  // Forces on every molecule in the current configuration.
+  // The net force on a molecule is the sum of its atomic forces whatever the molecule type (rigid,
+  // flexible or semi-flexible); 'Molecule::gradient' is not maintained for semi-flexible molecules
+  // (their rigid groups carry the gradients), so the sum is taken here directly.
+  const auto netForces = [&]()
+  {
+    std::vector<double3> forces(numberOfMolecules);
+    std::size_t index = 0;
+    for (std::size_t i = 0; i != numberOfMolecules; ++i)
+    {
+      double3 gradient{};
+      for (std::size_t k = 0; k != system.moleculeData[i].numberOfAtoms; ++k)
+      {
+        gradient += dynamics[index + k].gradient;
+      }
+      forces[i] = -gradient;
+      index += system.moleculeData[i].numberOfAtoms;
+    }
+    return forces;
+  };
+
+  // The gradient routines cover the pair, Ewald and intra-molecular terms only; the acceptance uses the
+  // exact total energies (external field and polarization included) of the old and the new configuration.
+  // 'computeTotalEnergies' also refreshes the stored Ewald structure factors and the electric field for the
+  // configuration it evaluates, so those are saved for the rejection path.
   time_begin = std::chrono::steady_clock::now();
+  const RunningEnergy savedRunningEnergy = system.runningEnergies;
+  const RunningEnergy oldEnergy = system.computeTotalEnergies();
+  const EwaldStructureFactor savedStoredEik(system.storedEik);
+  std::vector<double3> savedElectricField;
+  if (system.forceField.computePolarization)
+  {
+    const std::span<const double3> electricField = system.spanOfMoleculeElectricField();
+    savedElectricField.assign(electricField.begin(), electricField.end());
+  }
+
+  // Forces on every molecule in the current configuration (the group states of the semi-flexible molecules
+  // rebuilt first: the rigid-group torques are taken about their centres of mass).
+  system.initializeGroupData();
   system.precomputeTotalGradients();
-  Integrators::updateCenterOfMassAndQuaternionGradients(system.moleculeData, system.spanOfMoleculeAtoms(),
-                                                        system.spanOfMoleculeDynamics(), system.components);
-  RunningEnergy oldEnergy = system.runningEnergies;
+  const std::vector<double3> forceOld = netForces();
+  // The gradients of the old configuration, the framework's and the group states (rebuilt above from the positions,
+  // which the Monte Carlo moves do not keep them in step with) go back on rejection: a refused trial leaves the
+  // system as it was, gradients and all.
+  const std::vector<AtomDynamics> savedDynamics(dynamics.begin(), dynamics.end());
+  const std::span<const AtomDynamics> frameworkDynamics = system.spanOfFrameworkDynamics();
+  const std::vector<AtomDynamics> savedFrameworkDynamics(frameworkDynamics.begin(), frameworkDynamics.end());
+  const std::vector<GroupState> savedGroupData(system.groupData);
 
   // Biased trial displacement of each molecule's center of mass.
-  std::vector<double3> forceOld(numberOfMolecules);
   std::vector<double3> displacement(numberOfMolecules);
   for (std::size_t i = 0; i != numberOfMolecules; ++i)
   {
-    forceOld[i] = -system.moleculeData[i].gradient;
     double3 xi(random.Gaussian(), random.Gaussian(), random.Gaussian());
     displacement[i] = b * forceOld[i] + sigma * xi;
   }
 
   // Save the current configuration and apply the collective trial displacement to the live system.
-  std::span<Atom> atomData = system.spanOfMoleculeAtoms();
   std::vector<Atom> savedAtoms(atomData.begin(), atomData.end());
   std::vector<Molecule> savedMolecules(system.moleculeData);
+
+  const auto restore = [&]()
+  {
+    std::copy(savedAtoms.cbegin(), savedAtoms.cend(), atomData.begin());
+    system.moleculeData = savedMolecules;
+    system.storedEik = savedStoredEik;
+    if (system.forceField.computePolarization)
+    {
+      std::copy(savedElectricField.cbegin(), savedElectricField.cend(), system.spanOfMoleculeElectricField().begin());
+    }
+    system.runningEnergies = savedRunningEnergy;
+    std::copy(savedDynamics.cbegin(), savedDynamics.cend(), system.spanOfMoleculeDynamics().begin());
+    std::copy(savedFrameworkDynamics.cbegin(), savedFrameworkDynamics.cend(), system.spanOfFrameworkDynamics().begin());
+    system.groupData = savedGroupData;
+    // the molecule cell list may have been rebuilt by 'computeTotalEnergies' for the rejected trial positions
+    system.invalidateCellList();
+  };
 
   std::size_t index = 0;
   for (std::size_t i = 0; i != numberOfMolecules; ++i)
@@ -72,11 +129,29 @@ std::optional<RunningEnergy> MC_Moves::translationSmartMCMoveAll(RandomNumber &r
     index += molecule.numberOfAtoms;
   }
 
-  // Forces on every molecule in the trial configuration.
+  // A molecule displaced into a blocked pocket rejects the collective move.
+  index = 0;
+  for (std::size_t i = 0; i != numberOfMolecules; ++i)
+  {
+    const Molecule &molecule = system.moleculeData[i];
+    if (system.insideBlockedPockets(system.components[molecule.componentId],
+                                    std::span<const Atom>(&atomData[index], molecule.numberOfAtoms)))
+    {
+      restore();
+      time_end = std::chrono::steady_clock::now();
+      system.mc_moves_cputime[move][Move::Timing::Integration] += (time_end - time_begin);
+      return std::nullopt;
+    }
+    index += molecule.numberOfAtoms;
+  }
+
+  // Forces on every molecule in the trial configuration (group states from the trial positions), and its exact
+  // energy.
+  system.initializeGroupData();
   system.precomputeTotalGradients();
-  Integrators::updateCenterOfMassAndQuaternionGradients(system.moleculeData, system.spanOfMoleculeAtoms(),
-                                                        system.spanOfMoleculeDynamics(), system.components);
-  RunningEnergy newEnergy = system.runningEnergies;
+  const std::vector<double3> forceNew = netForces();
+  bool overlap = false;
+  const RunningEnergy newEnergy = system.computeTotalEnergies(&overlap);
   time_end = std::chrono::steady_clock::now();
   system.mc_moves_cputime[move][Move::Timing::Integration] += (time_end - time_begin);
 
@@ -86,29 +161,27 @@ std::optional<RunningEnergy> MC_Moves::translationSmartMCMoveAll(RandomNumber &r
   double logBias = 0.0;
   for (std::size_t i = 0; i != numberOfMolecules; ++i)
   {
-    double3 forceNew = -system.moleculeData[i].gradient;
     double3 forwardDeviation = displacement[i] - b * forceOld[i];
-    double3 reverseDeviation = displacement[i] + b * forceNew;
+    double3 reverseDeviation = displacement[i] + b * forceNew[i];
     logBias += forwardDeviation.length_squared() - reverseDeviation.length_squared();
   }
   logBias /= (2.0 * sigma * sigma);
 
-  RunningEnergy energyDifference = newEnergy - oldEnergy;
+  const RunningEnergy energyDifference = newEnergy - oldEnergy;
 
-  if (random.uniform() < std::exp(-system.beta * energyDifference.potentialEnergy() + logBias))
+  // a configuration a CBMC move could not retrace (a pair above the overlap criterion, an atom outside a
+  // confining wall) is refused as the volume move refuses it; the test is on the pairs, not on the totals
+  if (!overlap &&
+      random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy() + logBias))
   {
     system.mc_moves_statistics.addAccepted(move);
 
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-
-    // Add only the gradient-based potential difference to the maintained running energy.
+    // The stored Ewald structure factors and the electric field already describe the new configuration.
     system.runningEnergies = savedRunningEnergy + energyDifference;
     return system.runningEnergies;
   }
 
-  // Reject: restore the original configuration and running energy.
-  std::copy(savedAtoms.cbegin(), savedAtoms.cend(), atomData.begin());
-  system.moleculeData = savedMolecules;
-  system.runningEnergies = savedRunningEnergy;
+  // Reject: restore the original configuration, structure factors, electric field and running energy.
+  restore();
   return std::nullopt;
 }

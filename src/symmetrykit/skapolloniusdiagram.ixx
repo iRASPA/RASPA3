@@ -125,8 +125,12 @@ import double3x3;
 // case above. This is not left as an argument: a test sweeps every bisector patch in clearance and angle,
 // counts the regions on the surface itself, and requires the diagram to hold exactly one face for each.
 
-// One edge leaving a vertex: the triple of the vertex's sites whose trisector it runs along, named by
-// position in the vertex's site list, and the direction it sets off in.
+// One edge leaving a vertex: the vertex's sites whose common curve it runs along, named by position in the
+// vertex's site list, and the direction it sets off in. That is three sites in the general case. It is more
+// where further sites stay at the same clearance along the whole of the curve rather than only at the vertex,
+// as the four corners of the square round a line of a cubic lattice do, and every triple of them then names the
+// one curve. They are kept in cyclic order round `direction`, in which neighbours are the sites whose cells meet
+// along the edge; sites that are not neighbours touch only along it and share no face.
 //
 // The trisector runs through the vertex both ways but only one half need be in the diagram, since on
 // the other half a site outside the triple may be the nearer. `direction` is a half that is, following
@@ -134,8 +138,8 @@ import double3x3;
 // whose vertex record likewise carries a tangent per outgoing edge.
 export struct SKApolloniusBranch
 {
-  std::array<std::size_t, 3> sites;  // positions within the vertex's site list
-  double3 direction;                 // unit outgoing direction along the trisector
+  std::vector<std::size_t> sites;  // positions within the vertex's site list, in cyclic order
+  double3 direction;               // unit outgoing direction along the trisector
 };
 
 // A vertex of the diagram: the centre of a sphere tangent to, and outside, four or more sites. Sites
@@ -146,8 +150,10 @@ export struct SKApolloniusBranch
 // vertex of the diagram belonging to all of them, not several vertices at one point, and it is held as
 // one here: `siteIndices` carries the whole cotangent set. It is then no longer true that every triple
 // of the sites carries an edge, so the edges are listed explicitly in `branches` rather than being
-// implied by the sites. Where the tangency points are in general position on the tangent sphere their
-// convex hull is simplicial and a set of n sites yields 2n - 4 branches, which is 4 when n is 4.
+// implied by the sites. There is one branch to a facet of the convex hull of the tangency points. Where
+// those points are in general position the hull is simplicial and a set of n sites yields 2n - 4
+// branches, which is 4 when n is 4; a facet with more corners, a square of a cube say, is fewer branches
+// and more sites to each of them.
 export struct SKApolloniusVertex
 {
   double3 position;  // Cartesian, wrapped into the home unit cell [Å]
@@ -157,9 +163,10 @@ export struct SKApolloniusVertex
   std::vector<SKApolloniusBranch> branches;  // one per edge leaving the vertex
 };
 
-// An edge: the arc of the trisector curve of three sites running between two vertices. Along it
-// the clearance is stationary with respect to those three sites, so its narrowest point is the
-// bottleneck a probe must pass to travel between the two vertices.
+// An edge: the arc of the trisector curve of three or more sites running between two vertices. Along it
+// the clearance is stationary with respect to those sites, so its narrowest point is the bottleneck a
+// probe must pass to travel between the two vertices. Each geometric arc is one edge, however many sites
+// lie on its curve; those sites are in cyclic order round it, as on `SKApolloniusBranch`.
 //
 // An edge need not have endpoints. When no fourth site ever intrudes on a trisector, the curve is
 // closed and carries no vertex, and the whole of it is one edge: a ring-shaped channel. Then `isLoop`
@@ -176,13 +183,13 @@ export struct SKApolloniusEdge
   std::size_t from;
   std::size_t to;
   int3 toImage;  // lattice shift applied to `to` to place it at the far end of this arc
-  std::array<std::size_t, 3> siteIndices;
-  std::array<int3, 3> siteImages;  // images as seen from `from`
-  double bottleneckRadius;         // smallest tangent-sphere radius along the arc [Å]
-  double3 bottleneckPosition;      // where along the arc that narrowest point sits [Å]
-  double3 bottleneckDirection;     // unit tangent of the arc there, the direction the passage runs in
-  double length;                   // arc length [Å]
-  bool isLoop;                     // closed trisector carrying no vertex; `from` and `to` unused
+  std::vector<std::size_t> siteIndices;
+  std::vector<int3> siteImages;  // images as seen from `from`
+  double bottleneckRadius;       // smallest tangent-sphere radius along the arc [Å]
+  double3 bottleneckPosition;    // where along the arc that narrowest point sits [Å]
+  double3 bottleneckDirection;   // unit tangent of the arc there, the direction the passage runs in
+  double length;                 // arc length [Å]
+  bool isLoop;                   // closed trisector carrying no vertex; `from` and `to` unused
 };
 
 // A face: a connected region of the clearance bisector sheet between two sites, one face per site so
@@ -197,8 +204,9 @@ export struct SKApolloniusEdge
 // face per sheet instead of one per region is what makes Euler's formula miss.
 //
 // A region need not be a disc either. Its boundary can have several components: an outer rim of arcs
-// together with holes bitten out of its middle, each hole a closed trisector carrying no vertex. All of
-// them appear in `edgeIndices`, which is why that is a set and not a cycle.
+// together with holes bitten out of its middle, each hole a closed trisector carrying no vertex or a loop
+// of arcs with vertices on it. All of them appear in `edgeIndices`, which is why that is a set and not a
+// cycle.
 export struct SKApolloniusFace
 {
   std::size_t site1;
@@ -237,6 +245,23 @@ export enum class SKApolloniusRegion
   EntireSpace
 };
 
+/// The representative of the group of coincident positions each position belongs to (positions within
+/// 'tolerance' of each other, modulo the cell, taken transitively); a position alone in its group is its own.
+/// Exposed for testing.
+export std::vector<std::size_t> coincidentGroups(const double3x3& unitCell, const double3x3& inverseCell,
+                                                 const double3& perpendicularWidths,
+                                                 const std::vector<double3>& positions, double tolerance);
+
+/// Whether site m, tangent where sites i, j and k are, lies on their trisector curve all along it. Exposed for
+/// testing.
+export bool onCurveOf(const std::vector<double3>& centres, const std::vector<double>& radii, std::size_t i,
+                      std::size_t j, std::size_t k, std::size_t m);
+
+/// The sites on one curve in cyclic order round 'direction', from their unit directions at a point of it. Exposed
+/// for testing.
+export std::vector<std::size_t> cyclicOrder(const std::vector<double3>& unitToSite, std::vector<std::size_t> sites,
+                                            const double3& direction);
+
 export struct SKApolloniusDiagram
 {
   // Whether the complex came out combinatorially consistent. In the diagram over `EntireSpace` every
@@ -254,9 +279,17 @@ export struct SKApolloniusDiagram
   {
     std::size_t vertexCount{0};
     std::size_t verticesOfFullValence{0};  // vertices carrying an edge along every branch
-    std::size_t unpairedTriples{0};        // triples that could not be paired along their trisector
-    std::size_t truncatedTriples{0};       // arcs clipped by the boundary of the free region
-    std::size_t overpairedTriples{0};      // triples seen more than twice, i.e. degenerate
+    // Triples that could not be paired along their trisector. Over `EntireSpace` that includes a triple
+    // carrying a single vertex: nothing is clipped there, so an arc with one end found is an arc whose
+    // other end was missed. A triple may carry more than two vertices and that is no defect, several
+    // arcs of one curve being several edges; what would be one, a vertex whose branch along the curve
+    // ends up in no edge, shows as that vertex falling short of full valence.
+    std::size_t unpairedTriples{0};
+    std::size_t truncatedTriples{0};       // arcs clipped by the boundary of the free region; none over all of space
+    // Branches of vertices that carry no edge, over all vertices. Each clipped arc accounts for one of them, the
+    // branch of the vertex at its surviving end; any beyond those is an edge that is missing.
+    std::size_t branchesWithoutEdge{0};
+    std::size_t truncatedSheets{0};        // bisector sheets those arcs border, one per neighbouring pair of sites
     std::size_t coincidentVertices{0};     // distinct vertices left sharing a position, which is a defect
     std::size_t unclosedFaces{0};
     std::size_t vertexlessLoops{0};       // closed trisectors carrying no vertex, recovered separately
@@ -279,9 +312,12 @@ export struct SKApolloniusDiagram
 
     // True when the complex closes as far as the free region allows: every triple is paired except
     // those clipped by the boundary, every vertex carries an edge along each of its branches except
-    // where a clipped arc leaves it one short, and no face is left open except around a clipped arc. An
-    // arc lies on the trisector of three sites and so borders three bisector patches, one for each pair
-    // among them, which bounds how many faces one clipped arc can leave unclosed.
+    // where a clipped arc leaves it one short, and no face is left open except around a clipped arc.
+    // The branches are counted against the clipped arcs, one for one: counted as vertices short of full
+    // valence, one vertex with all four of its arcs clipped excused three other vertices that were short of
+    // an edge for no reason. An
+    // arc borders one bisector patch per neighbouring pair of its sites, three of them in the general case,
+    // which bounds how many faces one clipped arc can leave unclosed.
     //
     // Two vertices at one point would be a cotangent set that failed to be gathered into the single
     // vertex it is, and a branch of undecided direction is an edge that may have been sent the wrong way,
@@ -289,8 +325,8 @@ export struct SKApolloniusDiagram
     bool isComplete() const
     {
       return vertexCount > 0 && coincidentVertices == 0 && ambiguousBranches == 0 && unpairedTriples == 0 &&
-             overpairedTriples == 0 && unsampledArcs == 0 &&
-             verticesOfFullValence + truncatedTriples >= vertexCount && unclosedFaces <= 3 * truncatedTriples;
+             unsampledArcs == 0 && branchesWithoutEdge <= truncatedTriples &&
+             unclosedFaces <= truncatedSheets;
     }
   };
 

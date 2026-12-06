@@ -27,6 +27,9 @@ import brute_force_surface_area;
 import brute_force_solvent_excluded;
 import brute_force_pore_volume;
 import brute_force_blocking_pockets;
+import brute_force_pore_spikes;
+import exact_pore_size_distribution;
+import apollonius_pore_size_distribution;
 
 namespace
 {
@@ -94,6 +97,9 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
                                const BruteForceSettings &settings)
 {
   std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+
+  // of this run alone (a second run added its checks to those of the first)
+  this->checks.clear();
 
   const double volume = framework.unitCell.volume;
   const std::size_t panels = std::max<std::size_t>(1, settings.subdivisions);
@@ -163,27 +169,170 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
                         .tolerance = 4.0 * grain,
                         .basis = std::format("two grid steps either way, the grid being {:.3f} Å", grain),
                         .applicable = this->diameters.percolates || exact.freeSphereDiameter > 0.0});
+
+    if (!settings.skipPoreSpikes)
+    {
+      // Local clearance maxima on the grid, clustered by diameter, each weighed by the void whose pore size
+      // is its diameter, and the last three spikes of the exact curve compared with them.
+      //
+      // The exact curve is of the void left once the pockets sealed to the void probe are filled, each by
+      // one ball, and it says which spheres that left it measuring. The spikes are worked out again on
+      // those same spheres, so that the two are fractions of one void. Keeping instead only the points at
+      // which the probe's centre can stand compared a fraction of the void with a fraction of the part of it
+      // more than a probe radius from every wall, which is under a fifth of it on silicalite.
+      const std::size_t spikePoints =
+          settings.spikeVolumePoints > 0 ? settings.spikeVolumePoints : settings.volumePoints;
+
+      // More families are weighed than the three spikes compared, so that a spike is set against the family
+      // of its own diameter and not against whichever comes at the same place in the other list.
+      constexpr std::size_t familiesWeighed = 12;
+
+      const double maxDiameter = std::max(20.0, this->diameters.includedSphereDiameter + 1.0);
+      ApolloniusPoreSizeDistribution exactPsd;
+      exactPsd.run(interactions, framework, voidProbe, maxDiameter, 100, panels, /*floorRadius*/ 0.0);
+      const PoreSizeDistributionCurve& curve = exactPsd.curve;
+
+      if (exactPsd.pocketsFilled)
+      {
+        std::vector<double3> centres;
+        std::vector<double> radii;
+        centres.reserve(exactPsd.sweptSpheres.size());
+        radii.reserve(exactPsd.sweptSpheres.size());
+        for (const BlockingSphere& sphere : exactPsd.sweptSpheres)
+        {
+          centres.push_back(framework.unitCell.cell * sphere.centerFractional);
+          radii.push_back(sphere.radius);
+        }
+        BruteForceStructure filled =
+            BruteForceStructure::create(framework.name, framework.unitCell, std::move(centres), std::move(radii));
+        BruteForceVoxels filledVoxels = BruteForceVoxels::build(filled, settings.spacing);
+        this->poreSpikes = BruteForcePoreSpikes::compute(filled, filledVoxels, spikePoints, familiesWeighed);
+      }
+      else
+      {
+        // no pocket to fill, so the spheres are the atoms and the grid already built for them serves
+        this->poreSpikes = BruteForcePoreSpikes::compute(bare, voxels, spikePoints, familiesWeighed);
+      }
+
+      // The last three spikes of the exact curve, each against the family nearest it in diameter. Taken in
+      // order instead, one spike that only one of the two lists has sets every spike after it against the
+      // wrong family, and a single difference reads as three.
+      const std::size_t nExact = curve.probeAccessibleSpikes.size();
+      const std::vector<BruteForceSpikeFamily> &families = this->poreSpikes.families;
+      std::vector<bool> matched(families.size(), false);
+      double narrowestCompared = std::numeric_limits<double>::max();
+
+      for (std::size_t rank = 0; rank < 3; ++rank)
+      {
+        const bool haveExact = rank < nExact;
+        const PoreSizeSpike exactSpike =
+            haveExact ? curve.probeAccessibleSpikes[nExact - 1 - rank] : PoreSizeSpike{};
+        const double diameterTol =
+            haveExact ? std::max({exactSpike.bracket, 1.0e-3, 2.0 * grain}) : 2.0 * grain;
+
+        std::optional<std::size_t> nearest;
+        if (haveExact)
+        {
+          narrowestCompared = std::min(narrowestCompared, exactSpike.diameter);
+          for (std::size_t f = 0; f < families.size(); ++f)
+          {
+            if (matched[f]) continue;
+            const double apart = std::abs(families[f].diameter - exactSpike.diameter);
+            if (apart > diameterTol) continue;
+            if (!nearest || apart < std::abs(families[*nearest].diameter - exactSpike.diameter)) nearest = f;
+          }
+        }
+        const bool haveBrute = nearest.has_value();
+        if (haveBrute) matched[*nearest] = true;
+        const BruteForceSpikeFamily bruteFamily = haveBrute ? families[*nearest] : BruteForceSpikeFamily{};
+
+        std::string nothingToCompare;
+        if (!haveExact)
+        {
+          nothingToCompare = "no exact spike at this rank";
+        }
+        else if (!haveBrute)
+        {
+          nothingToCompare = std::format("exact {:.6f} Å holding {:.6f}, and no brute-force family within {:.3f} Å "
+                                         "of it (reported, not judged)",
+                                         exactSpike.diameter, exactSpike.weight, diameterTol);
+        }
+
+        this->checks.push_back(BruteForceCheck{
+            .property = std::format("PSD spike {}, diameter", rank + 1),
+            .units = "Å",
+            .exact = haveExact ? exactSpike.diameter : 0.0,
+            .bruteForce = haveBrute ? bruteFamily.diameter : 0.0,
+            .tolerance = diameterTol,
+            .basis = haveExact && haveBrute ? std::format("exact spike bracket {:.3e} Å, and two grid steps",
+                                                          exactSpike.bracket)
+                                            : nothingToCompare,
+            .applicable = haveExact && haveBrute});
+
+        const double weightTol = haveBrute ? (4.0 * bruteFamily.weightError + 1.0e-4) : 1.0e-4;
+
+        this->checks.push_back(BruteForceCheck{
+            .property = std::format("PSD spike {}, weight", rank + 1),
+            .units = "",
+            .exact = haveExact ? exactSpike.weight : 0.0,
+            .bruteForce = haveBrute ? bruteFamily.weight : 0.0,
+            .tolerance = weightTol,
+            .basis = haveExact && haveBrute ? "four standard errors of the void-point sample, and 1e-4"
+                                            : nothingToCompare,
+            .applicable = haveExact && haveBrute});
+      }
+
+      // The families among those spikes that the exact curve has no spike for. Not judged: the exact search
+      // finds a spike by the volume lost across a step being more than the slope accounts for, and a spike
+      // holding a thousandth of the void where the curve is steep can stay under that.
+      for (std::size_t f = 0; f < families.size(); ++f)
+      {
+        if (matched[f] || nExact == 0 || families[f].diameter <= narrowestCompared) continue;
+        this->checks.push_back(BruteForceCheck{
+            .property = "PSD spike the exact curve does not list",
+            .units = "Å",
+            .exact = 0.0,
+            .bruteForce = families[f].diameter,
+            .basis = std::format("brute force {:.6f} Å holding {:.6f} ± {:.6f}, {} centre(s) (reported, not "
+                                 "judged: the exact search can leave a light spike in the continuous part)",
+                                 families[f].diameter, families[f].weight, families[f].weightError,
+                                 families[f].centres.size()),
+            .applicable = false});
+      }
+    }
   }
 
-  // ---- the surface area and its decomposition, against the exact sweep ------------------------------
+  // The classifier of the void probe, the structure inflated by it and that structure's voxels serve the three
+  // phases below alike: built once here instead of once per phase.
+  ApolloniusAccessibility voidClassifier =
+      ApolloniusAccessibility::create(framework.unitCell, fractionalPositions, bareRadii, voidProbeRadius);
+  BruteForceStructure voidInflated = structureWith(framework, inflatedBy(bareRadii, voidProbeRadius));
+  BruteForceVoxels voidVoxels = BruteForceVoxels::build(voidInflated, settings.spacing);
+
+  // ---- the accessible surface area, against the exact sweep -----------------------------------------
+  // Geometry and total area use the surface probe (nitrogen). Reachable vs sealed is labeled by the
+  // void probe (helium): N₂ area of walls that He can reach from outside. The exact walk already
+  // supports that split via a smaller-probe reference network; brute force samples the N₂ surface
+  // and steps into the He flood.
   {
-    ApolloniusAccessibility classifier = ApolloniusAccessibility::create(
+    ApolloniusAccessibility surfaceClassifier = ApolloniusAccessibility::create(
         framework.unitCell, fractionalPositions, bareRadii, surfaceProbeRadius);
 
-    BoundaryComponents components = boundaryComponents(classifier.accessibility);
-    std::vector<ComponentVerdict> verdicts = boundaryComponentVerdicts(classifier.accessibility, components);
-    MeasuredPatches measured =
-        exactAccessibleSurfaceAreaByComponent(classifier.accessibility, components, verdicts, panels);
+    BoundaryComponents components = boundaryComponents(surfaceClassifier.accessibility);
+    std::vector<ComponentVerdict> verdicts =
+        boundaryComponentVerdicts(surfaceClassifier.accessibility, components, &voidClassifier.accessibility);
+    MeasuredPatches measured = exactAccessibleSurfaceAreaByComponent(
+        surfaceClassifier.accessibility, components, verdicts, panels, SurfaceMoments::volume,
+        SurfaceSidePolicy::network);
 
-    BruteForceStructure bare = structureWith(framework, bareRadii);
-    BruteForceStructure inflated = structureWith(framework, inflatedBy(bareRadii, surfaceProbeRadius));
-    BruteForceVoxels voxels = BruteForceVoxels::build(inflated, settings.spacing);
+    BruteForceStructure surfaceInflated =
+        structureWith(framework, inflatedBy(bareRadii, surfaceProbeRadius));
 
-    this->surfaceNecksProved = voxels.necksProved;
-    this->surfaceNecksTried = voxels.necksTried;
+    this->surfaceNecksProved = voidVoxels.necksProved;
+    this->surfaceNecksTried = voidVoxels.necksTried;
 
-    this->surfaceArea = BruteForceSurfaceArea::compute(inflated, voxels, settings.samplesPerAtom,
-                                                       !settings.skipSolventExcluded);
+    this->surfaceArea =
+        BruteForceSurfaceArea::compute(surfaceInflated, voidVoxels, settings.samplesPerAtom, false);
 
     // Four standard errors is a one-in-sixteen-thousand coincidence, which is the point at which a
     // disagreement is worth looking at rather than worth repeating with more points.
@@ -220,10 +369,25 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
                         .bruteForce = this->surfaceArea.inaccessibleArea,
                         .tolerance = areaTolerance + splitSlack,
                         .basis = "the same"});
+  }
+
+  // ---- the solvent-excluded surface and the blocking spheres (void probe) ---------------------------
+  {
+
+    BoundaryComponents components = boundaryComponents(voidClassifier.accessibility);
+    std::vector<ComponentVerdict> verdicts = boundaryComponentVerdicts(voidClassifier.accessibility, components);
+    MeasuredPatches measured =
+        exactAccessibleSurfaceAreaByComponent(voidClassifier.accessibility, components, verdicts, panels);
+
+    BruteForceStructure bare = structureWith(framework, bareRadii);
 
     if (!settings.skipSolventExcluded)
     {
-      SolventExcludedGeometry excluded = solventExcludedGeometry(classifier.accessibility, surfaceProbeRadius,
+      // The accessible-surface sample is needed only to seed the burial cloud for the excluded patches.
+      BruteForceSurfaceArea surfaceForExcluded =
+          BruteForceSurfaceArea::compute(voidInflated, voidVoxels, settings.samplesPerAtom, true);
+
+      SolventExcludedGeometry excluded = solventExcludedGeometry(voidClassifier.accessibility, voidProbeRadius,
                                                                  components, verdicts, measured, panels);
 
       this->exactVertices = excluded.diagnostics.numberOfVertices;
@@ -233,7 +397,7 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
       this->exactDiscardedCorners = excluded.diagnostics.discardedCorners;
 
       this->solventExcluded =
-          BruteForceSolventExcluded::compute(bare, inflated, this->surfaceArea, surfaceProbeRadius,
+          BruteForceSolventExcluded::compute(bare, voidInflated, surfaceForExcluded, voidProbeRadius,
                                              settings.samplesPerAtom, settings.creaseSteps,
                                              settings.cornerSamples);
 
@@ -244,7 +408,7 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
                           .bruteForce = this->solventExcluded.convexArea,
                           .tolerance = 4.0 * this->solventExcluded.convexAreaError,
                           .basis = "four standard errors; the same directions as the surface area, weighted "
-                                   "by the atom's own radius instead of the inflated one"});
+                                   "by the atom's own radius instead of the voidInflated one"});
 
       // The saddle sweep is a quadrature rather than a sample, so what limits it is the step in the two
       // angles rather than a count of points, and its error falls off as the square of the step.
@@ -280,23 +444,23 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
 
     // ---- the blocking spheres, held against the flood ------------------------------------------------
     {
-      ExactVoidSplit split = exactVoidSplitByComponents(classifier.accessibility, volume, panels);
+      ExactVoidSplit split = exactVoidSplitByComponents(voidClassifier.accessibility, volume, panels);
 
-      this->blockingPockets = BruteForceBlockingPockets::compute(inflated, voxels);
+      this->blockingPockets = BruteForceBlockingPockets::compute(voidInflated, voidVoxels);
 
       // Reported and not judged. How many pieces the void falls into is the one thing a grid is entitled to
       // disagree about: a neck it cannot resolve splits one pocket into two, and a neck it can resolve but
-      // the classifier cannot joins two into one. What the spheres have to get right is not the count but
+      // the voidClassifier cannot joins two into one. What the spheres have to get right is not the count but
       // the cover, and that is the check below.
       this->checks.push_back(BruteForceCheck{
           .property = "Sealed pockets, how many",
           .units = "",
           .exact = static_cast<double>(split.numberOfPockets),
           .bruteForce = static_cast<double>(this->blockingPockets.pockets.size()),
-          .applicable = false,
           .basis = std::format("exact {}, brute force {} (reported, not judged: a grid may split a pocket "
                                "at a neck it cannot resolve)",
-                               split.numberOfPockets, this->blockingPockets.pockets.size())});
+                               split.numberOfPockets, this->blockingPockets.pockets.size()),
+          .applicable = false});
 
       std::string refused = measuredSpheresRefused(split);
       if (refused.empty())
@@ -310,7 +474,7 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
           asPairs.emplace_back(sphere.centerFractional, sphere.radius);
         }
 
-        this->blockingAudit = auditBlockingSpheres(inflated, voxels, asPairs);
+        this->blockingAudit = auditBlockingSpheres(voidInflated, voidVoxels, asPairs);
 
         // Not a comparison of two numbers but a property the spheres either have or do not: they must cover
         // every scrap of void a molecule cannot reach and none of the void it can. A sphere that fails the
@@ -321,7 +485,7 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
             .units = "Å³",
             .exact = 0.0,
             .bruteForce = this->blockingAudit.volumeLeftOpen,
-            .tolerance = 4.0 * voxels.voxelVolume,
+            .tolerance = 4.0 * voidVoxels.voxelVolume,
             .basis = "sealed void outside every sphere, which a simulation would insert into"});
 
         this->checks.push_back(BruteForceCheck{
@@ -329,7 +493,7 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
             .units = "Å³",
             .exact = 0.0,
             .bruteForce = this->blockingAudit.volumeCoveredUp,
-            .tolerance = 4.0 * voxels.voxelVolume,
+            .tolerance = 4.0 * voidVoxels.voxelVolume,
             .basis = "void in a channel that the spheres refuse, which a simulation would then never fill"});
       }
     }
@@ -337,15 +501,11 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
 
   // ---- the void fraction and its split, against the exact one ---------------------------------------
   {
-    ApolloniusAccessibility classifier =
-        ApolloniusAccessibility::create(framework.unitCell, fractionalPositions, bareRadii, voidProbeRadius);
 
-    ExactVoidSplit split = exactVoidSplitByComponents(classifier.accessibility, volume, panels);
+    ExactVoidSplit split = exactVoidSplitByComponents(voidClassifier.accessibility, volume, panels);
 
-    BruteForceStructure inflated = structureWith(framework, inflatedBy(bareRadii, voidProbeRadius));
-    BruteForceVoxels voxels = BruteForceVoxels::build(inflated, settings.spacing);
 
-    this->poreVolume = BruteForcePoreVolume::compute(inflated, voxels, settings.volumePoints);
+    this->poreVolume = BruteForcePoreVolume::compute(voidInflated, voidVoxels, settings.volumePoints);
 
     double volumeTolerance = 4.0 * this->poreVolume.voidFractionError * volume;
 
@@ -392,14 +552,18 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
   std::print(report, "# Every number on the left is what the exact geometry says. Every number on the right\n");
   std::print(report, "# was worked out again from the atom positions and radii alone, on a grid and with a\n");
   std::print(report, "# great many random points, by code that shares no diagram, no network and no pore\n");
-  std::print(report, "# classifier with the left-hand side. The allowance under each pair is what the\n");
+  std::print(report, "# voidClassifier with the left-hand side. The allowance under each pair is what the\n");
   std::print(report, "# right-hand side can resolve, not what the left-hand side is hoped to be worth.\n");
   std::print(report, "#\n");
   std::print(report, "# Crystal: {}\n", framework.name);
   std::print(report, "# Atoms in the unit cell: {}\n", framework.atoms.size());
   std::print(report, "# Cell volume: {} [Å³]\n", volume);
-  std::print(report, "# Probe for the surface, the excluded surface and the blocking spheres: {}, radius {} [Å]\n",
-             surfaceProbe, surfaceProbeRadius);
+  std::print(report, "# Probe for the surface area (geometry and total): {}, radius {} [Å]\n", surfaceProbe,
+             surfaceProbeRadius);
+  std::print(report, "# Probe that labels reachable vs sealed surface: {}, radius {} [Å]\n", voidProbe,
+             voidProbeRadius);
+  std::print(report, "# Probe for the excluded surface and the blocking spheres: {}, radius {} [Å]\n", voidProbe,
+             voidProbeRadius);
   std::print(report, "# Probe for the void: {}, radius {} [Å]\n", voidProbe, voidProbeRadius);
   std::print(report, "# Grid the void is flooded on: about {} Å between voxel centres\n", settings.spacing);
   std::print(report, "# Directions per atom: {}\n", settings.samplesPerAtom);
@@ -415,11 +579,11 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
   for (const BruteForceCheck &check : this->checks) writeCheck(report, check);
 
   std::print(report, "\n# What the brute force found on its own\n");
-  std::print(report, "Void voxels flooded into {} channel(s) and {} pocket(s)\n", this->poreVolume.numberOfChannels,
+  std::print(report, "Void voidVoxels flooded into {} channel(s) and {} pocket(s)\n", this->poreVolume.numberOfChannels,
              this->poreVolume.numberOfPockets);
   std::print(report, "Void fraction from the points: {} ± {}\n", this->poreVolume.voidFraction,
              this->poreVolume.voidFractionError);
-  std::print(report, "Void fraction from the voxels: {}\n", this->poreVolume.voidFractionFromVoxels);
+  std::print(report, "Void fraction from the voidVoxels: {}\n", this->poreVolume.voidFractionFromVoxels);
   std::print(report,
              "Necks too narrow for the grid to see, proved passable by a straight line: {} of {} tried on "
              "the void grid, {} of {} on the probe's\n",
@@ -431,6 +595,23 @@ void BruteForceValidation::run(const PairInteractions &interactions, const Cryst
              this->surfaceArea.totalArea);
   std::print(report, "Widest path runs away in {} direction(s)\n", this->diameters.dimensionality);
   std::print(report, "The walk uphill improved on the best voxel by {} Å\n", this->diameters.walkGainedForDi);
+
+  if (!this->poreSpikes.families.empty() || this->poreSpikes.numberOfMaxima > 0)
+  {
+    std::print(report,
+               "Clearance maxima for PSD spikes: {} distinct peaks in {} diameter families; "
+               "Monte Carlo void volume {} Å³\n",
+               this->poreSpikes.numberOfMaxima, this->poreSpikes.numberOfFamilies, this->poreSpikes.voidVolume);
+    for (std::size_t i = 0; i < this->poreSpikes.families.size(); ++i)
+    {
+      const auto &family = this->poreSpikes.families[i];
+      std::print(report,
+                 "  spike family {}: diameter {} Å, {} centre(s), weight {} ± {} of the void with the sealed "
+                 "pockets filled\n",
+                 i + 1,
+                 family.diameter, family.centres.size(), family.weight, family.weightError);
+    }
+  }
 
   if (!settings.skipSolventExcluded)
   {

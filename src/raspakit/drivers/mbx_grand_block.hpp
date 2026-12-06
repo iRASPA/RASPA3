@@ -18,13 +18,12 @@ std::size_t configuredGrandBlockLength(const System& system)
   return system.mbxCBMCBlockLength ? *system.mbxCBMCBlockLength : readStepCount("RASPA_MBX_CBMC_BLOCK");
 }
 
-#ifdef BUILD_MBX
 void validateGrandBlock(const std::vector<System>& systems)
 {
   if (systems.size() != 1) throw std::invalid_argument("MBX CBMC blocks require one box");
   const auto& s = systems.front();
-  if (!s.useMBX || s.components.size() != 1 || !s.components[0].rigid ||
-      !s.framework || !s.framework->rigid || s.framework->mixed ||
+  if (!s.usesMBX() || s.components.size() != 1 || !s.components[0].rigid ||
+      !s.framework || s.framework->hasMobileAtoms() ||
       s.numberOfFractionalMoleculesPerComponent.at(0) != 0 || s.tmmc.doTMMC || s.tmmc.joint)
     throw std::invalid_argument("MBX CBMC blocks require one rigid guest species, a fixed framework, and ordinary integer-molecule MC");
   const auto& probabilities = s.components[0].mc_moves_probabilities.probabilities;
@@ -37,10 +36,9 @@ void validateGrandBlock(const std::vector<System>& systems)
   }
 }
 
-double mbxStateEnergy(const System& s, std::span<double> terms = {})
+double mbxStateEnergy(const System& s, std::array<double, 7>* terms = nullptr)
 {
-  return Interactions::computeMBXEnergySystem(s, s.components, s.simulationBox, s.framework, s.spanOfFrameworkAtoms(),
-                                               s.spanOfMoleculeAtoms(), terms).mbxEnergy;
+  return s.mbxEnergy(0, {}, {}, terms);
 }
 
 std::uint64_t blockPositionHash(const System& s)
@@ -61,11 +59,11 @@ class BlockSurrogateScope
   BlockSurrogateScope(System& s) : system(s), logEnabled(s.writeEnergyLog)
   {
     system.writeEnergyLog = false;  // Inner states are samples of the surrogate only.
-    Interactions::setMBXBlockSurrogate(true);
+    system.mbxBlockSurrogate = true;
   }
   ~BlockSurrogateScope()
   {
-    Interactions::setMBXBlockSurrogate(false);
+    system.mbxBlockSurrogate = false;
     system.writeEnergyLog = logEnabled;
   }
   BlockSurrogateScope(const BlockSurrogateScope&) = delete;
@@ -81,6 +79,8 @@ void exchangeGrandBlockState(System& s, MBXGrandBlockClock::PhysicalState& saved
   std::apply([&](auto&... live) {
     std::apply([&](auto&... fields) { (std::swap(live, fields), ...); }, saved);
   }, grandBlockState(s));
+  // The cell list caches indices and positions even for moves that preserve N.
+  s.invalidateCellList();
 }
 
 void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockClock& clock,
@@ -90,8 +90,14 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   const bool trace = std::getenv("RASPA_MBX_TRACE_BLOCKS") != nullptr;
   const auto oldN = s.numberOfMolecules();
   const auto oldHash = trace ? blockPositionHash(s) : 0;
-  const auto oldEnergy = s.runningEnergies;
   const bool continuing = clock.candidate.has_value();
+  if (!continuing && !clock.retainedInduction)
+  {
+    std::array<double, 7> retainedTerms{};
+    s.runningEnergies.mbxEnergy = mbxStateEnergy(s, &retainedTerms);
+    clock.retainedInduction = retainedTerms[6] / Units::EnergyToKCalPerMol;
+  }
+  const auto oldEnergy = s.runningEnergies;
   if (continuing)
     exchangeGrandBlockState(s, *clock.candidate);
   else
@@ -113,7 +119,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
       if (!continuing)
       {
         s.runningEnergies.mbxEnergy = mbxStateEnergy(s);
-        clock.oldInduction = oldEnergy.mbxEnergy - s.runningEnergies.mbxEnergy;
+        clock.oldInduction = *clock.retainedInduction;
       }
       for (std::size_t j = 0; j < steps; ++j)
       {
@@ -134,14 +140,14 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     candidateN = s.numberOfMolecules();
     if (trace) candidateHash = blockPositionHash(s);
     const double candidateSurrogate = s.runningEnergies.mbxEnergy;
-    const double candidateMBX = mbxStateEnergy(s, exactTerms);
+    const double candidateMBX = mbxStateEnergy(s, &exactTerms);
     candidateInduction = exactTerms[6] / Units::EnergyToKCalPerMol;
     const double error = (candidateMBX - candidateSurrogate) - candidateInduction;
     const double scale = std::max({1.0, std::abs(candidateSurrogate), std::abs(candidateMBX)});
-    if (!std::isfinite(error) || std::abs(error) > 1e-8 * scale)
+    if (!isFiniteDouble(error) || std::abs(error) > 1e-8 * scale)
       throw std::runtime_error(std::format("CBMC block surrogate/full endpoint energy mismatch: {}", error));
     logRatio = -s.beta * (candidateInduction - clock.oldInduction);
-    if (!std::isfinite(logRatio)) throw std::runtime_error("Nonfinite MBX block acceptance ratio");
+    if (!isFiniteDouble(logRatio)) throw std::runtime_error("Nonfinite MBX block acceptance ratio");
     uniform = random.uniform();
     accepted = std::log(uniform) < std::min(0.0, logRatio);
     if (accepted)
@@ -166,9 +172,9 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
                  clock.completed, clock.length, oldN, candidateN, s.numberOfMolecules(), clock.insertions, clock.deletions,
                  clock.oldInduction, candidateInduction, logRatio, uniform, accepted ? 1 : 0,
                  oldHash, candidateHash, blockPositionHash(s), s.runningEnergies.potentialEnergy());
+  clock.retainedInduction = accepted ? candidateInduction : clock.oldInduction;
   ++clock.completed;
   clock.candidate.reset();
   clock.length = clock.attempted = 0;
 }
-#endif
 }  // namespace

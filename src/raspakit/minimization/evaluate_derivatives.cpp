@@ -376,7 +376,7 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
       movable[global] = 1;
       if (const auto comBase = layout.atomRigidComDof(moleculeIndex, localAtom))
       {
-        const std::size_t orientationBase = *comBase + 3;
+        const std::size_t orientationBase = *layout.atomRigidOrientationDof(moleculeIndex, localAtom);
         const Minimization::RigidAtomDerivatives& derivatives = rigidCache.atom(moleculeIndex, localAtom);
         sites[global] = PolarizationSiteDof{.hasDof = true,
                                             .rigid = true,
@@ -392,11 +392,11 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
     }
   }
 
-  // Cell-strain derivatives are needed only when a Hessian with active cell degrees of freedom is
-  // requested (variable-cell minimization / elastic constants).
+  // Cell-strain derivatives are needed whenever cell degrees of freedom are active and their gradient or a
+  // Hessian is requested (variable-cell minimization / elastic constants).
   const bool wantStrain = layout.numberOfCellDofs() > 0 &&
-                          (capabilities.hessianPositionPosition || capabilities.hessianPositionStrain ||
-                           capabilities.hessianStrainStrain);
+                          (capabilities.gradient || capabilities.hessianPositionPosition ||
+                           capabilities.hessianPositionStrain || capabilities.hessianStrainStrain);
   const CellMinimizationLayout cellLayout =
       wantStrain ? makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType)
                  : CellMinimizationLayout{};
@@ -416,6 +416,16 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
   for (std::size_t atom = 0; atom < numberOfMoleculeAtoms; ++atom)
   {
     moleculeDynamics[atom].gradient += derivatives.gradient[numberOfFrameworkAtoms + atom];
+  }
+
+  // The cell-DOF gradient (polarization stress) is added on top of the value already assembled from
+  // strainGradient(), also when no Hessian is requested.
+  if (wantStrain && capabilities.gradient && !results.gradient.empty())
+  {
+    for (std::size_t a = 0; a < derivatives.numberOfStrainBases; ++a)
+    {
+      results.gradient[*layout.cellDof(a)] += derivatives.cellGradient[a];
+    }
   }
 
   if (!(capabilities.hessianPositionPosition || capabilities.hessianPositionStrain ||
@@ -441,14 +451,16 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
     }
   }
 
-  // Gradient-curvature term: rigid orientation blocks pick up Sum_i grad_i . ddVec_i (k-independent, on-site).
+  // Gradient-curvature term: rigid orientation blocks (whole rigid molecules and rigid groups of semi-flexible
+  // molecules) pick up Sum_i grad_i . ddVec_i (k-independent, on-site).
   for (std::size_t moleculeIndex = 0; moleculeIndex < system.moleculeData.size(); ++moleculeIndex)
   {
     const Molecule& molecule = system.moleculeData[moleculeIndex];
-    if (!system.components[molecule.componentId].rigid) continue;
-    const std::size_t orientationBase = *layout.rigidMoleculeDof(moleculeIndex, RigidDof::OriX);
     for (std::size_t localAtom = 0; localAtom < molecule.numberOfAtoms; ++localAtom)
     {
+      const std::optional<std::size_t> orientation = layout.atomRigidOrientationDof(moleculeIndex, localAtom);
+      if (!orientation.has_value()) continue;
+      const std::size_t orientationBase = *orientation;
       const std::size_t global = numberOfFrameworkAtoms + molecule.atomIndex + localAtom;
       const double3 gradient = derivatives.gradient[global];
       const Minimization::RigidAtomDerivatives& rigidDerivatives = rigidCache.atom(moleculeIndex, localAtom);
@@ -467,9 +479,8 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
     }
   }
 
-  // Cell-strain contributions (variable-cell minimization / elastic constants). The cell-DOF gradient
-  // (polarization stress) is added on top of the value already assembled from strainGradient(); the
-  // strain-strain block is scattered directly onto the cell degrees of freedom.
+  // Cell-strain contributions (variable-cell minimization / elastic constants); the strain-strain block is
+  // scattered directly onto the cell degrees of freedom.
   //
   // The position-strain block d^2U/dq ds_a = Sum_j J_j(q) . G_j^a + Sum_j grad_j . d^2 y_j/dq ds_a splits
   // into the projected *pure* force change G_j^a (returned in `positionStrain`, projected here exactly like
@@ -480,13 +491,6 @@ void addPolarizationDerivatives(System& system, const MinimizationDofLayout& lay
   if (wantStrain)
   {
     const std::size_t numberOfStrainBases = derivatives.numberOfStrainBases;
-    if (capabilities.gradient && !results.gradient.empty())
-    {
-      for (std::size_t a = 0; a < numberOfStrainBases; ++a)
-      {
-        results.gradient[*layout.cellDof(a)] += derivatives.cellGradient[a];
-      }
-    }
 
     for (std::size_t global = 0; global < numberOfAtoms; ++global)
     {
@@ -548,10 +552,9 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
     results.hessian.resize(layout.numDofs(), nStrain);
   }
 
-  if (capabilities.hessianPositionPosition || capabilities.hessianPositionStrain || capabilities.hessianStrainStrain)
-  {
-    results.hessian.zero();
-  }
+  // The interaction routines below always accumulate into the Hessian container (it also carries the strain
+  // gradient used for the cell-DOF gradient), so it is cleared whether or not a Hessian was requested.
+  results.hessian.zero();
 
   if (!results.gradient.empty())
   {
@@ -590,11 +593,13 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
     results.energy += torsionEnergy.torsion + torsionEnergy.improperTorsion;
 
     RunningEnergy intraVDWEnergy = Interactions::computeIntraMolecularVanDerWaalsHessian(
-        system.moleculeData, moleculeAtomPositions, system.components, layout, results.hessian, moleculeDynamics);
+        system.forceField, system.simulationBox, system.moleculeData, moleculeAtomPositions, system.components, layout,
+        results.hessian, moleculeDynamics);
     results.energy += intraVDWEnergy.intraVDW;
 
     RunningEnergy intraCoulombEnergy = Interactions::computeIntraMolecularCoulombHessian(
-        system.moleculeData, moleculeAtomPositions, system.components, layout, results.hessian, moleculeDynamics);
+        system.forceField, system.simulationBox, system.moleculeData, moleculeAtomPositions, system.components, layout,
+        results.hessian, moleculeDynamics);
     results.energy += intraCoulombEnergy.intraCoul;
 
     RunningEnergy bondBondEnergy = Interactions::computeIntraMolecularBondBondHessian(
@@ -617,6 +622,10 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
         system.moleculeData, moleculeAtomPositions, system.components, layout, results.hessian, moleculeDynamics);
     results.energy += bendTorsionEnergy.bendTorsion;
 
+    RunningEnergy cmapEnergy = Interactions::computeIntraMolecularCMAPHessian(
+        system.moleculeData, moleculeAtomPositions, system.components, layout, results.hessian, moleculeDynamics);
+    results.energy += cmapEnergy.cmap;
+
     RunningEnergy inversionBendEnergy = Interactions::computeIntraMolecularInversionBendHessian(
         system.moleculeData, moleculeAtomPositions, system.components, layout, results.hessian, moleculeDynamics);
     results.energy += inversionBendEnergy.inversionBend;
@@ -633,7 +642,8 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
       results.energy += frameworkIntraEnergy.potentialEnergy();
     }
 
-    if (capabilities.hessianPositionPosition || capabilities.hessianPositionStrain || capabilities.hessianStrainStrain)
+    // Non-bonded (intermolecular, framework-molecule, tail, Ewald) and pressure-volume terms are part of the
+    // energy and gradient, so they are evaluated for every requested capability, not only when a Hessian is wanted.
     {
       RunningEnergy interEnergy = Interactions::computeInterMolecularHessian(
           system.forceField, system.simulationBox, system.moleculeData, system.components, moleculeAtomPositions,
@@ -650,19 +660,34 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
       {
         throw std::invalid_argument("evaluateDerivatives: cell layout does not match minimization DOFs");
       }
-      if (layout.numberOfCellDofs() != 0)
+      // Energy-only calls leave the gradient span empty. Cell-DOF gradient writes require a full
+      // gradient buffer; a Hessian with cell degrees of freedom still needs the position gradient
+      // for the affine blocks, which is assembled into a temporary when the gradient was not requested.
+      const bool haveGradient = capabilities.gradient && results.gradient.size() == layout.numDofs();
+      if (layout.numberOfCellDofs() != 0 && capabilities.gradient && !haveGradient)
       {
-        if (!capabilities.gradient || results.gradient.size() != layout.numDofs())
+        throw std::invalid_argument("evaluateDerivatives: variable-cell derivatives require the full gradient");
+      }
+      const bool wantCellHessian = capabilities.hessianPositionPosition || capabilities.hessianPositionStrain ||
+                                   capabilities.hessianStrainStrain;
+      if (layout.numberOfCellDofs() != 0 && (haveGradient || wantCellHessian))
+      {
+        std::vector<double> temporaryGradient;
+        std::span<double> gradient = results.gradient;
+        if (!haveGradient)
         {
-          throw std::invalid_argument("evaluateDerivatives: variable-cell derivatives require the full gradient");
+          temporaryGradient.assign(layout.numDofs(), 0.0);
+          gradient = temporaryGradient;
         }
-        assemblePositionGradient(system, layout, moleculeAtomPositions, moleculeDynamics, frameworkDynamics,
-                                 results.gradient);
-        addAffineCellDerivatives(system, layout, cellLayout, results.gradient, results.hessian);
-        for (std::size_t a = 0; a < cellLayout.size(); ++a)
+        assemblePositionGradient(system, layout, moleculeAtomPositions, moleculeDynamics, frameworkDynamics, gradient);
+        addAffineCellDerivatives(system, layout, cellLayout, gradient, results.hessian);
+        if (haveGradient)
         {
-          results.gradient[*layout.cellDof(a)] =
-              matrixContraction(results.hessian.strainGradient(), cellLayout.bases[a]);
+          for (std::size_t a = 0; a < cellLayout.size(); ++a)
+          {
+            results.gradient[*layout.cellDof(a)] =
+                matrixContraction(results.hessian.strainGradient(), cellLayout.bases[a]);
+          }
         }
       }
 
@@ -675,7 +700,10 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
       for (std::size_t a = 0; a < cellLayout.size(); ++a)
       {
         const double traceA = cellLayout.bases[a].trace();
-        results.gradient[*layout.cellDof(a)] -= tailEnergy * traceA;
+        if (haveGradient)
+        {
+          results.gradient[*layout.cellDof(a)] -= tailEnergy * traceA;
+        }
         for (std::size_t b = 0; b < cellLayout.size(); ++b)
         {
           results.hessian.add(*layout.cellDof(a), *layout.cellDof(b),
@@ -694,7 +722,10 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
         const double3x3 ewaldStrainGradient = results.hessian.strainGradient() - strainBeforeEwald;
         for (std::size_t a = 0; a < cellLayout.size(); ++a)
         {
-          results.gradient[*layout.cellDof(a)] += matrixContraction(ewaldStrainGradient, cellLayout.bases[a]);
+          if (haveGradient)
+          {
+            results.gradient[*layout.cellDof(a)] += matrixContraction(ewaldStrainGradient, cellLayout.bases[a]);
+          }
         }
 
         const double pressureVolume = system.pressure * system.simulationBox.volume;
@@ -702,7 +733,10 @@ void evaluateDerivatives(System& system, const MinimizationDofLayout& layout, De
         for (std::size_t a = 0; a < cellLayout.size(); ++a)
         {
           const double traceA = cellLayout.bases[a].trace();
-          results.gradient[*layout.cellDof(a)] += pressureVolume * traceA;
+          if (haveGradient)
+          {
+            results.gradient[*layout.cellDof(a)] += pressureVolume * traceA;
+          }
           for (std::size_t b = 0; b < cellLayout.size(); ++b)
           {
             results.hessian.add(*layout.cellDof(a), *layout.cellDof(b),

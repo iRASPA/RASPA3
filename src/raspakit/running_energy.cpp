@@ -16,7 +16,7 @@ std::string RunningEnergy::printMC() const
   double conv = Units::EnergyToKelvin;
   std::print(stream, "Total potential energy{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * potentialEnergy(), Units::displayedUnitOfEnergyString);
-  std::print(stream, "-------------------------------------------------------------------------------\n");
+  std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
   std::print(stream, "    external field VDW{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * externalFieldVDW, Units::displayedUnitOfEnergyString);
   std::print(stream, "    external field Real{}      {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -83,10 +83,10 @@ std::string RunningEnergy::printMC() const
     std::print(stream, "    intra bond-bend{}          {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
                conv * bondBend, Units::displayedUnitOfEnergyString);
   }
-  if (std::fabs(bondBend) > 1e-10)
+  if (std::fabs(bondTorsion) > 1e-10)
   {
     std::print(stream, "    intra bond-torsion{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
-               conv * bondBend, Units::displayedUnitOfEnergyString);
+               conv * bondTorsion, Units::displayedUnitOfEnergyString);
   }
   if (std::fabs(bendBend) > 1e-10)
   {
@@ -98,6 +98,11 @@ std::string RunningEnergy::printMC() const
     std::print(stream, "    intra bend-torsion{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
                conv * bendTorsion, Units::displayedUnitOfEnergyString);
   }
+  if (std::fabs(cmap) > 1e-10)
+  {
+    std::print(stream, "    intra CMAP{}               {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * cmap, Units::displayedUnitOfEnergyString);
+  }
   if (std::fabs(intraVDW) > 1e-10)
   {
     std::print(stream, "    intra VDW{}                {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -108,7 +113,15 @@ std::string RunningEnergy::printMC() const
     std::print(stream, "    intra Coulombic{}          {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
                conv * intraCoul, Units::displayedUnitOfEnergyString);
   }
+  if (std::fabs(crossLink) > 1e-10)
+  {
+    std::print(stream, "    cross-link{}               {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * crossLink, Units::displayedUnitOfEnergyString);
+  }
 
+  if (mbxEnergy != 0.0)
+    std::print(stream, "    MBX{}                      {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * mbxEnergy, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -117,8 +130,6 @@ std::string RunningEnergy::printMC() const
              conv * totalDudlambdaCharge(), Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda Ewald{}         {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * totalDudlambdaEwald(), Units::displayedUnitOfEnergyString);
-  std::print(stream, "    MBX energy{}               {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
-             conv * mbxEnergy, Units::displayedUnitOfEnergyString);
   std::print(stream, "\n");
 
   return stream.str();
@@ -134,7 +145,7 @@ std::string RunningEnergy::printMCDiff(RunningEnergy &other) const
   std::print(stream, "Energy statistics             |  Energy [{}]   | Recomputed [{}]|  Drift [{}]    |\n",
              Units::displayedUnitOfEnergyString, Units::displayedUnitOfEnergyString,
              Units::displayedUnitOfEnergyString);
-  std::print(stream, "===============================================================================\n");
+  std::print(stream, "========================================================================================================================\n");
   std::print(stream, "Total potential energy{}     | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
              Units::displayedUnitOfEnergyConversionString, conv * potentialEnergy(), conv * other.potentialEnergy(),
              conv * drift.potentialEnergy());
@@ -200,12 +211,21 @@ std::string RunningEnergy::printMCDiff(RunningEnergy &other) const
   std::print(stream, "    bend-torsion{}           | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
              Units::displayedUnitOfEnergyConversionString, conv * bendTorsion, conv * other.bendTorsion,
              conv * drift.bendTorsion);
+  std::print(stream, "    CMAP{}                   | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+             Units::displayedUnitOfEnergyConversionString, conv * cmap, conv * other.cmap, conv * drift.cmap);
   std::print(stream, "    intra VDW{}              | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
              Units::displayedUnitOfEnergyConversionString, conv * intraVDW, conv * other.intraVDW,
              conv * drift.intraVDW);
   std::print(stream, "    intra Coulombic{}        | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
              Units::displayedUnitOfEnergyConversionString, conv * intraCoul, conv * other.intraCoul,
              conv * drift.intraCoul);
+  std::print(stream, "    cross-link{}             | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+             Units::displayedUnitOfEnergyConversionString, conv * crossLink, conv * other.crossLink,
+             conv * drift.crossLink);
+  if (mbxEnergy != 0.0 || other.mbxEnergy != 0.0)
+    std::print(stream, "    MBX{}                    | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+               Units::displayedUnitOfEnergyConversionString, conv * mbxEnergy, conv * other.mbxEnergy,
+               conv * drift.mbxEnergy);
   std::print(stream, "    polarization{}           | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
              Units::displayedUnitOfEnergyConversionString, conv * polarization, conv * other.polarization,
              conv * drift.polarization);
@@ -218,10 +238,41 @@ std::string RunningEnergy::printMCDiff(RunningEnergy &other) const
   std::print(stream, "    dU/dlambda Ewald{}       | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
              Units::displayedUnitOfEnergyConversionString, conv * totalDudlambdaEwald(), conv * other.totalDudlambdaEwald(),
              conv * drift.totalDudlambdaEwald());
-  std::print(stream, "    MBX energy{}              | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
-             Units::displayedUnitOfEnergyConversionString, conv * mbxEnergy, conv * other.mbxEnergy,
-             conv * drift.mbxEnergy);
-  std::print(stream, "-------------------------------------------------------------------------------\n");
+  std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
+
+  return stream.str();
+}
+
+// The potential-energy table of 'printMCDiff' followed by the kinetic, thermostat and thermobarostat rows and the
+// conserved energy (declared but never defined before).
+std::string RunningEnergy::printMDDiff(RunningEnergy& other) const
+{
+  std::ostringstream stream;
+  RunningEnergy drift = *this - other;
+  double conv = Units::EnergyToKelvin;
+
+  std::print(stream, "{}", printMCDiff(other));
+  std::print(stream, "Total kinetic energy{}       | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+             Units::displayedUnitOfEnergyConversionString, conv * kineticEnergy(), conv * other.kineticEnergy(),
+             conv * drift.kineticEnergy());
+  std::print(stream, "    translational{}          | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+             Units::displayedUnitOfEnergyConversionString, conv * translationalKineticEnergy,
+             conv * other.translationalKineticEnergy, conv * drift.translationalKineticEnergy);
+  std::print(stream, "    rotational{}             | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+             Units::displayedUnitOfEnergyConversionString, conv * rotationalKineticEnergy,
+             conv * other.rotationalKineticEnergy, conv * drift.rotationalKineticEnergy);
+  std::print(stream, "Baro/thermostat energy{}     | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+             Units::displayedUnitOfEnergyConversionString, conv * NoseHooverEnergy, conv * other.NoseHooverEnergy,
+             conv * drift.NoseHooverEnergy);
+  std::print(stream, "Thermobarostat enthalpy{}    | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+             Units::displayedUnitOfEnergyConversionString, conv * thermobarostatEnergy,
+             conv * other.thermobarostatEnergy, conv * drift.thermobarostatEnergy);
+  std::print(stream, "Conserved energy{}           | {: 10.6e} | {: 10.6e} | {: 10.6e} |\n",
+             Units::displayedUnitOfEnergyConversionString, conv * conservedEnergy(), conv * other.conservedEnergy(),
+             conv * drift.conservedEnergy());
+  std::print(stream,
+             "---------------------------------------------------------------------------------------------------------"
+             "---------------\n");
 
   return stream.str();
 }
@@ -277,10 +328,14 @@ std::string RunningEnergy::printMD() const
              conv * bendBend, Units::displayedUnitOfEnergyString);
   std::print(stream, "    bend-torsion{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * bendTorsion, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    CMAP{}                     {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+             conv * cmap, Units::displayedUnitOfEnergyString);
   std::print(stream, "    intra VDW{}                {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * intraVDW, Units::displayedUnitOfEnergyString);
   std::print(stream, "    intra Coulombic{}          {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * intraCoul, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    cross-link{}               {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+             conv * crossLink, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -289,8 +344,6 @@ std::string RunningEnergy::printMD() const
              conv * totalDudlambdaCharge(), Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda Ewald{}         {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * totalDudlambdaEwald(), Units::displayedUnitOfEnergyString);
-  std::print(stream, "    MBX energy{}               {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
-             conv * mbxEnergy, Units::displayedUnitOfEnergyString);
   std::print(stream, "\n");
   std::print(stream, "Total kinetic energy{}         {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * kineticEnergy(), Units::displayedUnitOfEnergyString);
@@ -302,6 +355,8 @@ std::string RunningEnergy::printMD() const
              conv * NoseHooverEnergy, Units::displayedUnitOfEnergyString);
   std::print(stream, "Thermobarostat enthalpy{}      {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * thermobarostatEnergy, Units::displayedUnitOfEnergyString);
+  std::print(stream, "Conserved energy{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+             conv * conservedEnergy(), Units::displayedUnitOfEnergyString);
   std::print(stream, "\n");
 
   return stream.str();
@@ -313,7 +368,7 @@ std::string RunningEnergy::printMC(const std::string &label) const
 
   double conv = Units::EnergyToKelvin;
   std::print(stream, "Energy status {}\n", label);
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "Total potential energy{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * potentialEnergy(), Units::displayedUnitOfEnergyString);
   std::print(stream, "    external field VDW{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -360,10 +415,17 @@ std::string RunningEnergy::printMC(const std::string &label) const
              conv * bendBend, Units::displayedUnitOfEnergyString);
   std::print(stream, "    bend-torsion{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * bendTorsion, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    CMAP{}                     {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+             conv * cmap, Units::displayedUnitOfEnergyString);
   std::print(stream, "    intra VDW{}                {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * intraVDW, Units::displayedUnitOfEnergyString);
   std::print(stream, "    intra Coulombic{}          {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * intraCoul, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    cross-link{}               {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+             conv * crossLink, Units::displayedUnitOfEnergyString);
+  if (mbxEnergy != 0.0)
+    std::print(stream, "    MBX{}                      {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * mbxEnergy, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -372,8 +434,6 @@ std::string RunningEnergy::printMC(const std::string &label) const
              conv * totalDudlambdaCharge(), Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda Ewald{}         {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * totalDudlambdaEwald(), Units::displayedUnitOfEnergyString);
-  std::print(stream, "    MBX energy{}               {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
-             conv * mbxEnergy, Units::displayedUnitOfEnergyString);
   std::print(stream, "\n");
 
   return stream.str();
@@ -385,7 +445,7 @@ std::string RunningEnergy::printMD(const std::string &label, double referenceEne
 
   double conv = Units::EnergyToKelvin;
   std::print(stream, "Energy status {}\n", label);
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "Conserved energy{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * conservedEnergy(), Units::displayedUnitOfEnergyString);
   std::print(stream, "Drift                          {: .6e} [-]\n\n",
@@ -436,20 +496,22 @@ std::string RunningEnergy::printMD(const std::string &label, double referenceEne
              conv * bendBend, Units::displayedUnitOfEnergyString);
   std::print(stream, "    bend-torsion{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * bendTorsion, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    CMAP{}                   {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+             conv * cmap, Units::displayedUnitOfEnergyString);
   std::print(stream, "    intra VDW{}              {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * intraVDW, Units::displayedUnitOfEnergyString);
   std::print(stream, "    intra Coulombic{}        {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * intraCoul, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    cross-link{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+             conv * crossLink, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}         {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * totalDudlambdaVDW(), Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda Real{}        {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * totalDudlambdaCharge(), Units::displayedUnitOfEnergyString);
-  std::print(stream, "    dU/dlambda Ewald{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+  std::print(stream, "    dU/dlambda Ewald{}       {: .6e} [{}]\n\n", Units::displayedUnitOfEnergyConversionString,
              conv * totalDudlambdaEwald(), Units::displayedUnitOfEnergyString);
-  std::print(stream, "    MBX energy{}             {: .6e} [{}]\n\n", Units::displayedUnitOfEnergyConversionString,
-             conv * mbxEnergy, Units::displayedUnitOfEnergyString);
   std::print(stream, "Total kinetic energy{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * kineticEnergy(), Units::displayedUnitOfEnergyString);
   std::print(stream, "    translation kinetic{}    {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -474,7 +536,7 @@ nlohmann::json RunningEnergy::jsonMC() const
   status["external field VDW [K]"] = conv * externalFieldVDW;
   status["external field Real [K]"] = conv * externalFieldCharge;
   status["framework-molecule VDW [K]"] = conv * frameworkMoleculeVDW;
-  status["framework-molecule Rea [K]"] = conv * frameworkMoleculeCharge;
+  status["framework-molecule Real [K]"] = conv * frameworkMoleculeCharge;
   status["molecule-molecule VDW [K]"] = conv * moleculeMoleculeVDW;
   status["molecule-molecule Real [K]"] = conv * moleculeMoleculeCharge;
   status["Van der Waals (Tail) [K]"] = conv * tail;
@@ -493,13 +555,15 @@ nlohmann::json RunningEnergy::jsonMC() const
   status["bondTorsion [K]"] = conv * bondTorsion;
   status["bendBend [K]"] = conv * bendBend;
   status["bendTorsion [K]"] = conv * bendTorsion;
+  status["cmap [K]"] = conv * cmap;
   status["intra VDW [K]"] = conv * intraVDW;
   status["intra Coulombic [K]"] = conv * intraCoul;
+  status["cross-link [K]"] = conv * crossLink;
+  status["MBX energy [K]"] = conv * mbxEnergy;
   status["polarization [K]"] = conv * polarization;
   status["dU/dlambda VDW [K]"] = conv * totalDudlambdaVDW();
   status["dU/dlambda Real [K]"] = conv * totalDudlambdaCharge();
   status["dU/dlambda Ewald [K]"] = conv * totalDudlambdaEwald();
-  status["MBX energy [K]"] = conv * mbxEnergy;
 
   return status;
 }
@@ -511,7 +575,9 @@ nlohmann::json RunningEnergy::jsonMD() const
   status["Total kinetic energy [K]"] = conv * kineticEnergy();
   status["translational [K]"] = conv * translationalKineticEnergy;
   status["rotational [K]"] = conv * rotationalKineticEnergy;
+  status["Baro/thermostat energy [K]"] = conv * NoseHooverEnergy;
   status["thermobarostat enthalpy [K]"] = conv * thermobarostatEnergy;
+  status["Conserved energy [K]"] = conv * conservedEnergy();
   return status;
 }
 
@@ -521,7 +587,7 @@ std::string RunningEnergy::repr() const
 
   double conv = Units::EnergyToKelvin;
   std::print(stream, "Energy status\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "Conserved energy{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * conservedEnergy(), Units::displayedUnitOfEnergyString);
   std::print(stream, "Total potential energy{}     {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -570,20 +636,22 @@ std::string RunningEnergy::repr() const
              conv * bendBend, Units::displayedUnitOfEnergyString);
   std::print(stream, "    bend-torsion{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * bendTorsion, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    CMAP{}                   {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+             conv * cmap, Units::displayedUnitOfEnergyString);
   std::print(stream, "    intra VDW{}              {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * intraVDW, Units::displayedUnitOfEnergyString);
   std::print(stream, "    intra Coulombic{}        {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * intraCoul, Units::displayedUnitOfEnergyString);
+  std::print(stream, "    cross-link{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+             conv * crossLink, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}         {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * totalDudlambdaVDW(), Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda Real{}        {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * totalDudlambdaCharge(), Units::displayedUnitOfEnergyString);
-  std::print(stream, "    dU/dlambda Ewald{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+  std::print(stream, "    dU/dlambda Ewald{}       {: .6e} [{}]\n\n", Units::displayedUnitOfEnergyConversionString,
              conv * totalDudlambdaEwald(), Units::displayedUnitOfEnergyString);
-  std::print(stream, "    MBX energy{}             {: .6e} [{}]\n\n", Units::displayedUnitOfEnergyConversionString,
-             conv * mbxEnergy, Units::displayedUnitOfEnergyString);
   std::print(stream, "Total kinetic energy{}       {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * kineticEnergy(), Units::displayedUnitOfEnergyString);
   std::print(stream, "    translation kinetic{}    {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
@@ -601,7 +669,8 @@ std::string RunningEnergy::repr() const
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const RunningEnergy &e)
 {
-  archive << e.versionNumber;
+  const std::uint64_t version = e.mbxEnergy != 0.0 ? e.versionNumber : 1;
+  archive << version;
 
   archive << e.externalFieldVDW;
   archive << e.frameworkMoleculeVDW;
@@ -626,6 +695,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Runnin
   archive << e.bendTorsion;
   archive << e.intraVDW;
   archive << e.intraCoul;
+  archive << e.crossLink;
   archive << e.tail;
   archive << e.polarization;
   archive << e.dudlambdaVDW;
@@ -635,7 +705,8 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Runnin
   archive << e.rotationalKineticEnergy;
   archive << e.NoseHooverEnergy;
   archive << e.thermobarostatEnergy;
-  archive << e.mbxEnergy;
+  archive << e.cmap;
+  if (version >= 2) archive << e.mbxEnergy;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -678,6 +749,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, RunningEnerg
   archive >> e.bendTorsion;
   archive >> e.intraVDW;
   archive >> e.intraCoul;
+  archive >> e.crossLink;
   archive >> e.tail;
   archive >> e.polarization;
   archive >> e.dudlambdaVDW;
@@ -687,14 +759,9 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, RunningEnerg
   archive >> e.rotationalKineticEnergy;
   archive >> e.NoseHooverEnergy;
   archive >> e.thermobarostatEnergy;
-  if (versionNumber >= 2)
-  {
-    archive >> e.mbxEnergy;
-  }
-  else
-  {
-    e.mbxEnergy = 0.0;
-  }
+  archive >> e.cmap;
+  e.mbxEnergy = 0.0;
+  if (versionNumber >= 2) archive >> e.mbxEnergy;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

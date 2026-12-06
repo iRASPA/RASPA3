@@ -1,38 +1,19 @@
-add_executable(unit_tests_mbx
-  mbx.cpp
-  component_validation.cpp
-  reporting.cpp
-  volume_integration.cpp
-  main.cpp)
-
-add_custom_command(TARGET unit_tests_mbx POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          "${CMAKE_CURRENT_SOURCE_DIR}/mbx.json"
-          "$<TARGET_FILE_DIR:unit_tests_mbx>/mbx.json"
-  COMMENT "Copying mbx.json next to unit_tests_mbx")
-
+add_executable(unit_tests_mbx energy.cpp)
 raspa_target_link_libraries(unit_tests_mbx)
-target_link_libraries(unit_tests_mbx PUBLIC
-                      raspakit_base
-                      GTest::gtest
-                      GTest::gtest_main
-                      GTest::gmock
-                      GTest::gmock_main)
+target_link_libraries(unit_tests_mbx PRIVATE raspakit GTest::gtest_main)
+target_compile_definitions(unit_tests_mbx PRIVATE
+  MBX_SETTINGS_FILE="${CMAKE_SOURCE_DIR}/examples/advanced/8_mbx_co2_in_mfi/mbx.json")
+gtest_add_tests(TARGET unit_tests_mbx)
 
-gtest_add_tests(
-  TARGET unit_tests_mbx
-  TEST_SUFFIX .noArgs
-  TEST_LIST noArgsTests
-  WORKING_DIRECTORY "$<TARGET_FILE_DIR:unit_tests_mbx>")
-
-set_tests_properties(${noArgsTests}
-  PROPERTIES
-    ENVIRONMENT "RASPA_MBX_TEST_JSON=$<TARGET_FILE_DIR:unit_tests_mbx>/mbx.json")
-
-if(BUILD_MAC_PACKAGE)
-  install(CODE "execute_process(COMMAND
-      codesign --force --options runtime --timestamp --sign \"Developer ID Application: David Dubbeldam (24U2ZRZ6SC)\"
-      \"tests/raspakit-tests/unit_tests_mbx\")" COMPONENT unit_tests)
+if(BUILD_APP)
+  add_test(NAME MBX.RestartRequiresMatchingModel
+    COMMAND ${CMAKE_COMMAND} -DRASPA=$<TARGET_FILE:raspa3>
+            -DFIXTURE=${CMAKE_SOURCE_DIR}/examples/advanced/8_mbx_co2_in_mfi
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/restart-model -P ${CMAKE_CURRENT_SOURCE_DIR}/restart.cmake)
 endif()
 
-install(TARGETS unit_tests_mbx DESTINATION share/raspa3/tests COMPONENT unit_tests)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME MBX.GrandBlockDetailedBalance
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/grand_block_balance.py")
+endif()

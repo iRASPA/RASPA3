@@ -153,6 +153,12 @@ GridPercolation sweepPercolation(uint3 gridSize, std::span<const float> openness
   const std::int32_t nx = static_cast<std::int32_t>(gridSize.x);
   const std::int32_t ny = static_cast<std::int32_t>(gridSize.y);
   const std::int32_t nz = static_cast<std::int32_t>(gridSize.z);
+  // a voxel is named by a 32-bit number throughout, and its strides are worked out in one
+  if (openness.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+  {
+    throw std::runtime_error(std::format("sweepPercolation: a grid of {} voxels is more than a 32-bit index can name ({})\n",
+                                         openness.size(), std::numeric_limits<std::int32_t>::max()));
+  }
   const std::size_t numberOfVoxels = openness.size();
   if (numberOfVoxels == 0) return result;
 
@@ -195,11 +201,39 @@ GridPercolation sweepPercolation(uint3 gridSize, std::span<const float> openness
 
   PeriodicUnionFind unionFind(order.size(), recordEscape);
 
+  // The regions that ran through at the threshold, by one point of each, and what is read off them once the
+  // level they closed at has been swept to the end. Closing happens at one neighbour of one point, but the level
+  // is shared by the rest of that point's neighbours and by every point of the same openness still to come, and
+  // all of them are reachable without passing anything less open than the threshold: a wider region joined at
+  // the threshold is on the path, a second direction closed at the threshold is a direction the pore system
+  // runs in at it, and a second region closing on itself at the threshold is as good a path as the first. So
+  // these are taken when the level is left, not when it was reached. Regions that never meet do not add up, so
+  // what is taken is the most any one of them has, which is also what no order of the points can change.
+  std::vector<std::int32_t> percolatingMembers;
+  bool thresholdSettled = false;
+  auto settleThreshold = [&]()
+  {
+    if (percolatingMembers.empty() || thresholdSettled) return;
+    thresholdSettled = true;
+    result.highestOpennessOnPath = result.percolationOpenness;  // every region on the path has at least this
+    for (const std::int32_t member : percolatingMembers)
+    {
+      int3 displacement(0, 0, 0);
+      const std::int32_t root = unionFind.find(member, displacement);
+      result.highestOpennessOnPath = std::max(result.highestOpennessOnPath,
+                                              static_cast<double>(unionFind.highestOpenness[static_cast<std::size_t>(root)]));
+      std::unordered_map<std::int32_t, std::vector<int3>>::iterator windings = unionFind.windings.find(root);
+      if (windings != unionFind.windings.end())
+        result.dimensionalityAtThreshold = std::max(result.dimensionalityAtThreshold, latticeVectorRank(windings->second));
+    }
+  };
+
   for (std::size_t i = 0; i < order.size(); ++i)
   {
     const std::int32_t voxel = order[i];
     const float here = openness[static_cast<std::size_t>(voxel)];
     const std::int32_t current = static_cast<std::int32_t>(i);
+    if (!percolatingMembers.empty() && static_cast<double>(here) < result.percolationOpenness) settleThreshold();
     unionFind.highestOpenness[i] = here;
     if (recordEscape)
     {
@@ -249,9 +283,15 @@ GridPercolation sweepPercolation(uint3 gridSize, std::span<const float> openness
         crossed.z = 1;
       }
 
+      // A neighbour switched on before this point, or this point itself. Along an axis the grid is one point
+      // thick, the step comes back to the point it left, one cell over: the point is its own neighbour across
+      // the face of the cell, and that is a way through the crystal as much as any other loop that returns a
+      // cell away. It falls to the case below of two points already in one region, where the cell crossed is
+      // the translation the region returns to itself by. Passed over, as a neighbour not yet switched on, it
+      // left a grid one point thick with nothing running through it that way, whatever was open.
       const std::size_t neighbourVoxel = static_cast<std::size_t>((nk * ny + nj) * nx + ni);
       const std::int32_t neighbour = label[neighbourVoxel];
-      if (neighbour < 0 || neighbour >= current) continue;
+      if (neighbour < 0 || neighbour > current) continue;
 
       int3 displacementHere(0, 0, 0);
       int3 displacementThere(0, 0, 0);
@@ -346,12 +386,11 @@ GridPercolation sweepPercolation(uint3 gridSize, std::span<const float> openness
       {
         result.percolates = true;
         result.percolationOpenness = static_cast<double>(here);
-        result.dimensionalityAtThreshold = rank;
-        result.highestOpennessOnPath =
-            static_cast<double>(unionFind.highestOpenness[static_cast<std::size_t>(root)]);
       }
+      if (rank >= 1 && !thresholdSettled) percolatingMembers.push_back(current);
     }
   }
+  settleThreshold();
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;
   result.seconds = elapsed.count();

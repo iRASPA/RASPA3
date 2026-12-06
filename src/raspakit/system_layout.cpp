@@ -11,6 +11,9 @@ import molecule;
 import component;
 import double3;
 import simd_quatd;
+import simulationbox;
+import mc_cell_list;
+import cbmc_grow_context;
 
 // System layout: spans, iterators, and molecule indexing over contiguous storage.
 
@@ -98,6 +101,103 @@ std::span<const Atom> System::spanOfMoleculeAtoms() const
                    atomData.end());
 }
 
+CBMC::GrowContext System::makeGrowContext(CBMC::CutOffMode mode) const
+{
+  return CBMC::GrowContext(hasExternalField, forceField, simulationBox, interpolationGrids,
+                           externalFieldInterpolationGrid, framework, spanOfFrameworkAtoms(), spanOfMoleculeAtoms(),
+                           beta, mode)
+      .withCellList(&cellList())
+      .withFrameworkCellList(&frameworkCellList());
+}
+
+CBMC::GrowContext System::makeGrowContext(std::span<const Atom> background, CBMC::CutOffMode mode) const
+{
+  return CBMC::GrowContext(hasExternalField, forceField, simulationBox, interpolationGrids,
+                           externalFieldInterpolationGrid, framework, spanOfFrameworkAtoms(), background, beta, mode)
+      .withFrameworkCellList(&frameworkCellList());
+}
+
+double System::cellListCutOff() const
+{
+  // The largest pair cut-off any molecule-molecule query uses (the dual cut-off inner value is smaller).
+  return std::max(forceField.cutOffMoleculeVDW, forceField.useCharge ? forceField.cutOffCoulomb : 0.0);
+}
+
+const MCCellList &System::cellList() const
+{
+  const std::span<const Atom> atoms = spanOfMoleculeAtoms();
+  const double cutOff = cellListCutOff();
+  if (!moleculeCellList.isCurrent(atoms, simulationBox, cutOff))
+  {
+    moleculeCellList.build(atoms, simulationBox, cutOff);
+  }
+  return moleculeCellList;
+}
+
+const MCCellList &System::rebuiltCellList() const
+{
+  moleculeCellList.invalidate();
+  return cellList();
+}
+
+void System::cellListAtomsMoved(std::span<const Atom> movedAtoms) const
+{
+  if (!moleculeCellList.valid || !moleculeCellList.enabled || movedAtoms.empty()) return;
+  const std::span<const Atom> atoms = spanOfMoleculeAtoms();
+  if (movedAtoms.data() < atoms.data() || movedAtoms.data() + movedAtoms.size() > atoms.data() + atoms.size())
+  {
+    // not a sub-span of the molecule atoms: cannot be applied incrementally
+    moleculeCellList.invalidate();
+    return;
+  }
+  const std::size_t first = static_cast<std::size_t>(movedAtoms.data() - atoms.data());
+  moleculeCellList.updateAtoms(atoms, first, movedAtoms.size());
+}
+
+bool System::verifyCellList() const
+{
+  const MCCellList &list = cellList();
+  return list.verify(spanOfMoleculeAtoms(), simulationBox);
+}
+
+double System::frameworkCellListCutOff() const
+{
+  // The largest pair cut-off any framework-molecule query uses.
+  return std::max(forceField.cutOffFrameworkVDW, forceField.useCharge ? forceField.cutOffCoulomb : 0.0);
+}
+
+const MCCellList& System::frameworkCellList() const
+{
+  const std::span<const Atom> atoms = spanOfFrameworkAtoms();
+  // a framework with mobile atoms changes under the integrators and the framework moves: no static list
+  const bool rigid = !atoms.empty() && numberOfRigidFrameworkAtoms == numberOfFrameworkAtoms;
+  if (!rigid)
+  {
+    frameworkMCCellList.invalidate();
+    return frameworkMCCellList;
+  }
+  const double cutOff = frameworkCellListCutOff();
+  if (!frameworkMCCellList.isCurrent(atoms, simulationBox, cutOff))
+  {
+    frameworkMCCellList.build(atoms, simulationBox, cutOff);
+  }
+  return frameworkMCCellList;
+}
+
+CBMC::GrowContext System::makeIdealGasGrowContext() const
+{
+  // The context holds references, so the empty environment must outlive it: shared immutable empties.
+  // The framework kernel returns zero for an empty framework before touching the grids, so the grid
+  // vector need not be sized to the pseudo-atom count.
+  static const std::vector<std::optional<InterpolationEnergyGrid>> noGrids{};
+  static const std::optional<InterpolationEnergyGrid> noExternalFieldGrid{};
+  static const std::optional<Framework> noFramework{};
+
+  return CBMC::GrowContext(false, forceField, simulationBox, noGrids, noExternalFieldGrid, noFramework,
+                           std::span<const Atom>{}, std::span<const Atom>{}, beta, CBMC::CutOffMode::Full)
+      .withChainScheme(CBMC::ChainScheme::ConfigurationalBias);
+}
+
 std::span<Atom> System::spanOfMoleculeAtoms()
 {
   return std::span(atomData.begin() + static_cast<std::vector<Atom>::difference_type>(numberOfFrameworkAtoms),
@@ -130,10 +230,13 @@ std::span<AtomDynamics> System::spanOfMoleculeDynamics()
 
 void System::initializeGroupData()
 {
+  // groupData holds the rigid groups of the semi-flexible molecules only: a fully rigid molecule has one rigid
+  // fragment (the whole molecule) but keeps its rigid-body state in its Molecule record
   std::size_t totalRigidGroups{};
   for (const Molecule& molecule : moleculeData)
   {
-    totalRigidGroups += components[molecule.componentId].numberOfRigidFragments();
+    const Component& component = components[molecule.componentId];
+    if (component.isSemiFlexible()) totalRigidGroups += component.numberOfRigidFragments();
   }
   // When the layout is unchanged (e.g. entering production after equilibration, where the group states
   // are kept aligned across particle exchanges) the velocities and orientation momenta are preserved;
@@ -197,6 +300,44 @@ void System::initializeGroupData()
 std::span<GroupState> System::spanOfGroupData() { return std::span(groupData); }
 
 std::span<const GroupState> System::spanOfGroupData() const { return std::span(groupData); }
+
+std::size_t System::groupDataOffsetOfMolecule(std::size_t componentId, std::size_t moleculeId) const
+{
+  // only semi-flexible molecules have entries (see 'initializeGroupData')
+  const auto groupsPerMolecule = [&](std::size_t c)
+  { return components[c].isSemiFlexible() ? components[c].numberOfRigidFragments() : 0uz; };
+  std::size_t offset{};
+  for (std::size_t c = 0; c < componentId; ++c)
+  {
+    offset += numberOfMoleculesPerComponent[c] * groupsPerMolecule(c);
+  }
+  return offset + moleculeId * groupsPerMolecule(componentId);
+}
+
+void System::groupDataMoleculeInserted(std::size_t selectedComponent, std::size_t moleculeIndex)
+{
+  const Component& component = components[selectedComponent];
+  if (groupData.empty() || !component.isSemiFlexible()) return;
+  const std::size_t offset = groupDataOffsetOfMolecule(selectedComponent, moleculeIndex);
+  const std::span<const Atom> atoms = spanOfMolecule(selectedComponent, moleculeIndex);
+  std::vector<GroupState> states;
+  states.reserve(component.numberOfRigidFragments());
+  for (std::size_t g = 0; g != component.fragmentGraph.fragments.size(); ++g)
+  {
+    if (component.fragmentGraph.fragments[g].isRigidBody()) states.push_back(component.deriveFragmentState(g, atoms));
+  }
+  groupData.insert(groupData.begin() + static_cast<std::ptrdiff_t>(offset), states.begin(), states.end());
+}
+
+void System::groupDataMoleculeDeleted(std::size_t selectedComponent, std::size_t moleculeIndex)
+{
+  const Component& component = components[selectedComponent];
+  if (groupData.empty() || !component.isSemiFlexible()) return;
+  const std::size_t offset = groupDataOffsetOfMolecule(selectedComponent, moleculeIndex);
+  const std::ptrdiff_t begin = static_cast<std::ptrdiff_t>(offset);
+  groupData.erase(groupData.begin() + begin,
+                  groupData.begin() + begin + static_cast<std::ptrdiff_t>(component.numberOfRigidFragments()));
+}
 
 void System::initializeFrameworkGroupData()
 {
@@ -285,7 +426,7 @@ std::span<Atom> System::spanOfMolecule(std::size_t selectedComponent, std::size_
   }
   std::size_t size = components[selectedComponent].atoms.size();
   index += size * selectedMolecule;
-  return std::span(&atomData[index + numberOfFrameworkAtoms], size);
+  return std::span(atomData.data() + index + numberOfFrameworkAtoms, size);
 }
 
 const std::span<const Atom> System::spanOfMolecule(std::size_t selectedComponent, std::size_t selectedMolecule) const
@@ -298,7 +439,7 @@ const std::span<const Atom> System::spanOfMolecule(std::size_t selectedComponent
   }
   std::size_t size = components[selectedComponent].atoms.size();
   index += size * selectedMolecule;
-  return std::span(&atomData[index + numberOfFrameworkAtoms], size);
+  return std::span(atomData.data() + index + numberOfFrameworkAtoms, size);
 }
 
 const std::span<const Atom> System::spanOfIntegerAtomsOfComponent(std::size_t selectedComponent) const
@@ -313,7 +454,7 @@ const std::span<const Atom> System::spanOfIntegerAtomsOfComponent(std::size_t se
   index += size * numberOfFractionalMoleculesPerComponent[selectedComponent];
   std::size_t number_of_atoms = size * (numberOfMoleculesPerComponent[selectedComponent] -
                                         numberOfFractionalMoleculesPerComponent[selectedComponent]);
-  return std::span(&atomData[index + numberOfFrameworkAtoms], number_of_atoms);
+  return std::span(atomData.data() + index + numberOfFrameworkAtoms, number_of_atoms);
 }
 
 std::span<double3> System::spanElectricFieldNew(std::size_t selectedComponent, std::size_t selectedMolecule)
@@ -326,7 +467,7 @@ std::span<double3> System::spanElectricFieldNew(std::size_t selectedComponent, s
   }
   std::size_t size = components[selectedComponent].atoms.size();
   index += size * selectedMolecule;
-  return std::span(&electricFieldNew[index + numberOfFrameworkAtoms], size);
+  return std::span(electricFieldNew.data() + index + numberOfFrameworkAtoms, size);
 }
 
 const std::span<const double3> System::spanElectricFieldNew(std::size_t selectedComponent,
@@ -340,7 +481,7 @@ const std::span<const double3> System::spanElectricFieldNew(std::size_t selected
   }
   std::size_t size = components[selectedComponent].atoms.size();
   index += size * selectedMolecule;
-  return std::span(&electricFieldNew[index + numberOfFrameworkAtoms], size);
+  return std::span(electricFieldNew.data() + index + numberOfFrameworkAtoms, size);
 }
 
 std::span<double3> System::spanElectricFieldOld(std::size_t selectedComponent, std::size_t selectedMolecule)
@@ -353,7 +494,7 @@ std::span<double3> System::spanElectricFieldOld(std::size_t selectedComponent, s
   }
   std::size_t size = components[selectedComponent].atoms.size();
   index += size * selectedMolecule;
-  return std::span(&electricField[index + numberOfFrameworkAtoms], size);
+  return std::span(electricField.data() + index + numberOfFrameworkAtoms, size);
 }
 
 const std::span<const double3> System::spanElectricFieldOld(std::size_t selectedComponent,
@@ -367,7 +508,7 @@ const std::span<const double3> System::spanElectricFieldOld(std::size_t selected
   }
   std::size_t size = components[selectedComponent].atoms.size();
   index += size * selectedMolecule;
-  return std::span(&electricField[index + numberOfFrameworkAtoms], size);
+  return std::span(electricField.data() + index + numberOfFrameworkAtoms, size);
 }
 
 std::size_t System::globalIndexOfComponentAndMolecule(std::size_t selectedComponent, std::size_t selectedMolecule)

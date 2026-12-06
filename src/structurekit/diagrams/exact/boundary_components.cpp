@@ -222,6 +222,12 @@ std::optional<double3> firstCrossingToward(const std::vector<SphereCircle>& circ
     double amplitude = std::hypot(a, b);
     if (amplitude < circle.cosineHalfAngle) continue;  // this sinusoid never reaches that height
 
+    // Standing on this circle and heading into its cap, the crossing is where the path starts. The roots below
+    // are taken from past the start, which is right for a circle the path is leaving and passed this one over:
+    // the first crossing found was then where the path came out of the cap on its far side, on the edge of
+    // whatever patch lies there.
+    if (std::abs(a - circle.cosineHalfAngle) <= 1.0e-12 && b > 0.0) return direction;
+
     double phase = std::atan2(b, a);
     double half = std::acos(std::clamp(circle.cosineHalfAngle / amplitude, -1.0, 1.0));
     for (double root : {phase - half, phase + half, phase - half + 2.0 * std::numbers::pi,
@@ -289,11 +295,18 @@ bool insideLoop(const SphereBoundary& boundary, const std::vector<std::size_t>& 
 
     double3 perpendicular = x - circle.axis * alignment;
     double length = perpendicular.length();
-    if (length < 1.0e-12) continue;  // `x` is on that axis, where every point of the circle is as near
-
-    perpendicular = perpendicular * (1.0 / length);
     nearest = distance;
     landedOn = c;
+    if (length < 1.0e-12)
+    {
+      // `x` is on that axis, where every point of the circle is as near and every meridian a shortest path:
+      // any of them serves. The circle used to be passed over, and with it the only circle of a loop made of
+      // one, so that the point opposite a single cap was outside the loop round that cap.
+      landing = circle.direction(0.0);
+      continue;
+    }
+
+    perpendicular = perpendicular * (1.0 / length);
     landing = circle.axis * circle.cosineHalfAngle + perpendicular * circle.sineHalfAngle;
   }
   if (nearest == std::numeric_limits<double>::max()) return false;
@@ -421,7 +434,9 @@ std::int32_t BoundaryComponents::patchOfCirclePoint(std::size_t atomIndex, const
   // Which circle the point is on. Several may pass through it, so they are tried nearest first: the point
   // comes from the sweep's own arithmetic rather than from the circle's, and agrees with it only to
   // rounding.
-  std::vector<std::pair<double, std::size_t>> onCircle;
+  // (one circle, two at a corner; a per-thread buffer, cleared, so the many calls of a sweep allocate nothing)
+  thread_local std::vector<std::pair<double, std::size_t>> onCircle;
+  onCircle.clear();
   for (std::size_t c = 0; c < boundary.circles.size(); ++c)
   {
     double residual = std::abs(double3::dot(unitDirection, boundary.circles[c].axis) -
@@ -430,19 +445,46 @@ std::int32_t BoundaryComponents::patchOfCirclePoint(std::size_t atomIndex, const
   }
   std::sort(onCircle.begin(), onCircle.end());
 
+  // A circle that holds the point on an exposed arc says which patch it is, and every circle through the point
+  // is asked that before any is asked for a neighbouring arc. At a corner of two circles the nearer one may hold
+  // the point on its buried arc: its neighbouring arcs were then tried, the far one included, which can bound
+  // another patch on the other side of the sphere, without the second circle, which holds the point on the
+  // exposed arc itself, being looked at.
   for (const auto& [residual, c] : onCircle)
   {
     const SphereCircle& circle = boundary.circles[c];
     if (circle.arcPatch.empty()) continue;
-    std::size_t arc = arcHolding(circle, circle.angleOf(unitDirection));
+    const std::size_t arc = arcHolding(circle, circle.angleOf(unitDirection));
+    if (circle.arcPatch[arc] >= 0) return circle.arcPatch[arc];
+  }
 
-    // The point is a corner of the exposed region as often as not, and there either of the two arcs
-    // meeting there may be the one holding it. Whichever is exposed answers, both being edges of the same
-    // patch where both are.
+  for (const auto& [residual, c] : onCircle)
+  {
+    const SphereCircle& circle = boundary.circles[c];
+    if (circle.arcPatch.empty()) continue;
+    const double t = circle.angleOf(unitDirection);
+    const std::size_t arc = arcHolding(circle, t);
+    if (circle.arcPatch[arc] >= 0) return circle.arcPatch[arc];
+    if (circle.cornerAngles.empty()) continue;
+
+    // The point is a corner of the exposed region as often as not, and rounding decides which of the two arcs
+    // meeting there is found holding it. Found on a buried arc, it is the exposed arc across the nearer of
+    // the arc's two corners that holds it; the two exposed arcs on either side of a buried arc can bound
+    // different patches, so the side matters. Across a covered crossing the next arc is buried as well, and
+    // the other side is tried then.
     const std::size_t count = circle.arcPatch.size();
-    for (std::size_t attempt = 0; attempt < 3; ++attempt)
+    auto distanceTo = [&](double corner)
     {
-      std::size_t k = (attempt == 0) ? arc : ((attempt == 1) ? (arc + count - 1) % count : (arc + 1) % count);
+      double difference = std::abs(t - corner);
+      return std::min(difference, 2.0 * std::numbers::pi - difference);
+    };
+    const double toBegin = distanceTo(circle.cornerAngles[arc]);
+    const double toEnd = distanceTo(circle.cornerAngles[(arc + 1) % count]);
+    const std::size_t previous = (arc + count - 1) % count;
+    const std::size_t next = (arc + 1) % count;
+    for (std::size_t k : (toEnd < toBegin) ? std::array<std::size_t, 2>{next, previous}
+                                            : std::array<std::size_t, 2>{previous, next})
+    {
       if (circle.arcPatch[k] >= 0) return circle.arcPatch[k];
     }
   }
@@ -704,8 +746,16 @@ void SphereDecomposition::mergeLoopsByPaths()
 }
 
 
-// Two loops bound the same patch where each lies inside the other, in the sense of Quan and Stamm. This
-// decides rather than searches; see `LoopMerge::nesting`.
+// Two loops bound the same patch where each lies inside the other, in the sense of Quan and Stamm, and no third
+// loop has them on different sides of it. This decides rather than searches; see `LoopMerge::nesting`.
+//
+// Each loop on its own says little. The exposed patches and the covered regions of a sphere meet along the loops
+// in a tree, the sphere having no way round, and the inside of a loop is everything on its patch's side of that
+// edge. A loop round an island in a patch has the whole of the rest of the sphere inside it, so two such loops, in
+// two patches kept apart by a belt of caps, each lie inside the other. What keeps them apart is on the path between
+// them in the tree: the loop where the belt meets either patch, which has one of them inside it and not the other.
+// Two loops of one patch are never parted like that, a patch lying wholly on one side of any loop it does not
+// cross, so the two conditions together are exact.
 void SphereDecomposition::mergeLoopsByNesting()
 {
   constexpr std::size_t sampleLimit = 8;
@@ -750,13 +800,35 @@ void SphereDecomposition::mergeLoopsByNesting()
     return false;
   };
 
-  for (std::size_t i = 0; i < roots.size(); ++i)
+  // Every pair is wanted, each third loop being asked about the two it might part.
+  const std::size_t numberOfLoops = roots.size();
+  std::vector<std::uint8_t> inside(numberOfLoops * numberOfLoops, 0);
+  for (std::size_t loop = 0; loop < numberOfLoops; ++loop)
   {
-    for (std::size_t j = i + 1; j < roots.size(); ++j)
+    for (std::size_t of = 0; of < numberOfLoops; ++of)
+    {
+      if (loop == of) continue;
+      inside[loop * numberOfLoops + of] =
+          anyPointInside(static_cast<std::int32_t>(loop), static_cast<std::int32_t>(of)) ? 1 : 0;
+    }
+  }
+
+  auto separated = [&](std::size_t i, std::size_t j)
+  {
+    for (std::size_t k = 0; k < numberOfLoops; ++k)
+    {
+      if (k == i || k == j) continue;
+      if (inside[k * numberOfLoops + i] != inside[k * numberOfLoops + j]) return true;
+    }
+    return false;
+  };
+
+  for (std::size_t i = 0; i < numberOfLoops; ++i)
+  {
+    for (std::size_t j = i + 1; j < numberOfLoops; ++j)
     {
       if (bound.find(loopRepresentative[roots[i]]) == bound.find(loopRepresentative[roots[j]])) continue;
-      if (anyPointInside(static_cast<std::int32_t>(i), static_cast<std::int32_t>(j)) &&
-          anyPointInside(static_cast<std::int32_t>(j), static_cast<std::int32_t>(i)))
+      if (inside[i * numberOfLoops + j] != 0 && inside[j * numberOfLoops + i] != 0 && !separated(i, j))
       {
         bound.join(loopRepresentative[roots[i]], loopRepresentative[roots[j]]);
       }

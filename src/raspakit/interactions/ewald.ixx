@@ -4,6 +4,8 @@ export module interactions_ewald;
 
 import std;
 
+import ewald_structure_factor;
+
 import double3;
 import double3x3;
 import atom;
@@ -62,11 +64,10 @@ double computeEwaldFourierEnergySingleIon(std::vector<std::complex<double>> &eik
  * \param simulationBox The simulation box parameters.
  * \param frameworkAtoms The atoms of the rigid framework.
  */
-void precomputeEwaldFourierRigid(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &fixedFrameworkStoredEik,
-    const ForceField &forceField, const SimulationBox &simulationBox, std::span<const Atom> frameworkAtoms);
+void precomputeEwaldFourierRigid(std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
+                                 std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
+                                 EwaldStructureFactor& fixedFrameworkStoredEik, const ForceField& forceField,
+                                 const SimulationBox& simulationBox, std::span<const Atom> frameworkAtoms);
 
 /**
  * \brief Computes the Ewald Fourier energy for the system.
@@ -87,16 +88,26 @@ void precomputeEwaldFourierRigid(
  * \param moleculeAtoms Positions and properties of the molecules' atoms.
  * \param netChargeFramework Net charge of the framework, used for the net-charge correction
  *                           (Bogusz et al., J. Chem. Phys. 108, 7070 (1998)).
+ * \param framework With 'frameworkAtoms': its mobile atoms take part in the energy and in 'storedEik', as in
+ *                  computeEwaldFourierGradient.
  * \return The running energy containing the Ewald Fourier energy contributions.
  */
-RunningEnergy computeEwaldFourierEnergy(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &fixedFrameworkStoredEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik, const ForceField &forceField,
-    const SimulationBox &simulationBox, const std::vector<Component> &components,
-    const std::vector<std::size_t> &numberOfMoleculesPerComponent, std::span<const Atom> moleculeAtoms,
-    double netChargeFramework = 0.0);
+RunningEnergy computeEwaldFourierEnergy(std::vector<std::complex<double>>& eik_x,
+                                        std::vector<std::complex<double>>& eik_y,
+                                        std::vector<std::complex<double>>& eik_z,
+                                        std::vector<std::complex<double>>& eik_xy,
+                                        EwaldStructureFactor& fixedFrameworkStoredEik, EwaldStructureFactor& storedEik,
+                                        const ForceField& forceField, const SimulationBox& simulationBox,
+                                        const std::vector<Component>& components,
+                                        const std::vector<std::size_t>& numberOfMoleculesPerComponent,
+                                        std::span<const Atom> moleculeAtoms, double netChargeFramework = 0.0,
+                                        const std::optional<Framework>& framework = std::nullopt,
+                                        std::span<const Atom> frameworkAtoms = {});
+
+/// The framework pairs that need an exclusion correction: the 1-2, 1-3 and 1-4 pairs of the connectivity table
+/// without an unscaled intramolecular Coulomb term and the pairs inside a Rigid group, except the pairs of two
+/// lab-fixed atoms.
+std::set<std::array<std::size_t, 2>> frameworkExcludedChargePairs(const Framework& framework);
 
 /**
  * \brief Computes the energy difference due to atom position changes in the Ewald Fourier summation.
@@ -112,8 +123,9 @@ RunningEnergy computeEwaldFourierEnergy(
  * \param trialEik Updated Fourier components after the move.
  * \param forceField The force field parameters.
  * \param simulationBox The simulation box parameters.
- * \param newatoms The new positions and properties of the atoms.
- * \param oldatoms The old positions and properties of the atoms.
+ * \param components The components (indexed by Atom::componentId), for the intramolecular exclusion topology.
+ * \param newatoms The new positions and properties of the atoms (whole molecules).
+ * \param oldatoms The old positions and properties of the atoms (whole molecules).
  * \param netCharge The current total net charge of the system (framework plus adsorbates) before the
  *                  move; used for the net-charge correction when the move changes the net charge
  *                  (Bogusz et al., J. Chem. Phys. 108, 7070 (1998)).
@@ -123,22 +135,54 @@ RunningEnergy computeEwaldFourierEnergy(
  * \return The running energy containing the Ewald Fourier energy difference.
  */
 RunningEnergy energyDifferenceEwaldFourier(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &trialEik, const ForceField &forceField,
-    const SimulationBox &simulationBox, std::span<const Atom> newatoms, std::span<const Atom> oldatoms,
-    double netCharge = 0.0, const std::array<double, maximumNumberOfDUDlambdaGroups> &netChargeDerivativeExternal = {});
+    std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
+    std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
+    EwaldStructureFactor& storedEik, EwaldStructureFactor& trialEik, const ForceField& forceField,
+    const SimulationBox& simulationBox, std::span<const Component> components, std::span<const Atom> newatoms,
+    std::span<const Atom> oldatoms, double netCharge = 0.0,
+    const std::array<double, maximumNumberOfDUDlambdaGroups>& netChargeDerivativeExternal = {});
+
+/**
+ * \brief Change of the Coulomb-scaled net charge sum(scalingCoulomb * charge) when 'oldatoms' is replaced by
+ *        'newatoms'.
+ *
+ * A move that chains several 'energyDifferenceEwaldFourier' steps ('storedEik -> trialEik', then
+ * 'trialEik -> trialEik') has to pass the net charge of the configuration each step starts from: the
+ * system's net charge for the first step, then incremented by this difference after every step.
+ */
+double scaledNetChargeDifference(std::span<const Atom> newatoms, std::span<const Atom> oldatoms);
+
+/**
+ * \brief The Ewald (or real-space charge method) energy difference of a move that displaces only some atoms
+ * of a molecule: 'newMolecule' and 'oldMolecule' are the complete molecule, 'movedIndices' the atoms whose
+ * positions differ between the two.
+ *
+ * Equivalent to 'energyDifferenceEwaldFourier(.., newMolecule, oldMolecule)' but with a cost proportional
+ * to the number of moved atoms instead of the molecule size: the Fourier, self and net-charge terms are
+ * evaluated for the moved atoms only (the unmoved atoms contribute identically to the new and the old
+ * configuration and cancel exactly), and the intramolecular exclusion correction only for the pairs that
+ * contain a moved atom. Used by the bead displacement, bead flip and crankshaft moves of long chains.
+ */
+RunningEnergy energyDifferenceEwaldFourierMovedAtoms(
+    std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
+    std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
+    EwaldStructureFactor& storedEik, EwaldStructureFactor& trialEik, const ForceField& forceField,
+    const SimulationBox& simulationBox, std::span<const Component> components, std::span<const Atom> newMolecule,
+    std::span<const Atom> oldMolecule, std::span<const std::size_t> movedIndices, double netCharge = 0.0,
+    const std::array<double, maximumNumberOfDUDlambdaGroups>& netChargeDerivativeExternal = {});
+
+/// The indices at which the positions of 'newMolecule' and 'oldMolecule' differ (helper for the partial moves).
+[[nodiscard]] std::vector<std::size_t> movedAtomIndices(std::span<const Atom> newMolecule,
+                                                        std::span<const Atom> oldMolecule);
 
 RunningEnergy energyDifferenceEwaldFourier(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &fixedFrameworkStoredEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &trialEik, const ForceField &forceField,
-    const SimulationBox &simulationBox, std::span<double3> electricFieldNew, std::span<double3> electricFieldOld,
-    std::span<const Atom> newatoms, std::span<const Atom> oldatoms, double netCharge = 0.0,
-    const std::array<double, maximumNumberOfDUDlambdaGroups> &netChargeDerivativeExternal = {});
+    std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
+    std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
+    EwaldStructureFactor& fixedFrameworkStoredEik, EwaldStructureFactor& storedEik, EwaldStructureFactor& trialEik,
+    const ForceField& forceField, const SimulationBox& simulationBox, std::span<const Component> components,
+    std::span<double3> electricFieldNew, std::span<double3> electricFieldOld, std::span<const Atom> newatoms,
+    std::span<const Atom> oldatoms, double netCharge = 0.0,
+    const std::array<double, maximumNumberOfDUDlambdaGroups>& netChargeDerivativeExternal = {});
 
 /**
  * \brief Computes the difference in electric field due to atom position changes in the Ewald Fourier summation.
@@ -160,23 +204,12 @@ RunningEnergy energyDifferenceEwaldFourier(
  * \param oldatoms The old positions and properties of the atoms.
  * \return The running energy containing the Ewald Fourier energy difference.
  */
-RunningEnergy eletricFieldEwaldFourierEnergyDifference(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &fixedFrameworkStoredEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &trialEik, const ForceField &forceField,
-    const SimulationBox &simulationBox, std::span<double3> electricFieldNew, std::span<double3> electricFieldOld,
-    std::span<const Atom> newatoms, std::span<const Atom> oldatoms);
-
 void computeEwaldFourierElectricFieldDifference(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &fixedFrameworkStoredEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &trialEik, const ForceField &forceField,
-    const SimulationBox &simulationBox, std::span<double3> electricFieldNew, std::span<double3> electricFieldOld,
-    std::span<const Atom> newatoms, std::span<const Atom> oldatoms);
+    std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
+    std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
+    EwaldStructureFactor& fixedFrameworkStoredEik, EwaldStructureFactor& storedEik, EwaldStructureFactor& trialEik,
+    const ForceField& forceField, const SimulationBox& simulationBox, std::span<double3> electricFieldNew,
+    std::span<double3> electricFieldOld, std::span<const Atom> newatoms, std::span<const Atom> oldatoms);
 
 /**
  * \brief Computes the Ewald Fourier energy and its gradient (forces) on atoms.
@@ -197,14 +230,71 @@ void computeEwaldFourierElectricFieldDifference(
  *                           (Bogusz et al., J. Chem. Phys. 108, 7070 (1998)).
  * \return The running energy containing the Ewald Fourier energy contributions.
  */
+/**
+ * \brief Adds the per-atom self-energy of the active charge method to \p energy.ewald_self.
+ *
+ * Ewald: -alpha/sqrt(pi) sum_i (s_i q_i)^2; the finite-cutoff shifted schemes (Wolf, damped-shifted-force,
+ * modified-shifted-force, zero-dipole): their per-atom completion term. No-op for other charge methods and when
+ * 'omitInterInteractions' is set.
+ */
+void addChargeSelfEnergy(RunningEnergy &energy, const ForceField &forceField, std::span<const Atom> atoms);
+
+/**
+ * \brief Adds the intramolecular charge exclusion (and its atomic gradients) of whole molecules to \p energy.
+ *
+ * Only the excluded pairs of the molecules (IntraMolecularExclusions: 1-2, 1-3 and rigid-fragment pairs; every
+ * pair of a rigid molecule) are corrected; the other intramolecular pairs are regular force-field pairs evaluated
+ * by the component's intramolecular pair terms. Ewald: an excluded pair subtracts q_i q_j erf(alpha r)/r (no
+ * cutoff), the intramolecular part of the reciprocal sum. The finite-cutoff shifted schemes: the completion
+ * q_i q_j (V(r) - 1/r) inside the Coulomb cutoff. No-op for other charge methods. \p moleculeAtoms and
+ * \p moleculeDynamics hold whole molecules (contiguous runs of equal componentId/moleculeId). When
+ * \p strainDerivative is given the pair contributions gradient (x) dr are accumulated into it as well, in the
+ * convention of the strain-derivative (molecular pressure) routines.
+ */
+void addIntraMolecularChargeExclusionGradient(RunningEnergy &energy, const ForceField &forceField,
+                                              const SimulationBox &simulationBox,
+                                              std::span<const Component> components,
+                                              std::span<const Atom> moleculeAtoms,
+                                              std::span<AtomDynamics> moleculeDynamics,
+                                              double3x3 *strainDerivative = nullptr);
+
+/**
+ * \brief The charge exclusion correction of one excluded pair at squared distance \p rr (the per-pair term of
+ * addIntraMolecularChargeExclusionGradient), for engines that visit the excluded pairs themselves.
+ *
+ * Ewald: -q_i q_j erf(alpha r)/r; the finite-cutoff shifted schemes: q_i q_j (V(r) - 1/r) inside the Coulomb
+ * cutoff (inactive outside). The gradient on atom i is firstDerivativeFactor * (r_i - r_j); dUdlambda is the
+ * argument of RunningEnergy::addDudlambdaEwald.
+ */
+struct ChargeExclusionPairTerm
+{
+  double energy{0.0};
+  double dUdlambda{0.0};
+  double firstDerivativeFactor{0.0};
+  bool active{false};
+};
+ChargeExclusionPairTerm chargeExclusionPairTerm(const ForceField &forceField, const Atom &atomA, const Atom &atomB,
+                                                double rr);
+
+/**
+ * \brief Self-energy plus the intramolecular exclusion gradient of all molecules (the position-dependent part of
+ * the Ewald sum that is neither the real-space pair sum nor the reciprocal sum).
+ *
+ * The particle-mesh engine evaluates the reciprocal sum on a mesh and adds this function's result to it; the
+ * exact reciprocal gradient below includes the same two terms itself.
+ */
+RunningEnergy computeChargeSelfAndExclusionGradient(const ForceField &forceField, const SimulationBox &simulationBox,
+                                                    const std::vector<Component> &components,
+                                                    const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+                                                    std::span<const Atom> atomData,
+                                                    std::span<AtomDynamics> atomDynamics);
+
 RunningEnergy computeEwaldFourierGradient(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &trialEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &fixedFrameworkStoredEik,
-    const ForceField &forceField, const SimulationBox &simulationBox, const std::vector<Component> &components,
-    const std::vector<std::size_t> &numberOfMoleculesPerComponent, std::span<const Atom> atomData,
-    std::span<AtomDynamics> atomDynamics, double netChargeFramework = 0.0,
+    std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
+    std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy, EwaldStructureFactor& trialEik,
+    EwaldStructureFactor& fixedFrameworkStoredEik, const ForceField& forceField, const SimulationBox& simulationBox,
+    const std::vector<Component>& components, const std::vector<std::size_t>& numberOfMoleculesPerComponent,
+    std::span<const Atom> atomData, std::span<AtomDynamics> atomDynamics, double netChargeFramework = 0.0,
     const std::optional<Framework>& framework = std::nullopt, std::span<const Atom> frameworkAtoms = {},
     std::span<AtomDynamics> frameworkDynamics = {});
 
@@ -234,12 +324,13 @@ RunningEnergy computeEwaldFourierGradient(
  * \param atoms The atoms of the selected molecule at the configuration whose force is requested.
  * \param atomDynamics Per-atom gradient accumulator (size = atoms.size()).
  */
-void computeEwaldFourierGradientSingleMolecule(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    const std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik,
-    const ForceField &forceField, const SimulationBox &simulationBox, std::span<const Atom> atoms,
-    std::span<AtomDynamics> atomDynamics);
+void computeEwaldFourierGradientSingleMolecule(std::vector<std::complex<double>>& eik_x,
+                                               std::vector<std::complex<double>>& eik_y,
+                                               std::vector<std::complex<double>>& eik_z,
+                                               std::vector<std::complex<double>>& eik_xy,
+                                               const EwaldStructureFactor& storedEik, const ForceField& forceField,
+                                               const SimulationBox& simulationBox, std::span<const Atom> atoms,
+                                               std::span<AtomDynamics> atomDynamics);
 
 /**
  * \brief Computes the Ewald Fourier energy and its strain derivative.
@@ -268,28 +359,26 @@ void computeEwaldFourierGradientSingleMolecule(
  * simulation box; its contribution to the strain derivative is included.
  */
 std::pair<EnergyStatus, double3x3> computeEwaldFourierEnergyStrainDerivative(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &fixedFrameworkStoredEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik, const ForceField &forceField,
-    const SimulationBox &simulationBox, const std::optional<Framework> &framework,
-    const std::vector<Component> &components, const std::vector<std::size_t> &numberOfMoleculesPerComponent,
+    std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
+    std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
+    EwaldStructureFactor& fixedFrameworkStoredEik, EwaldStructureFactor& storedEik, const ForceField& forceField,
+    const SimulationBox& simulationBox, const std::optional<Framework>& framework,
+    const std::vector<Component>& components, const std::vector<std::size_t>& numberOfMoleculesPerComponent,
     std::span<const Atom> atomData, std::span<AtomDynamics> atomDynamics, double netChargeFramework,
-    std::vector<double> netChargePerComponent) noexcept;
+    std::vector<double> netChargePerComponent, std::span<const Atom> frameworkAtoms = {},
+    std::span<AtomDynamics> frameworkDynamics = {});
 
 /**
  * \brief Accepts a move by updating the stored Ewald Fourier components.
  *
- * Updates the stored Fourier components after a move is accepted, ensuring that future energy calculations
- * are based on the new configuration.
+ * Updates the stored Fourier components after a move is accepted by exchanging them with the trial arrays
+ * already filled by the energy difference (no copy of the wave-vector sums).
  *
  * \param forceField The force field parameters.
  * \param storedEik The stored Fourier components to be updated.
  * \param trialEik The new Fourier components after the move.
  */
-void acceptEwaldMove(const ForceField &forceField,
-                     std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik,
-                     std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &trialEik);
+void acceptEwaldMove(const ForceField& forceField, EwaldStructureFactor& storedEik, EwaldStructureFactor& trialEik);
 
 /**
  * \brief Computes the electric potential at molecule positions using the Ewald Fourier summation.
@@ -310,13 +399,12 @@ void acceptEwaldMove(const ForceField &forceField,
  * \param moleculeAtomPositions Positions and properties of the molecules' atoms.
  */
 void computeEwaldFourierElectrostaticPotential(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &fixedFrameworkStoredEik,
-    [[maybe_unused]] std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik,
-    std::span<double> electricPotentialMolecules, const ForceField &forceField, const SimulationBox &simulationBox,
-    const std::vector<Component> &components, const std::vector<std::size_t> &numberOfMoleculesPerComponent,
-    std::span<const Atom> moleculeAtomPositions);
+    std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
+    std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
+    EwaldStructureFactor& fixedFrameworkStoredEik, std::span<double> electricPotentialMolecules,
+    const ForceField& forceField, const SimulationBox& simulationBox, const std::vector<Component>& components,
+    std::span<const Atom> moleculeAtomPositions, double netChargeFramework, const std::optional<Framework>& framework,
+    std::span<const Atom> frameworkAtoms);
 
 /**
  * \brief Computes the electric field at molecule positions using the Ewald Fourier summation.
@@ -339,13 +427,13 @@ void computeEwaldFourierElectrostaticPotential(
  * \return The running energy containing the Ewald Fourier energy contributions.
  */
 RunningEnergy computeEwaldFourierElectricField(
-    std::vector<std::complex<double>> &eik_x, std::vector<std::complex<double>> &eik_y,
-    std::vector<std::complex<double>> &eik_z, std::vector<std::complex<double>> &eik_xy,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &fixedFrameworkStoredEik,
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> &storedEik, const ForceField &forceField,
-    const SimulationBox &simulationBox, std::span<double3> electricFieldMolecules,
-    const std::vector<Component> &components, const std::vector<std::size_t> &numberOfMoleculesPerComponent,
-    std::span<Atom> atomData);
+    std::vector<std::complex<double>>& eik_x, std::vector<std::complex<double>>& eik_y,
+    std::vector<std::complex<double>>& eik_z, std::vector<std::complex<double>>& eik_xy,
+    EwaldStructureFactor& fixedFrameworkStoredEik, EwaldStructureFactor& storedEik, const ForceField& forceField,
+    const SimulationBox& simulationBox, std::span<double3> electricFieldMolecules,
+    const std::vector<Component>& components, const std::vector<std::size_t>& numberOfMoleculesPerComponent,
+    std::span<Atom> atomData, double netChargeFramework = 0.0, const std::optional<Framework>& framework = std::nullopt,
+    std::span<const Atom> frameworkAtoms = {});
 
 /**
  * \brief Computes the periodic Coulomb potential matrix used in charge equilibration.

@@ -32,7 +32,7 @@ import archive;
 double dlambda_limit = 1.0E-3;
 double iszero_limit = 1.0E-20;
 
-double3x3::double3x3(simd_quatd q)
+double3x3::double3x3(simd_quatd q) : m{}
 {
   double sqw = q.r * q.r;
   double sqx = q.ix * q.ix;
@@ -60,7 +60,7 @@ double3x3::double3x3(simd_quatd q)
   m23 = 2.0 * (tmp1 - tmp2) * invs;
 }
 
-double3x3::double3x3(const int3x3& m)
+double3x3::double3x3(const int3x3& m) : m{}
 {
   m11 = m.m11;
   m21 = m.m21;
@@ -79,7 +79,7 @@ double double3x3::determinant(void) const
   return determinant;
 }
 
-double3x3::double3x3(double lattice[3][3])
+double3x3::double3x3(double lattice[3][3]) : m{}
 {
   m11 = lattice[0][0];
   m21 = lattice[1][0];
@@ -97,22 +97,40 @@ double3x3 double3x3::identity()
   return double3x3(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(0.0, 0.0, 1.0));
 }
 
+double double3x3::cosCellAngle(double angle) { return std::sin(0.5 * std::numbers::pi - angle); }
+double double3x3::sinCellAngle(double angle) { return std::cos(0.5 * std::numbers::pi - angle); }
+
+double3x3 double3x3::fromCellParameters(double a, double b, double c, double alpha, double beta, double gamma)
+{
+  const double cosAlpha = cosCellAngle(alpha);
+  const double cosBeta = cosCellAngle(beta);
+  const double cosGamma = cosCellAngle(gamma);
+  const double sinGamma = sinCellAngle(gamma);
+
+  const double temp = (cosAlpha - cosGamma * cosBeta) / sinGamma;
+  const double3 v1(a, 0.0, 0.0);
+  const double3 v2(b * cosGamma, b * sinGamma, 0.0);
+  const double3 v3(c * cosBeta, c * temp, c * std::sqrt(std::max(0.0, 1.0 - cosBeta * cosBeta - temp * temp)));
+  return double3x3(v1, v2, v3);
+}
+
 double double3x3::trace(void) const { return m11 + m22 + m33; }
 
 const double3x3 double3x3::inverse() const
 {
   double determinant = m11 * (m22 * m33 - m23 * m32) - m12 * (m21 * m33 - m23 * m31) + m13 * (m21 * m32 - m22 * m31);
+  const double inverseDeterminant = 1.0 / determinant;
 
   double3x3 inverse;
-  inverse.m11 = (m22 * m33 - m32 * m23) / determinant;
-  inverse.m21 = -(m21 * m33 - m31 * m23) / determinant;
-  inverse.m31 = (m21 * m32 - m31 * m22) / determinant;
-  inverse.m12 = -(m12 * m33 - m32 * m13) / determinant;
-  inverse.m22 = (m11 * m33 - m31 * m13) / determinant;
-  inverse.m32 = -(m11 * m32 - m31 * m12) / determinant;
-  inverse.m13 = (m12 * m23 - m22 * m13) / determinant;
-  inverse.m23 = -(m11 * m23 - m21 * m13) / determinant;
-  inverse.m33 = (m11 * m22 - m21 * m12) / determinant;
+  inverse.m11 = (m22 * m33 - m32 * m23) * inverseDeterminant;
+  inverse.m21 = -(m21 * m33 - m31 * m23) * inverseDeterminant;
+  inverse.m31 = (m21 * m32 - m31 * m22) * inverseDeterminant;
+  inverse.m12 = -(m12 * m33 - m32 * m13) * inverseDeterminant;
+  inverse.m22 = (m11 * m33 - m31 * m13) * inverseDeterminant;
+  inverse.m32 = -(m11 * m32 - m31 * m12) * inverseDeterminant;
+  inverse.m13 = (m12 * m23 - m22 * m13) * inverseDeterminant;
+  inverse.m23 = -(m11 * m23 - m21 * m13) * inverseDeterminant;
+  inverse.m33 = (m11 * m22 - m21 * m12) * inverseDeterminant;
 
   return inverse;
 }
@@ -173,17 +191,18 @@ double3x3 const double3x3::transpose(void) const
 double3x3 double3x3::inversetranpose()
 {
   double determinant = +m11 * (m22 * m33 - m23 * m32) - m12 * (m21 * m33 - m23 * m31) + m13 * (m21 * m32 - m22 * m31);
+  const double inverseDeterminant = 1.0 / determinant;
 
   double3x3 inverse;
-  inverse.m11 = +(m22 * m33 - m32 * m23) / determinant;
-  inverse.m12 = -(m21 * m33 - m31 * m23) / determinant;
-  inverse.m13 = +(m21 * m32 - m31 * m22) / determinant;
-  inverse.m21 = -(m12 * m33 - m32 * m13) / determinant;
-  inverse.m22 = +(m11 * m33 - m31 * m13) / determinant;
-  inverse.m23 = -(m11 * m32 - m31 * m12) / determinant;
-  inverse.m31 = +(m12 * m23 - m22 * m13) / determinant;
-  inverse.m32 = -(m11 * m23 - m21 * m13) / determinant;
-  inverse.m33 = +(m11 * m22 - m21 * m12) / determinant;
+  inverse.m11 = +(m22 * m33 - m32 * m23) * inverseDeterminant;
+  inverse.m12 = -(m21 * m33 - m31 * m23) * inverseDeterminant;
+  inverse.m13 = +(m21 * m32 - m31 * m22) * inverseDeterminant;
+  inverse.m21 = -(m12 * m33 - m32 * m13) * inverseDeterminant;
+  inverse.m22 = +(m11 * m33 - m31 * m13) * inverseDeterminant;
+  inverse.m23 = -(m11 * m32 - m31 * m12) * inverseDeterminant;
+  inverse.m31 = +(m12 * m23 - m22 * m13) * inverseDeterminant;
+  inverse.m32 = -(m11 * m23 - m21 * m13) * inverseDeterminant;
+  inverse.m33 = +(m11 * m22 - m21 * m12) * inverseDeterminant;
 
   return inverse;
 }
@@ -209,24 +228,27 @@ void double3x3::EigenSystemSymmetric(double3& eigenvalues, double3x3& eigenvecto
 {
   char decompositionJobV = 'V';
   char upload = 'U';
-  std::vector<double> matrix = std::vector<double>{ax, ay, az, bx, by, bz, cx, cy, cz};
-  std::vector<double> work(9 * 3);
+  std::array<double, 9> matrix{ax, ay, az, bx, by, bz, cx, cy, cz};
+  std::array<double, 9 * 3> work{};
   blas_int lwork = 9 * 3;
-  std::vector<double> e = std::vector<double>(3);
+  std::array<double, 3> e{};
   blas_int error = 0;
   blas_int N = 3;
   blas_int M = 3;
 
   dsyev_(&decompositionJobV, &upload, &M, matrix.data(), &N, e.data(), work.data(), &lwork, &error);
 
-  eigenvalues = double3(e[2], e[1], e[0]);
+  // the eigenvalues in ascending order, each with the eigenvector in the same column; swapping two columns turns an
+  // improper orthogonal matrix into a rotation, and the eigenvalues are swapped with them
   double3 v1, v2, v3;
   v1 = double3(matrix[0], matrix[1], matrix[2]);
   v2 = double3(matrix[3], matrix[4], matrix[5]);
   v3 = double3(matrix[6], matrix[7], matrix[8]);
+  eigenvalues = double3(e[0], e[1], e[2]);
   eigenvectors = double3x3(v1, v2, v3);
   if (eigenvectors.determinant() < 0)
   {
+    eigenvalues = double3(e[0], e[2], e[1]);
     eigenvectors = double3x3(v1, v3, v2);
   }
 }
@@ -278,9 +300,11 @@ double3x3 double3x3::buildRotationMatrixInverse(const simd_quatd& q)
 // Function   | Transform a rotation matrix to a quaternion
 // Parameters | The 3x3 rotation matrix R
 // Note       | The algorithm returns a single quaternion q, but -q represents the same rotation
+// Note       | The inverse of 'double3x3(simd_quatd q)': double3x3(q).quaternion() is q (or -q), and
+//            | buildRotationMatrixInverse(R.quaternion()) is R
 // Ref.       | Page 305 "3-D Computer Graphics A Mathematical Introduction with OpenGL", Samuel R. Buss
 
-simd_quatd double3x3::quaternion()
+simd_quatd double3x3::quaternion() const
 {
   simd_quatd q;
 
@@ -308,25 +332,25 @@ simd_quatd double3x3::quaternion()
   {
     case 0:
       q.r = 0.5 * std::sqrt(trace + 1.0);
-      q.ix = (this->cy - this->bz) / (4.0 * q.r);
-      q.iy = (this->az - this->cx) / (4.0 * q.r);
-      q.iz = (this->bx - this->ay) / (4.0 * q.r);
+      q.ix = (this->bz - this->cy) / (4.0 * q.r);
+      q.iy = (this->cx - this->az) / (4.0 * q.r);
+      q.iz = (this->ay - this->bx) / (4.0 * q.r);
       break;
     case 1:
       q.ix = 0.5 * std::sqrt(2.0 * this->ax - trace + 1.0);
-      q.r = (this->cy - this->bz) / (4.0 * q.ix);
+      q.r = (this->bz - this->cy) / (4.0 * q.ix);
       q.iy = (this->bx + this->ay) / (4.0 * q.ix);
       q.iz = (this->az + this->cx) / (4.0 * q.ix);
       break;
     case 2:
       q.iy = 0.5 * std::sqrt(2.0 * this->by - trace + 1.0);
-      q.r = (this->az - this->cx) / (4.0 * q.iy);
+      q.r = (this->cx - this->az) / (4.0 * q.iy);
       q.ix = (this->bx + this->ay) / (4.0 * q.iy);
       q.iz = (this->cy + this->bz) / (4.0 * q.iy);
       break;
     case 3:
       q.iz = 0.5 * std::sqrt(2.0 * this->cz - trace + 1.0);
-      q.r = (this->bx - this->ay) / (4.0 * q.iz);
+      q.r = (this->ay - this->bx) / (4.0 * q.iz);
       q.ix = (this->az + this->cx) / (4.0 * q.iz);
       q.iy = (this->cy + this->bz) / (4.0 * q.iz);
       break;
@@ -340,17 +364,13 @@ std::tuple<double3x3, double3, double3x3> double3x3::singularValueDecomposition(
 
   char jobU = 'A';
   char jobVT = 'A';
-  double wkopt;
 
   double s[3], u[9], vt[9];
-  std::vector<double> matrix =
-      std::vector<double>{this->ax, this->ay, this->az, this->bx, this->by, this->bz, this->cx, this->cy, this->cz};
+  std::array<double, 9> matrix{this->ax, this->ay, this->az, this->bx, this->by, this->bz, this->cx, this->cy, this->cz};
 
-  lwork = -1;
-  dgesvd_(&jobU, &jobVT, &m1, &n, matrix.data(), &lda, s, u, &ldu, vt, &ldvt, &wkopt, &lwork, &info);
-
-  lwork = static_cast<blas_int>(wkopt);
-  std::vector<double> work(static_cast<std::size_t>(lwork));
+  // a 3 x 3 needs a workspace of 15 doubles; a fixed one, instead of asking LAPACK for the size on every call
+  std::array<double, 128> work{{}};
+  lwork = static_cast<blas_int>(work.size());
   dgesvd_(&jobU, &jobVT, &m1, &n, matrix.data(), &lda, s, u, &ldu, vt, &ldvt, work.data(), &lwork, &info);
 
   if (info > 0)
@@ -394,16 +414,13 @@ double3x3 double3x3::computeRotationMatrix(double3 center_of_mass_A, std::span<d
 
   char jobU = 'A';
   char jobVT = 'A';
-  double wkopt;
 
   double s[3], u[9], vt[9];
-  std::vector<double> matrix = std::vector<double>{H.ax, H.ay, H.az, H.bx, H.by, H.bz, H.cx, H.cy, H.cz};
+  std::array<double, 9> matrix{H.ax, H.ay, H.az, H.bx, H.by, H.bz, H.cx, H.cy, H.cz};
 
-  lwork = -1;
-  dgesvd_(&jobU, &jobVT, &m1, &n, matrix.data(), &lda, s, u, &ldu, vt, &ldvt, &wkopt, &lwork, &info);
-
-  lwork = static_cast<blas_int>(wkopt);
-  std::vector<double> work(static_cast<std::size_t>(lwork));
+  // a 3 x 3 needs a workspace of 15 doubles; a fixed one, instead of asking LAPACK for the size on every call
+  std::array<double, 128> work{{}};
+  lwork = static_cast<blas_int>(work.size());
   dgesvd_(&jobU, &jobVT, &m1, &n, matrix.data(), &lda, s, u, &ldu, vt, &ldvt, work.data(), &lwork, &info);
 
   if (info != 0)
@@ -415,16 +432,14 @@ double3x3 double3x3::computeRotationMatrix(double3 center_of_mass_A, std::span<d
   double3x3 matrix_u = double3x3(u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8]);
   double3x3 matrix_vt = double3x3(vt[0], vt[1], vt[2], vt[3], vt[4], vt[5], vt[6], vt[7], vt[8]);
 
-  double3x3 result = matrix_vt.transpose() * matrix_u.transpose();
-
-  double determinant = result.determinant();
-  if (determinant < 0.0)
+  // a reflection (the determinant of V U^T is that of V times that of U) is turned into a rotation by flipping the
+  // last singular direction: decided from the factors, so that only the one product that is returned is formed
+  if (matrix_vt.determinant() * matrix_u.determinant() < 0.0)
   {
     return matrix_vt.transpose() * double3x3(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(0.0, 0.0, -1.0)) *
            matrix_u.transpose();
   }
-
-  return result;
+  return matrix_vt.transpose() * matrix_u.transpose();
 }
 
 double3x3 double3x3::computeRotationMatrix(double3 a, double3 b)
@@ -453,16 +468,13 @@ double3x3 double3x3::computeRotationMatrixSVD(double3 vec_i, double3 vec_j)
 
   char jobU = 'A';
   char jobVT = 'A';
-  double wkopt;
 
   double s[3], u[9], vt[9];
-  std::vector<double> matrix = std::vector<double>{H.ax, H.ay, H.az, H.bx, H.by, H.bz, H.cx, H.cy, H.cz};
+  std::array<double, 9> matrix{H.ax, H.ay, H.az, H.bx, H.by, H.bz, H.cx, H.cy, H.cz};
 
-  lwork = -1;
-  dgesvd_(&jobU, &jobVT, &m, &n, matrix.data(), &lda, s, u, &ldu, vt, &ldvt, &wkopt, &lwork, &info);
-
-  lwork = static_cast<blas_int>(wkopt);
-  std::vector<double> work(static_cast<std::size_t>(lwork));
+  // a 3 x 3 needs a workspace of 15 doubles; a fixed one, instead of asking LAPACK for the size on every call
+  std::array<double, 128> work{{}};
+  lwork = static_cast<blas_int>(work.size());
   dgesvd_(&jobU, &jobVT, &m, &n, matrix.data(), &lda, s, u, &ldu, vt, &ldvt, work.data(), &lwork, &info);
 
   if (info != 0)
@@ -474,16 +486,14 @@ double3x3 double3x3::computeRotationMatrixSVD(double3 vec_i, double3 vec_j)
   double3x3 matrix_u = double3x3(u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8]);
   double3x3 matrix_vt = double3x3(vt[0], vt[1], vt[2], vt[3], vt[4], vt[5], vt[6], vt[7], vt[8]);
 
-  double3x3 result = matrix_vt.transpose() * matrix_u.transpose();
-
-  double determinant = result.determinant();
-  if (determinant < 0.0)
+  // a reflection (the determinant of V U^T is that of V times that of U) is turned into a rotation by flipping the
+  // last singular direction: decided from the factors, so that only the one product that is returned is formed
+  if (matrix_vt.determinant() * matrix_u.determinant() < 0.0)
   {
     return matrix_vt.transpose() * double3x3(double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(0.0, 0.0, -1.0)) *
            matrix_u.transpose();
   }
-
-  return result;
+  return matrix_vt.transpose() * matrix_u.transpose();
 }
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const double3x3& vec)

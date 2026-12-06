@@ -119,33 +119,261 @@ std::pair<T, T> operator*(const double2& a, const std::pair<T, T>& b)
   return std::make_pair(a.x * b.first, a.y * b.second);
 }
 
+// int3, double3 and double4 cross the boundary as Python sequences and tuples, as in the nanobind bindings, and
+// are not registered as classes: pybind11 does not allow a class_<T> next to a custom type_caster<T>, and the
+// specializations have to be declared before the module body instantiates type_caster for these types.
+namespace pybind11 {
+namespace detail {
+
+template <>
+struct type_caster<int3> 
+{
+  // This macro inserts a lot of boilerplate code and sets the type hint.
+  // `io_name` is used to specify different type hints for arguments and return values.
+  // The signature of our negate function would then look like:
+  // `negate(Sequence[float]) -> tuple[float, float]`
+  PYBIND11_TYPE_CASTER(int3, io_name("Sequence[int]", "tuple[int, int, int]"));
+
+  // C++ -> Python: convert `Point2D` to `tuple[float, float]`. The second and third arguments
+  // are used to indicate the return value policy and parent object (for
+  // return_value_policy::reference_internal) and are often ignored by custom casters.
+  // The return value should reflect the type hint specified by the second argument of `io_name`.
+  static handle
+  cast(const int3 &number, return_value_policy /*policy*/, handle /*parent*/) 
+  {
+      return pybind11::make_tuple(number.x, number.y, number.z).release();
+  }
+
+  // Python -> C++: convert a `PyObject` into a `int3` and return false upon failure. The
+  // second argument indicates whether implicit conversions should be allowed.
+  // The accepted types should reflect the type hint specified by the first argument of
+  // `io_name`.
+  bool load(handle src, bool /*convert*/)
+  {
+    // Check if handle is a Sequence
+    if (!pybind11::isinstance<pybind11::sequence>(src)) 
+    {
+      return false;
+    }
+    auto seq = pybind11::reinterpret_borrow<pybind11::sequence>(src);
+    // Check if exactly two values are in the Sequence
+    if (seq.size() != 3) 
+    {
+      return false;
+    }
+    // Check if each element is either an int
+    for (auto item : seq)
+    {
+      if (!pybind11::isinstance<pybind11::int_>(item))
+      {
+        return false;
+      }
+    }
+    value.x = seq[0].cast<std::int32_t>();
+    value.y = seq[1].cast<std::int32_t>();
+    value.z = seq[2].cast<std::int32_t>();
+    return true;
+  }
+};
+
+template <>
+struct type_caster<double3> 
+{
+  // This macro inserts a lot of boilerplate code and sets the type hint.
+  // `io_name` is used to specify different type hints for arguments and return values.
+  // The signature of our negate function would then look like:
+  // `negate(Sequence[float]) -> tuple[float, float]`
+  PYBIND11_TYPE_CASTER(double3, io_name("Sequence[float] | float", "tuple[float, float, float]"));
+
+  // C++ -> Python: convert `Point2D` to `tuple[float, float]`. The second and third arguments
+  // are used to indicate the return value policy and parent object (for
+  // return_value_policy::reference_internal) and are often ignored by custom casters.
+  // The return value should reflect the type hint specified by the second argument of `io_name`.
+  static handle
+  cast(const double3 &number, return_value_policy /*policy*/, handle /*parent*/) {
+      return pybind11::make_tuple(number.x, number.y, number.z).release();
+  }
+
+  // Python -> C++: convert a `PyObject` into a `double3` and return false upon failure. The
+  // second argument indicates whether implicit conversions should be allowed.
+  // The accepted types should reflect the type hint specified by the first argument of
+  // `io_name`.
+  bool load(handle src, bool /*convert*/) 
+  {
+    if (pybind11::isinstance<pybind11::float_>(src) || pybind11::isinstance<pybind11::int_>(src))
+    {
+      value.x = src.cast<double>();
+      value.y = src.cast<double>();
+      value.z = src.cast<double>();
+      return true;
+    }
+
+    // Check if handle is a Sequence
+    if (pybind11::isinstance<pybind11::sequence>(src)) 
+    {
+      auto seq = pybind11::reinterpret_borrow<pybind11::sequence>(src);
+
+      // Check if exactly one value are in the Sequence
+      if (seq.size() == 1)
+      {
+        if (!pybind11::isinstance<pybind11::float_>(seq[0]) && !pybind11::isinstance<pybind11::int_>(seq[0]))
+        {
+          return false;
+        }
+
+        value.x = seq[0].cast<double>();
+        value.y = seq[0].cast<double>();
+        value.z = seq[0].cast<double>();
+        return true;
+      }
+
+      // Check if exactly three values are in the Sequence
+      if (seq.size() == 3)
+      {
+        // Check if each element is either a float or an int
+        for (auto item : seq) 
+        {
+          if (!pybind11::isinstance<pybind11::float_>(item) && !pybind11::isinstance<pybind11::int_>(item))
+          {
+            return false;
+          }
+        }
+        value.x = seq[0].cast<double>();
+        value.y = seq[1].cast<double>();
+        value.z = seq[2].cast<double>();
+        return true;
+      }
+    }
+
+    return false;
+  }
+};
+
+// A 3x3 matrix crosses as three sequences of three numbers, the box vectors a, b and c (the columns of the cell
+// matrix), and comes back as three tuples the same way. Without it the SimulationBox(double3x3) constructor could
+// not be called from Python at all.
+template <>
+struct type_caster<double3x3>
+{
+  PYBIND11_TYPE_CASTER(double3x3, io_name("Sequence[Sequence[float]]",
+                                          "tuple[tuple[float, float, float], "
+                                          "tuple[float, float, float], tuple[float, float, float]]"));
+
+  static handle cast(const double3x3& m, return_value_policy /*policy*/, handle /*parent*/)
+  {
+    return pybind11::make_tuple(pybind11::make_tuple(m.ax, m.ay, m.az), pybind11::make_tuple(m.bx, m.by, m.bz),
+                                pybind11::make_tuple(m.cx, m.cy, m.cz))
+        .release();
+  }
+
+  bool load(handle src, bool /*convert*/)
+  {
+    if (!pybind11::isinstance<pybind11::sequence>(src)) return false;
+    auto rows = pybind11::reinterpret_borrow<pybind11::sequence>(src);
+    if (rows.size() != 3) return false;
+    double entries[3][3];
+    for (std::size_t vector = 0; vector < 3; ++vector)
+    {
+      pybind11::object row = rows[vector];
+      if (!pybind11::isinstance<pybind11::sequence>(row)) return false;
+      auto items = pybind11::reinterpret_borrow<pybind11::sequence>(row);
+      if (items.size() != 3) return false;
+      for (std::size_t component = 0; component < 3; ++component)
+      {
+        pybind11::object item = items[component];
+        if (!pybind11::isinstance<pybind11::float_>(item) && !pybind11::isinstance<pybind11::int_>(item)) return false;
+        entries[vector][component] = item.cast<double>();
+      }
+    }
+    value = double3x3(double3(entries[0][0], entries[0][1], entries[0][2]),
+                      double3(entries[1][0], entries[1][1], entries[1][2]),
+                      double3(entries[2][0], entries[2][1], entries[2][2]));
+    return true;
+  }
+};
+
+template <>
+struct type_caster<double4> 
+{
+  // This macro inserts a lot of boilerplate code and sets the type hint.
+  // `io_name` is used to specify different type hints for arguments and return values.
+  // The signature of our negate function would then look like:
+  // `negate(Sequence[float]) -> tuple[float, float]`
+  PYBIND11_TYPE_CASTER(double4, io_name("Sequence[float] | float", "tuple[float, float, float, float]"));
+
+  // C++ -> Python: convert `Point2D` to `tuple[float, float]`. The second and third arguments
+  // are used to indicate the return value policy and parent object (for
+  // return_value_policy::reference_internal) and are often ignored by custom casters.
+  // The return value should reflect the type hint specified by the second argument of `io_name`.
+  static handle
+  cast(const double4 &number, return_value_policy /*policy*/, handle /*parent*/) {
+      return pybind11::make_tuple(number.x, number.y, number.z, number.w).release();
+  }
+
+  // Python -> C++: convert a `PyObject` into a `double4` and return false upon failure. The
+  // second argument indicates whether implicit conversions should be allowed.
+  // The accepted types should reflect the type hint specified by the first argument of
+  // `io_name`.
+  bool load(handle src, bool /*convert*/) 
+  {
+    if (pybind11::isinstance<pybind11::float_>(src) || pybind11::isinstance<pybind11::int_>(src))
+    {
+      value.x = src.cast<double>();
+      value.y = src.cast<double>();
+      value.z = src.cast<double>();
+      value.w = src.cast<double>();
+      return true;
+    }
+
+    // Check if handle is a Sequence
+    if (pybind11::isinstance<pybind11::sequence>(src)) 
+    {
+      auto seq = pybind11::reinterpret_borrow<pybind11::sequence>(src);
+
+      // Check if exactly one value are in the Sequence
+      if (seq.size() == 1)
+      {
+        if (!pybind11::isinstance<pybind11::float_>(seq[0]) && !pybind11::isinstance<pybind11::int_>(seq[0]))
+        {
+          return false;
+        }
+
+        value.x = seq[0].cast<double>();
+        value.y = seq[0].cast<double>();
+        value.z = seq[0].cast<double>();
+        value.w = seq[0].cast<double>();
+        return true;
+      }
+
+      // Check if exactly three values are in the Sequence
+      if (seq.size() == 4)
+      {
+        // Check if each element is either a float or an int
+        for (auto item : seq) 
+        {
+          if (!pybind11::isinstance<pybind11::float_>(item) && !pybind11::isinstance<pybind11::int_>(item))
+          {
+            return false;
+          }
+        }
+        value.x = seq[0].cast<double>();
+        value.y = seq[1].cast<double>();
+        value.z = seq[2].cast<double>();
+        value.w = seq[3].cast<double>();
+        return true;
+      }
+    }
+
+    return false;
+  }
+};
+
+} // namespace detail
+} // namespace pybind11
+
 #define EXPAND_MODULE(name) PYBIND11_MODULE(name, m)
 EXPAND_MODULE(MODULE_NAME)
 {
-  pybind11::class_<int3>(m, "int3")
-      .def(pybind11::init<int32_t, int32_t, int32_t>(), pybind11::arg("x") = 0, pybind11::arg("y") = 0,
-           pybind11::arg("z") = 0)
-      .def_readwrite("x", &int3::x)
-      .def_readwrite("y", &int3::y)
-      .def_readwrite("z", &int3::z)
-      .def("__repr__", &int3::repr);
-
-  pybind11::class_<double3>(m, "double3")
-      .def(pybind11::init<double, double, double>(), pybind11::arg("x") = 0.0, pybind11::arg("y") = 0.0,
-           pybind11::arg("z") = 0.0)
-      .def_readwrite("x", &double3::x)
-      .def_readwrite("y", &double3::y)
-      .def_readwrite("z", &double3::z)
-      .def("__repr__", &double3::repr);
-
-  pybind11::class_<double4>(m, "double4")
-      .def(pybind11::init<double, double, double, double>(), pybind11::arg("x") = 0.0, pybind11::arg("y") = 0.0,
-           pybind11::arg("z") = 0.0, pybind11::arg("w") = 0.0)
-      .def_readwrite("x", &double4::x)
-      .def_readwrite("y", &double4::y)
-      .def_readwrite("z", &double4::z)
-      .def_readwrite("w", &double4::w);
-
   pybind11::class_<EquationOfState> eos(m, "EquationOfState");
 
     pybind11::class_<EquationOfState::FluidInput>(eos, "FluidInput")
@@ -221,25 +449,24 @@ EXPAND_MODULE(MODULE_NAME)
       .value("TRICLINIC", SimulationBox::Type::Triclinic)
       .finalize();
   simulationBox
-      .def(pybind11::init<double, double, double>(), 
-           pybind11::arg("a"), 
-           pybind11::arg("b"), 
-           pybind11::arg("c"))
-      .def(pybind11::init<double, double, double, double, double, double>(), 
-           pybind11::arg("a"), 
-           pybind11::arg("b"),
-           pybind11::arg("c"), 
-           pybind11::arg("alpha"), 
-           pybind11::arg("beta"), 
+      .def(pybind11::init<double, double, double>(), pybind11::arg("a"), pybind11::arg("b"), pybind11::arg("c"))
+      // the angles in degrees (as documented, and as a CIF file gives them); the C++ constructors take radians
+      .def(pybind11::init(
+               [](double a, double b, double c, double alpha, double beta, double gamma)
+               {
+                 return SimulationBox(a, b, c, alpha * Units::DegreesToRadians, beta * Units::DegreesToRadians,
+                                      gamma * Units::DegreesToRadians);
+               }),
+           pybind11::arg("a"), pybind11::arg("b"), pybind11::arg("c"), pybind11::arg("alpha"), pybind11::arg("beta"),
            pybind11::arg("gamma"))
-      .def(pybind11::init<double, double, double, double, double, double, SimulationBox::Type>(), 
-           pybind11::arg("a"),
-           pybind11::arg("b"), 
-           pybind11::arg("c"), 
-           pybind11::arg("alpha"), 
-           pybind11::arg("beta"),
-           pybind11::arg("gamma"), 
-           pybind11::arg("type"))
+      .def(pybind11::init(
+               [](double a, double b, double c, double alpha, double beta, double gamma, SimulationBox::Type type)
+               {
+                 return SimulationBox(a, b, c, alpha * Units::DegreesToRadians, beta * Units::DegreesToRadians,
+                                      gamma * Units::DegreesToRadians, type);
+               }),
+           pybind11::arg("a"), pybind11::arg("b"), pybind11::arg("c"), pybind11::arg("alpha"), pybind11::arg("beta"),
+           pybind11::arg("gamma"), pybind11::arg("type"))
       .def(pybind11::init<double3x3, SimulationBox::Type>())
       .def_readwrite("type", &SimulationBox::type)
       .def_readonly("length_a", &SimulationBox::lengthA)
@@ -285,7 +512,10 @@ EXPAND_MODULE(MODULE_NAME)
 
   pybind11::class_<CIFReader> cifReader(m, "CIFReader");
   cifReader
-      .def("expand_defined_atoms_to_unit_cell", &CIFReader::expandDefinedAtomsToUnitCell);
+      .def_static("expand_defined_atoms_to_unit_cell", &CIFReader::expandDefinedAtomsToUnitCell,
+           pybind11::arg("simulation_box"), pybind11::arg("space_group_hall_number"),
+           pybind11::arg("defined_atoms"),
+           pybind11::arg("symmetry_operation_strings") = std::vector<std::string>{});
 
   pybind11::class_<Framework> framework(m, "Framework");
 
@@ -334,21 +564,38 @@ EXPAND_MODULE(MODULE_NAME)
       .def("join", &MCMoveProbabilities::join)
       .def("__repr__", &MCMoveProbabilities::repr);
 
-
   pybind11::class_<PropertyLambdaProbabilityHistogram>(m, "PropertyLambdaProbabilityHistogram")
       .def(pybind11::init<>())
+      .def(pybind11::init<std::size_t, std::size_t>(), pybind11::arg("number_of_blocks"),
+           pybind11::arg("number_of_sample_points"))
       // dimensionless
-      .def_readwrite("bias_factor", &PropertyLambdaProbabilityHistogram::biasFactor)
+      .def_property(
+          "bias_factor", [](const PropertyLambdaProbabilityHistogram& p) { return p.biasFactor; },
+          [](PropertyLambdaProbabilityHistogram& p, const std::vector<double>& value)
+          {
+            // one bias per lambda bin: the moves index it by bin
+            if (value.size() != p.numberOfSamplePoints)
+              throw std::invalid_argument(std::format("bias_factor needs {} values (one per lambda bin), got {}",
+                                                      p.numberOfSamplePoints, value.size()));
+            p.biasFactor = value;
+          })
       // dimensionless
-      .def_readwrite("histogram", &PropertyLambdaProbabilityHistogram::histogram)
+      .def_property(
+          "histogram", [](const PropertyLambdaProbabilityHistogram& p) { return p.histogram; },
+          [](PropertyLambdaProbabilityHistogram& p, const std::vector<double>& value)
+          {
+            if (value.size() != p.numberOfSamplePoints)
+              throw std::invalid_argument(std::format("histogram needs {} values (one per lambda bin), got {}",
+                                                      p.numberOfSamplePoints, value.size()));
+            p.histogram = value;
+          })
       .def_readonly("occupancy_total", &PropertyLambdaProbabilityHistogram::occupancyTotal)
       .def_readonly("occupancy_count", &PropertyLambdaProbabilityHistogram::occupancyCount)
-       // convert result to units of Kelvin
-      .def("average_dudlambda", [](PropertyLambdaProbabilityHistogram& p) 
-          { return Units::EnergyToKelvin * p.averageDuDlambda();})
+      // convert result to units of Kelvin
+      .def("average_dudlambda",
+           [](PropertyLambdaProbabilityHistogram& p) { return Units::EnergyToKelvin * p.averageDuDlambda(); })
       // dimensionless
       .def("result", &PropertyLambdaProbabilityHistogram::result);
-
 
   pybind11::class_<ConnectivityTable>(m, "ConnectivityTable")
     .def(pybind11::init<>());
@@ -391,11 +638,17 @@ EXPAND_MODULE(MODULE_NAME)
       .value("RANDOM_TRANSLATION", Move::Types::RandomTranslation)
       .value("ROTATION", Move::Types::Rotation)
       .value("RANDOM_ROTATION", Move::Types::RandomRotation)
+      .value("TRANSLATION_SMART_MC", Move::Types::TranslationSmartMC)
+      .value("TRANSLATION_SMART_MC_ALL", Move::Types::TranslationSmartMCAll)
+      .value("ROTATION_SMART_MC", Move::Types::RotationSmartMC)
+      .value("ROTATION_SMART_MC_ALL", Move::Types::RotationSmartMCAll)
+      .value("TRANSLATION_ROTATION_SMART_MC", Move::Types::TranslationRotationSmartMC)
       .value("VOLUME_CHANGE", Move::Types::VolumeChange)
       .value("ANISOTROPIC_VOLUME_CHANGE", Move::Types::AnisotropicVolumeChange)
       .value("REINSERTION_CBMC", Move::Types::ReinsertionCBMC)
       .value("PARTIAL_REINSERTION_CBMC", Move::Types::PartialReinsertionCBMC)
       .value("IDENTITY_CHANGE_CBMC", Move::Types::IdentityChangeCBMC)
+      .value("IDENTITY_SWITCH_CBMC", Move::Types::IdentitySwitchCBMC)
       .value("SWAP", Move::Types::Swap)
       .value("SWAP_CBMC", Move::Types::SwapCBMC)
       .value("SWAP_CFCMC", Move::Types::SwapCFCMC)
@@ -421,10 +674,40 @@ EXPAND_MODULE(MODULE_NAME)
       .value("PAIR_SWAP_CBMC", Move::Types::PairSwapCBMC)
       .value("PAIR_SWAP_CFCMC", Move::Types::PairSwapCFCMC)
       .value("PAIR_SWAP_CBCFCMC", Move::Types::PairSwapCBCFCMC)
+      .value("GROUP_SWAP", Move::Types::GroupSwap)
+      .value("GROUP_SWAP_CBMC", Move::Types::GroupSwapCBMC)
+      .value("GROUP_SWAP_CFCMC", Move::Types::GroupSwapCFCMC)
+      .value("GROUP_SWAP_CBCFCMC", Move::Types::GroupSwapCBCFCMC)
+      .value("TETHERED_PROTON_HOP", Move::Types::TetheredProtonHop)
+      .value("PIVOT", Move::Types::Pivot)
+      .value("CRANKSHAFT", Move::Types::Crankshaft)
+      .value("REPTATION", Move::Types::Reptation)
+      .value("CONCERTED_ROTATION", Move::Types::ConcertedRotation)
+      .value("BEAD_DISPLACEMENT", Move::Types::BeadDisplacement)
+      .value("BEAD_FLIP", Move::Types::BeadFlip)
+      .value("DOUBLE_BRIDGING", Move::Types::DoubleBridging)
+      .value("INTRAMOLECULAR_DOUBLE_REBRIDGING", Move::Types::IntramolecularDoubleRebridging)
+      .value("CROSS_LINK_SWAP", Move::Types::CrossLinkSwap)
+      .value("CROSS_LINK_FORMATION_SCISSION", Move::Types::CrossLinkFormationScission)
+      .value("CROSS_LINK_EXCHANGE", Move::Types::CrossLinkExchange)
+      .value("PIVOT_CBMC", Move::Types::PivotCBMC)
+      .value("SWAP_MULTI_TRIAL_CBMC", Move::Types::SwapMultiTrialCBMC)
+      .value("REINSERTION_MULTI_TRIAL_CBMC", Move::Types::ReinsertionMultiTrialCBMC)
+      .value("GIBBS_SWAP_MULTI_TRIAL_CBMC", Move::Types::GibbsSwapMultiTrialCBMC)
       .finalize();
 
   pybind11::class_<MCMoveStatistics>(m, "MCMoveStatistics")
-      .def("__getitem__", [](MCMoveStatistics &self, Move::Types i) { return self[i]; })
+      // the statistics held by the object, not a copy of them: 'stats[MoveTypes.Translation].max_change = 0.5'
+      // has to change the move
+      .def("__getitem__",
+           [](pybind11::object self, Move::Types i)
+           {
+             MCMoveStatistics& statistics = self.cast<MCMoveStatistics&>();
+             return std::visit(
+                 [&](auto& held)
+                 { return pybind11::cast(&held, pybind11::return_value_policy::reference_internal, self); },
+                 statistics.stats[std::to_underlying(i)]);
+           })
       .def("__repr__", &MCMoveStatistics::repr);
 
   pybind11::class_<WidomData>(m, "WidomData")
@@ -474,7 +757,22 @@ EXPAND_MODULE(MODULE_NAME)
            pybind11::arg("thermodynamic_integration") = false,
            pybind11::arg("blocking_pockets") = std::vector<double4>())
       .def_readonly("name", &Component::name)
-      .def_readwrite("lambda_histogram", &Component::lambdaGC)
+      .def_property(
+          "lambda_histogram", [](Component& c) -> PropertyLambdaProbabilityHistogram& { return c.lambdaGC; },
+          [](Component& c, const PropertyLambdaProbabilityHistogram& value)
+          {
+            // the moves and the drivers index the histogram by the lambda bins and the blocks of the component
+            if (value.numberOfSamplePoints != c.lambdaGC.numberOfSamplePoints ||
+                value.numberOfBlocks != c.lambdaGC.numberOfBlocks ||
+                value.biasFactor.size() != value.numberOfSamplePoints ||
+                value.histogram.size() != value.numberOfSamplePoints)
+            {
+              throw std::invalid_argument(std::format("lambda_histogram needs {} lambda bins and {} blocks, as the component",
+                                                      c.lambdaGC.numberOfSamplePoints, c.lambdaGC.numberOfBlocks));
+            }
+            c.lambdaGC = value;
+          },
+          pybind11::return_value_policy::reference_internal)
       .def_readonly("mc_moves_probabilities", &Component::mc_moves_probabilities)
       .def_readonly("mc_moves_statistics", &Component::mc_moves_statistics)
       .def_readwrite("blocking_pockets", &Component::blockingPockets)
@@ -483,9 +781,8 @@ EXPAND_MODULE(MODULE_NAME)
       .def("print_status", &Component::printStatus)
       .def("__repr__", &Component::repr);
 
-
   pybind11::class_<LoadingData>(m, "LoadingData")
-      .def(pybind11::init<std::size_t>())
+      .def(pybind11::init<std::size_t>(), pybind11::arg("number_of_components"))
       .def_readonly("number_of_molecules", &LoadingData::numberOfMolecules)
       .def_readonly("number_densities", &LoadingData::numberDensities)
       .def_readonly("inverse_number_densities", &LoadingData::inverseNumberDensities);
@@ -498,7 +795,8 @@ EXPAND_MODULE(MODULE_NAME)
            pybind11::arg("tag") = std::nullopt);
 
   pybind11::class_<PropertyLoading>(m, "PropertyLoading")
-      .def(pybind11::init<std::size_t, std::size_t>())
+      .def(pybind11::init<std::size_t, std::size_t>(), pybind11::arg("number_of_blocks"),
+           pybind11::arg("number_of_components"))
       .def("result", &PropertyLoading::average)
       .def("average_loading_number_of_molecules", &PropertyLoading::averageLoadingNumberOfMolecules)
       .def("write_averages_statistics", &PropertyLoading::writeAveragesStatistics)
@@ -551,18 +849,14 @@ EXPAND_MODULE(MODULE_NAME)
       .value("EQUITABLE", PropertyDensityGrid::Binning::Equitable)
       .finalize();
 
-  property_energy_grid.def(pybind11::init<std::size_t, std::size_t, int3, std::size_t, 
-                                          std::size_t, std::vector<std::size_t>,
-                                          PropertyDensityGrid::Normalization, PropertyDensityGrid::Binning>(),
-           pybind11::arg("number_of_frameworks"), 
-           pybind11::arg("number_of_components"),
-           pybind11::arg("number_of_grid_points"), 
-           pybind11::arg("sample_every"), 
-           pybind11::arg("write_every"), 
-           pybind11::arg("density_grid_pseudo_atoms_list"),
-           pybind11::arg("normalization_type") = PropertyDensityGrid::Normalization::Max,
-           pybind11::arg("binningMode") = PropertyDensityGrid::Binning::Standard);
-
+  property_energy_grid.def(
+      pybind11::init<std::size_t, std::size_t, int3, std::size_t, std::size_t, std::vector<std::size_t>,
+                     PropertyDensityGrid::Normalization, PropertyDensityGrid::Binning>(),
+      pybind11::arg("number_of_frameworks"), pybind11::arg("number_of_components"),
+      pybind11::arg("number_of_grid_points"), pybind11::arg("sample_every"), pybind11::arg("write_every"),
+      pybind11::arg("density_grid_pseudo_atoms_list"),
+      pybind11::arg("normalization_type") = PropertyDensityGrid::Normalization::Max,
+      pybind11::arg("binning_mode") = PropertyDensityGrid::Binning::Standard);
 
   pybind11::class_<PropertyEnergyHistogram> energy_histogram(m, "PropertyEnergyHistogram");
     energy_histogram
@@ -578,7 +872,7 @@ EXPAND_MODULE(MODULE_NAME)
                                                                  {Units::EnergyToKelvin * bins, average, error};});
 
   pybind11::class_<PropertyNumberOfMoleculesHistogram>(m, "PropertyNumberOfMoleculesHistogram")
-      .def(pybind11::init<std::size_t, std::pair<double, double>, std::size_t, std::optional<std::size_t>>(),
+      .def(pybind11::init<std::size_t, std::pair<std::size_t, std::size_t>, std::size_t, std::optional<std::size_t>>(),
                  pybind11::arg("number_of_blocks"), 
                  pybind11::arg("value_range"),
                  pybind11::arg("sample_every"), 
@@ -651,28 +945,32 @@ EXPAND_MODULE(MODULE_NAME)
             pybind11::arg("write_every") = std::nullopt)
       .def_readonly("result", &PropertyVolumeEvolution::result);
 
-
   pybind11::class_<System>(m, "System")
       .def(pybind11::init<ForceField, std::optional<SimulationBox>, bool, double, std::optional<double>, double,
                           std::optional<Framework>, std::vector<Component>, std::vector<std::vector<double3>>,
                           std::vector<std::size_t>, std::size_t, MCMoveProbabilities>(),
-           pybind11::arg("force_field"), 
-           pybind11::arg("simulation_box") = std::nullopt,
-           pybind11::arg("has_external_field") = false, 
-           pybind11::arg("external_temperature") = 298.0, 
-           pybind11::arg("external_pressure") = std::nullopt, 
-           pybind11::arg("helium_void_fraction") = 0.0,
-           pybind11::arg("framework_components") = std::nullopt,
-           pybind11::arg("components") = std::vector<Component>(), 
+           pybind11::arg("force_field"), pybind11::arg("simulation_box") = std::nullopt,
+           pybind11::arg("has_external_field") = false, pybind11::arg("external_temperature") = 298.0,
+           pybind11::arg("external_pressure") = std::nullopt, pybind11::arg("helium_void_fraction") = 0.0,
+           pybind11::arg("framework_components") = std::nullopt, pybind11::arg("components") = std::vector<Component>(),
            pybind11::arg("initial_positions") = std::vector<std::vector<double3>>(),
            pybind11::arg("initial_number_of_molecules") = std::vector<std::size_t>(),
-           pybind11::arg("number_of_blocks") = 5,
-           pybind11::arg("system_probabilities") = MCMoveProbabilities())
+           pybind11::arg("number_of_blocks") = 5, pybind11::arg("system_probabilities") = MCMoveProbabilities())
       .def("compute_total_energies", &System::computeTotalEnergies)
       .def("framework_mass", &System::frameworkMass)
       .def_readonly("simulation_box", &System::simulationBox)
       .def_readonly("input_pressure", &System::input_pressure)
-      .def_readonly("components", &System::components)
+      .def_property_readonly(
+          "components",
+          [](pybind11::object self)
+          {
+            // the live objects, each held by the parent: a copied vector lost every change
+            // made through it
+            pybind11::list list;
+            for (Component& item : self.cast<System&>().components)
+              list.append(pybind11::cast(&item, pybind11::return_value_policy::reference_internal, self));
+            return list;
+          })
       .def_readonly("number_of_molecules_per_component", &System::numberOfMoleculesPerComponent)
       .def_readonly("mc_moves_statistics", &System::mc_moves_statistics)
       .def_readonly("loadings", &System::loadings)
@@ -680,58 +978,52 @@ EXPAND_MODULE(MODULE_NAME)
       .def_readonly("average_energies", &System::averageEnergies)
       .def_readonly("average_pressure", &System::averagePressure)
       .def_readonly("thermostat", &System::thermostat)
-      .def("set_thermostat", &System::setThermostat,
-         pybind11::arg("thermostat") = std::nullopt)
+      .def("set_thermostat", &System::setThermostat, pybind11::arg("thermostat") = std::nullopt)
       .def_readonly("property_density_grid", &System::propertyDensityGrid)
-      .def("set_property_density_grid", &System::setPropertyDensityGrid,
-         pybind11::arg("property:") = std::nullopt)
+      .def("set_property_density_grid", &System::setPropertyDensityGrid, pybind11::arg("property") = std::nullopt)
       .def_readonly("average_energy_histogram", &System::averageEnergyHistogram)
-      .def("set_average_energy_histogram", &System::setAverageEnergyHistogram,
-         pybind11::arg("property:") = std::nullopt)
+      .def("set_average_energy_histogram", &System::setAverageEnergyHistogram, pybind11::arg("property") = std::nullopt)
       .def_readonly("property_number_of_molecules_histogram", &System::averageNumberOfMoleculesHistogram)
       .def("set_number_of_molecules_histogram", &System::setNumberOfMoleculesHistogram,
-         pybind11::arg("property:") = std::nullopt)
+           pybind11::arg("property") = std::nullopt)
       .def_readonly("sample_pdb_movie", &System::samplePDBMovie)
-      .def("set_sample_pdb_movie", &System::setSamplePDBMovie,
-         pybind11::arg("property:") = std::nullopt)
+      .def("set_sample_pdb_movie", &System::setSamplePDBMovie, pybind11::arg("property") = std::nullopt)
       .def_readonly("property_conventional_rdf", &System::propertyConventionalRadialDistributionFunction)
       .def("set_property_conventional_rdf", &System::setPropertyConventionalRDF,
-         pybind11::arg("property") = std::nullopt)
+           pybind11::arg("property") = std::nullopt)
       .def_readonly("property_msd", &System::propertyMSD)
-      .def("set_property_msd", &System::setPropertyMSD,
-         pybind11::arg("property") = std::nullopt)
+      .def("set_property_msd", &System::setPropertyMSD, pybind11::arg("property") = std::nullopt)
       .def_readonly("property_vacf", &System::propertyVACF)
-      .def("set_property_vacf", &System::setPropertyVACF,
-         pybind11::arg("property") = std::nullopt)
+      .def("set_property_vacf", &System::setPropertyVACF, pybind11::arg("property") = std::nullopt)
       .def_readonly("property_rdf", &System::propertyRadialDistributionFunction)
-      .def("set_property_rdf", &System::setPropertyRDF,
-         pybind11::arg("property") = std::nullopt)
+      .def("set_property_rdf", &System::setPropertyRDF, pybind11::arg("property") = std::nullopt)
       .def_readonly("property_number_of_molecules_evolution", &System::propertyNumberOfMoleculesEvolution)
       .def("set_property_number_of_molecules_evolution", &System::setPropertyNumberOfMoleculesEvolution,
-         pybind11::arg("property") = std::nullopt)
+           pybind11::arg("property") = std::nullopt)
       .def_readonly("property_volume_evolution", &System::propertyVolumeEvolution)
       .def("set_property_volume_evolution", &System::setPropertyVolumeEvolution,
-         pybind11::arg("property") = std::nullopt)
+           pybind11::arg("property") = std::nullopt)
       .def_readonly("property_conserved_energy_evolution", &System::propertyConservedEnergyEvolution)
       .def("set_property_conserved_energy_evolution", &System::setPropertyConservedEnergyEvolution,
-         pybind11::arg("property") = std::nullopt)
+           pybind11::arg("property") = std::nullopt)
       .def_readwrite("average_enthalpies_of_adsorption", &System::averageEnthalpiesOfAdsorption)
       .def_readwrite("average_partial_molar_properties", &System::averagePartialMolarProperties)
-      .def_readwrite("atom_data", &System::atomData)
+      // read only: the atoms are kept in step with their dynamics, molecules and groups
+      .def_readonly("atom_data", &System::atomData)
       .def_readwrite("translational_degrees_of_freedom", &System::translationalDegreesOfFreedom)
       .def_readwrite("rotational_degrees_of_freedom", &System::rotationalDegreesOfFreedom)
       .def_readwrite("time_step", &System::timeStep)
       .def("write_mc_move_statistics", &System::writeMCMoveStatistics)
       .def("__repr__", &System::repr);
 
-
   pybind11::class_<MonteCarlo>(m, "MonteCarlo")
       .def(pybind11::init(
                [](std::size_t number_of_production_cycles, std::size_t number_of_pre_initialization_cycles,
                   std::size_t number_of_initialization_cycles, std::size_t number_of_equilibration_cycles,
-                  std::size_t print_every, std::size_t write_binary_restart_every, std::size_t rescale_wang_landau_every,
-                  std::size_t optimize_mc_moves_every, const std::vector<System> &systems,
-                  std::optional<std::size_t> random_seed, std::size_t number_of_blocks, bool output_to_files)
+                  std::size_t print_every, std::size_t write_binary_restart_every,
+                  std::size_t rescale_wang_landau_every, std::size_t optimize_mc_moves_every,
+                  const std::vector<System>& systems, std::optional<std::size_t> random_seed,
+                  std::size_t number_of_blocks, bool output_to_files)
                {
                  return std::make_unique<MonteCarlo>(
                      SimulationSchedule{number_of_production_cycles, number_of_pre_initialization_cycles,
@@ -739,69 +1031,79 @@ EXPAND_MODULE(MODULE_NAME)
                                         write_binary_restart_every, rescale_wang_landau_every, optimize_mc_moves_every},
                      systems, random_seed, number_of_blocks, output_to_files);
                }),
-         pybind11::arg("number_of_production_cycles"),
-         pybind11::arg("number_of_pre_initialization_cycles") = 0,
-         pybind11::arg("number_of_initialization_cycles") = 0,
-         pybind11::arg("number_of_equilibration_cycles") = 0, 
-         pybind11::arg("print_every") = 5000,
-         pybind11::arg("write_binary_restart_every") = 5000, 
-         pybind11::arg("rescale_wang_landau_every") = 1000,
-         pybind11::arg("optimize_mc_moves_every") = 100, 
-         pybind11::arg("systems") = std::vector<System>(),
-         pybind11::arg("random_seed") = std::nullopt, 
-         pybind11::arg("number_of_blocks") = 5,
-         pybind11::arg("output_to_files") = false)
+           pybind11::arg("number_of_production_cycles"), pybind11::arg("number_of_pre_initialization_cycles") = 0,
+           pybind11::arg("number_of_initialization_cycles") = 0, pybind11::arg("number_of_equilibration_cycles") = 0,
+           pybind11::arg("print_every") = 5000, pybind11::arg("write_binary_restart_every") = 5000,
+           pybind11::arg("rescale_wang_landau_every") = 1000, pybind11::arg("optimize_mc_moves_every") = 100,
+           pybind11::arg("systems") = std::vector<System>(), pybind11::arg("random_seed") = std::nullopt,
+           pybind11::arg("number_of_blocks") = 5, pybind11::arg("output_to_files") = false)
       .def("run", &MonteCarlo::run)
       .def("setup", &MonteCarlo::setup)
-      .def("tear_down", &MonteCarlo::tearDown) 	
-      .def("pre_initialize", &MonteCarlo::preInitialize, pybind11::arg("call_back_function") = std::function<void()>([](){}), pybind11::arg("call_back_every") = 100)
-      .def("initialize", &MonteCarlo::initialize, pybind11::arg("call_back_function") = std::function<void()>([](){}), pybind11::arg("call_back_every") = 100)
-      .def("equilibrate", &MonteCarlo::equilibrate, pybind11::arg("call_back_function") = std::function<void()>([](){}), pybind11::arg("call_back_every") = 100)
-      .def("production", &MonteCarlo::production, pybind11::arg("call_back_function") = std::function<void()>([](){}), pybind11::arg("call_back_every") = 100)
+      .def("tear_down", &MonteCarlo::tearDown)
+      .def("pre_initialize", &MonteCarlo::preInitialize,
+           pybind11::arg("call_back_function") = std::function<void()>([]() {}), pybind11::arg("call_back_every") = 100)
+      .def("initialize", &MonteCarlo::initialize, pybind11::arg("call_back_function") = std::function<void()>([]() {}),
+           pybind11::arg("call_back_every") = 100)
+      .def("equilibrate", &MonteCarlo::equilibrate,
+           pybind11::arg("call_back_function") = std::function<void()>([]() {}), pybind11::arg("call_back_every") = 100)
+      .def("production", &MonteCarlo::production, pybind11::arg("call_back_function") = std::function<void()>([]() {}),
+           pybind11::arg("call_back_every") = 100)
       .def("cycle", &MonteCarlo::performCycle)
-      .def_readonly("systems", &MonteCarlo::systems);
-
-
-
+      .def_property_readonly(
+          "systems",
+          [](pybind11::object self)
+          {
+            // the live objects, each held by the parent: a copied vector lost every change
+            // made through it
+            pybind11::list list;
+            for (System& item : self.cast<MonteCarlo&>().systems)
+              list.append(pybind11::cast(&item, pybind11::return_value_policy::reference_internal, self));
+            return list;
+          });
 
   pybind11::class_<MolecularDynamics>(m, "MolecularDynamics")
-    .def(pybind11::init(
-             [](std::size_t number_of_production_cycles, std::size_t number_of_pre_initialization_cycles,
-                std::size_t number_of_initialization_cycles, std::size_t number_of_equilibration_cycles,
-                std::size_t print_every, std::size_t write_binary_restart_every, std::size_t rescale_wang_landau_every,
-                std::size_t optimize_mc_moves_every, const std::vector<System> &systems,
-                std::optional<std::size_t> random_seed, std::size_t number_of_blocks, bool output_to_files)
-             {
-               return std::make_unique<MolecularDynamics>(
-                   SimulationSchedule{number_of_production_cycles, number_of_pre_initialization_cycles,
-                                      number_of_initialization_cycles, number_of_equilibration_cycles, print_every,
-                                      write_binary_restart_every, rescale_wang_landau_every, optimize_mc_moves_every},
-                   systems, random_seed, number_of_blocks, output_to_files);
-             }),
-         pybind11::arg("number_of_production_cycles"), 
-         pybind11::arg("number_of_pre_initialization_cycles") = 0,
-         pybind11::arg("number_of_initialization_cycles") = 0,
-         pybind11::arg("number_of_equilibration_cycles") = 0, 
-         pybind11::arg("print_every") = 5000,
-         pybind11::arg("write_binary_restart_every") = 5000, 
-         pybind11::arg("rescale_wang_landau_every") = 1000,
-         pybind11::arg("optimize_mc_moves_every") = 100, 
-         pybind11::arg("systems") = std::vector<System>(),
-         pybind11::arg("random_seed") = std::nullopt, 
-         pybind11::arg("number_of_blocks") = 5,
-         pybind11::arg("output_to_files") = false)
+      .def(
+          pybind11::init(
+              [](std::size_t number_of_production_cycles, std::size_t number_of_pre_initialization_cycles,
+                 std::size_t number_of_initialization_cycles, std::size_t number_of_equilibration_cycles,
+                 std::size_t print_every, std::size_t write_binary_restart_every, std::size_t rescale_wang_landau_every,
+                 std::size_t optimize_mc_moves_every, const std::vector<System>& systems,
+                 std::optional<std::size_t> random_seed, std::size_t number_of_blocks, bool output_to_files)
+              {
+                return std::make_unique<MolecularDynamics>(
+                    SimulationSchedule{number_of_production_cycles, number_of_pre_initialization_cycles,
+                                       number_of_initialization_cycles, number_of_equilibration_cycles, print_every,
+                                       write_binary_restart_every, rescale_wang_landau_every, optimize_mc_moves_every},
+                    systems, random_seed, number_of_blocks, output_to_files);
+              }),
+          pybind11::arg("number_of_production_cycles"), pybind11::arg("number_of_pre_initialization_cycles") = 0,
+          pybind11::arg("number_of_initialization_cycles") = 0, pybind11::arg("number_of_equilibration_cycles") = 0,
+          pybind11::arg("print_every") = 5000, pybind11::arg("write_binary_restart_every") = 5000,
+          pybind11::arg("rescale_wang_landau_every") = 1000, pybind11::arg("optimize_mc_moves_every") = 100,
+          pybind11::arg("systems") = std::vector<System>(), pybind11::arg("random_seed") = std::nullopt,
+          pybind11::arg("number_of_blocks") = 5, pybind11::arg("output_to_files") = false)
       .def("run", &MolecularDynamics::run)
       .def("setup", &MolecularDynamics::setup)
       .def("tear_down", &MolecularDynamics::tearDown)
-      .def("pre_initialize", &MolecularDynamics::preInitialize, pybind11::arg("call_back_function") = 
-                      std::function<void()>([](){}), pybind11::arg("call_back_every") = 100)
-      .def("initialize", &MolecularDynamics::initialize, pybind11::arg("call_back_function") = 
-                      std::function<void()>([](){}), pybind11::arg("call_back_every") = 100)
-      .def("equilibrate", &MolecularDynamics::equilibrate, pybind11::arg("call_back_function") = 
-                      std::function<void()>([](){}), pybind11::arg("call_back_every") = 100)
-      .def("production", &MolecularDynamics::production, pybind11::arg("call_back_function") = 
-                      std::function<void()>([](){}), pybind11::arg("call_back_every") = 100)
-      .def_readonly("systems", &MolecularDynamics::systems);
+      .def("pre_initialize", &MolecularDynamics::preInitialize,
+           pybind11::arg("call_back_function") = std::function<void()>([]() {}), pybind11::arg("call_back_every") = 100)
+      .def("initialize", &MolecularDynamics::initialize,
+           pybind11::arg("call_back_function") = std::function<void()>([]() {}), pybind11::arg("call_back_every") = 100)
+      .def("equilibrate", &MolecularDynamics::equilibrate,
+           pybind11::arg("call_back_function") = std::function<void()>([]() {}), pybind11::arg("call_back_every") = 100)
+      .def("production", &MolecularDynamics::production,
+           pybind11::arg("call_back_function") = std::function<void()>([]() {}), pybind11::arg("call_back_every") = 100)
+      .def_property_readonly(
+          "systems",
+          [](pybind11::object self)
+          {
+            // the live objects, each held by the parent: a copied vector lost every change
+            // made through it
+            pybind11::list list;
+            for (System& item : self.cast<MolecularDynamics&>().systems)
+              list.append(pybind11::cast(&item, pybind11::return_value_policy::reference_internal, self));
+            return list;
+          });
 
   pybind11::class_<RunningEnergy>(m, "RunningEnergy")
       .def("conserved_energy", &RunningEnergy::conservedEnergy)
@@ -818,11 +1120,11 @@ EXPAND_MODULE(MODULE_NAME)
 
   pybind11::class_<PropertyConservedEnergyEvolution>(m, "PropertyConservedEnergyEvolution")
       .def(pybind11::init<std::size_t, std::size_t, std::optional<std::size_t>>(),
-            pybind11::arg("number_of_production_cycles"), 
-            pybind11::arg("sample_every"), 
-            pybind11::arg("write_every") = std::nullopt)
-       // convert result to units of Kelvin
-      .def("result", [](const PropertyConservedEnergyEvolution& p) { return Units::EnergyToKelvin * p.result();});
+           pybind11::arg("number_of_production_cycles"), pybind11::arg("sample_every"),
+           pybind11::arg("write_every") = std::nullopt)
+      // the running energies as they are, in internal units like every RunningEnergy (System.compute_total_energies);
+      // their __repr__ prints Kelvin (multiplying here as well printed EnergyToKelvin squared)
+      .def("result", &PropertyConservedEnergyEvolution::result);
 
   pybind11::class_<Thermostat>(m, "Thermostat")
       .def(pybind11::init<std::size_t, std::size_t, double>(),
@@ -831,10 +1133,19 @@ EXPAND_MODULE(MODULE_NAME)
             pybind11::arg("time_scale_parameter") = 0.15);
 
   pybind11::class_<EnthalpyOfAdsorptionData>(m, "EnthalpyOfAdsorptionData")
-      .def(pybind11::init<std::size_t>(),
-            pybind11::arg("number_of_components"))
+      .def(pybind11::init<std::size_t>(), pybind11::arg("number_of_components"))
       .def_readonly("values", &EnthalpyOfAdsorptionData::values)
-      .def("__getitem__", &EnthalpyOfAdsorptionData::operator[]);
+      .def("__getitem__",
+           [](const EnthalpyOfAdsorptionData& data, std::ptrdiff_t index)
+           {
+             // a Python sequence ends with an IndexError (iteration stops on it), not past the end of the values, and
+             // a negative index counts from the end
+             const std::ptrdiff_t size = static_cast<std::ptrdiff_t>(data.values.size());
+             if (index < 0) index += size;
+             if (index < 0 || index >= size) throw pybind11::index_error();
+             return data.values[static_cast<std::size_t>(index)];
+           })
+      .def("__len__", [](const EnthalpyOfAdsorptionData& data) { return data.values.size(); });
 
   pybind11::class_<PropertyEnthalpy>(m, "PropertyEnthalpy")
       .def(pybind11::init<std::size_t, std::size_t>(),
@@ -852,212 +1163,14 @@ EXPAND_MODULE(MODULE_NAME)
       .def(pybind11::init<std::size_t, std::size_t>(),
             pybind11::arg("number_of_blocks"),
             pybind11::arg("number_of_components"))
-      .def("average_properties", [](const PropertyPartialMolarProperties& p) { return p.average(); });
+      // convert the partial molar energies to units of Kelvin
+      .def("average_properties",
+           [](const PropertyPartialMolarProperties& p)
+           {
+             auto [average, error] = p.average();
+             for (double& value : average.partialMolarEnergy) value *= Units::EnergyToKelvin;
+             for (double& value : error.partialMolarEnergy) value *= Units::EnergyToKelvin;
+             return std::pair{average, error};
+           });
 
 }
-
-namespace pybind11 {
-namespace detail {
-
-template <>
-struct type_caster<int3> 
-{
-  // This macro inserts a lot of boilerplate code and sets the type hint.
-  // `io_name` is used to specify different type hints for arguments and return values.
-  // The signature of our negate function would then look like:
-  // `negate(Sequence[float]) -> tuple[float, float]`
-  PYBIND11_TYPE_CASTER(int3, io_name("Sequence[int]", "tuple[int, int, int]"));
-
-  // C++ -> Python: convert `Point2D` to `tuple[float, float]`. The second and third arguments
-  // are used to indicate the return value policy and parent object (for
-  // return_value_policy::reference_internal) and are often ignored by custom casters.
-  // The return value should reflect the type hint specified by the second argument of `io_name`.
-  static handle
-  cast(const int3 &number, return_value_policy /*policy*/, handle /*parent*/) 
-  {
-      return pybind11::make_tuple(number.x, number.y, number.z).release();
-  }
-
-  // Python -> C++: convert a `PyObject` into a `int3` and return false upon failure. The
-  // second argument indicates whether implicit conversions should be allowed.
-  // The accepted types should reflect the type hint specified by the first argument of
-  // `io_name`.
-  bool load(handle src, bool /*convert*/)
-  {
-    // Check if handle is a Sequence
-    if (!pybind11::isinstance<pybind11::sequence>(src)) 
-    {
-      return false;
-    }
-    auto seq = pybind11::reinterpret_borrow<pybind11::sequence>(src);
-    // Check if exactly two values are in the Sequence
-    if (seq.size() != 3) 
-    {
-      return false;
-    }
-    // Check if each element is either an int
-    for (auto item : seq)
-    {
-      if (!pybind11::isinstance<pybind11::int_>(item))
-      {
-        return false;
-      }
-    }
-    value.x = seq[0].cast<std::int32_t>();
-    value.y = seq[1].cast<std::int32_t>();
-    value.z = seq[2].cast<std::int32_t>();
-    return true;
-  }
-};
-
-template <>
-struct type_caster<double3> 
-{
-  // This macro inserts a lot of boilerplate code and sets the type hint.
-  // `io_name` is used to specify different type hints for arguments and return values.
-  // The signature of our negate function would then look like:
-  // `negate(Sequence[float]) -> tuple[float, float]`
-  PYBIND11_TYPE_CASTER(double3, io_name("Sequence[float]", "tuple[float, float, float]"));
-
-  // C++ -> Python: convert `Point2D` to `tuple[float, float]`. The second and third arguments
-  // are used to indicate the return value policy and parent object (for
-  // return_value_policy::reference_internal) and are often ignored by custom casters.
-  // The return value should reflect the type hint specified by the second argument of `io_name`.
-  static handle
-  cast(const double3 &number, return_value_policy /*policy*/, handle /*parent*/) {
-      return pybind11::make_tuple(number.x, number.y, number.z).release();
-  }
-
-  // Python -> C++: convert a `PyObject` into a `double3` and return false upon failure. The
-  // second argument indicates whether implicit conversions should be allowed.
-  // The accepted types should reflect the type hint specified by the first argument of
-  // `io_name`.
-  bool load(handle src, bool /*convert*/) 
-  {
-    if (pybind11::isinstance<pybind11::float_>(src) || pybind11::isinstance<pybind11::int_>(src))
-    {
-      value.x = src.cast<double>();
-      value.y = src.cast<double>();
-      value.z = src.cast<double>();
-      return true;
-    }
-
-    // Check if handle is a Sequence
-    if (pybind11::isinstance<pybind11::sequence>(src)) 
-    {
-      auto seq = pybind11::reinterpret_borrow<pybind11::sequence>(src);
-
-      // Check if exactly one value are in the Sequence
-      if (seq.size() == 1)
-      {
-        if (!pybind11::isinstance<pybind11::float_>(seq[0]) && !pybind11::isinstance<pybind11::int_>(seq[0]))
-        {
-          return false;
-        }
-
-        value.x = seq[0].cast<double>();
-        value.y = seq[0].cast<double>();
-        value.z = seq[0].cast<double>();
-        return true;
-      }
-
-      // Check if exactly three values are in the Sequence
-      if (seq.size() == 3)
-      {
-        // Check if each element is either a float or an int
-        for (auto item : seq) 
-        {
-          if (!pybind11::isinstance<pybind11::float_>(item) && !pybind11::isinstance<pybind11::int_>(item))
-          {
-            return false;
-          }
-        }
-        value.x = seq[0].cast<double>();
-        value.y = seq[1].cast<double>();
-        value.z = seq[2].cast<double>();
-        return true;
-      }
-    }
-
-    return false;
-  }
-};
-
-template <>
-struct type_caster<double4> 
-{
-  // This macro inserts a lot of boilerplate code and sets the type hint.
-  // `io_name` is used to specify different type hints for arguments and return values.
-  // The signature of our negate function would then look like:
-  // `negate(Sequence[float]) -> tuple[float, float]`
-  PYBIND11_TYPE_CASTER(double4, io_name("Sequence[float]", "tuple[float, float, float,float]"));
-
-  // C++ -> Python: convert `Point2D` to `tuple[float, float]`. The second and third arguments
-  // are used to indicate the return value policy and parent object (for
-  // return_value_policy::reference_internal) and are often ignored by custom casters.
-  // The return value should reflect the type hint specified by the second argument of `io_name`.
-  static handle
-  cast(const double4 &number, return_value_policy /*policy*/, handle /*parent*/) {
-      return pybind11::make_tuple(number.x, number.y, number.z, number.w).release();
-  }
-
-  // Python -> C++: convert a `PyObject` into a `double4` and return false upon failure. The
-  // second argument indicates whether implicit conversions should be allowed.
-  // The accepted types should reflect the type hint specified by the first argument of
-  // `io_name`.
-  bool load(handle src, bool /*convert*/) 
-  {
-    if (pybind11::isinstance<pybind11::float_>(src) || pybind11::isinstance<pybind11::int_>(src))
-    {
-      value.x = src.cast<double>();
-      value.y = src.cast<double>();
-      value.z = src.cast<double>();
-      value.w = src.cast<double>();
-      return true;
-    }
-
-    // Check if handle is a Sequence
-    if (pybind11::isinstance<pybind11::sequence>(src)) 
-    {
-      auto seq = pybind11::reinterpret_borrow<pybind11::sequence>(src);
-
-      // Check if exactly one value are in the Sequence
-      if (seq.size() == 1)
-      {
-        if (!pybind11::isinstance<pybind11::float_>(seq[0]) && !pybind11::isinstance<pybind11::int_>(seq[0]))
-        {
-          return false;
-        }
-
-        value.x = seq[0].cast<double>();
-        value.y = seq[0].cast<double>();
-        value.z = seq[0].cast<double>();
-        value.w = seq[0].cast<double>();
-        return true;
-      }
-
-      // Check if exactly three values are in the Sequence
-      if (seq.size() == 4)
-      {
-        // Check if each element is either a float or an int
-        for (auto item : seq) 
-        {
-          if (!pybind11::isinstance<pybind11::float_>(item) && !pybind11::isinstance<pybind11::int_>(item))
-          {
-            return false;
-          }
-        }
-        value.x = seq[0].cast<double>();
-        value.y = seq[1].cast<double>();
-        value.z = seq[2].cast<double>();
-        value.w = seq[3].cast<double>();
-        return true;
-      }
-    }
-
-    return false;
-  }
-};
-
-} // namespace detail
-} // namespace pybind11

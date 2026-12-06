@@ -11,6 +11,8 @@ import json;
 export union simd_quatd
 {
   double v[4];
+  /// The archive form of this type is its memory image: containers of it are streamed in bulk.
+  static constexpr bool archiveIsMemoryImage = true;
   struct
   {
     double ix, iy, iz, r;
@@ -23,8 +25,8 @@ export union simd_quatd
   static simd_quatd fromAxisAngle(double angle, double3 axis);
   static simd_quatd fromTwoVectors(double3 a, double3 b);
   double3 EulerAngles();
-  simd_quatd normalized();
-  simd_quatd inverse() { return simd_quatd(-ix, -iy, -iz, r); }
+  simd_quatd normalized() const;
+  simd_quatd inverse() const;
   static simd_quatd yaw(double angle);
   static simd_quatd pitch(double angle);
   static simd_quatd roll(double angle);
@@ -119,7 +121,9 @@ export void to_json(nlohmann::json& j, const simd_quatd& q)
   j = nlohmann::json{q.ix, q.iy, q.iz, q.r};
 }
 
-export void from_json(const nlohmann::json& j, simd_quatd& q) 
-{ 
-  j.get_to(q);
+export void from_json(const nlohmann::json& j, simd_quatd& q)
+{
+  std::array<double, 4> data;
+  j.get_to(data);
+  q = simd_quatd(data[0], data[1], data[2], data[3]);
 }

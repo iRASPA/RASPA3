@@ -65,6 +65,13 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
   const std::size_t numberOfAtoms = framework.atoms.size();
   tessellation.atoms.assign(numberOfAtoms, EnergyAtomShare{});
   for (EnergyAtomShare &share : tessellation.atoms) share.deepestEnergy = 0.0;
+  // the totals of this division alone: an object run a second time added to those of the first
+  tessellation.totalArea = 0.0;
+  tessellation.undecidedArea = 0.0;
+  tessellation.totalVoidVolume = 0.0;
+  tessellation.totalBindingEnergy = 0.0;
+  tessellation.numberOfTriangles = 0;
+  tessellation.numberOfRejectedTriangles = 0;
 
   const double volume = framework.unitCell.volume;
   const double voxelVolume = volume / static_cast<double>(numberOfVoxels);
@@ -78,14 +85,18 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
     ++share.numberOfVoxels;
 
     const double here = static_cast<double>(division.energy[v]);
-    if (here < isoValue) share.voidVolume += voxelVolume;
+    // (at the iso-value is void, as for the percolation and the surface: the middle of a pore wider than twice
+    // the cutoff has an energy of exactly nought, which is the default iso-value, and was counted as solid)
+    if (here <= isoValue) share.voidVolume += voxelVolume;
     if (here < 0.0) share.bindingEnergy += here;
-    share.deepestEnergy = std::min(share.deepestEnergy, here);
+    // (the deepest of the share's own points, also where none of them binds: it used to start from nought)
+    share.deepestEnergy = (share.numberOfVoxels == 1) ? here : std::min(share.deepestEnergy, here);
   }
 
-  // The surface of the void, cut up by the same labels. A triangle is given to the atom holding the grid
-  // point nearest its centre, which is the same rule the geometric route uses and is unambiguous as long as
-  // a triangle stays inside one voxel, which marching cubes guarantees.
+  // The surface of the void, cut up by the same labels. A triangle is given to the atom holding the voxel
+  // its centre lies in, read off that voxel's lower corner, which is the cube the geometric route starts
+  // from as well. Marching cubes keeps a triangle inside one cube, so the centre is in that cube, and both
+  // extractors keep their corners between nought and one, so no centre has to be brought back into the cell.
   std::vector<double3> corners = backend.isosurfaceTriangles(division.energy, gridSize, isoValue);
 
   const double3x3 cell = framework.unitCell.cell;
@@ -154,7 +165,7 @@ static void divideAmongAtoms(EnergyTessellation &tessellation, const Crystal &fr
   std::print(myfile, "# Volume and area divided among the atoms by strongest attraction\n");
   std::print(myfile, "# Crystal: {}\n", framework.name);
   std::print(myfile, "# Space-group HM-symbol: {}\n",
-             SKSpaceGroupDataBase::spaceGroupData[framework.spaceGroupHallNumber].HMString());
+             SKSpaceGroupDataBase::setting(framework.spaceGroupHallNumber).HMString());
   std::print(myfile, "# Number of framework atoms: {}\n", numberOfAtoms);
   std::print(myfile, "# Crystal volume: {} [Å³]\n", volume);
   std::print(myfile, "# Crystal mass: {} [g/mol]\n", mass);

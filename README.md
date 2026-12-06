@@ -374,6 +374,8 @@ The combined branch validation on `e6659c5d` is recorded in the [hosted build an
 [Maintained verification](docs/validation-current.md). Earlier synchronization
 counts are preserved as historical evidence, not as this edition's results.
 
+For the optional CBMC block and electrostatic cache controls, see [MBX CBMC blocks](docs/mbx-cbmc-block.md).
+
 ## Keeping the fork synchronized
 
 The daily release check stages each new published stable release in
@@ -417,3 +419,25 @@ source history.
 RASPA3-MBX source code is distributed under the [MIT License](LICENSE.md).
 MBX is a separately obtained dependency with separate licensing terms; this
 repository does not relicense MBX.
+
+# Authors
+
+Drs. Youri Ran, University of Amsterdam<br>
+Drs. Shrinjay Sharma, Delft University of Technology<br>
+Dr. Salvador R.G. Balestra, Universidad Pablo de Olavide<br>
+Drs. Zhao Li, Northwestern University<br>
+Prof. Sofia Calero,  Eindhoven University of Technology<br>
+Prof. Thijs Vlugt, Delft University of Technology<br>
+Prof. Randall Q. Snurr, Northwestern University<br>
+Dr. David Dubbeldam, University of Amsterdam
+
+# Contributors
+
+Olivier Marchand, equitable binning and site resolved density grid support<br>
+Alvaro Vazquez Mayagoitia, Argonne National Lab, contribution to threading-implementation discussion<br>
+Anserme, better README.md and packaging
+Samiha Sharlin, canonical identity-switch move
+
+# Citing RASPA3
+
+Y.A. Ran, S. Sharma, S.R.G. Balestra, Z. Li, S. Calero, T.J.H. Vlugt, R.Q. Snurr, D. Dubbeldam, _"RASPA3: A Monte Carlo code for computing adsorption and diffusion in nanoporous materials and thermodynamics properties of fluids"_, **2024**, J. Chem. Phys., 161, 114106, [DOI](https://doi.org/10.1063/5.0226249)

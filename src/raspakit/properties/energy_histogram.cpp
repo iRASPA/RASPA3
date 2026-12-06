@@ -11,34 +11,23 @@ import average_energy_type;
 void PropertyEnergyHistogram::addSample(std::size_t blockIndex, std::size_t currentCycle, AverageEnergyType energy,
                                         const double &weight)
 {
-  std::size_t bin;
+  // (an interval of zero is no interval: the remainder by it is a division by zero)
+  if (sampleEvery == 0uz || currentCycle % sampleEvery != 0uz) return;
 
-  if (currentCycle % sampleEvery != 0uz) return;
-
-  bin = static_cast<std::size_t>((energy.totalEnergy - valueRange.first) * static_cast<double>(numberOfBins) /
-                                 std::fabs(valueRange.second - valueRange.first));
-  if (bin < numberOfBins)
+  // The scaled index is signed. Casting a negative value to std::size_t is undefined for <= -1
+  // and truncates (-1, 0) onto bin 0.
+  const double span = std::fabs(valueRange.second - valueRange.first);
+  auto accumulate = [&](double value, double AverageEnergyType::*channel)
   {
-    histogram(blockIndex, 0, bin).totalEnergy += weight;
-  }
-  bin = static_cast<std::size_t>((energy.VanDerWaalsEnergy - valueRange.first) * static_cast<double>(numberOfBins) /
-                                 std::fabs(valueRange.second - valueRange.first));
-  if (bin < numberOfBins)
-  {
-    histogram(blockIndex, 0, bin).VanDerWaalsEnergy += weight;
-  }
-  bin = static_cast<std::size_t>((energy.CoulombEnergy - valueRange.first) * static_cast<double>(numberOfBins) /
-                                 std::fabs(valueRange.second - valueRange.first));
-  if (bin < numberOfBins)
-  {
-    histogram(blockIndex, 0, bin).CoulombEnergy += weight;
-  }
-  bin = static_cast<std::size_t>((energy.polarizationEnergy - valueRange.first) * static_cast<double>(numberOfBins) /
-                                 std::fabs(valueRange.second - valueRange.first));
-  if (bin < numberOfBins)
-  {
-    histogram(blockIndex, 0, bin).polarizationEnergy += weight;
-  }
+    if (!(span > 0.0)) return;
+    const double scaled = (value - valueRange.first) * static_cast<double>(numberOfBins) / span;
+    if (scaled < 0.0 || scaled >= static_cast<double>(numberOfBins)) return;
+    histogram(blockIndex, 0, static_cast<std::size_t>(scaled)).*channel += weight;
+  };
+  accumulate(energy.totalEnergy, &AverageEnergyType::totalEnergy);
+  accumulate(energy.VanDerWaalsEnergy, &AverageEnergyType::VanDerWaalsEnergy);
+  accumulate(energy.CoulombEnergy, &AverageEnergyType::CoulombEnergy);
+  accumulate(energy.polarizationEnergy, &AverageEnergyType::polarizationEnergy);
 
   histogram.addCount(blockIndex, weight);
 }
@@ -53,7 +42,7 @@ PropertyEnergyHistogram::result() const
 void PropertyEnergyHistogram::writeOutput(std::size_t systemId, std::size_t currentCycle)
 {
   if (!writeEvery.has_value()) return;
-  if (currentCycle % writeEvery.value() != 0uz) return;
+  if (writeEvery.value() == 0uz || currentCycle % writeEvery.value() != 0uz) return;
 
   std::filesystem::create_directory("energy_histogram");
 
@@ -74,7 +63,10 @@ void PropertyEnergyHistogram::writeOutput(std::size_t systemId, std::size_t curr
 
   for (std::size_t bin = 0; bin != numberOfBins; ++bin)
   {
-    if (average[bin].totalEnergy > 0.0)
+    // the channels are histograms of their own energies: a bin can hold Van der Waals, Coulomb or polarization
+    // counts with no total-energy count (the rows were written for the total energy only)
+    if (average[bin].totalEnergy > 0.0 || average[bin].VanDerWaalsEnergy > 0.0 || average[bin].CoulombEnergy > 0.0 ||
+        average[bin].polarizationEnergy > 0.0)
     {
       stream_output << std::format("{} {} {} {} {} {} {} {} {}\n", energies[bin] * Units::EnergyToKelvin, 
           average[bin].totalEnergy, error[bin].totalEnergy, average[bin].VanDerWaalsEnergy, error[bin].VanDerWaalsEnergy,
@@ -106,7 +98,9 @@ std::string PropertyEnergyHistogram::printSettings() const
     std::print(stream, "    write every: {}\n", writeEvery.value());
   }
   std::print(stream, "    number of bins: {}\n", numberOfBins);
-  std::print(stream, "    valueRange: ({}) - ({})\n", valueRange.first, valueRange.second);
+  // the range is held in internal energy units, like the sampled energies
+  std::print(stream, "    valueRange: ({}) - ({}) [{}]\n", valueRange.first * Units::EnergyToKelvin,
+             valueRange.second * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString);
   std::print(stream, "\n");
 
   return stream.str();

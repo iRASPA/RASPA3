@@ -12,7 +12,6 @@ import double3x3;
 import simd_quatd;
 import simulationbox;
 import cbmc;
-import cbmc_chain_data;
 import randomnumbers;
 import system;
 import energy_status;
@@ -28,10 +27,9 @@ import interactions_intermolecular;
 import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
-#ifdef BUILD_MBX
-import interactions_mbx;
-#endif
 import mc_moves_move_types;
+import mc_moves_cputime;
+import mc_moves_acceptance;
 import intra_molecular_potentials;
 
 std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomNumber& random, System& system,
@@ -92,14 +90,18 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   {
     frameworkMolecule = Interactions::computeFrameworkMoleculeEnergyDifference(
         system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-        system.spanOfFrameworkAtoms(), trialMolecule.second, {});
+        system.frameworkCellList(), system.spanOfFrameworkAtoms(), trialMolecule.second, {});
   }
   if (!frameworkMolecule.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
   // compute molecule-molecule energy contribution (and, for molecule-molecule polarization, the electric field on
   // the inserted molecule as well as the change of the field on every existing molecule)
   std::optional<RunningEnergy> interMolecule;
-  if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
+  if (system.usesMBX())
+  {
+    interMolecule = RunningEnergy{};
+  }
+  else if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
   {
     electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
     interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
@@ -109,7 +111,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   else
   {
     interMolecule = Interactions::computeInterMolecularEnergyDifference(
-        system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), trialMolecule.second, {});
+        system.forceField, system.simulationBox, system.cellList(), system.spanOfMoleculeAtoms(), trialMolecule.second,
+        {});
   }
   if (!interMolecule.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
@@ -120,14 +123,15 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   {
     energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
         system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-        system.trialEik, system.forceField, system.simulationBox, electricFieldMoleculeNew, {}, trialMolecule.second,
-        {}, system.netCharge);
+        system.trialEik, system.forceField, system.simulationBox, system.components, electricFieldMoleculeNew, {},
+        trialMolecule.second, {}, system.ewaldMoveNetCharge(), system.ewaldMoveChargeDerivative({}));
   }
   else
   {
     energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
         system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-        system.simulationBox, trialMolecule.second, {}, system.netCharge);
+        system.simulationBox, system.components, trialMolecule.second, {}, system.ewaldMoveNetCharge(),
+        system.ewaldMoveChargeDerivative({}));
   }
   time_end = std::chrono::steady_clock::now();
 
@@ -135,16 +139,15 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
 
   // Compute tail energy difference and update CPU time statistics.
-  time_begin = std::chrono::steady_clock::now();
-  RunningEnergy interMolecularTailEnergyDifference = Interactions::computeInterMolecularTailEnergyDifference(
-      system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), trialMolecule.second, {});
-  RunningEnergy frameworkMoleculeTailEnergyDifference = Interactions::computeFrameworkMoleculeTailEnergyDifference(
-      system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), trialMolecule.second, {});
-  RunningEnergy tailEnergyDifference = interMolecularTailEnergyDifference + frameworkMoleculeTailEnergyDifference;
-  time_end = std::chrono::steady_clock::now();
-
-  component.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
+  RunningEnergy tailEnergyDifference = timed(
+      system, component, move, Move::Timing::Tail,
+      [&]
+      {
+        return Interactions::computeInterMolecularTailEnergyDifference(
+                   system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), trialMolecule.second, {}) +
+               Interactions::computeFrameworkMoleculeTailEnergyDifference(
+                   system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), trialMolecule.second, {});
+      });
 
   RunningEnergy polarizationDifference;
   if (system.forceField.computePolarization)
@@ -165,84 +168,85 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   // get the total difference in energy
   RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
                                    energyFourierDifference + tailEnergyDifference + polarizationDifference;
-
-  std::vector<double> mbxEnergyTerms;
-  std::optional<double> exactNewMBXEnergy;
-#ifdef BUILD_MBX
-  if (system.useMBX)
-  {
-    mbxEnergyTerms.resize(7, 0.0);
-
-    time_begin = std::chrono::steady_clock::now();
-    const RunningEnergy oldMBXTotalEnergy = Interactions::computeMBXEnergy(
-        system, system.components, system.simulationBox, system.framework, selectedComponent,
-        system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), {}, false);
-    const RunningEnergy newMBXTotalEnergy = Interactions::computeMBXEnergy(
-        system, system.components, system.simulationBox, system.framework, selectedComponent,
-        system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), trialMolecule.second, true, &mbxEnergyTerms);
-    exactNewMBXEnergy = newMBXTotalEnergy.mbxEnergy;
-    time_end = std::chrono::steady_clock::now();
-    component.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-    system.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-
-    RunningEnergy mbxEnergyDifference = externalFieldMolecule.value();
-    mbxEnergyDifference.frameworkMoleculeVDW = frameworkMolecule->frameworkMoleculeVDW;
-    mbxEnergyDifference.tail = frameworkMoleculeTailEnergyDifference.tail;
-    mbxEnergyDifference.mbxEnergy = newMBXTotalEnergy.mbxEnergy - oldMBXTotalEnergy.mbxEnergy;
-    energyDifference = mbxEnergyDifference;
-  }
-#endif
+  std::array<double, 7> terms{};
+  if (system.usesMBX())
+    energyDifference = timed(system, component, move, Move::Timing::MBX,
+        [&]
+        {
+          return system.mbxTrialDifference(selectedComponent, std::nullopt, trialMolecule.second, *externalFieldMolecule + *frameworkMolecule,
+                                           system.writeEnergyLog ? &terms : nullptr);
+        });
 
   // The intra-molecular energy of the inserted conformation enters the running energies but not the
   // acceptance rule: the conformation is drawn from the ideal-gas Boltzmann distribution
   // exp(-beta * U_intra), so its intra energy cancels against the generation probability (zero for
   // rigid molecules).
-  RunningEnergy internalEnergyNew = component.intraMolecularPotentials.computeInternalEnergies(trialMolecule.second);
-  const RunningEnergy acceptedEnergyDifference =
-      system.useMBX ? energyDifference : energyDifference + internalEnergyNew;
+  RunningEnergy internalEnergyNew = system.usesMBX()
+                                        ? RunningEnergy{}
+                                        : component.intraMolecularPotentials.computeInternalEnergies(
+                                              system.forceField, system.simulationBox, trialMolecule.second);
 
   double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
   double preFactor = system.beta * fugacity * system.simulationBox.volume /
                      double(1 + system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
-  double Pacc = preFactor * std::exp(-system.beta * energyDifference.potentialEnergy());
+  // the conformation is a sample of the molecule's own ideal-gas distribution: the Ewald compensation of its
+  // intramolecular pairs is not part of the generation probability (see 'System::intraCoulombScalingEnergy')
+  // The exponent is added to the logarithm of the prefactor and held to the range of a double: the Boltzmann
+  // factor of a strongly bound ion overflowed on its own, and a prefactor of zero times that is not a number.
+  double Pacc = MC_Moves::biasedAcceptance(
+                    preFactor,
+                    -system.beta * (energyDifference.potentialEnergy() +
+                                    (system.usesMBX() ? 0.0 : system.intraCoulombScalingEnergy(trialMolecule.second))),
+                    0.0)
+                    .physical;
   std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
   // Calculate acceptance probability and bias from the transition matrix.
-  if (!system.tmmc.joint && system.tmmc.doTMMC && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
+  if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
   {
     return {std::nullopt, double3(0.0, 1.0 - Pacc, Pacc)};
   }
 
-  const double biasTransitionMatrix =
-      system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, true);
+  const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
+  double biasTransitionMatrix = system.tmmc.joint
+          ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
+          : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
   // apply acceptance/rejection rule
-  if (biasTransitionMatrix > 0.0 && random.uniform() < biasTransitionMatrix * Pacc)
+  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
   {
     component.mc_moves_statistics.addAccepted(move, 0);
 
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
 
-    // Apply the field changes on the existing molecules before the new molecule (and its field) is appended.
-    if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
+    if (system.forceField.computePolarization)
     {
-      std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
-      for (std::size_t i = 0; i < storedElectricField.size(); ++i)
+      // Apply the field changes on the existing molecules before the new molecule (and its field) is appended.
+      if (!system.forceField.omitInterPolarization)
       {
-        storedElectricField[i] += electricFieldNeighborDelta[i];
+        std::span<double3> storedElectricField = system.spanOfMoleculeElectricField();
+        for (std::size_t i = 0; i < storedElectricField.size(); ++i)
+        {
+          storedElectricField[i] += electricFieldNeighborDelta[i];
+        }
       }
+
+      system.insertMoleculePolarization(selectedComponent, trialMolecule.first, trialMolecule.second,
+                                        electricFieldMoleculeNew);
+    }
+    else
+    {
+      system.insertMolecule(selectedComponent, trialMolecule.first, trialMolecule.second);
     }
 
-    system.insertMoleculePolarization(selectedComponent, trialMolecule.first, trialMolecule.second,
-                                      electricFieldMoleculeNew);
-
-    RunningEnergy totalEnergyForLog = system.runningEnergies + acceptedEnergyDifference;
-    if (exactNewMBXEnergy) totalEnergyForLog.mbxEnergy = *exactNewMBXEnergy;
-    system.writeAcceptedEnergyLog("insertion", selectedComponent, totalEnergyForLog,
-                                  std::span<const double>(mbxEnergyTerms),
-                                  acceptedEnergyDifference.potentialEnergy(), Pacc);
-
-    return {acceptedEnergyDifference, double3(0.0, 1.0 - Pacc, Pacc)};
+    if (system.writeEnergyLog)
+    {
+      const RunningEnergy difference = energyDifference + internalEnergyNew;
+      system.writeAcceptedEnergyLog("insertion", selectedComponent, system.runningEnergies + difference,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    difference.potentialEnergy(), Pacc);
+    }
+    return {energyDifference + internalEnergyNew, double3(0.0, 1.0 - Pacc, Pacc)};
   };
 
   return {std::nullopt, double3(0.0, 1.0 - Pacc, Pacc)};

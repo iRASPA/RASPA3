@@ -39,7 +39,7 @@ export struct OutOfPlaneBendPotential
   std::array<std::size_t, 4> identifiers;  ///< Identifiers of the two particles forming the out_of_plane_bend.
   OutOfPlaneBendType type;                 ///< The type of out_of_plane_bend potential.
   std::array<double, maximumNumberOfOutOfPlaneBendParameters>
-      parameters;  ///< Parameters associated with the out_of_plane_bend potential.
+      parameters{};  ///< Parameters associated with the out_of_plane_bend potential.
 
   /**
    * \brief Default constructor for OutOfPlaneBendPotential.
@@ -80,6 +80,15 @@ export struct OutOfPlaneBendPotential
    * A static vector indicating the number of parameters needed for each out_of_plane_bend type.
    */
   static inline std::array<std::size_t, 1> numberOfOutOfPlaneBendParameters{2};
+
+  /**
+   * \brief Multiplies every parameter with units of energy by 'factor'.
+   *
+   * The potential energy is homogeneous of degree one in these parameters, so the energy, its
+   * derivatives and the CBMC sampling of the term are all scaled by the same factor (used by
+   * solute tempering, which scales the intramolecular Hamiltonian of one component).
+   */
+  void scaleEnergy(double factor);
 
   /**
    * \brief Mapping of out_of_plane_bend type strings to OutOfPlaneBendType enums.

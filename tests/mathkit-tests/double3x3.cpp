@@ -7,6 +7,7 @@ import double4;
 import double3x3;
 import double4x4;
 import simd_quatd;
+import int3x3;
 import randomnumbers;
 
 TEST(double3x3, Test_multiplication)
@@ -24,6 +25,103 @@ TEST(double3x3, Test_multiplication)
   EXPECT_NEAR(identity.az, 0.0, 1e-10) << "wrong az";
   EXPECT_NEAR(identity.bz, 0.0, 1e-10) << "wrong bz";
   EXPECT_NEAR(identity.cz, 1.0, 1e-10) << "wrong cz";
+}
+
+TEST(double3x3, Test_equality_is_exact)
+{
+  double3x3 m{double3{25.0, 0.0, 0.0}, double3{0.0, 25.0, 0.0}, double3{0.0, 0.0, 25.0}};
+  const double3x3 c = m;
+  double3x3 n = m;
+  n.by += 1e-7;
+  const double3x3 d = n;
+
+  // const and non-const operands compare the same way, and a difference below 1e-5 is not equal
+  EXPECT_TRUE(m == c);
+  EXPECT_TRUE(c == m);
+  EXPECT_FALSE(m == n);
+  EXPECT_FALSE(c == d);
+  EXPECT_FALSE(c == n);
+  EXPECT_TRUE(c != n);
+}
+
+TEST(double3x3, Test_multiplication_with_row_based_array)
+{
+  // a non-symmetric std::array, indexed [row][column], and the same matrix as a double3x3 (indexed [column][row])
+  std::array<std::array<double, 3>, 3> array{{{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}, {7.0, 8.0, 10.0}}};
+  double3x3 b{};
+  for (std::size_t i = 0; i < 3; ++i)
+    for (std::size_t j = 0; j < 3; ++j) b[j][i] = array[i][j];
+
+  double3x3 a{double3{2.0, -1.0, 0.5}, double3{0.0, 3.0, 1.0}, double3{-2.0, 1.5, 4.0}};
+
+  double3x3 left = a * array;
+  double3x3 right = array * a;
+  double3x3 left_reference = a * b;
+  double3x3 right_reference = b * a;
+  for (std::size_t i = 0; i < 3; ++i)
+    for (std::size_t j = 0; j < 3; ++j)
+    {
+      EXPECT_NEAR(left[i][j], left_reference[i][j], 1e-12);
+      EXPECT_NEAR(right[i][j], right_reference[i][j], 1e-12);
+    }
+}
+
+TEST(double3x3, Test_quaternion_is_the_inverse_of_the_quaternion_constructor)
+{
+  RandomNumber random(10);
+
+  for (std::size_t i = 0; i < 10000; ++i)
+  {
+    simd_quatd q = random.randomSimdQuatd();
+    double3x3 rotationMatrix(q);
+
+    // q and -q are the same rotation
+    simd_quatd p = rotationMatrix.quaternion();
+    double sign = (p.r * q.r + p.ix * q.ix + p.iy * q.iy + p.iz * q.iz) < 0.0 ? -1.0 : 1.0;
+    EXPECT_NEAR(sign * p.ix, q.ix, 1e-10);
+    EXPECT_NEAR(sign * p.iy, q.iy, 1e-10);
+    EXPECT_NEAR(sign * p.iz, q.iz, 1e-10);
+    EXPECT_NEAR(sign * p.r, q.r, 1e-10);
+
+    // the matrix rotates a vector as the quaternion does
+    double3 v = random.randomVectorOnUnitSphere();
+    double3 w = rotationMatrix * v;
+    double3 u = q * v;
+    EXPECT_NEAR(w.x, u.x, 1e-10);
+    EXPECT_NEAR(w.y, u.y, 1e-10);
+    EXPECT_NEAR(w.z, u.z, 1e-10);
+  }
+}
+
+TEST(double3x3, Test_constructors_zero_the_fourth_row_and_column)
+{
+  // construct over garbage, so that entries a constructor leaves unset do not happen to be zero
+  alignas(double3x3) std::array<unsigned char, sizeof(double3x3)> buffer;
+  double lattice[3][3] = {{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}, {7.0, 8.0, 9.0}};
+
+  for (std::size_t k = 0; k < 3; ++k)
+  {
+    buffer.fill(0x7f);
+    double3x3* matrix = nullptr;
+    switch (k)
+    {
+      case 0:
+        matrix = new (buffer.data()) double3x3(simd_quatd(0.1, 0.2, 0.3, 0.9));
+        break;
+      case 1:
+        matrix = new (buffer.data()) double3x3(int3x3(2));
+        break;
+      default:
+        matrix = new (buffer.data()) double3x3(lattice);
+        break;
+    }
+
+    // the fourth entry of each of the three columns (the padding of a 32-byte double3)
+    for (double padding : {matrix->m41, matrix->m42, matrix->m43})
+    {
+      EXPECT_EQ(padding, 0.0) << k;
+    }
+  }
 }
 
 TEST(double3x3, Test_inverse)
@@ -141,9 +239,9 @@ TEST(double3x3, Test_rotation_matrix)
 
     double3 c = rotation_matrix * a;
 
-    EXPECT_NEAR(c.x, b.x, 1e-4);
-    EXPECT_NEAR(c.y, b.y, 1e-4);
-    EXPECT_NEAR(c.z, b.z, 1e-4);
+    EXPECT_NEAR(c.x, b.x, 1e-12);
+    EXPECT_NEAR(c.y, b.y, 1e-12);
+    EXPECT_NEAR(c.z, b.z, 1e-12);
   }
 
 
@@ -164,9 +262,50 @@ TEST(double3x3, Test_rotation_matrix)
 
     double3 c = rotation_matrix * a;
 
-    EXPECT_NEAR(c.x, b.x, 1e-4);
-    EXPECT_NEAR(c.y, b.y, 1e-4);
-    EXPECT_NEAR(c.z, b.z, 1e-4);
+    EXPECT_NEAR(c.x, b.x, 1e-12);
+    EXPECT_NEAR(c.y, b.y, 1e-12);
+    EXPECT_NEAR(c.z, b.z, 1e-12);
+  }
+}
+
+TEST(double3x3, Test_rotation_matrix_small_norm_vectors)
+{
+  // parallel vectors of small length map onto each other by the identity, not by a 180 degree rotation
+  double3 a = 1e-5 * double3(1.0, 2.0, 3.0).normalized();
+  double3x3 rotation_matrix = double3x3::computeRotationMatrix(a, a);
+
+  EXPECT_NEAR(rotation_matrix.m11, 1.0, 1e-12);
+  EXPECT_NEAR(rotation_matrix.m22, 1.0, 1e-12);
+  EXPECT_NEAR(rotation_matrix.m33, 1.0, 1e-12);
+  EXPECT_NEAR(rotation_matrix.m12, 0.0, 1e-12);
+  EXPECT_NEAR(rotation_matrix.m13, 0.0, 1e-12);
+  EXPECT_NEAR(rotation_matrix.m23, 0.0, 1e-12);
+
+  // the direction of 'a' is mapped onto the direction of 'b' regardless of their lengths
+  double3 b = 3e-6 * double3(-2.0, 0.5, 1.0).normalized();
+  double3 c = double3x3::computeRotationMatrix(a, b) * a.normalized();
+  double3 b_unit = b.normalized();
+
+  EXPECT_NEAR(c.x, b_unit.x, 1e-12);
+  EXPECT_NEAR(c.y, b_unit.y, 1e-12);
+  EXPECT_NEAR(c.z, b_unit.z, 1e-12);
+}
+
+TEST(double3x3, Test_rotation_matrix_near_antiparallel)
+{
+  // unit vectors at angles within 2e-4 of 180 degrees are mapped onto each other, not onto '-a'
+  double3 a = double3(1.0, 2.0, 3.0).normalized();
+  double3 n = double3::cross(a, double3(0.0, 0.0, 1.0)).normalized();
+  double3 m = double3::cross(n, a);
+
+  for (double delta : {1e-4, 1e-5, 1e-6, 1e-8, 1e-10})
+  {
+    double3 b = -std::cos(delta) * a + std::sin(delta) * m;
+    double3 c = double3x3::computeRotationMatrix(a, b) * a;
+
+    EXPECT_NEAR(c.x, b.x, 1e-12);
+    EXPECT_NEAR(c.y, b.y, 1e-12);
+    EXPECT_NEAR(c.z, b.z, 1e-12);
   }
 }
 

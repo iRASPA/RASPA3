@@ -15,64 +15,11 @@ import double3x3;
 import stringutils;
 import pseudo_atom;
 import vdwparameters;
+import cmap_potential;
 import potential_correction_vdw;
 import potential_correction_pressure;
 import simulationbox;
 import json;
-
-int3 parseInt3(const std::string& item, auto json)
-{
-  if (json.is_array())
-  {
-    if (json.size() != 3)
-    {
-      throw std::runtime_error(
-          std::format("[Input reader]: key '{}', value {} should be array of 3 integer numbers\n", item, json.dump()));
-    }
-    int3 value{};
-    try
-    {
-      value.x = json[0].template get<std::int32_t>();
-      value.y = json[1].template get<std::int32_t>();
-      value.z = json[2].template get<std::int32_t>();
-      return value;
-    }
-    catch (nlohmann::json::exception& ex)
-    {
-      throw std::runtime_error(
-          std::format("[Input reader]: key '{}', value {} should be array of 3 integer numbers\n", item, json.dump()));
-    }
-  }
-  throw std::runtime_error(
-      std::format("[Input reader]: key '{}', value {} should be array of 3 integer  numbers\n", item, json.dump()));
-}
-
-uint3 parseUint3(const std::string& item, auto json)
-{
-  if (json.is_array())
-  {
-    if (json.size() != 3)
-    {
-      throw std::runtime_error(
-          std::format("[Input reader]: key '{}', value {} should be array of 3 integer numbers\n", item, json.dump()));
-    }
-    uint3 value{};
-    try
-    {
-      value.x = json[0].template get<std::size_t>();
-      value.y = json[1].template get<std::size_t>();
-      value.z = json[2].template get<std::size_t>();
-      return value;
-    }
-    catch (nlohmann::json::exception& ex)
-    {
-      throw std::runtime_error(
-          std::format("[Input reader]: key '{}', value {} should be array of 3 integer numbers\n", item, json.dump()));
-    }
-  }
-  throw std::runtime_error(
-      std::format("[Input reader]: key '{}', value {} should be array of 3 integer  numbers\n", item, json.dump()));
-}
 
 double3 parseDouble3(const std::string& item, auto json)
 {
@@ -104,7 +51,8 @@ double3 parseDouble3(const std::string& item, auto json)
 ForceField::ForceField(std::vector<PseudoAtom> pseudoAtoms, std::vector<VDWParameters> selfInteractions,
                        MixingRule mixingRule, double cutOffFrameworkVDW, double cutOffMoleculeVDW, double cutOffCoulomb,
                        bool shifted, bool applyTailCorrections, bool useCharge) noexcept(false)
-    : data(pseudoAtoms.size() * pseudoAtoms.size(), VDWParameters(0.0, 0.0)),
+    : data(pseudoAtoms.size() * pseudoAtoms.size(),
+           VDWParameters(double4(0.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::None)),
       shiftPotentials(pseudoAtoms.size() * pseudoAtoms.size(), shifted),
       tailCorrections(pseudoAtoms.size() * pseudoAtoms.size(), applyTailCorrections),
       mixingRule(mixingRule),
@@ -115,6 +63,13 @@ ForceField::ForceField(std::vector<PseudoAtom> pseudoAtoms, std::vector<VDWParam
       pseudoAtoms(pseudoAtoms),
       useCharge(useCharge)
 {
+  // The cutoffs were given explicitly; do not let System::initializeAutomaticCutOff replace them
+  // with box-derived values (the JSON reader likewise clears the automatic flags when a numeric
+  // cutoff is specified instead of "auto").
+  cutOffFrameworkVDWAutomatic = false;
+  cutOffMoleculeVDWAutomatic = false;
+  cutOffCoulombAutomatic = false;
+
   //PseudoAtom unitPseudoAtom("unit", false, 1.0, 1.0, 0.0, 0, false);
   //this->pseudoAtoms.push_back(unitPseudoAtom);
 
@@ -130,6 +85,7 @@ ForceField::ForceField(std::vector<PseudoAtom> pseudoAtoms, std::vector<VDWParam
   preComputeDerivedParameters();
   preComputePotentialShift();
   preComputeTailCorrection();
+  updateEwaldRealSpaceTable();
 }
 
 ForceField::ForceField(std::string filePath)
@@ -204,17 +160,80 @@ ForceField::ForceField(std::string filePath)
   // Read and set truncation methods
   bool shiftPotential = false;
   bool tailCorrection = false;
-  if (parsed_data.value("TruncationMethod", "") == "shifted")
   {
-    shiftPotential = true;
+    const std::string truncationString = parsed_data.value("TruncationMethod", "truncated");
+    if (caseInSensStringCompare(truncationString, "truncated"))
+    {
+      truncationMethod = TruncationMethod::Truncated;
+    }
+    else if (caseInSensStringCompare(truncationString, "shifted"))
+    {
+      truncationMethod = TruncationMethod::Shifted;
+      shiftPotential = true;
+    }
+    else if (caseInSensStringCompare(truncationString, "switched") ||
+             caseInSensStringCompare(truncationString, "potential-switched"))
+    {
+      truncationMethod = TruncationMethod::Switched;
+    }
+    else if (caseInSensStringCompare(truncationString, "force-switched") ||
+             caseInSensStringCompare(truncationString, "forceswitched"))
+    {
+      truncationMethod = TruncationMethod::ForceSwitched;
+    }
+    else
+    {
+      throw std::runtime_error(
+          std::format("[ForceField reader]: unknown 'TruncationMethod' '{}' (use 'truncated', 'shifted', "
+                      "'switched', or 'force-switched')\n",
+                      truncationString));
+    }
+  }
+  if (parsed_data.contains("SwitchingDistance"))
+  {
+    switchingDistance = parsed_data["SwitchingDistance"].get<double>();
+    if (switchingDistance <= 0.0)
+    {
+      throw std::runtime_error("[ForceField reader]: 'SwitchingDistance' must be positive\n");
+    }
   }
   tailCorrection = parsed_data.value("TailCorrections", false);
 
-  data.resize(numberOfPseudoAtoms * numberOfPseudoAtoms, VDWParameters());
+  if (parsed_data.contains("CMAPs"))
+  {
+    for (const auto& [_, item] : parsed_data["CMAPs"].items())
+    {
+      try
+      {
+        if (!item.is_object() || !item.contains("Name") || !item.contains("Resolution") || !item.contains("Energies"))
+        {
+          throw std::runtime_error("a CMAP map is an object with 'Name', 'Resolution' and 'Energies'");
+        }
+        const std::string name = item["Name"].get<std::string>();
+        if (std::ranges::find(cmapMaps, name, &CMAPMap::name) != cmapMaps.end())
+        {
+          throw std::runtime_error(std::format("duplicate CMAP map '{}'", name));
+        }
+        std::vector<double> energies = item["Energies"].get<std::vector<double>>();
+        for (double& energy : energies) energy *= Units::KelvinToEnergy;
+        cmapMaps.emplace_back(name, item["Resolution"].get<std::size_t>(), std::move(energies));
+      }
+      catch (std::exception const& e)
+      {
+        throw std::runtime_error(std::format("[ForceField reader]: error in 'CMAPs': {}\n", e.what()));
+      }
+    }
+  }
+
+  // a pair without self interactions or a mixing rule has no interaction until a binary interaction sets one
+  data.resize(numberOfPseudoAtoms * numberOfPseudoAtoms,
+              VDWParameters(double4(0.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::None));
   shiftPotentials.resize(numberOfPseudoAtoms * numberOfPseudoAtoms, shiftPotential);
   tailCorrections.resize(numberOfPseudoAtoms * numberOfPseudoAtoms, tailCorrection);
 
-  // Read self-interactions
+  // Read self-interactions (the 1-4 self interactions are applied after all regular ones: the 1-4 table starts as
+  // a copy of the regular table)
+  std::vector<std::pair<std::size_t, VDWParameters>> selfInteractions14{};
   for (const auto& [_, item] : parsed_data["SelfInteractions"].items())
   {
     std::string jsonName = item.value("name", "");
@@ -251,16 +270,50 @@ ForceField::ForceField(std::string filePath)
       throw std::runtime_error(std::format("[ReadForceFieldSelfInteractions]: incorrect vdw parameters {}\n{}\n",
                                            item["parameters"].dump(), ex.what()));
     }
+
+    // the separate parameters of the 1-4 pairs of this pseudo-atom (the same functional form)
+    if (item.contains("parameters14"))
+    {
+      std::vector<double> scannedJsonParameters14;
+      try
+      {
+        scannedJsonParameters14 = item["parameters14"].get<std::vector<double>>();
+        selfInteractions14.emplace_back(index.value(), VDWParameters(type, scannedJsonParameters14));
+      }
+      catch (const std::exception& ex)
+      {
+        throw std::runtime_error(
+            std::format("[ReadForceFieldSelfInteractions]: incorrect 1-4 vdw parameters {} of '{}'\n{}\n",
+                        item["parameters14"].dump(), jsonName, ex.what()));
+      }
+    }
   }
 
-  // Set mixing rule and cut-off values
-  if (parsed_data.value("MixingRule", "") == "Lorentz-Berthelot")
+  for (const auto& [index, parameters] : selfInteractions14) setPair14SelfInteraction(index, parameters);
+
+  // Set mixing rule and cut-off values; an unknown rule is an error (it was ignored, leaving Lorentz-Berthelot)
+  if (parsed_data.contains("MixingRule"))
   {
-    mixingRule = MixingRule::Lorentz_Berthelot;
-  }
-  if (parsed_data.value("MixingRule", "") == "Jorgensen")
-  {
-    mixingRule = MixingRule::Jorgensen;
+    const std::string rule = parsed_data["MixingRule"].is_string() ? parsed_data["MixingRule"].get<std::string>() : "";
+    if (caseInSensStringCompare(rule, "Lorentz-Berthelot"))
+    {
+      mixingRule = MixingRule::Lorentz_Berthelot;
+    }
+    else if (caseInSensStringCompare(rule, "Jorgensen"))
+    {
+      mixingRule = MixingRule::Jorgensen;
+    }
+    else if (caseInSensStringCompare(rule, "SixthPower") || caseInSensStringCompare(rule, "Waldman-Hagler"))
+    {
+      mixingRule = MixingRule::SixthPower;
+    }
+    else
+    {
+      throw std::runtime_error(
+          std::format("[Forcefield reader]: unknown 'MixingRule' {}; use \"Lorentz-Berthelot\", \"Jorgensen\" or "
+                      "\"SixthPower\"\n",
+                      parsed_data["MixingRule"].dump()));
+    }
   }
 
   // Apply mixing rule and precompute potentials
@@ -321,14 +374,46 @@ ForceField::ForceField(std::string filePath)
 
     try
     {
-      VDWParameters binaryInteraction = VDWParameters(type, scannedJsonParameters);
-      data[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction;
-      data[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction;
+      if (item.contains("parameters"))
+      {
+        VDWParameters binaryInteraction = VDWParameters(type, scannedJsonParameters);
+        data[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction;
+        data[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction;
+        // the 1-4 table was mixed from the regular pairs: an override of the regular pair is also the 1-4 pair,
+        // unless the item gives 'parameters14' of its own or one of the pseudo-atoms has explicit 1-4 parameters
+        // (then the mixed 1-4 pair was meant)
+        const bool explicit14 =
+            std::ranges::any_of(selfInteractions14, [&](const auto& self)
+                                { return self.first == indexA.value() || self.first == indexB.value(); });
+        if (!data14.empty() && !item.contains("parameters14") && !explicit14)
+        {
+          data14[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction;
+          data14[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction;
+        }
+      }
     }
     catch (const std::exception& ex)
     {
       throw std::runtime_error(std::format("[ReadForceFieldBinaryInteractions]: incorrect vdw parameters {}\n{}\n",
                                            item["parameters"].dump(), ex.what()));
+    }
+
+    // the separate parameters of the 1-4 pairs of these two pseudo-atoms
+    if (item.contains("parameters14"))
+    {
+      try
+      {
+        VDWParameters binaryInteraction14 = VDWParameters(type, item["parameters14"].get<std::vector<double>>());
+        ensurePair14Table();
+        data14[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction14;
+        data14[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction14;
+      }
+      catch (const std::exception& ex)
+      {
+        throw std::runtime_error(
+            std::format("[ReadForceFieldBinaryInteractions]: incorrect 1-4 vdw parameters {}\n{}\n",
+                        item["parameters14"].dump(), ex.what()));
+      }
     }
   }
 
@@ -376,9 +461,12 @@ ForceField::ForceField(std::string filePath)
       }
       else
       {
+        throw std::runtime_error(std::format(
+            "[Forcefield reader]: unknown 'EwaldPrecision' '{}'; use \"High\", \"Medium\", \"Low\" or a number\n",
+            ewaldPrecisionString));
       }
     }
-    else if (parsed_data["EwaldPrecision"].is_number_float())
+    else if (parsed_data["EwaldPrecision"].is_number())
     {
       EwaldPrecision = parsed_data["EwaldPrecision"].get<double>();
       automaticEwald = true;
@@ -432,7 +520,7 @@ ForceField::ForceField(std::string filePath)
       }
     }
 
-    if (parsed_data["CutOff"].is_number_float())
+    if (parsed_data["CutOff"].is_number())
     {
       cutOffFrameworkVDWAutomatic = false;
       cutOffMoleculeVDWAutomatic = false;
@@ -454,7 +542,7 @@ ForceField::ForceField(std::string filePath)
       }
     }
 
-    if (parsed_data["CutOffVDW"].is_number_float())
+    if (parsed_data["CutOffVDW"].is_number())
     {
       cutOffFrameworkVDWAutomatic = false;
       cutOffMoleculeVDWAutomatic = false;
@@ -475,7 +563,7 @@ ForceField::ForceField(std::string filePath)
       }
     }
 
-    if (parsed_data["CutOffFrameworkVDW"].is_number_float())
+    if (parsed_data["CutOffFrameworkVDW"].is_number())
     {
       cutOffFrameworkVDWAutomatic = false;
       cutOffFrameworkVDW = parsed_data["CutOffFrameworkVDW"].get<double>();
@@ -494,7 +582,7 @@ ForceField::ForceField(std::string filePath)
       }
     }
 
-    if (parsed_data["CutOffMoleculeVDW"].is_number_float())
+    if (parsed_data["CutOffMoleculeVDW"].is_number())
     {
       cutOffMoleculeVDWAutomatic = false;
       cutOffMoleculeVDW = parsed_data["CutOffMoleculeVDW"].get<double>();
@@ -513,7 +601,7 @@ ForceField::ForceField(std::string filePath)
       }
     }
 
-    if (parsed_data["CutOffCoulomb"].is_number_float())
+    if (parsed_data["CutOffCoulomb"].is_number())
     {
       cutOffCoulombAutomatic = false;
       cutOffCoulomb = parsed_data["CutOffCoulomb"].get<double>();
@@ -690,183 +778,48 @@ ForceField::ForceField(std::string filePath)
 
   // after knowing the tail-correction settings and the cutoff, compute the derived parameters,
   // shifts, and tail-corrections for each pair
+  applySwitching();
   preComputeDerivedParameters();
   preComputePotentialShift();
   preComputeTailCorrection();
-
-  std::vector<std::string> pseudoAtomStringGrids =
-      parsed_data.value("UseInterpolationGrids", std::vector<std::string>{});
-
-  for (const std::string& pseudo_atom_name : pseudoAtomStringGrids)
-  {
-    std::optional<std::size_t> index = findPseudoAtom(pseudo_atom_name);
-
-    if (!index.has_value())
-    {
-      throw std::runtime_error(std::format("[ReadForceFieldSelfInteractions]: unknown pseudo atom {} in {}\n",
-                                           pseudo_atom_name, parsed_data["UseInterpolationGrids"].dump()));
-    }
-
-    if (index.has_value())
-    {
-      gridPseudoAtomIndices.push_back(index.value());
-    }
-  }
-
-  if (parsed_data.contains("UseRecoilGrowth"))
-  {
-    useRecoilGrowth = parsed_data["UseRecoilGrowth"].get<bool>();
-  }
-
-  if (parsed_data.contains("RecoilGrowthMaximumRecoilLength"))
-  {
-    recoilGrowthMaximumRecoilLength =
-        parsed_data.value("RecoilGrowthMaximumRecoilLength", recoilGrowthMaximumRecoilLength);
-  }
-
-  if (parsed_data.contains("RecoilGrowthNumberOfTrialDirections"))
-  {
-    recoilGrowthNumberOfTrialDirections =
-        parsed_data.value("RecoilGrowthNumberOfTrialDirections", recoilGrowthNumberOfTrialDirections);
-  }
-
-  if (parsed_data.contains("NumberOfTrialMovesPerOpenBead"))
-  {
-    numberOfTrialMovesPerOpenBead = parsed_data.value("NumberOfTrialMovesPerOpenBead", numberOfTrialMovesPerOpenBead);
-  }
-
-  if (parsed_data.contains("CBMCRingCrankshaftProbability"))
-  {
-    cbmcRingCrankshaftProbability = parsed_data.value("CBMCRingCrankshaftProbability", cbmcRingCrankshaftProbability);
-    if (cbmcRingCrankshaftProbability < 0.0 || cbmcRingCrankshaftProbability > 1.0)
-    {
-      throw std::runtime_error(std::format("[ForceField reader]: 'CBMCRingCrankshaftProbability' {} not in [0, 1]\n",
-                                           cbmcRingCrankshaftProbability));
-    }
-  }
-
-  if (parsed_data.contains("CBMCRingTiltProbability"))
-  {
-    cbmcRingTiltProbability = parsed_data.value("CBMCRingTiltProbability", cbmcRingTiltProbability);
-    if (cbmcRingTiltProbability < 0.0 || cbmcRingTiltProbability > 1.0)
-    {
-      throw std::runtime_error(
-          std::format("[ForceField reader]: 'CBMCRingTiltProbability' {} not in [0, 1]\n", cbmcRingTiltProbability));
-    }
-  }
-
-  if (parsed_data.contains("UseExternalFieldGrid"))
-  {
-    useExternalFieldGrid = parsed_data.value("UseExternalFieldGrid", parsed_data["UseExternalFieldGrid"]);
-  }
-
-  if (parsed_data.contains("SpacingVDWGrid"))
-  {
-    spacingVDWGrid = parsed_data.value("SpacingVDWGrid", parsed_data["SpacingVDWGrid"]);
-  }
-
-  if (parsed_data.contains("SpacingCoulombGrid"))
-  {
-    spacingCoulombGrid = parsed_data.value("SpacingCoulombGrid", parsed_data["SpacingCoulombGrid"]);
-  }
-
-  if (parsed_data.contains("NumberOfVDWGridPoints"))
-  {
-    numberOfVDWGridPoints = parseUint3("NumberOfVDWGridPoints", parsed_data["NumberOfVDWGridPoints"]);
-  }
-  if (parsed_data.contains("NumberOfCoulombGridPoints"))
-  {
-    numberOfCoulombGridPoints = parseUint3("NumberOfCoulombGridPoints", parsed_data["NumberOfCoulombGridPoints"]);
-  }
-  if (parsed_data.contains("NumberOfExternalFieldGridPoints"))
-  {
-    numberOfExternalFieldGridPoints =
-        parseUint3("NumberOfExternalFieldGridPoints", parsed_data["NumberOfExternalFieldGridPoints"]);
-  }
-
-  if (parsed_data.contains("NumberOfGridTestPoints"))
-  {
-    numberOfGridTestPoints = parsed_data.value("NumberOfGridTestPoints", parsed_data["NumberOfGridTestPoints"]);
-  }
+  updateEwaldRealSpaceTable();
 
   if (parsed_data.contains("ExternalFieldGridFileName"))
   {
     externalFieldGridFileName = parsed_data["ExternalFieldGridFileName"].get<std::string>();
   }
 
-  if (parsed_data.contains("WriteExternalFieldInterpolationGrid"))
-  {
-    writeExternalFieldInterpolationGrid = parsed_data["WriteExternalFieldInterpolationGrid"].get<bool>();
-  }
-
   if (parsed_data.contains("ExternalFieldPotentialEnergySurface"))
   {
     std::string potentialEnergySurfaceString = parsed_data["ExternalFieldPotentialEnergySurface"].get<std::string>();
 
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "GridFile"))
+    // an unknown name is an error (it was ignored, leaving the default surface); Eckhardt and Gonzalez-Schlegel are
+    // named in the enumeration but have no energy, which was silently zero
+    const std::array<std::pair<std::string_view, PotentialEnergySurfaceType>, 14> surfaces{
+        {{"GridFile", PotentialEnergySurfaceType::GridFile},
+         {"SecondOrderPolynomialTestFunction", PotentialEnergySurfaceType::SecondOrderPolynomialTestFunction},
+         {"ThirdOrderPolynomialTestFunction", PotentialEnergySurfaceType::ThirdOrderPolynomialTestFunction},
+         {"FourthOrderPolynomialTestFunction", PotentialEnergySurfaceType::FourthOrderPolynomialTestFunction},
+         {"FifthOrderPolynomialTestFunction", PotentialEnergySurfaceType::FifthOrderPolynomialTestFunction},
+         {"SixthOrderPolynomialTestFunction", PotentialEnergySurfaceType::SixthOrderPolynomialTestFunction},
+         {"ExponentialNonPolynomialTestFunction", PotentialEnergySurfaceType::ExponentialNonPolynomialTestFunction},
+         {"MullerBrown", PotentialEnergySurfaceType::MullerBrown},
+         {"CylinderX", PotentialEnergySurfaceType::CylinderX},
+         {"CylinderY", PotentialEnergySurfaceType::CylinderY},
+         {"CylinderZ", PotentialEnergySurfaceType::CylinderZ},
+         {"RectangleX", PotentialEnergySurfaceType::RectangleX},
+         {"RectangleY", PotentialEnergySurfaceType::RectangleY},
+         {"RectangleZ", PotentialEnergySurfaceType::RectangleZ}}};
+    const auto match = std::ranges::find_if(
+        surfaces, [&](const auto& entry)
+        { return caseInSensStringCompare(potentialEnergySurfaceString, std::string(entry.first)); });
+    if (match == surfaces.end())
     {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::GridFile;
+      throw std::runtime_error(
+          std::format("[Forcefield reader]: unknown or unimplemented 'ExternalFieldPotentialEnergySurface' '{}'\n",
+                      potentialEnergySurfaceString));
     }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "SecondOrderPolynomialTestFunction"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::SecondOrderPolynomialTestFunction;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "ThirdOrderPolynomialTestFunction"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::ThirdOrderPolynomialTestFunction;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "FourthOrderPolynomialTestFunction"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::FourthOrderPolynomialTestFunction;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "FifthOrderPolynomialTestFunction"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::FifthOrderPolynomialTestFunction;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "SixthOrderPolynomialTestFunction"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::SixthOrderPolynomialTestFunction;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "ExponentialNonPolynomialTestFunction"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::ExponentialNonPolynomialTestFunction;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "MullerBrown"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::MullerBrown;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "Eckhardt"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::Eckhardt;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "GonzalezSchlegel"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::GonzalezSchlegel;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "CylinderX"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::CylinderX;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "CylinderY"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::CylinderY;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "CylinderZ"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::CylinderZ;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "RectangleX"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::RectangleX;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "RectangleY"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::RectangleY;
-    }
-    if (caseInSensStringCompare(potentialEnergySurfaceString, "RectangleZ"))
-    {
-      potentialEnergySurfaceType = PotentialEnergySurfaceType::RectangleZ;
-    }
+    potentialEnergySurfaceType = match->second;
   }
 
   if (parsed_data.contains("ExternalFieldCylinderRadius"))
@@ -895,122 +848,185 @@ ForceField::ForceField(std::string filePath)
         parseDouble3("ExternalPotentialEnergySurfaceOrigin", parsed_data["ExternalPotentialEnergySurfaceOrigin"]);
   }
 
-  if (parsed_data.contains("InterpolationScheme"))
+  // The sampling and numerical settings are read from the same file. The inner cut-off of the dual cut-off
+  // scheme must lie inside every explicitly given full cut-off; automatic cut-offs are only known once the
+  // system is built and are not checked here.
+  double smallestExplicitCutOff = std::numeric_limits<double>::max();
+  if (!cutOffFrameworkVDWAutomatic) smallestExplicitCutOff = std::min(smallestExplicitCutOff, cutOffFrameworkVDW);
+  if (!cutOffMoleculeVDWAutomatic) smallestExplicitCutOff = std::min(smallestExplicitCutOff, cutOffMoleculeVDW);
+  if (!cutOffCoulombAutomatic) smallestExplicitCutOff = std::min(smallestExplicitCutOff, cutOffCoulomb);
+  settings.readFromJSON(parsed_data, pseudoAtoms, smallestExplicitCutOff);
+
+  // A field read from file exists only as the interpolation grid; the energy routines have no analytic fallback
+  if (potentialEnergySurfaceType == PotentialEnergySurfaceType::GridFile && !settings.useExternalFieldGrid)
   {
-    std::size_t scheme = parsed_data.value("InterpolationScheme", parsed_data["InterpolationScheme"]);
-    switch (scheme)
-    {
-      case 1:
-        interpolationSchemeAuto = false;
-        interpolationScheme = InterpolationScheme::Polynomial;
-        break;
-      case 3:
-        interpolationSchemeAuto = false;
-        interpolationScheme = InterpolationScheme::Tricubic;
-        break;
-      case 5:
-        interpolationSchemeAuto = false;
-        interpolationScheme = InterpolationScheme::Triquintic;
-        break;
-      default:
-        throw std::runtime_error(std::format(
-            "[ReadForceFieldSelfInteractions]: unknown grid interpolation scheme {} in {} (options: 3 or 5)\n", scheme,
-            parsed_data["InterpolationScheme"].dump()));
-        break;
-    }
+    throw std::runtime_error(
+        "[Forcefield reader]: 'ExternalFieldPotentialEnergySurface' 'GridFile' requires 'UseExternalFieldGrid' : "
+        "true\n");
   }
+}
+
+void ForceField::ensurePair14Table()
+{
+  if (data14.empty()) data14 = data;
+}
+
+void ForceField::setPair14SelfInteraction(std::size_t type, const VDWParameters& parameters)
+{
+  ensurePair14Table();
+  data14[type * numberOfPseudoAtoms + type] = parameters;
 }
 
 void ForceField::applyMixingRule()
 {
-  switch (mixingRule)
+  mixTable(data);
+  if (!data14.empty()) mixTable(data14);
+}
+
+void ForceField::mixTable(std::vector<VDWParameters>& table) const
+{
+  // The potentials with an epsilon (p0) and a sigma (p1) mix with the mixing rule when both pseudo-atoms use the
+  // same form; the Feynman-Hibbs reduced mass (p2) of the cross pair follows from the self pairs as
+  // mu_ij = 2 mu_ii mu_jj / (mu_ii + mu_jj) (mu_ii = m_i / 2). Every other combination (different forms, or a form
+  // without a mixing rule such as Buckingham, Morse or Mie) keeps its entry: no interaction unless the
+  // 'BinaryInteractions' (read after mixing) give one.
+  auto isEpsilonSigmaForm = [](VDWParameters::Type type)
   {
-    case MixingRule::Lorentz_Berthelot:
-      for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
-      {
-        for (std::size_t j = i + 1; j < numberOfPseudoAtoms; ++j)
-        {
-          if (data[i * numberOfPseudoAtoms + i].type == VDWParameters::Type::LennardJones &&
-              data[j * numberOfPseudoAtoms + j].type == VDWParameters::Type::LennardJones)
-          {
-            double mix0 = std::sqrt(data[i * numberOfPseudoAtoms + i].parameters.x *
-                                    data[j * numberOfPseudoAtoms + j].parameters.x);
-            double mix1 =
-                0.5 * (data[i * numberOfPseudoAtoms + i].parameters.y + data[j * numberOfPseudoAtoms + j].parameters.y);
+    return VDWParameters::isLennardJonesForm(type) || type == VDWParameters::Type::WeeksChandlerAndersen ||
+           type == VDWParameters::Type::MM3 || type == VDWParameters::Type::FeynmannHibbs ||
+           type == VDWParameters::Type::CFFEpsilonSigma;
+  };
 
-            data[i * numberOfPseudoAtoms + j].parameters.x = mix0;
-            data[i * numberOfPseudoAtoms + j].parameters.y = mix1;
-            data[i * numberOfPseudoAtoms + j].type = VDWParameters::Type::LennardJones;
-            data[j * numberOfPseudoAtoms + i].parameters.x = mix0;
-            data[j * numberOfPseudoAtoms + i].parameters.y = mix1;
-            data[j * numberOfPseudoAtoms + i].type = VDWParameters::Type::LennardJones;
-          }
-          if ((data[i * numberOfPseudoAtoms + i].type == VDWParameters::Type::None) ||
-              (data[j * numberOfPseudoAtoms + j].type == VDWParameters::Type::None))
-          {
-            data[i * numberOfPseudoAtoms + j].type = VDWParameters::Type::None;
-            data[i * numberOfPseudoAtoms + j].parameters.x = 0.0;
-            data[i * numberOfPseudoAtoms + j].parameters.y = 1.0;
-            data[j * numberOfPseudoAtoms + i].type = VDWParameters::Type::None;
-            data[j * numberOfPseudoAtoms + i].parameters.x = 0.0;
-            data[j * numberOfPseudoAtoms + i].parameters.y = 1.0;
-          }
-        }
-      }
-      break;
-    case MixingRule::Jorgensen:
-      for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
-      {
-        for (std::size_t j = i + 1; j < numberOfPseudoAtoms; ++j)
-        {
-          if (data[i * numberOfPseudoAtoms + i].type == VDWParameters::Type::LennardJones &&
-              data[j * numberOfPseudoAtoms + j].type == VDWParameters::Type::LennardJones)
-          {
-            double mix0 = std::sqrt(data[i * numberOfPseudoAtoms + i].parameters.x *
-                                    data[j * numberOfPseudoAtoms + j].parameters.x);
-            double mix1 = std::sqrt(data[i * numberOfPseudoAtoms + i].parameters.y *
-                                    data[j * numberOfPseudoAtoms + j].parameters.y);
-
-            data[i * numberOfPseudoAtoms + j].parameters.x = mix0;
-            data[i * numberOfPseudoAtoms + j].parameters.y = mix1;
-            data[i * numberOfPseudoAtoms + j].type = VDWParameters::Type::LennardJones;
-
-            data[j * numberOfPseudoAtoms + i].parameters.x = mix0;
-            data[j * numberOfPseudoAtoms + i].parameters.y = mix1;
-            data[j * numberOfPseudoAtoms + i].type = VDWParameters::Type::LennardJones;
-          }
-          if ((data[i * numberOfPseudoAtoms + i].type == VDWParameters::Type::None) ||
-              (data[j * numberOfPseudoAtoms + j].type == VDWParameters::Type::None))
-          {
-            data[i * numberOfPseudoAtoms + j].type = VDWParameters::Type::None;
-            data[i * numberOfPseudoAtoms + j].parameters.x = 0.0;
-            data[i * numberOfPseudoAtoms + j].parameters.y = 1.0;
-            data[j * numberOfPseudoAtoms + i].type = VDWParameters::Type::None;
-            data[j * numberOfPseudoAtoms + i].parameters.x = 0.0;
-            data[j * numberOfPseudoAtoms + i].parameters.y = 1.0;
-          }
-        }
-      }
-      break;
-  }
-
-  // set all interactions without interaction energy or length to none interactions
   for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
   {
-    for (std::size_t j = i; j < numberOfPseudoAtoms; ++j)
+    for (std::size_t j = i + 1; j < numberOfPseudoAtoms; ++j)
     {
-      if ((data[i * numberOfPseudoAtoms + i].type == VDWParameters::Type::LennardJones &&
-           (data[i * numberOfPseudoAtoms + i].parameters.x == 0.0 ||
-            data[i * numberOfPseudoAtoms + i].parameters.y == 0.0)) ||
-          (data[j * numberOfPseudoAtoms + j].type == VDWParameters::Type::LennardJones &&
-           (data[j * numberOfPseudoAtoms + j].parameters.x == 0.0 ||
-            data[j * numberOfPseudoAtoms + j].parameters.y == 0.0)))
+      const VDWParameters& selfI = table[i * numberOfPseudoAtoms + i];
+      const VDWParameters& selfJ = table[j * numberOfPseudoAtoms + j];
+
+      if (selfI.type == VDWParameters::Type::None || selfJ.type == VDWParameters::Type::None)
       {
-        data[i * numberOfPseudoAtoms + j].type = VDWParameters::Type::None;
-        data[j * numberOfPseudoAtoms + i].type = VDWParameters::Type::None;
+        const VDWParameters none(double4(0.0, 1.0, 0.0, 0.0), 0.0, 0.0, 0.0, VDWParameters::Type::None);
+        table[i * numberOfPseudoAtoms + j] = none;
+        table[j * numberOfPseudoAtoms + i] = none;
+        continue;
       }
+      if (selfI.type != selfJ.type || !isEpsilonSigmaForm(selfI.type)) continue;
+
+      const double epsI = selfI.parameters.x;
+      const double sigI = selfI.parameters.y;
+      const double epsJ = selfJ.parameters.x;
+      const double sigJ = selfJ.parameters.y;
+      double mixEps = 0.0;
+      double mixSigma = 0.0;
+      switch (mixingRule)
+      {
+        case MixingRule::Lorentz_Berthelot:
+          mixEps = std::sqrt(epsI * epsJ);
+          mixSigma = 0.5 * (sigI + sigJ);
+          break;
+        case MixingRule::Jorgensen:
+          mixEps = std::sqrt(epsI * epsJ);
+          mixSigma = std::sqrt(sigI * sigJ);
+          break;
+        case MixingRule::SixthPower:
+        {
+          const double s6Sum = std::pow(sigI, 6.0) + std::pow(sigJ, 6.0);
+          mixSigma = std::pow(0.5 * s6Sum, 1.0 / 6.0);
+          mixEps =
+              (s6Sum > 0.0) ? 2.0 * std::sqrt(epsI * epsJ) * (std::pow(sigI, 3.0) * std::pow(sigJ, 3.0)) / s6Sum : 0.0;
+          break;
+        }
+      }
+      double reducedMass = 0.0;
+      if (selfI.type == VDWParameters::Type::FeynmannHibbs && selfI.parameters.z > 0.0 && selfJ.parameters.z > 0.0)
+      {
+        reducedMass = 2.0 * selfI.parameters.z * selfJ.parameters.z / (selfI.parameters.z + selfJ.parameters.z);
+      }
+
+      const VDWParameters mixed(double4(mixEps, mixSigma, reducedMass, 0.0), 0.0, 0.0, 0.0, selfI.type);
+      table[i * numberOfPseudoAtoms + j] = mixed;
+      table[j * numberOfPseudoAtoms + i] = mixed;
     }
   }
+
+  // a pseudo-atom with a zero epsilon or sigma has no interaction (a zero sigma would also make the soft-core form
+  // of the scaled pairs divide by zero)
+  for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
+  {
+    const VDWParameters& self = table[i * numberOfPseudoAtoms + i];
+    if (!isEpsilonSigmaForm(self.type) || (self.parameters.x != 0.0 && self.parameters.y != 0.0)) continue;
+    for (std::size_t j = 0; j < numberOfPseudoAtoms; ++j)
+    {
+      table[i * numberOfPseudoAtoms + j].type = VDWParameters::Type::None;
+      table[j * numberOfPseudoAtoms + i].type = VDWParameters::Type::None;
+    }
+  }
+}
+
+void ForceField::applySwitching()
+{
+  const bool switched =
+      truncationMethod == TruncationMethod::Switched || truncationMethod == TruncationMethod::ForceSwitched;
+  const VDWParameters::Type switchedType = truncationMethod == TruncationMethod::ForceSwitched
+                                               ? VDWParameters::Type::LennardJonesForceSwitched
+                                               : VDWParameters::Type::LennardJonesSwitched;
+  auto convert = [&](std::vector<VDWParameters>& table)
+  {
+    for (VDWParameters& parameters : table)
+    {
+      const bool plainOrSwitched = parameters.type == VDWParameters::Type::LennardJones ||
+                                   parameters.type == VDWParameters::Type::LennardJonesSwitched ||
+                                   parameters.type == VDWParameters::Type::LennardJonesForceSwitched;
+      if (plainOrSwitched)
+      {
+        parameters.type = switched ? switchedType : VDWParameters::Type::LennardJones;
+      }
+    }
+  };
+  convert(data);
+  convert(data14);
+  if (switched)
+  {
+    // the switched forms are zero at the cutoff: nothing to shift
+    for (std::size_t i = 0; i < numberOfPseudoAtoms * numberOfPseudoAtoms; ++i)
+    {
+      if (VDWParameters::isLennardJonesForm(data[i].type)) shiftPotentials[i] = false;
+      data[i].shift = 0.0;
+      if (!data14.empty()) data14[i].shift = 0.0;
+    }
+  }
+}
+
+void ForceField::setTruncationMethod(TruncationMethod method, double switchingDistanceVDW)
+{
+  truncationMethod = method;
+  switchingDistance = switchingDistanceVDW;
+  const bool shifted = method == TruncationMethod::Shifted;
+  for (std::size_t i = 0; i < shiftPotentials.size(); ++i)
+  {
+    shiftPotentials[i] = shifted;
+  }
+  applySwitching();
+  preComputeDerivedParameters();
+  preComputePotentialShift();
+  preComputeTailCorrection();
+}
+
+std::string ForceField::truncationMethodName(TruncationMethod method)
+{
+  switch (method)
+  {
+    case TruncationMethod::Truncated:
+      return "truncated";
+    case TruncationMethod::Shifted:
+      return "shifted";
+    case TruncationMethod::Switched:
+      return "switched";
+    case TruncationMethod::ForceSwitched:
+      return "force-switched";
+  }
+  return "unknown";
 }
 
 double ForceField::cutOffVDW(std::size_t i, std::size_t j) const
@@ -1030,7 +1046,11 @@ void ForceField::preComputeDerivedParameters()
     for (std::size_t j = 0; j < numberOfPseudoAtoms; ++j)
     {
       double cut_off_vdw = cutOffVDW(i, j);
-      data[i * numberOfPseudoAtoms + j].computeDerivedParameters(cut_off_vdw, temperature);
+      data[i * numberOfPseudoAtoms + j].computeDerivedParameters(cut_off_vdw, temperature, switchingDistance);
+      if (!data14.empty())
+      {
+        data14[i * numberOfPseudoAtoms + j].computeDerivedParameters(cut_off_vdw, temperature, switchingDistance);
+      }
     }
   }
 }
@@ -1045,6 +1065,13 @@ void ForceField::preComputePotentialShift()
       {
         double cut_off_vdw = cutOffVDW(i, j);
         data[i * numberOfPseudoAtoms + j].computeShiftAtCutOff(cut_off_vdw);
+        if (!data14.empty()) data14[i * numberOfPseudoAtoms + j].computeShiftAtCutOff(cut_off_vdw);
+      }
+      else
+      {
+        // a shift computed before the truncation method changed must not linger
+        data[i * numberOfPseudoAtoms + j].shift = 0.0;
+        if (!data14.empty()) data14[i * numberOfPseudoAtoms + j].shift = 0.0;
       }
     }
   }
@@ -1069,6 +1096,45 @@ void ForceField::preComputeTailCorrection()
       }
     }
   }
+}
+
+void ForceField::preComputeCutOffDependentParameters()
+{
+  preComputeDerivedParameters();
+  preComputePotentialShift();
+  preComputeTailCorrection();
+}
+
+void ForceField::scaleSoluteInteractions(const std::vector<bool> &soluteType, double lambda)
+{
+  if (soluteType.size() != numberOfPseudoAtoms)
+  {
+    throw std::runtime_error("[ForceField]: scaleSoluteInteractions: the solute mask must have one entry per pseudo-atom\n");
+  }
+  if (!(lambda > 0.0))
+  {
+    throw std::runtime_error("[ForceField]: scaleSoluteInteractions: lambda must be positive\n");
+  }
+
+  const double sqrtLambda = std::sqrt(lambda);
+  for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
+  {
+    for (std::size_t j = 0; j < numberOfPseudoAtoms; ++j)
+    {
+      const std::size_t soluteCount = (soluteType[i] ? 1uz : 0uz) + (soluteType[j] ? 1uz : 0uz);
+      if (soluteCount == 0uz) continue;
+      data[i * numberOfPseudoAtoms + j].scaleEnergy(soluteCount == 2uz ? lambda : sqrtLambda);
+      if (!data14.empty()) data14[i * numberOfPseudoAtoms + j].scaleEnergy(soluteCount == 2uz ? lambda : sqrtLambda);
+    }
+    if (soluteType[i])
+    {
+      pseudoAtoms[i].charge *= sqrtLambda;
+    }
+  }
+
+  preComputeDerivedParameters();
+  preComputePotentialShift();
+  preComputeTailCorrection();
 }
 
 std::optional<ForceField> ForceField::readForceField(std::optional<std::string> directoryName,
@@ -1105,7 +1171,7 @@ std::string ForceField::printPseudoAtomStatus() const
   std::ostringstream stream;
 
   std::print(stream, "Pseudo-atoms\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
 
   for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
   {
@@ -1128,7 +1194,7 @@ std::string ForceField::printPseudoAtomStatus() const
   {
     if (!pseudoAtoms[i].source.empty())
     {
-      std::print(stream, "{:3d} - {}\n", i, pseudoAtoms[i].source);
+      std::print(stream, "{}", wrapText(pseudoAtoms[i].source, std::format("{:3d} - ", i), "      "));
     }
   }
   std::print(stream, "\n");
@@ -1165,7 +1231,7 @@ std::string ForceField::printCutOffAutoStatus() const
   }
   if (cutOffMoleculeVDWAutomatic)
   {
-    std::print(stream, "Cutoff Molecule-Molecule VDW: {:9.5f} [{}]\n", cutOffFrameworkVDW,
+    std::print(stream, "Cutoff Molecule-Molecule VDW: {:9.5f} [{}]\n", cutOffMoleculeVDW,
                Units::displayedUnitOfLengthString);
   }
   if (cutOffCoulombAutomatic)
@@ -1176,7 +1242,7 @@ std::string ForceField::printCutOffAutoStatus() const
     std::print(stream, "Ewald k-vectors: {} {} {}\n", numberOfWaveVectors.x, numberOfWaveVectors.y,
                numberOfWaveVectors.z);
   }
-  if (cutOffFrameworkVDWAutomatic || cutOffFrameworkVDWAutomatic || cutOffCoulombAutomatic)
+  if (cutOffFrameworkVDWAutomatic || cutOffMoleculeVDWAutomatic || cutOffCoulombAutomatic)
   {
     std::print(stream, "\n");
   }
@@ -1189,7 +1255,7 @@ std::string ForceField::printForceFieldStatus() const
   std::ostringstream stream;
 
   std::print(stream, "Force field status\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
 
   if (cutOffFrameworkVDWAutomatic)
   {
@@ -1206,7 +1272,7 @@ std::string ForceField::printForceFieldStatus() const
   }
   else
   {
-    std::print(stream, "Cutoff Molecule-Molecule VDW:  {:9.5f} [{}]\n", cutOffFrameworkVDW,
+    std::print(stream, "Cutoff Molecule-Molecule VDW:  {:9.5f} [{}]\n", cutOffMoleculeVDW,
                Units::displayedUnitOfLengthString);
   }
   if (cutOffCoulombAutomatic)
@@ -1219,12 +1285,10 @@ std::string ForceField::printForceFieldStatus() const
                Units::displayedUnitOfLengthString);
   }
 
-  std::print(stream, "Overlap-criteria VDW:          {: .6e} [{}]\n\n", energyOverlapCriteria,
+  std::print(stream, "Overlap-criteria VDW:          {: .6e} [{}]\n\n", energyOverlapCriteria * Units::EnergyToKelvin,
              Units::displayedUnitOfEnergyString);
 
-  std::print(stream, "CBMC trial moves per open bead:      {}\n", numberOfTrialMovesPerOpenBead);
-  std::print(stream, "CBMC ring crankshaft probability:    {:g}\n", cbmcRingCrankshaftProbability);
-  std::print(stream, "CBMC ring tilt probability:          {:g}\n\n", cbmcRingTiltProbability);
+  std::print(stream, "{}", settings.printSamplingStatus());
 
   switch(mixingRule)
   {
@@ -1234,8 +1298,23 @@ std::string ForceField::printForceFieldStatus() const
     case ForceField::MixingRule::Jorgensen:
       std::print(stream, "Mixing-rule: Jorgensen\n");
       break;
+    case ForceField::MixingRule::SixthPower:
+      std::print(stream, "Mixing-rule: SixthPower (Waldman-Hagler)\n");
+      break;
     default:
       std::unreachable();
+  }
+  std::print(stream, "Truncation method: {}\n", truncationMethodName(truncationMethod));
+  if (truncationMethod == TruncationMethod::Switched || truncationMethod == TruncationMethod::ForceSwitched)
+  {
+    if (switchingDistance > 0.0)
+    {
+      std::print(stream, "Switching distance: {:9.5f} [{}]\n", switchingDistance, Units::displayedUnitOfLengthString);
+    }
+    else
+    {
+      std::print(stream, "Switching distance: 2 [{}] below the cutoff\n", Units::displayedUnitOfLengthString);
+    }
   }
 
   for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
@@ -1294,40 +1373,37 @@ std::string ForceField::printForceFieldStatus() const
   }
   std::print(stream, "\n");
 
-  if (!gridPseudoAtomIndices.empty())
+  if (!data14.empty())
   {
-    if (numberOfVDWGridPoints.has_value())
+    std::print(stream, "Pair parameters of the intramolecular 1-4 pairs (where they differ from the pair table)\n");
+    for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
     {
-      std::print(stream, "Number of Van Der Waals grid points: {}x{}x{}\n", numberOfVDWGridPoints->x,
-                 numberOfVDWGridPoints->y, numberOfVDWGridPoints->z);
-    }
-    else
-    {
-      std::print(stream, "Spacing of the Van Der Waals grid: {}\n", spacingVDWGrid);
-    }
-    if (numberOfCoulombGridPoints.has_value())
-    {
-      std::print(stream, "Number of Coulomb grid points: {}x{}x{}\n", numberOfCoulombGridPoints->x,
-                 numberOfCoulombGridPoints->y, numberOfCoulombGridPoints->z);
-    }
-    else
-    {
-      std::print(stream, "Spacing of the Coulomb grid: {}\n", spacingCoulombGrid);
-    }
-    switch (interpolationScheme)
-    {
-      case InterpolationScheme::Polynomial:
-        std::print(stream, "Interpolation-scheme: quintic\n");
-        break;
-      case InterpolationScheme::Tricubic:
-        std::print(stream, "Interpolation-scheme: tricubic\n");
-        break;
-      case InterpolationScheme::Triquintic:
-        std::print(stream, "Interpolation-scheme: triquintic\n");
-        break;
+      for (std::size_t j = i; j < numberOfPseudoAtoms; ++j)
+      {
+        const VDWParameters& vdw = data14[i * numberOfPseudoAtoms + j];
+        if (vdw == data[i * numberOfPseudoAtoms + j]) continue;
+        if (vdw.type == VDWParameters::Type::None)
+        {
+          std::print(stream, "{:8} - {:8} None\n", pseudoAtoms[i].name, pseudoAtoms[j].name);
+          continue;
+        }
+        VDWParameters::ParameterMetadata metadata = VDWParameters::parameterMetadata(vdw.type);
+        std::string parameterString{};
+        for (std::size_t k = 0; k < metadata.count; ++k)
+        {
+          double value = k < 4 ? vdw.parameters[k] : vdw.parameters2[k - 4];
+          if (metadata.isEnergy[k]) value *= Units::EnergyToKelvin;
+          std::format_to(std::back_inserter(parameterString), "p{}: {:9.5f}{}", k, value,
+                         k + 1 < metadata.count ? ", " : "");
+        }
+        std::print(stream, "{:8} - {:8} {} {}\n", pseudoAtoms[i].name, pseudoAtoms[j].name,
+                   VDWParameters::nameOfType(vdw.type), parameterString);
+      }
     }
     std::print(stream, "\n");
   }
+
+  std::print(stream, "{}", settings.printInterpolationGridStatus());
 
   if (automaticEwald)
   {
@@ -1412,10 +1488,34 @@ std::optional<std::size_t> ForceField::findPseudoAtom(const std::vector<PseudoAt
   return std::nullopt;
 }
 
+void ForceField::setAutomaticEwaldWaveVectors(const SimulationBox& simulationBox, double tol1)
+{
+  // The reciprocal sum runs over the wave vectors inside the sphere |k| <= k_max = 2 alpha tol1, which is what the
+  // precision is derived for. A wave vector k = 2 pi (h_1 b_1 + h_2 b_2 + h_3 b_3) has h_i = k . a_i / (2 pi), so
+  // inside the sphere |h_i| <= |a_i| k_max / (2 pi) = |a_i| alpha tol1 / pi: the range of the indices follows from
+  // the lengths of the lattice vectors, and the sphere itself is cut in k (reciprocalCutOffSquared).
+  //
+  // The ranges were taken from the perpendicular widths (the reach along b_i alone, smaller than |a_i| in a skewed
+  // cell) with a sphere in the integer indices: in a monoclinic, triclinic or hexagonal cell wave vectors inside
+  // the sphere were left out and the sum fell short of its precision, and in an orthorhombic cell that is not
+  // cubic the integer sphere reached well past k_max along the short edges.
+  const double3 lengths = simulationBox.lengths();
+  const double reach = EwaldAlpha * tol1 / std::numbers::pi;
+  numberOfWaveVectors = int3(std::max(1, static_cast<std::int32_t>(std::floor(lengths.x * reach))),
+                             std::max(1, static_cast<std::int32_t>(std::floor(lengths.y * reach))),
+                             std::max(1, static_cast<std::int32_t>(std::floor(lengths.z * reach))));
+
+  const double maximumWaveVector = 2.0 * EwaldAlpha * tol1;
+  reciprocalCutOffSquared = maximumWaveVector * maximumWaveVector;
+
+  // no cut in the integer indices: every index triplet in range is tested against the sphere in k
+  reciprocalIntegerCutOffSquared = static_cast<std::size_t>(numberOfWaveVectors.x * numberOfWaveVectors.x +
+                                                            numberOfWaveVectors.y * numberOfWaveVectors.y +
+                                                            numberOfWaveVectors.z * numberOfWaveVectors.z);
+}
+
 void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
 {
-  double3 perpendicularWidths = simulationBox.perpendicularWidths();
-
   if (automaticEwald)
   {
     // compute the alpha-parameter and max k-vectors from the relative precision
@@ -1426,15 +1526,21 @@ void ForceField::initializeEwaldParameters(const SimulationBox& simulationBox)
     EwaldAlpha = std::sqrt(std::abs(std::log(eps * cutOffCoulomb * tol))) / cutOffCoulomb;
     double tol1 = std::sqrt(-std::log(eps * cutOffCoulomb * (2.0 * tol * EwaldAlpha) * (2.0 * tol * EwaldAlpha)));
 
-    numberOfWaveVectors =
-        int3(static_cast<std::int32_t>(std::rint(0.25 + perpendicularWidths.x * EwaldAlpha * tol1 / std::numbers::pi)),
-             static_cast<std::int32_t>(std::rint(0.25 + perpendicularWidths.y * EwaldAlpha * tol1 / std::numbers::pi)),
-             static_cast<std::int32_t>(std::rint(0.25 + perpendicularWidths.z * EwaldAlpha * tol1 / std::numbers::pi)));
-
-    std::size_t maxNumberOfWaveVector =
-        static_cast<std::size_t>(std::max({numberOfWaveVectors.x, numberOfWaveVectors.y, numberOfWaveVectors.z}));
-    reciprocalIntegerCutOffSquared = maxNumberOfWaveVector * maxNumberOfWaveVector;
+    setAutomaticEwaldWaveVectors(simulationBox, tol1);
   }
+
+  updateEwaldRealSpaceTable();
+}
+
+void ForceField::updateEwaldRealSpaceTable()
+{
+  if (!useEwaldRealSpaceTable || !(EwaldAlpha > 0.0) || !(cutOffCoulomb > 0.0) || !std::isfinite(cutOffCoulomb))
+  {
+    ewaldRealSpaceTable = EwaldRealSpaceTable{};
+    return;
+  }
+  if (ewaldRealSpaceTable.matches(EwaldAlpha, cutOffCoulomb)) return;
+  ewaldRealSpaceTable.build(EwaldAlpha, cutOffCoulomb);
 }
 
 void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
@@ -1442,6 +1548,9 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
   double3 perpendicularWidths = simulationBox.perpendicularWidths();
 
   double smallest_perpendicular_width = std::min({perpendicularWidths.x, perpendicularWidths.y, perpendicularWidths.z});
+
+  const double oldCutOffFrameworkVDW = cutOffFrameworkVDW;
+  const double oldCutOffMoleculeVDW = cutOffMoleculeVDW;
 
   if (cutOffFrameworkVDWAutomatic)
   {
@@ -1453,10 +1562,20 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
     cutOffMoleculeVDW = 0.5 * smallest_perpendicular_width - std::numeric_limits<double>::epsilon();
   }
 
-  if (cutOffCoulombAutomatic && automaticEwald)
+  // the shifts, tail corrections and switching constants were evaluated at the previous cut-offs
+  if (cutOffFrameworkVDW != oldCutOffFrameworkVDW || cutOffMoleculeVDW != oldCutOffMoleculeVDW)
+  {
+    preComputeCutOffDependentParameters();
+  }
+
+  if (cutOffCoulombAutomatic)
   {
     cutOffCoulomb = 0.5 * smallest_perpendicular_width - std::numeric_limits<double>::epsilon();
+  }
 
+  // explicitly given 'EwaldParameters' are kept, also with an automatic Coulomb cutoff
+  if (cutOffCoulombAutomatic && automaticEwald)
+  {
     // compute the alpha-parameter and max k-vectors from the relative precision
     double eps = std::min(std::fabs(EwaldPrecision), 0.5);
 
@@ -1466,15 +1585,10 @@ void ForceField::initializeAutomaticCutOff(const SimulationBox& simulationBox)
 
     double tol1 = std::sqrt(-std::log(eps * cutOffCoulomb * (2.0 * tol * EwaldAlpha) * (2.0 * tol * EwaldAlpha)));
 
-    numberOfWaveVectors =
-        int3(static_cast<std::int32_t>(std::rint(0.25 + perpendicularWidths.x * EwaldAlpha * tol1 / std::numbers::pi)),
-             static_cast<std::int32_t>(std::rint(0.25 + perpendicularWidths.y * EwaldAlpha * tol1 / std::numbers::pi)),
-             static_cast<std::int32_t>(std::rint(0.25 + perpendicularWidths.z * EwaldAlpha * tol1 / std::numbers::pi)));
-
-    std::size_t maxNumberOfWaveVector =
-        static_cast<std::size_t>(std::max({numberOfWaveVectors.x, numberOfWaveVectors.y, numberOfWaveVectors.z}));
-    reciprocalIntegerCutOffSquared = maxNumberOfWaveVector * maxNumberOfWaveVector;
+    setAutomaticEwaldWaveVectors(simulationBox, tol1);
   }
+
+  updateEwaldRealSpaceTable();
 }
 
 ForceField::ChargeMethod ForceField::chargeMethodFromString(const std::string& value)
@@ -1526,6 +1640,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
   archive << f.versionNumber;
 
   archive << f.data;
+  archive << f.data14;
+  archive << f.truncationMethod;
+  archive << f.switchingDistance;
+  archive << f.cmapMaps;
   archive << f.shiftPotentials;
   archive << f.tailCorrections;
   archive << f.cutOffFrameworkVDWAutomatic;
@@ -1534,7 +1652,6 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
   archive << f.cutOffMoleculeVDW;
   archive << f.cutOffCoulombAutomatic;
   archive << f.cutOffCoulomb;
-  archive << f.dualCutOff;
   archive << f.temperature;
 
   archive << f.numberOfPseudoAtoms;
@@ -1554,19 +1671,6 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
 
   archive << f.energyOverlapCriteria;
 
-  archive << f.numberOfTrialDirections;
-  archive << f.numberOfTorsionTrialDirections;
-  archive << f.numberOfFirstBeadPositions;
-  archive << f.numberOfTrialMovesPerOpenBead;
-  archive << f.minimumRosenbluthFactor;
-  archive << f.cbmcRingCrankshaftProbability;
-  archive << f.cbmcRingTiltProbability;
-
-  archive << f.useRecoilGrowth;
-  archive << f.recoilGrowthMaximumRecoilLength;
-  archive << f.recoilGrowthNumberOfTrialDirections;
-
-  archive << f.useDualCutOff;
   archive << f.omitInterInteractions;
 
   archive << f.computePolarization;
@@ -1574,21 +1678,12 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const ForceF
 
   archive << f.potentialEnergySurfaceType;
   archive << f.potentialEnergySurfaceOrigin;
-
-  archive << f.gridPseudoAtomIndices;
-  archive << f.spacingVDWGrid;
-  archive << f.spacingCoulombGrid;
-  archive << f.numberOfVDWGridPoints;
-  archive << f.numberOfCoulombGridPoints;
-  archive << f.numberOfGridTestPoints;
-  archive << f.interpolationScheme;
-  archive << f.writeFrameworkInterpolationGrids;
-
-  archive << f.useExternalFieldGrid;
   archive << f.externalFieldGridFileName;
-  archive << f.numberOfExternalFieldGridPoints;
-  archive << f.writeExternalFieldInterpolationGrid;
   archive << f.externalFieldGeometryParameters;
+
+  archive << f.settings;
+  // version 2: the mixing rule, used again whenever the pair tables are re-mixed after a restart
+  archive << f.mixingRule;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -1609,6 +1704,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
   }
 
   archive >> f.data;
+  archive >> f.data14;
+  archive >> f.truncationMethod;
+  archive >> f.switchingDistance;
+  archive >> f.cmapMaps;
   archive >> f.shiftPotentials;
   archive >> f.tailCorrections;
   archive >> f.cutOffFrameworkVDWAutomatic;
@@ -1617,7 +1716,6 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
   archive >> f.cutOffMoleculeVDW;
   archive >> f.cutOffCoulombAutomatic;
   archive >> f.cutOffCoulomb;
-  archive >> f.dualCutOff;
   archive >> f.temperature;
 
   archive >> f.numberOfPseudoAtoms;
@@ -1637,19 +1735,6 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
 
   archive >> f.energyOverlapCriteria;
 
-  archive >> f.numberOfTrialDirections;
-  archive >> f.numberOfTorsionTrialDirections;
-  archive >> f.numberOfFirstBeadPositions;
-  archive >> f.numberOfTrialMovesPerOpenBead;
-  archive >> f.minimumRosenbluthFactor;
-  archive >> f.cbmcRingCrankshaftProbability;
-  archive >> f.cbmcRingTiltProbability;
-
-  archive >> f.useRecoilGrowth;
-  archive >> f.recoilGrowthMaximumRecoilLength;
-  archive >> f.recoilGrowthNumberOfTrialDirections;
-
-  archive >> f.useDualCutOff;
   archive >> f.omitInterInteractions;
 
   archive >> f.computePolarization;
@@ -1657,21 +1742,14 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
 
   archive >> f.potentialEnergySurfaceType;
   archive >> f.potentialEnergySurfaceOrigin;
-
-  archive >> f.gridPseudoAtomIndices;
-  archive >> f.spacingVDWGrid;
-  archive >> f.spacingCoulombGrid;
-  archive >> f.numberOfVDWGridPoints;
-  archive >> f.numberOfCoulombGridPoints;
-  archive >> f.numberOfGridTestPoints;
-  archive >> f.interpolationScheme;
-  archive >> f.writeFrameworkInterpolationGrids;
-
-  archive >> f.useExternalFieldGrid;
   archive >> f.externalFieldGridFileName;
-  archive >> f.numberOfExternalFieldGridPoints;
-  archive >> f.writeExternalFieldInterpolationGrid;
   archive >> f.externalFieldGeometryParameters;
+
+  archive >> f.settings;
+  if (versionNumber >= 2)
+  {
+    archive >> f.mixingRule;
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
@@ -1682,6 +1760,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
   }
 #endif
 
+  // derived from EwaldAlpha and cutOffCoulomb, not stored
+  f.updateEwaldRealSpaceTable();
+
   return archive;
 }
 
@@ -1689,17 +1770,29 @@ bool ForceField::operator==(const ForceField& other) const
 {
   // first the cheap ones
   if (cutOffFrameworkVDW != other.cutOffFrameworkVDW || cutOffMoleculeVDW != other.cutOffMoleculeVDW ||
-      cutOffCoulomb != other.cutOffCoulomb || dualCutOff != other.dualCutOff ||
-      numberOfPseudoAtoms != other.numberOfPseudoAtoms || energyOverlapCriteria != other.energyOverlapCriteria ||
-      EwaldPrecision != other.EwaldPrecision || EwaldAlpha != other.EwaldAlpha ||
-      modifiedShiftedForceBeta != other.modifiedShiftedForceBeta ||
+      cutOffCoulomb != other.cutOffCoulomb || numberOfPseudoAtoms != other.numberOfPseudoAtoms ||
+      energyOverlapCriteria != other.energyOverlapCriteria || EwaldPrecision != other.EwaldPrecision ||
+      EwaldAlpha != other.EwaldAlpha || modifiedShiftedForceBeta != other.modifiedShiftedForceBeta ||
       numberOfWaveVectors != other.numberOfWaveVectors || automaticEwald != other.automaticEwald ||
       useCharge != other.useCharge || omitEwaldFourier != other.omitEwaldFourier ||
-      minimumRosenbluthFactor != other.minimumRosenbluthFactor ||
-      energyOverlapCriteria != other.energyOverlapCriteria || useDualCutOff != other.useDualCutOff ||
-      chargeMethod != other.chargeMethod)
+      chargeMethod != other.chargeMethod || !(settings == other.settings) || data14.size() != other.data14.size() ||
+      truncationMethod != other.truncationMethod || switchingDistance != other.switchingDistance ||
+      cmapMaps != other.cmapMaps || mixingRule != other.mixingRule ||
+      reciprocalIntegerCutOffSquared != other.reciprocalIntegerCutOffSquared ||
+      reciprocalCutOffSquared != other.reciprocalCutOffSquared ||
+      // what else changes the energy: the polarization terms, the omitted interactions and the external field
+      computePolarization != other.computePolarization || omitInterPolarization != other.omitInterPolarization ||
+      omitInterInteractions != other.omitInterInteractions ||
+      potentialEnergySurfaceType != other.potentialEnergySurfaceType ||
+      potentialEnergySurfaceOrigin != other.potentialEnergySurfaceOrigin ||
+      externalFieldGridFileName != other.externalFieldGridFileName ||
+      externalFieldGeometryParameters != other.externalFieldGeometryParameters || temperature != other.temperature)
   {
     return false;
+  }
+  for (std::size_t idx = 0; idx < data14.size(); idx++)
+  {
+    if (data14[idx] != other.data14[idx]) return false;
   }
   for (std::size_t idx = 0; idx < shiftPotentials.size(); idx++)
   {
@@ -1709,12 +1802,10 @@ bool ForceField::operator==(const ForceField& other) const
       return false;
     }
   }
-  for (auto it1 = pseudoAtoms.begin(), it2 = pseudoAtoms.begin(); it1 != pseudoAtoms.end(); ++it1, ++it2)
+  if (pseudoAtoms.size() != other.pseudoAtoms.size()) return false;
+  for (std::size_t idx = 0; idx < pseudoAtoms.size(); ++idx)
   {
-    if (it1 != it2)
-    {
-      return false;
-    }
+    if (!(pseudoAtoms[idx] == other.pseudoAtoms[idx])) return false;
   }
   return true;
 }
@@ -1722,6 +1813,8 @@ bool ForceField::operator==(const ForceField& other) const
 const std::set<std::string, ForceField::InsensitiveCompare> ForceField::options = {
     "MixingRule",
     "TruncationMethod",
+    "SwitchingDistance",
+    "CMAPs",
     "TailCorrections",
     "TruncatedPotentialPairs",
     "ShiftedPotentialPairs",
@@ -1739,35 +1832,18 @@ const std::set<std::string, ForceField::InsensitiveCompare> ForceField::options 
     "BinaryInteractions",
     "EwaldPrecision",
     "EwaldParameters",
-    "ReciprocalCutOff",
-    "ReciprocalIntegerCutOff",
-    "UseInterpolationGrids",
-    "SpacingVDWGrid",
-    "SpacingCoulombGrid",
-    "NumberOfVDWGridPoints",
-    "NumberOfGridTestPoints",
     "ExternalFieldGridFileName",
-    "NumberOfExternalFieldGridPoints",
-    "UseExternalFieldGrid",
     "ExternalFieldPotentialEnergySurface",
     "ExternalFieldCylinderRadius",
     "ExternalFieldRectangularChannelWidth",
     "ExternalFieldRectangularChannelHeight",
-    "ExternalPotentialEnergySurfaceOrigin",
-    "WriteExternalFieldInterpolationGrid",
-    "InterpolationScheme",
-    "UseRecoilGrowth",
-    "RecoilGrowthMaximumRecoilLength",
-    "RecoilGrowthNumberOfTrialDirections",
-    "NumberOfTrialMovesPerOpenBead",
-    "CBMCRingCrankshaftProbability",
-    "CBMCRingTiltProbability"};
+    "ExternalPotentialEnergySurfaceOrigin"};
 
 void ForceField::validateInput(const nlohmann::basic_json<nlohmann::raspa_map>& parsed_data)
 {
   for (auto& [key, _] : parsed_data.items())
   {
-    if (!options.contains(key))
+    if (!options.contains(key) && !ForceFieldSettings::isOption(key))
     {
       throw std::runtime_error(std::format("[ForceField Error] : Unknown input '{}'\n", key));
     }
@@ -1829,7 +1905,10 @@ ForceField ForceField::makeZeoliteForceField(double rc, bool shifted, bool tailC
                      {10.9, 2.64},
                      {124.070, 3.38},
                      {158.5, 3.72},
-                     {91.5, 3.681},
+                     // Adsorption-surface nitrogen as in iRASPA (ε/k = 36 K, σ = 3.31 Å), not the
+                     // Hirschfelder gas-phase probe. The well-surface calibration for silicalite
+                     // (~344 m²/g) is this pair mixed with TraPPE-zeo oxygen.
+                     {36.0, 3.31},
                      {38.298, 3.306},  // N_n2, A. Martin-Calvo et al., Phys. Chem. Chem. Phys. 2011, 13, 11165
                      {0.0, 1.0},       // N_com, a charge and nothing else
                      {33.36, 3.024},   // O_o2, A. Martin-Calvo et al., Phys. Chem. Chem. Phys. 2015, 17, 24048
@@ -1841,7 +1920,25 @@ ForceField ForceField::makeZeoliteForceField(double rc, bool shifted, bool tailC
                     ForceField::MixingRule::Lorentz_Berthelot, rc, rc, rc, shifted, tailCorrections, useEwald);
 }
 
-ForceField ForceField::makeMetalOrganicFrameworkForceField(double rc, bool shifted, bool tailCorrections, bool useEwald)
+// The default charge centres of Wilmer and Snurr's EQeq (chargecenters.dat), by element symbol; elements not
+// listed start from a neutral atom. They stay within the measured ionization energies of each element (Ba 1, Hf 3,
+// Pt 1, Au 1, none for Ta to Ir).
+std::int64_t ForceField::defaultOxidationState(const std::string& element)
+{
+  static const std::map<std::string, std::int64_t> chargeCentres{
+      {"Li", 1}, {"Be", 2}, {"Na", 1}, {"Mg", 2}, {"Al", 3}, {"K", 1},  {"Ca", 2}, {"Sc", 3}, {"Ti", 4}, {"V", 4},
+      {"Cr", 3}, {"Mn", 2}, {"Fe", 2}, {"Co", 2}, {"Ni", 2}, {"Cu", 2}, {"Zn", 2}, {"Ga", 3}, {"Rb", 1}, {"Sr", 2},
+      {"Y", 3},  {"Zr", 4}, {"Nb", 4}, {"Mo", 4}, {"Tc", 2}, {"Ru", 2}, {"Rh", 2}, {"Pd", 2}, {"Ag", 1}, {"Cd", 2},
+      {"In", 3}, {"Sn", 2}, {"Cs", 1}, {"Ba", 1}, {"La", 2}, {"Ce", 3}, {"Pr", 3}, {"Nd", 1}, {"Pm", 1}, {"Sm", 1},
+      {"Eu", 1}, {"Gd", 1}, {"Tb", 1}, {"Dy", 1}, {"Ho", 1}, {"Er", 1}, {"Tm", 2}, {"Yb", 2}, {"Lu", 1}, {"Hf", 3},
+      {"Pt", 1}, {"Au", 1}, {"Hg", 1}, {"Tl", 1}, {"Pb", 2}, {"Bi", 3}};
+  const auto it = chargeCentres.find(element);
+  return it == chargeCentres.end() ? 0 : it->second;
+}
+
+// The pseudo-atoms of the metal-organic framework force field, one per element, before the charge centres are set.
+static ForceField metalOrganicFrameworkForceFieldWithoutChargeCentres(double rc, bool shifted, bool tailCorrections,
+                                                                      bool useEwald)
 {
   return ForceField({{"-", false, 0.0, 0.0, 0.0, 0, false},
                      {"H", true, 1.00794, 0.0, 0.0, 1, false},        //   1
@@ -1965,7 +2062,9 @@ ForceField ForceField::makeMetalOrganicFrameworkForceField(double rc, bool shift
                      {"probe-He", false, 4.002602, 0.0, 0.0, 2, false},
                      {"probe-Ar", false, 39.948, 0.0, 0.0, 18, false},
                      {"probe-CH4", false, 16.04246, 0.0, 0.0, 6, false},
-                     {"probe-N2", false, 14.00674, 0.0, 0.0, 6, false}},
+                     {"probe-N2", false, 14.00674, 0.0, 0.0, 6, false},
+                     {"N_n2", false, 14.00674, -0.405, 0.0, 7, false},
+                     {"N_com", false, 0.0, 0.810, 0.0, 0, false}},
                     {{1.0, 1.0},
                      {7.64893, 2.84642},  //   1 "H"   DREIDING S.L. Mayo et al., J. Phys. Chem. 1990, 94, 8897-8909.
                      {10.9, 2.64},        //   2 "He"
@@ -2089,8 +2188,23 @@ ForceField ForceField::makeMetalOrganicFrameworkForceField(double rc, bool shift
                                     // New York, 1954, p. 1114.
                      {124.070, 3.38},  // probe-Ar
                      {158.5, 3.72},    // probe-CH4
-                     {91.5, 3.681}},   // probe-N2
+                     {91.5, 3.681},    // probe-N2
+                     {38.298, 3.306},  // N_n2, A. Martin-Calvo et al., Phys. Chem. Chem. Phys. 2011, 13, 11165
+                     {0.0, 1.0}},      // N_com, a charge and nothing else
                     ForceField::MixingRule::Lorentz_Berthelot, rc, rc, rc, shifted, tailCorrections, useEwald);
+}
+
+ForceField ForceField::makeMetalOrganicFrameworkForceField(double rc, bool shifted, bool tailCorrections, bool useEwald)
+{
+  ForceField forceField = metalOrganicFrameworkForceFieldWithoutChargeCentres(rc, shifted, tailCorrections, useEwald);
+  // the default charge centres of Wilmer and Snurr's EQeq (chargecenters.dat): the oxidation state the charge
+  // equilibration starts a metal from. They used to be left at zero for every element, which makes a Zn or Cu
+  // centre as hard as a neutral atom and gives other charges than EQeq.
+  for (PseudoAtom& pseudoAtom : forceField.pseudoAtoms)
+  {
+    pseudoAtom.oxidationState = ForceField::defaultOxidationState(pseudoAtom.name);
+  }
+  return forceField;
 }
 
 ForceField ForceField::makeZeoPlusPlusForceField(double rc, bool shifted, bool tailCorrections, bool useEwald)

@@ -51,10 +51,20 @@ ElectrostaticPotentialGrid ElectrostaticPotentialGridOpenCL::compute(const PairI
   grid.alpha = split.alpha;
   grid.largestWaveVector = split.largestWaveVector;
 
-  std::size_t numberOfVoxels = gridSize.x * gridSize.y * gridSize.z;
+  std::size_t numberOfVoxels = static_cast<std::size_t>(gridSize.x) * static_cast<std::size_t>(gridSize.y) *
+                              static_cast<std::size_t>(gridSize.z);
+  // the device kernels index the grid with a 32-bit int
+  if (numberOfVoxels > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+  {
+    throw std::runtime_error(std::format(
+        "ElectrostaticPotentialGridOpenCL: a grid of {} voxels is more than the device kernels can index ({})\n",
+        numberOfVoxels, std::numeric_limits<std::int32_t>::max()));
+  }
   grid.smoothPotential.assign(numberOfVoxels, 0.0f);
+  // no voxels, nothing to compute (a buffer of zero bytes cannot be made)
+  if (numberOfVoxels == 0) return grid;
 
-  std::vector<double3> fractionalPositions = framework.fractionalPositions;
+  std::vector<double3> fractionalPositions = framework.fractionalPositionsOfAtoms();
   if (fractionalPositions.empty()) return grid;
 
   for (const CrystalAtom &atom : framework.atoms)
@@ -79,6 +89,10 @@ ElectrostaticPotentialGrid ElectrostaticPotentialGridOpenCL::compute(const PairI
 
   cl_int err;
 
+  // Everything made on the device from here on is let go of when this is, however the routine is left: a throw past
+  // the program, the kernel or a buffer left them on the device for as long as the context lived.
+  OpenCL::Handles made;
+
   const char *source = ElectrostaticPotentialGridOpenCL::reciprocalKernelSource;
   cl_program program = clCreateProgramWithSource(OpenCL::clContext.value(), 1, &source, nullptr, &err);
   if (err != CL_SUCCESS)
@@ -86,12 +100,13 @@ ElectrostaticPotentialGrid ElectrostaticPotentialGridOpenCL::compute(const PairI
     throw std::runtime_error(
         std::format("ElectrostaticPotentialGridOpenCL: OpenCL clCreateProgramWithSource failed at {}\n", __LINE__));
   }
+  made.program = program;
 
   err = clBuildProgram(program, 0, nullptr, nullptr, nullptr, nullptr);
   if (err != CL_SUCCESS)
   {
     std::size_t length;
-    char buffer[2048];
+    char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
     clGetProgramBuildInfo(program, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer, &length);
     throw std::runtime_error(std::format(
         "ElectrostaticPotentialGridOpenCL: OpenCL failed to build program at {} (error: {})\n", __LINE__,
@@ -101,35 +116,21 @@ ElectrostaticPotentialGrid ElectrostaticPotentialGridOpenCL::compute(const PairI
   cl_kernel kernel = clCreateKernel(program, "ReciprocalPotentialField", &err);
   if (err != CL_SUCCESS)
   {
-    clReleaseProgram(program);
     throw std::runtime_error(
         std::format("ElectrostaticPotentialGridOpenCL: OpenCL clCreateKernel failed at {}\n", __LINE__));
   }
+  made.kernel = kernel;
 
-  cl_int waveError, imaginaryError, potentialError;
-  cl_mem waveBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                                     sizeof(cl_float4) * std::max<std::size_t>(1, waves.size()), nullptr, &waveError);
+  cl_mem waveBuffer =
+      made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float4) * std::max<std::size_t>(1, waves.size())));
   cl_mem imaginaryBuffer =
-      clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
-                     sizeof(cl_float) * std::max<std::size_t>(1, imaginary.size()), nullptr, &imaginaryError);
-  cl_mem potentialBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_WRITE_ONLY,
-                                          sizeof(cl_float) * numberOfVoxels, nullptr, &potentialError);
-  if (waveError != CL_SUCCESS || imaginaryError != CL_SUCCESS || potentialError != CL_SUCCESS)
-  {
-    throw std::runtime_error(std::format("ElectrostaticPotentialGridOpenCL: OpenCL clCreateBuffer failed at {}\n", __LINE__));
-  }
+      made.keep(OpenCL::createBuffer(CL_MEM_READ_ONLY, sizeof(cl_float) * std::max<std::size_t>(1, imaginary.size())));
+  cl_mem potentialBuffer = made.keep(OpenCL::createBuffer(CL_MEM_WRITE_ONLY, sizeof(cl_float) * numberOfVoxels));
 
   if (!waves.empty())
   {
-    err = clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), waveBuffer, CL_TRUE, 0, sizeof(cl_float4) * waves.size(),
-                               waves.data(), 0, nullptr, nullptr);
-    err |= clEnqueueWriteBuffer(OpenCL::clCommandQueue.value(), imaginaryBuffer, CL_TRUE, 0,
-                                sizeof(cl_float) * imaginary.size(), imaginary.data(), 0, nullptr, nullptr);
-    if (err != CL_SUCCESS)
-    {
-      throw std::runtime_error(
-          std::format("ElectrostaticPotentialGridOpenCL: OpenCL clEnqueueWriteBuffer failed at {}\n", __LINE__));
-    }
+    OpenCL::writeBuffer(waveBuffer, sizeof(cl_float4) * waves.size(), waves.data());
+    OpenCL::writeBuffer(imaginaryBuffer, sizeof(cl_float) * imaginary.size(), imaginary.data());
   }
 
   cl_int3 clGridSize = {{cl_int(gridSize.x), cl_int(gridSize.y), cl_int(gridSize.z), 0}};
@@ -157,21 +158,9 @@ ElectrostaticPotentialGrid ElectrostaticPotentialGridOpenCL::compute(const PairI
         std::format("ElectrostaticPotentialGridOpenCL: OpenCL clEnqueueNDRangeKernel failed at {}\n", __LINE__));
   }
 
-  err = clEnqueueReadBuffer(OpenCL::clCommandQueue.value(), potentialBuffer, CL_TRUE, 0,
-                            sizeof(cl_float) * numberOfVoxels, grid.smoothPotential.data(), 0, nullptr, nullptr);
-  if (err != CL_SUCCESS)
-  {
-    throw std::runtime_error(
-        std::format("ElectrostaticPotentialGridOpenCL: OpenCL clEnqueueReadBuffer failed at {}\n", __LINE__));
-  }
+  OpenCL::readBuffer(potentialBuffer, sizeof(cl_float) * numberOfVoxels, grid.smoothPotential.data());
 
   clFinish(OpenCL::clCommandQueue.value());
-
-  clReleaseMemObject(waveBuffer);
-  clReleaseMemObject(imaginaryBuffer);
-  clReleaseMemObject(potentialBuffer);
-  clReleaseKernel(kernel);
-  clReleaseProgram(program);
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;
   grid.seconds = elapsed.count();

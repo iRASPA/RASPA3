@@ -10,6 +10,7 @@ import atom;
 import atom_dynamics;
 import cif_reader;
 import double3;
+import double3x3;
 import forcefield;
 import framework;
 import generalized_hessian;
@@ -195,7 +196,7 @@ TEST(framework_intramolecular_reader, framework_vdw_respects_framework_cutoff)
   Framework framework = makePeriodicPairFramework(forceField);
   framework.rigid = false;
   framework.intraMolecularPotentials.vanDerWaals = {
-      VanDerWaalsPotential({0, 1}, VanDerWaalsType::LennardJones, {1.0, 1.0}, 1.0)};
+      VanDerWaalsPotential({0, 1}, VDWParameters::Type::LennardJones, {1.0, 1.0}, 1.0)};
   framework.intraMolecularImageShifts.vanDerWaals = {{{int3{}, int3{}}}};
 
   const SimulationBox box(10.0, 10.0, 10.0);
@@ -400,6 +401,59 @@ TEST(framework_intramolecular_reader, applies_independent_14_scaling_factors)
   EXPECT_DOUBLE_EQ(scaledCoulomb->scaling, 0.75);
 }
 
+// The Coulomb pair terms of a flexible framework follow the charge switch of the force field at evaluation time, as the
+// framework-molecule and intermolecular Coulomb sums do: with the switch off they contribute nothing to the energy,
+// the gradient, the strain derivative and the Hessian, whichever branch (scaled 1-4 or ordinary pair) they take.
+TEST(framework_intramolecular_reader, coulomb_terms_follow_the_charge_switch_of_the_force_field)
+{
+  ForceField forceField = makeFlexibleIrmofForceField();
+
+  const std::size_t carbon = *forceField.findPseudoAtom("C3");
+  const std::size_t hydrogen = *forceField.findPseudoAtom("H1");
+  // a bonded chain 0-1-2-3 (its 1-4 pair is the scaled Coulomb term) and a detached atom 4 (its pairs with the chain
+  // are ordinary Coulomb terms)
+  std::vector<Atom> atoms{fractionalAtom({0.100, 0.5, 0.5}, carbon), fractionalAtom({0.165, 0.5, 0.5}, hydrogen),
+                          fractionalAtom({0.230, 0.5, 0.5}, carbon), fractionalAtom({0.295, 0.5, 0.5}, hydrogen),
+                          fractionalAtom({0.500, 0.5, 0.5}, carbon)};
+  for (Atom& atom : atoms) atom.charge = forceField.pseudoAtoms[atom.type].charge;
+  const SimulationBox box(20.0, 20.0, 20.0);
+  Framework framework(forceField, "charged-chain", box, 1, atoms, atoms, {1, 1, 1});
+  TemporaryFile definition("raspa3-framework-charge-switch.json",
+                           R"({"Type": "Flexible",
+          "Intra14VanDerWaalsScalingValue": 0.5,
+          "Intra14ChargeChargeScalingValue": 0.75,
+          "Bonds": [[["C3", "H1"], "HARMONIC", [100.0, 1.3]]]})");
+  framework.readFrameworkDefinition(forceField, definition.path().string());
+  forceField.initializeEwaldParameters(box);
+  ASSERT_EQ(framework.intraMolecularPotentials.coulombs.size(), 5);
+
+  const MinimizationDofLayout layout = buildMinimizationDofLayout({}, {}, framework.atoms.size());
+  const auto evaluate = [&](const ForceField& field)
+  {
+    std::array<double, 4> intraCoul{};
+    intraCoul[0] = Interactions::computeFrameworkIntraMolecularEnergy(field, framework, box, framework.atoms).intraCoul;
+    std::vector<AtomDynamics> dynamics(framework.atoms.size());
+    intraCoul[1] =
+        Interactions::computeFrameworkIntraMolecularGradient(field, framework, box, framework.atoms, dynamics)
+            .intraCoul;
+    intraCoul[2] = Interactions::computeFrameworkIntraMolecularEnergyStrainDerivative(field, framework, box,
+                                                                                      framework.atoms, dynamics)
+                       .first.intraCoul;
+    GeneralizedHessian hessian(layout.numDofs(), 0);
+    intraCoul[3] = Interactions::computeFrameworkIntraMolecularHessian(field, framework, box, framework.atoms, layout,
+                                                                       hessian, dynamics)
+                       .intraCoul;
+    return intraCoul;
+  };
+
+  const std::array<double, 4> charged = evaluate(forceField);
+  for (double value : charged) EXPECT_NE(value, 0.0);
+
+  forceField.useCharge = false;
+  const std::array<double, 4> uncharged = evaluate(forceField);
+  for (double value : uncharged) EXPECT_EQ(value, 0.0);
+}
+
 TEST(framework_intramolecular_reader, controls_12_and_13_exclusions_independently)
 {
   ForceField forceField = makeFlexibleIrmofForceField();
@@ -599,4 +653,36 @@ TEST(framework_intramolecular_reader, archive_round_trip_preserves_topology_and_
             framework.intraMolecularPotentials.bonds[0].identifiers);
   EXPECT_EQ(restored.intraMolecularPotentials.bonds[0].type, framework.intraMolecularPotentials.bonds[0].type);
   EXPECT_EQ(restored.intraMolecularImageShifts.bonds, framework.intraMolecularImageShifts.bonds);
+}
+
+// The table of parameter counts per bend type had slipped one place against the enumeration from 'Fixed' on, so the
+// framework reader refused a FIXED, CORE_SHELL, CFF_QUARTIC or HARMONIC_COSINE bend with its true number of
+// parameters and let a CFF_QUARTIC bend through with two. Every type takes the count its constructor reads.
+TEST(framework_intramolecular_reader, bend_parameter_counts_follow_the_bend_types)
+{
+  ForceField forceField = makeTestForceField();
+  const SimulationBox box(12.0, 12.0, 12.0);
+  std::vector<Atom> fractionalAtoms{
+      fractionalAtom({9.5 / 12.0, 4.8 / 12.0, 5.0 / 12.0}, *forceField.findPseudoAtom("C1")),
+      fractionalAtom({10.8 / 12.0, 5.1 / 12.0, 5.0 / 12.0}, *forceField.findPseudoAtom("C2")),
+      fractionalAtom({0.1 / 12.0, 4.9 / 12.0, 5.2 / 12.0}, *forceField.findPseudoAtom("C3"))};
+  auto read = [&](std::string_view bend)
+  {
+    Framework framework(forceField, "periodic-bend", box, 1, fractionalAtoms, fractionalAtoms, {1, 1, 1});
+    TemporaryFile definition("raspa3-framework-bend-count.json", std::format(R"({{"Type": "Flexible",
+          "Bonds": [[["C1", "C2"], "HARMONIC", [200.0, 1.3]], [["C2", "C3"], "HARMONIC", [200.0, 1.3]]],
+          "Bends": [[["C1", "C2", "C3"], {}]]}})",
+                                                                             bend));
+    framework.readFrameworkDefinition(forceField, definition.path().string());
+    return framework.intraMolecularPotentials.bends.size();
+  };
+  EXPECT_EQ(read(R"("FIXED", [150.0])"), 1uz);
+  EXPECT_EQ(read(R"("CORE_SHELL", [100.0, 150.0])"), 1uz);
+  EXPECT_EQ(read(R"("CFF_QUARTIC", [100.0, 150.0, 10.0, 5.0])"), 1uz);
+  EXPECT_EQ(read(R"("HARMONIC_COSINE", [100.0, 150.0])"), 1uz);
+  EXPECT_EQ(read(R"("HARMONIC", [100.0, 150.0])"), 1uz);
+  EXPECT_EQ(read(R"("COSINE", [100.0, 1.0, 0.0])"), 1uz);
+  // a count that belongs to no form of the type is still refused
+  EXPECT_THROW(read(R"("CFF_QUARTIC", [100.0, 150.0])"), std::runtime_error);
+  EXPECT_THROW(read(R"("HARMONIC", [100.0, 150.0, 1.0])"), std::runtime_error);
 }

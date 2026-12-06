@@ -3,13 +3,15 @@ module;
 module mc_moves_volume;
 
 import std;
+import finite_double;
+
+import mc_moves_acceptance;
 
 import component;
 import atom;
 import molecule;
 import int3;
 import double3;
-import finite_double;
 import double3x3;
 import simd_quatd;
 import simulationbox;
@@ -23,53 +25,136 @@ import property_lambda_probability_histogram;
 import property_widom;
 import averages;
 import forcefield;
+import ewald_structure_factor;
 import interactions_framework_molecule;
 import interactions_intermolecular;
 import interactions_ewald;
-#ifdef BUILD_MBX
-import interactions_mbx;
-#endif
 import mc_moves_move_types;
+import mc_moves_cputime;
 
-std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber &random, System &system)
+MC_Moves::SavedVolumeState MC_Moves::saveVolumeState(const System& system)
 {
-  if (system.useMBX && system.framework.has_value())
+  const std::span<const Atom> atoms = system.spanOfMoleculeAtoms();
+  SavedVolumeState saved{.box = system.simulationBox,
+                         .molecules = system.moleculeData,
+                         .atoms = std::vector<Atom>(atoms.begin(), atoms.end()),
+                         .storedEik = system.storedEik,
+                         .fixedFrameworkStoredEik = system.fixedFrameworkStoredEik,
+                         .electricField = {},
+                         .cutOffFrameworkVDW = system.forceField.cutOffFrameworkVDW,
+                         .cutOffMoleculeVDW = system.forceField.cutOffMoleculeVDW,
+                         .cutOffCoulomb = system.forceField.cutOffCoulomb,
+                         .ewaldAlpha = system.forceField.EwaldAlpha,
+                         .numberOfWaveVectors = system.forceField.numberOfWaveVectors,
+                         .reciprocalIntegerCutOffSquared = system.forceField.reciprocalIntegerCutOffSquared,
+                         .reciprocalCutOffSquared = system.forceField.reciprocalCutOffSquared};
+  if (system.forceField.computePolarization)
   {
-    throw std::runtime_error(
-        "MBX isotropic volume moves are only supported for systems without a framework");
+    const std::span<const double3> electricField = system.spanOfMoleculeElectricField();
+    saved.electricField.assign(electricField.begin(), electricField.end());
   }
-  if (system.useMBX && system.hasExternalField)
+  return saved;
+}
+
+std::optional<RunningEnergy> MC_Moves::applyTrialVolume(System& system, const SimulationBox& newBox)
+{
+  // Scale molecules by their centre of mass: only the centre-of-mass fractional position is kept fixed while
+  // each molecule is translated rigidly. This preserves the internal geometry of both rigid and flexible
+  // molecules. The framework atoms are untouched.
+  std::pair<std::vector<Molecule>, std::vector<Atom>> newPositions =
+      system.scaledCenterOfMassPositions(system.simulationBox, newBox);
+
+  system.simulationBox = newBox;
+  std::copy(newPositions.first.begin(), newPositions.first.end(), system.moleculeData.begin());
+  std::copy(newPositions.second.begin(), newPositions.second.end(), system.spanOfMoleculeAtoms().begin());
+
+  system.forceField.initializeAutomaticCutOff(newBox);
+  system.forceField.initializeEwaldParameters(newBox);
+  // The stored structure factor of the rigid framework belongs to the old box: its reciprocal vectors, Ewald
+  // alpha and wave-vector count all change with the cell (the atoms stay where they are). The total energy
+  // only computes it when it is absent, so it is rebuilt here for the trial box.
+  if (!system.spanOfRigidFrameworkAtoms().empty()) system.precomputeTotalRigidEnergy();
+
+  bool overlap = false;
+  if (system.usesMBX())
   {
-    throw std::runtime_error(
-        "MBX isotropic volume moves are not supported with an external field");
+    const auto screening = Interactions::computeInterMolecularEnergy(system.forceField, newBox,
+                                                                     system.spanOfMoleculeAtoms());
+    if (!isFiniteDouble(screening.moleculeMoleculeVDW) ||
+        screening.moleculeMoleculeVDW > system.forceField.energyOverlapCriteria) return std::nullopt;
+  }
+  const RunningEnergy trialEnergy = system.computeTotalEnergies(&overlap);
+  if (overlap) return std::nullopt;
+  return trialEnergy;
+}
+
+void MC_Moves::restoreVolumeState(System& system, const SavedVolumeState& saved)
+{
+  system.simulationBox = saved.box;
+  system.moleculeData = saved.molecules;
+  std::copy(saved.atoms.begin(), saved.atoms.end(), system.spanOfMoleculeAtoms().begin());
+  system.storedEik = saved.storedEik;
+  system.fixedFrameworkStoredEik = saved.fixedFrameworkStoredEik;
+  if (system.forceField.computePolarization)
+  {
+    std::copy(saved.electricField.begin(), saved.electricField.end(), system.spanOfMoleculeElectricField().begin());
   }
 
-  std::chrono::steady_clock::time_point time_begin, time_end;
+  const bool vdwCutOffChanged = system.forceField.cutOffFrameworkVDW != saved.cutOffFrameworkVDW ||
+                                system.forceField.cutOffMoleculeVDW != saved.cutOffMoleculeVDW;
+  system.forceField.cutOffFrameworkVDW = saved.cutOffFrameworkVDW;
+  system.forceField.cutOffMoleculeVDW = saved.cutOffMoleculeVDW;
+  // the shifts and tail corrections follow an automatic VDW cut-off (see ForceField::initializeAutomaticCutOff)
+  if (vdwCutOffChanged) system.forceField.preComputeCutOffDependentParameters();
+  system.forceField.cutOffCoulomb = saved.cutOffCoulomb;
+  system.forceField.EwaldAlpha = saved.ewaldAlpha;
+  system.forceField.numberOfWaveVectors = saved.numberOfWaveVectors;
+  system.forceField.reciprocalIntegerCutOffSquared = saved.reciprocalIntegerCutOffSquared;
+  system.forceField.reciprocalCutOffSquared = saved.reciprocalCutOffSquared;
+  system.forceField.updateEwaldRealSpaceTable();
+
+  // 'applyTrialVolume' rebuilt the molecule cell list (via 'computeTotalEnergies') for the trial box and
+  // positions; it must not survive the restore (the box comparison in 'isCurrent' would catch a changed box,
+  // but a restored cut-off or an identical box would not).
+  system.invalidateCellList();
+}
+
+bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationBox& newBox)
+{
+  const ForceField& forceField = system.forceField;
+  const double3 widths = newBox.perpendicularWidths();
+  const double halfSmallestWidth = 0.5 * std::min({widths.x, widths.y, widths.z});
+
+  if (!forceField.cutOffMoleculeVDWAutomatic && forceField.cutOffMoleculeVDW > halfSmallestWidth) return false;
+  if (!forceField.cutOffFrameworkVDWAutomatic && !system.spanOfFrameworkAtoms().empty() &&
+      forceField.cutOffFrameworkVDW > halfSmallestWidth)
+  {
+    return false;
+  }
+  if (forceField.useCharge && !forceField.cutOffCoulombAutomatic && forceField.cutOffCoulomb > halfSmallestWidth)
+  {
+    return false;
+  }
+  // The pair and group moves need their partner sphere inside the minimum image (see System::pairSphereFitsBox) and
+  // are not performed in a smaller box: a trial box below that width is refused like one below a cut-off (it was
+  // accepted, after which every pair or group swap of the run returned without a trial).
+  if (system.largestPairOrGroupDistance() > halfSmallestWidth) return false;
+  return true;
+}
+
+std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& system)
+{
   Move::Types move = Move::Types::VolumeChange;
+  if (system.usesMBX() && (system.framework || system.hasExternalField))
+    throw std::runtime_error("MBX volume moves require a framework-free box without an external field");
 
   // Update volume move counts
   system.mc_moves_statistics.addTrial(move);
 
   RunningEnergy oldTotalEnergy = system.runningEnergies;
-#ifdef BUILD_MBX
-  if (system.useMBX)
-  {
-    time_begin = std::chrono::steady_clock::now();
-    oldTotalEnergy = Interactions::computeMBXEnergySystem(
-        system, system.components, system.simulationBox, system.framework, {}, system.spanOfMoleculeAtoms());
-    time_end = std::chrono::steady_clock::now();
-    system.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-  }
-#else
-  if (system.useMBX)
-  {
-    throw std::runtime_error(
-        "MBX volume energy was requested, but this RASPA binary was built without BUILD_MBX support");
-  }
-#endif
-  // Calculate the total number of molecules
-  double numberOfMolecules = static_cast<double>(std::accumulate(system.numberOfIntegerMoleculesPerComponent.begin(),
-                                                                 system.numberOfIntegerMoleculesPerComponent.end(), 0));
+  // Every centre of mass the trial scales, including reserved fractional slots (the integer loading
+  // is a different N: it is the observable, not the Jacobian exponent).
+  const double numberOfMolecules = numberOfScaledMolecules(system);
   double oldVolume = system.simulationBox.volume;
   double maxVolumeChange = system.mc_moves_statistics.getMaxChange(move);
 
@@ -80,247 +165,135 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber &random, System &
   double scale = std::pow(newVolume / oldVolume, 1.0 / 3.0);
 
   SimulationBox newBox = system.simulationBox.scaled(scale);
-  std::pair<std::vector<Molecule>, std::vector<Atom>> newPositions =
-      system.scaledCenterOfMassPositions(system.simulationBox, newBox);
 
-  double cutOffFrameworkVDW_stored = system.forceField.cutOffFrameworkVDW;
-  double cutOffMoleculeVDW_stored = system.forceField.cutOffMoleculeVDW;
-  double cutOffCoulomb_stored = system.forceField.cutOffCoulomb;
-  double ewald_alpha_stored = system.forceField.EwaldAlpha;
-  int3 ewald_k_stored = system.forceField.numberOfWaveVectors;
-  std::size_t reciprocalCutOffSquared_stored = system.forceField.reciprocalIntegerCutOffSquared;
+  // a user-fixed cut-off must keep fitting the minimum-image convention of the trial box
+  if (!volumeTrialBoxFitsCutOffs(system, newBox)) return std::nullopt;
 
-  const auto restoreCutOffs = [&system, cutOffFrameworkVDW_stored, cutOffMoleculeVDW_stored,
-                               cutOffCoulomb_stored, ewald_alpha_stored, ewald_k_stored,
-                               reciprocalCutOffSquared_stored]()
+  // The trial box is applied to the live system and its exact total energy computed; every non-accepting exit
+  // restores the saved state.
+  const SavedVolumeState saved = saveVolumeState(system);
+  const std::optional<RunningEnergy> trialEnergy =
+      timed(system, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(system, newBox); });
+
+  if (!trialEnergy.has_value())
   {
-    system.forceField.cutOffFrameworkVDW = cutOffFrameworkVDW_stored;
-    system.forceField.cutOffMoleculeVDW = cutOffMoleculeVDW_stored;
-    system.forceField.cutOffCoulomb = cutOffCoulomb_stored;
-    system.forceField.EwaldAlpha = ewald_alpha_stored;
-    system.forceField.numberOfWaveVectors = ewald_k_stored;
-    system.forceField.reciprocalIntegerCutOffSquared = reciprocalCutOffSquared_stored;
-  };
-
-  system.forceField.initializeAutomaticCutOff(newBox);
-
-  time_begin = std::chrono::steady_clock::now();
-  // Compute new intermolecular energy
-  RunningEnergy newTotalInterEnergy =
-      Interactions::computeInterMolecularEnergy(system.forceField, newBox, newPositions.second);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-
-  // Do not pass a severely compressed/overlapping trial to MBX. The total-energy kernel does not return
-  // an overlap sentinel, so inspect its VDW contribution before evaluating the many-body model.
-  if (system.useMBX && (!isFiniteDouble(newTotalInterEnergy.moleculeMoleculeVDW) ||
-                        newTotalInterEnergy.moleculeMoleculeVDW > system.forceField.energyOverlapCriteria))
-  {
-    restoreCutOffs();
+    restoreVolumeState(system, saved);
     return std::nullopt;
   }
-
-  time_begin = std::chrono::steady_clock::now();
-  // Compute new tail corrections. The tail energy is position-independent, so a volume change only rescales it
-  // through the box volume; reuse the maintained effective pseudo-atom-type counts (O(nType^2)).
-  RunningEnergy newTotalTailEnergy = Interactions::computeInterMolecularTailEnergyAggregated(
-      system.forceField, newBox, system.effectiveNumberOfPseudoAtomsVDW, system.fractionalPseudoAtomCountsPerGroup);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
-
-  time_begin = std::chrono::steady_clock::now();
-  // Compute new Ewald Fourier energy
-  RunningEnergy newTotalEwaldEnergy = Interactions::computeEwaldFourierEnergy(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.trialEik,
-      system.forceField, newBox, system.components, system.numberOfMoleculesPerComponent, newPositions.second,
-      system.netChargeFramework);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-
-  // Sum up all energy contributions
-  RunningEnergy newTotalEnergy = newTotalInterEnergy + newTotalTailEnergy + newTotalEwaldEnergy;
-
-  // The intra-molecular energies have not changed by the com-scaling
-  newTotalEnergy.bond = oldTotalEnergy.bond;
-  newTotalEnergy.ureyBradley = oldTotalEnergy.ureyBradley;
-  newTotalEnergy.bend = oldTotalEnergy.bend;
-  newTotalEnergy.inversionBend = oldTotalEnergy.inversionBend;
-  newTotalEnergy.outOfPlaneBend = oldTotalEnergy.outOfPlaneBend;
-  newTotalEnergy.torsion = oldTotalEnergy.torsion;
-  newTotalEnergy.improperTorsion = oldTotalEnergy.improperTorsion;
-  newTotalEnergy.bondBond = oldTotalEnergy.bondBond;
-  newTotalEnergy.bondBend = oldTotalEnergy.bondBend;
-  newTotalEnergy.bondTorsion = oldTotalEnergy.bondTorsion;
-  newTotalEnergy.bendBend = oldTotalEnergy.bendBend;
-  newTotalEnergy.bendTorsion = oldTotalEnergy.bendTorsion;
-  newTotalEnergy.intraVDW = oldTotalEnergy.intraVDW;
-  newTotalEnergy.intraCoul = oldTotalEnergy.intraCoul;
-
-  std::array<double, 7> mbxEnergyTerms{};
-  if (system.useMBX)
-  {
-#ifdef BUILD_MBX
-    time_begin = std::chrono::steady_clock::now();
-    newTotalEnergy = Interactions::computeMBXEnergySystem(
-        system, system.components, newBox, system.framework, {}, newPositions.second, mbxEnergyTerms);
-    time_end = std::chrono::steady_clock::now();
-    system.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-#else
-    throw std::runtime_error(
-        "MBX volume energy was requested, but this RASPA binary was built without BUILD_MBX support");
-#endif
-  }
+  RunningEnergy newTotalEnergy = trialEnergy.value();
 
   // Update constructed move counts
   system.mc_moves_statistics.addConstructed(move);
 
-  const double energyDifference = newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy();
-  const double acceptanceProbability =
-      std::exp((numberOfMolecules + 1.0) * std::log(newVolume / oldVolume) -
-               (system.pressure * (newVolume - oldVolume) + energyDifference) * system.beta);
+  // With 'ExternalPressureX/Y/Z' the work is the one the anisotropic move weighs its boxes with: the two moves
+  // sampled different distributions (the scalar pressure here, the tensor there), and alone this move ignored
+  // the tensor. A hydrostatic tensor is the scalar pressure, p dV.
+  const double3& tensor = system.pressureTensorDiagonal;
+  const bool hydrostatic = tensor.x == tensor.y && tensor.y == tensor.z;
+  const double pressureWork = hydrostatic ? system.pressure * (newVolume - oldVolume)
+                                          : anisotropicPressureWork(system, saved.box, newBox);
 
   // Apply acceptance/rejection rule
-  if (random.uniform() < acceptanceProbability)
+  const double probability = MC_Moves::boundedExp((numberOfMolecules + 1.0) * std::log(newVolume / oldVolume) -
+                                  (pressureWork +
+                                   (newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy())) *
+                                      system.beta);
+  if (random.uniform() < probability)
   {
-    // Move accepted: update system state
+    // Move accepted: the system already holds the new box, positions, structure factors and electric field.
     system.mc_moves_statistics.addAccepted(move);
-
-    system.simulationBox = newBox;
-    std::copy(newPositions.first.begin(), newPositions.first.end(), system.moleculeData.begin());
-    // scaledCenterOfMassPositions returns molecule atoms only; framework atoms are untouched.
-    std::copy(newPositions.second.begin(), newPositions.second.end(), system.spanOfMoleculeAtoms().begin());
-
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-
-    system.writeAcceptedEnergyLog("volume", std::numeric_limits<std::size_t>::max(), newTotalEnergy,
-                                  mbxEnergyTerms, energyDifference, acceptanceProbability);
-
-    return newTotalEnergy - oldTotalEnergy;
+    if (system.writeEnergyLog)
+    {
+      std::array<double, 7> terms{};
+      if (system.usesMBX()) (void)system.mbxEnergy(0, {}, {}, &terms);
+      system.writeAcceptedEnergyLog("volume", std::numeric_limits<std::size_t>::max(), newTotalEnergy,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy(), probability);
+    }
+    return volumeEnergyDifference(newTotalEnergy, oldTotalEnergy);
   }
 
-  restoreCutOffs();
-
+  restoreVolumeState(system, saved);
   return std::nullopt;
+}
+
+RunningEnergy MC_Moves::volumeEnergyDifference(RunningEnergy newTotalEnergy, const RunningEnergy& oldTotalEnergy)
+{
+  newTotalEnergy.translationalKineticEnergy = oldTotalEnergy.translationalKineticEnergy;
+  newTotalEnergy.rotationalKineticEnergy = oldTotalEnergy.rotationalKineticEnergy;
+  newTotalEnergy.NoseHooverEnergy = oldTotalEnergy.NoseHooverEnergy;
+  newTotalEnergy.thermobarostatEnergy = oldTotalEnergy.thermobarostatEnergy;
+  return newTotalEnergy - oldTotalEnergy;
+}
+
+double MC_Moves::anisotropicPressureWork(const System& system, const SimulationBox& oldBox, const SimulationBox& newBox)
+{
+  const double3& p = system.pressureTensorDiagonal;
+  const double hydrostaticPressure = (p.x + p.y + p.z) / 3.0;
+
+  // hydrostatic part: the exact p dV of the NpT ensemble
+  const double hydrostaticWork = hydrostaticPressure * (newBox.volume - oldBox.volume);
+
+  // deviatoric part: a constant tension -V_0 (p_aa - p) / L_a^0 on each pair of faces (linear strain with
+  // respect to the reference cell); it vanishes identically for a hydrostatic pressure tensor
+  const SimulationBox& reference = system.referenceSimulationBox;
+  const double deviatoricWork =
+      reference.volume * ((p.x - hydrostaticPressure) * (newBox.lengthA - oldBox.lengthA) / reference.lengthA +
+                          (p.y - hydrostaticPressure) * (newBox.lengthB - oldBox.lengthB) / reference.lengthB +
+                          (p.z - hydrostaticPressure) * (newBox.lengthC - oldBox.lengthC) / reference.lengthC);
+
+  return hydrostaticWork + deviatoricWork;
 }
 
 std::optional<RunningEnergy> MC_Moves::anisotropicVolumeMove(RandomNumber& random, System& system)
 {
-  if (system.useMBX)
-  {
-    throw std::runtime_error("Anisotropic volume moves are not supported with MBX");
-  }
-
-  std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::AnisotropicVolumeChange;
 
   system.mc_moves_statistics.addTrial(move);
 
   RunningEnergy oldTotalEnergy = system.runningEnergies;
-  const double numberOfMolecules = static_cast<double>(std::accumulate(
-      system.numberOfIntegerMoleculesPerComponent.begin(), system.numberOfIntegerMoleculesPerComponent.end(), 0));
-  const SimulationBox& oldBox = system.simulationBox;
-  const double oldVolume = oldBox.volume;
+  const double numberOfMolecules = numberOfScaledMolecules(system);
 
-  const double3 maxVolumeChange(
-      system.mc_moves_statistics.getMaxChange(move, 0),
-      system.mc_moves_statistics.getMaxChange(move, 1),
-      system.mc_moves_statistics.getMaxChange(move, 2));
+  const double3 maxVolumeChange(system.mc_moves_statistics.getMaxChange(move, 0),
+                                system.mc_moves_statistics.getMaxChange(move, 1),
+                                system.mc_moves_statistics.getMaxChange(move, 2));
 
   const double3 scale(std::exp(maxVolumeChange.x * (2.0 * random.uniform() - 1.0)),
                       std::exp(maxVolumeChange.y * (2.0 * random.uniform() - 1.0)),
                       std::exp(maxVolumeChange.z * (2.0 * random.uniform() - 1.0)));
 
-  SimulationBox newBox = oldBox.scaled(scale);
+  SimulationBox newBox = system.simulationBox.scaled(scale);
 
-  // Scale molecules by their center of mass: only the center-of-mass fractional position is kept fixed while
-  // each molecule is translated rigidly. This preserves the internal geometry of both rigid and flexible
-  // molecules, so the intramolecular energies remain unchanged (see below).
-  std::pair<std::vector<Molecule>, std::vector<Atom>> newPositions =
-      system.scaledCenterOfMassPositions(oldBox, newBox);
+  // a user-fixed cut-off must keep fitting the minimum-image convention of the trial box (a single axis can
+  // be compressed well below the others)
+  if (!volumeTrialBoxFitsCutOffs(system, newBox)) return std::nullopt;
 
-  const double cutOffFrameworkVDW_stored = system.forceField.cutOffFrameworkVDW;
-  const double cutOffMoleculeVDW_stored = system.forceField.cutOffMoleculeVDW;
-  const double cutOffCoulomb_stored = system.forceField.cutOffCoulomb;
-  const double ewald_alpha_stored = system.forceField.EwaldAlpha;
-  const int3 ewald_k_stored = system.forceField.numberOfWaveVectors;
-  const std::size_t reciprocalCutOffSquared_stored = system.forceField.reciprocalIntegerCutOffSquared;
+  const SavedVolumeState saved = saveVolumeState(system);
+  const std::optional<RunningEnergy> trialEnergy =
+      timed(system, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(system, newBox); });
 
-  system.forceField.initializeAutomaticCutOff(newBox);
-
-  time_begin = std::chrono::steady_clock::now();
-  RunningEnergy newTotalInterEnergy =
-      Interactions::computeInterMolecularEnergy(system.forceField, newBox, newPositions.second);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-
-  time_begin = std::chrono::steady_clock::now();
-  // Tail energy is position-independent; reuse the maintained effective pseudo-atom-type counts (O(nType^2)).
-  RunningEnergy newTotalTailEnergy = Interactions::computeInterMolecularTailEnergyAggregated(
-      system.forceField, newBox, system.effectiveNumberOfPseudoAtomsVDW, system.fractionalPseudoAtomCountsPerGroup);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
-
-  time_begin = std::chrono::steady_clock::now();
-  RunningEnergy newTotalEwaldEnergy = Interactions::computeEwaldFourierEnergy(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.trialEik,
-      system.forceField, newBox, system.components, system.numberOfMoleculesPerComponent, newPositions.second,
-      system.netChargeFramework);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-
-  RunningEnergy newTotalEnergy = newTotalInterEnergy + newTotalTailEnergy + newTotalEwaldEnergy;
-
-  newTotalEnergy.bond = oldTotalEnergy.bond;
-  newTotalEnergy.ureyBradley = oldTotalEnergy.ureyBradley;
-  newTotalEnergy.bend = oldTotalEnergy.bend;
-  newTotalEnergy.inversionBend = oldTotalEnergy.inversionBend;
-  newTotalEnergy.outOfPlaneBend = oldTotalEnergy.outOfPlaneBend;
-  newTotalEnergy.torsion = oldTotalEnergy.torsion;
-  newTotalEnergy.improperTorsion = oldTotalEnergy.improperTorsion;
-  newTotalEnergy.bondBond = oldTotalEnergy.bondBond;
-  newTotalEnergy.bondBend = oldTotalEnergy.bondBend;
-  newTotalEnergy.bondTorsion = oldTotalEnergy.bondTorsion;
-  newTotalEnergy.bendBend = oldTotalEnergy.bendBend;
-  newTotalEnergy.bendTorsion = oldTotalEnergy.bendTorsion;
-  newTotalEnergy.intraVDW = oldTotalEnergy.intraVDW;
-  newTotalEnergy.intraCoul = oldTotalEnergy.intraCoul;
+  if (!trialEnergy.has_value())
+  {
+    restoreVolumeState(system, saved);
+    return std::nullopt;
+  }
+  RunningEnergy newTotalEnergy = trialEnergy.value();
 
   system.mc_moves_statistics.addConstructed(move);
 
+  // The box lengths are sampled uniformly in ln L_a, so the Jacobian is (V_n/V_o)^{N+1} as for the isotropic
+  // move. The pressure work is the exact difference of the constant-stress enthalpy between the two boxes.
   const double volumeRatio = scale.x * scale.y * scale.z;
-  const double pressureWork =
-      oldVolume * (system.pressureTensorDiagonal.x * (scale.x - 1.0) +
-                   system.pressureTensorDiagonal.y * (scale.y - 1.0) +
-                   system.pressureTensorDiagonal.z * (scale.z - 1.0));
+  const double pressureWork = anisotropicPressureWork(system, saved.box, newBox);
 
-  const double energyDifference = newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy();
-  const double acceptanceProbability =
-      std::exp((numberOfMolecules + 1.0) * std::log(volumeRatio) -
-               (pressureWork + energyDifference) * system.beta);
-
-  if (random.uniform() < acceptanceProbability)
+  if (random.uniform() <
+      MC_Moves::boundedExp((numberOfMolecules + 1.0) * std::log(volumeRatio) -
+               (pressureWork + (newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy())) * system.beta))
   {
     system.mc_moves_statistics.addAccepted(move);
-
-    system.simulationBox = newBox;
-    std::copy(newPositions.first.begin(), newPositions.first.end(), system.moleculeData.begin());
-    // scaledCenterOfMassPositions returns molecule atoms only; framework atoms are untouched.
-    std::copy(newPositions.second.begin(), newPositions.second.end(), system.spanOfMoleculeAtoms().begin());
-
-    Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-
-    system.writeAcceptedEnergyLog("anisotropic-volume", std::numeric_limits<std::size_t>::max(), newTotalEnergy, {},
-                                  energyDifference, acceptanceProbability);
-
-    return newTotalEnergy - oldTotalEnergy;
+    return volumeEnergyDifference(newTotalEnergy, oldTotalEnergy);
   }
 
-  system.forceField.cutOffFrameworkVDW = cutOffFrameworkVDW_stored;
-  system.forceField.cutOffMoleculeVDW = cutOffMoleculeVDW_stored;
-  system.forceField.cutOffCoulomb = cutOffCoulomb_stored;
-  system.forceField.EwaldAlpha = ewald_alpha_stored;
-  system.forceField.numberOfWaveVectors = ewald_k_stored;
-  system.forceField.reciprocalIntegerCutOffSquared = reciprocalCutOffSquared_stored;
-
+  restoreVolumeState(system, saved);
   return std::nullopt;
 }

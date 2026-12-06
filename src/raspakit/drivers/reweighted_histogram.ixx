@@ -11,6 +11,7 @@ import input_reader;
 import running_energy;
 import archive;
 import json;
+import isotherm_bet;
 
 /**
  * \brief Multithreaded replica-grid driver with multiple-histogram reweighting.
@@ -51,6 +52,53 @@ import json;
  * on the temperature (temperature-dependent potentials such as Feynman-Hibbs are rejected), and
  * a single adsorbate component is required (the histograms are collected over its molecule count).
  */
+/// Cycle counts and WHAM analysis controls for a programmatic (no input-file) construction.
+export struct ReweightedHistogramParameters
+{
+  std::size_t numberOfProductionCycles{10000};
+  std::size_t numberOfPreInitializationCycles{0};
+  std::size_t numberOfInitializationCycles{5000};
+  std::size_t numberOfEquilibrationCycles{0};
+  std::size_t printEvery{5000};
+  std::size_t optimizeMCMovesEvery{5000};
+  std::size_t rescaleWangLandauEvery{5000};
+  std::size_t writeBinaryRestartEvery{0};
+  std::size_t numberOfBlocks{5};
+  std::size_t parallelTemperingSwapEvery{10};
+  std::size_t sampleReweightingEvery{5};
+  std::vector<double> reweightingTemperatures{};
+  std::optional<std::pair<double, double>> reweightingPressureRange{};
+  std::size_t reweightingNumberOfPressures{100};
+  /// Max |Δg_i| for WHAM free-energy self-consistency (default matches common practice).
+  double whamTolerance{1.0e-6};
+  /// Maximum WHAM free-energy iterations for the pooled and per-block solves.
+  std::size_t whamMaximumIterations{1000000};
+  /// Cap on unbiased GCMC occupancy scouts (BET auto N_max and WHAM ladder probes).
+  std::size_t betScoutMaximumCycles{15000};
+  bool computeBET{false};
+  std::optional<std::size_t> randomSeed{};
+};
+
+/// One point of a WHAM-reweighted isotherm, after the analysis has run.
+export struct ReweightedIsothermPoint
+{
+  double pressure{0.0};               ///< Pressure [Pa].
+  double fugacity{0.0};               ///< Fugacity [Pa].
+  double moleculesPerCell{0.0};       ///< Loading [molecules / crystallographic unit cell].
+  double moleculesPerCellError{0.0};  ///< Block error on the per-unit-cell loading.
+  double effectiveSamples{0.0};       ///< Effective sample size (overlap diagnostic).
+  /// Isosteric heat at this point [internal energy units], from the (N, U) fluctuations of the
+  /// reweighted distribution. Empty where the loading is pinned and the fluctuations vanish (a NaN
+  /// sentinel can not be tested for: the library is compiled with -ffast-math).
+  std::optional<double> isostericHeat{};
+};
+
+export struct ReweightedIsotherm
+{
+  double temperature{0.0};  ///< Temperature the isotherm was reweighted to [K].
+  std::vector<ReweightedIsothermPoint> points;
+};
+
 export struct ReweightedHistogram
 {
   enum class SimulationStage : std::size_t
@@ -86,7 +134,15 @@ export struct ReweightedHistogram
    */
   ReweightedHistogram(InputReader& reader);
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization.
+  /**
+   * \brief Constructs the driver from a single template system and a (temperature, pressure) grid,
+   *        without an input file. The system is replicated into one replica per grid point as in
+   *        the InputReader constructor.
+   */
+  ReweightedHistogram(System templateSystem, std::vector<double> temperatures, std::vector<double> pressures,
+                      ReweightedHistogramParameters parameters = {});
+
+  std::uint64_t versionNumber{3};  ///< Version number for serialization (2: BET auto-setup state, 3: output JSON).
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 
@@ -107,6 +163,27 @@ export struct ReweightedHistogram
   std::vector<double> reweightingTemperatures;  ///< Temperatures the reweighted isotherms are written at [K].
   std::pair<double, double> reweightingPressureRange;  ///< Pressure range of the reweighted isotherms [Pa].
   std::size_t reweightingNumberOfPressures;  ///< Number of log-spaced pressures of the reweighted isotherms.
+  /// Max |Δg_i| between successive WHAM free-energy iterates for convergence.
+  double whamTolerance{1.0e-6};
+  /// Maximum WHAM free-energy iterations for the pooled and per-block solves.
+  std::size_t whamMaximumIterations{1000000};
+  /// Cap on unbiased GCMC occupancy scouts (BET auto N_max and WHAM ladder probes).
+  std::size_t betScoutMaximumCycles{15000};
+
+  /// Extract a nitrogen BET area from each reweighted isotherm (Rouquerol, P0 = 101325 Pa).
+  bool computeBET{false};
+  /// 'ExternalPressures': 'auto' (or omitted under ComputeBET): Henry-to-P0 WHAM ladder.
+  bool autoExternalPressures{false};
+  /// 'ReweightingPressureRange': 'auto' (or omitted under ComputeBET): Henry-to-P0 isotherm grid.
+  bool autoReweightingPressureRange{false};
+  /// 'MacroStateMaximumNumberOfMolecules': 'auto' (or omitted under ComputeBET): P0 occupancy scout.
+  bool autoMacroStateMaximum{false};
+  /// Filled when the pressure span was placed from a Widom Henry coefficient.
+  std::optional<NitrogenBETPressurePlan> nitrogenBETPressurePlan;
+  /// Filled when N_max was placed from a P0 occupancy scout.
+  std::optional<NitrogenBETFillingCeiling> nitrogenBETFillingCeiling;
+  /// MC moves per cycle: MacroStateMaximumNumberOfMolecules (the TMMC filling ceiling), not Gurvich of the cell.
+  std::size_t numberOfStepsPerCycle{20};
 
   SimulationStage simulationStage{SimulationStage::Uninitialized};  ///< Current simulation stage.
 
@@ -129,7 +206,31 @@ export struct ReweightedHistogram
   /// Raw (N, U) samples per replica; each worker thread appends exclusively to its own vector.
   std::vector<std::vector<Sample>> reweightingSamples;
 
+  /// WHAM-reweighted isotherms, one per requested temperature, filled by performReweightingAnalysis.
+  std::vector<ReweightedIsotherm> reweightedIsotherms;
+
+  /// Full-data WHAM solve status. Non-converged results are still written and marked unreliable.
+  bool whamConverged{true};
+  double whamResidual{0.0};
+  std::size_t whamIterations{0};
+  std::size_t whamUnconvergedBlocks{0};
+
+  /// Per-block WHAM solves that failed the residual tolerance test (0-based production windows).
+  struct UnconvergedBlock
+  {
+    std::size_t index{};
+    double residual{};
+    std::size_t iterations{};
+  };
+  std::vector<UnconvergedBlock> whamUnconvergedBlockDetails;
+
   std::vector<std::size_t> stepsPerReplica;  ///< Production MC steps performed per replica.
+
+  /// Per replica: an accepted configuration swap left the replica with the excess-pressure tensor of the
+
+  /// configuration it gave away; the next production cycle recomputes it before it is sampled.
+
+  std::vector<std::uint8_t> excessPressureIsStale;
 
   /// Cycles completed in the previous stages; the time-evolution properties (number of molecules,
   /// volume) are indexed by the absolute cycle number counted over all stages.
@@ -222,6 +323,12 @@ export struct ReweightedHistogram
    *        report to the combined output.
    */
   void performReweightingAnalysis();
+
+  /**
+   * \brief Replicates the template system onto the (temperature, pressure) grid and prepares the
+   *        per-replica random streams and sample buffers. Called from both constructors.
+   */
+  void initializeReplicas(System templateSystem);
 
   /**
    * \brief Writes the final per-replica reports (energy drift, move statistics and averages) to

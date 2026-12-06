@@ -72,6 +72,12 @@ inline std::string toLower(const std::string &a)
 
 SKSpaceGroup::SKSpaceGroup(std::size_t HallNumber)
 {
+  // the table holds the settings 1..530 (and a placeholder at 0); anything beyond used to be read past its end
+  if (HallNumber >= SKSpaceGroupDataBase::spaceGroupData.size())
+  {
+    throw std::out_of_range(std::format("Hall number {} is out of range (the settings are numbered 1 to {})",
+                                        HallNumber, SKSpaceGroupDataBase::spaceGroupData.size() - 1));
+  }
   _spaceGroupSetting = SKSpaceGroupDataBase::spaceGroupData[HallNumber];
 }
 
@@ -94,24 +100,68 @@ bool SKSpaceGroup::matchSpacegroup(std::string spaceSearchGroupString, std::stri
   return false;
 }
 
+namespace
+{
+// whether 'qualifier' (lower case, as "ba-c", "2" or "r") names this setting: its axis qualifier, or its origin
+// choice (stored as the number 1 or 2) or axes ('H' or 'R')
+bool settingHasQualifier(const SKSpaceGroupSetting& setting, const std::string& qualifier)
+{
+  if (toLower(setting.qualifier()) == qualifier) return true;
+  const char ext = setting.ext();
+  if (ext == 0) return false;
+  const std::string extQualifier =
+      (ext > 0 && ext < 10) ? std::to_string(static_cast<int>(ext))
+                            : std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(ext))));
+  return extQualifier == qualifier;
+}
+
+// splits a trailing ":qualifier" off a (lower-case, simplified) symbol; a quoted symbol closes after the qualifier
+std::string splitQualifier(std::string& symbol)
+{
+  std::string qualifier{};
+  if (const std::size_t colon = symbol.rfind(':'); colon != std::string::npos)
+  {
+    qualifier = simplified(symbol.substr(colon + 1));
+    symbol = simplified(symbol.substr(0, colon));
+    if (!qualifier.empty() && (qualifier.back() == '\'' || qualifier.back() == '"') && !symbol.empty() &&
+        symbol.front() == qualifier.back())
+    {
+      symbol.push_back(qualifier.back());
+      qualifier.pop_back();
+      qualifier = simplified(qualifier);
+    }
+  }
+  return qualifier;
+}
+}  // namespace
+
 std::optional<std::size_t> SKSpaceGroup::HallNumber(std::string string)
 {
+  // Three pairs of origin-choice-1 settings of group 68 (C c c a / C c c b, A b a a / A c a a, B b c b / B b a b)
+  // share a Hall symbol, their operations being identical; the bare symbol gives the first of a pair, and a
+  // setting qualifier after a colon ("C 2 2 -1ac :ba-c") selects the other, as for the Hermann-Mauguin symbols.
   std::string spaceSearchGroupString = toLower(simplified(string));
+  const std::string qualifier = splitQualifier(spaceSearchGroupString);
+  std::string spaceStrippedSearchString = spaceSearchGroupString;
+  std::erase(spaceStrippedSearchString, ' ');
 
-  for (std::size_t i = 0; i <= 530; i++)
+  // Every symbol is compared as written before any is compared with its spaces removed: the stripped forms collide
+  // (" P 3 2" of P 3 1 2 and " P 32" of P 3_2 both become "p32"), so a stripped match of an earlier setting must not
+  // pre-empt an exact match of a later one. The stripped pass serves symbols written like "P21/c".
+  for (const bool stripped : {false, true})
   {
-    std::string storedSpaceGroupString = toLower(simplified(SKSpaceGroupDataBase::spaceGroupData[i].HallString()));
-
-    if (SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString))
+    // entry 0 is the placeholder "unknown", which has no operations: matched, it expanded every atom to none
+    for (std::size_t i = 1; i <= 530; i++)
     {
-      return i;
-    }
-
-    storedSpaceGroupString =
-        toLower(simplified(SKSpaceGroupDataBase::spaceGroupData[i].HallString()));  // .remove(' ');
-    if (SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString))
-    {
-      return i;
+      const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[i];
+      if (!qualifier.empty() && !settingHasQualifier(setting, qualifier)) continue;
+      std::string storedSpaceGroupString = toLower(simplified(setting.HallString()));
+      if (stripped) std::erase(storedSpaceGroupString, ' ');
+      if (SKSpaceGroup::matchSpacegroup(stripped ? spaceStrippedSearchString : spaceSearchGroupString,
+                                        storedSpaceGroupString))
+      {
+        return i;
+      }
     }
   }
 
@@ -120,31 +170,59 @@ std::optional<std::size_t> SKSpaceGroup::HallNumber(std::string string)
 
 std::optional<std::size_t> SKSpaceGroup::HallNumberFromHMString(std::string string)
 {
+  // The symbol may carry a setting qualifier after a colon, as in "F d -3 m :2" or "R -3 m :R"; several settings
+  // share a bare symbol (the two origin choices, the hexagonal and rhombohedral axes, the axis permutations), so
+  // the qualifier selects among them and, without one, the standard setting is preferred. The qualifier used to be
+  // ignored, which made such symbols unreadable and left the alternative settings unreachable.
   std::string spaceSearchGroupString = toLower(simplified(string));
+  const std::string qualifier = splitQualifier(spaceSearchGroupString);
+  std::string spaceStrippedSearchString = spaceSearchGroupString;
+  std::erase(spaceStrippedSearchString, ' ');
 
-  for (std::size_t i = 0; i <= 530; i++)
+  // Two passes, as in HallNumber: the symbols as written first, and only when none matches, with the spaces removed
+  // (the stripped forms collide, "P 3 1 2" and "P 31 1 2" both becoming "p312")
+  for (const bool stripped : {false, true})
   {
-    std::string storedSpaceGroupString = toLower(simplified(SKSpaceGroupDataBase::spaceGroupData[i].HMString()));
-
-    if (SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString))
+    std::optional<std::size_t> firstMatch{};
+    // entry 0 is the placeholder "unknown", which has no operations: matched, it expanded every atom to none
+    for (std::size_t i = 1; i <= 530; i++)
     {
-      return i;
-    }
+      const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[i];
+      std::string storedSpaceGroupString = toLower(simplified(setting.HMString()));
 
-    if (SKSpaceGroupDataBase::spaceGroupData[i].qualifier() == "H")
-    {
-      storedSpaceGroupString = storedSpaceGroupString.replace(0, 1, "h");
-      if (SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString))
+      bool matches = false;
+      if (!stripped)
       {
-        return i;
+        matches = SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString);
+        if (!matches && setting.qualifier() == "H")
+        {
+          matches = SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString.replace(0, 1, "h"));
+        }
       }
-    }
+      else
+      {
+        // the symbol with its spaces removed, as "Fm-3m" is written (see HallNumber)
+        std::erase(storedSpaceGroupString, ' ');
+        matches = SKSpaceGroup::matchSpacegroup(spaceStrippedSearchString, storedSpaceGroupString);
+        // the H-prefixed symbol of the hexagonal-axes setting, as in the pass above: "H-3m" was not read while
+        // "H -3 m" was
+        if (!matches && setting.qualifier() == "H")
+        {
+          matches =
+              SKSpaceGroup::matchSpacegroup(spaceStrippedSearchString, storedSpaceGroupString.replace(0, 1, "h"));
+        }
+      }
+      if (!matches) continue;
 
-    storedSpaceGroupString = toLower(simplified(SKSpaceGroupDataBase::spaceGroupData[i].HMString()));  //.remove(' ');
-    if (SKSpaceGroup::matchSpacegroup(spaceSearchGroupString, storedSpaceGroupString))
-    {
-      return i;
+      if (!qualifier.empty())
+      {
+        if (settingHasQualifier(setting, qualifier)) return i;
+        continue;
+      }
+      if (setting.standardSetting()) return i;
+      if (!firstMatch) firstMatch = i;
     }
+    if (firstMatch) return firstMatch;
   }
 
   return std::nullopt;
@@ -171,24 +249,65 @@ struct CifCoordinateExpression
   double translation = 0.0;
 };
 
+// A number in a CIF symmetry operation: an integer, a fraction "1/2", or a decimal "0.5" or ".5" (decimal
+// translations such as "0.25+y" or "0.33333+x" used to be rejected).
 std::optional<double> parseCifRational(std::string_view expression, std::size_t& position)
 {
   const std::size_t start = position;
-  while (position < expression.size() && std::isdigit(expression[position]))
+  while (position < expression.size() && std::isdigit(static_cast<unsigned char>(expression[position])))
   {
     ++position;
+  }
+  if (position < expression.size() && expression[position] == '.')
+  {
+    ++position;
+    const std::size_t fractionStart = position;
+    while (position < expression.size() && std::isdigit(static_cast<unsigned char>(expression[position])))
+    {
+      ++position;
+    }
+    if (position == start + 1 && position == fractionStart)
+    {
+      return std::nullopt;  // a lone '.'
+    }
+    // from_chars rather than stod: a number that does not fit is no number, where stod threw out of the parser
+    double value{};
+    const char* const first = expression.data() + start;
+    const char* const last = expression.data() + position;
+    if (const auto [end, error] = std::from_chars(first, last, value); error != std::errc{} || end != last)
+    {
+      return std::nullopt;
+    }
+    return value;
   }
   if (position == start)
   {
     return std::nullopt;
   }
 
-  const int numerator = std::stoi(std::string(expression.substr(start, position - start)));
+  const auto parseInteger = [&expression](std::size_t from, std::size_t to) -> std::optional<int>
+  {
+    int value{};
+    const char* const first = expression.data() + from;
+    const char* const last = expression.data() + to;
+    if (const auto [end, error] = std::from_chars(first, last, value); error != std::errc{} || end != last)
+    {
+      return std::nullopt;
+    }
+    return value;
+  };
+
+  const std::optional<int> parsedNumerator = parseInteger(start, position);
+  if (!parsedNumerator)
+  {
+    return std::nullopt;
+  }
+  const int numerator = *parsedNumerator;
   if (position < expression.size() && expression[position] == '/')
   {
     ++position;
     const std::size_t denominatorStart = position;
-    while (position < expression.size() && std::isdigit(expression[position]))
+    while (position < expression.size() && std::isdigit(static_cast<unsigned char>(expression[position])))
     {
       ++position;
     }
@@ -196,7 +315,12 @@ std::optional<double> parseCifRational(std::string_view expression, std::size_t&
     {
       return std::nullopt;
     }
-    const int denominator = std::stoi(std::string(expression.substr(denominatorStart, position - denominatorStart)));
+    const std::optional<int> parsedDenominator = parseInteger(denominatorStart, position);
+    if (!parsedDenominator)
+    {
+      return std::nullopt;
+    }
+    const int denominator = *parsedDenominator;
     if (denominator == 0)
     {
       return std::nullopt;
@@ -231,13 +355,18 @@ std::optional<CifCoordinateExpression> parseCifCoordinateExpression(std::string 
       sign = -1;
       ++position;
     }
+    else if (position > 0)
+    {
+      // terms are joined by a sign: "xx" was read as 2x and "x1/2" as x+1/2
+      return std::nullopt;
+    }
 
     if (position >= expression.size())
     {
       return std::nullopt;
     }
 
-    if (std::isdigit(expression[position]))
+    if (std::isdigit(static_cast<unsigned char>(expression[position])) || expression[position] == '.')
     {
       const std::optional<double> value = parseCifRational(expression, position);
       if (!value)
@@ -248,7 +377,7 @@ std::optional<CifCoordinateExpression> parseCifCoordinateExpression(std::string 
       continue;
     }
 
-    const char variable = static_cast<char>(std::tolower(expression[position]));
+    const char variable = static_cast<char>(std::tolower(static_cast<unsigned char>(expression[position])));
     if (variable != 'x' && variable != 'y' && variable != 'z')
     {
       return std::nullopt;
@@ -294,10 +423,8 @@ std::vector<std::string> splitCifSymmetryCoordinates(std::string expression)
     current.push_back(character);
   }
 
-  if (!current.empty())
-  {
-    coordinates.push_back(current);
-  }
+  // the last field also when it is empty: "x,y,z," has four fields, of which the empty one used to be dropped
+  coordinates.push_back(current);
 
   return coordinates;
 }
@@ -313,7 +440,21 @@ Centring SKSpaceGroup::centringFromHMString(std::string hmString)
     return Centring::primitive;
   }
 
-  switch (std::toupper(hmString.front()))
+  // the centring as the database stores it for the setting the symbol names: a rhombohedral group on rhombohedral
+  // axes ("R -3 m :R") is a primitive lattice there, and an H-prefixed symbol is its hexagonal-axes setting (as
+  // HallNumberFromHMString reads it), which the database stores as an R lattice; no setting is H-centred
+  std::string qualifier{};
+  if (const std::size_t colon = hmString.rfind(':'); colon != std::string::npos)
+  {
+    qualifier = toLower(hmString.substr(colon + 1));
+    hmString = hmString.substr(0, colon);
+  }
+  if (hmString.empty())
+  {
+    return Centring::primitive;
+  }
+
+  switch (std::toupper(static_cast<unsigned char>(hmString.front())))
   {
     case 'P':
       return Centring::primitive;
@@ -328,9 +469,9 @@ Centring SKSpaceGroup::centringFromHMString(std::string hmString)
     case 'C':
       return Centring::c_face;
     case 'R':
-      return Centring::r;
+      return qualifier == "r" ? Centring::primitive : Centring::r;
     case 'H':
-      return Centring::h;
+      return Centring::r;
     default:
       return Centring::primitive;
   }
@@ -362,6 +503,11 @@ std::optional<SKSeitzMatrix> SKSpaceGroup::parseCifSymmetryOperation(std::string
       int3(parsedCoordinates[0].xCoeff, parsedCoordinates[1].xCoeff, parsedCoordinates[2].xCoeff),
       int3(parsedCoordinates[0].yCoeff, parsedCoordinates[1].yCoeff, parsedCoordinates[2].yCoeff),
       int3(parsedCoordinates[0].zCoeff, parsedCoordinates[1].zCoeff, parsedCoordinates[2].zCoeff));
+  // a symmetry operation maps the lattice onto itself: "x,x,x" (determinant 0) and "2x,y,z" are none
+  if (std::abs(rotation.int3x3_m.determinant()) != 1)
+  {
+    return std::nullopt;
+  }
   const double3 translation(parsedCoordinates[0].translation, parsedCoordinates[1].translation,
                             parsedCoordinates[2].translation);
   return SKSeitzMatrix(rotation, translation);
@@ -392,7 +538,12 @@ std::optional<std::size_t> SKSpaceGroup::HallNumberFromSymmetryOperations(
     }
   }
 
-  std::optional<std::size_t> matchedHallNumber;
+  // Preference among the settings that match up to an origin shift and a change of basis (origin choice 1 and 2,
+  // or the axis permutations of a monoclinic or orthorhombic group, all match): the setting that reproduces the
+  // operations as listed, with no origin shift in the given basis; otherwise the standard setting; otherwise the
+  // first match.
+  std::optional<std::size_t> standardMatch;
+  std::optional<std::size_t> firstMatch;
   for (std::size_t hallNumber : hallNumbers)
   {
     if (!matchSpaceGroup(hallNumber, lattice, centering, operations, symmetryPrecision))
@@ -400,14 +551,23 @@ std::optional<std::size_t> SKSpaceGroup::HallNumberFromSymmetryOperations(
       continue;
     }
 
-    matchedHallNumber = hallNumber;
-    if (SKSpaceGroupDataBase::spaceGroupData[hallNumber].standardSetting())
+    const std::optional<double3> shift =
+        getOriginShift(hallNumber, centering, SKRotationalChangeOfBasis::identity, operations, symmetryPrecision);
+    if (shift && std::fabs(shift->x - std::rint(shift->x)) < symmetryPrecision &&
+        std::fabs(shift->y - std::rint(shift->y)) < symmetryPrecision &&
+        std::fabs(shift->z - std::rint(shift->z)) < symmetryPrecision)
     {
       return hallNumber;
     }
+
+    if (!firstMatch) firstMatch = hallNumber;
+    if (!standardMatch && SKSpaceGroupDataBase::spaceGroupData[hallNumber].standardSetting())
+    {
+      standardMatch = hallNumber;
+    }
   }
 
-  return matchedHallNumber;
+  return standardMatch ? standardMatch : firstMatch;
 }
 
 std::vector<double3> SKSpaceGroup::listOfSymmetricPositions(double3 pos)
@@ -430,19 +590,20 @@ std::vector<std::string> SKSpaceGroup::latticeTranslationStrings(std::size_t Hal
 {
   std::vector<std::string> latticeStrings{"", "", "", ""};
 
-  SKSpaceGroupSetting setting = SKSpaceGroupDataBase::spaceGroupData[HallNumber];
+  SKSpaceGroupSetting setting = SKSpaceGroup(HallNumber).spaceGroupSetting();  // range-checked
+  // the translations and the inversion centre are stored in units of 1/24 of the cell
   std::vector<int3> latticeVectors = setting.latticeTranslations();
 
   std::size_t index = 0;
   for (int3 latticeVector : latticeVectors)
   {
-    int3 gcd = int3::greatestCommonDivisor(latticeVector, 12);
+    int3 gcd = int3::greatestCommonDivisor(latticeVector, 24);
     std::string latticeStringX =
-        latticeVector.x == 0 ? "0" : std::to_string(latticeVector.x / gcd.x) + "/" + std::to_string(12 / gcd.x);
+        latticeVector.x == 0 ? "0" : std::to_string(latticeVector.x / gcd.x) + "/" + std::to_string(24 / gcd.x);
     std::string latticeStringY =
-        latticeVector.y == 0 ? "0" : std::to_string(latticeVector.y / gcd.y) + "/" + std::to_string(12 / gcd.y);
+        latticeVector.y == 0 ? "0" : std::to_string(latticeVector.y / gcd.y) + "/" + std::to_string(24 / gcd.y);
     std::string latticeStringZ =
-        latticeVector.z == 0 ? "0" : std::to_string(latticeVector.z / gcd.z) + "/" + std::to_string(12 / gcd.z);
+        latticeVector.z == 0 ? "0" : std::to_string(latticeVector.z / gcd.z) + "/" + std::to_string(24 / gcd.z);
     latticeStrings[index] = "(" + latticeStringX + "," + latticeStringY + "," + latticeStringZ + ")";
     index++;
   }
@@ -452,21 +613,21 @@ std::vector<std::string> SKSpaceGroup::latticeTranslationStrings(std::size_t Hal
 
 std::string SKSpaceGroup::inversionCenterString(std::size_t HallNumber)
 {
-  SKSpaceGroupSetting setting = SKSpaceGroupDataBase::spaceGroupData[HallNumber];
+  SKSpaceGroupSetting setting = SKSpaceGroup(HallNumber).spaceGroupSetting();  // range-checked
   int3 inversionCenter = setting.inversionCenter();
-  int3 gcd = int3::greatestCommonDivisor(inversionCenter, 12);
+  int3 gcd = int3::greatestCommonDivisor(inversionCenter, 24);
   std::string latticeStringX =
-      inversionCenter.x == 0 ? "0" : std::to_string(inversionCenter.x / gcd.x) + "/" + std::to_string(12 / gcd.x);
+      inversionCenter.x == 0 ? "0" : std::to_string(inversionCenter.x / gcd.x) + "/" + std::to_string(24 / gcd.x);
   std::string latticeStringY =
-      inversionCenter.y == 0 ? "0" : std::to_string(inversionCenter.y / gcd.y) + "/" + std::to_string(12 / gcd.y);
+      inversionCenter.y == 0 ? "0" : std::to_string(inversionCenter.y / gcd.y) + "/" + std::to_string(24 / gcd.y);
   std::string latticeStringZ =
-      inversionCenter.z == 0 ? "0" : std::to_string(inversionCenter.z / gcd.z) + "/" + std::to_string(12 / gcd.z);
+      inversionCenter.z == 0 ? "0" : std::to_string(inversionCenter.z / gcd.z) + "/" + std::to_string(24 / gcd.z);
   return "(" + latticeStringX + "," + latticeStringY + "," + latticeStringZ + ")";
 }
 
 SKSymmetryOperationSet SKSpaceGroup::findSpaceGroupSymmetry(
-    double3x3 unitCell, std::vector<std::tuple<double3, std::size_t, double>> reducedAtoms,
-    std::vector<std::tuple<double3, std::size_t, double>> atoms, SKPointSymmetrySet latticeSymmetries,
+    double3x3 unitCell, const std::vector<std::tuple<double3, std::size_t, double>>& reducedAtoms,
+    const std::vector<std::tuple<double3, std::size_t, double>>& atoms, SKPointSymmetrySet latticeSymmetries,
     bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
 {
   std::vector<SKSeitzMatrix> spaceGroupSymmetries{};
@@ -480,8 +641,19 @@ SKSymmetryOperationSet SKSpaceGroup::findSpaceGroupSymmetry(
     {
       SKSeitzMatrix matrix = SKSeitzMatrix(rotationMatrix, translation);
 
-      // avoid duplicate Seitz-matrices
-      if (!(std::find(spaceGroupSymmetries.begin(), spaceGroupSymmetries.end(), matrix) != spaceGroupSymmetries.end()))
+      // avoid duplicate Seitz-matrices: the same rotation with a translation within the precision, as a distance.
+      // The translations are accepted within that distance, so two of one operation can be that far apart; the
+      // fixed fractional tolerance of the equality operator is a different distance in every cell, which kept
+      // both in a small cell (two identities, and no point group) and merged the centring translations of a
+      // large one with the identity
+      const auto sameOperation = [&](const SKSeitzMatrix& other)
+      {
+        if (!(other.rotation == matrix.rotation)) return false;
+        double3 dr = other.translation - matrix.translation;
+        dr = dr - double3::rint(dr);
+        return (unitCell * dr).length_squared() < symmetryPrecision * symmetryPrecision;
+      };
+      if (std::none_of(spaceGroupSymmetries.begin(), spaceGroupSymmetries.end(), sameOperation))
       {
         spaceGroupSymmetries.push_back(matrix);
       }
@@ -491,15 +663,15 @@ SKSymmetryOperationSet SKSpaceGroup::findSpaceGroupSymmetry(
 }
 
 std::optional<SKSpaceGroup::FoundPrimitiveCellInfo> SKSpaceGroup::SKFindPrimitive(
-    double3x3 unitCell, std::vector<std::tuple<double3, std::size_t, double>> atoms, bool allowPartialOccupancies,
-    double symmetryPrecision = 1e-2)
+    double3x3 unitCell, const std::vector<std::tuple<double3, std::size_t, double>>& atoms,
+    bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
 {
   std::optional<FoundSpaceGroupInfo> foundSpaceGroup =
       findSpaceGroup(unitCell, atoms, allowPartialOccupancies, symmetryPrecision);
   if (foundSpaceGroup)
   {
-    const auto& [HallNumber, origin, cell, changeOfBasis, transformationMatrix, rotationMatrix, atoms1,
-                 asymemtricAtoms] = *foundSpaceGroup;
+    const auto& [HallNumber, origin, cell, changeOfBasis, transformationMatrix, rotationMatrix, atoms1, asymemtricAtoms,
+                 foundPrecision] = *foundSpaceGroup;
 
     SKSpaceGroup spaceGroup = SKSpaceGroup(HallNumber);
     Centring centring = spaceGroup.spaceGroupSetting().centring();
@@ -540,8 +712,10 @@ std::optional<SKSpaceGroup::FoundPrimitiveCellInfo> SKSpaceGroup::SKFindPrimitiv
 
     SKSymmetryCell primitiveCell = SKSymmetryCell::createFromUnitCell(primitiveUnitCell);
 
+    // at the precision the group was found at: the requested one merged atoms that the shrunken search had kept
+    // apart
     std::vector<std::tuple<double3, std::size_t, double>> positionInPrimitiveCell =
-        SKSymmetryCell::trim(atoms1, cell.unitCell(), primitiveUnitCell, allowPartialOccupancies, symmetryPrecision);
+        SKSymmetryCell::trim(atoms1, cell.unitCell(), primitiveUnitCell, allowPartialOccupancies, foundPrecision);
 
     return SKSpaceGroup::FoundPrimitiveCellInfo{primitiveCell, positionInPrimitiveCell};
   }
@@ -549,10 +723,34 @@ std::optional<SKSpaceGroup::FoundPrimitiveCellInfo> SKSpaceGroup::SKFindPrimitiv
   return std::nullopt;
 }
 
+// The search at the requested precision and, when that finds no consistent group, at a precision shrunk by five
+// percent at a time, up to thirty times, as spglib does. Coordinates whose errors are around the precision give some
+// rotations a translation and others none; the operations then do not close into a group, match no setting, and the
+// search came back with nothing. At a smaller precision the doubtful operations drop out and the group the structure
+// does support is found, at worst P 1. The result carries the precision it was found at.
 std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
-    double3x3 unitCell, std::vector<std::tuple<double3, std::size_t, double>> atoms, bool allowPartialOccupancies,
-    double symmetryPrecision = 1e-2)
+    double3x3 unitCell, const std::vector<std::tuple<double3, std::size_t, double>>& atoms,
+    bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
 {
+  double precision = symmetryPrecision;
+  for (int attempt = 0; attempt < 30; ++attempt, precision *= 0.95)
+  {
+    if (std::optional<FoundSpaceGroupInfo> found =
+            findSpaceGroupAtPrecision(unitCell, atoms, allowPartialOccupancies, precision))
+    {
+      return found;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroupAtPrecision(
+    double3x3 unitCell, const std::vector<std::tuple<double3, std::size_t, double>>& atoms,
+    bool allowPartialOccupancies, double symmetryPrecision)
+{
+  // without atoms there is no least-occurring atom type to start from
+  if (atoms.empty()) return std::nullopt;
+
   std::vector<std::tuple<double3, std::size_t, double>> reducedAtoms{};
 
   if (allowPartialOccupancies)
@@ -595,7 +793,7 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
 
     SKPointSymmetrySet pointSymmetry = SKPointSymmetrySet(spaceGroupSymmetries.rotations());
 
-    std::optional<SKPointGroup> pointGroup = SKPointGroup(pointSymmetry);
+    std::optional<SKPointGroup> pointGroup = SKPointGroup::fromPointSymmetry(pointSymmetry);
 
     if (pointGroup)
     {
@@ -609,7 +807,9 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
         {
           case Laue::laue_1:
           {
-            SKSymmetryCell::createFromUnitCell(primitiveDelaunayUnitCell.value() * (*Mprime));
+            // change the basis to the Niggli cell. The reduction's change of basis is relative to the cell it was
+            // given, M', so it composes with M' (which is the identity for this Laue class, so the assignment that
+            // replaced M' happened to be right)
             std::optional<std::pair<SKSymmetryCell, SKTransformationMatrix>> symmetryCell =
                 SKSymmetryCell::createFromUnitCell(primitiveDelaunayUnitCell.value() * Mprime.value())
                     .computeReducedNiggliCellAndChangeOfBasisMatrix();
@@ -617,7 +817,7 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
             {
               return std::nullopt;
             }
-            Mprime = std::get<1>(*symmetryCell);
+            Mprime = *Mprime * std::get<1>(*symmetryCell);
             break;
           }
           case Laue::laue_2m:
@@ -688,9 +888,9 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
                                                           symmetryPrecision);
 
               std::vector<std::tuple<double3, std::size_t, double>> asymmetricAtoms =
-                  dataBaseSpaceGroupSymmetries.asymmetricAtoms(HallNumber, symmetrizedAtomsInConventionalCell,
-                                                               conventionalBravaisLattice, allowPartialOccupancies,
-                                                               symmetryPrecision);
+                  dataBaseSpaceGroupSymmetries.asymmetricAtoms(
+                      spaceGroup.spaceGroupSetting().asymmetricUnit(), symmetrizedAtomsInConventionalCell,
+                      conventionalBravaisLattice, allowPartialOccupancies, symmetryPrecision);
 
               SKSymmetryCell temp = SKSymmetryCell::createFromUnitCell(conventionalBravaisLattice);
               SKSymmetryCell cell = temp.idealized(spaceGroup.spaceGroupSetting().pointGroupNumber(),
@@ -703,11 +903,12 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
               return SKSpaceGroup::FoundSpaceGroupInfo{HallNumber,
                                                        origin,
                                                        cell,
-                                                       SKRotationalChangeOfBasis(SKRotationMatrix()),
+                                                       changeOfBasis,
                                                        transformationMatrix,
                                                        rotationMatrix,
                                                        symmetrizedAtomsInConventionalCell,
-                                                       asymmetricAtoms};
+                                                       asymmetricAtoms,
+                                                       symmetryPrecision};
             }
           }
         }
@@ -742,8 +943,8 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
                            std::back_inserter(atomsInConventionalCell),
                            [transform, origin](const std::tuple<double3, std::size_t, double>& tuple)
                            {
-                             return std::make_tuple(transform * std::get<0>(tuple) + origin, std::get<1>(tuple),
-                                                    std::get<2>(tuple));
+                             return std::make_tuple(double3::fract(transform * std::get<0>(tuple) + origin),
+                                                    std::get<1>(tuple), std::get<2>(tuple));
                            });
 
             std::vector<std::tuple<double3, std::size_t, double>> symmetrizedAtomsInConventionalCell =
@@ -751,9 +952,9 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
                                                         symmetryPrecision);
 
             std::vector<std::tuple<double3, std::size_t, double>> asymmetricAtoms =
-                dataBaseSpaceGroupSymmetries.asymmetricAtoms(HallNumber, symmetrizedAtomsInConventionalCell,
-                                                             conventionalBravaisLattice, allowPartialOccupancies,
-                                                             symmetryPrecision);
+                dataBaseSpaceGroupSymmetries.asymmetricAtoms(
+                    spaceGroup.spaceGroupSetting().asymmetricUnit(), symmetrizedAtomsInConventionalCell,
+                    conventionalBravaisLattice, allowPartialOccupancies, symmetryPrecision);
 
             SKSymmetryCell temp = SKSymmetryCell::createFromUnitCell(conventionalBravaisLattice);
             SKSymmetryCell cell = temp.idealized(spaceGroup.spaceGroupSetting().pointGroupNumber(),
@@ -766,11 +967,12 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
             return SKSpaceGroup::FoundSpaceGroupInfo{HallNumber,
                                                      origin,
                                                      cell,
-                                                     SKRotationalChangeOfBasis(SKRotationMatrix()),
+                                                     changeOfBasis,
                                                      transformationMatrix,
                                                      rotationMatrix,
                                                      symmetrizedAtomsInConventionalCell,
-                                                     asymmetricAtoms};
+                                                     asymmetricAtoms,
+                                                     symmetryPrecision};
           }
         }
       }
@@ -780,9 +982,12 @@ std::optional<SKSpaceGroup::FoundSpaceGroupInfo> SKSpaceGroup::findSpaceGroup(
 }
 
 std::optional<SKSpaceGroup::FoundNiggliCellInfo> SKSpaceGroup::findNiggliCell(
-    double3x3 unitCell, std::vector<std::tuple<double3, std::size_t, double>> atoms, bool allowPartialOccupancies,
-    double symmetryPrecision = 1e-2)
+    double3x3 unitCell, const std::vector<std::tuple<double3, std::size_t, double>>& atoms,
+    bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
 {
+  // without atoms there is no least-occurring atom type to start from
+  if (atoms.empty()) return std::nullopt;
+
   std::vector<std::tuple<double3, std::size_t, double>> reducedAtoms{};
 
   std::size_t leastOccurringAtomType{};
@@ -834,78 +1039,46 @@ std::optional<SKSpaceGroup::FoundNiggliCellInfo> SKSpaceGroup::findNiggliCell(
                                               std::get<1>(tuple), std::get<2>(tuple));
                      });
 
-      std::vector<std::tuple<double3, std::size_t, double>> reducedPositionsInNiggliCell{};
-      if (allowPartialOccupancies)
+      // Identify the space group of the Niggli cell with the procedure of findSpaceGroup: point group, conventional
+      // basis, centring translations, origin shift. Matching the operations of the primitive Niggli cell directly
+      // against the settings, with the identity basis and a primitive centring, could reach none of the 112 centred
+      // groups and missed a primitive group whenever the Niggli order put its principal axis along a or b.
+      const std::optional<FoundSpaceGroupInfo> found =
+          findSpaceGroup(NiggliUnitCell, positionInNiggliCell, allowPartialOccupancies, symmetryPrecision);
+      if (found)
       {
-        std::copy(positionInNiggliCell.begin(), positionInNiggliCell.end(),
-                  std::back_inserter(reducedPositionsInNiggliCell));
-      }
-      else
-      {
-        std::copy_if(positionInNiggliCell.begin(), positionInNiggliCell.end(),
-                     std::back_inserter(reducedPositionsInNiggliCell),
-                     [leastOccurringAtomType](const std::tuple<double3, std::size_t, double>& atom)
-                     { return std::get<1>(atom) == leastOccurringAtomType; });
-      }
-
-      SKPointSymmetrySet latticeSymmetries = SKSymmetryCell::findLatticeSymmetry(NiggliUnitCell, symmetryPrecision);
-
-      SKSymmetryOperationSet spaceGroupSymmetries =
-          SKSpaceGroup::findSpaceGroupSymmetry(NiggliUnitCell, reducedPositionsInNiggliCell, positionInNiggliCell,
-                                               latticeSymmetries, allowPartialOccupancies, symmetryPrecision);
-
-      for (std::size_t i = 230; i >= 1; i--)
-      {
-        std::size_t HallNumber = SKSpaceGroupDataBase::spaceGroupHallData[i].front();
-
-        std::optional<std::pair<double3, SKRotationalChangeOfBasis>> foundSpaceGroup = SKSpaceGroup::matchSpaceGroup(
-            HallNumber, NiggliUnitCell, Centring::primitive, spaceGroupSymmetries.operations, symmetryPrecision);
-        if (foundSpaceGroup)
-        {
-          double3 origin = std::get<0>(*foundSpaceGroup);
-
-          double3x3 conventionalBravaisLattice = NiggliUnitCell * std::get<1>(*foundSpaceGroup).inverseRotationMatrix;
-
-          SKSpaceGroup spaceGroup = SKSpaceGroup(HallNumber);
-
-          SKIntegerSymmetryOperationSet dataBaseSpaceGroupSymmetries =
-              spaceGroup.spaceGroupSetting().fullSeitzMatrices();
-
-          double3x3 transform = conventionalBravaisLattice.inverse() * NiggliUnitCell;
-
-          std::vector<std::tuple<double3, std::size_t, double>> atomsInConventionalCell{};
-          std::transform(positionInNiggliCell.begin(), positionInNiggliCell.end(),
-                         std::back_inserter(atomsInConventionalCell),
-                         [transform, origin](const std::tuple<double3, std::size_t, double>& tuple)
-                         {
-                           return std::make_tuple(double3::fract(transform * std::get<0>(tuple) + origin),
-                                                  std::get<1>(tuple), std::get<2>(tuple));
-                         });
-
-          std::vector<std::tuple<double3, std::size_t, double>> symmetrizedAtomsInConventionalCell =
-              dataBaseSpaceGroupSymmetries.symmetrize(conventionalBravaisLattice, atomsInConventionalCell,
-                                                      symmetryPrecision);
-
-          std::vector<std::tuple<double3, std::size_t, double>> asymmetricAtoms =
-              dataBaseSpaceGroupSymmetries.asymmetricAtoms(HallNumber, symmetrizedAtomsInConventionalCell,
-                                                           conventionalBravaisLattice, allowPartialOccupancies,
-                                                           symmetryPrecision);
-
-          SKSymmetryCell temp = SKSymmetryCell::createFromUnitCell(conventionalBravaisLattice);
-          SKSymmetryCell cell = temp.idealized(spaceGroup.spaceGroupSetting().pointGroupNumber(),
-                                               spaceGroup.spaceGroupSetting().qualifier());
-          return SKSpaceGroup::FoundNiggliCellInfo{HallNumber, cell, asymmetricAtoms};
-        }
+        return SKSpaceGroup::FoundNiggliCellInfo{found->HallNumber, found->cell, found->asymmetricAtoms};
       }
     }
   }
   return std::nullopt;
 }
 
-std::optional<SKPointGroup> SKSpaceGroup::findPointGroup(double3x3 unitCell,
-                                                         std::vector<std::tuple<double3, std::size_t, double>> atoms,
-                                                         bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
+// the point group at the requested precision, or at a shrunken one when the rotations found match no point group
+// (see findSpaceGroup)
+std::optional<SKPointGroup> SKSpaceGroup::findPointGroup(
+    double3x3 unitCell, const std::vector<std::tuple<double3, std::size_t, double>>& atoms,
+    bool allowPartialOccupancies, double symmetryPrecision = 1e-2)
 {
+  double precision = symmetryPrecision;
+  for (int attempt = 0; attempt < 30; ++attempt, precision *= 0.95)
+  {
+    if (std::optional<SKPointGroup> found =
+            findPointGroupAtPrecision(unitCell, atoms, allowPartialOccupancies, precision))
+    {
+      return found;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<SKPointGroup> SKSpaceGroup::findPointGroupAtPrecision(
+    double3x3 unitCell, const std::vector<std::tuple<double3, std::size_t, double>>& atoms,
+    bool allowPartialOccupancies, double symmetryPrecision)
+{
+  // without atoms there is no least-occurring atom type to start from
+  if (atoms.empty()) return std::nullopt;
+
   std::vector<std::tuple<double3, std::size_t, double>> reducedAtoms{};
 
   if (allowPartialOccupancies)
@@ -947,13 +1120,14 @@ std::optional<SKPointGroup> SKSpaceGroup::findPointGroup(double3x3 unitCell,
 
     SKPointSymmetrySet pointSymmetry = SKPointSymmetrySet(spaceGroupSymmetries.rotations());
 
-    return SKPointGroup(pointSymmetry);
+    // nothing when the rotations match no point group, rather than a point group numbered 0
+    return SKPointGroup::fromPointSymmetry(pointSymmetry);
   }
   return std::nullopt;
 }
 
 std::optional<std::pair<double3, SKRotationalChangeOfBasis>> SKSpaceGroup::matchSpaceGroup(
-    std::size_t HallNumber, double3x3 lattice, Centring centering, std::vector<SKSeitzMatrix> seitzMatrices,
+    std::size_t HallNumber, double3x3 lattice, Centring centering, const std::vector<SKSeitzMatrix>& seitzMatrices,
     double symmetryPrecision = 1e-2)
 {
   std::size_t pointGroupNumber = SKSpaceGroupDataBase::spaceGroupData[HallNumber].pointGroupNumber();
@@ -962,10 +1136,6 @@ std::optional<std::pair<double3, SKRotationalChangeOfBasis>> SKSpaceGroup::match
     case Holohedry::none:
       break;
     case Holohedry::triclinic:
-    case Holohedry::tetragonal:
-    case Holohedry::trigonal:
-    case Holohedry::hexagonal:
-    case Holohedry::cubic:
     {
       std::optional<double3> originShift =
           getOriginShift(HallNumber, centering, SKRotationalChangeOfBasis(SKRotationMatrix::identity), seitzMatrices,
@@ -973,6 +1143,35 @@ std::optional<std::pair<double3, SKRotationalChangeOfBasis>> SKSpaceGroup::match
       if (originShift)
       {
         return std::make_pair(*originShift, SKRotationalChangeOfBasis(SKRotationMatrix::identity));
+      }
+      return std::nullopt;
+    }
+    case Holohedry::trigonal:
+    case Holohedry::hexagonal:
+    {
+      // the identity, and the rotation by 180 degrees about c that takes the obverse rhombohedral setting into the
+      // reverse one (operations listed in a reverse setting used to match nothing)
+      static const std::vector<SKRotationalChangeOfBasis> changesOfHexagonalSetting{
+          SKRotationalChangeOfBasis(SKRotationMatrix::identity),
+          SKRotationalChangeOfBasis(SKRotationMatrix(int3(-1, 0, 0), int3(0, -1, 0), int3(0, 0, 1)))};
+      for (const SKRotationalChangeOfBasis& changeOfBasis : changesOfHexagonalSetting)
+      {
+        std::optional<double3> originShift =
+            getOriginShift(HallNumber, centering, changeOfBasis, seitzMatrices, symmetryPrecision);
+        if (originShift) return std::make_pair(*originShift, changeOfBasis);
+      }
+      return std::nullopt;
+    }
+    case Holohedry::tetragonal:
+    case Holohedry::cubic:
+    {
+      // the identity first, then the permutations of the axes, for operations listed with the principal axis along
+      // a or b (which used to match nothing)
+      for (const SKRotationalChangeOfBasis& changeOfBasis : SKRotationalChangeOfBasis::changeOfOrthorhombicCentering)
+      {
+        std::optional<double3> originShift =
+            getOriginShift(HallNumber, centering, changeOfBasis, seitzMatrices, symmetryPrecision);
+        if (originShift) return std::make_pair(*originShift, changeOfBasis);
       }
       return std::nullopt;
     }
@@ -1041,18 +1240,40 @@ std::optional<std::pair<double3, SKRotationalChangeOfBasis>> SKSpaceGroup::match
 
 std::optional<double3> SKSpaceGroup::getOriginShift(std::size_t HallNumber, Centring centering,
                                                     SKRotationalChangeOfBasis changeOfBasis,
-                                                    std::vector<SKSeitzMatrix> seitzMatrices,
+                                                    const std::vector<SKSeitzMatrix>& seitzMatrices,
                                                     double symmetryPrecision = 1e-2)
 {
   double3x3 translationsnew = double3x3();
 
-  SKSpaceGroup dataBaseSpaceGroup = SKSpaceGroup(HallNumber);
-  const std::string& encodedGenerators = dataBaseSpaceGroup.spaceGroupSetting().encodedGenerators();
+  const SKSpaceGroupSetting& setting = SKSpaceGroupDataBase::spaceGroupData[HallNumber];
+
+  // the operations must have the order of the candidate: its generators are found in every supergroup as well, and
+  // the empty generator list of P 1 in every group; the operations may be listed with the centring translations
+  // (the full order) or without them
+  const std::size_t order = setting.order();
+  const std::size_t centringTranslations = std::max(std::size_t{1}, setting.latticeTranslations().size());
+  if (seitzMatrices.size() != order && seitzMatrices.size() * centringTranslations != order)
+  {
+    return std::nullopt;
+  }
+
+  const std::string& encodedGenerators = setting.encodedGenerators();
   if (encodedGenerators.empty())
   {
-    if (centering != dataBaseSpaceGroup.spaceGroupSetting().centring())
+    if (centering != setting.centring())
     {
       return std::nullopt;
+    }
+    // P 1 has no generators to compare, and its one operation is the identity: any single operation, an inversion
+    // or a glide listed alone, used to pass for it
+    for (const SKSeitzMatrix& given : seitzMatrices)
+    {
+      const double3 translation = given.translation - double3::rint(given.translation);
+      if (!(given.rotation == SKRotationMatrix::identity) || std::fabs(translation.x) > symmetryPrecision ||
+          std::fabs(translation.y) > symmetryPrecision || std::fabs(translation.z) > symmetryPrecision)
+      {
+        return std::nullopt;
+      }
     }
     return double3(0.0, 0.0, 0.0);
   }
@@ -1067,32 +1288,45 @@ std::optional<double3> SKSpaceGroup::getOriginShift(std::size_t HallNumber, Cent
   }
 
   // apply change-of-basis to lattice translations
-  std::vector<int3> spaceGroupLatticeTranslations = dataBaseSpaceGroup.spaceGroupSetting().latticeTranslations();
+  std::vector<int3> spaceGroupLatticeTranslations = setting.latticeTranslations();
   for (std::size_t i = 0; i < spaceGroupLatticeTranslations.size(); i++)
   {
     spaceGroupLatticeTranslations[i] = changeOfBasis * spaceGroupLatticeTranslations[i];
   }
 
-  // apply change-of-basis to centring
-  Centring dataBaseSpaceGroupCentering = dataBaseSpaceGroup.spaceGroupSetting().centring();
+  // apply change-of-basis to centring: the transformed second lattice translation names it. A zero component is
+  // the face the translation lies in, and three non-zero components are a body centring: the monoclinic changes of
+  // basis turn a C centring into an I centring and back, which used to be left labelled as C (and I as I)
+  Centring dataBaseSpaceGroupCentering = setting.centring();
   switch (dataBaseSpaceGroupCentering)
   {
     case Centring::a_face:
     case Centring::b_face:
     case Centring::c_face:
-      if (spaceGroupLatticeTranslations[1].x == 0)
+    case Centring::body:
+    {
+      const int3 translation = spaceGroupLatticeTranslations[1];
+      const bool x = translation.x % 24 != 0;
+      const bool y = translation.y % 24 != 0;
+      const bool z = translation.z % 24 != 0;
+      if (x && y && z)
+      {
+        dataBaseSpaceGroupCentering = Centring::body;
+      }
+      else if (!x)
       {
         dataBaseSpaceGroupCentering = Centring::a_face;
       }
-      if (spaceGroupLatticeTranslations[1].y == 0)
+      else if (!y)
       {
         dataBaseSpaceGroupCentering = Centring::b_face;
       }
-      if (spaceGroupLatticeTranslations[1].z == 0)
+      else
       {
         dataBaseSpaceGroupCentering = Centring::c_face;
       }
       break;
+    }
     default:
       break;
   }
@@ -1101,14 +1335,6 @@ std::optional<double3> SKSpaceGroup::getOriginShift(std::size_t HallNumber, Cent
   if (centering != dataBaseSpaceGroupCentering)
   {
     return std::nullopt;
-  }
-
-  // apply change-of-basis to the Seitz-matrices
-  std::vector<SKSeitzIntegerMatrix> dataBaseSpaceGroupSeitzMatrices =
-      dataBaseSpaceGroup.spaceGroupSetting().SeitzMatricesWithoutTranslation();
-  for (std::size_t i = 0; i < dataBaseSpaceGroupSeitzMatrices.size(); i++)
-  {
-    dataBaseSpaceGroupSeitzMatrices[i] = changeOfBasis * dataBaseSpaceGroupSeitzMatrices[i];
   }
 
   for (std::size_t i = 0; i < dataBaseSpaceGroupGenerators.size(); i++)
@@ -1157,6 +1383,15 @@ std::optional<double3> SKSpaceGroup::getOriginShift(std::size_t HallNumber, Cent
       break;
   }
 
+  if (dataBaseSpaceGroupCentering == Centring::r || dataBaseSpaceGroupCentering == Centring::h)
+  {
+    // the primitive cell of the setting's rhombohedral lattice, in the given basis: a rotation by 180 degrees about
+    // c turns the obverse lattice into the reverse one, a different lattice, so the primitive cell has to follow the
+    // change of basis (the face and body centrings are the same lattice in every permutation, so theirs need not).
+    // The matrix holds the conventional basis in primitive coordinates, so the rotation multiplies from the right.
+    transformation = SKTransformationMatrix(transformation.transformation * changeOfBasis.rotationMatrix.int3x3_m);
+  }
+
   // SKIntegerChangeOfBasis changeToPrimitive = SKIntegerChangeOfBasis(inversionTransformation: transformation)
   SKIntegerChangeOfBasis changeToPrimitive = SKIntegerChangeOfBasis(transformation);
 
@@ -1193,7 +1428,13 @@ std::optional<double3> SKSpaceGroup::getOriginShift(std::size_t HallNumber, Cent
 
     int3 dataBaseTranslation = changeToPrimitive * dataBaseSpaceGroupGenerators[i].translation;
 
-    double3 translationDifference = double3::fract(transPrimitive - double3(dataBaseTranslation) / 24.0);
+    // the difference modulo the lattice as the residue nearest to zero. Wrapped into [0, 1) instead, a difference
+    // of zero that the rounding of the listed translations left just below it ("0.24999" for 1/4) became 0.99999,
+    // and the division by the invariant factors of the Smith normal form below turned that into a shift of 1/2 or
+    // 1/3: a shift of the normaliser, so still a solution, but not the zero shift by which the setting that the
+    // operations are listed in is told from the other settings of the group
+    double3 translationDifference = transPrimitive - double3(dataBaseTranslation) / 24.0;
+    translationDifference = translationDifference - double3::rint(translationDifference);
     b(3 * i, 0) = translationDifference.x;
     b(3 * i + 1, 0) = translationDifference.y;
     b(3 * i + 2, 0) = translationDifference.z;
@@ -1229,7 +1470,61 @@ std::optional<double3> SKSpaceGroup::getOriginShift(std::size_t HallNumber, Cent
   // sol.Q (3x3), T (3x9), sol.P (9x9), bm (9x1) -> (3x1)
   Matrix cp = (Q * Dinv * P) * b;
 
-  double3 originShift = double3::fract(double3(cp(0, 0), cp(1, 0), cp(2, 0)));
+  // the residue nearest to zero here as well: a shift just below zero in the primitive basis, wrapped to just below
+  // one, is taken by the centring to a centring translation of the conventional basis, (1/2, 1/2, 0) for no shift
+  double3 originShift(cp(0, 0), cp(1, 0), cp(2, 0));
+  originShift = originShift - double3::rint(originShift);
   SKIntegerChangeOfBasis basis = SKIntegerChangeOfBasis(changeToPrimitive).inverse();
-  return double3::fract(changeOfBasis.inverse() * (basis * originShift));
+  // the shift in the basis of the given operations, and (the returned value) in the basis of the candidate setting
+  const double3 shift = double3::fract(basis * originShift);
+  const double3 shiftInSettingBasis = double3::fract(changeOfBasis.inverse() * shift);
+
+  // The generators and a consistent shift are also found in a supergroup, and a centred subgroup has the same
+  // order as a primitive group with as many operations: the groups are equal only when every operation of the
+  // one is an operation of the other. An operation is compared by its rotation and by where it takes a probe
+  // point, modulo lattice translations; the candidate's operation m acts in the given coordinates as
+  // x -> m(x + s) - s with the origin shift s.
+  const double3 probe(0.1234, 0.2345, 0.3456);
+  std::vector<std::pair<SKRotationMatrix, double3>> candidateOperations{};
+  for (const SKSeitzIntegerMatrix& operation : SKSeitzIntegerMatrix::SeitzMatrices(setting.encodedSeitz()))
+  {
+    const SKSeitzIntegerMatrix transformed = changeOfBasis * operation;
+    candidateOperations.emplace_back(transformed.rotation, transformed * (probe + shift) - shift);
+  }
+  const auto sameOperation =
+      [&probe, symmetryPrecision](const std::pair<SKRotationMatrix, double3>& candidate, const SKSeitzMatrix& given)
+  {
+    if (!(candidate.first == given.rotation)) return false;
+    const double3 difference = candidate.second - (given.rotation * probe + given.translation);
+    return std::fabs(difference.x - std::rint(difference.x)) < symmetryPrecision &&
+           std::fabs(difference.y - std::rint(difference.y)) < symmetryPrecision &&
+           std::fabs(difference.z - std::rint(difference.z)) < symmetryPrecision;
+  };
+  if (seitzMatrices.size() == order)
+  {
+    // the full groups: every operation of the candidate is given
+    for (const std::pair<SKRotationMatrix, double3>& candidate : candidateOperations)
+    {
+      if (std::none_of(seitzMatrices.begin(), seitzMatrices.end(),
+                       [&](const SKSeitzMatrix& given) { return sameOperation(candidate, given); }))
+      {
+        return std::nullopt;
+      }
+    }
+  }
+  else
+  {
+    // the operations are given without the centring translations: every given operation is in the candidate,
+    // which then is the given operations combined with its centring
+    for (const SKSeitzMatrix& given : seitzMatrices)
+    {
+      if (std::none_of(candidateOperations.begin(), candidateOperations.end(),
+                       [&](const std::pair<SKRotationMatrix, double3>& candidate)
+                       { return sameOperation(candidate, given); }))
+      {
+        return std::nullopt;
+      }
+    }
+  }
+  return shiftInSettingBasis;
 }

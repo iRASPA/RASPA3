@@ -9,11 +9,13 @@ import randomnumbers;
 import double3;
 import double3x3;
 import units;
+import dihedral_derivatives;
 
 TorsionPotential::TorsionPotential(std::array<std::size_t, 4> identifiers, TorsionType type,
                                    std::vector<double> vector_parameters)
     : identifiers(identifiers), type(type)
 {
+  parameters.fill(0.0);
   for (std::size_t i = 0; i < std::min(vector_parameters.size(), maximumNumberOfTorsionParameters); ++i)
   {
     parameters[i] = vector_parameters[i];
@@ -200,6 +202,66 @@ TorsionPotential::TorsionPotential(std::array<std::size_t, 4> identifiers, Torsi
       // p_4     [rad]
       parameters[1] *= Units::KelvinToEnergy;
       break;
+    case TorsionType::Polynomial:
+      // sum_{i=0}^{5} p_i cos^i(phi)   (LAMMPS 'dihedral_style nharmonic' with n <= 6)
+      // ==================================================================================
+      // p_i/k_B [K]
+      for (std::size_t i = 0; i < maximumNumberOfTorsionParameters; ++i)
+      {
+        parameters[i] *= Units::KelvinToEnergy;
+      }
+      break;
+  }
+}
+
+void TorsionPotential::scaleEnergy(double factor)
+{
+  switch (type)
+  {
+    case TorsionType::Fixed:
+      break;
+    case TorsionType::Harmonic:
+    case TorsionType::HarmonicCosine:
+    case TorsionType::CVFF:
+      parameters[0] *= factor;
+      break;
+    case TorsionType::ThreeCosine:
+    case TorsionType::CFF:
+    case TorsionType::CFF2:
+    case TorsionType::MM3:
+      parameters[0] *= factor;
+      parameters[1] *= factor;
+      parameters[2] *= factor;
+      break;
+    case TorsionType::RyckaertBellemans:
+    case TorsionType::FourierSeries:
+    case TorsionType::FourierSeries2:
+    case TorsionType::Polynomial:
+      parameters[0] *= factor;
+      parameters[1] *= factor;
+      parameters[2] *= factor;
+      parameters[3] *= factor;
+      parameters[4] *= factor;
+      parameters[5] *= factor;
+      break;
+    case TorsionType::TraPPE:
+    case TorsionType::ModifiedTraPPE:
+    case TorsionType::OPLS:
+      parameters[0] *= factor;
+      parameters[1] *= factor;
+      parameters[2] *= factor;
+      parameters[3] *= factor;
+      break;
+    case TorsionType::TraPPE_Extended:
+      parameters[0] *= factor;
+      parameters[1] *= factor;
+      parameters[2] *= factor;
+      parameters[3] *= factor;
+      parameters[4] *= factor;
+      break;
+    case TorsionType::CVFFBlocked:
+      parameters[1] *= factor;
+      break;
   }
 }
 
@@ -222,9 +284,10 @@ std::string TorsionPotential::print() const
       // ===============================================
       // p_0/k_B [K]
       // p_1     [degrees]
-      return std::format("{} - {} - {} - {} : HARMONIC_COSINE p_0/k_B={:g} [K/rad^2], p_1={:g} [degrees]\n",
+      // parameters[1] stores cos(p_1), see the constructor
+      return std::format("{} - {} - {} - {} : HARMONIC_COSINE p_0/k_B={:g} [K], p_1={:g} [degrees]\n",
                          identifiers[0], identifiers[1], identifiers[2], identifiers[3],
-                         parameters[0] * Units::EnergyToKelvin, parameters[1] * Units::RadiansToDegrees);
+                         parameters[0] * Units::EnergyToKelvin, std::acos(parameters[1]) * Units::RadiansToDegrees);
     case TorsionType::ThreeCosine:
       // (1/2)*p_0*(1+cos(phi))+(1/2)*p_1*(1-cos(2*phi))+(1/2)*p_2*(1+cos(3*phi))
       // ========================================================================
@@ -342,7 +405,7 @@ std::string TorsionPotential::print() const
           parameters[1] * Units::EnergyToKCalPerMol, parameters[2] * Units::EnergyToKCalPerMol);
     case TorsionType::FourierSeries:
       // (1/2)p_0*(1+cos(phi))+(1/2)p_1(1-cos(2*phi))+(1/2)*p2_2*(1+cos(3*phi))+
-      // (1/2)p_3*(1-cos(4*phi))+(1/2)p_4*(1+cos(5*phi))+(1/2)p_5*(1+cos(6*phi))
+      // (1/2)p_3*(1-cos(4*phi))+(1/2)p_4*(1+cos(5*phi))+(1/2)p_5*(1-cos(6*phi))
       // =======================================================================
       // p_0/k_B [K]
       // p_1/k_B [K]
@@ -385,6 +448,16 @@ std::string TorsionPotential::print() const
           "p_4={:g} [rad]\n",
           identifiers[0], identifiers[1], identifiers[2], identifiers[3], parameters[0],
           parameters[1] * Units::EnergyToKelvin, parameters[2], parameters[3], parameters[4]);
+    case TorsionType::Polynomial:
+      // sum_{i=0}^{5} p_i cos^i(phi)
+      // p_i/k_B [K]
+      return std::format(
+          "{} - {} - {} - {} : POLYNOMIAL p_0/k_B={:g} [K], p_1/k_B={:g} [K], p_2/k_B={:g} [K], p_3/k_B={:g} [K], "
+          "p_4/k_B={:g} [K], p_5/k_B={:g} [K]\n",
+          identifiers[0], identifiers[1], identifiers[2], identifiers[3], parameters[0] * Units::EnergyToKelvin,
+          parameters[1] * Units::EnergyToKelvin, parameters[2] * Units::EnergyToKelvin,
+          parameters[3] * Units::EnergyToKelvin, parameters[4] * Units::EnergyToKelvin,
+          parameters[5] * Units::EnergyToKelvin);
     default:
       std::unreachable();
   }
@@ -394,7 +467,7 @@ double TorsionPotential::calculateEnergy(const double3 &posA, const double3 &pos
                                          const double3 &posD) const
 {
   double cos_phi, cos_phi2, phi;
-  double temp, temp2, sign;
+  double temp, temp2;
   double shifted_cos_phi, shifted_cos_phi2;
 
   double3 Dab = posA - posB;
@@ -426,8 +499,8 @@ double TorsionPotential::calculateEnergy(const double3 &posA, const double3 &pos
       // ===============================================
       // p_0/k_B [K/rad^2]
       // p_1     [degrees]
-      sign = double3::dot(Dcb, double3::cross(double3::cross(Dab, Dcb), double3::cross(Dcb, Ddc)));
-      phi = std::copysign(std::acos(cos_phi), sign);
+      // IUPAC sign (as AMBER, CHARMM and LAMMPS), from atan2: exact at cis and trans
+      phi = Potentials::dihedralAngle(posA, posB, posC, posD);
       temp = phi - parameters[1];
       temp -= std::rint(temp / (2.0 * std::numbers::pi)) * 2.0 * std::numbers::pi;
       temp2 = temp * temp;
@@ -487,14 +560,15 @@ double TorsionPotential::calculateEnergy(const double3 &posA, const double3 &pos
       add phase in cos function:
       p_0+p_1*(1+cos(phi-p_4))+p_2*(1-cos(2*(phi-p_4)))+p_3*(1+cos(3*(phi-p_4)))
      */
-      sign = double3::dot(Dcb, double3::cross(double3::cross(Dab, Dcb), double3::cross(Dcb, Ddc)));
-      phi = std::copysign(std::acos(cos_phi), sign);
+      // IUPAC sign (as AMBER, CHARMM and LAMMPS), from atan2: exact at cis and trans
+      phi = Potentials::dihedralAngle(posA, posB, posC, posD);
       phi -= parameters[4];  // shift Phi as Phi+parameters[4]
       phi -= std::rint(phi / (2.0 * std::numbers::pi)) * 2.0 * std::numbers::pi;
       shifted_cos_phi = std::cos(phi);
       shifted_cos_phi2 = shifted_cos_phi * shifted_cos_phi;
-      return parameters[0] + parameters[1] + parameters[3] + (parameters[1] - 3.0 * parameters[3]) * shifted_cos_phi -
-             2.0 * parameters[2] * shifted_cos_phi2 + 4.0 * parameters[3] * shifted_cos_phi * shifted_cos_phi2;
+      return parameters[0] + parameters[1] + 2.0 * parameters[2] + parameters[3] +
+             (parameters[1] - 3.0 * parameters[3]) * shifted_cos_phi - 2.0 * parameters[2] * shifted_cos_phi2 +
+             4.0 * parameters[3] * shifted_cos_phi * shifted_cos_phi2;
     case TorsionType::CVFF:
       // p_0*(1+cos(p_1*phi-p_2))
       // ========================
@@ -502,10 +576,8 @@ double TorsionPotential::calculateEnergy(const double3 &posA, const double3 &pos
       // p_1     [-]
       // p_2     [degrees]
       // potential defined in terms of 'phi' and therefore contains a singularity
-      // the sign of the angle-phi is positive if (Rab x Rbc) x (Rbc x Rcd) is in the
-      // same direction as Rbc, and negative otherwise
-      sign = double3::dot(Dcb, double3::cross(double3::cross(Dab, Dcb), double3::cross(Dcb, Ddc)));
-      phi = std::copysign(std::acos(cos_phi), sign);
+      // the sign of the angle-phi is the IUPAC one (as AMBER, CHARMM and LAMMPS)
+      phi = Potentials::dihedralAngle(posA, posB, posC, posD);
       return parameters[0] * (1.0 + std::cos(parameters[1] * phi - parameters[2]));
     case TorsionType::CFF:
       // p_0*(1-cos(phi))+p_1*(1-cos(2*phi))+p_2*(1-cos(3*phi))
@@ -577,6 +649,14 @@ double TorsionPotential::calculateEnergy(const double3 &posA, const double3 &pos
     case TorsionType::CVFFBlocked:
       // Blocked pocket detection; the energy contribution is defined as zero (as in RASPA2).
       return 0.0;
+    case TorsionType::Polynomial:
+      // sum_{i=0}^{5} p_i cos^i(phi), evaluated by Horner's rule
+      temp = parameters[5];
+      for (std::size_t i = 5; i-- > 0;)
+      {
+        temp = temp * cos_phi + parameters[i];
+      }
+      return temp;
     default:
       std::unreachable();
   }
@@ -585,9 +665,13 @@ double TorsionPotential::calculateEnergy(const double3 &posA, const double3 &pos
 std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentialEnergyGradientStrain(
     const double3 &posA, const double3 &posB, const double3 &posC, const double3 &posD) const
 {
-  double cos_phi, cos_phi2, phi, sign;
+  double cos_phi, cos_phi2, phi;
   double temp, temp2, shifted_cos_phi, shifted_cos_phi2;
   double U{}, DF{};
+  // a potential written in phi: dU/dphi with the exact gradient of phi (the cos(phi) chain rule divides by
+  // sin(phi), which vanishes at cis and trans while the gradient of phi does not)
+  std::optional<double> dUdPhi{};
+  std::optional<Potentials::DihedralDerivatives> dihedral{};
   double3 du_da, du_db, du_dc, du_dd;
   double3x3 strain_derivative{};
 
@@ -612,13 +696,6 @@ std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentia
   cos_phi = std::clamp(cos_phi, -1.0, 1.0);
   cos_phi2 = cos_phi * cos_phi;
 
-  auto signed_phi = [&]() -> double
-  {
-    double3 Pb = double3::cross(Dab, Dcb_unit);
-    double3 Pc = double3::cross(Dcb_unit, Ddc);
-    sign = double3::dot(Dcb_unit, double3::cross(Pb, Pc));
-    return std::copysign(std::acos(cos_phi), sign);
-  };
 
   switch (type)
   {
@@ -628,12 +705,11 @@ std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentia
       break;
     case TorsionType::Harmonic:
     {
-      phi = signed_phi();
-      const double sin_phi = std::copysign(std::max(1.0e-8, std::fabs(std::sin(phi))), std::sin(phi));
-      phi -= parameters[1];
+      dihedral = Potentials::dihedralAngleDerivatives(posA, posB, posC, posD, false);
+      phi = dihedral->phi - parameters[1];
       phi -= std::rint(phi / (2.0 * std::numbers::pi)) * 2.0 * std::numbers::pi;
       U = 0.5 * parameters[0] * phi * phi;
-      DF = -parameters[0] * phi / sin_phi;
+      dUdPhi = parameters[0] * phi;
       break;
     }
     case TorsionType::HarmonicCosine:
@@ -666,28 +742,24 @@ std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentia
       break;
     case TorsionType::ModifiedTraPPE:
     {
-      phi = signed_phi();
-      const double sin_phi = std::copysign(std::max(1.0e-8, std::fabs(std::sin(phi))), std::sin(phi));
-      phi -= parameters[4];
+      dihedral = Potentials::dihedralAngleDerivatives(posA, posB, posC, posD, false);
+      phi = dihedral->phi - parameters[4];
       phi -= std::rint(phi / (2.0 * std::numbers::pi)) * 2.0 * std::numbers::pi;
       shifted_cos_phi = std::cos(phi);
-      const double shifted_sin_phi = std::sin(phi);
       shifted_cos_phi2 = shifted_cos_phi * shifted_cos_phi;
-      U = parameters[0] + parameters[1] + parameters[3] + (parameters[1] - 3.0 * parameters[3]) * shifted_cos_phi -
-          2.0 * parameters[2] * shifted_cos_phi2 + 4.0 * parameters[3] * shifted_cos_phi * shifted_cos_phi2;
-      DF = ((parameters[1] - 3.0 * parameters[3]) * shifted_sin_phi -
-            4.0 * parameters[2] * shifted_cos_phi * shifted_sin_phi +
-            12.0 * parameters[3] * shifted_cos_phi2 * shifted_sin_phi) /
-           sin_phi;
+      U = parameters[0] + parameters[1] + 2.0 * parameters[2] + parameters[3] +
+          (parameters[1] - 3.0 * parameters[3]) * shifted_cos_phi - 2.0 * parameters[2] * shifted_cos_phi2 +
+          4.0 * parameters[3] * shifted_cos_phi * shifted_cos_phi2;
+      dUdPhi = -parameters[1] * std::sin(phi) + 2.0 * parameters[2] * std::sin(2.0 * phi) -
+               3.0 * parameters[3] * std::sin(3.0 * phi);
       break;
     }
     case TorsionType::CVFF:
     {
-      phi = signed_phi();
-      const double sin_phi = std::copysign(std::max(1.0e-8, std::fabs(std::sin(phi))), std::sin(phi));
-      temp = parameters[1] * phi - parameters[2];
+      dihedral = Potentials::dihedralAngleDerivatives(posA, posB, posC, posD, false);
+      temp = parameters[1] * dihedral->phi - parameters[2];
       U = parameters[0] * (1.0 + std::cos(temp));
-      DF = parameters[0] * parameters[1] * std::sin(temp) / sin_phi;
+      dUdPhi = -parameters[0] * parameters[1] * std::sin(temp);
       break;
     }
     case TorsionType::CFF:
@@ -722,7 +794,7 @@ std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentia
            2.0 * (parameters[1] - 4.0 * parameters[3] + 9.0 * parameters[5]) * cos_phi +
            6.0 * (parameters[2] - 5.0 * parameters[4]) * cos_phi2 -
            16.0 * (parameters[3] - 6.0 * parameters[5]) * cos_phi2 * cos_phi +
-           40.0 * parameters[4] * cos_phi2 * cos_phi2 - 96.0 * parameters[5] * cos_phi2 * cos_phi * cos_phi;
+           40.0 * parameters[4] * cos_phi2 * cos_phi2 - 96.0 * parameters[5] * cos_phi2 * cos_phi2 * cos_phi;
       break;
     case TorsionType::FourierSeries2:
       U = 0.5 * (parameters[2] + 2.0 * parameters[3] + parameters[4] - 3.0 * parameters[2] * cos_phi +
@@ -740,6 +812,16 @@ std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentia
       U = 0.0;
       DF = 0.0;
       break;
+    case TorsionType::Polynomial:
+      // U = sum_i p_i c^i, DF = dU/dc = sum_i i p_i c^(i-1)
+      U = parameters[5];
+      DF = 0.0;
+      for (std::size_t i = 5; i-- > 0;)
+      {
+        DF = DF * cos_phi + U;
+        U = U * cos_phi + parameters[i];
+      }
+      break;
     default:
       std::unreachable();
   }
@@ -756,6 +838,13 @@ std::tuple<double, std::array<double3, 4>, double3x3> TorsionPotential::potentia
   du_db = DF * dtB;
   du_dc = DF * dtC;
   du_dd = DF * dtD;
+  if (dUdPhi.has_value())
+  {
+    du_da = dUdPhi.value() * dihedral->gradient[0];
+    du_db = dUdPhi.value() * dihedral->gradient[1];
+    du_dc = dUdPhi.value() * dihedral->gradient[2];
+    du_dd = dUdPhi.value() * dihedral->gradient[3];
+  }
 
   strain_derivative.ax += Dab.x * du_da.x + Dcb.x * (du_dc.x + du_dd.x) + Ddc.x * du_dd.x;
   strain_derivative.bx += Dab.y * du_da.x + Dcb.y * (du_dc.x + du_dd.x) + Ddc.y * du_dd.x;

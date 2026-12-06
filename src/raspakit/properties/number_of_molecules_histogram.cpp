@@ -14,12 +14,16 @@ void PropertyNumberOfMoleculesHistogram::addSample(std::size_t blockIndex, std::
 {
   std::make_signed_t<std::size_t> bin;
 
-  if (currentCycle % sampleEvery != 0uz) return;
+  // (an interval of zero is no interval: the remainder by it is a division by zero)
+  if (sampleEvery == 0uz || currentCycle % sampleEvery != 0uz) return;
 
-  for (std::size_t i = 0; i < numberOfIntegerMoleculesPerComponent.size(); ++i)
+  // a histogram built without its component count (the constructor without 'numberOfComponents') has no channels:
+  // only the components it was sized for are binned
+  const std::size_t numberOfChannels = std::min(numberOfIntegerMoleculesPerComponent.size(), histogram.numberOfChannels);
+  for (std::size_t i = 0; i < numberOfChannels; ++i)
   {
     bin = std::make_signed_t<std::size_t>(numberOfIntegerMoleculesPerComponent[i]) - std::make_signed_t<std::size_t>(range.first);
-    if (bin > 0 && bin < std::make_signed_t<std::size_t>(numberOfBins))
+    if (bin >= 0 && bin < std::make_signed_t<std::size_t>(numberOfBins))
     {
       histogram(blockIndex, i, static_cast<std::size_t>(bin)) += weight;
     }
@@ -56,7 +60,7 @@ void PropertyNumberOfMoleculesHistogram::writeOutput(std::size_t systemId, std::
                                                      std::size_t currentCycle)
 {
   if (!writeEvery.has_value()) return;
-  if (currentCycle % writeEvery.value() != 0uz) return;
+  if (writeEvery.value() == 0uz || currentCycle % writeEvery.value() != 0uz) return;
 
   std::filesystem::create_directory("number_of_molecules_histogram");
 
@@ -79,10 +83,9 @@ void PropertyNumberOfMoleculesHistogram::writeOutput(std::size_t systemId, std::
 
   for (std::size_t bin = 0; bin != numberOfBins; ++bin)
   {
+    stream_output << std::format("{}", bin + range.first);
     for (std::size_t i = 0; i < numberOfComponents; ++i)
     {
-      stream_output << std::format("{}", bin + range.first);
-
       auto [bins, average, error] = results_data[i];
 
       stream_output << std::format(" {} {}", average[bin], error[bin]);

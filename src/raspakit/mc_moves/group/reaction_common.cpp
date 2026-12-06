@@ -4,15 +4,16 @@ module mc_moves_reaction_common;
 
 import std;
 
+import mc_moves_acceptance;
+
+import ewald_structure_factor;
+
 import component;
 import atom;
 import molecule;
 import double3;
 import simulationbox;
 import cbmc;
-import molecule;
-import cbmc_chain_data;
-import cbmc_interactions;
 import randomnumbers;
 import system;
 import forcefield;
@@ -26,6 +27,19 @@ import property_lambda_probability_histogram;
 import interactions_external_field;
 import reaction;
 import mc_moves_move_types;
+
+namespace
+{
+// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
+// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
+// away with it.)
+[[maybe_unused]] bool isFiniteNumber(const double& value)
+{
+  std::uint64_t bits{};
+  std::memcpy(&bits, &value, sizeof(bits));
+  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
+}
+}  // namespace
 
 namespace MC_Moves::ReactionCommon
 {
@@ -49,112 +63,86 @@ namespace MC_Moves::ReactionCommon
   return molecules;
 }
 
+// Atoms of molecules (possibly of several components) rescaled in place: true when any of them lies inside a
+// blocked pocket of its component at the new scaling. The pocket radius scales with the VDW scaling, so a
+// molecule outside every pocket at a small lambda can be inside one when its lambda grows or when it is promoted
+// to a whole molecule.
+[[nodiscard]] static bool anyInsideBlockedPockets(const System& system, std::span<const Atom> atoms) noexcept
+{
+  for (const Atom& atom : atoms)
+  {
+    const Component& component = system.components[static_cast<std::size_t>(atom.componentId)];
+    if (system.insideBlockedPockets(component, std::span<const Atom>(&atom, 1)))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The trial structure factor of 'computeChargedGroupEwaldDifference' holds the accepted state: the exchange with
+// the stored one is the whole update (no recomputation over every atom of the system).
 void acceptChargedEwaldMove(System& system) noexcept
 {
-  if (!system.forceField.usesEwaldFourier())
-  {
-    return;
-  }
-
-  (void)Interactions::computeEwaldFourierEnergy(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-      system.forceField, system.simulationBox, system.components, system.numberOfMoleculesPerComponent,
-      system.spanOfMoleculeAtoms(), system.netChargeFramework);
+  Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
 }
 
-[[nodiscard]] RunningEnergy computeChargedGroupEwaldDifference(System& system, std::span<const Atom> newAtoms,
-                                                               std::span<const Atom> oldAtoms) noexcept
+// The Ewald Fourier, self and net-charge difference of replacing the molecules 'oldAtoms' by 'newAtoms', with
+// the trial structure factor left as the state after the replacement. The combined difference matches the
+// exclusion pairs on moleculeId, so multi-molecule spans yield the intra-molecular exclusion terms directly, and
+// its trial sums are the stored ones plus the change of every moved atom: no molecule-by-molecule replay is
+// needed to arrive at them.
+//
+// 'externalChargeDerivative' is the dU/dlambda-group charge of the atoms outside the move
+// ('System::ewaldMoveChargeDerivative' of 'oldAtoms'). It is read from the atoms of the system, which must then
+// still be the old ones: a move that has already written its new scalings and groups into the system passes the
+// value it took before it did so.
+[[nodiscard]] RunningEnergy computeChargedGroupEwaldDifference(
+    System& system, std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms,
+    std::optional<std::array<double, maximumNumberOfDUDlambdaGroups>> externalChargeDerivative = std::nullopt) noexcept
 {
-  const std::vector<std::vector<Atom>> newMolecules = splitAtomsByMoleculeId(newAtoms);
-  const std::vector<std::vector<Atom>> oldMolecules = splitAtomsByMoleculeId(oldAtoms);
-
-  RunningEnergy ewaldCombined = Interactions::energyDifferenceEwaldFourier(
+  return Interactions::energyDifferenceEwaldFourier(
       system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, newAtoms, oldAtoms, system.netCharge);
-
-  // The combined difference treats each atom set as one big molecule and therefore adds spurious
-  // cross-molecule exclusion (erf) pairs, to both the energy and the per-group dU/dlambda. Undo
-  // the all-pairs exclusion terms and re-add the true intra-molecular ones.
-  auto accumulateExclusion = [&system](std::span<const Atom> atoms, double sign, RunningEnergy& accumulator)
-  {
-    const double alpha = system.forceField.EwaldAlpha;
-    for (std::size_t i = 0; i != atoms.size(); ++i)
-    {
-      for (std::size_t j = i + 1; j != atoms.size(); ++j)
-      {
-        double3 dr = atoms[i].position - atoms[j].position;
-        dr = system.simulationBox.applyPeriodicBoundaryConditions(dr);
-        const double r = std::sqrt(double3::dot(dr, dr));
-        const double scalingTotal = atoms[i].scalingCoulomb * atoms[j].scalingCoulomb;
-        const Potentials::EwaldExclusionFactors exclusion =
-            Potentials::ewaldExclusionFactors(alpha, scalingTotal, r);
-        const double prefactor = sign * Units::CoulombicConversionFactor * atoms[i].charge * atoms[j].charge;
-        accumulator.ewald_exclusion += scalingTotal * prefactor * exclusion.potential;
-        accumulator.addDudlambdaEwald(atoms[i].groupId, atoms[j].groupId, atoms[i].scalingCoulomb,
-                                      atoms[j].scalingCoulomb, prefactor * exclusion.dUdlambda);
-      }
-    }
-  };
-  // remove the all-pairs terms the combined call added (+pairs(old), -pairs(new))
-  accumulateExclusion(oldAtoms, -1.0, ewaldCombined);
-  accumulateExclusion(newAtoms, +1.0, ewaldCombined);
-  // add the intra-molecular exclusion terms per molecule
-  for (const std::vector<Atom>& oldMolecule : oldMolecules)
-  {
-    accumulateExclusion(oldMolecule, +1.0, ewaldCombined);
-  }
-  for (const std::vector<Atom>& newMolecule : newMolecules)
-  {
-    accumulateExclusion(newMolecule, -1.0, ewaldCombined);
-  }
-
-  // rebuild trialEik by replacing the molecules one at a time, keeping storedEik untouched
-  const std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> storedEikSnapshot = system.storedEik;
-  std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> workingStoredEik = storedEikSnapshot;
-  for (const std::vector<Atom>& oldMolecule : oldMolecules)
-  {
-    (void)Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
-                                                     workingStoredEik, system.trialEik, system.forceField,
-                                                     system.simulationBox, std::span<const Atom>{}, oldMolecule);
-    workingStoredEik = system.trialEik;
-  }
-  for (const std::vector<Atom>& newMolecule : newMolecules)
-  {
-    (void)Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
-                                                     workingStoredEik, system.trialEik, system.forceField,
-                                                     system.simulationBox, newMolecule, std::span<const Atom>{});
-    workingStoredEik = system.trialEik;
-  }
-  system.storedEik = storedEikSnapshot;
-
-  return ewaldCombined;
+      system.simulationBox, system.components, newAtoms, oldAtoms, system.ewaldMoveNetCharge(),
+      externalChargeDerivative.has_value() ? *externalChargeDerivative : system.ewaldMoveChargeDerivative(oldAtoms));
 }
 
-[[nodiscard]] std::optional<RunningEnergy> computeGroupSwapEnergyDifference(
-    System& system, std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms, bool includeTailCorrections = true,
-    bool includeEwaldCorrections = true, std::span<const Atom> excludeFromBackground = {}) noexcept;
-
-void appendAllReactionFractionalMoleculeExclusions(const System& system,
-                                                   std::vector<std::pair<std::size_t, std::size_t>>& exclude) noexcept
+// Molecule-molecule tail-correction change of replacing 'oldAtoms' by 'newAtoms' against the background of the
+// present molecules not in 'excludedMoleculeIds': U(background + newAtoms) - U(background + oldAtoms), evaluated
+// from the scaled (scalingVDW) per-type composition (Brick-CFCMC-style aggregated accounting). Identical to the
+// pairwise computeInterMolecularTailEnergyDifference over the background, including the dU/dlambda of the
+// fractional molecules, but O(types^2) instead of O(N * M) and without copying the background.
+[[nodiscard]] static RunningEnergy computeAggregatedTailEnergyDifference(
+    const System& system, const std::unordered_set<std::size_t>& excludedMoleculeIds, std::span<const Atom> newAtoms,
+    std::span<const Atom> oldAtoms) noexcept
 {
-  for (const Reaction& reaction : system.reactions.list)
+  const std::size_t numberOfPseudoAtomTypes = system.forceField.pseudoAtoms.size();
+  std::vector<double> effectiveTypeCounts(numberOfPseudoAtomTypes, 0.0);
+  std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups> groupCounts;
+  for (std::vector<double>& counts : groupCounts)
   {
-    if (reaction.reactantFractionalMoleculeIds.size() != system.components.size())
+    counts.assign(numberOfPseudoAtomTypes, 0.0);
+  }
+
+  for (const Atom& atom : system.spanOfMoleculeAtoms())
+  {
+    if (excludedMoleculeIds.contains(static_cast<std::size_t>(atom.moleculeId)))
     {
       continue;
     }
-    for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
+    const std::size_t type = static_cast<std::size_t>(atom.type);
+    effectiveTypeCounts[type] += atom.scalingVDW;
+    if (atom.groupId != 0)
     {
-      for (const std::size_t moleculeId : reaction.reactantFractionalMoleculeIds[componentId])
-      {
-        exclude.emplace_back(componentId, moleculeId);
-      }
-      for (const std::size_t moleculeId : reaction.productFractionalMoleculeIds[componentId])
-      {
-        exclude.emplace_back(componentId, moleculeId);
-      }
+      groupCounts[static_cast<std::size_t>(atom.groupId) - 1][type] += 1.0;
     }
   }
+
+  // the "old" state is the background plus the replaced molecules as passed in 'oldAtoms'
+  Interactions::updateEffectiveTypeCounts(effectiveTypeCounts, groupCounts, oldAtoms, std::span<const Atom>{});
+
+  return Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
+      system.forceField, system.simulationBox, effectiveTypeCounts, groupCounts, newAtoms, oldAtoms);
 }
 
 void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double lambda,
@@ -197,17 +185,19 @@ void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double l
       return false;
     }
 
-    std::vector<std::size_t> available;
-    const std::size_t fractionalOffset = system.numberOfFractionalMoleculesPerComponent[componentId];
-    for (std::size_t moleculeId = 0; moleculeId < system.numberOfIntegerMoleculesPerComponent[componentId];
-         ++moleculeId)
-    {
-      available.push_back(fractionalOffset + moleculeId);
-    }
-
+    // Drawn uniformly without replacement from every whole molecule, so that the proposal probability of a
+    // tuple is (N - nu)! / N!, the factor the acceptance rules divide out. A cross-linked molecule can not
+    // leave the system while it is bonded to another molecule: a draw that meets one refuses the move (leaving
+    // the linked molecules out of the draw would raise the probability of every other tuple).
+    std::vector<std::size_t> available(system.numberOfIntegerMoleculesPerComponent[componentId]);
+    std::iota(available.begin(), available.end(), system.numberOfFractionalMoleculesPerComponent[componentId]);
     for (std::size_t k = 0; k < count; ++k)
     {
       const std::size_t pick = random.uniform_integer(0, available.size() - 1);
+      if (system.crossLinks.moleculeIsLinked(componentId, available[pick]))
+      {
+        return false;
+      }
       selected.emplace_back(componentId, available[pick]);
       available.erase(available.begin() + static_cast<std::ptrdiff_t>(pick));
     }
@@ -218,7 +208,7 @@ void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double l
 [[nodiscard]] std::optional<MoleculeGroupGrowData> growMoleculeGroupInsertion(
     RandomNumber& random, System& system, std::span<const std::size_t> stoichiometry,
     std::span<const std::pair<std::size_t, std::size_t>> excludeMolecules, double scaling, bool isFractional,
-    std::uint8_t dUdlambdaGroupId, bool useCBMC) noexcept
+    std::uint8_t dUdlambdaGroupId, bool useCBMC)
 {
   MoleculeGroupGrowData result;
 
@@ -239,14 +229,6 @@ void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double l
     }
   }
 
-  // Determine cutoff distances based on whether dual cutoff is used (only used for the CBMC growth).
-  const double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  const double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  const double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
-
   for (std::size_t componentId = 0; componentId < stoichiometry.size(); ++componentId)
   {
     for (std::size_t n = 0; n < stoichiometry[componentId]; ++n)
@@ -254,30 +236,16 @@ void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double l
       Component& component = system.components[componentId];
       const std::size_t selectedMolecule = system.numberOfMolecules() + result.molecules.size();
 
-      std::optional<ChainGrowData> growData;
+      std::optional<CBMC::GrowResult> growData;
       if (useCBMC)
       {
-        const CBMC::GrowContext growContext{system.hasExternalField, system.forceField, system.simulationBox,
-                                            system.interpolationGrids, system.externalFieldInterpolationGrid,
-                                            system.framework, system.spanOfFrameworkAtoms(), background, system.beta,
-                                            cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
-        growData = CBMC::growMoleculeSwapInsertion(random, growContext, component, componentId, selectedMolecule,
-                                                   scaling, dUdlambdaGroupId, isFractional);
-
-        if (growData && system.forceField.useDualCutOff)
-        {
-          // Dual cut-off scheme: correct the grown molecule from the inner cut-off to the full
-          // cut-offs, using the same background (previously grown group members included) as the growth.
-          std::optional<RunningEnergy> correctionNew =
-              CBMC::computeDualCutOffCorrection(growContext, component, growData->atoms);
-          if (!correctionNew.has_value())
-          {
-            return std::nullopt;
-          }
-
-          growData->energies += correctionNew.value();
-          growData->RosenbluthWeight *= std::exp(-system.beta * correctionNew->potentialEnergy());
-        }
+        const CBMC::GrowContext growContext = system.makeGrowContext(background);
+        growData = CBMC::growNewMolecule(random, growContext, component,
+                                         {.componentId = componentId,
+                                          .moleculeId = selectedMolecule,
+                                          .scaling = scaling,
+                                          .groupId = dUdlambdaGroupId,
+                                          .isFractional = isFractional});
       }
       else
       {
@@ -297,7 +265,14 @@ void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double l
             atom.setScalingToInteger();
           }
         }
-        growData.emplace(molecule, std::move(atoms), RunningEnergy{}, 1.0, 0.0);
+        // Random placement: a position inside a blocked pocket rejects the whole group insertion (the CBMC path
+        // performs this check inside the trial-position selection).
+        if (system.insideBlockedPockets(component, atoms))
+        {
+          return std::nullopt;
+        }
+        // Unit Rosenbluth weight (log 0), no stored 'r'.
+        growData.emplace(molecule, std::move(atoms), RunningEnergy{}, 0.0);
       }
 
       if (!growData)
@@ -305,7 +280,7 @@ void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double l
         return std::nullopt;
       }
 
-      result.RosenbluthWeight *= growData->RosenbluthWeight;
+      result.logRosenbluthWeight += growData->logRosenbluthWeight;
       result.energies += growData->energies;
 
       for (const Atom& atom : growData->atoms)
@@ -321,7 +296,7 @@ void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double l
 
 [[nodiscard]] std::optional<MoleculeGroupRetraceData> retraceMoleculeGroupDeletion(
     RandomNumber& random, System& system, std::span<const std::pair<std::size_t, std::size_t>> selectedMolecules,
-    std::span<const std::pair<std::size_t, std::size_t>> excludeMolecules, bool useCBMC) noexcept
+    std::span<const std::pair<std::size_t, std::size_t>> excludeMolecules, bool useCBMC)
 {
   MoleculeGroupRetraceData result;
 
@@ -338,14 +313,6 @@ void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double l
   {
     extraExcludedGlobalMoleculeIds.insert(system.moleculeIndexOfComponent(componentId, moleculeId));
   }
-
-  // Determine cutoff distances based on whether dual cutoff is used (only used for the CBMC retrace).
-  const double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  const double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  const double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
 
   // Detailed balance: the reverse move grows the group sequentially in the order of 'selectedMolecules'
   // (growMoleculeGroupInsertion), where molecule k only sees the group members 0..k-1. The retrace must
@@ -374,49 +341,32 @@ void applyLinearReactionScaling(std::span<Atom> atoms, bool isReactant, double l
     const Component& component = system.components[componentId];
     std::span<Atom> moleculeAtoms = system.spanOfMolecule(componentId, moleculeId);
 
-    ChainRetraceData retraceData{RunningEnergy{}, 1.0, 0.0};
+    // Unit Rosenbluth weight (log 0) for the non-CBMC path, matching the grow.
+    CBMC::RetraceResult retraceData{RunningEnergy{}, 0.0};
     if (useCBMC)
     {
-      const CBMC::GrowContext retraceContext{system.hasExternalField, system.forceField, system.simulationBox,
-                                             system.interpolationGrids, system.externalFieldInterpolationGrid,
-                                             system.framework, system.spanOfFrameworkAtoms(), background, system.beta,
-                                             cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
+      const CBMC::GrowContext retraceContext = system.makeGrowContext(background);
       try
       {
-        retraceData = CBMC::retraceMoleculeSwapDeletion(random, retraceContext, component, moleculeAtoms);
+        retraceData = CBMC::retraceMolecule(random, retraceContext, component, moleculeAtoms);
       }
       catch (const std::runtime_error&)
       {
         return std::nullopt;
       }
-
-      if (system.forceField.useDualCutOff)
-      {
-        // Dual cut-off scheme: correct the retraced molecule from the inner cut-off to the full
-        // cut-offs, using the same nested background as the retrace.
-        std::vector<Atom> moleculeCopy(moleculeAtoms.begin(), moleculeAtoms.end());
-        std::optional<RunningEnergy> correctionOld =
-            CBMC::computeDualCutOffCorrection(retraceContext, component, moleculeCopy);
-        if (!correctionOld.has_value())
-        {
-          return std::nullopt;
-        }
-
-        retraceData.energies += correctionOld.value();
-        retraceData.RosenbluthWeight *= std::exp(-system.beta * correctionOld->potentialEnergy());
-      }
     }
 
-    result.RosenbluthWeight *= retraceData.RosenbluthWeight;
+    result.logRosenbluthWeight += retraceData.logRosenbluthWeight;
     result.energies += retraceData.energies;
     result.molecules.push_back(std::move(retraceData));
   }
 
   // A vanishing retrace weight means the current configuration itself is in (near-)overlap: the
-  // acceptance ratio would divide by zero and force-accept a move whose retrace energy does not
-  // describe the actual state (overlapping trials are discarded), corrupting the running energies.
-  // Reject instead, mirroring the minimumRosenbluthFactor guard of the insertion paths.
-  if (!(result.RosenbluthWeight >= system.forceField.minimumRosenbluthFactor))
+  // acceptance ratio would force-accept a move whose retrace energy does not describe the actual
+  // state (overlapping trials are discarded), corrupting the running energies. Reject instead.
+  // The test uses the exact log-weight (an overlap drives it to -inf/NaN); the raw product
+  // legitimately underflows to zero for long chains, so it cannot be thresholded directly.
+  if (!isFiniteNumber(result.logRosenbluthWeight))
   {
     return std::nullopt;
   }
@@ -446,13 +396,15 @@ void setReactionFractionalScaling(System& system, Reaction& reaction, double lam
   {
     for (const std::size_t moleculeId : reaction.reactantFractionalMoleculeIds[componentId])
     {
-      applyLinearReactionScaling(system.spanOfMolecule(componentId, moleculeId), true, lambda,
-                                 reaction.dUdlambdaGroup(true));
+      std::span<Atom> molecule = system.spanOfMolecule(componentId, moleculeId);
+      applyLinearReactionScaling(molecule, true, lambda, reaction.dUdlambdaGroup(true));
+      system.cellListAtomsMoved(molecule);
     }
     for (const std::size_t moleculeId : reaction.productFractionalMoleculeIds[componentId])
     {
-      applyLinearReactionScaling(system.spanOfMolecule(componentId, moleculeId), false, lambda,
-                                 reaction.dUdlambdaGroup(false));
+      std::span<Atom> molecule = system.spanOfMolecule(componentId, moleculeId);
+      applyLinearReactionScaling(molecule, false, lambda, reaction.dUdlambdaGroup(false));
+      system.cellListAtomsMoved(molecule);
     }
   }
 }
@@ -541,7 +493,7 @@ void setReactionFractionalScaling(System& system, Reaction& reaction, double lam
   }
 
   std::optional<RunningEnergy> frameworkDifference = Interactions::computeFrameworkMoleculeEnergyDifference(
-      system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
+      system.forceField, system.simulationBox, system.interpolationGrids, system.framework, system.frameworkCellList(),
       system.spanOfFrameworkAtoms(), newAtoms, oldAtoms);
   if (!frameworkDifference)
   {
@@ -556,21 +508,31 @@ void setReactionFractionalScaling(System& system, Reaction& reaction, double lam
     return std::nullopt;
   }
   energyDifference += moleculeDifference.value();
-  energyDifference += Interactions::computeInterMolecularEnergy(system.forceField, system.simulationBox, newAtoms) -
+  // the pairs inside the group, new against new and old against old: the difference kernel sees only the pairs
+  // with the background, and an overlap between two molecules of the trial group (two randomly placed molecules
+  // of a conventional insertion, or two ghosts that drifted onto each other and are coupled) refuses the move
+  // like an overlap with the background
+  std::optional<RunningEnergy> newGroupEnergy =
+      Interactions::computeInterMolecularEnergyWithOverlapCheck(system.forceField, system.simulationBox, newAtoms);
+  if (!newGroupEnergy)
+  {
+    return std::nullopt;
+  }
+  energyDifference += newGroupEnergy.value() -
                       Interactions::computeInterMolecularEnergy(system.forceField, system.simulationBox, oldAtoms);
 
   if (includeEwaldCorrections)
   {
     RunningEnergy ewaldDifference = Interactions::energyDifferenceEwaldFourier(
         system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-        system.simulationBox, newAtoms, oldAtoms, system.netCharge);
+        system.simulationBox, system.components, newAtoms, oldAtoms, system.ewaldMoveNetCharge(),
+        system.ewaldMoveChargeDerivative(oldAtoms));
     energyDifference += ewaldDifference;
   }
 
   if (includeTailCorrections)
   {
-    energyDifference += Interactions::computeInterMolecularTailEnergyDifference(system.forceField, system.simulationBox,
-                                                                                background, newAtoms, oldAtoms) +
+    energyDifference += computeAggregatedTailEnergyDifference(system, oldGlobalMoleculeIds, newAtoms, oldAtoms) +
                         Interactions::computeFrameworkMoleculeTailEnergyDifference(
                             system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), newAtoms, oldAtoms);
   }
@@ -588,18 +550,7 @@ void setReactionFractionalScaling(System& system, Reaction& reaction, double lam
     oldGlobalMoleculeIds.insert(static_cast<std::size_t>(atom.moleculeId));
   }
 
-  std::vector<Atom> background;
-  background.reserve(system.spanOfMoleculeAtoms().size());
-  for (const Atom& atom : system.spanOfMoleculeAtoms())
-  {
-    if (!oldGlobalMoleculeIds.contains(static_cast<std::size_t>(atom.moleculeId)))
-    {
-      background.push_back(atom);
-    }
-  }
-
-  return Interactions::computeInterMolecularTailEnergyDifference(system.forceField, system.simulationBox, background,
-                                                                 newAtoms, oldAtoms) +
+  return computeAggregatedTailEnergyDifference(system, oldGlobalMoleculeIds, newAtoms, oldAtoms) +
          Interactions::computeFrameworkMoleculeTailEnergyDifference(system.forceField, system.simulationBox,
                                                                     system.spanOfFrameworkAtoms(), newAtoms, oldAtoms);
 }
@@ -618,25 +569,15 @@ void deleteSelectedMolecules(System& system,
                       return a.second > b.second;
                     });
 
+  // deleteMolecule erases the slot in place (atoms, dynamics, electric field, molecule data, cross-link table);
+  // deleting in descending order per component keeps the remaining indices of that component valid.
   for (const auto& [componentId, moleculeId] : sorted)
   {
-    // swap the doomed molecule to the last slot of its component so that deleteMolecule pops the tail
-    const std::size_t lastIntegerIndex = system.numberOfMoleculesPerComponent[componentId] - 1;
-    if (moleculeId != lastIntegerIndex)
-    {
-      std::span<Atom> moleculeA = system.spanOfMolecule(componentId, moleculeId);
-      std::span<Atom> moleculeB = system.spanOfMolecule(componentId, lastIntegerIndex);
-      std::swap_ranges(moleculeA.begin(), moleculeA.end(), moleculeB.begin());
-      std::swap(system.moleculeData[system.moleculeIndexOfComponent(componentId, moleculeId)],
-                system.moleculeData[system.moleculeIndexOfComponent(componentId, lastIntegerIndex)]);
-    }
-
-    std::span<Atom> molecule = system.spanOfMolecule(componentId, lastIntegerIndex);
-    system.deleteMolecule(componentId, lastIntegerIndex, molecule);
+    system.deleteMolecule(componentId, moleculeId, system.spanOfMolecule(componentId, moleculeId));
   }
 }
 
-void insertGrownMolecules(System& system, std::span<const ChainGrowData> growData,
+void insertGrownMolecules(System& system, std::span<const CBMC::GrowResult> growData,
                           std::span<const std::size_t> productStoichiometry) noexcept
 {
   std::size_t growIndex = 0;
@@ -644,7 +585,7 @@ void insertGrownMolecules(System& system, std::span<const ChainGrowData> growDat
   {
     for (std::size_t n = 0; n < productStoichiometry[componentId]; ++n)
     {
-      const ChainGrowData& data = growData[growIndex++];
+      const CBMC::GrowResult& data = growData[growIndex++];
       std::vector<Atom> acceptedAtoms(data.atoms.begin(), data.atoms.end());
       for (Atom& atom : acceptedAtoms)
       {
@@ -676,8 +617,9 @@ void setSerialReactionFractionalScaling(System& system, Reaction& reaction, doub
     for (const std::size_t moleculeId : activeIds[componentId])
     {
       // serial mode: both sides share one dU/dlambda group (only one side is fractional at a time)
-      applySerialFractionalScaling(system.spanOfMolecule(componentId, moleculeId), lambda,
-                                   reaction.lambda.dUdlambdaGroupId);
+      std::span<Atom> molecule = system.spanOfMolecule(componentId, moleculeId);
+      applySerialFractionalScaling(molecule, lambda, reaction.lambda.dUdlambdaGroupId);
+      system.cellListAtomsMoved(molecule);
     }
   }
 }
@@ -745,7 +687,7 @@ void deleteReactionSideFractionalMolecules(System& system, Reaction& reaction, b
   system.syncReactionFractionalMoleculeIndices();
 }
 
-void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std::span<const ChainGrowData> growData,
+void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std::span<const CBMC::GrowResult> growData,
                                          std::span<const std::size_t> stoichiometry, double lambda,
                                          std::vector<std::vector<std::size_t>>& targetIds) noexcept
 {
@@ -759,7 +701,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   {
     for (std::size_t n = 0; n < stoichiometry[componentId]; ++n)
     {
-      const ChainGrowData& data = growData[growIndex++];
+      const CBMC::GrowResult& data = growData[growIndex++];
       const std::size_t moleculeIndex = system.serialReactionFractionalMoleculeIndex(reaction.id, componentId, n);
       system.insertSerialReactionFractionalMolecule(componentId, moleculeIndex, data.molecule, data.atoms, lambda,
                                                     reaction.lambda.dUdlambdaGroupId);
@@ -798,10 +740,18 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
 
 [[nodiscard]] double serialBiasFactor(const PropertyLambdaProbabilityHistogram& histogram, double lambda) noexcept
 {
-  const std::size_t bin =
-      std::min(static_cast<std::size_t>(static_cast<double>(histogram.numberOfSamplePoints) * lambda),
-               histogram.numberOfSamplePoints > 0 ? histogram.numberOfSamplePoints - 1 : 0uz);
-  return histogram.biasFactor[bin];
+  return histogram.biasFactor[histogram.binOfLambda(lambda)];
+}
+
+// The lambda step of a Rx/CFC move in grid points of the bias histogram (the lambda of the fractional molecules is
+// always that of a bin): 'maximumChange' is the maximum change of lambda, as for the other CFCMC moves.
+[[nodiscard]] int reactionLambdaStepInBins(RandomNumber& random, const PropertyLambdaProbabilityHistogram& histogram,
+                                           double maximumChange) noexcept
+{
+  // at most one period of the grid (its number of points), so that a step crosses at most one end of the path
+  const int numberOfBins = static_cast<int>(histogram.numberOfSamplePoints);
+  const int step = histogram.selectNewBin(random, maximumChange) - static_cast<int>(histogram.currentBin);
+  return std::clamp(step, -numberOfBins, numberOfBins);
 }
 
 // sum of intramolecular energies, one molecule per distinct moleculeId in 'atoms'
@@ -811,9 +761,24 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   for (const std::vector<Atom>& molecule : splitAtomsByMoleculeId(atoms))
   {
     const std::size_t componentId = static_cast<std::size_t>(molecule.front().componentId);
-    internal += system.components[componentId].intraMolecularPotentials.computeInternalEnergies(molecule);
+    internal += system.components[componentId].intraMolecularPotentials.computeInternalEnergies(system.forceField, system.simulationBox, molecule);
   }
   return internal;
+}
+
+// The intramolecular Coulomb energy of the molecules in 'atoms' at their own Coulomb scaling minus that at full
+// coupling (see 'System::intraCoulombScalingEnergy'), one molecule per distinct moleculeId. A non-CBMC move
+// places conformations drawn at full coupling as fractional molecules at s(lambda): the change of their Ewald
+// compensation kernel -s^2 C q_A q_B erf(alpha r)/r with the scaling is not part of the generation probability
+// and belongs in the acceptance, where it cancels the molecule's own share of the Fourier difference.
+[[nodiscard]] double intraCoulombScalingFromAtomGroups(const System& system, std::span<const Atom> atoms)
+{
+  double energy = 0.0;
+  for (const std::vector<Atom>& molecule : splitAtomsByMoleculeId(atoms))
+  {
+    energy += system.intraCoulombScalingEnergy(molecule);
+  }
+  return energy;
 }
 
 // Monolithic serial Rx/CFC move (Rosch and Maginn): one function containing the three sub-moves.
@@ -821,7 +786,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
 // (used by the tests to exercise a specific sub-move deterministically).
 [[nodiscard]] std::optional<RunningEnergy> serialReactionMove(RandomNumber& random, System& system, Reaction& reaction,
                                                               Move::Types move, bool useCBMC,
-                                                              std::optional<SerialMoveKind> forcedKind) noexcept
+                                                              std::optional<SerialMoveKind> forcedKind)
 {
   // the active fractional side must have molecules to operate on
   const std::vector<std::size_t>& activeStoichiometry =
@@ -857,22 +822,21 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   {
     PropertyLambdaProbabilityHistogram& lambdaHistogram = activeSerialLambdaHistogram(reaction);
     const double lambdaOld = reaction.currentLambda;
-    const std::size_t oldBin =
-        std::min(static_cast<std::size_t>(static_cast<double>(lambdaHistogram.numberOfSamplePoints) * lambdaOld),
-                 lambdaHistogram.numberOfSamplePoints > 0 ? lambdaHistogram.numberOfSamplePoints - 1 : 0uz);
+    const std::size_t oldBin = lambdaHistogram.binOfLambda(lambdaOld);
     const double biasOld = lambdaHistogram.biasFactor[oldBin];
 
     const double maximumChange =
         reaction.fractionalSideIsReactants ? reaction.maximumLambdaChange : reaction.maximumLambdaChangeProducts;
-    const double lambdaNew = lambdaOld + (2.0 * random.uniform() - 1.0) * maximumChange;
-    if (lambdaNew < 0.0 || lambdaNew > 1.0)
+    // the step along the lambda grid; the serial move does not cross the ends of the path here
+    const int newBinSigned =
+        static_cast<int>(oldBin) + reactionLambdaStepInBins(random, lambdaHistogram, maximumChange);
+    if (newBinSigned < 0 || newBinSigned >= static_cast<int>(lambdaHistogram.numberOfSamplePoints))
     {
       return std::nullopt;
     }
 
-    const std::size_t newBin =
-        std::min(static_cast<std::size_t>(static_cast<double>(lambdaHistogram.numberOfSamplePoints) * lambdaNew),
-                 lambdaHistogram.numberOfSamplePoints > 0 ? lambdaHistogram.numberOfSamplePoints - 1 : 0uz);
+    const std::size_t newBin = static_cast<std::size_t>(newBinSigned);
+    const double lambdaNew = static_cast<double>(newBin) * lambdaHistogram.delta;
     const double biasNew = lambdaHistogram.biasFactor[newBin];
 
     // energy difference of rescaling the active fractional molecules to the new lambda
@@ -882,6 +846,11 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     {
       std::vector<Atom> newAtoms = oldAtoms;
       applySerialFractionalScaling(newAtoms, lambdaNew, reaction.lambda.dUdlambdaGroupId);
+
+      if (anyInsideBlockedPockets(system, newAtoms))
+      {
+        return std::nullopt;
+      }
 
       const bool useChargedEwald = system.forceField.useCharge;
       scalingDifference = computeGroupSwapEnergyDifference(system, newAtoms, oldAtoms, true, !useChargedEwald);
@@ -893,18 +862,27 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       {
         scalingDifference = scalingDifference.value() + computeChargedGroupEwaldDifference(system, newAtoms, oldAtoms);
       }
+      // the fractional molecules are rescaled in place: their intramolecular Coulomb kernels change with the
+      // Fourier term (the other sub-moves add the full internal-energy difference of the molecules they change)
+      if (scalingDifference)
+        scalingDifference = scalingDifference.value() + system.intraCoulombRescaleDifference(newAtoms, oldAtoms);
     }
 
     const double acceptanceProbability =
-        std::exp(-system.beta * scalingDifference->potentialEnergy() + biasNew - biasOld);
+        MC_Moves::boundedExp(-system.beta * scalingDifference->potentialEnergy() + biasNew - biasOld);
+
+    // the trial configuration has been constructed; counted before the Metropolis test
+    system.mc_moves_statistics.addConstructed(move);
+
     if (random.uniform() >= acceptanceProbability)
     {
       return std::nullopt;
     }
 
-    system.mc_moves_statistics.addConstructed(move);
     system.mc_moves_statistics.addAccepted(move);
     setSerialReactionFractionalScaling(system, reaction, lambdaNew);
+    // the effective (scaling-weighted) pseudo-atom counts used by the tail corrections follow the new lambda
+    system.computeTailCorrectionCounts();
     reaction.currentLambda = lambdaNew;
     lambdaHistogram.setCurrentBin(newBin);
     acceptChargedEwaldMove(system);
@@ -964,7 +942,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     }
 
     std::vector<Atom> newAtoms;
-    for (const ChainGrowData& data : growData->molecules)
+    for (const CBMC::GrowResult& data : growData->molecules)
     {
       newAtoms.insert(newAtoms.end(), data.atoms.begin(), data.atoms.end());
     }
@@ -973,6 +951,12 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     RunningEnergy tailDifference{};
     RunningEnergy fourierDifference{};
     RunningEnergy energyDifference{};
+    // Non-CBMC path: the conformations of the new molecules are drawn from the ideal-gas Boltzmann
+    // distribution exp(-beta U_intra) (and the removed ones were generated the same way), so the
+    // intra-molecular energy difference cancels against the generation probabilities and must not
+    // enter the acceptance rule. It does enter the returned energy difference, which updates the
+    // running energies (same convention as the conventional swap/CFCMC moves).
+    RunningEnergy internalDifference{};
     if (useCBMC)
     {
       tailDifference = computeGroupSwapTailEnergyDifference(system, newAtoms, oldAtoms);
@@ -991,9 +975,9 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       {
         return std::nullopt;
       }
-      energyDifference = completeDifference.value() +
-                         (internalEnergyFromAtomGroups(system, newAtoms) -
-                          internalEnergyFromAtomGroups(system, oldAtoms));
+      internalDifference =
+          internalEnergyFromAtomGroups(system, newAtoms) - internalEnergyFromAtomGroups(system, oldAtoms);
+      energyDifference = completeDifference.value() + internalDifference;
       if (useChargedEwald)
       {
         energyDifference += computeChargedGroupEwaldDifference(system, newAtoms, oldAtoms);
@@ -1025,29 +1009,41 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     double acceptanceProbability;
     if (useCBMC)
     {
-      const double correctionFactor =
-          std::exp(-system.beta * (fourierDifference.potentialEnergy() + tailDifference.potentialEnergy()));
+      // Ewald and tail energy differences in log space (the Boltzmann factor overflows or underflows on its
+      // own for charged molecules)
+      const double logCorrectionFactor =
+          -system.beta * (fourierDifference.potentialEnergy() + tailDifference.potentialEnergy());
       // grow and retrace referenced to the ideal-gas Rosenbluth weights, so that the full ideal-gas
       // partition functions q_i can be used in the equilibrium term
       const std::vector<std::size_t>& oldStoichiometry =
           reactantsToProducts ? reaction.reactantStoichiometry : reaction.productStoichiometry;
       const double idealGasNew = idealGasRosenbluthWeightProduct(system, newStoichiometry);
       const double idealGasOld = idealGasRosenbluthWeightProduct(system, oldStoichiometry);
+      // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero).
       acceptanceProbability =
-          ((growData->RosenbluthWeight / idealGasNew) / (retraceData->RosenbluthWeight / idealGasOld)) *
-          correctionFactor * std::exp(equilibriumTerm + biasNew - biasOld);
+          MC_Moves::boundedExp(growData->logRosenbluthWeight - std::log(idealGasNew) - retraceData->logRosenbluthWeight +
+                   std::log(idealGasOld) + logCorrectionFactor + equilibriumTerm + biasNew - biasOld);
     }
     else
     {
+      // the conformations were drawn at full coupling and are fractional molecules at lambda: the change of
+      // their intramolecular Coulomb kernel with the scaling stays in the acceptance
+      const double intraCoulombScaling =
+          intraCoulombScalingFromAtomGroups(system, newAtoms) - intraCoulombScalingFromAtomGroups(system, oldAtoms);
       acceptanceProbability =
-          std::exp(-system.beta * energyDifference.potentialEnergy() + equilibriumTerm + biasNew - biasOld);
+          MC_Moves::boundedExp(-system.beta * (energyDifference.potentialEnergy() - internalDifference.potentialEnergy() +
+                                   intraCoulombScaling) +
+                   equilibriumTerm + biasNew - biasOld);
     }
+
+    // the trial configuration has been constructed; counted before the Metropolis test
+    system.mc_moves_statistics.addConstructed(move);
+
     if (random.uniform() >= acceptanceProbability)
     {
       return std::nullopt;
     }
 
-    system.mc_moves_statistics.addConstructed(move);
     system.mc_moves_statistics.addAccepted(move);
 
     deleteReactionSideFractionalMolecules(system, reaction, reaction.fractionalSideIsReactants);
@@ -1103,6 +1099,11 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   {
     atom.setScalingToInteger();
   }
+  // the promoted molecules take the full pocket radius (the demoted ones only shrink theirs)
+  if (anyInsideBlockedPockets(system, newIntegerAtoms))
+  {
+    return std::nullopt;
+  }
   std::vector<Atom> newFractionalAtoms = oldIntegerAtoms;
   applySerialFractionalScaling(newFractionalAtoms, reaction.currentLambda, reaction.lambda.dUdlambdaGroupId);
 
@@ -1149,63 +1150,70 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   const double biasNew = serialBiasFactor(inactiveSerialLambdaHistogram(reaction), reaction.currentLambda);
 
   const double acceptanceProbability =
-      std::exp(factorialTerm + biasNew - biasOld) * std::exp(-system.beta * energyDifference.potentialEnergy());
+      MC_Moves::boundedExp(factorialTerm + biasNew - biasOld - system.beta * energyDifference.potentialEnergy());
+
+  // the trial configuration has been constructed; counted before the Metropolis test
+  system.mc_moves_statistics.addConstructed(move);
+
   if (random.uniform() >= acceptanceProbability)
   {
     return std::nullopt;
   }
 
-  system.mc_moves_statistics.addConstructed(move);
   system.mc_moves_statistics.addAccepted(move);
 
-  // capture the promoted (fractional -> whole) molecules before any bookkeeping changes the indices
-  struct TransformedMolecule
-  {
-    std::size_t componentId;
-    Molecule molecule;
-    std::vector<Atom> atoms;
-  };
-  std::vector<TransformedMolecule> promotedMolecules;
-  const std::vector<std::vector<std::size_t>>& activeIds =
+  // Nothing is created, destroyed or moved: every molecule keeps its atoms, dynamics, field and tags. The fractional
+  // molecules of the old side become whole molecules in place, each leaving its slot for the end of its component
+  // (descending slots per component, so that the remaining slots stay valid).
+  std::vector<std::vector<std::size_t>>& activeIds =
       fractionalsAreReactants ? reaction.reactantFractionalMoleculeIds : reaction.productFractionalMoleculeIds;
+  std::vector<std::size_t> promotedCount(system.components.size(), 0);
   for (std::size_t componentId = 0; componentId < activeIds.size(); ++componentId)
   {
-    for (const std::size_t moleculeId : activeIds[componentId])
+    std::vector<std::size_t> slots = activeIds[componentId];
+    std::ranges::sort(slots, std::ranges::greater());
+    for (const std::size_t moleculeId : slots)
     {
-      std::span<Atom> molecule = system.spanOfMolecule(componentId, moleculeId);
-      std::vector<Atom> atoms(molecule.begin(), molecule.end());
-      for (Atom& atom : atoms)
+      for (Atom& atom : system.spanOfMolecule(componentId, moleculeId))
       {
         atom.setScalingToInteger();
       }
-      promotedMolecules.push_back({componentId, *system.indexForMolecule(componentId, moleculeId), std::move(atoms)});
+      system.makeFractionalMoleculeWhole(componentId, moleculeId);
+      shiftStoredFractionalIds(system, componentId, moleculeId);
     }
+    promotedCount[componentId] = slots.size();
+    activeIds[componentId].clear();
   }
 
-  // capture the demoted (whole -> fractional) molecules, ordered by component to match the slot layout
-  std::vector<ChainGrowData> demotedMolecules;
-  for (const auto& [componentId, moleculeId] : selectedMolecules)
+  // the selected whole molecules sat above the slots their component lost
+  for (auto& [componentId, moleculeId] : selectedMolecules)
   {
-    std::span<Atom> molecule = system.spanOfMolecule(componentId, moleculeId);
-    demotedMolecules.emplace_back(*system.indexForMolecule(componentId, moleculeId),
-                                  std::vector<Atom>(molecule.begin(), molecule.end()), RunningEnergy{}, 1.0, 0.0);
+    moleculeId -= promotedCount[componentId];
   }
 
-  // remove the selected whole molecules and re-insert the promoted molecules as whole molecules
-  deleteSelectedMolecules(system, selectedMolecules);
-  for (TransformedMolecule& promotedMolecule : promotedMolecules)
-  {
-    system.insertMolecule(promotedMolecule.componentId, promotedMolecule.molecule, std::move(promotedMolecule.atoms));
-  }
-
-  // replace the fractional molecules of the old side by the demoted molecules on the new side
-  deleteReactionSideFractionalMolecules(system, reaction, fractionalsAreReactants);
-  // flip delta before inserting so that syncReactionFractionalMoleculeIndices assigns the ids of the new side
+  // The selected whole molecules become the fractional molecules of the new side in place, each moving from its
+  // position to a slot of that side (ascending positions per component, so that the remaining positions stay
+  // valid). Delta flips first, so that the slots are those of the new side.
   reaction.fractionalSideIsReactants = !reaction.fractionalSideIsReactants;
   std::vector<std::vector<std::size_t>>& targetIds =
       fractionalsAreReactants ? reaction.productFractionalMoleculeIds : reaction.reactantFractionalMoleculeIds;
-  insertSerialSideFractionalMolecules(system, reaction, demotedMolecules, demoteStoichiometry, reaction.currentLambda,
-                                      targetIds);
+  std::ranges::sort(selectedMolecules);
+  std::size_t selectedIndex = 0;
+  for (std::size_t componentId = 0; componentId < demoteStoichiometry.size(); ++componentId)
+  {
+    for (std::size_t n = 0; n < demoteStoichiometry[componentId]; ++n)
+    {
+      const std::size_t moleculeId = selectedMolecules[selectedIndex++].second;
+      const std::size_t slotIndex = system.serialReactionFractionalMoleculeIndex(reaction.id, componentId, n);
+      applySerialFractionalScaling(system.spanOfMolecule(componentId, moleculeId), reaction.currentLambda,
+                                   reaction.lambda.dUdlambdaGroupId);
+      system.makeWholeMoleculeFractional(componentId, moleculeId, slotIndex);
+      targetIds[componentId].push_back(slotIndex);
+    }
+  }
+  system.syncReactionFractionalMoleculeIndices();
+  // the scalings changed in place: the effective pseudo-atom counts and the net charge follow
+  system.computeTailCorrectionCounts();
   system.syncReactionLambdaBin(reaction);
   acceptChargedEwaldMove(system);
 
@@ -1289,6 +1297,11 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   {
     atom.setScalingToInteger();
   }
+  // the promoted molecules take the full pocket radius (the demoted ones only shrink theirs)
+  if (anyInsideBlockedPockets(system, promotedNewAtoms))
+  {
+    return std::nullopt;
+  }
   // forward demotes whole reactant molecules into reactant fractionals, backward demotes products
   std::vector<Atom> demotedNewAtoms = demotedOldAtoms;
   applyLinearReactionScaling(demotedNewAtoms, forward, lambdaNew, reaction.dUdlambdaGroup(forward));
@@ -1306,6 +1319,10 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   {
     return std::nullopt;
   }
+  // the promoted and the demoted molecules are rescaled in place: the Ewald compensation kernels of their
+  // intramolecular pairs follow the scaled Fourier term (their internal energies themselves are unscaled)
+  const RunningEnergy rescaleIntraCoulomb = system.intraCoulombRescaleDifference(rescaleNewAtoms, rescaleOldAtoms);
+  *rescaleDifference += rescaleIntraCoulomb;
 
   auto writeAtomsToSpans =
       [&system](const std::vector<std::pair<std::size_t, std::size_t>>& molecules, std::span<const Atom> source)
@@ -1324,6 +1341,19 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     writeAtomsToSpans(selectedMolecules, demotedOldAtoms);
   };
 
+  // The dU/dlambda-group charge of the atoms outside the move, for the Ewald difference below. It is the charge of
+  // the tagged atoms of the system less that of the atoms the move replaces, and is taken here, while the system
+  // still holds the old groups: after the write below the promoted molecules have lost their group and the
+  // demoted ones have gained theirs, and the difference taken then was off by the charge of both, which went
+  // into the running dU/dlambda of the net-charge term at every accepted boundary move that changed the net
+  // charge.
+  std::array<double, maximumNumberOfDUDlambdaGroups> externalChargeDerivative{};
+  {
+    std::vector<Atom> replacedAtoms = rescaleOldAtoms;
+    replacedAtoms.insert(replacedAtoms.end(), ghostOldAtoms.begin(), ghostOldAtoms.end());
+    externalChargeDerivative = system.ewaldMoveChargeDerivative(replacedAtoms);
+  }
+
   // apply the new scalings in memory so that the CBMC growth of the new ghost fractional molecules
   // sees the final configuration
   writeAtomsToSpans(promotedMoleculeIds, promotedNewAtoms);
@@ -1341,7 +1371,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   }
 
   std::vector<Atom> grownAtoms;
-  for (const ChainGrowData& data : growData->molecules)
+  for (const CBMC::GrowResult& data : growData->molecules)
   {
     grownAtoms.insert(grownAtoms.end(), data.atoms.begin(), data.atoms.end());
   }
@@ -1354,12 +1384,20 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   RunningEnergy tailDifference{};
   RunningEnergy fourierDifference{};
   RunningEnergy energyDifference{};
+  // Non-CBMC path: the grown ghost molecules are drawn from the ideal-gas Boltzmann distribution (and the
+  // deleted ones were generated the same way), so their intra-molecular energy difference cancels against the
+  // generation probabilities and is kept out of the acceptance rule; it only updates the running energies. The
+  // promoted and demoted molecules keep their internal energies (the scaling is of the external energies), but
+  // the Ewald compensation kernel of their intramolecular pairs follows the scaled Fourier term: that part
+  // stays in the acceptance.
+  RunningEnergy ghostInternalDifference{};
   if (useCBMC)
   {
     tailDifference = computeGroupSwapTailEnergyDifference(system, fullNewAtoms, fullOldAtoms);
     if (system.forceField.useCharge)
     {
-      fourierDifference = computeChargedGroupEwaldDifference(system, fullNewAtoms, fullOldAtoms);
+      fourierDifference =
+          computeChargedGroupEwaldDifference(system, fullNewAtoms, fullOldAtoms, externalChargeDerivative);
     }
     energyDifference =
         rescaleDifference.value() + (growData->energies - retraceData->energies) + tailDifference + fourierDifference;
@@ -1373,12 +1411,13 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
       restoreOldScalings();
       return std::nullopt;
     }
-    energyDifference = completeDifference.value() +
-                       (internalEnergyFromAtomGroups(system, fullNewAtoms) -
-                        internalEnergyFromAtomGroups(system, fullOldAtoms));
+    ghostInternalDifference =
+        internalEnergyFromAtomGroups(system, grownAtoms) - internalEnergyFromAtomGroups(system, ghostOldAtoms);
+    energyDifference = completeDifference.value() + ghostInternalDifference + rescaleIntraCoulomb;
     if (system.forceField.useCharge)
     {
-      energyDifference += computeChargedGroupEwaldDifference(system, fullNewAtoms, fullOldAtoms);
+      energyDifference +=
+          computeChargedGroupEwaldDifference(system, fullNewAtoms, fullOldAtoms, externalChargeDerivative);
     }
   }
 
@@ -1396,18 +1435,27 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     // partition functions q_i can be used in the acceptance rule
     const double idealGasGrow = idealGasRosenbluthWeightProduct(system, growStoichiometry);
     const double idealGasGhost = idealGasRosenbluthWeightProduct(system, demoteStoichiometry);
-    const double rosenbluthRatio =
-        (growData->RosenbluthWeight / idealGasGrow) / (retraceData->RosenbluthWeight / idealGasGhost);
+    // Rosenbluth weights through their exact logarithms (raw weights of long chains underflow to zero).
     acceptanceProbability =
-        rosenbluthRatio * std::exp(equilibriumTerm + biasNew - biasOld) *
-        std::exp(-system.beta * (rescaleDifference->potentialEnergy() + tailDifference.potentialEnergy() +
-                                 fourierDifference.potentialEnergy()));
+        MC_Moves::boundedExp(growData->logRosenbluthWeight - std::log(idealGasGrow) - retraceData->logRosenbluthWeight +
+                 std::log(idealGasGhost) + equilibriumTerm + biasNew - biasOld -
+                 system.beta * (rescaleDifference->potentialEnergy() + tailDifference.potentialEnergy() +
+                                fourierDifference.potentialEnergy()));
   }
   else
   {
+    // the ghost conformations were drawn at full coupling and are fractional molecules at their lambda: the
+    // change of their intramolecular Coulomb kernel with the scaling stays in the acceptance
+    const double ghostIntraCoulombScaling = intraCoulombScalingFromAtomGroups(system, grownAtoms) -
+                                            intraCoulombScalingFromAtomGroups(system, ghostOldAtoms);
     acceptanceProbability =
-        std::exp(equilibriumTerm + biasNew - biasOld - system.beta * energyDifference.potentialEnergy());
+        MC_Moves::boundedExp(equilibriumTerm + biasNew - biasOld -
+                 system.beta * (energyDifference.potentialEnergy() - ghostInternalDifference.potentialEnergy() +
+                                ghostIntraCoulombScaling));
   }
+
+  // the trial configuration has been constructed; counted before the Metropolis test
+  system.mc_moves_statistics.addConstructed(move);
 
   if (random.uniform() >= acceptanceProbability)
   {
@@ -1415,120 +1463,53 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
     return std::nullopt;
   }
 
-  system.mc_moves_statistics.addConstructed(move);
   system.mc_moves_statistics.addAccepted(move);
 
-  // capture the promoted (fractional -> whole) molecules before any bookkeeping changes the indices
-  struct TransformedMolecule
-  {
-    std::size_t componentId;
-    Molecule molecule;
-    std::vector<Atom> atoms;
-  };
-  std::vector<TransformedMolecule> promotedMolecules;
-  for (const auto& [componentId, moleculeId] : promotedMoleculeIds)
-  {
-    std::span<Atom> molecule = system.spanOfMolecule(componentId, moleculeId);
-    promotedMolecules.push_back({componentId, *system.indexForMolecule(componentId, moleculeId),
-                                 std::vector<Atom>(molecule.begin(), molecule.end())});
-  }
-
-  // capture the demoted (whole -> fractional) molecules, ordered by component to match the slot layout
-  std::vector<TransformedMolecule> demotedMolecules;
-  for (const auto& [componentId, moleculeId] : selectedMolecules)
-  {
-    std::span<Atom> molecule = system.spanOfMolecule(componentId, moleculeId);
-    demotedMolecules.push_back({componentId, *system.indexForMolecule(componentId, moleculeId),
-                                std::vector<Atom>(molecule.begin(), molecule.end())});
-  }
-
-  // remove the demoted whole molecules from the integer region
-  deleteSelectedMolecules(system, selectedMolecules);
-
-  // remove the fractional molecules of this reaction on both sides (descending ids per component)
-  {
-    std::vector<std::pair<std::size_t, std::size_t>> toDelete;
-    for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
-    {
-      for (const std::size_t moleculeId : reaction.reactantFractionalMoleculeIds[componentId])
-      {
-        toDelete.emplace_back(componentId, moleculeId);
-      }
-      for (const std::size_t moleculeId : reaction.productFractionalMoleculeIds[componentId])
-      {
-        toDelete.emplace_back(componentId, moleculeId);
-      }
-    }
-    std::ranges::sort(toDelete,
-                      [](const auto& a, const auto& b)
-                      {
-                        if (a.first != b.first)
-                        {
-                          return a.first < b.first;
-                        }
-                        return a.second > b.second;
-                      });
-    for (const auto& [componentId, moleculeId] : toDelete)
-    {
-      std::span<Atom> molecule = system.spanOfMolecule(componentId, moleculeId);
-      system.deleteFractionalMolecule(componentId, moleculeId, molecule);
-      shiftStoredFractionalIds(system, componentId, moleculeId);
-    }
-    for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
-    {
-      reaction.reactantFractionalMoleculeIds[componentId].clear();
-      reaction.productFractionalMoleculeIds[componentId].clear();
-    }
-  }
-
-  // insert the promoted molecules as whole molecules
-  for (TransformedMolecule& promoted : promotedMolecules)
-  {
-    system.insertMolecule(promoted.componentId, promoted.molecule, std::move(promoted.atoms));
-  }
-
-  // refill the fractional slots in ascending slot order: for a forward reaction the reactant slots
-  // receive the demoted whole molecules and the product slots the freshly grown molecules (backward:
-  // the mirror image)
-  std::size_t demotedIndex = 0;
+  // The promoted and the demoted molecules were transformed in place above and keep their atoms, dynamics, field
+  // and tags; only the ghost molecules leave and only the grown ones enter. The slots of the promoted side: the
+  // promoted molecule leaves its slot for the end of its component and the grown ghost molecule (in slot order)
+  // takes the slot, through an insertion and an exchange of the two.
+  const double grownLambda = forward ? lambdaNew : (1.0 - lambdaNew);
   std::size_t grownIndex = 0;
-  for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
+  for (const auto& [componentId, slotIndex] : promotedMoleculeIds)
   {
-    for (std::size_t k = 0; k < reaction.reactantStoichiometry[componentId]; ++k)
+    const CBMC::GrowResult& grown = growData->molecules[grownIndex++];
+    std::vector<Atom> slotAtoms(grown.atoms.begin(), grown.atoms.end());
+    for (Atom& atom : slotAtoms)
     {
-      const std::size_t slotIndex = system.parallelReactionFractionalMoleculeIndex(reaction.id, componentId, false, k);
-      if (forward)
-      {
-        TransformedMolecule& demoted = demotedMolecules[demotedIndex++];
-        system.insertReactionFractionalMolecule(componentId, slotIndex, demoted.molecule, std::move(demoted.atoms),
-                                                true, lambdaNew, reaction.dUdlambdaGroup(true));
-      }
-      else
-      {
-        const ChainGrowData& grown = growData->molecules[grownIndex++];
-        system.insertReactionFractionalMolecule(componentId, slotIndex, grown.molecule, grown.atoms, true, lambdaNew,
-                                                reaction.dUdlambdaGroup(true));
-      }
+      atom.setScalingToFractional(grownLambda, reaction.dUdlambdaGroup(!forward));
     }
-    for (std::size_t k = 0; k < reaction.productStoichiometry[componentId]; ++k)
-    {
-      const std::size_t slotIndex = system.parallelReactionFractionalMoleculeIndex(reaction.id, componentId, true, k);
-      if (forward)
-      {
-        const ChainGrowData& grown = growData->molecules[grownIndex++];
-        system.insertReactionFractionalMolecule(componentId, slotIndex, grown.molecule, grown.atoms, false, lambdaNew,
-                                                reaction.dUdlambdaGroup(false));
-      }
-      else
-      {
-        TransformedMolecule& demoted = demotedMolecules[demotedIndex++];
-        system.insertReactionFractionalMolecule(componentId, slotIndex, demoted.molecule, std::move(demoted.atoms),
-                                                false, lambdaNew, reaction.dUdlambdaGroup(false));
-      }
-    }
+    system.insertMolecule(componentId, grown.molecule, std::move(slotAtoms));
+    system.swapMolecules(componentId, slotIndex, system.numberOfMoleculesPerComponent[componentId] - 1);
+  }
+
+  // The slots of the demoted side: the demoted molecule takes the slot of the ghost molecule (in slot order)
+  // and the ghost is deleted from the demoted molecule's position, through an exchange of the two and a deletion
+  // (descending positions per component, so that the remaining positions stay valid).
+  std::vector<std::tuple<std::size_t, std::size_t, std::size_t>> demotions;  // component, position, slot
+  for (std::size_t k = 0; k < selectedMolecules.size(); ++k)
+  {
+    demotions.emplace_back(selectedMolecules[k].first, selectedMolecules[k].second, ghostMolecules[k].second);
+  }
+  std::ranges::sort(demotions,
+                    [](const auto& a, const auto& b)
+                    {
+                      if (std::get<0>(a) != std::get<0>(b))
+                      {
+                        return std::get<0>(a) < std::get<0>(b);
+                      }
+                      return std::get<1>(a) > std::get<1>(b);
+                    });
+  for (const auto& [componentId, moleculeId, slotIndex] : demotions)
+  {
+    system.swapMolecules(componentId, moleculeId, slotIndex);
+    system.deleteMolecule(componentId, moleculeId, system.spanOfMolecule(componentId, moleculeId));
   }
 
   system.syncReactionFractionalMoleculeIndices();
+  // The in-place rescaling above changed the scalings of molecules that were still counted with their old
+  // scaling; rebuild the effective pseudo-atom counts of the tail corrections from the final configuration.
+  system.computeTailCorrectionCounts();
   reaction.currentLambda = lambdaNew;
   system.syncReactionLambdaBin(reaction);
   acceptChargedEwaldMove(system);
@@ -1537,7 +1518,7 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
 }
 
 [[nodiscard]] std::optional<RunningEnergy> parallelReactionMove(RandomNumber& random, System& system,
-                                                                Move::Types move, bool useCBMC) noexcept
+                                                                Move::Types move, bool useCBMC)
 {
   if (system.reactions.list.empty())
   {
@@ -1564,17 +1545,30 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
   Reaction& reaction = *parallelReactions[random.uniform_integer(0, parallelReactions.size() - 1)];
 
   const double lambdaOld = reaction.currentLambda;
-  double lambdaNew = lambdaOld + (2.0 * random.uniform() - 1.0) * reaction.maximumLambdaChange;
+  // the step along the lambda grid of the bias histogram
+  const int numberOfBins = static_cast<int>(reaction.lambda.numberOfSamplePoints);
+  const int newBinSigned = static_cast<int>(reaction.lambda.binOfLambda(lambdaOld)) +
+                           reactionLambdaStepInBins(random, reaction.lambda, reaction.maximumLambdaChange);
 
-  // boundary crossing: attempt a chemical reaction with the wrapped lambda (Rosch and Maginn)
-  if (lambdaNew > 1.0)
+  // boundary crossing: attempt a chemical reaction with the wrapped lambda (Rosch and Maginn). The grid has
+  // 'numberOfBins' live states per reaction count, the bins 0 and numberOfBins - 1 both among them, so the bin
+  // wraps by the number of bins (as in the CFCMC swap moves) and not by the lambda period numberOfBins - 1:
+  // a step +d out of the last bin lands in bin d - 1, and the step -d from there crosses back into the last bin.
+  // Wrapped by numberOfBins - 1 the step back would end in bin 0 of the same reaction count, and the crossing
+  // had no reverse.
+  if (newBinSigned >= numberOfBins)
   {
-    return parallelReactionBoundaryMove(random, system, reaction, move, lambdaNew - 1.0, true, useCBMC);
+    return parallelReactionBoundaryMove(random, system, reaction, move,
+                                        static_cast<double>(newBinSigned - numberOfBins) * reaction.lambda.delta,
+                                        true, useCBMC);
   }
-  if (lambdaNew < 0.0)
+  if (newBinSigned < 0)
   {
-    return parallelReactionBoundaryMove(random, system, reaction, move, lambdaNew + 1.0, false, useCBMC);
+    return parallelReactionBoundaryMove(random, system, reaction, move,
+                                        static_cast<double>(newBinSigned + numberOfBins) * reaction.lambda.delta,
+                                        false, useCBMC);
   }
+  const double lambdaNew = static_cast<double>(newBinSigned) * reaction.lambda.delta;
 
   // lambda change within [0, 1] (Rosch and Maginn, eq. 26)
   const double biasOld = serialBiasFactor(reaction.lambda, lambdaOld);
@@ -1608,26 +1602,40 @@ void insertSerialSideFractionalMolecules(System& system, Reaction& reaction, std
 
     if (!oldAtoms.empty())
     {
+      // reactants and products are coupled in opposite directions: one side always grows its pocket radius
+      if (anyInsideBlockedPockets(system, newAtoms))
+      {
+        return std::nullopt;
+      }
+
       scalingDifference = computeGroupSwapEnergyDifference(system, newAtoms, oldAtoms, true, true);
       if (!scalingDifference)
       {
         return std::nullopt;
       }
+      // the fractional molecules are rescaled in place: their intramolecular Coulomb kernels change with the
+      // Fourier term
+      *scalingDifference += system.intraCoulombRescaleDifference(newAtoms, oldAtoms);
     }
   }
 
   const double acceptanceProbability =
-      std::exp(-system.beta * scalingDifference->potentialEnergy() + biasNew - biasOld);
+      MC_Moves::boundedExp(-system.beta * scalingDifference->potentialEnergy() + biasNew - biasOld);
+
+  // the trial configuration has been constructed; counted before the Metropolis test
+  system.mc_moves_statistics.addConstructed(move);
+
   if (random.uniform() >= acceptanceProbability)
   {
     return std::nullopt;
   }
 
-  system.mc_moves_statistics.addConstructed(move);
   system.mc_moves_statistics.addAccepted(move);
 
   Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
   setReactionFractionalScaling(system, reaction, lambdaNew);
+  // the effective (scaling-weighted) pseudo-atom counts used by the tail corrections follow the new lambda
+  system.computeTailCorrectionCounts();
   reaction.currentLambda = lambdaNew;
   system.syncReactionLambdaBin(reaction);
 

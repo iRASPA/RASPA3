@@ -26,15 +26,16 @@ import mc_moves;
 import mc_moves_cputime;
 import mc_moves_statistics;
 import json;
+import simulation_schedule;
 
 ThermodynamicIntegration::ThermodynamicIntegration(InputReader& reader) noexcept
     : random(reader.randomSeed),
       numberOfProductionCycles(reader.numberOfProductionCycles),
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
-      printEvery(reader.printEvery),
+      printEvery(std::max(1uz, reader.printEvery)),
       writeRestartEvery(reader.writeRestartEvery),
-      optimizeMCMovesEvery(reader.optimizeMCMovesEvery),
+      optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
       systems(std::move(reader.systems)),
       outputJsons(systems.size()),
       estimation(reader.numberOfBlocks, reader.numberOfProductionCycles)
@@ -56,9 +57,10 @@ void ThermodynamicIntegration::setup()
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
+    system.refusePolarizationWithMobileFramework("Thermodynamic integration");
 
     // every system carries its own fractional molecule, pinned at the fixed lambda
-    system.containsTheFractionalMolecule = true;
+    system.setContainsTheFractionalMolecules(true);
   }
 
   std::filesystem::create_directories("output");
@@ -128,13 +130,31 @@ void ThermodynamicIntegration::performCycle()
       [](const System& system) { return system.numberOfMolecules(); });
   totalNumberOfComponents = systems.front().numerOfAdsorbateComponents();
 
-  numberOfStepsPerCycle = std::max(totalNumberOfMolecules, 20uz) * totalNumberOfComponents;
+  // a step addresses the component of the two paired systems by one index: they must hold the same components
+  if (std::ranges::any_of(
+          systems, [&](const System& system) { return system.components.size() != systems.front().components.size(); }))
+  {
+    throw std::runtime_error(
+        "the systems of a Monte Carlo simulation must have the same components: a step pairs two systems and "
+        "addresses the component of both by one index\n");
+  }
+  numberOfStepsPerCycle = ProductionCycleLength::adaptive(totalNumberOfMolecules, totalNumberOfComponents);
+  if (simulationStage == SimulationStage::Production)
+  {
+    // A production cycle has a fixed number of steps: with a bath that exchanges molecules (a grand-canonical
+    // solvent or co-adsorbate) a length that follows the live molecule count samples the states of high N less
+    // often per step, and the cycle-sampled <dU/dlambda> is biased (see 'ProductionCycleLength').
+    if (!productionCycleLength.fixed) productionCycleLength.fix(totalNumberOfMolecules, totalNumberOfComponents);
+    numberOfStepsPerCycle = productionCycleLength.stepsPerCycle;
+  }
 
   for (std::size_t j = 0uz; j != numberOfStepsPerCycle; j++)
   {
     std::pair<std::size_t, std::size_t> selectedSystemPair = random.randomPairAdjacentIntegers(systems.size());
     System& selectedSystem = systems[selectedSystemPair.first];
     System& selectedSecondSystem = systems[selectedSystemPair.second];
+    // with a single system both references alias the same system: sample it once, not twice
+    const bool hasSecondSystem = &selectedSecondSystem != &selectedSystem;
 
     std::size_t selectedComponent = selectedSystem.randomComponent(random);
 
@@ -159,12 +179,16 @@ void ThermodynamicIntegration::performCycle()
         break;
     }
 
-    selectedSystem.components[selectedComponent].lambdaGC.sampleOccupancy(selectedSystem.containsTheFractionalMolecule);
-    selectedSecondSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
-        selectedSecondSystem.containsTheFractionalMolecule);
+    selectedSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
+        selectedSystem.gcFractionalMoleculeIsActive(selectedComponent));
     // pinned pair- and group-swap lambda histograms
     selectedSystem.pairSwapLambdaSampleOccupancy();
-    selectedSecondSystem.pairSwapLambdaSampleOccupancy();
+    if (hasSecondSystem)
+    {
+      selectedSecondSystem.components[selectedComponent].lambdaGC.sampleOccupancy(
+          selectedSecondSystem.gcFractionalMoleculeIsActive(selectedComponent));
+      selectedSecondSystem.pairSwapLambdaSampleOccupancy();
+    }
   }
 }
 
@@ -239,6 +263,7 @@ void ThermodynamicIntegration::equilibrate()
   std::chrono::steady_clock::time_point t1, t2;
 
   simulationStage = SimulationStage::Equilibration;
+  productionCycleLength.clear();
 
   for (System& system : systems)
   {
@@ -250,6 +275,14 @@ void ThermodynamicIntegration::equilibrate()
     t1 = std::chrono::steady_clock::now();
 
     performCycle();
+
+    // the molecule count of the second half of the equilibration sets the length of a production cycle
+    if (currentCycle >= numberOfEquilibrationCycles / 2uz)
+    {
+      productionCycleLength.sample(std::transform_reduce(
+          systems.begin(), systems.end(), 0uz, std::plus<>{},
+          [](const System& system) { return system.numberOfMolecules(); }));
+    }
 
     if (currentCycle % printEvery == 0uz)
     {
@@ -316,6 +349,12 @@ void ThermodynamicIntegration::production()
     system.pairSwapLambdaClearBookkeeping();
   }
 
+  // the number of steps of a production cycle is fixed here (see 'ProductionCycleLength')
+  productionCycleLength.fix(
+      std::transform_reduce(systems.begin(), systems.end(), 0uz, std::plus<>{},
+                            [](const System& system) { return system.numberOfMolecules(); }),
+      systems.front().numerOfAdsorbateComponents());
+
   numberOfSteps = 0uz;
   for (currentCycle = 0uz; currentCycle != numberOfProductionCycles; ++currentCycle)
   {
@@ -327,19 +366,30 @@ void ThermodynamicIntegration::production()
 
     for (std::size_t system_id{0}; System& system : systems)
     {
-      system.sampleProperties(system_id, estimation.currentBin, currentCycle);
+      // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
+      // the pressure averages, and computed after it the first cycle sampled no virial and the others an earlier one
+      std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
+      std::chrono::steady_clock::duration freshPressureTime{};
+      if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
+      {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        freshPressure = system.computeMolecularPressure();
+        system.currentEnergyStatus = freshPressure->first;
+        system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
+        freshPressureTime = std::chrono::steady_clock::now() - start;
+      }
+      // (the pressure is sampled in the cycles its tensor was computed for)
+      system.sampleProperties(system_id, estimation.currentBin, currentCycle, false, freshPressure.has_value());
 
       if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
       {
-        std::chrono::steady_clock::time_point time1 = std::chrono::steady_clock::now();
-        std::pair<EnergyStatus, double3x3> molecularPressure = system.computeMolecularPressure();
-        system.currentEnergyStatus = molecularPressure.first;
-        system.currentExcessPressureTensor = molecularPressure.second / system.simulationBox.volume;
-        std::chrono::steady_clock::time_point time2 = std::chrono::steady_clock::now();
+        const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
 
-        system.mc_moves_cputime.energyPressureComputation += (time2 - time1);
+        system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
         system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
       }
+
+      system.writeSampledPropertiesMC(system_id, currentCycle);
 
       ++system_id;
     }
@@ -353,7 +403,9 @@ void ThermodynamicIntegration::production()
 
         std::ostream stream(streams[system_id].rdbuf());
         std::string status_line{std::format("Current cycle: {} out of {}\n", currentCycle, numberOfProductionCycles)};
-        std::print(stream, "{}", system.writeProductionStatusReportMC(status_line));
+        std::print(
+            stream, "{}",
+            system.writeProductionStatusReportMC(status_line, std::make_pair(currentCycle, numberOfProductionCycles)));
         std::flush(stream);
 
         ++system_id;
@@ -391,14 +443,16 @@ void ThermodynamicIntegration::production()
     std::ostream stream(streams[system_id].rdbuf());
 
     std::print(stream, "\n");
-    std::print(stream, "===============================================================================\n");
+    std::print(stream, "========================================================================================================================\n");
     std::print(stream, "                             Simulation finished!\n");
-    std::print(stream, "===============================================================================\n");
+    std::print(stream, "========================================================================================================================\n");
     std::print(stream, "\n");
 
     std::string status_line{std::format("Final state after {} cycles\n", numberOfProductionCycles)};
     std::print(stream, "{}", system.writeProductionStatusReportMC(status_line));
     std::flush(stream);
+
+    system.writeSampledPropertiesMC(system_id, numberOfProductionCycles);
 
     ++system_id;
   }
@@ -429,19 +483,19 @@ void ThermodynamicIntegration::output()
     std::print(stream, "\n\n");
 
     std::print(stream, "Monte-Carlo moves statistics\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", system.writeMCMoveStatistics());
 
     std::print(stream, "Production run counting of the MC moves summed over systems and components\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", countTotal.writeMCMoveStatistics(numberOfSteps));
 
     std::print(stream, "\n\n");
 
     std::print(stream, "Production run CPU timings of the MC moves\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
 
     for (std::size_t componentId{0}; const Component& component : system.components)
     {
@@ -452,7 +506,7 @@ void ThermodynamicIntegration::output()
     std::print(stream, "{}", system.mc_moves_cputime.writeMCMoveCPUTimeStatistics());
 
     std::print(stream, "Production run CPU timings of the MC moves summed over systems and components\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", total.writeMCMoveCPUTimeStatistics(totalProductionSimulationTime));
     std::print(stream, "Initalization simulation time:  {:14f} [s]\n", totalInitializationSimulationTime.count());
@@ -463,7 +517,7 @@ void ThermodynamicIntegration::output()
 
     std::print(stream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
-                                                              system.components, system.useMBX));
+                                                              system.components, system.usesMBX()));
 
     if (!(system.framework.has_value() && system.framework->rigid))
     {
@@ -498,6 +552,9 @@ void ThermodynamicIntegration::output()
     outputJsons[system_id]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
     outputJsons[system_id]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+    outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
+        system.components, system.frameworkMass(),
+        system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
     outputJsons[system_id]["properties"]["thermodynamicIntegration"] = jsonThermodynamicIntegrationPoint(system);
 
     for (const Component& component : system.components)
@@ -518,7 +575,7 @@ std::string ThermodynamicIntegration::writeThermodynamicIntegrationPoint(const S
   std::ostringstream stream;
 
   std::print(stream, "Thermodynamic integration at fixed lambda\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
 
   for (std::size_t componentId{0}; const Component& component : system.components)
   {
@@ -538,7 +595,7 @@ std::string ThermodynamicIntegration::writeThermodynamicIntegrationPoint(const S
         std::print(stream, "        Block[ {:2d}] <dU/dlambda>: {: .6e} [K]\n", blockIndex,
                    Units::EnergyToKelvin * lambda.averagedDUdlambda(blockIndex)[binIndex]);
       }
-      std::print(stream, "    ---------------------------------------------------------------------------\n");
+      std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
       std::print(stream, "    <dU/dlambda>: {: .6e} +/- {: .6e} [K]\n",
                  Units::EnergyToKelvin * dudlambda.first[binIndex], Units::EnergyToKelvin * dudlambda.second[binIndex]);
       std::print(stream, "    <dU/dlambda>: {: .6e} +/- {: .6e} [kJ/mol]\n",

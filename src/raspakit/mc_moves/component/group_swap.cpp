@@ -10,8 +10,6 @@ import molecule;
 import atom;
 import simulationbox;
 import cbmc;
-import cbmc_chain_data;
-import cbmc_interactions;
 import randomnumbers;
 import system;
 import energy_status;
@@ -24,6 +22,8 @@ import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
 import mc_moves_move_types;
+import mc_moves_cputime;
+import mc_moves_acceptance;
 
 // Group insertion/deletion move for overall-neutral groups of charged molecules (a generalization
 // of the Orkoulas-Panagiotopoulos ion-pair swap to an arbitrary number of satellite molecules).
@@ -97,7 +97,9 @@ static bool validGroupDefinition(const System& system, const Component& centralC
   {
     return false;
   }
-  if (centralComponent.maximumGroupDistance.value() <= 0.0)
+  // a sphere wider than the box wraps onto itself: the insertion would propose images the deletion counts once
+  if (centralComponent.maximumGroupDistance.value() <= 0.0 ||
+      !system.pairSphereFitsBox(centralComponent.maximumGroupDistance.value()))
   {
     return false;
   }
@@ -122,6 +124,13 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
+  // a group that changes the tracked count by more than its central molecule (satellites of the tracked
+  // component), or by one on a move the matrix does not see, does not fit the nearest-neighbour transition
+  // matrix: refused and not recorded (the input reader refuses such a group up front)
+  if (!system.groupSwapFitsTMMC(selectedComponent))
+  {
+    return {std::nullopt, double3(0.0, 0.0, 0.0)};
+  }
 
   const std::vector<std::size_t>& satelliteComponentIds = centralComponent.groupComponentIds;
   const std::size_t numberOfSatellites = satelliteComponentIds.size();
@@ -131,46 +140,17 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
 
   centralComponent.mc_moves_statistics.addTrial(move, 0);
 
-  // Determine cutoff distances based on whether dual cutoff is used.
-  const double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  const double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  const double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
+  const CBMC::GrowContext growContextCentral = system.makeGrowContext();
 
-  const CBMC::GrowContext growContextCentral{
-      system.hasExternalField,     system.forceField,           system.simulationBox,
-      system.interpolationGrids,   system.externalFieldInterpolationGrid,
-      system.framework,            system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
-      system.beta,                 cutOffFrameworkVDW,          cutOffMoleculeVDW,
-      cutOffCoulomb};
-
-  time_begin = std::chrono::steady_clock::now();
-  std::optional<ChainGrowData> growDataCentral = CBMC::growMoleculeSwapInsertion(
-      random, growContextCentral, centralComponent, selectedComponent, system.numberOfMolecules(), 1.0,
-      std::uint8_t{0}, false);
-  time_end = std::chrono::steady_clock::now();
-  system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-  centralComponent.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
+  std::optional<CBMC::GrowResult> growDataCentral = MC_Moves::timed(
+      system, centralComponent, move, Move::Timing::NonEwald,
+      [&]
+      {
+        return CBMC::growNewMolecule(random, growContextCentral, centralComponent,
+                                     {.componentId = selectedComponent, .moleculeId = system.numberOfMolecules()});
+      });
 
   if (!growDataCentral) return {std::nullopt, double3(0.0, 1.0, 0.0)};
-
-  if (system.insideBlockedPockets(centralComponent, std::span<const Atom>(growDataCentral->atoms)))
-  {
-    return {std::nullopt, double3(0.0, 1.0, 0.0)};
-  }
-
-  if (system.forceField.useDualCutOff)
-  {
-    // Dual cut-off scheme: correct the central molecule from the inner cut-off to the full cut-offs.
-    std::optional<RunningEnergy> correction =
-        CBMC::computeDualCutOffCorrection(growContextCentral, centralComponent, growDataCentral->atoms);
-    if (!correction.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
-
-    growDataCentral->energies += correction.value();
-    growDataCentral->RosenbluthWeight *= std::exp(-system.beta * correction->potentialEnergy());
-  }
 
   const double3 centralPosition = growDataCentral->atoms[centralComponent.startingBead].position;
 
@@ -183,7 +163,7 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
   memberBackgroundSizes.push_back(background.size());
   background.insert(background.end(), growDataCentral->atoms.begin(), growDataCentral->atoms.end());
 
-  std::vector<ChainGrowData> satelliteGrowData;
+  std::vector<CBMC::GrowResult> satelliteGrowData;
   satelliteGrowData.reserve(numberOfSatellites);
   std::vector<double> distanceBiasFactors;
   distanceBiasFactors.reserve(numberOfSatellites);
@@ -199,39 +179,19 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
 
     memberBackgroundSizes.push_back(background.size());
 
-    const CBMC::GrowContext growContext{
-        system.hasExternalField,   system.forceField,             system.simulationBox,
-        system.interpolationGrids, system.externalFieldInterpolationGrid,
-        system.framework,          system.spanOfFrameworkAtoms(), background,
-        system.beta,               cutOffFrameworkVDW,            cutOffMoleculeVDW,
-        cutOffCoulomb};
+    const CBMC::GrowContext growContext = system.makeGrowContext(background);
 
-    time_begin = std::chrono::steady_clock::now();
-    std::optional<ChainGrowData> growData = CBMC::growMoleculePairSecondSwapInsertion(
-        random, growContext, satelliteComponent, satelliteComponentId, system.numberOfMolecules() + 1 + j,
-        fixedFirstBeadPosition, 1.0, std::uint8_t{0}, false);
-    time_end = std::chrono::steady_clock::now();
-    system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-    centralComponent.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
+    std::optional<CBMC::GrowResult> growData =
+        MC_Moves::timed(system, centralComponent, move, Move::Timing::NonEwald,
+              [&]
+              {
+                return CBMC::growNewMolecule(
+                    random, growContext, satelliteComponent,
+                    {.componentId = satelliteComponentId, .moleculeId = system.numberOfMolecules() + 1 + j},
+                    {.firstBead = CBMC::FirstBeadScheme::Fixed, .firstBeadPosition = fixedFirstBeadPosition});
+              });
 
     if (!growData) return {std::nullopt, double3(0.0, 1.0, 0.0)};
-
-    if (system.insideBlockedPockets(satelliteComponent, std::span<const Atom>(growData->atoms)))
-    {
-      return {std::nullopt, double3(0.0, 1.0, 0.0)};
-    }
-
-    if (system.forceField.useDualCutOff)
-    {
-      // Correct the satellite from the inner cut-off to the full cut-offs, using the same
-      // background (existing molecules plus previously grown group members) as the growth.
-      std::optional<RunningEnergy> correction =
-          CBMC::computeDualCutOffCorrection(growContext, satelliteComponent, growData->atoms);
-      if (!correction.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
-
-      growData->energies += correction.value();
-      growData->RosenbluthWeight *= std::exp(-system.beta * correction->potentialEnergy());
-    }
 
     distanceBiasFactors.push_back(distanceBiased ? 3.0 * r * r / (R_max * R_max) : 1.0);
     background.insert(background.end(), growData->atoms.begin(), growData->atoms.end());
@@ -256,14 +216,16 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
 
   time_begin = std::chrono::steady_clock::now();
   RunningEnergy energyFourierDifference{};
-  double runningNetCharge = system.netCharge;
+  double runningNetCharge = system.ewaldMoveNetCharge();
   for (const GroupMemberView& member : members)
   {
     energyFourierDifference += Interactions::energyDifferenceEwaldFourier(
         system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-        system.simulationBox, member.atoms, {}, runningNetCharge);
+        system.simulationBox, system.components, member.atoms, {}, runningNetCharge,
+        system.ewaldMoveChargeDerivative({}));
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-    runningNetCharge += system.components[member.componentId].netCharge;
+    // under 'omitInterInteractions' the handed-over charge is the framework's and stays fixed
+    if (!system.forceField.omitInterInteractions) runningNetCharge += system.components[member.componentId].netCharge;
   }
   system.storedEik = savedStoredEik;
   system.trialEik = savedTrialEik;
@@ -357,9 +319,11 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
     }
   }
 
-  const double correctionFactorEwald =
-      std::exp(-system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
-                               polarizationDifference.potentialEnergy()));
+  // Ewald, tail and polarization energy differences in log space (the Boltzmann factor of the Fourier/self
+  // terms of charged molecules overflows or underflows on its own)
+  const double logCorrectionFactorEwald =
+      -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
+                      polarizationDifference.potentialEnergy());
 
   // The reverse deletion selects the central molecule uniformly among all integer molecules of the
   // central component in the inserted state, which includes any satellites of the same component.
@@ -374,10 +338,11 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
   const double idealGasCentral = centralComponent.idealGasRosenbluthWeight.value_or(1.0);
   const double N_central = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
 
-  double Pacc = correctionFactorEwald *
-                (system.beta * fugacityCentral * system.simulationBox.volume /
-                 (N_central + double(insertedCentralComponentMolecules))) *
-                (growDataCentral->RosenbluthWeight / idealGasCentral);
+  // Accumulated in log space: the raw Rosenbluth weights of long chains underflow to zero.
+  double logPacc = logCorrectionFactorEwald +
+                   std::log(system.beta * fugacityCentral * system.simulationBox.volume /
+                            (N_central + double(insertedCentralComponentMolecules))) +
+                   growDataCentral->logRosenbluthWeight - std::log(idealGasCentral);
 
   // Per-slot reverse-selection candidate counts in the inserted state: the in-range integer
   // molecules of the slot's component (all inserted satellites of that component are in range by
@@ -408,21 +373,28 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
         satelliteComponent.molFraction * satelliteComponent.fugacityCoefficient.value_or(1.0) * system.pressure;
     const double idealGasSatellite = satelliteComponent.idealGasRosenbluthWeight.value_or(1.0);
 
-    Pacc *= (system.beta * fugacitySatellite * sphereVolume * distanceBiasFactors[j] / double(reverseCandidates)) *
-            (satelliteGrowData[j].RosenbluthWeight / idealGasSatellite);
+    logPacc +=
+        std::log(system.beta * fugacitySatellite * sphereVolume * distanceBiasFactors[j] /
+                 double(reverseCandidates)) +
+        satelliteGrowData[j].logRosenbluthWeight - std::log(idealGasSatellite);
   }
 
-  const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
+  const double Pacc = MC_Moves::boundedExp(logPacc);
 
-  if (system.tmmc.doTMMC && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
+  // the macrostate is the count of the tracked member of the group: the central molecule or a single satellite
+  // (System::groupSwapTMMCMember); a group without a tracked molecule is not a step of the matrix
+  const std::optional<std::size_t> tmmcMember = system.groupSwapTMMCMember(selectedComponent);
+  const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[tmmcMember.value_or(selectedComponent)];
+
+  if (tmmcMember.has_value() && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
   {
     return {std::nullopt, double3(0.0, 1.0 - Pacc, Pacc)};
   }
 
   const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
-  const double biasTransitionMatrix = system.tmmc.biasFactor(newN, oldN);
+  const double biasTransitionMatrix = tmmcMember.has_value() ? system.tmmcIntegerSwapBiasFactor(tmmcMember.value(), newN, oldN) : 1.0;
 
-  if (random.uniform() < biasTransitionMatrix * Pacc)
+  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
   {
     centralComponent.mc_moves_statistics.addAccepted(move, 0);
 
@@ -438,7 +410,7 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
 
     Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                system.storedEik, system.trialEik, system.forceField,
-                                               system.simulationBox, members[0].atoms, {});
+                                               system.simulationBox, system.components, members[0].atoms, {});
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
     system.insertMoleculePolarization(selectedComponent, growDataCentral->molecule, growDataCentral->atoms,
                                       newElectricFields[0]);
@@ -447,7 +419,7 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
     {
       Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                  system.storedEik, system.trialEik, system.forceField,
-                                                 system.simulationBox, members[1 + j].atoms, {});
+                                                 system.simulationBox, system.components, members[1 + j].atoms, {});
       Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
       system.insertMoleculePolarization(satelliteComponentIds[j], satelliteGrowData[j].molecule,
                                         satelliteGrowData[j].atoms, newElectricFields[1 + j]);
@@ -455,7 +427,7 @@ static std::pair<std::optional<RunningEnergy>, double3> groupInsertion(RandomNum
 
     RunningEnergy totalEnergyDifference =
         growDataCentral->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
-    for (const ChainGrowData& growData : satelliteGrowData)
+    for (const CBMC::GrowResult& growData : satelliteGrowData)
     {
       totalEnergyDifference += growData.energies;
     }
@@ -478,6 +450,13 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
+  // a group that changes the tracked count by more than its central molecule (satellites of the tracked
+  // component), or by one on a move the matrix does not see, does not fit the nearest-neighbour transition
+  // matrix: refused and not recorded (the input reader refuses such a group up front)
+  if (!system.groupSwapFitsTMMC(selectedComponent))
+  {
+    return {std::nullopt, double3(0.0, 0.0, 0.0)};
+  }
 
   const std::vector<std::size_t>& satelliteComponentIds = centralComponent.groupComponentIds;
   const std::size_t numberOfSatellites = satelliteComponentIds.size();
@@ -488,6 +467,12 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
   centralComponent.mc_moves_statistics.addTrial(move, 1);
 
   if (system.numberOfIntegerMoleculesPerComponent[selectedComponent] == 0)
+  {
+    return {std::nullopt, double3(0.0, 1.0, 0.0)};
+  }
+
+  // A cross-linked molecule can not leave the system while it is bonded to another molecule.
+  if (system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule))
   {
     return {std::nullopt, double3(0.0, 1.0, 0.0)};
   }
@@ -544,6 +529,10 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
     }
 
     const std::size_t chosen = candidates[random.uniform_integer(0, candidates.size() - 1)];
+    if (system.crossLinks.moleculeIsLinked(satelliteComponentId, chosen))
+    {
+      return {std::nullopt, double3(0.0, 1.0, 0.0)};
+    }
     const std::span<const Atom> chosenAtoms = system.spanOfMolecule(satelliteComponentId, chosen);
     const double3 dr = system.simulationBox.applyPeriodicBoundaryConditions(centralPosition -
                                                                             chosenAtoms[startingBead].position);
@@ -567,14 +556,6 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
     members.push_back({satelliteComponentIds[j], selectedSatelliteMolecules[j],
                        system.spanOfMolecule(satelliteComponentIds[j], selectedSatelliteMolecules[j])});
   }
-
-  // Determine cutoff distances based on whether dual cutoff is used.
-  const double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  const double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  const double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
 
   // Background without the group, then cumulative prefixes exactly mirroring the insertion order:
   // member i is retraced against 'backgroundWithoutGroup' plus the group members 0..i-1.
@@ -610,41 +591,24 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
   }
 
   // Retrace the group members, each against the same background prefix it was grown against.
-  std::vector<ChainRetraceData> retraceData;
+  std::vector<CBMC::RetraceResult> retraceData;
   retraceData.reserve(groupSize);
   for (std::size_t i = 0; i < groupSize; ++i)
   {
     const Component& memberComponent = system.components[members[i].componentId];
     const std::span<const Atom> backgroundSlice(cumulativeBackground.data(), memberBackgroundSizes[i]);
-    const CBMC::GrowContext retraceContext{
-        system.hasExternalField,   system.forceField,             system.simulationBox,
-        system.interpolationGrids, system.externalFieldInterpolationGrid,
-        system.framework,          system.spanOfFrameworkAtoms(), backgroundSlice,
-        system.beta,               cutOffFrameworkVDW,            cutOffMoleculeVDW,
-        cutOffCoulomb};
+    const CBMC::GrowContext retraceContext = system.makeGrowContext(backgroundSlice);
 
     std::span<Atom> memberAtoms = system.spanOfMolecule(members[i].componentId, members[i].moleculeId);
 
-    time_begin = std::chrono::steady_clock::now();
-    ChainRetraceData retrace =
-        (i == 0) ? CBMC::retraceMoleculeSwapDeletion(random, retraceContext, memberComponent, memberAtoms)
-                 : CBMC::retraceMoleculePairSecondSwapDeletion(retraceContext, memberComponent, memberAtoms);
-    time_end = std::chrono::steady_clock::now();
-    system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-    centralComponent.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-
-    if (system.forceField.useDualCutOff)
-    {
-      // Dual cut-off scheme: correct the retraced configuration from the inner cut-off to the full
-      // cut-offs, using the same background as the retrace.
-      std::vector<Atom> memberAtomsCopy(memberAtoms.begin(), memberAtoms.end());
-      std::optional<RunningEnergy> correction =
-          CBMC::computeDualCutOffCorrection(retraceContext, memberComponent, memberAtomsCopy);
-      if (!correction.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
-
-      retrace.energies += correction.value();
-      retrace.RosenbluthWeight *= std::exp(-system.beta * correction->potentialEnergy());
-    }
+    CBMC::RetraceResult retrace =
+        MC_Moves::timed(system, centralComponent, move, Move::Timing::NonEwald,
+              [&]
+              {
+                return CBMC::retraceMolecule(
+                    random, retraceContext, memberComponent, memberAtoms,
+                    {.firstBead = (i == 0) ? CBMC::FirstBeadScheme::MultipleFirstBead : CBMC::FirstBeadScheme::Fixed});
+              });
 
     retraceData.push_back(std::move(retrace));
   }
@@ -656,14 +620,17 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
 
   time_begin = std::chrono::steady_clock::now();
   RunningEnergy energyFourierDifference{};
-  double runningNetCharge = system.netCharge;
+  double runningNetCharge = system.ewaldMoveNetCharge();
   for (std::size_t i = groupSize; i-- > 0;)
   {
     energyFourierDifference += Interactions::energyDifferenceEwaldFourier(
         system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-        system.simulationBox, {}, members[i].atoms, runningNetCharge);
+        system.simulationBox, system.components, {}, members[i].atoms, runningNetCharge,
+        system.ewaldMoveChargeDerivative(members[i].atoms));
     Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
-    runningNetCharge -= system.components[members[i].componentId].netCharge;
+    // under 'omitInterInteractions' the handed-over charge is the framework's and stays fixed
+    if (!system.forceField.omitInterInteractions)
+      runningNetCharge -= system.components[members[i].componentId].netCharge;
   }
   system.storedEik = savedStoredEik;
   system.trialEik = savedTrialEik;
@@ -749,17 +716,22 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
     }
   }
 
-  const double correctionFactorEwald =
-      std::exp(-system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
-                               polarizationDifference.potentialEnergy()));
+  // Ewald, tail and polarization energy differences in log space (the Boltzmann factor of the Fourier/self
+  // terms of charged molecules overflows or underflows on its own)
+  const double logCorrectionFactorEwald =
+      -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
+                      polarizationDifference.potentialEnergy());
 
   const double fugacityCentral =
       centralComponent.molFraction * centralComponent.fugacityCoefficient.value_or(1.0) * system.pressure;
   const double idealGasCentral = centralComponent.idealGasRosenbluthWeight.value_or(1.0);
   const double N_central = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
 
-  double Pacc = correctionFactorEwald * (N_central / (system.beta * fugacityCentral * system.simulationBox.volume)) *
-                (idealGasCentral / retraceData[0].RosenbluthWeight);
+  // Accumulated in log space: the raw Rosenbluth weights of long chains underflow to zero, which
+  // would turn these quotients into +inf.
+  double logPacc = logCorrectionFactorEwald +
+                   std::log(N_central / (system.beta * fugacityCentral * system.simulationBox.volume)) +
+                   std::log(idealGasCentral) - retraceData[0].logRosenbluthWeight;
 
   for (std::size_t j = 0; j < numberOfSatellites; ++j)
   {
@@ -768,24 +740,30 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
         satelliteComponent.molFraction * satelliteComponent.fugacityCoefficient.value_or(1.0) * system.pressure;
     const double idealGasSatellite = satelliteComponent.idealGasRosenbluthWeight.value_or(1.0);
 
-    Pacc *= (double(slotCandidateCounts[j]) /
-             (system.beta * fugacitySatellite * sphereVolume * distanceBiasFactors[j])) *
-            (idealGasSatellite / retraceData[1 + j].RosenbluthWeight);
+    logPacc += std::log(double(slotCandidateCounts[j]) /
+                        (system.beta * fugacitySatellite * sphereVolume * distanceBiasFactors[j])) +
+               std::log(idealGasSatellite) - retraceData[1 + j].logRosenbluthWeight;
   }
 
-  const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
+  const double Pacc = MC_Moves::boundedExp(logPacc);
 
-  if (system.tmmc.doTMMC && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
+  // the macrostate is the count of the tracked member of the group: the central molecule or a single satellite
+  // (System::groupSwapTMMCMember); a group without a tracked molecule is not a step of the matrix
+  const std::optional<std::size_t> tmmcMember = system.groupSwapTMMCMember(selectedComponent);
+  const std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[tmmcMember.value_or(selectedComponent)];
+
+  // the retrace is done: it is counted as constructed before the window of the transition matrix can turn it down
+  centralComponent.mc_moves_statistics.addConstructed(move, 1);
+
+  if (tmmcMember.has_value() && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
   {
     return {std::nullopt, double3(Pacc, 1.0 - Pacc, 0.0)};
   }
 
   const std::size_t newN = oldN == 0 ? 0 : oldN - 1;
-  const double biasTransitionMatrix = system.tmmc.biasFactor(newN, oldN);
+  const double biasTransitionMatrix = tmmcMember.has_value() ? system.tmmcIntegerSwapBiasFactor(tmmcMember.value(), newN, oldN) : 1.0;
 
-  centralComponent.mc_moves_statistics.addConstructed(move, 1);
-
-  if (random.uniform() < biasTransitionMatrix * Pacc)
+  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
   {
     centralComponent.mc_moves_statistics.addAccepted(move, 1);
 
@@ -815,13 +793,13 @@ static std::pair<std::optional<RunningEnergy>, double3> groupDeletion(RandomNumb
       std::span<Atom> atoms = system.spanOfMolecule(componentId, moleculeId);
       Interactions::energyDifferenceEwaldFourier(system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
                                                  system.storedEik, system.trialEik, system.forceField,
-                                                 system.simulationBox, {}, std::span<const Atom>(atoms));
+                                                 system.simulationBox, system.components, {}, std::span<const Atom>(atoms));
       Interactions::acceptEwaldMove(system.forceField, system.storedEik, system.trialEik);
       system.deleteMolecule(componentId, moleculeId, atoms);
     }
 
     RunningEnergy totalEnergyDifference = -energyFourierDifference - tailEnergyDifference - polarizationDifference;
-    for (const ChainRetraceData& retrace : retraceData)
+    for (const CBMC::RetraceResult& retrace : retraceData)
     {
       totalEnergyDifference += retrace.energies;
     }

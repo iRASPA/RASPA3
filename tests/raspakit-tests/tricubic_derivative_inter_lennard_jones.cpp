@@ -15,6 +15,9 @@ import component;
 import system;
 import simulationbox;
 import tricubic_derivative_factor;
+import triquintic_derivative_factor;
+import potential_tricubic_derivative_lj;
+import potential_triquintic_derivative_lj;
 import running_energy;
 import interactions_intermolecular;
 import interactions_framework_molecule;
@@ -41,41 +44,41 @@ TEST(third_derivative_inter_lennard_jones, Test_gradient_cartesian_methane_in_CH
   {
     double3 s = system.simulationBox.inverseCell * posB;
     auto [e, reference_cartesian, d1, d2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
     double3 reference_fractional = system.simulationBox.cell.transpose() * reference_cartesian;
 
     // finite difference x
     posB = system.simulationBox.cell * double3(s.x + 0.5 * delta, s.y, s.z);
     auto [x2_energy, d1x2, d2x2, d3x2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x - 0.5 * delta, s.y, s.z);
     auto [x1_energy, d1x1, d2x1, d3x1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     // finite difference y
     posB = system.simulationBox.cell * double3(s.x, s.y + 0.5 * delta, s.z);
     auto [y2_energy, d1y2, d2y2, d3y2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x, s.y - 0.5 * delta, s.z);
     auto [y1_energy, d1y1, d2y1, d3y1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     // finite difference z
     posB = system.simulationBox.cell * double3(s.x, s.y, s.z + 0.5 * delta);
     auto [z2_energy, d1z2, d2z2, d3z2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x, s.y, s.z - 0.5 * delta);
     auto [z1_energy, d1z1, d2z1, d3z1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     numerical_gradient.x = (x2_energy - x1_energy) / delta;
@@ -106,41 +109,41 @@ TEST(third_derivative_inter_lennard_jones, Test_gradient_fractional_methane_in_C
   {
     double3 s = system.simulationBox.inverseCell * posB;
     auto [e, reference_cartesian, d1, d2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
     double3 reference_fractional = system.simulationBox.cell.transpose() * reference_cartesian;
 
     // finite difference x
     posB = system.simulationBox.cell * double3(s.x + 0.5 * delta, s.y, s.z);
     auto [x2_energy, d1x2, d2x2, d3x2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x - 0.5 * delta, s.y, s.z);
     auto [x1_energy, d1x1, d2x1, d3x1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     // finite difference y
     posB = system.simulationBox.cell * double3(s.x, s.y + 0.5 * delta, s.z);
     auto [y2_energy, d1y2, d2y2, d3y2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x, s.y - 0.5 * delta, s.z);
     auto [y1_energy, d1y1, d2y1, d3y1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     // finite difference z
     posB = system.simulationBox.cell * double3(s.x, s.y, s.z + 0.5 * delta);
     auto [z2_energy, d1z2, d2z2, d3z2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x, s.y, s.z - 0.5 * delta);
     auto [z1_energy, d1z1, d2z1, d3z1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     numerical_gradient.x = (x2_energy - x1_energy) / delta;
@@ -172,40 +175,40 @@ TEST(third_derivative_inter_lennard_jones, Test_hessian_cartesian_methane_in_CHA
     double3 posB;
 
     auto [e, d1, reference_cartesian, d3] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB_reference, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB_reference, typeB,
         frameworkAtoms);
 
     // finite difference x
     posB = double3(posB_reference.x + 0.5 * delta, posB_reference.y, posB_reference.z);
     auto [ex2, x2_gradient, d2x2, d3x2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = double3(posB_reference.x - 0.5 * delta, posB_reference.y, posB_reference.z);
     auto [ex1, x1_gradient, d2x1, d3x1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     // finite difference y
     posB = double3(posB_reference.x, posB_reference.y + 0.5 * delta, posB_reference.z);
     auto [ey2, y2_gradient, d2y2, d3y2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = double3(posB_reference.x, posB_reference.y - 0.5 * delta, posB_reference.z);
     auto [ey1, y1_gradient, d2y1, d3y1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     // finite difference z
     posB = double3(posB_reference.x, posB_reference.y, posB_reference.z + 0.5 * delta);
     auto [ez2, z2_gradient, d2z2, d3z2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = double3(posB_reference.x, posB_reference.y, posB_reference.z - 0.5 * delta);
     auto [ez1, z1_gradient, d2z1, d3z1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     numerical_hessian.ax = (x2_gradient[0] - x1_gradient[0]) / delta;
@@ -252,7 +255,7 @@ TEST(third_derivative_inter_lennard_jones, Test_hessian_fractional_methane_in_CH
   {
     double3 s = system.simulationBox.inverseCell * posB;
     auto [e, d1, reference_cartesian, d3] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
     double3x3 reference_fractional =
         system.simulationBox.cell.transpose() * reference_cartesian * system.simulationBox.cell;
@@ -260,34 +263,34 @@ TEST(third_derivative_inter_lennard_jones, Test_hessian_fractional_methane_in_CH
     // finite difference x
     posB = system.simulationBox.cell * double3(s.x + 0.5 * delta, s.y, s.z);
     auto [ex2, x2_gradient, d1x2, d2x2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x - 0.5 * delta, s.y, s.z);
     auto [ex1, x1_gradient, d1x1, d2x1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     // finite difference y
     posB = system.simulationBox.cell * double3(s.x, s.y + 0.5 * delta, s.z);
     auto [ey2, y2_gradient, d1y2, d2y2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x, s.y - 0.5 * delta, s.z);
     auto [ey1, y1_gradient, d1y1, d2y1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     // finite difference z
     posB = system.simulationBox.cell * double3(s.x, s.y, s.z + 0.5 * delta);
     auto [ez2, z2_gradient, d1z2, d2z2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x, s.y, s.z - 0.5 * delta);
     auto [ez1, z1_gradient, d1z1, d2z1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     double3 x2_gradient_corr = system.simulationBox.cell.transpose() * x2_gradient;
@@ -344,17 +347,17 @@ TEST(third_derivative_inter_lennard_jones, Test_third_derivative_cartesian_metha
     double3 posB;
 
     auto [e, d1, d2, reference_cartesian] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB_reference, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB_reference, typeB,
         frameworkAtoms);
 
     posB = double3(posB_reference.x + 0.5 * delta, posB_reference.y, posB_reference.z);
     auto [ex2, d1x2, x2_hessian, d3x2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = double3(posB_reference.x - 0.5 * delta, posB_reference.y, posB_reference.z);
     auto [ex1, d1x1, x1_hessian, d3x1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     double numerical_third_derivative_m111 = (x2_hessian[0][0] - x1_hessian[0][0]) / delta;
@@ -379,12 +382,12 @@ TEST(third_derivative_inter_lennard_jones, Test_third_derivative_cartesian_metha
 
     posB = double3(posB_reference.x, posB_reference.y + 0.5 * delta, posB_reference.z);
     auto [ey2, d1y2, y2_hessian, d3y2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = double3(posB_reference.x, posB_reference.y - 0.5 * delta, posB_reference.z);
     auto [ey1, d1y1, y1_hessian, d3y1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     double numerical_third_derivative_m211 = (y2_hessian[0][0] - y1_hessian[0][0]) / delta;
@@ -409,12 +412,12 @@ TEST(third_derivative_inter_lennard_jones, Test_third_derivative_cartesian_metha
 
     posB = double3(posB_reference.x, posB_reference.y, posB_reference.z + 0.5 * delta);
     auto [ez2, d1z2, z2_hessian, d3z2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = double3(posB_reference.x, posB_reference.y, posB_reference.z - 0.5 * delta);
     auto [ez1, d1z1, z1_hessian, d3z1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     double numerical_third_derivative_m311 = (z2_hessian[0][0] - z1_hessian[0][0]) / delta;
@@ -457,7 +460,7 @@ TEST(third_derivative_inter_lennard_jones, Test_third_derivative_fractional_meth
   {
     double3 s = system.simulationBox.inverseCell * posB;
     auto [e, d1, d2, reference_cartesian] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     double reference_fractional = system.simulationBox.cell.ax * system.simulationBox.cell.bx *
@@ -508,12 +511,12 @@ TEST(third_derivative_inter_lennard_jones, Test_third_derivative_fractional_meth
 
     posB = system.simulationBox.cell * double3(s.x + 0.5 * delta, s.y, s.z);
     auto [ex2, d1x2, x2_hessian, d3x2] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     posB = system.simulationBox.cell * double3(s.x - 0.5 * delta, s.y, s.z);
     auto [ex1, d1x1, x1_hessian, d3x1] = Interactions::calculateTricubicDerivativeAtPosition(
-        ForceField::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
+        ForceFieldSettings::InterpolationGridType::LennardJones, system.forceField, system.simulationBox, posB, typeB,
         frameworkAtoms);
 
     double3x3 x2_hessian_corr = system.simulationBox.cell.transpose() * x2_hessian * system.simulationBox.cell;
@@ -522,5 +525,86 @@ TEST(third_derivative_inter_lennard_jones, Test_third_derivative_fractional_meth
     double numerical_third_derivative_m123 = (x2_hessian_corr.bz - x1_hessian_corr.bz) / delta;
 
     EXPECT_NEAR(numerical_third_derivative_m123, reference_fractional, tolerance);
+  }
+}
+
+// The split repulsion and attraction grids are each shifted to zero at the cutoff, so that together they reproduce
+// the shifted Lennard-Jones potential, and the tricubic and triquintic forms must give the same energy.
+TEST(third_derivative_inter_lennard_jones, Test_tricubic_repulsion_attraction_are_shifted_at_the_cutoff)
+{
+  const double cutoff = 12.0;
+  const double cutoff2 = cutoff * cutoff;
+  ForceField forceField({PseudoAtom("CH3", false, 15.04, 0.0, 0.0, 6, false)}, {VDWParameters(98.0, 3.75)},
+                        ForceField::MixingRule::Lorentz_Berthelot, cutoff, cutoff, cutoff, true, false, false);
+
+  const double tolerance = 1e-10;
+
+  EXPECT_NEAR(Potentials::potentialLennardJonesRepulsionTricubicDerivative(forceField, cutoff2, 0, 0).energy,
+              0.0, tolerance);
+  EXPECT_NEAR(Potentials::potentialLennardJonesAttractionTricubicDerivative(forceField, cutoff2, 0, 0).energy,
+              0.0, tolerance);
+
+  for (const double r : {3.5, 4.2, 6.0, 9.0, 11.5})
+  {
+    const double r2 = r * r;
+    const double repulsion =
+        Potentials::potentialLennardJonesRepulsionTricubicDerivative(forceField, r2, 0, 0).energy;
+    const double attraction =
+        Potentials::potentialLennardJonesAttractionTricubicDerivative(forceField, r2, 0, 0).energy;
+
+    EXPECT_NEAR(repulsion, Potentials::potentialLennardJonesRepulsionTriquinticDerivative(forceField, r2, 0, 0).energy,
+                tolerance);
+    EXPECT_NEAR(attraction, Potentials::potentialLennardJonesAttractionTriquinticDerivative(forceField, r2, 0, 0).energy,
+                tolerance);
+    EXPECT_NEAR(repulsion - attraction, Potentials::potentialLennardJonesTricubicDerivative(forceField, r2, 0, 0).energy,
+                tolerance);
+  }
+}
+
+// Repulsion minus attraction must equal the full Lennard-Jones grid energy of the same pair, for shifted, unshifted
+// and per-pair shifted force fields, with each pair using its own cutoff.
+TEST(third_derivative_inter_lennard_jones, Test_split_grids_follow_the_force_field_shift)
+{
+  auto makeForceField = [](bool shifted)
+  {
+    return ForceField({PseudoAtom("Si", true, 28.0855, 0.0, 0.0, 14, false),
+                       PseudoAtom("CH3", false, 15.04, 0.0, 0.0, 6, false)},
+                      {VDWParameters(22.0, 2.3), VDWParameters(98.0, 3.75)},
+                      ForceField::MixingRule::Lorentz_Berthelot, 12.0, 10.0, 12.0, shifted, false, false);
+  };
+
+  ForceField mixed = makeForceField(false);
+  mixed.shiftPotentials[0 * mixed.numberOfPseudoAtoms + 1] = true;
+  mixed.shiftPotentials[1 * mixed.numberOfPseudoAtoms + 0] = true;
+  mixed.preComputePotentialShift();
+
+  const double tolerance = 1e-10;
+  for (const ForceField& forceField : {makeForceField(true), makeForceField(false), mixed})
+  {
+    for (const std::size_t typeA : {0uz, 1uz})
+    {
+      for (const std::size_t typeB : {0uz, 1uz})
+      {
+        for (const double r : {3.5, 4.2, 6.0, 9.0})
+        {
+          const double r2 = r * r;
+          const double repulsion =
+              Potentials::potentialLennardJonesRepulsionTricubicDerivative(forceField, r2, typeA, typeB).energy;
+          const double attraction =
+              Potentials::potentialLennardJonesAttractionTricubicDerivative(forceField, r2, typeA, typeB).energy;
+          const double repulsion5 =
+              Potentials::potentialLennardJonesRepulsionTriquinticDerivative(forceField, r2, typeA, typeB).energy;
+          const double attraction5 =
+              Potentials::potentialLennardJonesAttractionTriquinticDerivative(forceField, r2, typeA, typeB).energy;
+
+          EXPECT_NEAR(repulsion - attraction,
+                      Potentials::potentialLennardJonesTricubicDerivative(forceField, r2, typeA, typeB).energy, tolerance);
+          EXPECT_NEAR(repulsion5 - attraction5,
+                      Potentials::potentialLennardJonesTriquinticDerivative(forceField, r2, typeA, typeB).energy, tolerance);
+          EXPECT_NEAR(repulsion, repulsion5, tolerance);
+          EXPECT_NEAR(attraction, attraction5, tolerance);
+        }
+      }
+    }
   }
 }

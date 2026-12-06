@@ -4,6 +4,7 @@ module exact_union_volume;
 
 import std;
 
+import int3;
 import double2;
 import double3;
 import pore_accessibility;
@@ -107,15 +108,34 @@ LineEffect lineEffect(const CutLine& line, double discRadius)
 
 // The polygon kept on one side of a line, by the usual convex clip: vertices on the near side are kept
 // and an edge that changes side contributes the point where it crosses.
-void clipToLine(std::vector<double2>& polygon, std::vector<double2>& scratch, const CutLine& line)
+//
+// Which side a vertex is on is decided once, in `sides`, and that one answer serves both edges the vertex
+// belongs to. A vertex is asked about twice --- as the end of one edge and the start of the next --- and
+// where a line runs along an edge of the polygon, which is the ordinary case for a lattice with its own
+// symmetry, every vertex on that edge sits within rounding of the line. Two evaluations of the same inner
+// product are then two chances at the sign, and the build is entitled to make them differently: with
+// -ffast-math the compiler may associate or contract the two spellings of the same expression in two ways.
+// A vertex judged outside by one edge and inside by the other is dropped without the crossing that would
+// stand in for it, and the polygon loses a corner. With one answer per vertex the two edges agree, and the
+// worst a coincident line can then do is add a vertex somewhere along the edge it runs along.
+void clipToLine(std::vector<double2>& polygon, std::vector<double2>& scratch, std::vector<double>& sides,
+                const CutLine& line)
 {
-  scratch.clear();
-  for (std::size_t i = 0; i < polygon.size(); ++i)
+  const std::size_t count = polygon.size();
+  sides.resize(count);
+  for (std::size_t i = 0; i < count; ++i)
   {
+    sides[i] = double2::dot(line.normal, polygon[i]) - line.offset;
+  }
+
+  scratch.clear();
+  for (std::size_t i = 0; i < count; ++i)
+  {
+    const std::size_t j = (i + 1) % count;
     const double2& current = polygon[i];
-    const double2& next = polygon[(i + 1) % polygon.size()];
-    double here = double2::dot(line.normal, current) - line.offset;
-    double there = double2::dot(line.normal, next) - line.offset;
+    const double2& next = polygon[j];
+    const double here = sides[i];
+    const double there = sides[j];
 
     if (here <= 0.0) scratch.push_back(current);
     if ((here < 0.0 && there > 0.0) || (here > 0.0 && there < 0.0))
@@ -130,14 +150,14 @@ void clipToLine(std::vector<double2>& polygon, std::vector<double2>& scratch, co
 // cell. The disc is approached from outside, by cutting a square that contains it, so that a face no
 // line touches comes out as the whole disc.
 double faceArea(double discRadius, const std::vector<CutLine>& lines, std::vector<double2>& polygon,
-                std::vector<double2>& scratch)
+                std::vector<double2>& scratch, std::vector<double>& sides)
 {
   const double corner = 2.0 * discRadius;
   polygon.assign({double2(-corner, -corner), double2(corner, -corner), double2(corner, corner),
                   double2(-corner, corner)});
   for (const CutLine& line : lines)
   {
-    clipToLine(polygon, scratch, line);
+    clipToLine(polygon, scratch, sides, line);
     if (polygon.size() < 3) return 0.0;
   }
 
@@ -172,7 +192,8 @@ double clippedDiscArea(double radius, const std::vector<double2>& normals, const
 
   std::vector<double2> polygon;
   std::vector<double2> scratch;
-  return faceArea(radius, lines, polygon, scratch);
+  std::vector<double> sides;
+  return faceArea(radius, lines, polygon, scratch, sides);
 }
 
 double unionOfBallsVolume(const PoreAccessibility& accessibility, std::size_t subdivisions)
@@ -196,6 +217,7 @@ double sumOverCells(const PoreAccessibility& accessibility, const MeasuredPatche
   std::vector<CutLine> lines;
   std::vector<double2> polygon;
   std::vector<double2> scratch;
+  std::vector<double> sides;
 
   for (std::size_t i = 0; i < accessibility.atomPositions.size(); ++i)
   {
@@ -239,7 +261,7 @@ double sumOverCells(const PoreAccessibility& accessibility, const MeasuredPatche
       }
       if (empty) continue;
 
-      total += face.distance * faceArea(discRadius, lines, polygon, scratch);
+      total += face.distance * faceArea(discRadius, lines, polygon, scratch, sides);
     }
   }
 
@@ -250,42 +272,17 @@ double unionOfBallsVolume(const PoreAccessibility& accessibility, const Measured
 {
   // Every plane that cuts an atom bounds that atom's cell there, and a plane that misses the atom cannot cut
   // a face either, since a face lies inside the atom, so the planes collected here are all the ones any face
-  // is cut by.
-  return sumOverCells(
-      accessibility, patches,
-      [&](std::size_t i, std::vector<CellPlane>& planes)
-      {
-        const double radius = accessibility.atomRadii[i];
-        const double3 centre = accessibility.atomPositions[i];
-
-        planes.clear();
-        for (const auto& [delta, neighbourRadius] :
-             accessibility.neighbourAtoms(centre, radius + accessibility.maximumAtomRadius))
-        {
-          double distance = delta.length();
-          if (distance < 1.0e-12)
-          {
-            // The atom itself, which the query returns along with the rest. A second atom on the very same
-            // spot is a duplicate in the input rather than a geometry: a larger one buries this atom, and one
-            // of the same size leaves a tie that no diagram can break, which is left alone here as it is in
-            // the area.
-            if (neighbourRadius > radius) return false;
-            continue;
-          }
-
-          // The plane on which this atom and the neighbour are equally far into each other's territory.
-          double planeDistance =
-              (distance * distance + radius * radius - neighbourRadius * neighbourRadius) / (2.0 * distance);
-          if (planeDistance >= radius) continue;  // the plane misses the atom and bounds nothing of it
-
-          // The whole atom is on the far side of one of its own cell's planes, so its cell holds none of it:
-          // the neighbour has swallowed it and carries the volume itself.
-          if (planeDistance <= -radius) return false;
-
-          planes.push_back({delta * (1.0 / distance), planeDistance});
-        }
-        return true;
-      });
+  // is cut by. They are the caps of the sphere seen edge-on, and an atom whose caps leave it no surface is one
+  // whose cell holds none of it, the neighbours carrying the volume themselves.
+  return sumOverCells(accessibility, patches,
+                      [&](std::size_t i, std::vector<CellPlane>& planes)
+                      {
+                        const double radius = accessibility.atomRadii[i];
+                        planes.clear();
+                        return eachCapCoveringAtom(accessibility, i,
+                                                   [&](const double3& axis, double cosineHalfAngle, std::size_t, int3)
+                                                   { planes.push_back({axis, radius * cosineHalfAngle}); });
+                      });
 }
 
 double unionOfBallsVolume(const PoreAccessibility& accessibility, const MeasuredPatches& patches,

@@ -7,6 +7,7 @@ import std;
 import stringutils;
 import hardware_info;
 import archive;
+import simulation_schedule;
 import graceful_shutdown;
 import system;
 import framework;
@@ -65,6 +66,14 @@ static void writeReplicaAnalysisOutputs(System& system, std::size_t replicaId, s
   {
     system.propertyMoleculeProperties->writeOutput(replicaId, system.components, cycle);
   }
+  if (system.propertyMoleculeShape.has_value())
+  {
+    system.propertyMoleculeShape->writeOutput(replicaId, system.components, cycle);
+  }
+  if (system.propertyMoleculeBackbone.has_value())
+  {
+    system.propertyMoleculeBackbone->writeOutput(replicaId, system.components, cycle);
+  }
 }
 
 HyperParallelTempering::HyperParallelTempering(InputReader& reader)
@@ -73,9 +82,9 @@ HyperParallelTempering::HyperParallelTempering(InputReader& reader)
       numberOfPreInitializationCycles(reader.numberOfPreInitializationCycles),
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
-      printEvery(reader.printEvery),
-      optimizeMCMovesEvery(reader.optimizeMCMovesEvery),
-      rescaleWangLandauEvery(reader.rescaleWangLandauEvery),
+      printEvery(std::max(1uz, reader.printEvery)),
+      optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
+      rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
       writeBinaryRestartEvery(reader.writeBinaryRestartEvery),
       numberOfBlocks(reader.numberOfBlocks),
       parallelTemperingSwapEvery(reader.parallelTemperingSwapEvery),
@@ -88,6 +97,10 @@ HyperParallelTempering::HyperParallelTempering(InputReader& reader)
   // the single declared system is replicated into one replica per (temperature, pressure) grid point
   System templateSystem = std::move(reader.systems.front());
   reader.systems.clear();
+  if (const std::optional<std::string> reason = MC_Moves::parallelTemperingUnsupportedReason(templateSystem, false))
+  {
+    throw std::runtime_error(std::format("[HyperParallelTempering]: {}\n", reason.value()));
+  }
 
   systems.reserve(numberOfReplicas);
   for (std::size_t replicaId = 0; replicaId + 1 < numberOfReplicas; ++replicaId)
@@ -131,14 +144,24 @@ HyperParallelTempering::HyperParallelTempering(InputReader& reader)
       // (an explicitly given 'FugacityCoefficient' would only be valid at one state point)
       for (Component& component : system.components)
       {
+        // A component without critical constants has no Peng-Robinson to take a coefficient from:
+        // the one it was given (or the ideal gas's one) is kept, the same at every state point.
+        if (!EquationOfState::hasCriticalConstants(component.criticalTemperature, component.criticalPressure))
+        {
+          continue;
+        }
         component.fugacityCoefficient = std::nullopt;
       }
       system.equationOfState = EquationOfState(EquationOfState::Type::PengRobinson,
                                                EquationOfState::MixingRules::VanDerWaals, T, P, system.simulationBox,
                                                system.heliumVoidFraction, system.components);
+      // the log partition functions given as species, at the replica temperature
+      for (Component& component : system.components) component.updateLnPartitionFunction(T);
 
       // the CBMC ideal-gas conformation reservoirs are Boltzmann samples at the system temperature
       system.buildConformationReservoirs();
+      // so is the recoil-growth openness reference (a no-op when recoil growth is off)
+      system.buildRecoilReferenceConformations();
 
       randoms.emplace_back(random.seed + replicaId + 1);
     }
@@ -186,22 +209,20 @@ void HyperParallelTempering::setup()
     std::print(stream, "{}", Units::printStatus());
 
     std::print(stream, "Hyper-parallel tempering\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
     std::print(stream, "Number of temperatures:                      {}\n", numberOfTemperatures);
     std::print(stream, "Number of pressures:                         {}\n", numberOfPressures);
     std::print(stream, "Number of replicas / threads:                {}\n", numberOfReplicas);
-    std::print(stream, "Temperature ladder:                         ");
-    for (double T : temperatures)
-    {
-      std::print(stream, " {}", T);
-    }
-    std::print(stream, " [K]\n");
-    std::print(stream, "Pressure ladder:                            ");
-    for (double P : pressures)
-    {
-      std::print(stream, " {}", P);
-    }
-    std::print(stream, " [Pa]\n");
+    std::string temperatureLadder;
+    for (double T : temperatures) temperatureLadder += std::format("{} ", T);
+    std::print(stream, "{}",
+               wrapText(temperatureLadder + "[K]", "Temperature ladder:                          ",
+                        std::string(45, ' ')));
+    std::string pressureLadder;
+    for (double P : pressures) pressureLadder += std::format("{} ", P);
+    std::print(stream, "{}",
+               wrapText(pressureLadder + "[Pa]", "Pressure ladder:                             ",
+                        std::string(45, ' ')));
     if (parallelTemperingSwapEvery == 0uz)
     {
       std::print(stream, "Configuration swaps:                         disabled\n\n");
@@ -291,8 +312,7 @@ void HyperParallelTempering::setup()
   systems.front().createFrameworkInterpolationGrids(stream);
   for (std::size_t replicaId = 1; replicaId < systems.size(); ++replicaId)
   {
-    systems[replicaId].externalFieldInterpolationGrid = systems.front().externalFieldInterpolationGrid;
-    systems[replicaId].interpolationGrids = systems.front().interpolationGrids;
+    systems[replicaId].copyInterpolationGridsFrom(systems.front());
   }
 }
 
@@ -306,8 +326,20 @@ void HyperParallelTempering::performReplicaCycle(std::size_t replicaId, Simulati
   // supported by this driver
   std::size_t fractionalMoleculeSystem = 0uz;
 
-  const std::size_t numberOfStepsPerCycle =
-      std::max(system.numberOfMolecules(), 20uz) * system.numerOfAdsorbateComponents();
+  // a production cycle has a fixed number of steps: a length that follows the live molecule count
+  // biases the cycle-sampled averages of an open ensemble, and the configuration swaps at the cycle
+  // boundaries then no longer leave the joint distribution of the ladder invariant (see
+  // 'ProductionCycleLength'). The length belongs to the replica (the thermodynamic state), not to the
+  // configuration that a swap moves through it. A restart file that predates the fixed length fixes it
+  // here, from the count it resumes with.
+  std::size_t numberOfStepsPerCycle =
+      ProductionCycleLength::adaptive(system.numberOfMolecules(), system.numerOfAdsorbateComponents());
+  if (stage == SimulationStage::Production)
+  {
+    ProductionCycleLength& cycleLength = productionCycleLengths[replicaId];
+    if (!cycleLength.fixed) cycleLength.fix(system.numberOfMolecules(), system.numerOfAdsorbateComponents());
+    numberOfStepsPerCycle = cycleLength.stepsPerCycle;
+  }
 
   for (std::size_t j = 0uz; j != numberOfStepsPerCycle; ++j)
   {
@@ -328,7 +360,8 @@ void HyperParallelTempering::performReplicaCycle(std::size_t replicaId, Simulati
 
         // Wang-Landau biasing of the CFCMC lambda moves (all state is owned by this replica)
         system.components[selectedComponent].lambdaGC.WangLandauIteration(
-            PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample, system.containsTheFractionalMolecule);
+            PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample,
+            system.lambdaWangLandauIsActive(selectedComponent));
         system.pairSwapLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
         system.reactionLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Sample);
         break;
@@ -339,7 +372,7 @@ void HyperParallelTempering::performReplicaCycle(std::size_t replicaId, Simulati
         break;
     }
 
-    system.components[selectedComponent].lambdaGC.sampleOccupancy(system.containsTheFractionalMolecule);
+    system.components[selectedComponent].lambdaGC.sampleOccupancy(system.gcFractionalMoleculeIsActive(selectedComponent));
     system.pairSwapLambdaSampleOccupancy();
     system.reactionLambdaSampleOccupancy();
   }
@@ -368,6 +401,8 @@ void HyperParallelTempering::performSwapSweep(SimulationStage stage, std::size_t
                                             systems[replicaIndex(temperatureIndex + 1, pressureIndex)])
                 .has_value())
         {
+          excessPressureIsStale[replicaIndex(temperatureIndex, pressureIndex)] = 1u;
+          excessPressureIsStale[replicaIndex(temperatureIndex + 1, pressureIndex)] = 1u;
           ++swapAccepted;
           ++swapAcceptedPerTemperaturePair[temperatureIndex];
         }
@@ -386,6 +421,8 @@ void HyperParallelTempering::performSwapSweep(SimulationStage stage, std::size_t
                                             systems[replicaIndex(temperatureIndex, pressureIndex + 1)])
                 .has_value())
         {
+          excessPressureIsStale[replicaIndex(temperatureIndex, pressureIndex)] = 1u;
+          excessPressureIsStale[replicaIndex(temperatureIndex, pressureIndex + 1)] = 1u;
           ++swapAccepted;
           ++swapAcceptedPerPressurePair[pressureIndex];
         }
@@ -436,17 +473,21 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
 
   simulationStage = stage;
 
+  productionCycleLengths.resize(numberOfReplicas);
+  // not part of the restart file: a resumed run recomputes every stored excess-pressure tensor before it samples it
+  if (excessPressureIsStale.size() != numberOfReplicas) excessPressureIsStale.assign(numberOfReplicas, 1u);
+
   if (startCycle == 0uz)
   {
     // serial per-stage preparation
     if (stage == SimulationStage::Equilibration)
     {
+      for (ProductionCycleLength& cycleLength : productionCycleLengths) cycleLength.clear();
       for (System& system : systems)
       {
         for (Component& component : system.components)
         {
-          component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize,
-                                                 system.containsTheFractionalMolecule);
+          component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize);
           component.lambdaGC.clear();
         }
         system.pairSwapLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Initialize);
@@ -467,16 +508,34 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
           component.mc_moves_statistics.clearMoveStatistics();
           component.mc_moves_cputime.clearTimingStatistics();
 
-          component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Finalize,
-                                                 system.containsTheFractionalMolecule);
+          component.lambdaGC.WangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Finalize);
           component.lambdaGC.clear();
         }
         system.pairSwapLambdaWangLandauIteration(PropertyLambdaProbabilityHistogram::WangLandauPhase::Finalize);
         system.pairSwapLambdaClearBookkeeping();
         system.reactionLambdaFinalize();
         system.reactionLambdaClearBookkeeping();
+        // Wang-Landau only lowers the bias: left as it ended, exp(-bias) in System::weight() overflows and
+        // every weighted average of the production run becomes inf / inf
+        system.normalizeLambdaBiasFactors();
       }
       std::fill(stepsPerReplica.begin(), stepsPerReplica.end(), 0uz);
+
+      // the number of steps of a production cycle is fixed here, replica by replica
+      for (std::size_t replicaId = 0; replicaId < numberOfReplicas; ++replicaId)
+      {
+        productionCycleLengths[replicaId].fix(systems[replicaId].numberOfMolecules(),
+                                              systems[replicaId].numerOfAdsorbateComponents());
+      }
+      {
+        // the worker threads of this stage have not started yet
+        std::scoped_lock lock(outputMutex);
+        std::print(stream, "\nMonte Carlo steps per production cycle (fixed for the whole production stage)\n");
+        for (std::size_t replicaId = 0; replicaId < numberOfReplicas; ++replicaId)
+        {
+          std::print(stream, "    replica {:3d}: {}\n", replicaId, productionCycleLengths[replicaId].stepsPerCycle);
+        }
+      }
     }
     sweepsThisStage = 0uz;
   }
@@ -559,6 +618,13 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
 
               performReplicaCycle(replicaId, stage, estimation.currentBin);
 
+              // the molecule count of the second half of the equilibration sets the length of a
+              // production cycle of this replica
+              if (stage == SimulationStage::Equilibration && cycle >= numberOfCycles / 2uz)
+              {
+                productionCycleLengths[replicaId].sample(system.numberOfMolecules());
+              }
+
               // time-evolution properties (number of molecules, volume): sampled over all stages,
               // indexed by the absolute cycle number; the writers gate on their own 'writeEvery'
               const std::size_t absoluteCycle = stageCycleOffset + cycle;
@@ -574,7 +640,26 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
 
               if (stage == SimulationStage::Production)
               {
-                system.sampleProperties(replicaId, estimation.currentBin, cycle);
+                // the virial of this configuration before it is sampled: sampleProperties adds the current excess
+                // pressure to the pressure averages, and computed after it the first cycle sampled no virial and the
+                // others an earlier one
+                std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
+                std::chrono::steady_clock::duration freshPressureTime{};
+                // An accepted configuration swap leaves the replica with the tensor of the configuration it gave
+                // away (the stored tensor does not travel with the configuration), so the first cycle after the
+                // swap recomputes it as well: sampled as it was, both replicas of the pair accumulated the
+                // virial of the departed configuration until their next scheduled recomputation.
+                if (cycle % 10uz == 0uz || cycle % printEvery == 0uz || excessPressureIsStale[replicaId] != 0u)
+                {
+                  excessPressureIsStale[replicaId] = 0u;
+                  const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+                  freshPressure = system.computeMolecularPressure();
+                  system.currentEnergyStatus = freshPressure->first;
+                  system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
+                  freshPressureTime = std::chrono::steady_clock::now() - start;
+                }
+                // (the pressure is sampled in the cycles its tensor was computed for)
+                system.sampleProperties(replicaId, estimation.currentBin, cycle, false, freshPressure.has_value());
 
                 // analysis-property files (RDFs, density grid, histograms, molecule properties);
                 // the writers gate on their own 'writeEvery'
@@ -583,30 +668,27 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
                 // energy/pressure averages for the per-replica final report
                 if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
                 {
-                  std::chrono::steady_clock::time_point time1 = std::chrono::steady_clock::now();
-                  std::pair<EnergyStatus, double3x3> molecularPressure = system.computeMolecularPressure();
-                  system.currentEnergyStatus = molecularPressure.first;
-                  system.currentExcessPressureTensor = molecularPressure.second / system.simulationBox.volume;
-                  std::chrono::steady_clock::time_point time2 = std::chrono::steady_clock::now();
+                  const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
 
-                  system.mc_moves_cputime.energyPressureComputation += (time2 - time1);
+                  system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
                   system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
                 }
               }
 
-              if (cycle % optimizeMCMovesEvery == 0uz)
+              // the step sizes are tuned while the system equilibrates only: an adaptive kernel during production
+              // makes the chain depend on its history and breaks detailed balance
+              if (stage != SimulationStage::Production && cycle % optimizeMCMovesEvery == 0uz)
               {
                 system.optimizeMCMoves();
               }
 
               // Wang-Landau biasing-factor adjustment (all state is owned by this replica)
-              if (stage == SimulationStage::Equilibration && cycle % rescaleWangLandauEvery == 0uz)
+              if (stage == SimulationStage::Equilibration && (cycle + 1uz) % rescaleWangLandauEvery == 0uz)
               {
                 for (Component& component : system.components)
                 {
                   component.lambdaGC.WangLandauIteration(
-                      PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors,
-                      system.containsTheFractionalMolecule);
+                      PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
                 }
                 system.pairSwapLambdaWangLandauIteration(
                     PropertyLambdaProbabilityHistogram::WangLandauPhase::AdjustBiasingFactors);
@@ -635,7 +717,9 @@ void HyperParallelTempering::runStage(SimulationStage stage, std::size_t numberO
                   case SimulationStage::Production:
                   {
                     std::string status_line = std::format("Current cycle: {} out of {}\n", cycle, numberOfCycles);
-                    std::print(replicaStream, "{}", system.writeProductionStatusReportMC(status_line));
+                    std::print(
+                        replicaStream, "{}",
+                        system.writeProductionStatusReportMC(status_line, std::make_pair(cycle, numberOfCycles)));
                     break;
                   }
                   default:
@@ -705,9 +789,9 @@ void HyperParallelTempering::output()
   }
 
   std::print(stream, "\n");
-  std::print(stream, "===============================================================================\n");
+  std::print(stream, "========================================================================================================================\n");
   std::print(stream, "                             Simulation finished!\n");
-  std::print(stream, "===============================================================================\n");
+  std::print(stream, "========================================================================================================================\n");
   std::print(stream, "\n");
 
   // energy drift check of every replica (energies recomputed in parallel, one thread per replica);
@@ -739,7 +823,7 @@ void HyperParallelTempering::output()
   writeIsothermSnapshot();
 
   std::print(stream, "Energy drift per replica\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   for (std::size_t replicaId = 0; replicaId < systems.size(); ++replicaId)
   {
     const RunningEnergy drift = systems[replicaId].runningEnergies - recomputed[replicaId];
@@ -750,12 +834,12 @@ void HyperParallelTempering::output()
   std::print(stream, "\n\n");
 
   std::print(stream, "Production run counting of the MC moves summed over replicas and components\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "{}", countTotal.writeMCMoveStatistics(numberOfSteps));
   std::print(stream, "\n\n");
 
   std::print(stream, "Hyper-parallel-tempering swap statistics\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "    sweeps:    {}\n", swapSweeps);
   std::print(stream, "    attempts:  {}\n", swapAttempts);
   std::print(stream, "    accepted:  {} ({:.4f} %)\n\n", swapAccepted,
@@ -767,7 +851,7 @@ void HyperParallelTempering::output()
   {
     std::print(stream, "    temperature direction (aggregated over the pressures)\n");
     std::print(stream, "    pair (indices)     temperature [K]           attempts    accepted    acceptance\n");
-    std::print(stream, "    ---------------------------------------------------------------------------\n");
+    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     for (std::size_t temperatureIndex = 0; temperatureIndex + 1 < numberOfTemperatures; ++temperatureIndex)
     {
       std::print(stream, "    {:4d} - {:<4d}   {:10.4f} - {:<10.4f}   {:9d}   {:9d}    {:8.4f} %\n", temperatureIndex,
@@ -782,7 +866,7 @@ void HyperParallelTempering::output()
   {
     std::print(stream, "    pressure direction (aggregated over the temperatures)\n");
     std::print(stream, "    pair (indices)     pressure [Pa]                 attempts    accepted    acceptance\n");
-    std::print(stream, "    ---------------------------------------------------------------------------\n");
+    std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
     for (std::size_t pressureIndex = 0; pressureIndex + 1 < numberOfPressures; ++pressureIndex)
     {
       std::print(stream, "    {:4d} - {:<4d}   {:12.5e} - {:<12.5e}   {:9d}   {:9d}    {:8.4f} %\n", pressureIndex,
@@ -796,7 +880,7 @@ void HyperParallelTempering::output()
   std::print(stream, "\n");
 
   std::print(stream, "Production run CPU timings of the MC moves summed over replicas and components\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "{}", total.writeMCMoveCPUTimeStatistics(totalProductionSimulationTime));
   std::print(stream, "Pre-initialization simulation time: {:14f} [s]\n", totalPreInitializationSimulationTime.count());
   std::print(stream, "Initalization simulation time:  {:14f} [s]\n", totalInitializationSimulationTime.count());
@@ -871,9 +955,12 @@ void HyperParallelTempering::writeIsothermSnapshot() const
           const int3 numberOfUnitCells = system.framework->numberOfUnitCells;
           toMoleculesPerUnitCell =
               1.0 / static_cast<double>(numberOfUnitCells.x * numberOfUnitCells.y * numberOfUnitCells.z);
-          const double frameworkMass = system.frameworkMass().value();
-          toMolePerKg = 1000.0 / frameworkMass;
-          toMgPerG = 1000.0 * component.totalMass / frameworkMass;
+          // (a framework without mass has no loading per kg, see System::frameworkMass)
+          if (const std::optional<double> frameworkMass = system.frameworkMass(); frameworkMass.has_value())
+          {
+            toMolePerKg = 1000.0 / frameworkMass.value();
+            toMgPerG = 1000.0 * component.totalMass / frameworkMass.value();
+          }
         }
 
         std::print(isotherm,
@@ -895,9 +982,9 @@ void HyperParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>
     std::ostream replicaStream(replicaStreams[replicaId].rdbuf());
 
     std::print(replicaStream, "\n");
-    std::print(replicaStream, "===============================================================================\n");
+    std::print(replicaStream, "========================================================================================================================\n");
     std::print(replicaStream, "                             Simulation finished!\n");
-    std::print(replicaStream, "===============================================================================\n");
+    std::print(replicaStream, "========================================================================================================================\n");
     std::print(replicaStream, "\n");
 
     std::string status_line = std::format("Final state after {} cycles\n", numberOfProductionCycles);
@@ -908,11 +995,11 @@ void HyperParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>
     std::print(replicaStream, "\n\n");
 
     std::print(replicaStream, "Monte-Carlo moves statistics\n");
-    std::print(replicaStream, "===============================================================================\n\n");
+    std::print(replicaStream, "========================================================================================================================\n\n");
     std::print(replicaStream, "{}", system.writeMCMoveStatistics());
 
     std::print(replicaStream, "Production run CPU timings of the MC moves of this replica\n");
-    std::print(replicaStream, "===============================================================================\n\n");
+    std::print(replicaStream, "========================================================================================================================\n\n");
     for (std::size_t componentId{0}; const Component& component : system.components)
     {
       std::print(replicaStream, "{}",
@@ -924,7 +1011,7 @@ void HyperParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>
 
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
-                                                              system.components, system.useMBX));
+                                                              system.components, system.usesMBX()));
     if (!(system.framework.has_value() && system.framework->rigid))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
@@ -969,6 +1056,9 @@ void HyperParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>
     replicaJsons[replicaId]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
     replicaJsons[replicaId]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+    replicaJsons[replicaId]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
+        system.components, system.frameworkMass(),
+        system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
 
     std::ofstream json(replicaJsonFileNames[replicaId]);
     json << replicaJsons[replicaId].dump(4);
@@ -1023,6 +1113,16 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const HyperP
   archive << hpt.swapAcceptedPerTemperaturePair;
   archive << hpt.swapAttemptsPerPressurePair;
   archive << hpt.swapAcceptedPerPressurePair;
+
+  // version 2: the fixed number of steps of a production cycle, per replica
+  archive << static_cast<std::uint64_t>(hpt.productionCycleLengths.size());
+  for (const ProductionCycleLength& cycleLength : hpt.productionCycleLengths)
+  {
+    archive << cycleLength.moleculeCountSum;
+    archive << cycleLength.numberOfSamples;
+    archive << cycleLength.stepsPerCycle;
+    archive << cycleLength.fixed;
+  }
 
   archive << hpt.totalPreInitializationSimulationTime;
   archive << hpt.totalInitializationSimulationTime;
@@ -1083,6 +1183,22 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, HyperParalle
   archive >> hpt.swapAcceptedPerTemperaturePair;
   archive >> hpt.swapAttemptsPerPressurePair;
   archive >> hpt.swapAcceptedPerPressurePair;
+
+  // older restart files did not store it: a resumed production fixes its cycle lengths at its first cycle
+  hpt.productionCycleLengths.clear();
+  if (versionNumber >= 2)
+  {
+    std::uint64_t numberOfCycleLengths{0};
+    archive >> numberOfCycleLengths;
+    hpt.productionCycleLengths.resize(numberOfCycleLengths);
+    for (ProductionCycleLength& cycleLength : hpt.productionCycleLengths)
+    {
+      archive >> cycleLength.moleculeCountSum;
+      archive >> cycleLength.numberOfSamples;
+      archive >> cycleLength.stepsPerCycle;
+      archive >> cycleLength.fixed;
+    }
+  }
 
   archive >> hpt.totalPreInitializationSimulationTime;
   archive >> hpt.totalInitializationSimulationTime;

@@ -10,18 +10,23 @@ import archive;
 import double4;
 import double3;
 import int3;
-import uint3;
 import pseudo_atom;
 import vdwparameters;
+import cmap_potential;
 import json;
 import simulationbox;
+import potential_ewald_real_space_table;
+export import forcefield_settings;
 
 /**
  * \brief Represents the force field used in simulations.
  *
- * The ForceField struct contains all parameters and methods related to force field calculations,
- * including van der Waals interactions, electrostatics, Ewald summation parameters,
- * mixing rules, and methods to initialize and compute these parameters.
+ * The ForceField struct holds the parameters that define the Hamiltonian: the pseudo-atoms, the pair potentials
+ * between them (with mixing rule, truncation and tail corrections), the cut-offs, the charge method with its
+ * Ewald parameters, and the external field. These are the only fields the energy, gradient and Hessian kernels
+ * read. Everything that only steers how a simulation samples or evaluates this Hamiltonian (the CBMC sampling
+ * parameters, the dual cut-off scheme, the interpolation grids) is kept apart in 'settings' (ForceFieldSettings)
+ * and is read from the same force-field file.
  */
 export struct ForceField
 {
@@ -44,7 +49,24 @@ export struct ForceField
   enum class MixingRule : int
   {
     Lorentz_Berthelot = 0,  ///< Lorentz-Berthelot mixing rule.
-    Jorgensen = 1
+    Jorgensen = 1,          ///< Jorgensen mixing rule.
+    SixthPower = 2          ///< Sixth-power (Waldman-Hagler) mixing rule for Class-II/CFF.
+  };
+
+  /**
+   * \brief The global van der Waals truncation scheme of the force-field file ("TruncationMethod").
+   *
+   * 'Shifted' sets the per-pair 'shiftPotentials' flags; 'Switched' and 'ForceSwitched' convert every
+   * Lennard-Jones pair of the tables to VDWParameters::Type::LennardJonesSwitched (the quintic potential switch of
+   * OpenMM and GROMACS) or LennardJonesForceSwitched (the CHARMM force switch) in applySwitching(). The switching
+   * starts at 'switchingDistance' ("SwitchingDistance", default: 2 Angstrom below the cutoff).
+   */
+  enum class TruncationMethod : int
+  {
+    Truncated = 0,
+    Shifted = 1,
+    Switched = 2,
+    ForceSwitched = 3
   };
 
   enum class PotentialEnergySurfaceType : std::size_t
@@ -68,35 +90,33 @@ export struct ForceField
     RectangleZ = 16
   };
 
-  enum class InterpolationGridType : std::size_t
-  {
-    LennardJones = 0,
-    LennardJonesRepulsion = 1,
-    LennardJonesAttraction = 2,
-    EwaldReal = 3
-  };
-
-  enum class InterpolationScheme : std::size_t
-  {
-    Polynomial = 1,
-    Tricubic = 8,
-    Triquintic = 27
-  };
-
-  std::uint64_t versionNumber{1};  ///< Version number of the force field format.
+  std::uint64_t versionNumber{2};  ///< Version number of the force field format (2: the mixing rule).
 
   std::vector<VDWParameters>
       data{};  ///< Interaction parameters between pseudo-atoms; size is numberOfPseudoAtoms squared.
+  /// The pair parameters of the intramolecular 1-4 pairs (CHARMM-style force fields give a pseudo-atom separate
+  /// Lennard-Jones parameters for its 1-4 interactions). Empty when the 1-4 pairs use the regular table 'data';
+  /// otherwise a full table of numberOfPseudoAtoms squared, mixed, shifted and solute-scaled like 'data' (no tail
+  /// corrections: the 1-4 pairs are counted explicitly). Read from "parameters14" of the self and binary
+  /// interactions of the force-field file.
+  std::vector<VDWParameters> data14{};
   std::vector<bool> shiftPotentials{};  ///< Indicates if potential shift is applied between pairs of atoms.
   std::vector<bool> tailCorrections{};  ///< Indicates if tail corrections are applied between pairs of atoms.
   MixingRule mixingRule{MixingRule::Lorentz_Berthelot};  ///< Mixing rule used for cross interactions.
+  TruncationMethod truncationMethod{TruncationMethod::Truncated};  ///< The global truncation scheme.
+  /// Where the switching function of the switched truncation methods starts [Angstrom]; 0 selects the default of
+  /// 2 Angstrom below the (pair) cutoff.
+  double switchingDistance{0.0};
+
+  /// The CMAP correction maps defined in the force field ('CMAPs'); components refer to them by name.
+  std::vector<CMAPMap> cmapMaps{};
+
   bool cutOffFrameworkVDWAutomatic{false};
   double cutOffFrameworkVDW{12.0};  ///< Cut-off distance for VDW interactions between framework and molecules.
   bool cutOffMoleculeVDWAutomatic{false};
   double cutOffMoleculeVDW{12.0};  ///< Cut-off distance for VDW interactions between molecules.
   bool cutOffCoulombAutomatic{true};
   double cutOffCoulomb{12.0};  ///< Cut-off distance for Coulomb interactions.
-  double dualCutOff{6.0};      ///< Inner cut-off distance when using dual cut-off scheme.
 
   double temperature{300.0};  ///< External temperature, used by temperature-dependent potentials (Feynman-Hibbs).
 
@@ -114,6 +134,18 @@ export struct ForceField
   double reciprocalCutOffSquared{
       std::numeric_limits<double>::max()};  ///< Squared cut-off distance in reciprocal space.
   bool automaticEwald{true};                ///< Indicates if Ewald parameters are computed automatically.
+
+  /// Tabulated erfc(alpha r)/r for the Ewald real-space energy and gradient of fully coupled pairs (see
+  /// Potentials::potentialCoulomb). Derived from 'EwaldAlpha' and 'cutOffCoulomb': rebuilt by
+  /// updateEwaldRealSpaceTable, which every routine that changes either of them calls. Not serialized and not part
+  /// of operator==. A stale table (alpha differs) is never used; the pair potential then falls back to the exact
+  /// library functions.
+  EwaldRealSpaceTable ewaldRealSpaceTable{};
+  /// Set to false (before the table is (re)built) to evaluate the Ewald real-space term with the library erfc
+  /// everywhere. The tabulated energy and gradient are accurate to 1e-9 relative, but their second derivative is
+  /// only accurate to about 1e-6, so tests that finite-difference the energy against a closed-form Hessian through
+  /// heavy cancellation need the exact evaluation. Not serialized.
+  bool useEwaldRealSpaceTable{true};
 
   bool useCharge{true};          ///< Indicates if charges are used in calculations.
   bool omitEwaldFourier{false};  ///< If true, omits the Fourier component in Ewald summation.
@@ -136,51 +168,21 @@ export struct ForceField
 
   double energyOverlapCriteria{1e6};  ///< Energy criteria for considering overlaps.
 
-  std::size_t numberOfTrialDirections{ 10 };
-  std::size_t numberOfTorsionTrialDirections{ 100 };
-  std::size_t numberOfFirstBeadPositions{ 10 };
-  std::size_t numberOfTrialMovesPerOpenBead{ 150 };
-  double minimumRosenbluthFactor{ 1e-150 };  ///< Minimum allowed Rosenbluth factor.
-
-  // Internal ring-closure Monte-Carlo tuning (CBMC growth of cyclic clusters). Per internal-MC trial,
-  // the conformer-hopping crankshaft is attempted with probability 'cbmcRingCrankshaftProbability';
-  // otherwise a whole-ring junction tilt is attempted with probability 'cbmcRingTiltProbability' and a
-  // local displacement/rotation with the remainder. These affect sampling efficiency only (the moves
-  // carry no Rosenbluth weight), so any value in [0, 1] is valid.
-  double cbmcRingCrankshaftProbability{0.2};  ///< Attempt probability of the large-angle ring crankshaft.
-  double cbmcRingTiltProbability{0.25};       ///< Attempt probability of the whole-ring junction tilt.
-
-  // Recoil-growth (RG) options for flexible molecules (Consta et al., Mol. Phys. 97, 1243 (1999)).
-  // When 'useRecoilGrowth' is true, the flexible-molecule chain is grown/retraced with the recoil
-  // growth algorithm instead of configurational-bias Monte Carlo (CBMC).
-  bool useRecoilGrowth{false};                        ///< Use recoil growth instead of CBMC for flexible molecules.
-  std::size_t recoilGrowthMaximumRecoilLength{2};     ///< Feeler / recoil length 'l' (look-ahead depth).
-  std::size_t recoilGrowthNumberOfTrialDirections{5}; ///< Number of trial directions 'k' per segment in RG.
-
-  bool useDualCutOff{false};          ///< Indicates if dual cut-off scheme is used.
   bool omitInterInteractions{false};  ///< If true, omits interactions between molecules.
 
   bool computePolarization{false};   ///< Indicates if polarization effects are computed.
   bool omitInterPolarization{true};  ///< If true, omits polarization between molecules.
 
-
-  std::vector<std::size_t> gridPseudoAtomIndices;
-  double spacingVDWGrid{0.15};
-  double spacingCoulombGrid{0.15};
-  std::optional<uint3> numberOfVDWGridPoints{};
-  std::optional<uint3> numberOfCoulombGridPoints{};
-  std::size_t numberOfGridTestPoints{100000};
-  bool interpolationSchemeAuto{true};
-  InterpolationScheme interpolationScheme{InterpolationScheme::Polynomial};
-  bool writeFrameworkInterpolationGrids{ false };
-
+  // The external field: an analytic test surface or a potential read from a cube file. Which one and where it
+  // sits are parameters of the Hamiltonian; whether it is evaluated through an interpolation grid is a setting.
   PotentialEnergySurfaceType potentialEnergySurfaceType{PotentialEnergySurfaceType::ExponentialNonPolynomialTestFunction};
   double3 potentialEnergySurfaceOrigin{0.0, 0.0, 0.0};
-  bool useExternalFieldGrid{ true };
   std::string externalFieldGridFileName{ "external_field.cube" };
-  uint3 numberOfExternalFieldGridPoints{8, 8, 8};
-  bool writeExternalFieldInterpolationGrid{ false };
   double4 externalFieldGeometryParameters{5.0, 5.0, 0.0, 0.0};
+
+  /// The sampling and numerical settings read from the force-field file (CBMC trial counts, recoil growth,
+  /// dual cut-off, interpolation grids). No energy kernel reads these; see ForceFieldSettings.
+  ForceFieldSettings settings{};
 
   /**
    * \brief Default constructor for the ForceField struct.
@@ -224,6 +226,31 @@ export struct ForceField
   }
   bool operator==(const ForceField &other) const;
 
+  /// Whether the 1-4 pairs have their own pair parameters ('data14').
+  [[nodiscard]] bool hasPair14Parameters() const { return !data14.empty(); }
+
+  /// The pair parameters of a 1-4 pair of the pseudo-atom types 'row' and 'col': the 1-4 table when the force
+  /// field has one, the regular table otherwise.
+  [[nodiscard]] const VDWParameters &pair14(std::size_t row, std::size_t col) const
+  {
+    return data14.empty() ? data[row * numberOfPseudoAtoms + col] : data14[row * numberOfPseudoAtoms + col];
+  }
+
+  /// The pair parameters of the pair of types (row, col): the 1-4 table for a 1-4 pair, the regular table
+  /// otherwise.
+  [[nodiscard]] const VDWParameters &pair(std::size_t row, std::size_t col, bool is14) const
+  {
+    return is14 ? pair14(row, col) : data[row * numberOfPseudoAtoms + col];
+  }
+
+  /// Creates the 1-4 table as a copy of the regular table when there is none yet (the entries are then
+  /// overwritten by the 1-4 self interactions, and mixed by applyMixingRule).
+  void ensurePair14Table();
+
+  /// Sets the 1-4 self interaction of pseudo-atom 'type' (creating the 1-4 table when needed). The cross terms
+  /// follow from the mixing rule: call applyMixingRule (and the pre-computations) afterwards.
+  void setPair14SelfInteraction(std::size_t type, const VDWParameters &parameters);
+
   /**
    * \brief Applies the mixing rule to compute cross-interaction parameters.
    *
@@ -231,6 +258,19 @@ export struct ForceField
    * using the specified mixing rule.
    */
   void applyMixingRule();
+
+  /// Applies the mixing rule to the cross terms of one pair table (the regular table or the 1-4 table).
+  void mixTable(std::vector<VDWParameters> &table) const;
+
+  /// Converts the Lennard-Jones pairs of both tables to the switched form of 'truncationMethod' (Switched,
+  /// ForceSwitched) and clears their potential shift; the other truncation methods convert the switched forms back
+  /// to plain Lennard-Jones. Called after mixing; the pre-computations must follow.
+  void applySwitching();
+
+  /// Sets the truncation method and the switching distance (0: default) and redoes the pre-computations.
+  void setTruncationMethod(TruncationMethod method, double switchingDistanceVDW = 0.0);
+
+  static std::string truncationMethodName(TruncationMethod method);
 
   /**
    * \brief Returns the cut-off distance for van der Waals interactions between two pseudo-atoms.
@@ -264,6 +304,26 @@ export struct ForceField
    * Calculates the tail correction energy for each pair of pseudo-atoms if tail corrections are enabled.
    */
   void preComputeTailCorrection();
+
+  /**
+   * \brief Recomputes everything that depends on the VDW cut-offs.
+   *
+   * The derived constants (switching and shifted-force coefficients), the potential shifts, and the tail
+   * corrections are all evaluated at 'cutOffFrameworkVDW' / 'cutOffMoleculeVDW'. Called whenever those change
+   * after construction: by 'initializeAutomaticCutOff' for an automatic cut-off, and after a volume move
+   * restores the cut-offs of the old box.
+   */
+  void preComputeCutOffDependentParameters();
+
+  /**
+   * \brief Scales the interactions of a set of pseudo-atom types (solute tempering, REST2).
+   *
+   * Pair interactions between two solute types are scaled by lambda, between a solute type and
+   * any other type by sqrt(lambda); the partial charges of the solute types by sqrt(lambda), so
+   * that the Coulomb interactions follow the same pattern. The derived constants, potential
+   * shifts and tail corrections are recomputed. 'soluteType' has one entry per pseudo-atom.
+   */
+  void scaleSoluteInteractions(const std::vector<bool> &soluteType, double lambda);
 
   /**
    * \brief Reads a ForceField from a file.
@@ -345,7 +405,28 @@ export struct ForceField
    */
   void initializeEwaldParameters(const SimulationBox &simulationBox);
 
+  /**
+   * \brief Sets the wave vectors of the automatic Ewald sum: every wave vector inside the sphere
+   * |k| <= 2 alpha tol1, the index ranges from the lengths of the lattice vectors.
+   */
+  void setAutomaticEwaldWaveVectors(const SimulationBox &simulationBox, double tol1);
+
+  /**
+   * \brief Sets the automatic cut-offs to half the smallest perpendicular width of the box.
+   *
+   * Only the cut-offs flagged automatic ("auto" in the force-field file) are replaced. A changed VDW cut-off
+   * re-evaluates the potential shifts, tail corrections and switching constants at the new cut-off; an automatic
+   * Coulomb cut-off also re-derives the Ewald parameters.
+   */
   void initializeAutomaticCutOff(const SimulationBox &simulationBox);
+
+  /**
+   * \brief Rebuilds 'ewaldRealSpaceTable' for the current 'EwaldAlpha' and 'cutOffCoulomb' when it is out of date.
+   *
+   * Must be called after any direct assignment to 'EwaldAlpha' or 'cutOffCoulomb' (the initialize routines and
+   * the JSON reader do so themselves). Cheap when the table already matches.
+   */
+  void updateEwaldRealSpaceTable();
 
   static ChargeMethod chargeMethodFromString(const std::string &value);
   static std::string_view chargeMethodName(ChargeMethod method);
@@ -411,13 +492,17 @@ inline int SGA_stricmp(const char *a, const char *b) const {
   /**
    * \brief Set of general option keys accepted in the input data.
    *
-   * This set contains all the general configuration keys that are recognized
-   * at the top level of the input JSON. It is used to validate the presence
-   * of only known keys.
+   * This set contains the parameter keys that are recognized at the top level of the
+   * force-field JSON; the keys of the sampling and numerical settings are listed in
+   * 'ForceFieldSettings::options'. 'validateInput' accepts the union of both.
    */
   static const std::set<std::string, InsensitiveCompare> options;
 
   static ForceField makeZeoliteForceField(double rc = 12.0, bool shifted = true, bool tailCorrections = false, bool useEwald = false);
+  /// The oxidation state the charge equilibration starts an element from: Wilmer and Snurr's default charge centres
+  /// (chargecenters.dat), zero for elements they do not list.
+  static std::int64_t defaultOxidationState(const std::string& element);
+
   static ForceField makeMetalOrganicFrameworkForceField(double rc = 12.0, bool shifted = true, bool tailCorrections = false, bool useEwald = false);
   static ForceField makeZeoPlusPlusForceField(double rc = 12.0, bool shifted = true, bool tailCorrections = false, bool useEwald = false);
 };

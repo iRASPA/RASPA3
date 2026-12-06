@@ -13,7 +13,7 @@ BondBondPotential::BondBondPotential(std::array<std::size_t, 3> identifiers, Bon
                                      std::vector<double> vector_parameters)
     : identifiers(identifiers), type(type)
 {
-  for (std::size_t i = 0; i < std::min(parameters.size(), maximumNumberOfBondBondParameters); ++i)
+  for (std::size_t i = 0; i < std::min(vector_parameters.size(), maximumNumberOfBondBondParameters); ++i)
   {
     parameters[i] = vector_parameters[i];
   }
@@ -30,6 +30,17 @@ BondBondPotential::BondBondPotential(std::array<std::size_t, 3> identifiers, Bon
       break;
     default:
       std::unreachable();
+  }
+}
+
+void BondBondPotential::scaleEnergy(double factor)
+{
+  switch (type)
+  {
+    case BondBondType::CVFF:
+    case BondBondType::CFF:
+      parameters[0] *= factor;
+      break;
   }
 }
 

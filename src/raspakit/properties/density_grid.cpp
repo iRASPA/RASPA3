@@ -35,9 +35,15 @@ struct AxisStencil
 inline AxisStencil equitableAxis(double f, std::size_t n)
 {
   f -= std::floor(f);
+  // (the fractional part of a coordinate just below zero rounds to exactly one: that is the origin)
+  if (!(f < 1.0)) f = 0.0;
 
-  const double g = static_cast<double>(n) * f;
-  const long idx = static_cast<long>(std::ceil(g));
+  // The voxel that holds the point, counted from one: floor(g) + 1. It was ceil(g), which is the same number except
+  // for a point on a voxel boundary (g an integer, as at the special positions 1/4, 1/2, 3/4 of a grid whose size is
+  // a multiple of four): there it is one less, and the two halves of the point went to the voxels one to the left of
+  // the two that share the boundary; at g = 1 one half went to the last voxel, across the whole box.
+  const double g = std::min(static_cast<double>(n) * f, std::nextafter(static_cast<double>(n), 0.0));
+  const long idx = static_cast<long>(std::floor(g)) + 1L;
   const double part = g - std::floor(g);
 
   AxisStencil out{};
@@ -80,7 +86,8 @@ inline AxisStencil equitableAxis(double f, std::size_t n)
 }
 
 inline void depositEquitable(std::mdspan<double, std::dextents<std::size_t, 5>> grid,
-                             std::size_t comp, std::size_t channel, double3 f, const double3 gridSize)
+                             std::size_t comp, std::size_t channel, double3 f, const double3 gridSize,
+                             double weight)
 {
   const std::size_t Nx = static_cast<std::size_t>(gridSize.x);
   const std::size_t Ny = static_cast<std::size_t>(gridSize.y);
@@ -90,19 +97,33 @@ inline void depositEquitable(std::mdspan<double, std::dextents<std::size_t, 5>> 
   const AxisStencil B = equitableAxis(f.y, Ny);
   const AxisStencil C = equitableAxis(f.z, Nz);
 
-  grid[comp, channel, A.left,  B.left,  C.left]  += A.wLeft  * B.wLeft  * C.wLeft;
-  grid[comp, channel, A.right, B.left,  C.left]  += A.wRight * B.wLeft  * C.wLeft;
-  grid[comp, channel, A.left,  B.right, C.left]  += A.wLeft  * B.wRight * C.wLeft;
-  grid[comp, channel, A.left,  B.left,  C.right] += A.wLeft  * B.wLeft  * C.wRight;
-  grid[comp, channel, A.right, B.right, C.left]  += A.wRight * B.wRight * C.wLeft;
-  grid[comp, channel, A.right, B.left,  C.right] += A.wRight * B.wLeft  * C.wRight;
-  grid[comp, channel, A.left,  B.right, C.right] += A.wLeft  * B.wRight * C.wRight;
-  grid[comp, channel, A.right, B.right, C.right] += A.wRight * B.wRight * C.wRight;
+  grid[comp, channel, A.left,  B.left,  C.left]  += weight * A.wLeft  * B.wLeft  * C.wLeft;
+  grid[comp, channel, A.right, B.left,  C.left]  += weight * A.wRight * B.wLeft  * C.wLeft;
+  grid[comp, channel, A.left,  B.right, C.left]  += weight * A.wLeft  * B.wRight * C.wLeft;
+  grid[comp, channel, A.left,  B.left,  C.right] += weight * A.wLeft  * B.wLeft  * C.wRight;
+  grid[comp, channel, A.right, B.right, C.left]  += weight * A.wRight * B.wRight * C.wLeft;
+  grid[comp, channel, A.right, B.left,  C.right] += weight * A.wRight * B.wLeft  * C.wRight;
+  grid[comp, channel, A.left,  B.right, C.right] += weight * A.wLeft  * B.wRight * C.wRight;
+  grid[comp, channel, A.right, B.right, C.right] += weight * A.wRight * B.wRight * C.wRight;
 }
 }
 
+namespace
+{
+// The grid point of a fractional coordinate. The fractional part s - floor(s) of a coordinate just below zero
+// rounds to exactly one, and one times the number of points is the index past the last point: the count was
+// written outside the grid. That coordinate is the last point.
+inline std::size_t gridIndex(double fraction, double size, std::size_t numberOfPoints)
+{
+  if (numberOfPoints == 0uz) return 0uz;
+  const double scaled = fraction * size;
+  if (!(scaled > 0.0)) return 0uz;
+  return std::min(static_cast<std::size_t>(scaled), numberOfPoints - 1uz);
+}
+}  // namespace
+
 void PropertyDensityGrid::sample(const std::optional<Framework> &framework, const SimulationBox &simulationBox,
-                                 std::span<const Atom> moleculeAtoms, std::size_t currentCycle)
+                                 std::span<const Atom> moleculeAtoms, std::size_t currentCycle, double weight)
 {
   if (currentCycle % sampleEvery != 0uz) return;
 
@@ -137,30 +158,39 @@ void PropertyDensityGrid::sample(const std::optional<Framework> &framework, cons
     const double3 s = (simulationBox.inverseCell * pos).fract();
     if (binningMode == Binning::Standard)
     {
-      data_cell[comp, channel, static_cast<std::size_t>(s.x * gridSize.x), static_cast<std::size_t>(s.y * gridSize.y),
-                static_cast<std::size_t>(s.z * gridSize.z)]++;
+      data_cell[comp, channel, gridIndex(s.x, gridSize.x, numberOfGridPoints.x),
+                gridIndex(s.y, gridSize.y, numberOfGridPoints.y), gridIndex(s.z, gridSize.z, numberOfGridPoints.z)] += weight;
     }
     else
     {
-      depositEquitable(data_cell, comp, channel, s, gridSize);
+      depositEquitable(data_cell, comp, channel, s, gridSize, weight);
     }
 
     if (framework.has_value())
     {
-      const double3 t = (framework->simulationBox.inverseCell * pos).fract();
+      // the unit cell of the current (possibly deformed) box: the supercell fraction times the number of cells
+      const double3 t = double3(s.x * static_cast<double>(framework->numberOfUnitCells.x),
+                                s.y * static_cast<double>(framework->numberOfUnitCells.y),
+                                s.z * static_cast<double>(framework->numberOfUnitCells.z))
+                            .fract();
       if (binningMode == Binning::Standard)
       {
-        data_unitcell[comp, channel, static_cast<std::size_t>(t.x * gridSize.x), static_cast<std::size_t>(t.y * gridSize.y),
-                      static_cast<std::size_t>(t.z * gridSize.z)]++;
+        data_unitcell[comp, channel, gridIndex(t.x, gridSize.x, numberOfGridPoints.x),
+                      gridIndex(t.y, gridSize.y, numberOfGridPoints.y),
+                      gridIndex(t.z, gridSize.z, numberOfGridPoints.z)] += weight;
       }
       else
       {
-        depositEquitable(data_unitcell, comp, channel, t, gridSize);
+        depositEquitable(data_unitcell, comp, channel, t, gridSize, weight);
       }
     }
   }
 
+  // the grids, the volume and the number of samples carry the weight of the configuration (a biased walk visits
+  // the loadings with other frequencies than the ensemble: the integrated density was that of the biased walk)
   numberOfSamples++;
+  weightSum += weight;
+  volumeSum += weight * simulationBox.volume;
 }
 
 void PropertyDensityGrid::writeOutput(std::size_t systemId, [[maybe_unused]] const SimulationBox &simulationBox,
@@ -236,8 +266,10 @@ void PropertyDensityGrid::writeOutput(std::size_t systemId, [[maybe_unused]] con
       }
       case Normalization::NumberDensity:
       {
-        normalization =
-            (gridSize.x * gridSize.y * gridSize.z) / (cell.determinant() * static_cast<double>(numberOfSamples));
+        // the average volume of the samples: the current volume differs from it in a variable-cell run
+        const double averageVolume =
+            volumeSum > 0.0 ? volumeSum / weightSum : cell.determinant();
+        normalization = (gridSize.x * gridSize.y * gridSize.z) / (averageVolume * weightSum);
         break;
       }
     }
@@ -310,10 +342,12 @@ void PropertyDensityGrid::writeOutput(std::size_t systemId, [[maybe_unused]] con
       }
         case Normalization::NumberDensity:
         {
-          double3 numberOfUnitCells = simulationBox.lengths() / framework->simulationBox.lengths();
-          normalization = (gridSize.x * gridSize.y * gridSize.z) /
-                          (unitCell.determinant() * static_cast<double>(numberOfSamples) * numberOfUnitCells.x *
-                           numberOfUnitCells.y * numberOfUnitCells.z);
+          // every unit cell of the box folds onto the grid: the average unit-cell volume times the number of cells
+          // is the average volume of the box
+          const double averageVolume =
+              volumeSum > 0.0 ? volumeSum / weightSum : simulationBox.volume;
+          normalization =
+              (gridSize.x * gridSize.y * gridSize.z) / (averageVolume * weightSum);
           break;
         }
       }
@@ -347,6 +381,8 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
   archive << temp.normType;
   archive << temp.binningMode;
   archive << temp.numberOfSamples;
+  archive << temp.volumeSum;
+  archive << temp.weightSum;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -385,8 +421,12 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyDens
   archive >> temp.normType;
   archive >> temp.binningMode;
   archive >> temp.numberOfSamples;
+  if (versionNumber >= 2) archive >> temp.volumeSum;
+  // (before version 3 every sample had the weight one)
+  temp.weightSum = static_cast<double>(temp.numberOfSamples);
+  if (versionNumber >= 3) archive >> temp.weightSum;
 
-  #if DEBUG_ARCHIVE
+#if DEBUG_ARCHIVE
   std::uint64_t magicNumber;
   archive >> magicNumber;
   if (magicNumber != static_cast<std::uint64_t>(0x6f6b6179))

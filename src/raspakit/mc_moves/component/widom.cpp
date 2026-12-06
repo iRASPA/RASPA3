@@ -4,6 +4,8 @@ module mc_moves_widom;
 
 import std;
 
+import mc_moves_acceptance;
+
 import component;
 import atom;
 import double3;
@@ -11,8 +13,6 @@ import double3x3;
 import simd_quatd;
 import simulationbox;
 import cbmc;
-import cbmc_chain_data;
-import cbmc_interactions;
 import randomnumbers;
 import system;
 import energy_status;
@@ -27,92 +27,65 @@ import interactions_intermolecular;
 import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
-#ifdef BUILD_MBX
-import interactions_mbx;
-#endif
 import mc_moves_move_types;
+import mc_moves_cputime;
 
-MC_Moves::WidomTrialResult MC_Moves::WidomMove(RandomNumber& random, System& system,
-                                               std::size_t selectedComponent)
+MC_Moves::WidomTrialResult MC_Moves::WidomMove(RandomNumber& random, System& system, std::size_t selectedComponent)
 {
   // Set trial moleculeId to something that does not overlap with the current molecules
   std::size_t selectedMolecule = system.numberOfMolecules();
 
   Move::Types move = Move::Types::Widom;
   Component& component = system.components[selectedComponent];
-  std::chrono::steady_clock::time_point t1, t2;
 
   // Update move statistics for Widom insertion move.
   component.mc_moves_statistics.addTrial(move);
 
-  // Determine cutoff distances based on whether dual cutoff is used.
-  double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
-  const CBMC::GrowContext growContext{system.hasExternalField, system.forceField, system.simulationBox,
-                                      system.interpolationGrids, system.externalFieldInterpolationGrid,
-                                      system.framework, system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
-                                      system.beta, cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
+  // Widom sampling averages the Rosenbluth weight itself, so the chain must be grown with
+  // configurational bias regardless of the production scheme: the recoil-growth weight is a valid
+  // factor in an acceptance ratio, not the Rosenbluth weight whose average is the excess chemical
+  // potential (see 'CBMC::ChainScheme').
+  const CBMC::GrowContext growContext =
+      system.makeGrowContext().withChainScheme(CBMC::ChainScheme::ConfigurationalBias);
 
   // Attempt to grow a new molecule using Configurational Bias Monte Carlo (CBMC) insertion.
-  t1 = std::chrono::steady_clock::now();
-  std::optional<ChainGrowData> growData = CBMC::growMoleculeSwapInsertion(
-      random, growContext, component, selectedComponent, selectedMolecule, 1.0, false, false);
-  t2 = std::chrono::steady_clock::now();
-
-  component.mc_moves_cputime[move][Move::Timing::NonEwald] += (t2 - t1);
-  system.mc_moves_cputime[move][Move::Timing::NonEwald] += (t2 - t1);
+  std::optional<CBMC::GrowResult> growData =
+      timed(system, component, move, Move::Timing::NonEwald,
+            [&]
+            {
+              return CBMC::growNewMolecule(random, growContext, component,
+                                           {.componentId = selectedComponent, .moleculeId = selectedMolecule});
+            });
 
   // If molecule growth failed, terminate the move.
   if (!growData) return {};
 
-  if (system.forceField.useDualCutOff)
-  {
-    // Dual cut-off scheme: correct the Widom Rosenbluth weight from the inner cut-off to the full
-    // cut-offs.
-    std::optional<RunningEnergy> correctionNew =
-        CBMC::computeDualCutOffCorrection(growContext, component, growData->atoms);
-    if (!correctionNew.has_value()) return {};
-
-    growData->energies += correctionNew.value();
-    growData->RosenbluthWeight *= std::exp(-system.beta * correctionNew->potentialEnergy());
-  }
-
-  [[maybe_unused]] std::span<const Atom> newMolecule = std::span(growData->atoms.begin(), growData->atoms.end());
-
-  // Check if the new molecule is inside blocked pockets; if so, abort the move.
-  if (system.insideBlockedPockets(component, newMolecule))
-  {
-    return {};
-  }
+  std::span<const Atom> newMolecule = std::span(growData->atoms.begin(), growData->atoms.end());
 
   // Update statistics for successfully constructed molecules.
   component.mc_moves_statistics.addConstructed(move);
 
   // Compute the energy difference in Ewald Fourier space due to the new molecule.
-  t1 = std::chrono::steady_clock::now();
-  RunningEnergy energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, newMolecule, {}, system.netCharge);
-  t2 = std::chrono::steady_clock::now();
-
-  component.mc_moves_cputime[move][Move::Timing::Ewald] += (t2 - t1);
-  system.mc_moves_cputime[move][Move::Timing::Ewald] += (t2 - t1);
+  RunningEnergy energyFourierDifference =
+      timed(system, component, move, Move::Timing::Ewald,
+            [&]
+            {
+              return Interactions::energyDifferenceEwaldFourier(
+                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
+                  system.forceField, system.simulationBox, system.components, newMolecule, {},
+                  system.ewaldMoveNetCharge(), system.ewaldMoveChargeDerivative({}));
+            });
 
   // Compute the tail corrections for the energy due to the new molecule.
-  t1 = std::chrono::steady_clock::now();
-  RunningEnergy interMolecularTailEnergyDifference = Interactions::computeInterMolecularTailEnergyDifference(
-      system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), newMolecule, {});
-  RunningEnergy frameworkMoleculeTailEnergyDifference = Interactions::computeFrameworkMoleculeTailEnergyDifference(
-      system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), newMolecule, {});
-  RunningEnergy tailEnergyDifference = interMolecularTailEnergyDifference + frameworkMoleculeTailEnergyDifference;
-  t2 = std::chrono::steady_clock::now();
-
-  component.mc_moves_cputime[move][Move::Timing::Tail] += (t2 - t1);
-  system.mc_moves_cputime[move][Move::Timing::Tail] += (t2 - t1);
+  RunningEnergy tailEnergyDifference =
+      timed(system, component, move, Move::Timing::Tail,
+            [&]
+            {
+              return Interactions::computeInterMolecularTailEnergyDifference(
+                         system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), newMolecule, {}) +
+                     Interactions::computeFrameworkMoleculeTailEnergyDifference(
+                         system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), newMolecule, {});
+            });
 
   RunningEnergy polarizationDifference;
   if (system.forceField.computePolarization)
@@ -148,71 +121,39 @@ MC_Moves::WidomTrialResult MC_Moves::WidomMove(RandomNumber& random, System& sys
     }
   }
 
-  // Compute the correction factor from Ewald, tail and polarization energy differences.
-  double correctionFactorEwald = 1.0;
-#ifdef BUILD_MBX
-  if (!system.useMBX)
-#endif
+  // Ewald, tail and polarization energy differences in log space: the Boltzmann factor of the Fourier/self
+  // terms of a charged molecule overflows or underflows on its own, although together with the real-space
+  // terms in the Rosenbluth weight the sample is of order one.
+  double logCorrectionFactorEwald =
+      -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
+                      polarizationDifference.potentialEnergy());
+  RunningEnergy targetDifference;
+  std::array<double, 7> terms{};
+  if (system.usesMBX())
   {
-    correctionFactorEwald = std::exp(-system.beta * (energyFourierDifference.potentialEnergy() +
-                                                      tailEnergyDifference.potentialEnergy() +
-                                                      polarizationDifference.potentialEnergy()));
+    const RunningEnergy proposalDifference = growData->energies;
+    targetDifference = timed(system, component, move, Move::Timing::MBX,
+        [&]
+        {
+          return system.mbxTrialDifference(selectedComponent, std::nullopt, newMolecule, proposalDifference,
+                                           system.writeEnergyLog ? &terms : nullptr);
+        });
+    logCorrectionFactorEwald =
+        -system.beta * (targetDifference.potentialEnergy() - proposalDifference.potentialEnergy());
   }
 
   double idealGasRosenbluthWeight = component.idealGasRosenbluthWeight.value_or(1.0);
 
-  // This is the potential-energy change of the hypothetical N+1 state.  Widom
-  // only observes this trial: none of these terms are committed to the system.
-  RunningEnergy insertionEnergyDifference =
+  // The Rosenbluth weight enters through its exact logarithm: the raw weight of a long chain underflows
+  // to zero even when the normalized sample W/W_ideal is of order one.
+  // (held finite: an exponent beyond the range of a double is an infinity, which the averages do not survive)
+  const double weight = MC_Moves::boundedExp(logCorrectionFactorEwald + growData->logRosenbluthWeight -
+                                               std::log(idealGasRosenbluthWeight));
+  const RunningEnergy difference = system.usesMBX() ? targetDifference :
       growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
-  double weight = 0.0;
-  std::vector<double> mbxEnergyTerms;
-  std::optional<double> exactTrialMBXEnergy;
-#ifdef BUILD_MBX
-  if (!system.useMBX)
-#endif
-  {
-    weight = correctionFactorEwald * growData->RosenbluthWeight / idealGasRosenbluthWeight;
-  }
-#ifdef BUILD_MBX
-  if (system.useMBX)
-  {
-    mbxEnergyTerms.resize(7, 0.0);
-    t1 = std::chrono::steady_clock::now();
-    const RunningEnergy oldMBXTotalEnergy = Interactions::computeMBXEnergy(
-        system, system.components, system.simulationBox, system.framework, selectedComponent,
-        system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), {}, false);
-    const RunningEnergy newMBXTotalEnergy = Interactions::computeMBXEnergy(
-        system, system.components, system.simulationBox, system.framework, selectedComponent,
-        system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), newMolecule, true, &mbxEnergyTerms);
-    exactTrialMBXEnergy = newMBXTotalEnergy.mbxEnergy;
-    t2 = std::chrono::steady_clock::now();
-    component.mc_moves_cputime[move][Move::Timing::MBX] += (t2 - t1);
-    system.mc_moves_cputime[move][Move::Timing::MBX] += (t2 - t1);
-
-    RunningEnergy mbxEnergyDifference;
-    mbxEnergyDifference.externalFieldVDW = growData->energies.externalFieldVDW;
-    mbxEnergyDifference.externalFieldCharge = growData->energies.externalFieldCharge;
-    mbxEnergyDifference.frameworkMoleculeVDW = growData->energies.frameworkMoleculeVDW;
-    mbxEnergyDifference.tail = frameworkMoleculeTailEnergyDifference.tail;
-    mbxEnergyDifference.mbxEnergy = newMBXTotalEnergy.mbxEnergy - oldMBXTotalEnergy.mbxEnergy;
-
-    // Combine the force-field-to-MBX reweighting with the native correction
-    // exponent before evaluating exp().  The Ewald, tail, and polarization
-    // terms cancel algebraically, and evaluating the ratio in log space avoids
-    // a numerically undefined 0 * infinity product.
-    const double logWeight =
-        std::log(growData->RosenbluthWeight) - std::log(idealGasRosenbluthWeight) -
-        system.beta * (mbxEnergyDifference.potentialEnergy() - growData->energies.potentialEnergy());
-    weight = std::exp(logWeight);
-    insertionEnergyDifference = mbxEnergyDifference;
-  }
-#endif
-
-  RunningEnergy trialTotalEnergy = system.runningEnergies + insertionEnergyDifference;
-  if (exactTrialMBXEnergy) trialTotalEnergy.mbxEnergy = *exactTrialMBXEnergy;
-  system.writeWidomEnergyLog(selectedComponent, trialTotalEnergy, std::span<const double>(mbxEnergyTerms),
-                             insertionEnergyDifference.potentialEnergy(), weight);
-
-  return {weight, insertionEnergyDifference.potentialEnergy()};
+  if (system.writeEnergyLog)
+    system.writeWidomEnergyLog(selectedComponent, system.runningEnergies + difference,
+                               system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                               difference.potentialEnergy(), weight);
+  return {weight, difference.potentialEnergy()};
 }

@@ -10,14 +10,16 @@ import system;
 import input_reader;
 import running_energy;
 import archive;
+import simulation_schedule;
 import json;
+import replica_round_trips;
 
 /**
  * \brief Multithreaded parallel-tempering driver for Monte Carlo.
  *
  * The single declared system is replicated into one replica per temperature of the ladder
  * ('ExternalTemperatures'); replica k runs at temperature T_k. Every replica runs in its own
- * thread with its own random-number stream (no OpenMP; plain std::jthread worker threads). The
+ * thread with its own random-number stream (plain std::jthread worker threads). The
  * threads only synchronize on a std::barrier every 'ParallelTemperingSwapEvery' cycles, where
  * configuration swaps between replicas at neighboring temperatures are attempted with the standard
  * parallel-tempering acceptance rule
@@ -52,7 +54,7 @@ export struct ParallelTempering
    */
   ParallelTempering(InputReader& reader);
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization.
+  std::uint64_t versionNumber{2};  ///< Version number for serialization (2: productionCycleLengths).
 
   RandomNumber random;  ///< Random number generator (seeding + swap acceptance).
 
@@ -80,11 +82,20 @@ export struct ParallelTempering
   std::atomic<std::size_t> checkpointCycle{0};
 
   std::vector<double> temperatures;   ///< The temperature ladder (one replica per entry).
+  /// Solute tempering (REST2): the name of the tempered component (empty when not used).
+  std::string soluteTemperingComponent;
+  /// Solute tempering (REST2): the effective solute temperature per replica (empty when not used);
+  /// replica k scales the solute Hamiltonian by lambda_k = temperatures[k] / soluteTemperatures[k].
+  std::vector<double> soluteTemperatures;
   std::size_t numberOfReplicas;       ///< Number of replicas == number of temperatures == number of threads.
   std::vector<System> systems;        ///< One replica per temperature.
   std::vector<RandomNumber> randoms;  ///< Independent random-number stream per replica.
 
   std::vector<std::size_t> stepsPerReplica;  ///< Production MC steps performed per replica.
+  std::vector<ProductionCycleLength> productionCycleLengths;  ///< Fixed number of steps of a production cycle, per replica.
+  /// Per replica: an accepted configuration swap left the replica with the excess-pressure tensor of the
+  /// configuration it gave away; the next production cycle recomputes it before it is sampled.
+  std::vector<std::uint8_t> excessPressureIsStale;
 
   /// Cycles completed in the previous stages; the time-evolution properties (number of molecules,
   /// volume) are indexed by the absolute cycle number counted over all stages.
@@ -109,6 +120,8 @@ export struct ParallelTempering
 
   std::vector<std::size_t> swapAttemptsPerPair;  ///< Attempts per neighboring temperature-pair (k, k+1).
   std::vector<std::size_t> swapAcceptedPerPair;  ///< Acceptances per neighboring temperature-pair (k, k+1).
+
+  ReplicaRoundTrips roundTrips;  ///< Round-trip / up-fraction diagnostic of the configuration diffusion.
 
   std::chrono::duration<double> totalPreInitializationSimulationTime{0};  ///< Total time for pre-initialization.
   std::chrono::duration<double> totalInitializationSimulationTime{0};    ///< Total time for initialization stage.

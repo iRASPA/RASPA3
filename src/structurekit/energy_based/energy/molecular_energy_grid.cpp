@@ -17,6 +17,8 @@ import energy_shared_linear_probe;
 import energy_shared_probe_energy_grid;
 import energy_shared_molecular_energy_grid;
 import energy_shared_electrostatic_potential_grid;
+import energy_shared_well_field;
+import structure_parallel;
 
 namespace
 {
@@ -113,11 +115,11 @@ MolecularEnergyGrid MolecularEnergyGridCPU::compute(const PairInteractions &inte
   std::vector<double3> directions = orientationSet(numberOfOrientations, probe.headTailSymmetric);
   grid.numberOfOrientations = directions.size();
 
-  std::size_t numberOfVoxels = gridSize.x * gridSize.y * gridSize.z;
+  std::size_t numberOfVoxels = static_cast<std::size_t>(gridSize.x) * gridSize.y * gridSize.z;
   grid.freeEnergy.assign(numberOfVoxels, 0.0f);
   grid.minimumEnergy.assign(numberOfVoxels, 0.0f);
 
-  std::vector<double3> fractionalPositions = framework.fractionalPositions;
+  std::vector<double3> fractionalPositions = framework.fractionalPositionsOfAtoms();
   if (fractionalPositions.empty()) return grid;
 
   const std::size_t numberOfAtoms = fractionalPositions.size();
@@ -188,124 +190,153 @@ MolecularEnergyGrid MolecularEnergyGridCPU::compute(const PairInteractions &inte
   const double beta = 1.0 / kT;
   const double alpha = grid.chargesIncluded ? potential->alpha : 0.0;
   const bool useCharges = grid.chargesIncluded;
+  const double dummyCoreSquared = wellDummyCoreRadius * wellDummyCoreRadius;
   std::span<const float> smoothPotential =
       useCharges ? std::span<const float>(potential->smoothPotential) : std::span<const float>{};
 
-#pragma omp parallel for schedule(dynamic)
-  for (std::int64_t iz = 0; iz < static_cast<std::int64_t>(gridSize.z); ++iz)
-  {
-    for (std::size_t iy = 0; iy < gridSize.y; ++iy)
-    {
-      for (std::size_t ix = 0; ix < gridSize.x; ++ix)
-      {
-        // Endpoint-exclusive sampling, as in the other fields of this route, so that what is read off one may
-        // be read off another. The point is the molecule's centre of mass; its sites hang off it.
-        double3 centre(static_cast<double>(ix) / static_cast<double>(gridSize.x),
-                       static_cast<double>(iy) / static_cast<double>(gridSize.y),
-                       static_cast<double>(iz) / static_cast<double>(gridSize.z));
+  // A plane of the grid is settled by the atoms and the orientations, neither of which anything here writes to,
+  // and lands in its own stretch of the two fields, so the planes are independent work.
+  forEachIndex(gridSize.z, workersAvailable(),
+               [&](std::size_t, std::size_t iz)
+               {
+                 for (std::size_t iy = 0; iy < gridSize.y; ++iy)
+                 {
+                   for (std::size_t ix = 0; ix < gridSize.x; ++ix)
+                   {
+                     // Endpoint-exclusive sampling, as in the other fields of this route, so that what is read off one
+                     // may be read off another. The point is the molecule's centre of mass; its sites hang off it.
+                     double3 centre(static_cast<double>(ix) / static_cast<double>(gridSize.x),
+                                    static_cast<double>(iy) / static_cast<double>(gridSize.y),
+                                    static_cast<double>(iz) / static_cast<double>(gridSize.z));
 
-        // The average of exp(-U/kT) over orientations is accumulated as it goes, rescaled whenever a deeper
-        // orientation turns up. Taken plainly the exponential would overflow at a strong site long before the
-        // physics did; carried this way every term is at most one and the least is harmless.
-        double least = std::numeric_limits<double>::max();
-        double sum = 0.0;
+                     // The average of exp(-U/kT) over orientations is accumulated as it goes, rescaled whenever a
+                     // deeper orientation turns up. Taken plainly the exponential would overflow at a strong site long
+                     // before the physics did; carried this way every term is at most one and the least is harmless.
+                     double least = std::numeric_limits<double>::max();
+                     double sum = 0.0;
 
-        for (std::size_t o = 0; o < numberOfDirections; ++o)
-        {
-          double total = 0.0;
+                     for (std::size_t o = 0; o < numberOfDirections; ++o)
+                     {
+                       double total = 0.0;
+                       bool excluded = false;
 
-          for (std::size_t site = 0; site < numberOfSites; ++site)
-          {
-            double3 s = centre + siteOffsets[o * numberOfSites + site];
+                       for (std::size_t site = 0; site < numberOfSites; ++site)
+                       {
+                         double3 s = centre + siteOffsets[o * numberOfSites + site];
 
-            const double *epsilonForSite = epsilonTimesFour.data() + site * numberOfAtoms;
-            const double *sigmaForSite = sigmaSquared.data() + site * numberOfAtoms;
-            const double *chargeForSite = chargeProduct.data() + site * numberOfAtoms;
-            const double *shiftForSite = shiftValue.data() + site * numberOfAtoms;
+                         const double* epsilonForSite = epsilonTimesFour.data() + site * numberOfAtoms;
+                         const double* sigmaForSite = sigmaSquared.data() + site * numberOfAtoms;
+                         const double* chargeForSite = chargeProduct.data() + site * numberOfAtoms;
+                         const double* shiftForSite = shiftValue.data() + site * numberOfAtoms;
 
-            if (useCharges) total += siteCharge[site] * smoothPotentialAt(smoothPotential, s, gridSize);
+                         if (useCharges) total += siteCharge[site] * smoothPotentialAt(smoothPotential, s, gridSize);
 
-            for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
-            {
-              double3 ds = s - fractionalPositions[iatom];
-              ds.x -= std::rint(ds.x);
-              ds.y -= std::rint(ds.y);
-              ds.z -= std::rint(ds.z);
+                         for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
+                         {
+                           double3 ds = s - fractionalPositions[iatom];
+                           ds.x -= std::rint(ds.x);
+                           ds.y -= std::rint(ds.y);
+                           ds.z -= std::rint(ds.z);
 
-              const double epsilon4 = epsilonForSite[iatom];
-              const double sigma2 = sigmaForSite[iatom];
-              const double charges = chargeForSite[iatom];
+                           const double epsilon4 = epsilonForSite[iatom];
+                           const double sigma2 = sigmaForSite[iatom];
+                           const double charges = chargeForSite[iatom];
 
-              for (std::int32_t a = -shells.x; a <= shells.x; ++a)
-              {
-                for (std::int32_t b = -shells.y; b <= shells.y; ++b)
-                {
-                  for (std::int32_t c = -shells.z; c <= shells.z; ++c)
-                  {
-                    double3 t = ds + double3(static_cast<double>(a), static_cast<double>(b), static_cast<double>(c));
+                           for (std::int32_t a = -shells.x; a <= shells.x; ++a)
+                           {
+                             for (std::int32_t b = -shells.y; b <= shells.y; ++b)
+                             {
+                               for (std::int32_t c = -shells.z; c <= shells.z; ++c)
+                               {
+                                 double3 t = ds + double3(static_cast<double>(a), static_cast<double>(b),
+                                                          static_cast<double>(c));
 
-                    // A fractional difference is at least |t_k| w_k long whatever the shape of the cell, so an
-                    // image beyond the cutoff is thrown out here before it is built.
-                    double far = std::max({std::abs(t.x) * widths.x, std::abs(t.y) * widths.y,
-                                           std::abs(t.z) * widths.z});
-                    if (far > cutOff) continue;
+                                 // A fractional difference is at least |t_k| w_k long whatever the shape of the cell,
+                                 // so an image beyond the cutoff is thrown out here before it is built. The bound
+                                 // is held to the longer of the two cutoffs: an image past the dispersion cutoff
+                                 // but within the electrostatic one still owes the near half of its Ewald sum.
+                                 double far = std::max(
+                                     {std::abs(t.x) * widths.x, std::abs(t.y) * widths.y, std::abs(t.z) * widths.z});
+                                 if (far > longestCutOff) continue;
 
-                    double3 dr = cell * t;
-                    double rr = double3::dot(dr, dr);
-                    if (rr >= longestCutOffSquared) continue;
+                                 double3 dr = cell * t;
+                                 double rr = double3::dot(dr, dr);
+                                 if (rr >= longestCutOffSquared) continue;
 
-                    // A site can land on an atom's centre, where the pair energy has no value. Holding the
-                    // separation off zero keeps the sum a number; such an orientation is buried far above the
-                    // ceiling and contributes nothing to the average either way.
-                    rr = std::max(rr, 1.0e-6);
+                                 // A site can land on an atom's centre, where the pair energy has no value. Holding the
+                                 // separation off zero keeps the sum a number; such an orientation is buried far above
+                                 // the ceiling and contributes nothing to the average either way.
+                                 rr = std::max(rr, 1.0e-6);
 
-                    if (rr < cutOffSquared)
-                    {
-                      double ratio = sigma2 / rr;
-                      double ratio3 = ratio * ratio * ratio;
-                      total += std::min(epsilon4 * ratio3 * (ratio3 - 1.0) - shiftForSite[iatom], ceiling);
-                    }
+                                 // A pair pressed into its core is an overlap, and the orientation is excluded by it
+                                 // whatever else is going on. Its dispersion is held at the ceiling, which is as high
+                                 // as anything here goes, so its Coulomb term has to go with it: left in, an opposite
+                                 // charge at a vanishing separation digs a hole under the ceiling deeper than any
+                                 // well, and the Boltzmann weight of the point is infinite. A site whose only hold on
+                                 // this atom is its charge has no core of its own, so it is given the well field's,
+                                 // one Ångström about the nucleus, and an orientation that puts it inside is excluded.
+                                 bool overlapping = false;
+                                 if (epsilon4 != 0.0)
+                                 {
+                                   if (rr < cutOffSquared)
+                                   {
+                                     double ratio = sigma2 / rr;
+                                     double ratio3 = ratio * ratio * ratio;
+                                     double dispersion = epsilon4 * ratio3 * (ratio3 - 1.0) - shiftForSite[iatom];
+                                     overlapping = dispersion >= ceiling;
+                                     // (and the orientation is excluded, as said above: held at the ceiling for
+                                     // this pair alone, the attraction of every other pair was still added and
+                                     // left an orientation inside a wall below the ceiling, by thousands of
+                                     // kelvin where the other end of the molecule sat at a strong site)
+                                     if (overlapping) excluded = true;
+                                     total += std::min(dispersion, ceiling);
+                                   }
+                                 }
+                                 else if (useCharges && charges != 0.0 && rr < dummyCoreSquared)
+                                 {
+                                   excluded = true;
+                                 }
 
-                    // The near half of the electrostatic sum. The dispersion has already walked to this
-                    // neighbour and worked out how far away it is, so all this costs is the erfc.
-                    if (useCharges && rr < coulombCutOffSquared && charges != 0.0)
-                    {
-                      double r = std::sqrt(rr);
-                      total += std::min(charges * std::erfc(alpha * r) / r, ceiling);
-                    }
-                  }
-                }
-              }
-            }
-          }
+                                 // The near half of the electrostatic sum. The dispersion has already walked to this
+                                 // neighbour and worked out how far away it is, so all this costs is the erfc.
+                                 if (useCharges && !overlapping && rr < coulombCutOffSquared && charges != 0.0)
+                                 {
+                                   double r = std::sqrt(rr);
+                                   total += std::min(charges * std::erfc(alpha * r) / r, ceiling);
+                                 }
+                               }
+                             }
+                           }
+                         }
+                       }
 
-          total = std::min(total, ceiling);
+                       total = excluded ? ceiling : std::min(total, ceiling);
 
-          if (total < least)
-          {
-            // A deeper orientation resets what the sum is measured from, so everything gathered so far is
-            // scaled down to the new floor before this one is added at its full weight.
-            sum = sum * std::exp(-beta * (least - total)) + 1.0;
-            least = total;
-          }
-          else
-          {
-            sum += std::exp(-beta * (total - least));
-          }
-        }
+                       if (total < least)
+                       {
+                         // A deeper orientation resets what the sum is measured from, so everything gathered so far is
+                         // scaled down to the new floor before this one is added at its full weight.
+                         sum = sum * std::exp(-beta * (least - total)) + 1.0;
+                         least = total;
+                       }
+                       else
+                       {
+                         sum += std::exp(-beta * (total - least));
+                       }
+                     }
 
-        std::size_t index = (static_cast<std::size_t>(iz) * gridSize.y + iy) * gridSize.x + ix;
-        grid.minimumEnergy[index] = static_cast<float>(least);
+                     std::size_t index = (iz * gridSize.y + iy) * gridSize.x + ix;
+                     grid.minimumEnergy[index] = static_cast<float>(least);
 
-        // -kT ln <exp(-U/kT)>, written from the floor upwards. The average can only be at most one when
-        // measured from the least, so the logarithm is never positive and the free energy never falls below
-        // the minimum: the gap between them is what the molecule pays for having to be turned a particular
-        // way.
-        grid.freeEnergy[index] = static_cast<float>(
-            std::min(least - kT * std::log(sum / static_cast<double>(numberOfDirections)), ceiling));
-      }
-    }
-  }
+                     // -kT ln <exp(-U/kT)>, written from the floor upwards. The average can only be at most one when
+                     // measured from the least, so the logarithm is never positive and the free energy never falls
+                     // below the minimum: the gap between them is what the molecule pays for having to be turned a
+                     // particular way.
+                     grid.freeEnergy[index] = static_cast<float>(
+                         std::min(least - kT * std::log(sum / static_cast<double>(numberOfDirections)), ceiling));
+                   }
+                 }
+               });
 
   std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - time_begin;
   grid.seconds = elapsed.count();
@@ -333,13 +364,20 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
     throw std::runtime_error("MolecularEnergyGridCPU: the weighting over orientations needs a temperature\n");
   }
 
-  const std::size_t numberOfVoxels = gridSize.x * gridSize.y * gridSize.z;
+  const std::size_t numberOfVoxels = static_cast<std::size_t>(gridSize.x) * gridSize.y * gridSize.z;
   std::vector<std::int32_t> labels(numberOfVoxels, -1);
 
-  std::vector<double3> fractionalPositions = framework.fractionalPositions;
+  std::vector<double3> fractionalPositions = framework.fractionalPositionsOfAtoms();
   if (fractionalPositions.empty()) return labels;
 
   const bool useCharges = probe.isCharged() && potential != nullptr && potential->numberOfVoxels() > 0;
+  // the potential is read voxel by voxel with this grid's dimensions (as in compute: a potential of another grid
+  // was indexed past its end)
+  if (useCharges && (potential->gridSize.x != gridSize.x || potential->gridSize.y != gridSize.y ||
+                     potential->gridSize.z != gridSize.z))
+  {
+    throw std::runtime_error("MolecularEnergyGridCPU: the potential is on a different grid than this one\n");
+  }
 
   std::vector<double3> directions = orientationSet(numberOfOrientations, probe.headTailSymmetric);
 
@@ -396,12 +434,17 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
   const double ceiling = probeEnergyCeilingInKelvin * Units::KelvinToEnergy;
   const double beta = 1.0 / (Units::KB * temperature);
   const double alpha = useCharges ? potential->alpha : 0.0;
+  const double dummyCoreSquared = wellDummyCoreRadius * wellDummyCoreRadius;
   std::span<const float> smoothPotential =
       useCharges ? std::span<const float>(potential->smoothPotential) : std::span<const float>{};
 
   // What one framework atom, over all of its images in range, does to the molecule held one way. It is the
-  // part of the energy that can be laid at one atom's door, and the label is decided on it.
-  auto contributionOf = [&](double3 centre, std::size_t orientation, std::size_t iatom, double &closestSquared)
+  // part of the energy that can be laid at one atom's door, and the label is decided on it. `excluded` is
+  // raised when a site without dispersion against this atom sits inside its core, which rules the
+  // orientation out as a whole; see the grid above for the rule and for why an overlapping pair keeps no
+  // Coulomb term.
+  auto contributionOf = [&](double3 centre, std::size_t orientation, std::size_t iatom, double &closestSquared,
+                            bool &excluded)
   {
     double contribution = 0.0;
     closestSquared = std::numeric_limits<double>::max();
@@ -428,9 +471,10 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
           {
             double3 t = ds + double3(static_cast<double>(a), static_cast<double>(b), static_cast<double>(c));
 
+            // The same lower bound as in the grid itself, held to the longer of the two cutoffs.
             double far =
                 std::max({std::abs(t.x) * widths.x, std::abs(t.y) * widths.y, std::abs(t.z) * widths.z});
-            if (far > cutOff) continue;
+            if (far > longestCutOff) continue;
 
             double3 dr = cell * t;
             double rr = double3::dot(dr, dr);
@@ -439,14 +483,28 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
             rr = std::max(rr, 1.0e-6);
             closestSquared = std::min(closestSquared, rr);
 
-            if (rr < cutOffSquared)
+            bool overlapping = false;
+            if (epsilon4 != 0.0)
             {
-              double ratio = sigma2 / rr;
-              double ratio3 = ratio * ratio * ratio;
-              contribution += std::min(epsilon4 * ratio3 * (ratio3 - 1.0) - shift, ceiling);
+              if (rr < cutOffSquared)
+              {
+                double ratio = sigma2 / rr;
+                double ratio3 = ratio * ratio * ratio;
+                double dispersion = epsilon4 * ratio3 * (ratio3 - 1.0) - shift;
+                overlapping = dispersion >= ceiling;
+                if (overlapping) excluded = true;  // as in the grid above
+                contribution += std::min(dispersion, ceiling);
+              }
+            }
+            else if (useCharges && charges != 0.0 && rr < dummyCoreSquared)
+            {
+              // and keeps no Coulomb term: the unshielded -1/r at the core made a buried ion the atom that pulls
+              // hardest on every voxel round it (the orientation is excluded, so no energy needs it)
+              excluded = true;
+              overlapping = true;
             }
 
-            if (useCharges && rr < coulombCutOffSquared && charges != 0.0)
+            if (useCharges && !overlapping && rr < coulombCutOffSquared && charges != 0.0)
             {
               double r = std::sqrt(rr);
               contribution += std::min(charges * std::erfc(alpha * r) / r, ceiling);
@@ -459,93 +517,102 @@ std::vector<std::int32_t> MolecularEnergyGridCPU::strongestAtoms(const PairInter
     return contribution;
   };
 
-#pragma omp parallel
-  {
-    // How the molecule is turned at this point, weighed. It is the one thing that has to be known before the
-    // atoms can be gone through, so it is gathered first and the atoms are visited afterwards.
-    std::vector<double> weight(numberOfDirections, 0.0);
+  // How the molecule is turned at this point, weighed. It is the one thing that has to be known before the
+  // atoms can be gone through, so it is gathered first and the atoms are visited afterwards. One of these per
+  // worker rather than one per point: no two planes are in the hands of the same worker at once, so a worker
+  // may keep reusing its own.
+  const std::size_t workers = workersAvailable();
+  std::vector<std::vector<double>> weightOfWorker(workers, std::vector<double>(numberOfDirections, 0.0));
 
-#pragma omp for schedule(dynamic)
-    for (std::int64_t iz = 0; iz < static_cast<std::int64_t>(gridSize.z); ++iz)
-    {
-      for (std::size_t iy = 0; iy < gridSize.y; ++iy)
-      {
-        for (std::size_t ix = 0; ix < gridSize.x; ++ix)
-        {
-          double3 centre(static_cast<double>(ix) / static_cast<double>(gridSize.x),
-                         static_cast<double>(iy) / static_cast<double>(gridSize.y),
-                         static_cast<double>(iz) / static_cast<double>(gridSize.z));
+  forEachIndex(gridSize.z, workers,
+               [&](std::size_t worker, std::size_t iz)
+               {
+                 std::vector<double> &weight = weightOfWorker[worker];
 
-          double least = std::numeric_limits<double>::max();
-          for (std::size_t o = 0; o < numberOfDirections; ++o)
-          {
-            double total = 0.0;
-            double ignored = 0.0;
-            for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
-            {
-              total += contributionOf(centre, o, iatom, ignored);
-            }
+                 for (std::size_t iy = 0; iy < gridSize.y; ++iy)
+                 {
+                   for (std::size_t ix = 0; ix < gridSize.x; ++ix)
+                   {
+                     double3 centre(static_cast<double>(ix) / static_cast<double>(gridSize.x),
+                                    static_cast<double>(iy) / static_cast<double>(gridSize.y),
+                                    static_cast<double>(iz) / static_cast<double>(gridSize.z));
 
-            // The reciprocal half of the electrostatic sum belongs to no one atom, so it takes no part in
-            // the label below. It does belong in the weight, which is about how the molecule sits.
-            if (useCharges)
-            {
-              for (std::size_t site = 0; site < numberOfSites; ++site)
-              {
-                double3 s = centre + siteOffsets[o * numberOfSites + site];
-                total += siteCharge[site] * smoothPotentialAt(smoothPotential, s, gridSize);
-              }
-            }
+                     double least = std::numeric_limits<double>::max();
+                     for (std::size_t o = 0; o < numberOfDirections; ++o)
+                     {
+                       double total = 0.0;
+                       double ignored = 0.0;
+                       bool excluded = false;
+                       for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
+                       {
+                         total += contributionOf(centre, o, iatom, ignored, excluded);
+                       }
 
-            weight[o] = std::min(total, ceiling);
-            least = std::min(least, weight[o]);
-          }
+                       // The reciprocal half of the electrostatic sum belongs to no one atom, so it takes no part in
+                       // the label below. It does belong in the weight, which is about how the molecule sits.
+                       if (useCharges)
+                       {
+                         for (std::size_t site = 0; site < numberOfSites; ++site)
+                         {
+                           double3 s = centre + siteOffsets[o * numberOfSites + site];
+                           total += siteCharge[site] * smoothPotentialAt(smoothPotential, s, gridSize);
+                         }
+                       }
 
-          // Measured from the deepest orientation, so the largest weight is one whatever the site is worth
-          // and nothing overflows. Inside a wall every orientation is at the ceiling and the weights come
-          // out equal, which is the right answer there: no orientation is preferred because none is possible.
-          double normalisation = 0.0;
-          for (std::size_t o = 0; o < numberOfDirections; ++o)
-          {
-            weight[o] = std::exp(-beta * (weight[o] - least));
-            normalisation += weight[o];
-          }
-          for (std::size_t o = 0; o < numberOfDirections; ++o) weight[o] /= normalisation;
+                       weight[o] = excluded ? ceiling : std::min(total, ceiling);
+                       least = std::min(least, weight[o]);
+                     }
 
-          double strongestPull = 0.0;
-          double nearestDistanceSquared = std::numeric_limits<double>::max();
-          std::int32_t pullingAtom = -1;
-          std::int32_t nearestAtom = -1;
+                     // Measured from the deepest orientation, so the largest weight is one whatever the site is worth
+                     // and nothing overflows. Inside a wall every orientation is at the ceiling and the weights come
+                     // out equal, which is the right answer there: no orientation is preferred because none is
+                     // possible.
+                     double normalisation = 0.0;
+                     for (std::size_t o = 0; o < numberOfDirections; ++o)
+                     {
+                       weight[o] = std::exp(-beta * (weight[o] - least));
+                       normalisation += weight[o];
+                     }
+                     for (std::size_t o = 0; o < numberOfDirections; ++o) weight[o] /= normalisation;
 
-          for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
-          {
-            double pull = 0.0;
-            double closestOverOrientations = std::numeric_limits<double>::max();
-            for (std::size_t o = 0; o < numberOfDirections; ++o)
-            {
-              double closest = 0.0;
-              pull += weight[o] * contributionOf(centre, o, iatom, closest);
-              closestOverOrientations = std::min(closestOverOrientations, closest);
-            }
+                     double strongestPull = 0.0;
+                     double nearestDistanceSquared = std::numeric_limits<double>::max();
+                     std::int32_t pullingAtom = -1;
+                     std::int32_t nearestAtom = -1;
+                     double netPull = 0.0;
 
-            if (pull < strongestPull)
-            {
-              strongestPull = pull;
-              pullingAtom = static_cast<std::int32_t>(iatom);
-            }
-            if (closestOverOrientations < nearestDistanceSquared)
-            {
-              nearestDistanceSquared = closestOverOrientations;
-              nearestAtom = static_cast<std::int32_t>(iatom);
-            }
-          }
+                     for (std::size_t iatom = 0; iatom < numberOfAtoms; ++iatom)
+                     {
+                       double pull = 0.0;
+                       double closestOverOrientations = std::numeric_limits<double>::max();
+                       for (std::size_t o = 0; o < numberOfDirections; ++o)
+                       {
+                         double closest = 0.0;
+                         bool unused = false;
+                         pull += weight[o] * contributionOf(centre, o, iatom, closest, unused);
+                         closestOverOrientations = std::min(closestOverOrientations, closest);
+                       }
 
-          const std::size_t voxel = (static_cast<std::size_t>(iz) * gridSize.y + iy) * gridSize.x + ix;
-          labels[voxel] = (pullingAtom >= 0) ? pullingAtom : nearestAtom;
-        }
-      }
-    }
-  }
+                       netPull += pull;
+                       if (pull < strongestPull)
+                       {
+                         strongestPull = pull;
+                         pullingAtom = static_cast<std::int32_t>(iatom);
+                       }
+                       if (closestOverOrientations < nearestDistanceSquared)
+                       {
+                         nearestDistanceSquared = closestOverOrientations;
+                         nearestAtom = static_cast<std::int32_t>(iatom);
+                       }
+                     }
+
+                     const std::size_t voxel = (iz * gridSize.y + iy) * gridSize.x + ix;
+                     // (a point the framework pushes away on balance is in a wall, and is the nearest atom's:
+                     // the atoms beyond sigma still pull there, and the hardest of them was given another's core)
+                     labels[voxel] = (pullingAtom >= 0 && netPull <= 0.0) ? pullingAtom : nearestAtom;
+                   }
+                 }
+               });
 
   return labels;
 }

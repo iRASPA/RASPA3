@@ -46,6 +46,33 @@ import sampling_backend;
 // the way between the two pocket centres does not, being the way the passage was built around. Where a
 // passage curves and the straight line between the centres clips a wall, the line is bent -- its most
 // hemmed-in point is walked out sideways and the two halves are put through the same again.
+// A straight way tried between two pockets: which two, numbered as the pockets are, and how wide it came out,
+// negative where the line is shut and by how much.
+export struct PocketHop
+{
+  std::size_t from{0};
+  std::size_t to{0};
+  double radius{0.0};
+};
+
+// Which of those ways are tried again with the line allowed to bend: for each pocket the `perPocket` widest of
+// the ways that end at it, at either end, a way being bent if either of its pockets has it among its best. One
+// entry per way, in the order given, not nothing where the way is to be bent.
+//
+// A way from a pocket to its own repeat ends at the one pocket twice and is counted for it once.
+export std::vector<std::uint8_t> hopsToBend(std::size_t numberOfPockets, std::span<const PocketHop> hops,
+                                            std::size_t perPocket);
+
+// Which ways the last stage of the roadmap seeks between the pieces the rest of it left apart, given which of
+// the pieces already run through the crystal: each as the piece it starts from and the piece it is sought to.
+//
+// A way is sought from every piece that runs nowhere. First to its own next repeats, which is the pair of a
+// piece with itself: a piece may be a stretch of channel whose continuation is its own copy in the next cell,
+// and that is the one thing no other piece can show. Then to every other piece, a pair of two pieces that run
+// nowhere being sought once and not from each end.
+export std::vector<std::pair<std::size_t, std::size_t>> waysToSeekBetweenPieces(
+    std::span<const std::uint8_t> runsThrough);
+
 export struct SampledRoadmap
 {
   // The graph itself. Nodes `[0, numberOfVoidSamples)` are the points that landed in the void, in the order

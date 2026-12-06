@@ -35,8 +35,8 @@ ParallelThermodynamicIntegration::ParallelThermodynamicIntegration(InputReader& 
       numberOfProductionCycles(reader.numberOfProductionCycles),
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
-      printEvery(reader.printEvery),
-      optimizeMCMovesEvery(reader.optimizeMCMovesEvery),
+      printEvery(std::max(1uz, reader.printEvery)),
+      optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
       writeBinaryRestartEvery(reader.writeBinaryRestartEvery),
       numberOfBlocks(reader.numberOfBlocks),
       numberOfLambdaBins(reader.numberOfLambdaBins),
@@ -99,9 +99,10 @@ void ParallelThermodynamicIntegration::setup()
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
+    system.refusePolarizationWithMobileFramework("Parallel thermodynamic integration");
 
     // every replica carries its own fractional molecule(s), pinned at its lambda
-    system.containsTheFractionalMolecule = true;
+    system.setContainsTheFractionalMolecules(true);
   }
 
   std::filesystem::create_directories("output");
@@ -124,7 +125,7 @@ void ParallelThermodynamicIntegration::setup()
     std::print(stream, "{}", Units::printStatus());
 
     std::print(stream, "Parallel thermodynamic integration\n");
-    std::print(stream, "===============================================================================\n\n");
+    std::print(stream, "========================================================================================================================\n\n");
     std::print(stream, "Number of lambda-bins / replicas / threads: {}\n", numberOfLambdaBins);
     std::print(stream, "Pinned component:                           {} ({})\n", tiComponentId,
                front.components[tiComponentId].name);
@@ -147,17 +148,24 @@ void ParallelThermodynamicIntegration::setup()
 #ifdef VERSION
 #define QUOTE(str) #str
 #define EXPAND_AND_QUOTE(str) QUOTE(str)
-  outputJson["version"] = EXPAND_AND_QUOTE(VERSION);
 #endif
-  outputJson["seed"] = random.seed;
-  outputJson["initialization"]["hardwareInfo"] = HardwareInfo::jsonInfo();
-  outputJson["initialization"]["units"] = Units::jsonStatus();
-  outputJson["initialization"]["initialConditions"] = front.jsonSystemStatus();
-  outputJson["initialization"]["forceField"] = front.forceField.jsonForceFieldStatus();
-  outputJson["initialization"]["forceField"]["pseudoAtoms"] = front.forceField.jsonPseudoAtomStatus();
-  outputJson["initialization"]["components"] = front.jsonComponentStatus();
-  outputJson["initialization"]["numberOfLambdaBins"] = numberOfLambdaBins;
-  outputJson["initialization"]["lambdaExchangeEvery"] = lambdaExchangeEvery;
+  // the header and the initial conditions of the run are those of its start: a resumed run has them from the
+  // binary restart (they used to be written again from the state the restart was taken in)
+  if (!resumedFromBinaryRestart)
+  {
+#ifdef VERSION
+    outputJson["version"] = EXPAND_AND_QUOTE(VERSION);
+#endif
+    outputJson["seed"] = random.seed;
+    outputJson["initialization"]["hardwareInfo"] = HardwareInfo::jsonInfo();
+    outputJson["initialization"]["units"] = Units::jsonStatus();
+    outputJson["initialization"]["initialConditions"] = front.jsonSystemStatus();
+    outputJson["initialization"]["forceField"] = front.forceField.jsonForceFieldStatus();
+    outputJson["initialization"]["forceField"]["pseudoAtoms"] = front.forceField.jsonPseudoAtomStatus();
+    outputJson["initialization"]["components"] = front.jsonComponentStatus();
+    outputJson["initialization"]["numberOfLambdaBins"] = numberOfLambdaBins;
+    outputJson["initialization"]["lambdaExchangeEvery"] = lambdaExchangeEvery;
+  }
 
   std::ofstream json(outputJsonFileName);
   json << outputJson.dump(4);
@@ -191,14 +199,17 @@ void ParallelThermodynamicIntegration::setup()
       std::print(replicaStream, "{}", system.writeNumberOfPseudoAtoms());
     }
 
+    if (!resumedFromBinaryRestart)
+    {
 #ifdef VERSION
-    replicaJsons[replicaId]["version"] = EXPAND_AND_QUOTE(VERSION);
+      replicaJsons[replicaId]["version"] = EXPAND_AND_QUOTE(VERSION);
 #endif
-    replicaJsons[replicaId]["seed"] = randoms[replicaId].seed;
-    replicaJsons[replicaId]["replicaId"] = replicaId;
-    replicaJsons[replicaId]["startingLambdaBin"] = replicaId;
-    replicaJsons[replicaId]["initialization"]["initialConditions"] = system.jsonSystemStatus();
-    replicaJsons[replicaId]["initialization"]["components"] = system.jsonComponentStatus();
+      replicaJsons[replicaId]["seed"] = randoms[replicaId].seed;
+      replicaJsons[replicaId]["replicaId"] = replicaId;
+      replicaJsons[replicaId]["startingLambdaBin"] = replicaId;
+      replicaJsons[replicaId]["initialization"]["initialConditions"] = system.jsonSystemStatus();
+      replicaJsons[replicaId]["initialization"]["components"] = system.jsonComponentStatus();
+    }
 
     std::ofstream replicaJson(replicaJsonFileNames[replicaId]);
     replicaJson << replicaJsons[replicaId].dump(4);
@@ -224,8 +235,14 @@ void ParallelThermodynamicIntegration::performReplicaCycle(std::size_t replicaId
   // the fractional molecule between systems are not enabled in this driver
   std::size_t fractionalMoleculeSystem = 0uz;
 
+  // A production cycle has a fixed number of steps: a length that follows the live molecule count of the replica
+  // biases the cycle-sampled averages when a bath exchanges molecules, and the lambda exchanges at the cycle
+  // boundaries then no longer leave the joint distribution of the replicas invariant (see
+  // 'ProductionCycleLength'). The length is fixed before the worker threads of the production stage start.
   const std::size_t numberOfStepsPerCycle =
-      std::max(system.numberOfMolecules(), 20uz) * system.numerOfAdsorbateComponents();
+      (stage == SimulationStage::Production && productionCycleLength.fixed)
+          ? productionCycleLength.stepsPerCycle
+          : ProductionCycleLength::adaptive(system.numberOfMolecules(), system.numerOfAdsorbateComponents());
 
   for (std::size_t j = 0uz; j != numberOfStepsPerCycle; ++j)
   {
@@ -250,7 +267,7 @@ void ParallelThermodynamicIntegration::performReplicaCycle(std::size_t replicaId
         break;
     }
 
-    system.components[selectedComponent].lambdaGC.sampleOccupancy(system.containsTheFractionalMolecule);
+    system.components[selectedComponent].lambdaGC.sampleOccupancy(system.gcFractionalMoleculeIsActive(selectedComponent));
     // pinned pair- and group-swap lambda histograms
     system.pairSwapLambdaSampleOccupancy();
   }
@@ -276,6 +293,10 @@ void ParallelThermodynamicIntegration::performLambdaExchangeSweep(SimulationStag
     {
       ++exchangeAccepted;
       ++exchangeAcceptedPerPair[bin];
+      // The exchange moved the lambdas between the two replicas and left the configurations where they were. The
+      // ensemble averages are those of a lambda, not of the walk of a replica through the lambdas: they go with
+      // the lambda, so that the averages a replica reports are the averages of the lambda-bin it holds.
+      systems[replicaAtBin[bin]].swapEnsembleAverages(systems[replicaAtBin[bin + 1]]);
     }
   }
   ++exchangeSweeps;
@@ -341,8 +362,25 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
         system.pairSwapLambdaClearBookkeeping();
       }
       std::fill(stepsPerReplica.begin(), stepsPerReplica.end(), 0uz);
+
+      // the number of steps of a production cycle is fixed here, from the mean molecule count of the replicas
+      const std::size_t totalNumberOfMolecules =
+          std::transform_reduce(systems.begin(), systems.end(), 0uz, std::plus<>{},
+                                [](const System& system) { return system.numberOfMolecules(); });
+      productionCycleLength.clear();
+      productionCycleLength.fix((totalNumberOfMolecules + systems.size() / 2uz) / systems.size(),
+                                systems.front().numerOfAdsorbateComponents());
     }
     sweepsThisStage = 0uz;
+  }
+  // a production resumed from a restart file that predates the fixed length fixes it from the counts it resumes with
+  if (stage == SimulationStage::Production && !productionCycleLength.fixed)
+  {
+    const std::size_t totalNumberOfMolecules =
+        std::transform_reduce(systems.begin(), systems.end(), 0uz, std::plus<>{},
+                              [](const System& system) { return system.numberOfMolecules(); });
+    productionCycleLength.fix((totalNumberOfMolecules + systems.size() / 2uz) / systems.size(),
+                              systems.front().numerOfAdsorbateComponents());
   }
 
   {
@@ -422,23 +460,40 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
 
               if (stage == SimulationStage::Production)
               {
-                system.sampleProperties(replicaId, estimation.currentBin, cycle);
+                // the virial of this configuration before it is sampled: sampleProperties adds the current excess
+                // pressure to the pressure averages, and computed after it the first cycle sampled no virial and the
+                // others an earlier one
+                std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
+                std::chrono::steady_clock::duration freshPressureTime{};
+                if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
+                {
+                  const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+                  freshPressure = system.computeMolecularPressure();
+                  system.currentEnergyStatus = freshPressure->first;
+                  system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
+                  freshPressureTime = std::chrono::steady_clock::now() - start;
+                }
+                // (the pressure is sampled in the cycles its tensor was computed for)
+                system.sampleProperties(replicaId, estimation.currentBin, cycle, false, freshPressure.has_value());
 
                 // energy/pressure averages for the per-replica final report
                 if (cycle % 10uz == 0uz || cycle % printEvery == 0uz)
                 {
-                  std::chrono::steady_clock::time_point time1 = std::chrono::steady_clock::now();
-                  std::pair<EnergyStatus, double3x3> molecularPressure = system.computeMolecularPressure();
-                  system.currentEnergyStatus = molecularPressure.first;
-                  system.currentExcessPressureTensor = molecularPressure.second / system.simulationBox.volume;
-                  std::chrono::steady_clock::time_point time2 = std::chrono::steady_clock::now();
+                  const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
 
-                  system.mc_moves_cputime.energyPressureComputation += (time2 - time1);
+                  system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
                   system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
                 }
+
+                // the sampled properties are those of a lambda (they follow it through the exchanges, see
+                // 'performLambdaExchangeSweep'): the files are named by the lambda-bin the replica holds, which
+                // one replica holds at a time
+                system.writeSampledPropertiesMC(system.components[tiComponentId].fixedLambdaBin.value(), cycle);
               }
 
-              if (cycle % optimizeMCMovesEvery == 0uz)
+              // the step sizes are tuned while the system equilibrates only: an adaptive kernel during production
+              // makes the chain depend on its history and breaks detailed balance
+              if (stage != SimulationStage::Production && cycle % optimizeMCMovesEvery == 0uz)
               {
                 system.optimizeMCMoves();
               }
@@ -463,7 +518,9 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
                     std::string status_line =
                         std::format("Current cycle: {} out of {} (currently at lambda-bin {})\n", cycle,
                                     numberOfCycles, system.components[tiComponentId].fixedLambdaBin.value());
-                    std::print(replicaStream, "{}", system.writeProductionStatusReportMC(status_line));
+                    std::print(
+                        replicaStream, "{}",
+                        system.writeProductionStatusReportMC(status_line, std::make_pair(cycle, numberOfCycles)));
                     break;
                   }
                   default:
@@ -478,7 +535,10 @@ void ParallelThermodynamicIntegration::runStage(SimulationStage stage, std::size
               const bool binaryRestartDue =
                   writeBinaryRestartEvery != 0uz &&
                   ((cycle + 1uz) % writeBinaryRestartEvery == 0uz || cycle + 1uz == numberOfCycles);
-              if (exchangeDue || binaryRestartDue)
+              // and a regular check for a shutdown signal (without it a run without exchanges and binary
+              // restarts ignored the signal for the whole stage)
+              const bool shutdownCheckDue = (cycle + 1uz) % GracefulShutdown::checkEvery == 0uz;
+              if (exchangeDue || binaryRestartDue || shutdownCheckDue)
               {
                 if (replicaId == 0uz)
                 {
@@ -581,9 +641,9 @@ void ParallelThermodynamicIntegration::output()
   }
 
   std::print(stream, "\n");
-  std::print(stream, "===============================================================================\n");
+  std::print(stream, "========================================================================================================================\n");
   std::print(stream, "                             Simulation finished!\n");
-  std::print(stream, "===============================================================================\n");
+  std::print(stream, "========================================================================================================================\n");
   std::print(stream, "\n");
 
   // energy drift check of every replica (energies recomputed in parallel, one thread per replica);
@@ -614,7 +674,7 @@ void ParallelThermodynamicIntegration::output()
   stream << systems.front().runningEnergies.printMCDiff(recomputed.front());
   std::print(stream, "\n");
   std::print(stream, "Energy drift per replica\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   for (std::size_t replicaId = 0; replicaId < systems.size(); ++replicaId)
   {
     const RunningEnergy drift = systems[replicaId].runningEnergies - recomputed[replicaId];
@@ -625,12 +685,12 @@ void ParallelThermodynamicIntegration::output()
   std::print(stream, "\n\n");
 
   std::print(stream, "Production run counting of the MC moves summed over replicas and components\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "{}", countTotal.writeMCMoveStatistics(numberOfSteps));
   std::print(stream, "\n\n");
 
   std::print(stream, "Lambda-exchange statistics\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "    sweeps:    {}\n", exchangeSweeps);
   std::print(stream, "    attempts:  {}\n", exchangeAttempts);
   std::print(stream, "    accepted:  {} ({:.4f} %)\n\n", exchangeAccepted,
@@ -640,7 +700,7 @@ void ParallelThermodynamicIntegration::output()
   // migrate past it); consider more lambda-bins if a pair falls well below its neighbors
   const double deltaLambda = 1.0 / static_cast<double>(numberOfLambdaBins - 1);
   std::print(stream, "    pair (bins)      lambda            attempts    accepted    acceptance\n");
-  std::print(stream, "    ---------------------------------------------------------------------------\n");
+  std::print(stream, "    --------------------------------------------------------------------------------------------------------------------\n");
   for (std::size_t bin = 0; bin + 1 < numberOfLambdaBins; ++bin)
   {
     std::print(stream, "    {:4d} - {:<4d}   {:.5f} - {:.5f}   {:9d}   {:9d}    {:8.4f} %\n", bin, bin + 1,
@@ -652,7 +712,7 @@ void ParallelThermodynamicIntegration::output()
   std::print(stream, "\n\n");
 
   std::print(stream, "Production run CPU timings of the MC moves summed over replicas and components\n");
-  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "========================================================================================================================\n\n");
   std::print(stream, "{}", total.writeMCMoveCPUTimeStatistics(totalProductionSimulationTime));
   std::print(stream, "Initalization simulation time:  {:14f} [s]\n", totalInitializationSimulationTime.count());
   std::print(stream, "Equilibration simulation time:  {:14f} [s]\n", totalEquilibrationSimulationTime.count());
@@ -690,26 +750,32 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
     std::ostream replicaStream(replicaStreams[replicaId].rdbuf());
 
     std::print(replicaStream, "\n");
-    std::print(replicaStream, "===============================================================================\n");
+    std::print(replicaStream, "========================================================================================================================\n");
     std::print(replicaStream, "                             Simulation finished!\n");
-    std::print(replicaStream, "===============================================================================\n");
+    std::print(replicaStream, "========================================================================================================================\n");
     std::print(replicaStream, "\n");
 
-    std::string status_line =
-        std::format("Final state after {} cycles (ended at lambda-bin {})\n", numberOfProductionCycles,
-                    system.components[tiComponentId].fixedLambdaBin.value());
+    const std::size_t finalLambdaBin = system.components[tiComponentId].fixedLambdaBin.value();
+    std::string status_line = std::format("Final state after {} cycles (ended at lambda-bin {})\n",
+                                          numberOfProductionCycles, finalLambdaBin);
     std::print(replicaStream, "{}", system.writeProductionStatusReportMC(status_line));
+    system.writeSampledPropertiesMC(finalLambdaBin, numberOfProductionCycles);
+    std::print(replicaStream,
+               "The averages below (energies, pressure, loadings) and the sampled property files with index {} are "
+               "those of lambda-bin {}:\nthey follow the lambda through the exchanges, not the configuration of "
+               "this replica.\n\n",
+               finalLambdaBin, finalLambdaBin);
 
     const RunningEnergy drift = system.runningEnergies - recomputed[replicaId];
     replicaStream << system.runningEnergies.printMCDiff(recomputed[replicaId]);
     std::print(replicaStream, "\n\n");
 
     std::print(replicaStream, "Monte-Carlo moves statistics\n");
-    std::print(replicaStream, "===============================================================================\n\n");
+    std::print(replicaStream, "========================================================================================================================\n\n");
     std::print(replicaStream, "{}", system.writeMCMoveStatistics());
 
     std::print(replicaStream, "Production run CPU timings of the MC moves of this replica\n");
-    std::print(replicaStream, "===============================================================================\n\n");
+    std::print(replicaStream, "========================================================================================================================\n\n");
     for (std::size_t componentId{0}; const Component& component : system.components)
     {
       std::print(replicaStream, "{}",
@@ -721,7 +787,7 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
 
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
-                                                              system.components, system.useMBX));
+                                                              system.components, system.usesMBX()));
     if (!(system.framework.has_value() && system.framework->rigid))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
@@ -750,6 +816,9 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
     replicaJsons[replicaId]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
     replicaJsons[replicaId]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+    replicaJsons[replicaId]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
+        system.components, system.frameworkMass(),
+        system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));
 
     // the replica's own per-bin dU/dlambda book-keeping (samples over the bins it visited)
     const PropertyLambdaProbabilityHistogram& histogram = system.components[tiComponentId].fixedLambdaHistogram();
@@ -786,11 +855,11 @@ std::string ParallelThermodynamicIntegration::writeReplicaThermodynamicIntegrati
   std::pair<std::vector<double>, std::vector<double>> dudlambda = histogram.averageDuDlambda();
 
   std::print(outStream, "Thermodynamic-integration book-keeping of this replica\n");
-  std::print(outStream, "===============================================================================\n\n");
+  std::print(outStream, "========================================================================================================================\n\n");
   std::print(outStream, "component {} ({})\n", tiComponentId, component.name);
   std::print(outStream, "current lambda-bin: {}\n\n", component.fixedLambdaBin.value());
   std::print(outStream, "    bin   lambda     samples        <dU/dlambda> [K]\n");
-  std::print(outStream, "    ---------------------------------------------------------------------------\n");
+  std::print(outStream, "    --------------------------------------------------------------------------------------------------------------------\n");
   for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
   {
     double sampleCount = 0.0;
@@ -899,14 +968,14 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   const Component& component = systems.front().components[tiComponentId];
 
   std::print(outStream, "Parallel thermodynamic integration: stitched <dU/dlambda>(lambda) curve\n");
-  std::print(outStream, "===============================================================================\n\n");
+  std::print(outStream, "========================================================================================================================\n\n");
 
   std::print(outStream, "component {} ({})\n\n", tiComponentId, component.name);
 
   std::pair<std::vector<double>, std::vector<double>> dudlambda = stitched.averageDuDlambda();
 
   std::print(outStream, "    bin   lambda     <dU/dlambda> [K]       +/-    [K]\n");
-  std::print(outStream, "    ---------------------------------------------------------------------------\n");
+  std::print(outStream, "    --------------------------------------------------------------------------------------------------------------------\n");
   for (std::size_t bin = 0; bin < numberOfLambdaBins; ++bin)
   {
     std::print(outStream, "    {:3d}   {:.5f}   {: .8e}   {: .8e}\n", bin,
@@ -939,7 +1008,7 @@ std::string ParallelThermodynamicIntegration::writeStitchedThermodynamicIntegrat
   const double trapezoidalIntegral = trapezoidIntegral(dudlambda.first, stitched.delta);
   const double trapezoidError = blockErrorEstimate<double>(blockTrapezoidIntegrals, trapezoidalIntegral);
 
-  std::print(outStream, "    ---------------------------------------------------------------------------\n");
+  std::print(outStream, "    --------------------------------------------------------------------------------------------------------------------\n");
   std::print(outStream, "    excess chemical potential\n");
   std::print(outStream, "        spline:     {: .6e} +/- {: .6e} [K]\n", Units::EnergyToKelvin * splineIntegral,
              Units::EnergyToKelvin * splineError);
@@ -1065,6 +1134,19 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Parall
   archive << pti.totalEquilibrationSimulationTime;
   archive << pti.totalProductionSimulationTime;
   archive << pti.totalSimulationTime;
+  // the JSON output of the run (its header and initial conditions)
+  archive << pti.outputJson.dump();
+  {
+    std::vector<std::string> jsons;
+    for (const nlohmann::json& json : pti.replicaJsons) jsons.push_back(json.dump());
+    archive << jsons;
+  }
+
+  // version 2: the fixed number of steps of a production cycle
+  archive << pti.productionCycleLength.moleculeCountSum;
+  archive << pti.productionCycleLength.numberOfSamples;
+  archive << pti.productionCycleLength.stepsPerCycle;
+  archive << pti.productionCycleLength.fixed;
 
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
@@ -1117,6 +1199,25 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTher
   archive >> pti.totalEquilibrationSimulationTime;
   archive >> pti.totalProductionSimulationTime;
   archive >> pti.totalSimulationTime;
+  {
+    std::string json;
+    archive >> json;
+    pti.outputJson = nlohmann::json::parse(json);
+    std::vector<std::string> jsons;
+    archive >> jsons;
+    pti.replicaJsons.clear();
+    for (const std::string& replicaJson : jsons) pti.replicaJsons.push_back(nlohmann::json::parse(replicaJson));
+  }
+
+  // older restart files did not store it: a resumed production fixes its cycle length at its first cycle
+  pti.productionCycleLength.clear();
+  if (versionNumber >= 2)
+  {
+    archive >> pti.productionCycleLength.moleculeCountSum;
+    archive >> pti.productionCycleLength.numberOfSamples;
+    archive >> pti.productionCycleLength.stepsPerCycle;
+    archive >> pti.productionCycleLength.fixed;
+  }
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

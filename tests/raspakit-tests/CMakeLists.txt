@@ -1,28 +1,46 @@
 add_executable(unit_tests_raspakit
+  latent_api_fixes.cpp
+  driver_property_fixes.cpp
+  energy_zero_epsilon.cpp
+  energy_molecular_cutoff.cpp
+  energy_legacy_void_fraction.cpp
+  energy_single_site_routes.cpp
+  energy_field_cache.cpp
+  energy_field_check.cpp
+  energy_coulomb_hole.cpp
   cbmc_interactions.cpp
-  grid_area_curve.cpp
-  grid_blocking_cover.cpp
-  grid_percolation.cpp
-  grid_pore_size.cpp
+  cbmc_move_statistics.cpp
+  replica_round_trips.cpp
+  move_statistics_window.cpp
+  move_statistics_optimize.cpp
   energy_decomposition.cpp
   gradients.cpp
+  spatial_decomposition.cpp
+  mc_cell_list.cpp
+  end_to_end_acf.cpp
   translation_smart_mc.cpp
   translation_rotation_smart_mc.cpp
   integrators.cpp
+  system_bookkeeping.cpp
   pbc.cpp
+  pore_size_distribution_ban_vlugt.cpp
   spacegroup.cpp
   dudlambda.cpp
   coulomb_real_space_methods.cpp
   ewald.cpp
+  ewald_real_space_table.cpp
+  ewald_exclusion_multi_molecule.cpp
   wolf_exclusion.cpp
   wolf_strain_polarization.cpp
   insertion_deletion.cpp
   mc.cpp
-  joint_tmmc.cpp
   pressure.cpp
+  barostat_virial.cpp
   static_energy.cpp
-  finite_double.cpp
-  component_explicit_intra_pairs.cpp
+  interpolation_energy_grid.cpp
+  component_per_atom_charges.cpp
+  lammps_export.cpp
+  amber_prmtop.cpp
   forcefield_options.cpp
   framework_intramolecular_reader.cpp
   framework_vdw_replicas.cpp
@@ -42,6 +60,8 @@ add_executable(unit_tests_raspakit
   triquintic_derivative_inter_real_ewald.cpp
   intramolecular_energy_gradient_strain_bonds.cpp
   intramolecular_energy_gradient_strain_bends.cpp
+  intramolecular_energy_gradient_strain_pairs.cpp
+  pair14_parameters.cpp
   minimization_hessian_bond.cpp
   minimization_hessian_bend.cpp
   minimization_hessian_torsion.cpp
@@ -61,6 +81,9 @@ add_executable(unit_tests_raspakit
   polarization_phonon.cpp
   rotation_matrix.cpp
   vdw_potentials.cpp
+  vdw_switching.cpp
+  cmap.cpp
+  cff_cross_mixing.cpp
   internal_potentials.cpp
   janaf.cpp
   nasa_polynomials.cpp
@@ -69,22 +92,22 @@ add_executable(unit_tests_raspakit
   apollonius.cpp
   voronoi_analysis.cpp
   apollonius_pore_analysis.cpp
-  apollonius_surface_area.cpp
-  exact_sphere_sweep.cpp
-  exact_parallel.cpp
-  exact_union_volume.cpp
-  exact_void_split.cpp
-  exact_solvent_excluded.cpp
-  exact_pore_size_distribution.cpp
   exact_regression.cpp
-  boundary_components.cpp
+  cif_reader.cpp
+  solute_tempering.cpp
+  polymer_tacticity.cpp
+  polymer_network_statistics.cpp
+  connectivity_table.cpp
+  dctst_window.cpp
+  dctst_geometry_fixes.cpp
+  external_field.cpp
+  opencl_device.cpp
   main.cpp)
 
 raspa_target_link_libraries(unit_tests_raspakit)
 target_link_libraries(unit_tests_raspakit PUBLIC
-                      raspakit_base
+                      raspakit
                       structurekit
-                      structure_input
                       GTest::gtest
                       GTest::gtest_main
                       GTest::gmock

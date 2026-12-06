@@ -10,50 +10,15 @@ import double3x3;
 import unit_cell;
 import brute_force_structure;
 import brute_force_voxels;
+import structure_parallel;
 
 namespace
 {
-// Walk uphill from a point until the step is smaller than anything that could matter. At each turn the
-// twenty-six directions around the current point are tried at the current step; the best of them is taken
-// if it finds more room, and the step is halved if none does. Deterministic, so that two runs of the check
-// agree with each other as well as with what they are checking.
+// The walk uphill is the structure's own, shared with the pore-spike check, so that the two agree on where
+// a maximal sphere sits and how large it is.
 std::pair<double3, double> walkUphill(const BruteForceStructure &structure, double3 from, double startingStep)
 {
-  double3 best = from;
-  double bestClearance = structure.clearance(best);
-
-  double step = startingStep;
-
-  while (step > 1.0e-10)
-  {
-    bool moved = false;
-
-    for (std::int32_t k = -1; k <= 1; ++k)
-    {
-      for (std::int32_t j = -1; j <= 1; ++j)
-      {
-        for (std::int32_t i = -1; i <= 1; ++i)
-        {
-          if (i == 0 && j == 0 && k == 0) continue;
-
-          double3 direction(static_cast<double>(i), static_cast<double>(j), static_cast<double>(k));
-          double3 trial = best + (step / direction.length()) * direction;
-
-          double clearance = structure.clearance(trial);
-          if (clearance > bestClearance)
-          {
-            bestClearance = clearance;
-            best = trial;
-            moved = true;
-          }
-        }
-      }
-    }
-
-    if (!moved) step *= 0.5;
-  }
-
-  return {best, bestClearance};
+  return structure.walkUphill(from, startingStep);
 }
 
 // Union-find over voxels carrying the lattice translation to the root, so that a second route back to a
@@ -170,8 +135,58 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
   std::size_t numberOfVoxels = voxels.clearance.size();
   if (numberOfVoxels == 0) return self;
 
-  // Di: the roomiest few voxels, each walked uphill. Starting from more than one guards against the best
-  // voxel sitting in a basin that is not the deepest.
+  // The roomiest few of a set of voxels, each walked uphill, and the best of where the walks ended. Starting
+  // from more than one guards against the best voxel sitting in a basin that is not the deepest: the room at
+  // the middle of a voxel is short of the room at the peak beside it by as much as the peak is off the middle,
+  // so the roomiest voxel is in the deepest basin only if the basins differ by more than a voxel.
+  //
+  // One walk consults nothing but the structure, and how far each climbs varies, so the starts are dealt out
+  // one at a time. Each worker keeps the best of its own walks and the best of those is taken afterwards in
+  // worker order, so which start wins a tie is settled by arithmetic rather than by which walk finished
+  // first.
+  constexpr std::size_t mostStarts = 64;
+  const double firstStep = std::max({voxels.spacing.x, voxels.spacing.y, voxels.spacing.z});
+  auto bestOfTheWalksFrom = [&](std::vector<std::size_t> &ranked) -> std::pair<double3, double>
+  {
+    const std::size_t starts = std::min<std::size_t>(mostStarts, ranked.size());
+    std::partial_sort(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(starts), ranked.end(),
+                      [&](std::size_t a, std::size_t b)
+                      {
+                        return voxels.clearance[a] > voxels.clearance[b] ||
+                               (voxels.clearance[a] == voxels.clearance[b] && a < b);
+                      });
+
+    const std::size_t workers = workersAvailable();
+    std::vector<double> bestClearanceOfWorker(workers, -std::numeric_limits<double>::max());
+    std::vector<double3> bestPositionOfWorker(workers);
+
+    forEachIndex(starts, workers,
+                 [&](std::size_t worker, std::size_t index)
+                 {
+                   auto [position, clearance] =
+                       walkUphill(structure, voxels.centre(structure, ranked[index]), firstStep);
+
+                   if (clearance > bestClearanceOfWorker[worker])
+                   {
+                     bestClearanceOfWorker[worker] = clearance;
+                     bestPositionOfWorker[worker] = position;
+                   }
+                 });
+
+    double bestClearance = -std::numeric_limits<double>::max();
+    double3 bestPosition{};
+    for (std::size_t worker = 0; worker < workers; ++worker)
+    {
+      if (bestClearanceOfWorker[worker] > bestClearance)
+      {
+        bestClearance = bestClearanceOfWorker[worker];
+        bestPosition = bestPositionOfWorker[worker];
+      }
+    }
+    return {bestPosition, bestClearance};
+  };
+
+  // Di: the roomiest few voxels of the void, each walked uphill.
   {
     std::vector<std::size_t> ranked;
     ranked.reserve(voxels.numberOfVoidVoxels);
@@ -180,36 +195,21 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
       if (voxels.regionOf[voxel] >= 0) ranked.push_back(voxel);
     }
 
-    const std::size_t starts = std::min<std::size_t>(64, ranked.size());
-    std::partial_sort(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(starts), ranked.end(),
-                      [&](std::size_t a, std::size_t b) { return voxels.clearance[a] > voxels.clearance[b]; });
-
-    double bestOnTheGrid = ranked.empty() ? 0.0 : static_cast<double>(voxels.clearance[ranked.front()]);
-
-    double bestClearance = 0.0;
-    double3 bestPosition{};
-
-    double step = std::max({voxels.spacing.x, voxels.spacing.y, voxels.spacing.z});
-
-#pragma omp parallel for schedule(dynamic, 1)
-    for (std::int64_t index = 0; index < static_cast<std::int64_t>(starts); ++index)
+    double bestOnTheGrid = 0.0;
+    for (std::size_t voxel : ranked)
     {
-      auto [position, clearance] =
-          walkUphill(structure, voxels.centre(structure, ranked[static_cast<std::size_t>(index)]), step);
-
-#pragma omp critical
-      {
-        if (clearance > bestClearance)
-        {
-          bestClearance = clearance;
-          bestPosition = position;
-        }
-      }
+      bestOnTheGrid = std::max(bestOnTheGrid, static_cast<double>(voxels.clearance[voxel]));
     }
 
-    self.includedSphereDiameter = 2.0 * bestClearance;
-    self.includedSphereCentre = bestPosition;
-    self.walkGainedForDi = bestClearance - bestOnTheGrid;
+    if (!ranked.empty())
+    {
+      auto [bestPosition, bestClearance] = bestOfTheWalksFrom(ranked);
+      bestClearance = std::max(bestClearance, 0.0);
+
+      self.includedSphereDiameter = 2.0 * bestClearance;
+      self.includedSphereCentre = bestPosition;
+      self.walkGainedForDi = bestClearance - bestOnTheGrid;
+    }
   }
 
   // Df: every pair of neighbouring void voxels is a hop, and the hops are taken widest first until the
@@ -278,87 +278,92 @@ BruteForceDiameters BruteForceDiameters::compute(const BruteForceStructure &stru
 
   std::ranges::sort(hops, [](const Hop &a, const Hop &b) { return a.width > b.width; });
 
-  // The pass, run at whatever width each hop is credited with. Returns the width at which the void first
-  // runs away through the crystal, and the vectors it runs away along.
-  auto widestWayThrough = [&](double lengthPenalty)
+  // The pass. Returns the hop at which the void first runs away through the crystal, the vectors the piece
+  // that ran away repeats under, and the pieces as they stand with every hop of that width in.
+  //
+  // The pass stops where the hops get narrower than the one that closed the loop, not some fixed number of
+  // hops later: every hop as wide as that one is on the path, since a sphere of the bottleneck's width
+  // manages it, and none narrower is, since one does not. Running on would credit the path with directions
+  // it only gains at a lower width, and a path that runs one way is to be reported as running one way.
+  //
+  // Every piece that closes a loop at that width is a way through as good as any other, but they do not add up:
+  // a vector one of them runs away along says nothing about the directions of another. So the repeats are kept
+  // piece by piece, and the dimensionality is that of the piece that runs the most ways.
+  struct WayThrough
   {
-    PeriodicUnionFind pieces(numberOfVoxels);
-
-    std::vector<int3> found;
-    double at = 0.0;
-    std::size_t closedAt = hops.size();
+    std::size_t closedAt;  // index into hops, or hops.size() when nothing ran away
+    std::map<std::size_t, std::vector<int3>> repeatsOfPiece;  // by the root of each piece that ran away
+    PeriodicUnionFind pieces;
+  };
+  auto widestWayThrough = [&]()
+  {
+    WayThrough way{hops.size(), {}, PeriodicUnionFind(numberOfVoxels)};
+    std::vector<std::pair<std::size_t, int3>> found;  // a voxel of the piece, and the vector it repeats under
 
     for (std::size_t index = 0; index < hops.size(); ++index)
     {
       const Hop &hop = hops[index];
+      if (way.closedAt < hops.size() && hop.width < hops[way.closedAt].width) break;
 
-      if (std::optional<int3> repeat = pieces.join(hop.from, hop.to, hop.crossing); repeat.has_value())
+      if (std::optional<int3> repeat = way.pieces.join(hop.from, hop.to, hop.crossing); repeat.has_value())
       {
-        if (found.empty())
-        {
-          at = static_cast<double>(hop.width) - lengthPenalty;
-          closedAt = index;
-        }
-        found.push_back(repeat.value());
+        if (way.closedAt == hops.size()) way.closedAt = index;
+        found.emplace_back(hop.from, repeat.value());
       }
-
-      // Once it runs away, keep going only long enough to see in how many directions it does.
-      if (!found.empty() && index > closedAt + hops.size() / 20 && latticeRank(found) == 3) break;
     }
 
-    return std::pair<double, std::vector<int3>>{at, found};
+    // Which piece a loop belongs to is settled only once every hop of the width is in, as two pieces that
+    // closed loops of their own can be joined by a later hop of the same width.
+    for (const auto &[voxel, repeat] : found) way.repeatsOfPiece[way.pieces.find(voxel).first].push_back(repeat);
+
+    return way;
   };
 
   // The hop lengths differ, so the penalty that makes every width one a sphere is shown to manage is half
-  // the longest of them. Applying the worst case to all of them keeps the bracket honest and the pass
-  // single.
-  double longestHop = std::sqrt(voxels.spacing.x * voxels.spacing.x + voxels.spacing.y * voxels.spacing.y +
-                                voxels.spacing.z * voxels.spacing.z);
+  // the longest of them, which is the longest body diagonal of a voxel. That is not the spacings in
+  // quadrature: the spacings are the widths across a voxel rather than its edges, and on a triclinic cell
+  // the edges are not perpendicular, so the longest of the four diagonals has to be measured as such.
+  // Applying the worst case to all of them keeps the bracket honest and the pass single.
+  double longestHop = structure.unitCell.longestDiagonal(double3(1.0 / static_cast<double>(voxels.counts.x),
+                                                                 1.0 / static_cast<double>(voxels.counts.y),
+                                                                 1.0 / static_cast<double>(voxels.counts.z)));
 
-  auto [width, repeats] = widestWayThrough(0.0);
+  WayThrough way = widestWayThrough();
 
-  self.percolates = !repeats.empty();
-  self.dimensionality = latticeRank(repeats);
+  self.percolates = way.closedAt < hops.size();
+  double width = self.percolates ? static_cast<double>(hops[way.closedAt].width) : 0.0;
+  for (const auto &[root, repeats] : way.repeatsOfPiece)
+  {
+    self.dimensionality = std::max(self.dimensionality, latticeRank(repeats));
+  }
   self.freeSphereDiameter = 2.0 * width;
   self.guaranteedFreeSphereDiameter = 2.0 * std::max(width - 0.5 * longestHop, 0.0);
 
   // Dif: the roomiest place that can be reached without ever passing anywhere narrower than the bottleneck,
-  // walked uphill from the best voxel of that component.
+  // walked uphill from the roomiest few voxels of those components. They are the pieces a loop closed in, as the
+  // pass left them: every hop as wide as the bottleneck is in, and nothing narrower. Only those: the piece of
+  // whichever hop of that width happened to sort last is not the same thing, and on a crystal with a pocket that
+  // is somewhere exactly as wide as the bottleneck, that read Dif off the pocket. And all of them: of two channels
+  // that never meet and share a bottleneck, a sphere of that width goes down either.
+  //
+  // The roomiest few and not the roomiest one, for the reason given for Di, which holds as well of the cavities
+  // along a path as of the cavities of the whole void: two of them a hair apart in size are told apart by the
+  // walks and not by which had a voxel nearer its middle.
   if (self.percolates)
   {
-    PeriodicUnionFind pieces(numberOfVoxels);
-    for (const Hop &hop : hops)
-    {
-      if (static_cast<double>(hop.width) < width) break;
-      pieces.join(hop.from, hop.to, hop.crossing);
-    }
+    PeriodicUnionFind &pieces = way.pieces;
 
-    // Which piece the hop that closed the loop belongs to is the percolating one.
-    std::size_t seed = hops.front().from;
-    for (const Hop &hop : hops)
-    {
-      if (static_cast<double>(hop.width) < width) break;
-      seed = hop.from;
-    }
-    std::size_t percolatingRoot = pieces.find(seed).first;
-
-    std::size_t best = seed;
-    double bestClearance = -std::numeric_limits<double>::max();
+    std::vector<std::size_t> onThePath;
     for (std::size_t voxel = 0; voxel < numberOfVoxels; ++voxel)
     {
       if (voxels.regionOf[voxel] < 0) continue;
       if (static_cast<double>(voxels.clearance[voxel]) < width) continue;
-      if (pieces.find(voxel).first != percolatingRoot) continue;
-
-      if (static_cast<double>(voxels.clearance[voxel]) > bestClearance)
-      {
-        bestClearance = voxels.clearance[voxel];
-        best = voxel;
-      }
+      if (!way.repeatsOfPiece.contains(pieces.find(voxel).first)) continue;
+      onThePath.push_back(voxel);
     }
+    if (onThePath.empty()) onThePath.push_back(hops[way.closedAt].from);
 
-    double step = std::max({voxels.spacing.x, voxels.spacing.y, voxels.spacing.z});
-    auto [position, clearance] = walkUphill(structure, voxels.centre(structure, best), step);
+    auto [position, clearance] = bestOfTheWalksFrom(onThePath);
 
     self.includedAlongFreePathDiameter = 2.0 * clearance;
     self.includedAlongFreePathCentre = position;

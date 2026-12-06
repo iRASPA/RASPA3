@@ -6,6 +6,19 @@ import std;
 
 namespace
 {
+// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
+// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
+// away with it.)
+[[maybe_unused]] bool isFiniteNumber(const double& value)
+{
+  std::uint64_t bits{};
+  std::memcpy(&bits, &value, sizeof(bits));
+  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
+}
+}  // namespace
+
+namespace
+{
 double solveLambdaMethod2(std::span<const double> eigenvalues, std::span<const double> projectedGradient)
 {
   if (eigenvalues.empty())
@@ -33,10 +46,34 @@ double solveLambdaMethod2(std::span<const double> eigenvalues, std::span<const d
     return sum;
   };
 
-  if (lowest < 0.0)
   {
-    double upper = lowest - 1.0e-3;
-    double lower = lowest - 500.0;
+    // The residual sum_i g_i^2/(lambda - e_i) - lambda falls monotonically on (-inf, lowest), from +inf down to
+    // -inf, whatever the sign of 'lowest': its root sits arbitrarily close below 'lowest' for a small gradient
+    // along the lowest mode and far below it for a large one. Bracket the root before bisecting: shrink the upper
+    // offset until the residual there is no longer positive, grow the lower offset until the residual there is no
+    // longer negative. (For a positive lowest eigenvalue the plain fixed-point iteration lambda <- sum g^2/(lambda -
+    // e) was used, which settles into a two-cycle on a soft mode, |g_1| / e_1 of a few thousand, and never
+    // converges.)
+    const double scale = std::max(1.0, std::abs(lowest));
+    const double smallestOffset = 1.0e-12 * scale;
+    double upperOffset = 1.0e-3 * scale;
+    while (upperOffset > smallestOffset && secularSum(lowest - upperOffset) - (lowest - upperOffset) > 0.0)
+    {
+      upperOffset *= 0.5;
+    }
+    if (upperOffset <= smallestOffset)
+    {
+      // no gradient along the lowest mode: no root below the eigenvalue, the shift sits at the eigenvalue
+      return lowest - upperOffset;
+    }
+    double lowerOffset = std::max(500.0 * scale, 2.0 * upperOffset);
+    for (std::size_t doubling = 0; doubling < 1024 && secularSum(lowest - lowerOffset) - (lowest - lowerOffset) < 0.0;
+         ++doubling)
+    {
+      lowerOffset *= 2.0;
+    }
+    double upper = lowest - upperOffset;
+    double lower = lowest - lowerOffset;
     for (std::size_t iteration = 0; iteration < maximumIterations; ++iteration)
     {
       lambda = 0.5 * (lower + upper);
@@ -56,17 +93,6 @@ double solveLambdaMethod2(std::span<const double> eigenvalues, std::span<const d
     }
     return lambda;
   }
-
-  for (std::size_t iteration = 0; iteration < maximumIterations; ++iteration)
-  {
-    const double next = secularSum(lambda);
-    if (std::abs(next - lambda) <= convergenceTolerance * std::max(1.0, std::abs(lambda)))
-    {
-      return next;
-    }
-    lambda = next;
-  }
-  return lambda;
 }
 }  // namespace
 
@@ -88,7 +114,7 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
   }
   for (double value : gradient)
   {
-    if (!std::isfinite(value))
+    if (!isFiniteNumber(value))
     {
       throw std::runtime_error("computeBakerStep: non-finite gradient");
     }
@@ -100,7 +126,8 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
     gradientNormSquared += value * value;
     result.maxGradient = std::max(result.maxGradient, std::abs(value));
   }
-  result.rmsGradient = std::sqrt(gradientNormSquared) / static_cast<double>(size);
+  // the root mean square, |g| / sqrt(N) (|g| / N was N^-1/2 of it and met the tolerance early on a large cell)
+  result.rmsGradient = std::sqrt(gradientNormSquared / static_cast<double>(size));
 
   const SymmetricEigenSystem eigenSystem = diagonalizeSymmetric(hessian, size);
   result.eigenvalues = eigenSystem.eigenvalues;
@@ -159,8 +186,12 @@ BakerStep computeBakerStep(std::span<const double> hessian, std::span<const doub
   result.shift = solveLambdaMethod2(activeEigenvalues, projectedGradient);
   for (std::size_t active = 0; active < activeModes.size(); ++active)
   {
+    // The shift lies strictly below the lowest active eigenvalue, so no denominator is nought. A small one is the
+    // unstable mode near a saddle, where the shift settles within g^2/|e| of the eigenvalue: that component is the
+    // escape and is kept (the step is limited to the trust radius below). Skipping every denominator up to
+    // 'minimumEigenvalue', the zero-mode threshold, relaxed the step onto the saddle.
     const double denominator = result.shift - activeEigenvalues[active];
-    if (std::abs(denominator) <= options.minimumEigenvalue)
+    if (denominator == 0.0)
     {
       continue;
     }

@@ -23,7 +23,7 @@ import molecule;
  */
 export struct WriteLammpsData
 {
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};  ///< 2: the system id and model number
 
   WriteLammpsData() {};
 
@@ -33,12 +33,12 @@ export struct WriteLammpsData
    * \brief Write data to LAMMPS file.
    */
   void update(std::size_t currentCycle, std::span<const Component> components, std::span<const Atom> atomData,
-              std::span<const AtomDynamics> atomDynamics, std::span<const Molecule> moleculeData,
-              const SimulationBox simulationBox, const ForceField forceField,
+              std::span<const std::uint32_t> atomTags, std::span<const AtomDynamics> atomDynamics,
+              std::span<const Molecule> moleculeData, const SimulationBox simulationBox, const ForceField forceField,
               std::vector<std::size_t> numberOfIntegerMoleculesPerComponent, std::optional<Framework> framework);
 
   std::size_t sampleEvery{10};  ///< Writing frequency.
-  std::size_t systemId;         ///< Necessary for determining filename.
+  std::size_t systemId{0};      ///< Necessary for determining filename.
 
   int modelNumber{1};
 

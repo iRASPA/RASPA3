@@ -1,9 +1,5 @@
 module;
 
-#if __has_include(<omp.h>)
-#include <omp.h>
-#endif
-
 export module threadpool;
 
 import std;
@@ -130,9 +126,7 @@ using default_function_type = std::function<void()>;
 enum class ThreadingType : std::size_t
 {
   Serial = 0,
-  ThreadPool = 1,
-  OpenMP = 2,
-  GPU_Offload = 3
+  ThreadPool = 1
 };
 
 template <typename FunctionType = details::default_function_type, typename ThreadType = std::jthread>
@@ -156,87 +150,111 @@ class ThreadPool
              std::is_same_v<void, std::invoke_result_t<InitializationFunction, std::size_t>>
   void init(const std::size_t nthreads, ThreadingType threading_type)
   {
-    if (threading_type == ThreadingType::ThreadPool)
+    threadingType = threading_type;
+    if (threading_type != ThreadingType::ThreadPool)
     {
-      number_of_threads = nthreads > 0 ? nthreads - 1 : std::thread::hardware_concurrency() - 1;
-      // number_of_threads =  nthreads > 0 ? nthreads:  std::thread::hardware_concurrency();
-      threadingType = threading_type;
-      tasks_ = std::deque<task_item>(number_of_threads);
-      InitializationFunction init = [](std::size_t) {};
-      std::size_t current_id = 0;
-      for (std::size_t i = 0; i < number_of_threads; ++i)
+      number_of_threads = 0;
+      return;
+    }
+
+    // the calling thread works too: the pool has one thread fewer than requested. Without any worker (one thread
+    // requested, or a single core) the work is done serially instead; this comes before the running-pool check,
+    // so that a pool started with more threads switches to serial when one thread is asked for later
+    const std::size_t requested = nthreads > 0 ? nthreads : std::max(1u, std::thread::hardware_concurrency());
+    if (requested <= 1)
+    {
+      threadingType = ThreadingType::Serial;
+      number_of_threads = 0;
+      return;
+    }
+
+    // Already running: the workers hold references into tasks_, so it cannot be rebuilt and
+    // the existing thread count stays authoritative. Only the threading type is updated.
+    if (!threads_.empty())
+    {
+      number_of_threads = threads_.size();
+      return;
+    }
+
+    number_of_threads = requested - 1;
+    // number_of_threads =  nthreads > 0 ? nthreads:  std::thread::hardware_concurrency();
+    tasks_ = std::deque<task_item>(number_of_threads);
+    InitializationFunction init = [](std::size_t) {};
+    std::size_t current_id = 0;
+    for (std::size_t i = 0; i < number_of_threads; ++i)
+    {
+      priority_queue_.push_back(std::size_t(current_id));
+      try
       {
-        priority_queue_.push_back(std::size_t(current_id));
-        try
-        {
-          threads_.emplace_back(
-              [&, id = current_id, init](const std::stop_token &stop_tok)
+        threads_.emplace_back(
+            [&, id = current_id, init](const std::stop_token &stop_tok)
+            {
+              init(id);
+              do
               {
-                init(id);
+                // wait until signaled
+                tasks_[id].signal.acquire();
+
                 do
                 {
-                  // wait until signaled
-                  tasks_[id].signal.acquire();
-
-                  do
+                  // invoke the task
+                  while (auto task = tasks_[id].tasks.pop_front())
                   {
-                    // invoke the task
-                    while (auto task = tasks_[id].tasks.pop_front())
+                    unassigned_tasks_.fetch_sub(1, std::memory_order_release);
+                    try
                     {
+                      std::invoke(std::move(task.value()));
+                    }
+                    catch (...)
+                    {
+                    }
+                    // a task that throws is finished too, or wait_for_tasks() would block forever
+                    task_completed();
+                  }
+
+                  // try to steal a task
+                  for (std::size_t j = 1; j < tasks_.size(); ++j)
+                  {
+                    const std::size_t index = (id + j) % tasks_.size();
+                    if (auto task = tasks_[index].tasks.steal())
+                    {
+                      // steal a task
+                      unassigned_tasks_.fetch_sub(1, std::memory_order_release);
                       try
                       {
-                        unassigned_tasks_.fetch_sub(1, std::memory_order_release);
                         std::invoke(std::move(task.value()));
-                        completed_tasks_.fetch_sub(1, std::memory_order_release);
                       }
                       catch (...)
                       {
                       }
+                      task_completed();
+                      // stop stealing once we have invoked a stolen task
+                      break;
                     }
-
-                    // try to steal a task
-                    for (std::size_t j = 1; j < tasks_.size(); ++j)
-                    {
-                      const std::size_t index = (id + j) % tasks_.size();
-                      if (auto task = tasks_[index].tasks.steal())
-                      {
-                        // steal a task
-                        unassigned_tasks_.fetch_sub(1, std::memory_order_release);
-                        std::invoke(std::move(task.value()));
-                        completed_tasks_.fetch_sub(1, std::memory_order_release);
-                        // stop stealing once we have invoked a stolen task
-                        break;
-                      }
-                    }
-                    // check if there are any unassigned tasks before rotating to the
-                    // front and waiting for more work
-                  } while (unassigned_tasks_.load(std::memory_order_acquire) > 0);
-
-                  priority_queue_.rotate_to_front(id);
-                  // check if all tasks are completed and release the barrier (binary
-                  // semaphore)
-                  if (completed_tasks_.load(std::memory_order_acquire) == 0)
-                  {
-                    threads_done_.release();
                   }
+                  // check if there are any unassigned tasks before rotating to the
+                  // front and waiting for more work
+                } while (unassigned_tasks_.load(std::memory_order_acquire) > 0);
 
-                } while (!stop_tok.stop_requested());
-              });
-          // increment the thread id
-          ++current_id;
-        }
-        catch (...)
-        {
-          // catch all
+                priority_queue_.rotate_to_front(id);
+                // Completion of the last in-flight task is signalled in task_completed(); nothing to do here.
 
-          // remove one item from the tasks
-          tasks_.pop_back();
-
-          // remove our thread from the priority queue
-          std::ignore = priority_queue_.pop_back();
-        }
+              } while (!stop_tok.stop_requested());
+            });
+        // increment the thread id
+        ++current_id;
+      }
+      catch (...)
+      {
+        // a thread could not be started: stop adding workers. tasks_ is left at its size, because the workers
+        // already running read it in their stealing loop (the queues without a worker never receive a task, since
+        // only ids in the priority queue are dispatched to); the id just pushed is still at the back of the queue
+        std::ignore = priority_queue_.pop_back();
+        break;
       }
     }
+    number_of_threads = threads_.size();
+    if (number_of_threads == 0) threadingType = ThreadingType::Serial;
   }
 
   ~ThreadPool()
@@ -368,46 +386,67 @@ class ThreadPool
    */
   void wait_for_tasks()
   {
-    if (completed_tasks_.load(std::memory_order_acquire) > 0)
+    // Block while any task is still in flight. Waiting on the counter itself (rather than a
+    // semaphore released by the workers) cannot leave a stale permit behind: a wake-up is only
+    // meaningful if the counter actually changed, and the loop re-checks it.
+    for (auto in_flight = in_flight_tasks_.load(std::memory_order_acquire); in_flight > 0;
+         in_flight = in_flight_tasks_.load(std::memory_order_acquire))
     {
-      // wait for all tasks to finish
-      threads_done_.acquire();
+      in_flight_tasks_.wait(in_flight, std::memory_order_acquire);
     }
   }
 
  private:
   ThreadPool() : tasks_() {};
 
-  std::size_t number_of_threads;
-  ThreadingType threadingType;
+  std::size_t number_of_threads{0};
+  ThreadingType threadingType{ThreadingType::Serial};
+
+  /// Marks one in-flight task as finished and wakes wait_for_tasks() when it was the last one.
+  void task_completed()
+  {
+    if (in_flight_tasks_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+    {
+      in_flight_tasks_.notify_all();
+    }
+  }
 
   template <typename Function>
   void enqueue_task(Function &&f)
   {
-    auto i_opt = priority_queue_.copy_front_and_rotate_to_back();
+    // a serial pool runs the task on the calling thread, so that it is not dropped and its promise is kept (a
+    // dropped task made the future throw broken_promise); the workers of a pool switched to serial afterwards
+    // (they cannot be stopped while running) receive no more work
+    std::optional<std::size_t> i_opt{};
+    if (threadingType == ThreadingType::ThreadPool) i_opt = priority_queue_.copy_front_and_rotate_to_back();
     if (!i_opt.has_value())
     {
-      // would only be a problem if there are zero threads
+      std::invoke(std::forward<Function>(f));
       return;
     }
     auto i = *(i_opt);
     unassigned_tasks_.fetch_add(1, std::memory_order_relaxed);
-    completed_tasks_.fetch_add(1, std::memory_order_relaxed);
+    in_flight_tasks_.fetch_add(1, std::memory_order_relaxed);
     tasks_[i].tasks.push_back(std::forward<Function>(f));
     tasks_[i].signal.release();
   }
 
-  struct task_item
+  // one per worker, each on its own cache lines: a worker's queue and semaphore are not falsely shared with its
+  // neighbour's
+  struct alignas(128) task_item
   {
     thread_safe_queue<FunctionType> tasks{};
-    std::binary_semaphore signal{0};
+    // one permit per enqueued task (and one for the shutdown): a binary semaphore may not be released again
+    // while it still holds its permit, which happened whenever tasks were queued faster than the worker woke
+    std::counting_semaphore<> signal{0};
   };
 
   std::vector<ThreadType> threads_;
   std::deque<task_item> tasks_;
   thread_safe_queue<std::size_t> priority_queue_;
-  std::atomic_int_fast64_t unassigned_tasks_{}, completed_tasks_{};
-  std::binary_semaphore threads_done_{0};
+  // modified on every enqueue and every completion from different threads: kept on separate cache lines
+  alignas(128) std::atomic_int_fast64_t unassigned_tasks_{};
+  alignas(128) std::atomic_int_fast64_t in_flight_tasks_{};
 };
 
 /**

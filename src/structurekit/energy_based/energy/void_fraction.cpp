@@ -14,13 +14,31 @@ import pair_interactions;
 import crystal;
 import unit_cell;
 import units;
+import blocking_spheres;
+import energy_shared_blocking_mask;
+import energy_shared_probe_energy_grid;
 #if !(defined(__has_include) && __has_include(<mdspan>))
 //import mdspan;
 #endif
 
 void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal &framework, std::string probePseudoAtom, 
-                             std::optional<std::size_t> numberOfIterations, std::optional<std::size_t> numberOfInnersteps)
+                             std::optional<std::size_t> numberOfIterations, std::optional<std::size_t> numberOfInnersteps,
+                             double temperature, std::span<const BlockingSphere> blockingSpheres,
+                             double blockedEnergyPerAngstrom, double ceiling)
 {
+  if (temperature <= 0.0)
+  {
+    throw std::runtime_error("EnergyVoidFraction: a Boltzmann average needs a temperature above zero\n");
+  }
+  // Nought for either is the usual figure, as on the well-surface and BET routes: a ramp of nought and a
+  // ceiling of nought make a pocket worth nothing at all, which is open void, and nobody who hands over
+  // spheres is asking for that.
+  if (blockedEnergyPerAngstrom == 0.0)
+  {
+    blockedEnergyPerAngstrom = blockedEnergyPerAngstromInKelvin * Units::KelvinToEnergy;
+  }
+  if (ceiling == 0.0) ceiling = probeEnergyCeilingInKelvin * Units::KelvinToEnergy;
+  const double beta = 1.0 / (Units::KB * temperature);
   RandomNumber random{std::nullopt};
   std::chrono::steady_clock::time_point time_begin, time_end;
 
@@ -35,6 +53,18 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
 
   time_begin = std::chrono::steady_clock::now();
 
+  // the fractional positions of the atoms, from the Cartesian ones when the crystal does not carry them (one built
+  // by hand: indexing its empty 'fractionalPositions' by the atoms read past it)
+  std::vector<double3> fractionalPositions = framework.fractionalPositionsOfAtoms();
+  if (fractionalPositions.size() != framework.size())
+  {
+    fractionalPositions.resize(framework.size());
+    for (std::size_t i = 0; i < framework.size(); ++i)
+    {
+      fractionalPositions[i] = double3::fract(framework.unitCell.inverseCell * framework.atoms[i].position);
+    }
+  }
+
   double cutoff = interactions.cutOffVDW;
   int3 numberOfReplicas = framework.unitCell.smallestNumberOfUnitCellsForMinimumImagesConvention(cutoff);
   UnitCell simulation_box = framework.unitCell.scaled(numberOfReplicas);
@@ -48,14 +78,23 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
     {
       double3 random_position = {random.uniform(), random.uniform(), random.uniform()};
 
+      // A point in a pocket the probe cannot reach has the pocket's energy, as it has on the grids, where the
+      // atoms round it do not make it higher still (below): the foot of the ramp inside a wall is not void.
+      const double pocket = blockingSpheres.empty()
+                                ? 1.0
+                                : blockingSphereDistance(random_position, framework.unitCell, blockingSpheres);
+
       double energy = 0.0;
       for (std::size_t atomIndex = 0; atomIndex < framework.size(); ++atomIndex)
       {
-        double3 atomPosition = framework.fractionalPositions[atomIndex];
+        double3 atomPosition = fractionalPositions[atomIndex];
         std::size_t typeB = framework.atoms[atomIndex].type;
         const PairParameters &pair = interactions(probe_type.value(), typeB);
         double epsilonTimesFour = 4.0 * pair.strengthParameter;
         double sigmaSquared = pair.sizeParameter * pair.sizeParameter;
+        // A pair with no strength has no energy and is left out, as on the device: a size of nought with it
+        // (silicon in an oxygen-only force field) made the ratio below nought over nought.
+        if (epsilonTimesFour == 0.0 || sigmaSquared == 0.0) continue;
         for (std::size_t i = 0; i < static_cast<std::size_t>(numberOfReplicas.x); i++)
         {
           for (std::size_t j = 0; j < static_cast<std::size_t>(numberOfReplicas.y); j++)
@@ -71,7 +110,9 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
 
               double3 dr = simulation_cell * ds;
 
-              double rr = double3::dot(dr, dr);
+              // A point on an atom's centre has no pair energy; held off zero it is buried far above any
+              // weight, as in the grid routes.
+              double rr = std::max(double3::dot(dr, dr), 1.0e-6);
               if (rr < cutoff * cutoff)
               {
                 // Shifted Lennard-Jones, as everywhere else here: the pair's own mixed size and strength,
@@ -86,7 +127,9 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
         }
       }
 
-      sumBoltzmannWeight += std::exp(-(1.0 / (Units::KB * 298.0) * energy));
+      if (pocket < 0.0) energy = std::max(energy, std::min(-pocket * blockedEnergyPerAngstrom, ceiling));
+
+      sumBoltzmannWeight += std::exp(-beta * energy);
       count++;
     }
   }
@@ -95,14 +138,20 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
 
   std::chrono::duration<double> timing = time_end - time_begin;
 
+  this->numberOfInsertions = count;
+  this->boltzmannAverage = count > 0 ? sumBoltzmannWeight / static_cast<double>(count) : 0.0;
+
   std::ofstream myfile;
   myfile.open(framework.name + ".energy.vf.cpu.txt");
   std::print(myfile, "# Void-fraction using energy-based method\n");
   std::print(myfile, "# Crystal: {}\n", framework.name);
   std::print(myfile, "# Space-group Hall-number: {}\n", framework.spaceGroupHallNumber);
-  std::print(myfile, "# Space-group Hall-symbol: {}\n", SKSpaceGroupDataBase::spaceGroupData[framework.spaceGroupHallNumber].HallString());
-  std::print(myfile, "# Space-group HM-symbol: {}\n", SKSpaceGroupDataBase::spaceGroupData[framework.spaceGroupHallNumber].HMString());
-  std::print(myfile, "# Space-group IT number: {}\n", SKSpaceGroupDataBase::spaceGroupData[framework.spaceGroupHallNumber].number());
+  std::print(myfile, "# Space-group Hall-symbol: {}\n",
+             SKSpaceGroupDataBase::setting(framework.spaceGroupHallNumber).HallString());
+  std::print(myfile, "# Space-group HM-symbol: {}\n",
+             SKSpaceGroupDataBase::setting(framework.spaceGroupHallNumber).HMString());
+  std::print(myfile, "# Space-group IT number: {}\n",
+             SKSpaceGroupDataBase::setting(framework.spaceGroupHallNumber).number());
   std::print(myfile, "# Number of framework atoms: {}\n", framework.atoms.size());
   std::print(myfile, "# Crystal volume: {} [Å³]\n", framework.unitCell.volume);
   std::print(myfile, "# Crystal mass: {} [g/mol]\n", framework.mass);
@@ -113,7 +162,9 @@ void EnergyVoidFraction::run(const PairInteractions &interactions, const Crystal
       interactions[probe_type.value()].sizeParameter);
   std::print(myfile, "# Cutoff: {} Å\n", cutoff);
   std::print(myfile, "# Number of unit cells: {}x{}x{}\n", numberOfReplicas.x, numberOfReplicas.y, numberOfReplicas.z);
+  std::print(myfile, "# Temperature: {} [K]\n", temperature);
+  std::print(myfile, "# Blocking spheres: {}\n", blockingSpheres.size());
   std::print(myfile, "# CPU Timing: {} [s]\n", timing.count());
-  myfile << sumBoltzmannWeight / static_cast<double>(count) << std::endl;
+  myfile << this->boltzmannAverage << std::endl;
   myfile.close();
 }

@@ -11,7 +11,6 @@ import component;
 import atom;
 import simulationbox;
 import cbmc;
-import cbmc_chain_data;
 import randomnumbers;
 import system;
 import energy_status;
@@ -27,10 +26,9 @@ import interactions_intermolecular;
 import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
-#ifdef BUILD_MBX
-import interactions_mbx;
-#endif
 import mc_moves_move_types;
+import mc_moves_cputime;
+import mc_moves_acceptance;
 import intra_molecular_potentials;
 
 std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNumber& random, System& system,
@@ -46,6 +44,12 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
 
   if (system.numberOfIntegerMoleculesPerComponent[selectedComponent] > 0)
   {
+    // A cross-linked molecule can not leave the system while it is bonded to another molecule.
+    if (system.crossLinks.moleculeIsLinked(selectedComponent, selectedMolecule))
+    {
+      return {std::nullopt, double3(0.0, 1.0, 0.0)};
+    }
+
     std::span<Atom> molecule = system.spanOfMolecule(selectedComponent, selectedMolecule);
 
     // Copy the current electric field if polarization is computed
@@ -70,14 +74,18 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     {
       frameworkMolecule = Interactions::computeFrameworkMoleculeEnergyDifference(
           system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
-          system.spanOfFrameworkAtoms(), {}, molecule);
+          system.frameworkCellList(), system.spanOfFrameworkAtoms(), {}, molecule);
     }
     if (!frameworkMolecule.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
     // Compute molecule-molecule energy contribution (and, for molecule-molecule polarization, the electric field
     // on the deleted molecule as well as the change of the field on every remaining molecule)
     std::optional<RunningEnergy> interMolecule;
-    if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
+    if (system.usesMBX())
+    {
+      interMolecule = RunningEnergy{};
+    }
+    else if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
     {
       electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
       interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
@@ -86,8 +94,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     }
     else
     {
-      interMolecule = Interactions::computeInterMolecularEnergyDifference(system.forceField, system.simulationBox,
-                                                                          system.spanOfMoleculeAtoms(), {}, molecule);
+      interMolecule = Interactions::computeInterMolecularEnergyDifference(
+          system.forceField, system.simulationBox, system.cellList(), system.spanOfMoleculeAtoms(), {}, molecule);
     }
     if (!interMolecule.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
@@ -98,14 +106,15 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     {
       energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
           system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.fixedFrameworkStoredEik, system.storedEik,
-          system.trialEik, system.forceField, system.simulationBox, {}, electricFieldMoleculeOld, {}, molecule,
-          system.netCharge);
+          system.trialEik, system.forceField, system.simulationBox, system.components, {}, electricFieldMoleculeOld, {},
+          molecule, system.ewaldMoveNetCharge(), system.ewaldMoveChargeDerivative(molecule));
     }
     else
     {
       energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
           system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-          system.simulationBox, {}, molecule, system.netCharge);
+          system.simulationBox, system.components, {}, molecule, system.ewaldMoveNetCharge(),
+          system.ewaldMoveChargeDerivative(molecule));
     }
     time_end = std::chrono::steady_clock::now();
 
@@ -114,17 +123,15 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
 
     // Compute tail correction energy difference
-    time_begin = std::chrono::steady_clock::now();
-    RunningEnergy interMolecularTailEnergyDifference = Interactions::computeInterMolecularTailEnergyDifference(
-        system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), {}, molecule);
-    RunningEnergy frameworkMoleculeTailEnergyDifference = Interactions::computeFrameworkMoleculeTailEnergyDifference(
-        system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, molecule);
-    RunningEnergy tailEnergyDifference = interMolecularTailEnergyDifference + frameworkMoleculeTailEnergyDifference;
-    time_end = std::chrono::steady_clock::now();
-
-    // Update CPU time statistics for tail corrections
-    component.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
-    system.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
+    [[maybe_unused]] RunningEnergy tailEnergyDifference =
+        timed(system, component, move, Move::Timing::Tail,
+              [&]
+              {
+                return Interactions::computeInterMolecularTailEnergyDifference(
+                           system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), {}, molecule) +
+                       Interactions::computeFrameworkMoleculeTailEnergyDifference(
+                           system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), {}, molecule);
+              });
 
     RunningEnergy polarizationDifference;
     if (system.forceField.computePolarization)
@@ -145,41 +152,22 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     // Get the total difference in energy
     RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
                                      energyFourierDifference + tailEnergyDifference + polarizationDifference;
-
-    std::vector<double> mbxEnergyTerms;
-    std::optional<double> exactNewMBXEnergy;
-#ifdef BUILD_MBX
-    if (system.useMBX)
-    {
-      mbxEnergyTerms.resize(7, 0.0);
-
-      time_begin = std::chrono::steady_clock::now();
-      const RunningEnergy oldMBXTotalEnergy = Interactions::computeMBXEnergy(
-          system, system.components, system.simulationBox, system.framework, selectedComponent,
-          system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), {}, false);
-      const RunningEnergy newMBXTotalEnergy = Interactions::computeMBXEnergy(
-          system, system.components, system.simulationBox, system.framework, selectedComponent,
-          system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), molecule, false, &mbxEnergyTerms);
-      exactNewMBXEnergy = newMBXTotalEnergy.mbxEnergy;
-      time_end = std::chrono::steady_clock::now();
-      component.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-      system.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-
-      RunningEnergy mbxEnergyDifference = externalFieldMolecule.value();
-      mbxEnergyDifference.frameworkMoleculeVDW = frameworkMolecule->frameworkMoleculeVDW;
-      mbxEnergyDifference.tail = frameworkMoleculeTailEnergyDifference.tail;
-      mbxEnergyDifference.mbxEnergy = newMBXTotalEnergy.mbxEnergy - oldMBXTotalEnergy.mbxEnergy;
-      energyDifference = mbxEnergyDifference;
-    }
-#endif
+    std::array<double, 7> terms{};
+    if (system.usesMBX())
+      energyDifference = timed(system, component, move, Move::Timing::MBX,
+          [&]
+          {
+            return system.mbxTrialDifference(selectedComponent, selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule,
+                                             system.writeEnergyLog ? &terms : nullptr);
+          });
 
     // Upon acceptance the conformation of the deleted molecule leaves the system, so its intra-molecular
     // energy is removed from the running energies. It does not enter the acceptance rule: the reverse
     // (insertion) move draws the conformation from the ideal-gas Boltzmann distribution, so the intra
     // energy cancels against that generation probability (zero for rigid molecules).
-    RunningEnergy internalEnergyOld = component.intraMolecularPotentials.computeInternalEnergies(molecule);
-    const RunningEnergy acceptedEnergyDifference =
-        system.useMBX ? energyDifference : energyDifference - internalEnergyOld;
+    RunningEnergy internalEnergyOld = system.usesMBX() ? RunningEnergy{}
+                                                       : component.intraMolecularPotentials.computeInternalEnergies(
+                                                             system.forceField, system.simulationBox, molecule);
 
     // Increment constructed swap deletion move counts
     component.mc_moves_statistics.addConstructed(move, 1);
@@ -188,20 +176,32 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
     double preFactor = double(system.numberOfIntegerMoleculesPerComponent[selectedComponent]) /
                        (system.beta * fugacity * system.simulationBox.volume);
-    double Pacc = preFactor * std::exp(-system.beta * energyDifference.potentialEnergy());
+    // the reverse insertion draws the conformation from the molecule's own ideal-gas distribution: the Ewald
+    // compensation of its intramolecular pairs is not part of that generation probability (see
+    // 'System::intraCoulombScalingEnergy')
+    // The exponent is added to the logarithm of the prefactor and held to the range of a double: the Boltzmann
+    // factor of a strongly bound ion underflowed to zero before the prefactor could bring it back.
+    double Pacc = MC_Moves::biasedAcceptance(
+                      preFactor,
+                      -system.beta * (energyDifference.potentialEnergy() -
+                                      (system.usesMBX() ? 0.0 : system.intraCoulombScalingEnergy(molecule))),
+                      0.0)
+                      .physical;
     std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
     // Check if TMMC is enabled and if new state is below minimum macrostate
-    if (!system.tmmc.joint && system.tmmc.doTMMC && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
+    if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
     {
       return {std::nullopt, double3(Pacc, 1.0 - Pacc, 0.0)};
     }
 
-    const double biasTransitionMatrix =
-        system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, false);
+    const std::size_t newN = oldN == 0 ? 0 : oldN - 1;
+    double biasTransitionMatrix = system.tmmc.joint
+          ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
+          : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
     // Apply acceptance/rejection rule
-    if (biasTransitionMatrix > 0.0 && random.uniform() < biasTransitionMatrix * Pacc)
+    if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
     {
       // Move accepted; update acceptance statistics
       component.mc_moves_statistics.addAccepted(move, 1);
@@ -221,14 +221,15 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
 
       system.deleteMolecule(selectedComponent, selectedMolecule, molecule);
 
-      RunningEnergy totalEnergyForLog = system.runningEnergies + acceptedEnergyDifference;
-      if (exactNewMBXEnergy) totalEnergyForLog.mbxEnergy = *exactNewMBXEnergy;
-      system.writeAcceptedEnergyLog("deletion", selectedComponent, totalEnergyForLog,
-                                    std::span<const double>(mbxEnergyTerms),
-                                    acceptedEnergyDifference.potentialEnergy(), Pacc);
-
       // The caller subtracts the returned energy from the running energies.
-      return {-acceptedEnergyDifference, double3(Pacc, 1.0 - Pacc, 0.0)};
+      if (system.writeEnergyLog)
+      {
+        const RunningEnergy difference = energyDifference - internalEnergyOld;
+        system.writeAcceptedEnergyLog("deletion", selectedComponent, system.runningEnergies + difference,
+                                      system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                      difference.potentialEnergy(), Pacc);
+      }
+      return {-(energyDifference - internalEnergyOld), double3(Pacc, 1.0 - Pacc, 0.0)};
     };
     return {std::nullopt, double3(Pacc, 1.0 - Pacc, 0.0)};
   }

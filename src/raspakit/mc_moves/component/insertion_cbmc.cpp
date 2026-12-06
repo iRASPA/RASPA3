@@ -12,8 +12,6 @@ import double3x3;
 import simd_quatd;
 import simulationbox;
 import cbmc;
-import cbmc_chain_data;
-import cbmc_interactions;
 import randomnumbers;
 import system;
 import energy_status;
@@ -29,15 +27,13 @@ import interactions_intermolecular;
 import interactions_ewald;
 import interactions_external_field;
 import interactions_polarization;
-#ifdef BUILD_MBX
-import interactions_mbx;
-#endif
 import mc_moves_move_types;
+import mc_moves_cputime;
+import mc_moves_acceptance;
 
 std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(RandomNumber& random, System& system,
                                                                              std::size_t selectedComponent)
 {
-  std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::SwapCBMC;
   Component& component = system.components[selectedComponent];
 
@@ -48,78 +44,47 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   // Update move counts statistics for swap insertion move
   component.mc_moves_statistics.addTrial(move, 0);
 
-  // Determine cutoff distances based on whether dual cutoff is used.
-  double cutOffFrameworkVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffFrameworkVDW;
-  double cutOffMoleculeVDW =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffMoleculeVDW;
-  double cutOffCoulomb =
-      system.forceField.useDualCutOff ? system.forceField.dualCutOff : system.forceField.cutOffCoulomb;
-  const CBMC::GrowContext growContext{system.hasExternalField, system.forceField, system.simulationBox,
-                                      system.interpolationGrids, system.externalFieldInterpolationGrid,
-                                      system.framework, system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(),
-                                      system.beta, cutOffFrameworkVDW, cutOffMoleculeVDW, cutOffCoulomb};
+  const CBMC::GrowContext growContext = system.makeGrowContext();
 
   // Attempt to grow a new molecule using CBMC
-  time_begin = std::chrono::steady_clock::now();
-  std::optional<ChainGrowData> growData = CBMC::growMoleculeSwapInsertion(
-      random, growContext, component, selectedComponent, selectedMolecule, 1.0, false, false);
-  time_end = std::chrono::steady_clock::now();
-
-  // Update CPU time statistics for the non-Ewald part of the move
-  component.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::NonEwald] += (time_end - time_begin);
+  std::optional<CBMC::GrowResult> growData =
+      timed(system, component, move, Move::Timing::NonEwald,
+            [&]
+            {
+              return CBMC::growNewMolecule(random, growContext, component,
+                                           {.componentId = selectedComponent, .moleculeId = selectedMolecule});
+            });
 
   // If growth failed, reject the move
   if (!growData) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
-  if (system.forceField.useDualCutOff)
-  {
-    // Dual cut-off scheme: correct the grown configuration from the inner cut-off to the full
-    // cut-offs, so that Rosenbluth weight and energies behave as if grown at the full cut-offs.
-    std::optional<RunningEnergy> correctionNew =
-        CBMC::computeDualCutOffCorrection(growContext, component, growData->atoms);
-    if (!correctionNew.has_value()) return {std::nullopt, double3(0.0, 1.0, 0.0)};
-
-    growData->energies += correctionNew.value();
-    growData->RosenbluthWeight *= std::exp(-system.beta * correctionNew->potentialEnergy());
-  }
-
   std::span<const Atom> newMolecule = std::span(growData->atoms.begin(), growData->atoms.end());
   std::vector<double3> new_electric_field = std::vector<double3>(newMolecule.size());
-
-  // Check if the new molecule is inside blocked pockets
-  if (system.insideBlockedPockets(system.components[selectedComponent], newMolecule))
-  {
-    return {std::nullopt, double3(0.0, 1.0, 0.0)};
-  }
 
   // Update statistics for successfully constructed molecules
   system.components[selectedComponent].mc_moves_statistics.addConstructed(move, 0);
 
   // Compute energy difference due to Ewald Fourier components
-  time_begin = std::chrono::steady_clock::now();
-  RunningEnergy energyFourierDifference = Interactions::energyDifferenceEwaldFourier(
-      system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik, system.forceField,
-      system.simulationBox, newMolecule, {}, system.netCharge);
-  time_end = std::chrono::steady_clock::now();
-
-  // Update CPU time statistics for the Ewald part of the move
-  component.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::Ewald] += (time_end - time_begin);
+  RunningEnergy energyFourierDifference =
+      timed(system, component, move, Move::Timing::Ewald,
+            [&]
+            {
+              return Interactions::energyDifferenceEwaldFourier(
+                  system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
+                  system.forceField, system.simulationBox, system.components, newMolecule, {},
+                  system.ewaldMoveNetCharge(), system.ewaldMoveChargeDerivative({}));
+            });
 
   // Compute tail energy difference due to long-range corrections
-  time_begin = std::chrono::steady_clock::now();
-  RunningEnergy interMolecularTailEnergyDifference = Interactions::computeInterMolecularTailEnergyDifference(
-      system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), newMolecule, {});
-  RunningEnergy frameworkMoleculeTailEnergyDifference = Interactions::computeFrameworkMoleculeTailEnergyDifference(
-      system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), newMolecule, {});
-  RunningEnergy tailEnergyDifference = interMolecularTailEnergyDifference + frameworkMoleculeTailEnergyDifference;
-  time_end = std::chrono::steady_clock::now();
-
-  // Update CPU time statistics for the tail corrections
-  component.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
-  system.mc_moves_cputime[move][Move::Timing::Tail] += (time_end - time_begin);
+  RunningEnergy tailEnergyDifference =
+      timed(system, component, move, Move::Timing::Tail,
+            [&]
+            {
+              return Interactions::computeInterMolecularTailEnergyDifference(
+                         system.forceField, system.simulationBox, system.spanOfMoleculeAtoms(), newMolecule, {}) +
+                     Interactions::computeFrameworkMoleculeTailEnergyDifference(
+                         system.forceField, system.simulationBox, system.spanOfFrameworkAtoms(), newMolecule, {});
+            });
 
   std::vector<double3> electricFieldNeighborDelta;
   RunningEnergy polarizationDifference;
@@ -156,94 +121,54 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
     }
   }
 
-  // Calculate correction factor for Ewald energy difference
-  double correctionFactorEwald = 1.0;
-#ifdef BUILD_MBX
-  if (!system.useMBX)
-#endif
+  // Ewald, tail and polarization energy differences enter the acceptance in log space: the Fourier/self
+  // terms of a charged molecule and the real-space terms in the Rosenbluth weight are large and of opposite
+  // sign, so the separate Boltzmann factor would overflow or underflow even when their sum is moderate.
+  double logCorrectionFactorEwald =
+      -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
+                      polarizationDifference.potentialEnergy());
+  RunningEnergy targetDifference;
+  std::array<double, 7> terms{};
+  if (system.usesMBX())
   {
-    correctionFactorEwald =
-        std::exp(-system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
-                                 polarizationDifference.potentialEnergy()));
+    const RunningEnergy proposalDifference = growData->energies;
+    targetDifference = timed(system, component, move, Move::Timing::MBX,
+        [&]
+        {
+          return system.mbxTrialDifference(selectedComponent, std::nullopt, newMolecule, proposalDifference,
+                                           system.writeEnergyLog ? &terms : nullptr);
+        });
+    logCorrectionFactorEwald =
+        -system.beta * (targetDifference.potentialEnergy() - proposalDifference.potentialEnergy());
   }
 
   // Compute the acceptance probability pre-factor
   double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
   double idealGasRosenbluthWeight = component.idealGasRosenbluthWeight.value_or(1.0);
-  const double grandCanonicalPreFactor =
-      system.beta * fugacity * system.simulationBox.volume /
-      double(1 + system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
-  double preFactor = correctionFactorEwald * grandCanonicalPreFactor;
+  double preFactor = system.beta * fugacity * system.simulationBox.volume /
+                     double(1 + system.numberOfIntegerMoleculesPerComponent[selectedComponent]);
 
-  // Calculate the acceptance probability Pacc
-  double Pacc = 0.0;
-#ifdef BUILD_MBX
-  if (!system.useMBX)
-#endif
-  {
-    Pacc = preFactor * growData->RosenbluthWeight / idealGasRosenbluthWeight;
-  }
-
-  // This is the actual new-minus-old energy represented by the native CBMC
-  // Rosenbluth weight and its Ewald/tail/polarization corrections.
-  RunningEnergy energyDifference =
-      growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
-
-  std::vector<double> mbxEnergyTerms;
-  std::optional<double> exactNewMBXEnergy;
-#ifdef BUILD_MBX
-  if (system.useMBX)
-  {
-    mbxEnergyTerms.resize(7, 0.0);
-
-    time_begin = std::chrono::steady_clock::now();
-    const RunningEnergy oldMBXTotalEnergy = Interactions::computeMBXEnergy(
-        system, system.components, system.simulationBox, system.framework, selectedComponent,
-        system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), {}, false);
-    const RunningEnergy newMBXTotalEnergy = Interactions::computeMBXEnergy(
-        system, system.components, system.simulationBox, system.framework, selectedComponent,
-        system.spanOfFrameworkAtoms(), system.spanOfMoleculeAtoms(), newMolecule, true, &mbxEnergyTerms);
-    exactNewMBXEnergy = newMBXTotalEnergy.mbxEnergy;
-    time_end = std::chrono::steady_clock::now();
-    component.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-    system.mc_moves_cputime[move][Move::Timing::MBX] += (time_end - time_begin);
-
-    RunningEnergy mbxEnergyDifference;
-    mbxEnergyDifference.externalFieldVDW = growData->energies.externalFieldVDW;
-    mbxEnergyDifference.externalFieldCharge = growData->energies.externalFieldCharge;
-    mbxEnergyDifference.frameworkMoleculeVDW = growData->energies.frameworkMoleculeVDW;
-    mbxEnergyDifference.tail = frameworkMoleculeTailEnergyDifference.tail;
-    mbxEnergyDifference.mbxEnergy = newMBXTotalEnergy.mbxEnergy - oldMBXTotalEnergy.mbxEnergy;
-
-    // Replace the force-field target distribution encoded in the Rosenbluth
-    // weight with the MBX target distribution.  In particular this cancels
-    // native guest-guest, Ewald, inter-tail, and polarization contributions.
-    // Combine the force-field-to-MBX reweighting with the native correction
-    // exponent before evaluating exp().  The Ewald, tail, and polarization
-    // terms cancel algebraically, and evaluating the ratio in log space avoids
-    // a numerically undefined 0 * infinity product.
-    const double logPacc =
-        std::log(grandCanonicalPreFactor) + std::log(growData->RosenbluthWeight) -
-        std::log(idealGasRosenbluthWeight) -
-        system.beta * (mbxEnergyDifference.potentialEnergy() - growData->energies.potentialEnergy());
-    Pacc = std::exp(logPacc);
-    energyDifference = mbxEnergyDifference;
-  }
-#endif
+  // Calculate the acceptance probability Pacc, with the Rosenbluth weight entering through its exact
+  // logarithm: the raw weight of a long chain underflows to zero, which would silently drive the
+  // acceptance to zero regardless of the actual weight ratio.
+  double Pacc = MC_Moves::boundedExp(logCorrectionFactorEwald + std::log(preFactor) + growData->logRosenbluthWeight -
+                         std::log(idealGasRosenbluthWeight));
 
   std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
   // Check if TMMC is enabled and macrostate limit is not exceeded
-  if (!system.tmmc.joint && system.tmmc.doTMMC && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
+  if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
   {
     return {std::nullopt, double3(0.0, 1.0 - Pacc, Pacc)};
   }
 
-  const double biasTransitionMatrix =
-      system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, true);
+  const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
+  double biasTransitionMatrix = system.tmmc.joint
+          ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
+          : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
   // Apply acceptance/rejection criterion
-  if (biasTransitionMatrix > 0.0 && random.uniform() < biasTransitionMatrix * Pacc)
+  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
   {
     // Move accepted; update acceptance statistics
     component.mc_moves_statistics.addAccepted(move, 0);
@@ -262,12 +187,17 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
 
     system.insertMoleculePolarization(selectedComponent, growData->molecule, growData->atoms, new_electric_field);
 
-    RunningEnergy totalEnergyForLog = system.runningEnergies + energyDifference;
-    if (exactNewMBXEnergy) totalEnergyForLog.mbxEnergy = *exactNewMBXEnergy;
-    system.writeAcceptedEnergyLog("insertion_cbmc", selectedComponent, totalEnergyForLog,
-                                  std::span<const double>(mbxEnergyTerms), energyDifference.potentialEnergy(), Pacc);
-
-    return {energyDifference, double3(0.0, 1.0 - Pacc, Pacc)};
+    if (system.writeEnergyLog)
+    {
+      const RunningEnergy difference = system.usesMBX() ? targetDifference : growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
+      system.writeAcceptedEnergyLog("insertion_cbmc", selectedComponent, system.runningEnergies + difference,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    difference.potentialEnergy(), Pacc);
+    }
+    return {system.usesMBX()
+                ? targetDifference
+                : growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference,
+            double3(0.0, 1.0 - Pacc, Pacc)};
   };
 
   // Move rejected

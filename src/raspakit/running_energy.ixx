@@ -55,8 +55,10 @@ export struct RunningEnergy
         bondTorsion(0.0),
         bendBend(0.0),
         bendTorsion(0.0),
+        cmap(0.0),
         intraVDW(0.0),
         intraCoul(0.0),
+        crossLink(0.0),
         tail(0.0),
         polarization(0.0),
         dudlambdaVDW{},
@@ -65,8 +67,7 @@ export struct RunningEnergy
         translationalKineticEnergy(0.0),
         rotationalKineticEnergy(0.0),
         NoseHooverEnergy(0.0),
-        thermobarostatEnergy(0.0),
-        mbxEnergy(0.0)
+        thermobarostatEnergy(0.0)
   {
   }
 
@@ -171,7 +172,7 @@ export struct RunningEnergy
     return externalFieldVDW + frameworkMoleculeVDW + moleculeMoleculeVDW + externalFieldCharge +
            frameworkMoleculeCharge + moleculeMoleculeCharge + ewald_fourier + ewald_self + ewald_exclusion + bond +
            ureyBradley + bend + inversionBend + outOfPlaneBend + torsion + improperTorsion + bondBond + bondBend +
-           bondTorsion + bendBend + bendTorsion + intraVDW + intraCoul + tail + polarization + mbxEnergy;
+           bondTorsion + bendBend + bendTorsion + cmap + intraVDW + intraCoul + crossLink + tail + mbxEnergy + polarization;
   }
 
   /**
@@ -228,7 +229,7 @@ export struct RunningEnergy
     return externalFieldVDW + frameworkMoleculeVDW + moleculeMoleculeVDW + externalFieldCharge +
            frameworkMoleculeCharge + moleculeMoleculeCharge + ewald_fourier + ewald_self + ewald_exclusion + bond +
            ureyBradley + bend + inversionBend + outOfPlaneBend + torsion + improperTorsion + bondBond + bondBend +
-           bondTorsion + bendBend + bendTorsion + intraVDW + intraCoul + tail + polarization + mbxEnergy +
+           bondTorsion + bendBend + bendTorsion + cmap + intraVDW + intraCoul + crossLink + tail + mbxEnergy + polarization +
            translationalKineticEnergy + rotationalKineticEnergy + NoseHooverEnergy + thermobarostatEnergy;
   }
 
@@ -321,10 +322,12 @@ export struct RunningEnergy
     ewald_exclusion = 0.0;
     bond = 0.0, ureyBradley = 0.0, bend = 0.0, inversionBend = 0.0, outOfPlaneBend = 0.0, torsion = 0.0,
     improperTorsion = 0.0, bondBond = 0.0, bondBend = 0.0, bondTorsion = 0.0, bendBend = 0.0, bendTorsion = 0.0,
-    intraVDW = 0.0;
+    cmap = 0.0, intraVDW = 0.0;
     intraCoul = 0.0;
+    crossLink = 0.0;
     tail = 0.0;
     polarization = 0.0;
+    mbxEnergy = 0.0;
     dudlambdaVDW.fill(0.0);
     dudlambdaCharge.fill(0.0);
     dudlambdaEwald.fill(0.0);
@@ -332,7 +335,6 @@ export struct RunningEnergy
     rotationalKineticEnergy = 0.0;
     NoseHooverEnergy = 0.0;
     thermobarostatEnergy = 0.0;
-    mbxEnergy = 0.0;
   }
 
   inline RunningEnergy& operator+=(const RunningEnergy& b)
@@ -358,10 +360,13 @@ export struct RunningEnergy
     bondTorsion += b.bondTorsion;
     bendBend += b.bendBend;
     bendTorsion += b.bendTorsion;
+    cmap += b.cmap;
     intraVDW += b.intraVDW;
     intraCoul += b.intraCoul;
+    crossLink += b.crossLink;
     tail += b.tail;
     polarization += b.polarization;
+    mbxEnergy += b.mbxEnergy;
     for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
     {
       dudlambdaVDW[i] += b.dudlambdaVDW[i];
@@ -372,7 +377,6 @@ export struct RunningEnergy
     rotationalKineticEnergy += b.rotationalKineticEnergy;
     NoseHooverEnergy += b.NoseHooverEnergy;
     thermobarostatEnergy += b.thermobarostatEnergy;
-    mbxEnergy += b.mbxEnergy;
 
     return *this;
   }
@@ -400,10 +404,13 @@ export struct RunningEnergy
     bondTorsion -= b.bondTorsion;
     bendBend -= b.bendBend;
     bendTorsion -= b.bendTorsion;
+    cmap -= b.cmap;
     intraVDW -= b.intraVDW;
     intraCoul -= b.intraCoul;
+    crossLink -= b.crossLink;
     tail -= b.tail;
     polarization -= b.polarization;
+    mbxEnergy -= b.mbxEnergy;
     for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
     {
       dudlambdaVDW[i] -= b.dudlambdaVDW[i];
@@ -414,7 +421,6 @@ export struct RunningEnergy
     rotationalKineticEnergy -= b.rotationalKineticEnergy;
     NoseHooverEnergy -= b.NoseHooverEnergy;
     thermobarostatEnergy -= b.thermobarostatEnergy;
-    mbxEnergy -= b.mbxEnergy;
 
     return *this;
   }
@@ -443,10 +449,13 @@ export struct RunningEnergy
     v.bondTorsion = -bondTorsion;
     v.bendBend = -bendBend;
     v.bendTorsion = -bendTorsion;
+    v.cmap = -cmap;
     v.intraVDW = -intraVDW;
     v.intraCoul = -intraCoul;
+    v.crossLink = -crossLink;
     v.tail = -tail;
     v.polarization = -polarization;
+    v.mbxEnergy = -mbxEnergy;
     for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
     {
       v.dudlambdaVDW[i] = -dudlambdaVDW[i];
@@ -457,7 +466,6 @@ export struct RunningEnergy
     v.rotationalKineticEnergy = -rotationalKineticEnergy;
     v.NoseHooverEnergy = -NoseHooverEnergy;
     v.thermobarostatEnergy = -thermobarostatEnergy;
-    v.mbxEnergy = -mbxEnergy;
 
     return v;
   }
@@ -485,10 +493,13 @@ export struct RunningEnergy
     bondTorsion *= b;
     bendBend *= b;
     bendTorsion *= b;
+    cmap *= b;
     intraVDW *= b;
     intraCoul *= b;
+    crossLink *= b;
     tail *= b;
     polarization *= b;
+    mbxEnergy *= b;
     for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
     {
       dudlambdaVDW[i] *= b;
@@ -499,7 +510,6 @@ export struct RunningEnergy
     rotationalKineticEnergy *= b;
     NoseHooverEnergy *= b;
     thermobarostatEnergy *= b;
-    mbxEnergy *= b;
 
     return *this;
   }
@@ -528,9 +538,12 @@ export struct RunningEnergy
   double bondTorsion;
   double bendBend;
   double bendTorsion;
+  double cmap;                        ///< CMAP (phi, psi) correction energy.
   double intraVDW;                    ///< Intramolecular van der Waals energy.
   double intraCoul;                   ///< Intramolecular Coulomb energy.
+  double crossLink;                   ///< Cross-link bonded energy (inter-molecular bonds, junction bends, formation energies).
   double tail;                        ///< Tail correction energy for van der Waals interactions.
+  double mbxEnergy{};                 ///< Retained many-body guest and host electrostatic energy.
   double polarization;                ///< Energy contribution from polarization effects.
   std::array<double, maximumNumberOfDUDlambdaGroups>
       dudlambdaVDW;  ///< Per-group derivative of van der Waals energy with respect to lambda.
@@ -542,7 +555,6 @@ export struct RunningEnergy
   double rotationalKineticEnergy;     ///< Rotational kinetic energy.
   double NoseHooverEnergy;            ///< Energy associated with Nose-Hoover thermostat/barostat.
   double thermobarostatEnergy;        ///< Pressure-volume, cell kinetic, and barostat-chain energy.
-  double mbxEnergy;                   ///< Energy calculated by MBX.
 
   /**
    * \brief Returns a string representation of the RunningEnergy object.
@@ -550,6 +562,7 @@ export struct RunningEnergy
    * \return A string describing the RunningEnergy object.
    */
   std::string repr() const;
+
 
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const RunningEnergy& c);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, RunningEnergy& c);
@@ -579,10 +592,13 @@ export inline RunningEnergy operator+(const RunningEnergy& a, const RunningEnerg
   m.bondTorsion = a.bondTorsion + b.bondTorsion;
   m.bendBend = a.bendBend + b.bendBend;
   m.bendTorsion = a.bendTorsion + b.bendTorsion;
+  m.cmap = a.cmap + b.cmap;
   m.intraVDW = a.intraVDW + b.intraVDW;
   m.intraCoul = a.intraCoul + b.intraCoul;
+  m.crossLink = a.crossLink + b.crossLink;
   m.tail = a.tail + b.tail;
   m.polarization = a.polarization + b.polarization;
+  m.mbxEnergy = a.mbxEnergy + b.mbxEnergy;
   for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
   {
     m.dudlambdaVDW[i] = a.dudlambdaVDW[i] + b.dudlambdaVDW[i];
@@ -593,7 +609,6 @@ export inline RunningEnergy operator+(const RunningEnergy& a, const RunningEnerg
   m.rotationalKineticEnergy = a.rotationalKineticEnergy + b.rotationalKineticEnergy;
   m.NoseHooverEnergy = a.NoseHooverEnergy + b.NoseHooverEnergy;
   m.thermobarostatEnergy = a.thermobarostatEnergy + b.thermobarostatEnergy;
-  m.mbxEnergy = a.mbxEnergy + b.mbxEnergy;
 
   return m;
 }
@@ -622,10 +637,13 @@ export inline RunningEnergy operator-(const RunningEnergy& a, const RunningEnerg
   m.bondTorsion = a.bondTorsion - b.bondTorsion;
   m.bendBend = a.bendBend - b.bendBend;
   m.bendTorsion = a.bendTorsion - b.bendTorsion;
+  m.cmap = a.cmap - b.cmap;
   m.intraVDW = a.intraVDW - b.intraVDW;
   m.intraCoul = a.intraCoul - b.intraCoul;
+  m.crossLink = a.crossLink - b.crossLink;
   m.tail = a.tail - b.tail;
   m.polarization = a.polarization - b.polarization;
+  m.mbxEnergy = a.mbxEnergy - b.mbxEnergy;
   for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
   {
     m.dudlambdaVDW[i] = a.dudlambdaVDW[i] - b.dudlambdaVDW[i];
@@ -636,7 +654,6 @@ export inline RunningEnergy operator-(const RunningEnergy& a, const RunningEnerg
   m.rotationalKineticEnergy = a.rotationalKineticEnergy - b.rotationalKineticEnergy;
   m.NoseHooverEnergy = a.NoseHooverEnergy - b.NoseHooverEnergy;
   m.thermobarostatEnergy = a.thermobarostatEnergy - b.thermobarostatEnergy;
-  m.mbxEnergy = a.mbxEnergy - b.mbxEnergy;
   return m;
 }
 
@@ -664,10 +681,13 @@ export inline RunningEnergy operator*(double a, const RunningEnergy b)
   m.bondTorsion = a * b.bondTorsion;
   m.bendBend = a * b.bendBend;
   m.bendTorsion = a * b.bendTorsion;
+  m.cmap = a * b.cmap;
   m.intraVDW = a * b.intraVDW;
   m.intraCoul = a * b.intraCoul;
+  m.crossLink = a * b.crossLink;
   m.tail = a * b.tail;
   m.polarization = a * b.polarization;
+  m.mbxEnergy = a * b.mbxEnergy;
   for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
   {
     m.dudlambdaVDW[i] = a * b.dudlambdaVDW[i];
@@ -678,7 +698,6 @@ export inline RunningEnergy operator*(double a, const RunningEnergy b)
   m.rotationalKineticEnergy = a * b.rotationalKineticEnergy;
   m.NoseHooverEnergy = a * b.NoseHooverEnergy;
   m.thermobarostatEnergy = a * b.thermobarostatEnergy;
-  m.mbxEnergy = a * b.mbxEnergy;
 
   return m;
 }
@@ -707,10 +726,13 @@ export inline RunningEnergy operator*(const RunningEnergy a, double b)
   m.bondTorsion = b * a.bondTorsion;
   m.bendBend = b * a.bendBend;
   m.bendTorsion = b * a.bendTorsion;
+  m.cmap = b * a.cmap;
   m.intraVDW = b * a.intraVDW;
   m.intraCoul = b * a.intraCoul;
+  m.crossLink = b * a.crossLink;
   m.tail = b * a.tail;
   m.polarization = b * a.polarization;
+  m.mbxEnergy = b * a.mbxEnergy;
   for (std::size_t i = 0; i < maximumNumberOfDUDlambdaGroups; ++i)
   {
     m.dudlambdaVDW[i] = b * a.dudlambdaVDW[i];
@@ -721,7 +743,6 @@ export inline RunningEnergy operator*(const RunningEnergy a, double b)
   m.rotationalKineticEnergy = b * a.rotationalKineticEnergy;
   m.NoseHooverEnergy = b * a.NoseHooverEnergy;
   m.thermobarostatEnergy = b * a.thermobarostatEnergy;
-  m.mbxEnergy = b * a.mbxEnergy;
 
   return m;
 }

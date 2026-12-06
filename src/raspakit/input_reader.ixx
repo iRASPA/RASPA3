@@ -9,6 +9,7 @@ import std;
 import stringutils;
 
 import int3;
+import uint3;
 import double3;
 import threadpool;
 import json;
@@ -24,6 +25,10 @@ import property_enthalpy;
 import energy_status;
 import averages;
 import minimization_options;
+import spatial_decomposition_settings;
+import dctst_settings;
+import dctst_free_energy_settings;
+import polymerization_settings;
 
 /**
  * \struct InputDataSystem
@@ -87,7 +92,13 @@ export struct InputReader
     HyperParallelTempering = 7,  ///< Multithreaded replica-exchange over a temperature x pressure grid.
     ReweightedHistogram = 8,  ///< Replica grid + multiple-histogram reweighting (continuous isotherm surface).
     ParallelTMMC = 9,  ///< Multithreaded transition-matrix Monte Carlo: windowed macrostate walkers.
-    EnergyEvaluation = 10  ///< One-shot, non-mutating potential-energy evaluation.
+    NLDFT = 10,  ///< Classical nonlocal DFT isotherm on the framework energy grid (structurekit solver).
+    ParallelTemperingMolecularDynamics = 11,  ///< Multithreaded replica-exchange molecular dynamics (REMD).
+    MolecularDynamicsSpatialDecomposition = 12,  ///< MD with the multithreaded spatial-decomposition force engine.
+    DynamicallyCorrectedTST = 13,  ///< dcTST: self/collective transmission functions (and D with an external P(q*)).
+    DynamicallyCorrectedTSTFreeEnergy = 14,  ///< dcTST: free-energy profile F(q) and P(q*) by umbrella sampling + WHAM.
+    Polymerization = 15,  ///< Stochastic chain-growth polymerization with the spatial-decomposition MD engine.
+    EnergyEvaluation = 16  ///< One-shot, non-mutating potential-energy evaluation.
   };
 
   /**
@@ -121,6 +132,12 @@ export struct InputReader
   /// Parallel tempering: the temperature ladder ('ExternalTemperatures' in the system block); the
   /// single declared system is replicated into one replica per temperature.
   std::vector<double> parallelTemperingTemperatures;
+  /// Solute tempering (REST2): the name of the component whose interactions are scaled per replica
+  /// ('SoluteTemperingComponent' in the system block); empty when solute tempering is not used.
+  std::string soluteTemperingComponent;
+  /// Solute tempering (REST2): the ladder of effective solute temperatures ('SoluteTemperingTemperatures'
+  /// in the system block); replica k scales the solute Hamiltonian by lambda_k = T_k / T_eff,k.
+  std::vector<double> soluteTemperingTemperatures;
   /// Hyper-parallel tempering: the pressure ladder ('ExternalPressures' in the system block, in Pa);
   /// combined with the temperature ladder the single declared system is replicated into one replica
   /// per (temperature, pressure) grid point.
@@ -136,10 +153,31 @@ export struct InputReader
   /// (defaults to the temperature ladder).
   std::vector<double> reweightingTemperatures;
   /// Reweighted histogram: the pressure range [min, max] of the reweighted isotherms in Pa
-  /// (defaults to the span of the pressure ladder).
+  /// (defaults to the span of the pressure ladder, or the Henry-to-P0 span when 'ComputeBET' is set).
   std::optional<std::pair<double, double>> reweightingPressureRange;
   /// Reweighted histogram: the number of log-spaced pressures of the reweighted isotherms.
   std::size_t reweightingNumberOfPressures{100};
+  /// True when the input file set 'ReweightingNumberOfPressures' explicitly.
+  bool reweightingNumberOfPressuresSpecified{false};
+  /// Reweighted histogram: WHAM free-energy iteration tolerance (max |Δg_i|).
+  double whamTolerance{1.0e-6};
+  /// Reweighted histogram: maximum WHAM free-energy iterations (pooled and per-block).
+  std::size_t whamMaximumIterations{1000000};
+  /// Cap on unbiased GCMC occupancy scouts used for BET auto N_max / WHAM ladder probes (cycles).
+  std::size_t betScoutMaximumCycles{15000};
+  /// True when 'ExternalPressures' is `"auto"` (or omitted under 'ComputeBET' for WHAM).
+  bool autoExternalPressures{false};
+  /// True when 'ReweightingPressureRange' is `"auto"` (or omitted under 'ComputeBET').
+  bool autoReweightingPressureRange{false};
+  /// True when 'MacroStateMaximumNumberOfMolecules' is `"auto"` (or omitted under 'ComputeBET').
+  bool autoMacroStateMaximum{false};
+
+  /// Extract a nitrogen BET area (Rouquerol) from the reweighted isotherm after a WHAM or TMMC run.
+  /// The JSON key is 'ComputeBET'; 'ComputeBTE' is accepted as an alias.
+  /// With this flag, `'ExternalPressures': 'auto'` and `'ReweightingPressureRange': 'auto'` (or omitting
+  /// those keys) place the span from a Widom Henry coefficient up to nitrogen P0.
+  /// `'MacroStateMaximumNumberOfMolecules': 'auto'` (or omitting it) scouts occupancy at P0 for N_max.
+  bool computeBET{false};
 
   /// Parallel TMMC: the macrostate range [MacroStateMinimumNumberOfMolecules,
   /// MacroStateMaximumNumberOfMolecules] is split into this many windows sharing their endpoints;
@@ -147,6 +185,18 @@ export struct InputReader
   std::size_t tmmcNumberOfWindows{1};
   /// Parallel TMMC: number of Monte Carlo steps between updates of the transition-matrix bias.
   std::size_t tmmcUpdateEvery{100000};
+  bool tmmcUpdateEveryGiven{false};  ///< 'TMMCUpdateEvery' was given (MonteCarloTransitionMatrix keeps its own default)
+
+  /// NLDFT: energy-grid size (0 means use ForceField NumberOfVDWGridPoints, else 128³).
+  uint3 nldftGridSize{0, 0, 0};
+  /// NLDFT: orientations for ρ(r, ω); 0 means auto (128 for a multi-site probe, 1 for a sphere).
+  std::size_t nldftNumberOfOrientations{0};
+  /// NLDFT: prefer the OpenCL energy backend when available.
+  bool nldftUseGPU{false};
+  /// NLDFT: override whether framework electrostatics enter V_ext / U(r, ω).
+  std::optional<bool> nldftUseElectrostatics{};
+  /// NLDFT: override the relative Ewald precision for the framework potential grid.
+  std::optional<double> nldftRelativePrecision{};
 
   std::size_t numberOfProductionCycles{0};                   ///< Total number of simulation cycles.
   std::size_t numberOfPreInitializationCycles{0};  ///< Number of pre-initialization cycles.
@@ -155,6 +205,7 @@ export struct InputReader
   std::size_t printEvery{5000};                 ///< Interval for printing simulation progress.
   /// Interval for writing coordinate restart JSON files (0 disables periodic writes).
   std::size_t writeRestartEvery{5000};
+  bool printMoveStatistics{true};               ///< Include the compact move-statistics table in the status reports.
   std::size_t writeBinaryRestartEvery{5000};    ///< Interval for writing binary restart files.
   std::size_t rescaleWangLandauEvery{5000};     ///< Interval for rescaling in Wang-Landau sampling.
   std::size_t optimizeMCMovesEvery{5000};       ///< Interval for optimizing Monte Carlo moves.
@@ -173,6 +224,11 @@ export struct InputReader
   std::size_t numberOfThreads{1};  ///< Number of threads to be used in the simulation.
   ThreadPool::ThreadingType threadingType{ThreadPool::ThreadingType::Serial};  ///< Type of threading to be used.
   MinimizationOptions minimizationOptions{};
+  SpatialDecompositionSettings spatialDecompositionSettings{};  ///< Settings of the spatial-decomposition MD engine.
+  PairDevice cbmcDevice{PairDevice::CPU};  ///< Device of the multiple-try CBMC grower ('CBMCDevice').
+  DcTSTSettings dctstSettings{};  ///< Settings of the dcTST transmission driver ('dcTST' object of the system block).
+  DcTSTFreeEnergySettings dctstFreeEnergySettings{};  ///< Settings of the dcTST free-energy driver (same object).
+  PolymerizationSettings polymerizationSettings{};  ///< Settings of the 'Polymerization' driver ('Polymerization' object).
 
   ForceField forceField;          ///< Force field used for defining interactions in the simulation.
   std::vector<System> systems{};  ///< Vector of simulation systems configured for the simulation.

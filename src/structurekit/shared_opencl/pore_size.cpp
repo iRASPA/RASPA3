@@ -19,6 +19,7 @@ import uint3;
 import double3;
 import double3x3;
 import unit_cell;
+import grid_pore_size;
 
 
 std::vector<float> poreRadiusFieldOpenCL(uint3 gridSize, const UnitCell &unitCell,
@@ -33,23 +34,48 @@ std::vector<float> poreRadiusFieldOpenCL(uint3 gridSize, const UnitCell &unitCel
   const std::int32_t ny = static_cast<std::int32_t>(gridSize.y);
   const std::int32_t nz = static_cast<std::int32_t>(gridSize.z);
   const std::size_t numberOfVoxels = distance.size();
+  // the device kernels index the grid with a 32-bit int
+  if (numberOfVoxels > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+  {
+    throw std::runtime_error(
+        std::format("poreRadiusFieldOpenCL: a grid of {} voxels is more than the device kernels can index ({})\n",
+                    numberOfVoxels, std::numeric_limits<std::int32_t>::max()));
+  }
 
   std::vector<float> poreRadius(numberOfVoxels, 0.0f);
   if (numberOfVoxels == 0) return poreRadius;
+
+  // A point with no boundary in reach draws no sphere, there being no size to give one, but it is not in a pore
+  // of no size: the room there is unlimited, and that is the size of the pore.
+  auto keepUnlimitedRoom = [&]()
+  {
+    for (std::size_t voxel = 0; voxel < numberOfVoxels; ++voxel)
+    {
+      if (distance[voxel] == unlimitedRoom) poreRadius[voxel] = unlimitedRoom;
+    }
+  };
 
   std::vector<cl_int> centres;
   centres.reserve(numberOfVoxels / 2);
   for (std::size_t voxel = 0; voxel < numberOfVoxels; ++voxel)
   {
     const float radius = distance[voxel];
-    if (radius > 0.0f && radius != std::numeric_limits<float>::max())
+    if (radius > 0.0f && radius != unlimitedRoom)
     {
       centres.push_back(static_cast<cl_int>(voxel));
     }
   }
-  if (centres.empty()) return poreRadius;
+  if (centres.empty())
+  {
+    keepUnlimitedRoom();
+    return poreRadius;
+  }
 
   cl_int err;
+
+  // Everything made on the device from here on is let go of when this is, however the routine is left.
+  OpenCL::Handles made;
+
   const char *source = poreSizeKernelSource;
   cl_program program = clCreateProgramWithSource(OpenCL::clContext.value(), 1, &source, nullptr, &err);
   if (err != CL_SUCCESS)
@@ -57,14 +83,14 @@ std::vector<float> poreRadiusFieldOpenCL(uint3 gridSize, const UnitCell &unitCel
     throw std::runtime_error(
         std::format("poreRadiusFieldOpenCL: OpenCL clCreateProgramWithSource failed at {}\n", __LINE__));
   }
+  made.program = program;
 
   err = clBuildProgram(program, 0, nullptr, nullptr, nullptr, nullptr);
   if (err != CL_SUCCESS)
   {
     std::size_t length;
-    char buffer[2048];
+    char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
     clGetProgramBuildInfo(program, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer, &length);
-    clReleaseProgram(program);
     throw std::runtime_error(
         std::format("poreRadiusFieldOpenCL: OpenCL failed to build program (error: {})\n", std::string(buffer)));
   }
@@ -72,20 +98,20 @@ std::vector<float> poreRadiusFieldOpenCL(uint3 gridSize, const UnitCell &unitCel
   cl_kernel kernel = clCreateKernel(program, "PoreSize", &err);
   if (err != CL_SUCCESS)
   {
-    clReleaseProgram(program);
     throw std::runtime_error(std::format("poreRadiusFieldOpenCL: OpenCL clCreateKernel failed at {}\n", __LINE__));
   }
+  made.kernel = kernel;
 
   std::vector<cl_float> field(numberOfVoxels);
   for (std::size_t v = 0; v < numberOfVoxels; ++v) field[v] = distance[v];
 
   cl_int centreError, distanceError, poreError;
-  cl_mem centreBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(cl_int) * centres.size(),
-                                       nullptr, &centreError);
-  cl_mem distanceBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY, sizeof(cl_float) * numberOfVoxels,
-                                         nullptr, &distanceError);
-  cl_mem poreBuffer = clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_WRITE, sizeof(cl_float) * numberOfVoxels,
-                                     nullptr, &poreError);
+  cl_mem centreBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
+                                                 sizeof(cl_int) * centres.size(), nullptr, &centreError));
+  cl_mem distanceBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_ONLY,
+                                                   sizeof(cl_float) * numberOfVoxels, nullptr, &distanceError));
+  cl_mem poreBuffer = made.keep(clCreateBuffer(OpenCL::clContext.value(), CL_MEM_READ_WRITE,
+                                               sizeof(cl_float) * numberOfVoxels, nullptr, &poreError));
   if (centreError != CL_SUCCESS || distanceError != CL_SUCCESS || poreError != CL_SUCCESS)
   {
     throw std::runtime_error(std::format("poreRadiusFieldOpenCL: OpenCL clCreateBuffer failed at {}\n", __LINE__));
@@ -152,12 +178,7 @@ std::vector<float> poreRadiusFieldOpenCL(uint3 gridSize, const UnitCell &unitCel
 
   clFinish(OpenCL::clCommandQueue.value());
 
-  clReleaseMemObject(centreBuffer);
-  clReleaseMemObject(distanceBuffer);
-  clReleaseMemObject(poreBuffer);
-  clReleaseKernel(kernel);
-  clReleaseProgram(program);
-
+  keepUnlimitedRoom();
   return poreRadius;
 }
 

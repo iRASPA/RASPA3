@@ -20,23 +20,39 @@ export bool molecularDynamicsUsesIsotropicBarostat(MolecularDynamicsEnsemble ens
 export bool molecularDynamicsUsesFlexibleBarostat(MolecularDynamicsEnsemble ensemble);
 export bool molecularDynamicsHasParticleExchange(MolecularDynamicsEnsemble ensemble);
 
+// How the barostat couples the cell to the particles. 'Molecular' drives every molecule through its centre of
+// mass (the molecular virial and the centre-of-mass kinetic energy enter the cell equation of motion), so the
+// pressure the barostat drives to the set point is the molecular pressure that the code reports. 'Atomic' couples
+// every flexible atom individually (atomic virial and atomic kinetic energy); the corresponding estimator is then
+// the atomic pressure. Rigid molecules and rigid groups are always coupled through their centre of mass.
+export enum class BarostatCoupling : std::uint8_t { Molecular, Atomic };
+
+export std::optional<BarostatCoupling> barostatCouplingFromString(std::string_view value);
+export std::string barostatCouplingName(BarostatCoupling coupling);
+
 export struct Thermobarostat
 {
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};
   MolecularDynamicsEnsemble ensemble{MolecularDynamicsEnsemble::NVE};
   CellMinimizationType cellType{CellMinimizationType::Isotropic};
   MonoclinicAngleType monoclinicAngle{MonoclinicAngleType::Beta};
+  BarostatCoupling coupling{BarostatCoupling::Molecular};
   double temperature{300.0};
   double pressure{};
   double timeStep{0.0005};
   double timeScaleParameterBarostat{1.0};
   std::size_t translationalDegreesOfFreedom{};
+  // the degrees of freedom taken by the zero centre-of-mass-momentum constraint (3, or 0 without it)
+  std::size_t centerOfMassConstraint{};
   std::size_t cellDegreesOfFreedom{1};
   std::size_t chainLength{5};
   std::size_t numberOfRespaSteps{5};
   std::size_t numberOfYoshidaSuzukiSteps{5};
 
-  // NPT uses eta=ln(V); NPTPR uses the logarithmic cell-rate matrix.
+  // NPT uses x=ln(V) with velocity xdot=d ln(V)/dt; NPTPR uses the logarithmic cell-rate matrix.
+  // 'logVolumeMass' is the Martyna-Tobias-Klein mass W=(N_f+3) k_B T tau_b^2 of the strain
+  // epsilon=ln(V)/3, so the variable x=3 epsilon has mass W/9: its kinetic energy is W xdot^2/18 and its
+  // equation of motion is xddot = 3 G_epsilon / W (see 'logVolumeKineticEnergy' and the NPT drivers).
   double logVolumePosition{};
   double logVolumeVelocity{};
   double logVolumeMass{1.0};
@@ -57,8 +73,18 @@ export struct Thermobarostat
                  std::size_t numberOfYoshidaSuzukiSteps = 5, double timeScaleParameterBarostat = 1.0);
 
   void initialize(RandomNumber& random);
-  void refreshDegreesOfFreedom(RandomNumber& random, std::size_t translationalDegreesOfFreedom, double volume);
+  void refreshDegreesOfFreedom(std::size_t translationalDegreesOfFreedom, std::size_t centerOfMassConstraint,
+                               double volume);
   double chainStep(double kineticEnergy);
+  // kinetic energy of the barostat (isotropic: of x=ln(V) with mass W/9; flexible: of the cell-rate matrix)
+  double barostatKineticEnergy() const;
+  // Tuckerman et al., J. Phys. A 39, 5629 (2006): with the centre-of-mass momentum constrained to zero the MTK drive
+  // samples V^(N-1) exp(-beta (U + P V)); the force d k_B T on the trace of the strain (and the potential
+  // -k_B T ln V in the conserved energy) restores V^N
+  double centerOfMassConstraintForce() const
+  {
+    return static_cast<double>(centerOfMassConstraint) * Units::KB * temperature;
+  }
   double energy(double volume) const;
   void reverseMomenta();
 

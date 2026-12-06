@@ -1,0 +1,221 @@
+module;
+
+module cbmc_chain_cbmc;
+
+import std;
+
+import randomnumbers;
+import component;
+import molecule;
+import atom;
+import running_energy;
+import intra_molecular_potentials;
+import cbmc_util;
+import cbmc_results;
+import cbmc_grow_context;
+import cbmc_grow_step;
+import cbmc_operators;
+import cbmc_external_energy;
+import cbmc_chain_common;
+
+namespace
+{
+/// A non-overlapping trial direction of a step: its positions, its energies, and the logarithm of the torsion
+/// Rosenbluth weight accumulated while generating it.
+struct EvaluatedTrial
+{
+  std::vector<Atom> positions;
+  CBMC::StepTrialEnergy energy;
+  double logTorsionWeight;
+};
+
+// The trial directions of a step: the operator engine's trials, filtered to the non-overlapping ones
+// and paired with their energies. 'firstSurvived' records explicitly whether trial direction 0 passed
+// the filter (the retrace needs to know that its old configuration, which it pins as trial 0, is still
+// among the survivors).
+struct EvaluatedTrials
+{
+  std::vector<EvaluatedTrial> trials{};
+  bool firstSurvived{false};
+};
+
+EvaluatedTrials evaluateTrials(const CBMC::GrowContext &context, const Component &component,
+                               const CBMC::GrowStep &step, std::vector<Atom> &chainAtoms,
+                               std::vector<CBMC::StepTrial> stepTrials, const CBMC::StepTethers &tethersOfStep)
+{
+  EvaluatedTrials evaluated{};
+  if (stepTrials.empty()) return evaluated;
+  evaluated.trials.reserve(stepTrials.size());
+
+  // The trial sets of a step lie within a bond length (or the rigid body's radius) of the same anchor:
+  // their inter-molecular background (and the framework atoms around them, when the framework is evaluated
+  // by pairs) is gathered once and shared.
+  thread_local Interactions::Neighbourhood neighbourhood{};
+  thread_local Interactions::Neighbourhood frameworkNeighbourhood{};
+  std::vector<std::span<const Atom>> trialSets;
+  trialSets.reserve(stepTrials.size());
+  for (const CBMC::StepTrial& trial : stepTrials) trialSets.push_back(trial.positions);
+  CBMC::gatherNeighbourhood(context, neighbourhood, trialSets);
+  CBMC::GrowContext batchContext = context.withNeighbourhood(&neighbourhood);
+  if (CBMC::gatherFrameworkNeighbourhood(context, frameworkNeighbourhood, trialSets))
+  {
+    batchContext.frameworkNeighbourhood = &frameworkNeighbourhood;
+  }
+
+  for (std::size_t i = 0; i != stepTrials.size(); ++i)
+  {
+    // a dead direction (every spin behind a chiral wall, see the torsion selection) is no trial at all
+    if (stepTrials[i].dead) continue;
+    std::optional<CBMC::StepTrialEnergy> energy =
+        CBMC::evaluateStepTrial(batchContext, component, step, chainAtoms, stepTrials[i].positions, tethersOfStep);
+    if (!energy.has_value()) continue;
+    if (i == 0) evaluated.firstSurvived = true;
+    evaluated.trials.push_back({std::move(stepTrials[i].positions), energy.value(), stepTrials[i].logTorsionWeight});
+  }
+  return evaluated;
+}
+
+struct StepWeight
+{
+  std::size_t selected;  ///< Index into the step's non-overlapping trials.
+  double logWeight;      ///< Log of the step's Rosenbluth factor.
+};
+
+// The per-step Rosenbluth factor shared by grow and retrace,
+//
+//   w_torsion(selected) * sum_j exp(-beta u_j) / k * exp(-beta u_unsampled),
+//
+// with u_j the external energy of trial j plus the external-stage share of the step's intramolecular
+// van der Waals and Coulomb pairs (the short-range pairs are weighted inside w_torsion, see
+// GrowStep::NonBondedData) and k the number of trial directions. On the grow the selected trial is
+// drawn with probability exp(-beta u_j) / sum; on the retrace it is trial 0, the old configuration.
+// The selected trial's positions are left in 'chainAtoms'.
+//
+// A bridge-closure step (fixed-endpoint regrowth) couples the two stages instead: its directions carry
+// individual base weights (each drew its own bond lengths, and an infeasible draw is missing from the
+// list), so the direction is selected with probability w_j exp(-beta u_j) / sum and the factor is
+// sum_j w_j exp(-beta u_j) / k, which is the same target/proposal ratio (see cbmc_bridge_closure).
+// With a shared base the two forms coincide up to the common factor, so the coupled form is used only
+// where it matters.
+//
+// The Boltzmann sum is evaluated as log-sum-exp so the log stays exact even where the raw factor or
+// the running product of a long chain would underflow.
+StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTrialDirections,
+                      const CBMC::GrowStep &step, std::vector<Atom> &chainAtoms,
+                      const std::vector<EvaluatedTrial> &trials, bool retrace)
+{
+  const bool coupled = step.kind == CBMC::GrowStep::Kind::CloseBridge;
+
+  std::vector<double> logBoltzmannFactors{};
+  logBoltzmannFactors.reserve(trials.size());
+  for (const EvaluatedTrial &trial : trials)
+  {
+    logBoltzmannFactors.push_back(-beta * trial.energy.potentialEnergy() + (coupled ? trial.logTorsionWeight : 0.0));
+  }
+
+  // the retrace keeps the old trial (index 0) and only needs the sum; the grow draws and gets the sum with it
+  std::size_t selected = 0;
+  double logRosenbluthSum;
+  if (retrace)
+  {
+    const double maxLogBoltzmannFactor = *std::max_element(logBoltzmannFactors.begin(), logBoltzmannFactors.end());
+    logRosenbluthSum =
+        maxLogBoltzmannFactor +
+        std::log(std::accumulate(logBoltzmannFactors.begin(), logBoltzmannFactors.end(), 0.0,
+                                 [&](const double& acc, const double& logBoltzmannFactor)
+                                 { return acc + std::exp(logBoltzmannFactor - maxLogBoltzmannFactor); }));
+  }
+  else
+  {
+    const CBMC::TrialSelection selection = CBMC::selectTrialPosition(random, logBoltzmannFactors);
+    selected = selection.index;
+    logRosenbluthSum = selection.logSum;
+  }
+  const EvaluatedTrial &selectedTrial = trials[selected];
+  CBMC::placeStepBeads(chainAtoms, step, selectedTrial.positions);
+
+  return {selected, (coupled ? 0.0 : selectedTrial.logTorsionWeight) + logRosenbluthSum -
+                        std::log(static_cast<double>(numberOfTrialDirections)) +
+                        CBMC::unsampledInternalLogFactor(beta, step, chainAtoms)};
+}
+}  // namespace
+
+[[nodiscard]] std::optional<CBMC::GrowResult> CBMC::growChainCBMC(RandomNumber &random, const GrowContext &context,
+                                                                  const Component &component,
+                                                                  std::span<const Atom> moleculeAtoms,
+                                                                  const std::vector<std::size_t> &beadsAlreadyPlaced)
+{
+  const GrowthSettings &settings = context.settings;
+  const double beta = context.beta;
+
+  std::vector<Atom> chainAtoms(moleculeAtoms.begin(), moleculeAtoms.end());
+  ChainAccumulator chain{};
+
+  // Deterministic growth plan over the fragment graph (flexible beads, hinged rigid bodies, and
+  // ring-closure of cyclic clusters), shared with the retrace so grow and retrace are reversible.
+  const std::vector<GrowStep> &plan = component.growthPlan(beadsAlreadyPlaced);
+  const TetherSchedule tethers = scheduleTethers(context, component, plan);
+
+  for (std::size_t seg = 0; seg != plan.size(); ++seg)
+  {
+    const GrowStep &step = plan[seg];
+
+    // All trial directions of this step (the operator engine handles the seed / attach / ring-closure
+    // cases, the rigid-body tilt, and the coupled-decoupled torsion selection).
+    std::vector<EvaluatedTrial> trials =
+        evaluateTrials(context, component, step, chainAtoms,
+                       generateGrowTrials(random, settings, beta, context.forceField, context.simulationBox, component, chainAtoms, step,
+                                          settings.numberOfTrialDirections),
+                       tethers.at(seg))
+            .trials;
+    if (trials.empty()) return std::nullopt;
+
+    const StepWeight weight =
+        stepWeight(random, beta, settings.numberOfTrialDirections, step, chainAtoms, trials, false);
+    if (!chain.addGrownStep(weight.logWeight, trials[weight.selected].energy.external,
+                            settings.minimumRosenbluthFactor))
+    {
+      return std::nullopt;
+    }
+  }
+
+  return finishGrownChain(context, component, std::move(chainAtoms), chain);
+}
+
+[[nodiscard]] CBMC::RetraceResult CBMC::retraceChainCBMC(
+    RandomNumber &random, const GrowContext &context, const Component &component, std::span<const Atom> moleculeAtoms,
+    const std::vector<std::size_t> &beadsAlreadyPlaced)
+{
+  const GrowthSettings &settings = context.settings;
+  const double beta = context.beta;
+
+  std::vector<Atom> chainAtoms(moleculeAtoms.begin(), moleculeAtoms.end());
+  ChainAccumulator chain{};
+
+  // Same deterministic growth plan as the insertion so grow and retrace are exactly reversible.
+  const std::vector<GrowStep> &plan = component.growthPlan(beadsAlreadyPlaced);
+  const TetherSchedule tethers = scheduleTethers(context, component, plan);
+
+  for (std::size_t seg = 0; seg != plan.size(); ++seg)
+  {
+    const GrowStep &step = plan[seg];
+
+    // The old positions of this step's beads are trial direction 0 of the retrace (read from
+    // 'chainAtoms', which holds the old configuration of every bead at this point).
+    EvaluatedTrials evaluated =
+        evaluateTrials(context, component, step, chainAtoms,
+                       generateRetraceTrials(random, settings, beta, context.forceField, context.simulationBox, component, chainAtoms, step,
+                                             settings.numberOfTrialDirections),
+                       tethers.at(seg));
+
+    // The old configuration must survive the overlap filter as trial direction 0.
+    if (!evaluated.firstSurvived) throwExistingConfigurationOverlaps("CBMC", component, seg, step);
+
+    const std::vector<EvaluatedTrial> &trials = evaluated.trials;
+    const StepWeight weight =
+        stepWeight(random, beta, settings.numberOfTrialDirections, step, chainAtoms, trials, true);
+    chain.addRetracedStep(weight.logWeight, trials.front().energy.external);
+  }
+
+  return finishRetracedChain(context, component, moleculeAtoms, chain);
+}

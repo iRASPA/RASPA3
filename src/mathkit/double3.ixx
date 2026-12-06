@@ -16,6 +16,8 @@ export union double3
   //      __m256d vec;
   //    #endif
   double v[4];
+  /// The archive form of this type is its memory image: containers of it are streamed in bulk.
+  static constexpr bool archiveIsMemoryImage = true;
   struct
   {
     double x, y, z, w;
@@ -36,7 +38,7 @@ export union double3
   inline double& operator[](std::size_t i) { return v[i]; }
   inline const double& operator[](std::size_t i) const { return v[i]; }
 
-  double3 normalized();
+  double3 normalized() const;
   double3 fract() const;
 
   inline double length() { return std::sqrt(x * x + y * y + z * z); }
@@ -44,9 +46,14 @@ export union double3
   inline double length() const { return std::sqrt(x * x + y * y + z * z); }
   inline static double3 abs(double3 v1) { return double3(std::abs(v1.x), std::abs(v1.y), std::abs(v1.z)); }
   inline static double3 rint(double3 const& v) { return double3(std::rint(v.x), std::rint(v.y), std::rint(v.z)); }
+  // v - floor(v) rounds to 1.0 for tiny negative components (e.g. -5e-17); map that to 0.0 to stay in [0, 1)
   inline static double3 fract(double3 const& v)
   {
-    return double3(v.x - std::floor(v.x), v.y - std::floor(v.y), v.z - std::floor(v.z));
+    double3 s(v.x - std::floor(v.x), v.y - std::floor(v.y), v.z - std::floor(v.z));
+    if (s.x >= 1.0) s.x = 0.0;
+    if (s.y >= 1.0) s.y = 0.0;
+    if (s.z >= 1.0) s.z = 0.0;
+    return s;
   }
   inline static double dot(const double3& v1, const double3& v2)
   {
@@ -76,8 +83,10 @@ export union double3
   }
   inline static double3 normalize(const double3& v)
   {
-    double f = 1.0 / std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
-    return double3(f * v.x, f * v.y, f * v.z);
+    // a zero vector stays zero, as in 'normalized()', instead of becoming NaN
+    double length = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
+    if (length == 0.0) return v;
+    return double3(v.x / length, v.y / length, v.z / length);
   }
   inline static double3 flip(double3 v, bool3 flip, double3 boundary)
   {
@@ -103,48 +112,29 @@ export union double3
 
   inline static double3 perpendicular(double3 u, double3 v)
   {
-    double3 w;
+    // normalize first, so that the collinearity test does not depend on the lengths of 'u' and 'v'
+    double length_u = u.length();
+    double length_v = v.length();
+    if (length_u > 0.0) u /= length_u;
+    if (length_v > 0.0) v /= length_v;
 
-    std::array<double, 3> denominator = {std::fabs(u.z * v.y - u.y * v.z), std::fabs(u.z * v.x - u.x * v.z),
-                                         std::fabs(u.y * v.x - u.x * v.y)};
-
-    std::array<double, 3>::iterator maximum = std::max_element(denominator.begin(), denominator.end());
-
-    if (*maximum < 1e-10)
+    double3 w = double3::cross(u, v);
+    double length_w = w.length();
+    if (length_w >= 1e-10)
     {
-      // u and v are parallel
-      // https://math.stackexchange.com/questions/137362/how-to-find-perpendicular-vector-to-another-vector
-      w = double3(std::copysign(u[2], u[0]), std::copysign(u[2], u[1]),
-                  -std::copysign(u[0], u[2]) - std::copysign(u[1], u[2]));
-      return w.normalized();
+      w /= length_w;
+      return w;
     }
 
-    auto choise = std::distance(denominator.begin(), maximum);
-
-    switch (choise)
+    // u and v are parallel, or one of them is zero and imposes no constraint: take a vector perpendicular to
+    // the nonzero one, and any unit vector when both are zero
+    // https://math.stackexchange.com/questions/137362/how-to-find-perpendicular-vector-to-another-vector
+    double3 a = length_u > 0.0 ? u : v;
+    if (a == double3(0.0, 0.0, 0.0))
     {
-      case 0:
-        // u * z == 0 && v * z == 0, solving for y and z (and x can be chosen freely)
-        w.x = 1.0;
-        w.y = (u.x * v.z - u.z * v.x) / (u.z * v.y - u.y * v.z);
-        w.z = (u.y * v.x - u.x * v.y) / (u.z * v.y - u.y * v.z);
-        break;
-      case 1:
-        // u * z == 0 && v * z == 0, solving for x and z (and y can be chosen freely)
-        w.x = (u.y * v.z - u.z * v.y) / (u.z * v.x - u.x * v.z);
-        w.y = 1.0;
-        w.z = (u.x * v.y - u.y * v.x) / (u.z * v.x - u.x * v.z);
-        break;
-      case 2:
-        // u * z == 0 && v * z == 0, solving for x and y (and z can be chosen freely)
-        w.x = (u.z * v.y - u.y * v.z) / (u.y * v.x - u.x * v.y);
-        w.y = (u.x * v.z - u.z * v.x) / (u.y * v.x - u.x * v.y);
-        w.z = 1.0;
-        break;
-      default:
-        std::unreachable();
+      return double3(1.0, 0.0, 0.0);
     }
-
+    w = double3(std::copysign(a.z, a.x), std::copysign(a.z, a.y), -std::copysign(a.x, a.z) - std::copysign(a.y, a.z));
     return w.normalized();
   }
 
@@ -164,9 +154,9 @@ export union double3
   {
     double c = std::cos(angle);
     double w = 1.0 - c;
-    double s = std::sqrt(1.0 - c * c);
-
-    if (angle < 0.0) s = -s;
+    // Use sin(angle) directly: 'sqrt(1 - c^2)' with a sign flip for negative angles only reproduces
+    // sin(angle) on [-pi, pi] and gives the wrong sign for |angle| > pi (e.g. a roll angle in (pi, 2 pi)).
+    double s = std::sin(angle);
 
     double r1 = coord.x * (this->x * this->x * w + c) + coord.y * (this->x * this->y * w + this->z * s) +
                 coord.z * (this->x * this->z * w - this->y * s);
@@ -210,18 +200,20 @@ export union double3
   {
     std::size_t operator()(const double3& k) const
     {
-      std::size_t h1 = std::hash<double>()(k.x);
-      std::size_t h2 = std::hash<double>()(k.y);
-      std::size_t h3 = std::hash<double>()(k.z);
-      return (h1 ^ (h2 << 1)) ^ h3;
+      // combined in order: the earlier form, h1 ^ (h2 << 1) ^ h3, gave (a, b, c) and (c, b, a) the same hash
+      std::size_t seed = 0;
+      hash_combine(seed, k.x, k.y, k.z);
+      return seed;
     }
   };
 
+  // exact, as 'KeyHash' hashes the exact values; a tolerance cannot be used, since keys that compare equal must
+  // have equal hashes
   struct KeyEqual
   {
     bool operator()(const double3& lhs, const double3& rhs) const
     {
-      return (std::fabs(lhs.x - rhs.x) < 1e-3) && std::fabs(lhs.y - rhs.y) < 1e-3 && std::fabs(lhs.z == rhs.z) < 1e-3;
+      return (lhs.x == rhs.x) && (lhs.y == rhs.y) && (lhs.z == rhs.z);
     }
   };
 

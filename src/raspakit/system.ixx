@@ -4,6 +4,8 @@ export module system;
 
 import std;
 
+import ewald_structure_factor;
+
 import archive;
 import double3;
 import double3x3;
@@ -36,8 +38,11 @@ import property_temperature;
 import property_energy_histogram;
 import property_number_of_molecules_histogram;
 import property_molecule_properties;
+import property_molecule_shape;
+import property_molecule_backbone;
 import property_msd;
 import property_vacf;
+import property_end_to_end_acf;
 import property_number_of_molecules_evolution;
 import property_volume_evolution;
 import property_conserved_energy_evolution;
@@ -50,12 +55,18 @@ import mc_moves_statistics;
 import mc_moves_cputime;
 import reaction;
 import reactions;
+import cross_links;
+import polymer_links;
+import property_radical_waiting_times;
 import transition_matrix;
 import equation_of_states;
 import thermostat;
 import thermobarostat;
 import json;
 import interpolation_energy_grid;
+import mc_cell_list;
+import spatial_decomposition_settings;
+import cbmc_grow_context;
 import write_lammps_data;
 import minimization_cell_layout;
 
@@ -105,7 +116,29 @@ export struct System
          std::optional<bool> mbxCacheFrameworkField = {}, std::optional<bool> mbxReuseStateEnergy = {},
          std::optional<std::size_t> mbxCBMCBlockLength = {});
 
-  std::uint64_t versionNumber{4};
+  std::uint64_t versionNumber{6};
+
+  // Settings are captured when the input is read and carried in binary checkpoints.
+  std::string mbxSettings{};
+  double mbxFrameworkPermanentEnergy{};  // kcal/mol
+  std::string mbxSettingsFilePath{};
+  std::optional<bool> mbxCacheFrameworkField;
+  std::optional<bool> mbxReuseStateEnergy;
+  std::optional<std::size_t> mbxCBMCBlockLength;
+  bool mbxBlockSurrogate{false};  // Only active inside an unobservable trial block.
+  bool writeEnergyLog{false};
+  bool computeZeroLoadingHeatOfAdsorption{false};
+  void refreshMBXFrameworkEnergy();
+  void validateMBXMonteCarloConfiguration(bool transitionMatrixDriver = false) const;
+  static bool mbxAvailable();
+  bool usesMBX() const { return !mbxSettings.empty(); }
+  void configureMBX(const std::string& path);
+  void validateMBX() const;
+  double mbxEnergy(std::size_t component = 0, std::optional<std::size_t> replacedMolecule = {},
+                   std::span<const Atom> trial = {}, std::array<double, 7>* terms = nullptr) const;
+  RunningEnergy mbxTrialDifference(std::size_t component, std::optional<std::size_t> replacedMolecule,
+                                   std::span<const Atom> trial, const RunningEnergy& shortRange,
+                                   std::array<double, 7>* terms = nullptr) const;
 
   double temperature{300.0};
   double pressure{1e4};
@@ -147,7 +180,7 @@ export struct System
   // # fractional molecules for CFCMC grand-canonical or CFCMC Widom
   std::vector<std::size_t> numberOfGCFractionalMoleculesPerComponent_CFCMC{};
 
-  // # fractional molecules for pair-CFCMC grand-canonical
+  // no longer allocated (the CB/CFCMC swap shares the molecule of the CFCMC swap); kept for the restart files
   std::vector<std::size_t> numberOfPairGCFractionalMoleculesPerComponent_CFCMC{};
 
   // # fractional molecules for ion-pair insertion/deletion CFCMC (PairSwapCFCMC)
@@ -182,23 +215,6 @@ export struct System
 
   ForceField forceField;
   bool hasExternalField{true};
-
-  /// Use MBX for all guest intra/intermolecular and electrostatic energy terms.
-  bool useMBX{false};
-  /// Validated path to the MBX JSON settings file. Empty when MBX is disabled.
-  std::string mbxSettingsFilePath{};
-  /// Explicit per-system options take precedence over process defaults.
-  std::optional<bool> mbxCacheFrameworkField;
-  std::optional<bool> mbxReuseStateEnergy;
-  std::optional<std::size_t> mbxCBMCBlockLength;
-  /// Opt in to accepted-move and completed Widom-trial energy CSV records.
-  /// The canonical simulation.json key is PrintEnergyTerms; WriteEnergyLog is
-  /// retained as a backward-compatible input alias and archive field.
-  bool writeEnergyLog{false};
-  /// Accumulate Qst^0 = kBT - <W DeltaU>/<W> for conventional Widom trials.
-  bool computeZeroLoadingHeatOfAdsorption{false};
-  /// Permanent electrostatic energy of the bare framework in MBX units (kcal/mol).
-  double elecPermFrameworkMBX{0.0};
 
   /// Non-serialized energy-output state. Copying a System deliberately
   /// leaves the copy unbound so scratch/replica copies never share an open file;
@@ -249,7 +265,29 @@ export struct System
   double timeStep{0.0005};
 
   SimulationBox simulationBox;
-  bool containsTheFractionalMolecule{true};
+  // Reference cell h_0 of the constant-stress enthalpy sampled by the anisotropic volume move: the box the
+  // system was constructed with. Only the deviatoric part of the imposed pressure tensor refers to it
+  // (see 'MC_Moves::anisotropicPressureWork'); a hydrostatic pressure tensor does not depend on it.
+  SimulationBox referenceSimulationBox;
+  /// Per component: whether this box holds the fractional molecule of the serial Gibbs CFCMC swaps of that
+  /// component (the other box of the pair then holds a switched-off placeholder, 'lambda = 0'). Each component has
+  /// its own entry: a transfer of the fractional molecule of one component leaves those of the others where they
+  /// are. (One flag for the whole box made the fractional molecules of the other components follow, switched on
+  /// in place at the position of a placeholder; that position is no coordinate of the state -- it is a copy of
+  /// the other box's -- and the volume moves and the transfer then aimed at different distributions.) One for
+  /// every component of a box that does not take part in a serial Gibbs CFCMC swap.
+  std::vector<std::uint8_t> containsTheFractionalMoleculeOfComponent;
+  /// Sets the entry of every component (see 'containsTheFractionalMoleculeOfComponent').
+  void setContainsTheFractionalMolecules(bool value)
+  {
+    containsTheFractionalMoleculeOfComponent.assign(components.size(), value ? std::uint8_t{1} : std::uint8_t{0});
+  }
+  /// Whether this box holds the serial Gibbs CFCMC fractional molecule of 'componentId' (true without an entry).
+  bool containsTheFractionalMolecule(std::size_t componentId) const
+  {
+    return componentId >= containsTheFractionalMoleculeOfComponent.size() ||
+           containsTheFractionalMoleculeOfComponent[componentId] != 0;
+  }
 
   // A contiguous list of adsorbate atoms per component for easy and fast looping
   // The atoms-order is defined as increasing per component and molecule.
@@ -259,6 +297,20 @@ export struct System
   // identical length and indexing. Split out of Atom to keep Atom a single 64-byte cache line so the
   // energy inner loops touch only the bytes they need.
   std::vector<AtomDynamics> atomDynamics;
+  // A persistent name for every atom of 'atomData', parallel to it, for clients that address atoms across the
+  // insertions and deletions of a run. A tag never changes for the life of its atom: an insertion takes the lowest
+  // free tags, or new ones above the highest in use; a deletion frees the tags; an exchange within the system and
+  // a replica exchange move the tags with their atoms; an exchange with another system leaves them with the slot;
+  // a new framework or a restart file without tags numbers the atoms afresh in storage order. The framework
+  // atoms, never deleted, keep their tags for the whole run. Without deletions the tags are the storage indices.
+  std::vector<std::uint32_t> atomTags;
+  // The storage index of the atom holding each tag, 'noAtom' for a free tag; exactly as long as the highest tag
+  // in use plus one, so it is bounded by the largest atom count the system has held.
+  std::vector<std::uint32_t> atomIndexOfTag;
+  /// A lower bound of the lowest free tag of 'atomIndexOfTag' (every slot below it is in use): the search of an
+  /// insertion starts here instead of at zero. Not persisted; zero is always a valid bound.
+  std::size_t lowestFreeTagBound{0};
+  static constexpr std::uint32_t noAtom = std::numeric_limits<std::uint32_t>::max();
   std::vector<Molecule> moleculeData;
   // Rigid-body state of every rigid group of every semi-flexible molecule, in molecule order
   // (each molecule contributes 'component.numberOfRigidGroups()' consecutive entries). Empty when
@@ -271,9 +323,22 @@ export struct System
   std::vector<double3> electricField;
   std::vector<double3> electricFieldNew;
 
+  /// The conserved (extended-system) energy after the last MD step.
   double conservedEnergy{};
+  /// The reference of the drift report: the conserved energy at the start of the stage, shifted by the work
+  /// of the polymer force ramps (see 'accountConservedEnergy'), so that the drift is the integration error only.
   double referenceEnergy{};
+  /// Sum over the steps of the stage of the relative drift |E - E_ref| / E_ref ("Average drift" per step).
   double accumulatedDrift{};
+  /// The work of the polymer force ramps in the stage: the change of the conserved energy over the steps in
+  /// which a ramp is active, plus the jump of the potential at each topology change (the model's heat of
+  /// reaction, removed by the thermostat). Excluded from the drift.
+  double polymerRampWork{};
+  /// The part of 'polymerRampWork' that is the jump of the potential at the topology changes themselves (the
+  /// terms a reaction changes without a ramp: the non-bonded parameters of the retyped atoms).
+  double polymerReactionJumps{};
+  /// Whether a polymer ramp was active in the previous step (the step that ends a ramp still changes lambda).
+  bool polymerRampWasActive{false};
   RunningEnergy rigidEnergies;
   RunningEnergy runningEnergies;
 
@@ -281,15 +346,34 @@ export struct System
   EnergyStatus currentEnergyStatus;
 
   std::size_t numberOfHybridMCSteps{10};
+  /// The hybrid MC move integrates its trajectory with the spatial-decomposition force engine (the MD engine:
+  /// cell lists, particle-mesh Ewald, threads) when the engine covers the system ('HybridMCUseForceEngine'); the
+  /// acceptance uses the exact energies either way. The settings are those of the MD engine ('NumberOfThreads',
+  /// 'VerletSkin', 'PPPMMeshSpacing', ...).
+  bool hybridMCUseForceEngine{true};
+  SpatialDecompositionSettings forceEngineSettings{};
+  /// The engine kept between hybrid MC moves (type-erased: the engine module depends on this one). Not archived;
+  /// shared between copies of a system, which the move detects and rebuilds.
+  std::shared_ptr<void> hybridMCForceEngine{};
+
+  /// The device the multiple-try CBMC moves (SwapMultiTrialCBMC, ReinsertionMultiTrialCBMC,
+  /// GibbsSwapMultiTrialCBMC) grow their trial molecules on ('CBMCDevice' in the input; CPU: the host grower). A
+  /// device grows rigid molecules in single precision as a proposal and the host re-evaluates the selected one in
+  /// double (see cbmc_multi_trial_device); components it does not cover are grown on the host. Not archived.
+  PairDevice cbmcDevice{PairDevice::CPU};
 
   std::vector<std::complex<double>> eik_xy{};
   std::vector<std::complex<double>> eik_x{};
   std::vector<std::complex<double>> eik_y{};
   std::vector<std::complex<double>> eik_z{};
-  std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> storedEik{};
-  std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> fixedFrameworkStoredEik{};
-  std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> trialEik{};
+  EwaldStructureFactor storedEik{};
+  EwaldStructureFactor fixedFrameworkStoredEik{};
+  EwaldStructureFactor trialEik{};
   double CoulombicFourierEnergySingleIon{0.0};
+  /// Net charge of the system as the Ewald net-charge correction sees it: the framework charge plus the
+  /// Coulomb-scaled charge sum(scalingCoulomb * charge) of the molecule atoms (a fractional molecule counts with
+  /// its scaled charge). Maintained incrementally by the molecule insertions and deletions and rebuilt from the
+  /// atoms by 'computeTailCorrectionCounts' (every accepted scaling change calls it).
   double netCharge{0.0};
   double netChargeFramework{0.0};
   double netChargeAdsorbates{0.0};
@@ -301,6 +385,14 @@ export struct System
 
   Reactions reactions;
   TransitionMatrix tmmc;
+
+  /// Cross-links: inter-molecular bonds between the reactive sites of the components, with their
+  /// bond types. Owned and mutated by the system (topology moves, renumbering on molecule deletion).
+  CrossLinkTable crossLinks;
+
+  /// Polymer bonds formed by the chain-growth polymerization of the 'Polymerization' driver (irreversible
+  /// inter-molecular bonds with the full bonded topology of the product; see PolymerLinkTable).
+  PolymerLinkTable polymerLinks;
 
   // property measurements
   PropertyEnergy averageEnergies;
@@ -323,8 +415,14 @@ export struct System
   std::optional<PropertyEnergyHistogram> averageEnergyHistogram;
   std::optional<PropertyNumberOfMoleculesHistogram> averageNumberOfMoleculesHistogram;
   std::optional<PropertyMoleculeProperties> propertyMoleculeProperties;
+  std::optional<PropertyMoleculeShape> propertyMoleculeShape;
+  std::optional<PropertyMoleculeBackbone> propertyMoleculeBackbone;
   std::optional<PropertyMeanSquaredDisplacement> propertyMSD;
   std::optional<PropertyVelocityAutoCorrelationFunction> propertyVACF;
+  std::optional<PropertyEndToEndAutoCorrelationFunction> propertyEndToEndACF;
+  /// Waiting times of the living radicals of a polymerization ('ComputeRadicalWaitingTimes'); the samples are
+  /// added by the Polymerization driver at the reactions.
+  std::optional<PropertyRadicalWaitingTimes> propertyRadicalWaitingTimes;
   std::optional<WriteLammpsData> writeLammpsData;
 
   std::optional<PropertyNumberOfMoleculesEvolution> propertyNumberOfMoleculesEvolution;
@@ -368,6 +466,10 @@ export struct System
       std::size_t selectedComponent) const noexcept;
   [[nodiscard]] std::size_t indexOfSerialReactionFractionalMoleculesPerComponent_CFCMC(
       std::size_t selectedComponent) const noexcept;
+  /// The serial-reaction fractional molecules of a component that are present (the active side of each
+  /// serial reaction); the Gibbs-conventional region starts after them.
+  [[nodiscard]] std::size_t numberOfPresentSerialReactionFractionalMolecules(
+      std::size_t selectedComponent) const noexcept;
   [[nodiscard]] std::size_t indexOfGibbsConventionalFractionalMoleculesPerComponent_CFCMC(
       std::size_t selectedComponent) const noexcept;
   [[nodiscard]] std::size_t indexOfGibbsFractionalMoleculesPerComponent_CFCMC(
@@ -407,34 +509,462 @@ export struct System
 
   void checkCartesianPositions();
 
-  void precomputeTotalRigidEnergy() noexcept;
-  void preComputeElecPermFrameworkMBX();
   /**
-   * Validate the force-field and move configuration supported by the MBX Monte Carlo path.
-   * This is a no-op when UseMBX is false and throws with an actionable message otherwise.
+   * \brief Starts the conserved-energy bookkeeping of an MD stage from 'runningEnergies'.
+   *
+   * Sets the drift reference and the current conserved energy, and clears the ramp-work sum.
    */
-  void validateMBXMonteCarloConfiguration(bool transitionMatrixDriver = false) const;
-  /// Check the rigid-guest target and known MBX site orders before evaluating any configuration.
-  /// CO2 uses C,O,O and water uses O,H,H; other monomers must follow the installed MBX database.
-  void validateMBXComponentDefinitions() const;
+  void resetConservedEnergyBookkeeping();
+
+  /**
+   * \brief Conserved-energy bookkeeping after an MD step ('runningEnergies' holds the energies of the step).
+   *
+   * The change of the conserved energy over a step in which a polymer force ramp is active (or that ends one)
+   * is the work of the time-dependent Hamiltonian, not integration error: it is added to 'polymerRampWork' and
+   * to the drift reference, so that 'conservedEnergy - referenceEnergy' stays the integration drift across
+   * the reactions. The integration error of the ramp steps themselves is attributed to the ramp work (a few
+   * K per ramp against the 1e4-1e5 K a ramp injects). The relative drift of the step is accumulated for the
+   * "Average drift".
+   */
+  void accountConservedEnergy();
+
+  /**
+   * \brief Accounts a jump of the conserved energy at a topology change (a reaction) as polymer ramp work.
+   *
+   * 'runningEnergies' holds the energies of the new topology; the jump against the previous value of
+   * 'conservedEnergy' shifts the drift reference.
+   */
+  void accountTopologyChange();
+
+  void precomputeTotalRigidEnergy() noexcept;
+  /// Rebuilds the stored Ewald structure factors (and, with polarization, the stored electric field) from the
+  /// current positions and box. Needed before an incremental Monte Carlo move that follows a phase that moved
+  /// the atoms without maintaining them: the integrators fill 'trialEik' only.
+  void refreshStoredEwaldStructureFactors() noexcept;
+  /// Whether a sphere of the given radius (the maximum pair or group distance) fits the box under the minimum
+  /// image: 2 R <= the smallest perpendicular width. The pair and group moves place a partner in the sphere and
+  /// count partners by minimum image; in a smaller box the two no longer describe the same set, in either
+  /// direction, so the moves are not performed there (refused at the start, see 'checkPairAndGroupDistances').
+  [[nodiscard]] bool pairSphereFitsBox(double radius) const noexcept
+  {
+    const double3 widths = simulationBox.perpendicularWidths();
+    return 2.0 * radius <= std::min({widths.x, widths.y, widths.z});
+  }
+  /// The largest maximum pair or group distance among the components with a pair or group move (zero without).
+  [[nodiscard]] double largestPairOrGroupDistance() const noexcept;
+  /// Throws when a maximum pair or group distance of a component with such a move does not fit the box.
+  void checkPairAndGroupDistances() const;
+
+  /// Whether molecular dynamics conserves a total momentum that can be removed from the velocities (with its three
+  /// degrees of freedom): more than one mobile entity, no lab-fixed framework atoms and no external field.
+  [[nodiscard]] bool conservesCenterOfMassMomentum() const noexcept;
+  /// Sets the translational centre-of-mass constraint of the system and its thermostat accordingly.
+  void updateCenterOfMassConstraint() noexcept;
   void precomputeTotalGradients() noexcept;
-  /// Compute the absolute potential energy. With MBX, an optional seven-value span receives
-  /// [1B, 2B, 3B, 4B, dispersion, permanent electrostatics, induced electrostatics] in kcal/mol.
-  RunningEnergy computeTotalEnergies(std::span<double> mbxEnergyTerms = {});
+  /// Framework-molecule and molecule-molecule VDW tail corrections (energy and dU/dlambda) of the current
+  /// configuration, evaluated from aggregated per-type counts (O(N)). The gradient routines do not include them.
+  RunningEnergy computeTailCorrectionEnergies() const noexcept;
+  /// The total energy of the configuration. With 'overlap' the pairs are tested as the moves of a single molecule
+  /// test them (a molecule-molecule or framework-molecule van der Waals pair above the overlap criterion, an atom
+  /// outside the confining geometry of an external field) and '*overlap' is set when one is found; the energy
+  /// returned is then not a total (the kernels stop at the pair). '*overlap' is never cleared.
+  RunningEnergy computeTotalEnergies(bool* overlap = nullptr, std::span<double> mbxEnergyTerms = {});
+  RunningEnergy computeTotalEnergies(std::span<double> mbxEnergyTerms) { return computeTotalEnergies(nullptr, mbxEnergyTerms); }
   RunningEnergy computePolarizationEnergy() noexcept;
   RunningEnergy computeTotalGradients() noexcept;
   void computeTotalElectrostaticPotential() noexcept;
+
+  /**
+   * \brief Change of the cross-link energy when molecule 'selectedMolecule' of 'selectedComponent'
+   *        takes the positions 'newAtoms' instead of its current positions 'oldAtoms'.
+   *
+   * Returns zero when the system has no cross-links or the molecule carries none, so coordinate
+   * moves can add it unconditionally to their energy difference before the acceptance test.
+   */
+  RunningEnergy crossLinkEnergyDifference(std::size_t selectedComponent, std::size_t selectedMolecule,
+                                          std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms) const;
+
+  /// Cross-link energy of the current configuration (all links), in the given box.
+  RunningEnergy computeCrossLinkEnergy(const SimulationBox& box, std::span<const Atom> moleculeAtoms) const;
+
+  /// The atoms of the molecule that currently carry a cross-link (sorted, unique); empty when unlinked.
+  std::vector<std::size_t> crossLinkedSiteAtoms(std::size_t selectedComponent, std::size_t selectedMolecule) const;
+
+  /// The cross-links of the molecule as tethers for a CBMC regrowth (see CrossLinkTether); empty when
+  /// unlinked. The tethers freeze the partner positions, so they are valid for one move only.
+  std::vector<CrossLinkTether> crossLinkTethers(std::size_t selectedComponent, std::size_t selectedMolecule) const;
+
+  /**
+   * \brief The placed set of a CBMC regrowth of a cross-linked molecule: its linked sites plus the
+   *        given fixed atoms (sorted, unique). The linked sites stay in place, so the links are kept
+   *        and only the rest of the molecule is regrown ('CBMC::FirstBeadScheme::AlreadyPlaced').
+   *
+   * std::nullopt when nothing would be regrown (every atom is a linked site or fixed).
+   */
+  std::optional<std::vector<std::size_t>> crossLinkRegrowthPlacedSet(std::size_t selectedComponent,
+                                                                     std::size_t selectedMolecule,
+                                                                     std::span<const std::size_t> fixedAtoms = {}) const;
   void computeTotalElectricField() noexcept;
 
   std::size_t randomFramework(RandomNumber& random)
   {
     return std::size_t(random.uniform() * static_cast<double>(numberOfFrameworks));
   }
+  /// A component for the next Monte Carlo step, uniform over the components that have at least one move (a step
+  /// spent on an immobile species, one without any move, would be a no-op). Uniform over all when none has a move.
   std::size_t randomComponent(RandomNumber& random)
   {
-    return std::size_t(random.uniform() * static_cast<double>(components.size()));
+    const auto hasMoves = [](const Component& component)
+    { return std::ranges::any_of(component.mc_moves_probabilities.probabilities, [](double p) { return p > 0.0; }); };
+    const std::size_t numberOfMovable = static_cast<std::size_t>(std::ranges::count_if(components, hasMoves));
+    if (numberOfMovable == 0) return std::size_t(random.uniform() * static_cast<double>(components.size()));
+    std::size_t draw = std::size_t(random.uniform() * static_cast<double>(numberOfMovable));
+    for (std::size_t i = 0; i != components.size(); ++i)
+    {
+      if (hasMoves(components[i]) && draw-- == 0) return i;
+    }
+    return components.size() - 1;
   }
   std::size_t numerOfAdsorbateComponents() { return components.size(); }
+  /// The number of components of type Adsorbate (the cations are not counted).
+  [[nodiscard]] std::size_t adsorbateComponentCount() const
+  {
+    std::size_t count = 0uz;
+    for (const Component& component : components)
+    {
+      if (component.type == Component::Type::Adsorbate) ++count;
+    }
+    return count;
+  }
+
+  /// The change of the intramolecular Coulomb energy when molecules are rescaled in place (same positions, new
+  /// Coulomb scaling: a CFCMC lambda change, a fractional molecule made whole or a whole one made fractional).
+  /// For a flexible molecule the non-excluded intramolecular pairs carry the scaled exclusion kernel
+  /// lambda_A lambda_B C q_A q_B K(r) (Potentials::intraMolecularCoulomb), which compensates the scaled pair the
+  /// Ewald Fourier sum counts; the Fourier difference of such a move changes by the opposite amount, so a move
+  /// that adds only that difference drifts in both terms. 'newAtoms' and 'oldAtoms' hold the same slots in the
+  /// same order (several molecules are split by their molecule id); only a molecule whose positions are unchanged
+  /// is rescaled in place and counted (a slot that receives another conformation, as in the Gibbs transfers, has
+  /// its internal energies accounted by the move itself); zero for rigid molecules.
+  /// The intramolecular Coulomb energy of 'atoms' at their own Coulomb scaling minus the intramolecular Coulomb
+  /// energy the ideal-gas conformations of the conventional (non-CBMC) moves are Boltzmann samples of (see
+  /// 'equilibratedIdealGasConformation'). A conformation drawn from exp(-beta U_ideal) and placed in the box with
+  /// the kernel energy U_kernel(s) has this difference in the acceptance (and its inverse in the reverse deletion);
+  /// the rest of its intramolecular energy cancels against the generation probability.
+  ///
+  /// With Ewald the kernel of a non-excluded pair is f C q_A q_B / r - s^2 C q_A q_B erf(alpha r)/r: the second term
+  /// cancels the pair's share of the Fourier sum, which an isolated molecule does not have. The ideal-gas energy is
+  /// therefore the bare f C q_A q_B / r, the kernel at zero scaling, and the difference is the compensation term
+  /// itself, also for a whole molecule (s = 1). Referenced to the kernel at full coupling, the conformations were
+  /// those of a molecule with alpha-dependent charges-in-a-background interactions: the acceptance was that of an
+  /// ideal-gas partition function Z(alpha) instead of the molecule's own, a shift of the chemical potential that
+  /// differs between two Gibbs boxes with different alpha.
+  ///
+  /// With the finite-cutoff methods (Wolf, damped shifted force, ...) the kernel at full coupling is the model's
+  /// own energy of the isolated molecule (there is no Fourier sum that adds to it), and with the methods without
+  /// corrections the kernel does not depend on the scaling: the reference is the kernel at full coupling.
+  /// Zero without charges and for rigid molecules.
+  [[nodiscard]] double intraCoulombScalingEnergy(std::span<const Atom> atoms) const
+  {
+    if (!forceField.useCharge) return 0.0;
+    const double referenceScaling = forceField.usesEwaldFourier() ? 0.0 : 1.0;
+    std::vector<Atom> reference(atoms.begin(), atoms.end());
+    for (Atom& atom : reference) atom.scalingCoulomb = referenceScaling;
+    return intraCoulombRescaleDifference(atoms, reference).potentialEnergy();
+  }
+
+  /// The intramolecular Coulomb kernel energy of a conformation of component 'componentId' at full coupling minus
+  /// its ideal-gas (bare) intramolecular Coulomb energy: the Ewald compensation -C q_A q_B erf(alpha r)/r summed over
+  /// the non-excluded pairs inside the cutoff. Zero unless the Fourier part of the Ewald sum is used.
+  [[nodiscard]] double ewaldIntraCoulombCompensationEnergy(std::size_t componentId, std::span<const Atom> atoms) const
+  {
+    if (!forceField.useCharge || !forceField.usesEwaldFourier()) return 0.0;
+    std::vector<Atom> fullCoupling(atoms.begin(), atoms.end());
+    std::vector<Atom> bare(atoms.begin(), atoms.end());
+    for (Atom& atom : fullCoupling) atom.scalingCoulomb = 1.0;
+    for (Atom& atom : bare) atom.scalingCoulomb = 0.0;
+    const auto& potentials = components[componentId].intraMolecularPotentials;
+    return potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox, fullCoupling).potentialEnergy() -
+           potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox, bare).potentialEnergy();
+  }
+
+  [[nodiscard]] RunningEnergy intraCoulombRescaleDifference(std::span<const Atom> newAtoms,
+                                                            std::span<const Atom> oldAtoms) const
+  {
+    RunningEnergy difference{};
+    if (!forceField.useCharge || newAtoms.size() != oldAtoms.size()) return difference;
+    std::size_t begin = 0;
+    while (begin < newAtoms.size())
+    {
+      std::size_t end = begin + 1;
+      while (end < newAtoms.size() && newAtoms[end].moleculeId == newAtoms[begin].moleculeId) ++end;
+      const std::size_t componentId = static_cast<std::size_t>(newAtoms[begin].componentId);
+      bool inPlace = true;
+      for (std::size_t a = begin; a < end && inPlace; ++a)
+      {
+        const double3 d = newAtoms[a].position - oldAtoms[a].position;
+        inPlace = d.x == 0.0 && d.y == 0.0 && d.z == 0.0;
+      }
+      if (inPlace && componentId < components.size())
+      {
+        const auto& potentials = components[componentId].intraMolecularPotentials;
+        difference = difference +
+                     potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox,
+                                                                    newAtoms.subspan(begin, end - begin)) -
+                     potentials.computeInternalIntraCoulombEnergies(forceField, simulationBox,
+                                                                    oldAtoms.subspan(begin, end - begin));
+      }
+      begin = end;
+    }
+    return difference;
+  }
+
+  /// The net charge the Monte Carlo moves hand to the Ewald energy difference for its net-charge correction:
+  /// the whole system's, or under 'omitInterInteractions' the framework's alone (the correction is then the
+  /// cross term of the moved charge with the framework, as in the full evaluations).
+  [[nodiscard]] double ewaldMoveNetCharge() const
+  {
+    return forceField.omitInterInteractions ? netChargeFramework : netCharge;
+  }
+
+  /// The per-group charge of the dU/dlambda-tagged molecule atoms other than 'replaced', the atoms a move replaces
+  /// (they are still in place): the 'netChargeDerivativeExternal' of the Ewald energy difference. A move that changes
+  /// the net charge Q changes dU_Ion/dlambda_g = 2 u_Ion Q dQ/dlambda_g through the fractional molecules it leaves in
+  /// the box as well; without them the running dU/dlambda drifted whenever an ion moved beside a fractional molecule.
+  [[nodiscard]] std::array<double, maximumNumberOfDUDlambdaGroups> ewaldMoveChargeDerivative(
+      std::span<const Atom> replaced) const
+  {
+    std::array<double, maximumNumberOfDUDlambdaGroups> derivative{};
+    for (const Atom& atom : spanOfMoleculeAtoms())
+    {
+      if (atom.groupId != 0) derivative[atom.groupId - 1] += atom.charge;
+    }
+    for (const Atom& atom : replaced)
+    {
+      if (atom.groupId != 0) derivative[atom.groupId - 1] -= atom.charge;
+    }
+    return derivative;
+  }
+
+  /// The same for a sub-step of a chained move ('netChargeDerivativeExternal' of 'energyDifferenceEwaldFourier'):
+  /// the dU/dlambda-group charges of the molecule atoms other than the molecules 'replaced' (system atoms, as they are
+  /// now: the sub-step's own molecule, and those earlier sub-steps took out), plus those of the trial molecules
+  /// 'added' by earlier sub-steps and not yet in the system. Every dU/dlambda-tagged charge outside the sub-step
+  /// counts, the fractional molecules of other moves included: passing only the move's own partners (or nothing)
+  /// drifted the running dU/dlambda of the net-charge correction whenever a sub-step changed the net charge.
+  [[nodiscard]] std::array<double, maximumNumberOfDUDlambdaGroups> ewaldMoveChargeDerivative(
+      std::span<const std::span<const Atom>> replaced, std::span<const std::span<const Atom>> added) const
+  {
+    std::array<double, maximumNumberOfDUDlambdaGroups> derivative = ewaldMoveChargeDerivative({});
+    for (const std::span<const Atom>& atoms : replaced)
+    {
+      for (const Atom& atom : atoms)
+      {
+        if (atom.groupId != 0) derivative[atom.groupId - 1] -= atom.charge;
+      }
+    }
+    for (const std::span<const Atom>& atoms : added)
+    {
+      for (const Atom& atom : atoms)
+      {
+        if (atom.groupId != 0) derivative[atom.groupId - 1] += atom.charge;
+      }
+    }
+    return derivative;
+  }
+
+  // --- transition-matrix Monte Carlo (TMMC) ------------------------------------------------------
+  // The macrostate is the molecule count of one component, the adsorbate. A cation beside it is a
+  // component too, picked for its own moves, but the matrix is not of its count: its moves must neither
+  // see the bias (a cation count outside the adsorbate's window would be refused as out of bound, and
+  // biased by the adsorbate's ln Pi otherwise) nor write into the collection matrix.
+
+  /// The component whose molecule count is the TMMC macrostate: the first adsorbate whose count changes
+  /// (a swappable one), the first adsorbate when none does, and component 0 when there is no adsorbate. An
+  /// adsorbate of a fixed number listed before the exchanged species (a co-adsorbed solvent, a template) is
+  /// part of the environment like a cation: taken as the tracked component, the macrostate never moved and the
+  /// samples carried the fugacity of a component that has none.
+  [[nodiscard]] std::size_t tmmcComponent() const
+  {
+    std::optional<std::size_t> firstAdsorbate;
+    for (std::size_t componentId = 0uz; componentId < components.size(); ++componentId)
+    {
+      if (components[componentId].type != Component::Type::Adsorbate) continue;
+      if (components[componentId].swappable) return componentId;
+      if (!firstAdsorbate.has_value()) firstAdsorbate = componentId;
+    }
+    return firstAdsorbate.value_or(0uz);
+  }
+  /// Whether the transition matrix biases and records the moves of 'componentId': TMMC is on and the
+  /// component is the one whose count is the macrostate.
+  [[nodiscard]] bool tmmcTracks(std::size_t componentId) const { return tmmc.doTMMC && componentId == tmmcComponent(); }
+  /// The transition-matrix bias of a move of 'componentId' from 'oldN' to 'newN' molecules; 1 when the
+  /// matrix does not track that component.
+  [[nodiscard]] double tmmcBiasFactor(std::size_t componentId, std::size_t newN, std::size_t oldN)
+  {
+    return tmmcTracks(componentId) ? tmmc.biasFactor(newN, oldN) : 1.0;
+  }
+  /// Whether the transition matrix owns the GC lambda of 'componentId': on an (N, lambda) chain the lambda hops and
+  /// the endpoint crossings of the tracked component are biased by the matrix and leave the bias factors of the
+  /// histogram 'lambdaGC' out. A bias that is not applied is not one to reweight by (a 'LambdaBiasFileName' read
+  /// in multiplied every sampled average by exp(-bias) all the same), and the histogram, flattened by the matrix
+  /// with its own bias at zero, holds no excess chemical potential: ln Pi of the chain does.
+  [[nodiscard]] bool tmmcOwnsGCLambda(std::size_t componentId) const
+  {
+    return tmmcTracks(componentId) && tmmc.lambdaChain();
+  }
+  /// Whether the integer swaps of 'componentId' (Swap, SwapCBMC, SwapMultiTrialCBMC, the pair and group
+  /// swaps, and every Gibbs transfer: N -> N +/- 1 with the lambda of the chain unchanged) are steps of the
+  /// transition matrix. On a plain N chain they are. On the (N, lambda) chain of SwapCFCMC/SwapCBCFCMC the
+  /// only steps are the lambda hops (N, k) -> (N, k +/- 1) and the endpoint crossings (N, last) <-> (N+1, 0);
+  /// an integer swap jumps (N, k) -> (N +/- 1, k), which the tridiagonal matrix cannot hold, so such a move
+  /// is refused and not recorded (the input reader refuses the mix up front). The Gibbs CFCMC transfers are
+  /// such jumps too: the direct ones turn the fractional molecule whole at its bin and make a molecule of the
+  /// other box fractional at that same bin, and the conventional ones drive the Gibbs lambda, not the chain's.
+  [[nodiscard]] bool tmmcTracksIntegerSwap(std::size_t componentId) const
+  {
+    return tmmcTracks(componentId) && !tmmc.lambdaChain();
+  }
+  /// The transition-matrix bias of an integer swap of 'componentId' from 'oldN' to 'newN' molecules: 1 when
+  /// the matrix does not track that component, 0 (refused) on an (N, lambda) chain.
+  [[nodiscard]] double tmmcIntegerSwapBiasFactor(std::size_t componentId, std::size_t newN, std::size_t oldN)
+  {
+    if (!tmmcTracks(componentId)) return 1.0;
+    if (tmmc.lambdaChain()) return 0.0;
+    return tmmc.biasFactor(newN, oldN);
+  }
+  /// The transition-matrix bias of a Gibbs transfer of one molecule of 'componentId' from 'losing' (which holds
+  /// 'oldNLosing') into 'gaining' (which holds 'oldNGaining').
+  ///
+  /// In a two-box Gibbs ensemble N_A + N_B is conserved, so (N_A, N_B) is one macrostate coordinate. Both boxes
+  /// record the same transfers in their own collection matrices, so each reconstructs the same distribution,
+  /// Pi_A(N_A) = Pi_B(N_tot - N_A), and each bias is -ln of it. Multiplying the two biases squared the
+  /// flattening factor and drove the walk to 1 / Pi (stable basins turned into barriers, and the product of two
+  /// clamped exponentials overflowed). One box carries the bias: the tracking box, or of two tracking boxes the
+  /// first in the driver's list of systems (the lower address; the systems live in one vector), so that a move
+  /// and its reverse, called with the roles of the boxes exchanged, see the same bias function of the state. The
+  /// other box contributes only its window bound. On an (N, lambda) chain a Gibbs transfer is refused (0).
+  /// This is a rule for two boxes: among three, the pairs (0, 1) and (0, 2) take the bias of box 0 and the pair
+  /// (1, 2) that of box 1, which is not the change of one function of the state (around the cycle 1 -> 0, 2 -> 1,
+  /// 0 -> 2 the factors do not multiply to one). The input reader and the driver refuse TMMC with Gibbs transfers
+  /// among more than two boxes (tmmcTracksGibbsTransfers).
+  [[nodiscard]] static double gibbsTransferTMMCBiasFactor(System& gaining, System& losing, std::size_t componentId,
+                                                          std::size_t oldNGaining, std::size_t oldNLosing)
+  {
+    const bool gainingTracks = gaining.tmmcTracks(componentId);
+    const bool losingTracks = losing.tmmcTracks(componentId);
+    if ((gainingTracks && gaining.tmmc.lambdaChain()) || (losingTracks && losing.tmmc.lambdaChain())) return 0.0;
+    if (losingTracks && oldNLosing == 0uz) return 0.0;
+
+    // The window bound of the box that does not carry the bias, with the rule of TransitionMatrix::biasFactor: a
+    // step out of the window is refused, and a box that starts outside its window (a restart file) is let back in
+    // by the steps toward it. Held to the new count alone, a box above its window refused the transfer that
+    // brought it one molecule closer, while the window of the other box refused the reverse: neither box moved.
+    auto windowFactor = [](const System& system, std::size_t newN, std::size_t oldN) -> double
+    {
+      if (!system.tmmc.rejectOutOfBound) return 1.0;
+      const std::size_t lowest = system.tmmc.minMacrostate;
+      const std::size_t highest = system.tmmc.maxMacrostate;
+      if (oldN > highest) return newN < oldN ? 1.0 : 0.0;
+      if (oldN < lowest) return newN > oldN ? 1.0 : 0.0;
+      return (newN < lowest || newN > highest) ? 0.0 : 1.0;
+    };
+    const bool gainingIsReference = gainingTracks && (!losingTracks || &gaining < &losing);
+    if (gainingIsReference)
+    {
+      return gaining.tmmc.biasFactor(oldNGaining + 1uz, oldNGaining) *
+             (losingTracks ? windowFactor(losing, oldNLosing - 1uz, oldNLosing) : 1.0);
+    }
+    if (losingTracks)
+    {
+      return losing.tmmc.biasFactor(oldNLosing - 1uz, oldNLosing) *
+             (gainingTracks ? windowFactor(gaining, oldNGaining + 1uz, oldNGaining) : 1.0);
+    }
+    return 1.0;
+  }
+  /// Whether this system makes Gibbs transfers of the component its transition matrix tracks (the transfers
+  /// gibbsTransferTMMCBiasFactor biases), which only two boxes can share.
+  [[nodiscard]] bool tmmcTracksGibbsTransfers() const
+  {
+    if (!tmmc.doTMMC || components.empty()) return false;
+    const Component& tracked = components[tmmcComponent()];
+    return std::ranges::any_of(std::array{Move::Types::GibbsSwapCBMC, Move::Types::GibbsSwapMultiTrialCBMC},
+                               [&](Move::Types move)
+                               { return tracked.mc_moves_probabilities.getProbability(move) != 0.0; });
+  }
+  /// The change of the molecule count of 'componentId' by one group insertion of the group of
+  /// 'centralComponent' (the central molecule and its satellites; a group deletion removes the same).
+  [[nodiscard]] std::size_t groupMoleculeCountChange(std::size_t centralComponent, std::size_t componentId) const
+  {
+    std::size_t change = (centralComponent == componentId) ? 1uz : 0uz;
+    for (std::size_t satelliteComponent : components[centralComponent].groupComponentIds)
+    {
+      if (satelliteComponent == componentId) ++change;
+    }
+    return change;
+  }
+  /// Whether a group swap of 'centralComponent' fits the one-dimensional nearest-neighbour transition
+  /// matrix of the tracked component 'trackedComponent': the group changes the tracked count by one (its
+  /// central molecule, or a single satellite: the move is then the N -> N +/- 1 step of the matrix, recorded
+  /// on the tracked member, see groupSwapTMMCMember), or not at all. A group with more tracked molecules moves
+  /// the macrostate by more than one. A single tracked satellite of an untracked central molecule was refused
+  /// too (a cation driving a 1:1 group with the adsorbate, where the pair swap of the same two is accepted),
+  /// with an error that called a change of one incompatible with N -> N +/- 1.
+  [[nodiscard]] bool groupSwapFitsTMMC(std::size_t centralComponent, std::size_t trackedComponent) const
+  {
+    return groupMoleculeCountChange(centralComponent, trackedComponent) <= 1uz;
+  }
+  /// The component whose count is the macrostate a group swap of 'centralComponent' steps: the tracked
+  /// component when the group holds exactly one molecule of it; empty when TMMC is off or the group holds none.
+  [[nodiscard]] std::optional<std::size_t> groupSwapTMMCMember(std::size_t centralComponent) const
+  {
+    if (!tmmc.doTMMC || centralComponent >= components.size()) return std::nullopt;
+    const std::size_t tracked = tmmcComponent();
+    if (groupMoleculeCountChange(centralComponent, tracked) == 1uz) return tracked;
+    return std::nullopt;
+  }
+  /// The same for the tracked component of this system; true when TMMC is off.
+  [[nodiscard]] bool groupSwapFitsTMMC(std::size_t centralComponent) const
+  {
+    return !tmmc.doTMMC || groupSwapFitsTMMC(centralComponent, tmmcComponent());
+  }
+  /// The member of the pair driven by 'drivingComponent' whose count is the TMMC macrostate: the driving component
+  /// itself or its partner; empty when TMMC is off, when the component does not drive a pair (the lower index of
+  /// the two does), or when neither member is the tracked component. A pair swap changes the count of both
+  /// members by one, so it is the ordinary N -> N +/- 1 step of the matrix whichever member is tracked. Only the
+  /// driving component was looked at: an adsorbate paired with a cation listed before it (the cation then drives)
+  /// could not be swapped under TMMC at all, the pair swap being refused on the cation and inert on the adsorbate.
+  [[nodiscard]] std::optional<std::size_t> pairSwapTMMCMember(std::size_t drivingComponent) const
+  {
+    if (!tmmc.doTMMC || drivingComponent >= components.size()) return std::nullopt;
+    const std::optional<std::size_t>& partner = components[drivingComponent].pairComponentId;
+    if (!partner.has_value() || partner.value() >= components.size() || drivingComponent >= partner.value())
+    {
+      return std::nullopt;
+    }
+    const std::size_t tracked = tmmcComponent();
+    if (drivingComponent == tracked || partner.value() == tracked) return tracked;
+    return std::nullopt;
+  }
+  /// Whether a CFCMC pair or group swap of 'componentId' walking the histogram 'lambda' is a step of the
+  /// matrix: only on a plain N chain with a single bin, where the swap is a direct crossing. With more bins the
+  /// walk moves inside one macrostate of the N chain, biased by the histogram's own Wang-Landau factors, which
+  /// the matrix cannot see, and the acceptance of the endpoint crossing would stand in for the whole
+  /// N -> N +/- 1 transition: refused and not recorded (the input reader refuses the mix up front). True when
+  /// the matrix does not track the component.
+  /// On an (N, lambda) chain such a swap is an integer jump (N, k) -> (N +/- 1, k), which that matrix cannot hold.
+  [[nodiscard]] bool cfcmcSwapFitsTMMC(std::size_t componentId, const PropertyLambdaProbabilityHistogram& lambda) const
+  {
+    return !tmmcTracks(componentId) || (lambda.numberOfSamplePoints <= 1uz && !tmmc.lambdaChain());
+  }
+  /// Whether the serial Gibbs CFCMC swaps (GibbsSwapCFCMC, GibbsSwapCBCFCMC) of 'componentId' fit the matrix: only
+  /// when it does not track the component. One fractional molecule is shared by the two boxes, and the box that
+  /// holds it, chi, is a coordinate of the walk: a molecule enters a box only while that box holds the fractional
+  /// molecule and leaves it only while the other does. A row of the collection matrix therefore estimates
+  /// p(chi | N) times the acceptance, and the walk over chi is flattened by the Wang-Landau factors of the two
+  /// lambda histograms, at a single bin as well (there they are the two weights of chi). The physical p(chi | N)
+  /// carries the ratio of the box volumes, which the flattened one loses: ln Pi(N) came out without it.
+  [[nodiscard]] bool serialGibbsCFCMCFitsTMMC(std::size_t componentId) const { return !tmmcTracks(componentId); }
   std::size_t randomMoleculeOfComponent(RandomNumber& random, std::size_t selectedComponent);
   std::size_t randomIntegerMoleculeOfComponent(RandomNumber& random, std::size_t selectedComponent);
 
@@ -454,6 +984,134 @@ export struct System
   std::span<const Atom> spanOfFlexibleAtoms() const;
   std::span<const Atom> spanOfMoleculeAtoms() const;
   std::span<Atom> spanOfMoleculeAtoms();
+
+  /**
+   * \brief The CBMC growth context of this system: its environment (force field, box, framework,
+   * grids, all molecule atoms as background, beta) with the cut-offs of 'mode'.
+   *
+   * The default 'Growth' mode makes the dual cut-off decision (inner cut-off when the force field
+   * enables the scheme, full cut-offs otherwise); the CBMC entry points correct their results to the
+   * full cut-offs themselves whenever the context grew at the inner cut-off. The inter-molecular
+   * background is queried through 'cellList()' (built on demand) and the framework through
+   * 'frameworkCellList()'.
+   */
+  CBMC::GrowContext makeGrowContext(CBMC::CutOffMode mode = CBMC::CutOffMode::Growth) const;
+
+  /**
+   * \brief The CBMC growth context of this system grown against 'background' instead of its own
+   * molecule atoms (e.g. the molecule atoms with a pair removed, or with already grown group
+   * members appended).
+   *
+   * Equivalent to 'makeGrowContext(mode).withMoleculeAtoms(background)' but does not touch
+   * 'cellList()': the molecule cell list describes 'spanOfMoleculeAtoms()' only, so a context over
+   * another background falls back to the brute-force loop anyway and building (or rebuilding) the
+   * list for it would be wasted work. The framework cell list is kept since the framework is the same.
+   */
+  CBMC::GrowContext makeGrowContext(std::span<const Atom> background,
+                                    CBMC::CutOffMode mode = CBMC::CutOffMode::Growth) const;
+
+  /**
+   * \brief Persistent cell list over 'spanOfMoleculeAtoms()' for the Monte Carlo energy differences.
+   *
+   * A cache, hence mutable and not archived: 'cellList()' returns it current (rebuilt when the atom
+   * array, box or cut-off changed, or after 'invalidateCellList'). Accepted single-molecule moves apply
+   * their new positions with 'cellListAtomsMoved'; moves that change positions in any other way are
+   * followed by 'invalidateCellList' (see 'MC_Moves::maintainsCellList'), as are molecule insertions
+   * and deletions ('updateMoleculeAtomInformation'). The list is disabled (and the queries use their
+   * brute-force loops) when the box holds fewer than four cells of the cut-off in every direction.
+   */
+  mutable MCCellList moleculeCellList;
+  [[nodiscard]] const MCCellList &cellList() const;
+  /// The cell list rebuilt from the current positions (for full recomputations that must not trust the
+  /// incremental maintenance); O(N).
+  [[nodiscard]] const MCCellList &rebuiltCellList() const;
+  [[nodiscard]] double cellListCutOff() const;
+  void invalidateCellList() const { moleculeCellList.invalidate(); }
+  /// 'movedAtoms' must be a sub-span of 'spanOfMoleculeAtoms()' whose positions were just updated.
+  void cellListAtomsMoved(std::span<const Atom> movedAtoms) const;
+  /// Rebuilds a reference list and compares it with the maintained one (consistency check).
+  [[nodiscard]] bool verifyCellList() const;
+
+  /**
+   * \brief Cell list over 'spanOfFrameworkAtoms()' for the framework-molecule energies of trial positions
+   * (the Monte Carlo moves and the CBMC grows without interpolation grids).
+   *
+   * A cache like 'moleculeCellList': 'frameworkCellList()' returns it current for the framework atoms, the
+   * box and the framework cut-off ('frameworkCellListCutOff'). The framework atoms never move in a Monte Carlo
+   * simulation with a rigid framework, so the list is built once (and again after a box change); for a
+   * framework with mobile atoms it is kept disabled (the queries then gather by a pass over the framework
+   * atoms, which reads the current positions).
+   */
+  mutable MCCellList frameworkMCCellList;
+  [[nodiscard]] const MCCellList& frameworkCellList() const;
+  [[nodiscard]] double frameworkCellListCutOff() const;
+  void invalidateFrameworkCellList() const { frameworkMCCellList.invalidate(); }
+
+  /**
+   * \brief Solute tempering (replica exchange with solute scaling, REST2).
+   *
+   * The Hamiltonian of one component (the 'solute') is scaled: its intramolecular energy and the
+   * pair interactions among its atoms by lambda, its interactions with everything else by
+   * sqrt(lambda), realized through the pair parameters of its pseudo-atom types, which therefore
+   * must not be shared with any other component or the framework, and its partial charges (scaled
+   * by sqrt(lambda)). lambda = T / T_effective: the solute samples as if at a higher temperature
+   * while the solvent stays at the system temperature, and the exchange acceptance between replicas
+   * depends on the solute-involving energies only (see MC_Moves::ParallelTemperingLogAcceptance).
+   */
+  std::optional<std::size_t> soluteTemperingComponent{};
+  double soluteTemperingLambda{1.0};
+
+  /// The pseudo-atom types used by 'componentId' (one flag per pseudo-atom of the force field).
+  [[nodiscard]] std::vector<bool> pseudoAtomTypesOfComponent(std::size_t componentId) const;
+
+  /**
+   * \brief Scales the Hamiltonian of 'componentId' by 'lambda' (see 'soluteTemperingComponent').
+   *
+   * Applies the scaling to the force field, the component definition and the charges of the present
+   * molecules, and recomputes the derived state (Ewald structure factors, running energies). Throws
+   * when the component shares a pseudo-atom type with another component or the framework. Cumulative:
+   * the stored lambda is multiplied, so this is normally called once on a freshly constructed system.
+   */
+  void scaleSoluteHamiltonian(std::size_t componentId, double lambda);
+
+  /// Multiplies the partial charges of the solute molecules present in the system by 'factor' and
+  /// updates the per-component net charges (used after a configuration exchange between replicas
+  /// with different lambda: the atoms travel, the Hamiltonian stays).
+  void rescaleSoluteCharges(double factor);
+
+  /**
+   * \brief Takes over the interpolation grids of 'reference' (a replica of the same system), scaled to the
+   * Hamiltonian of this system.
+   *
+   * The replicas of a parallel-tempering run share the framework and external-field grids, which are computed
+   * once. The framework Van der Waals grid of a pseudo-atom type tabulates the framework interaction with the
+   * force field it was built with; under solute tempering the solute's framework interaction is scaled by
+   * sqrt(lambda), so the solute-type grids of a replica with a different lambda are the reference grids times
+   * sqrt(lambda / lambda_reference). The Coulomb grid is per unit charge and the solute charges carry their own
+   * scaling, so it is shared as is. The running energies are not recomputed.
+   */
+  void copyInterpolationGridsFrom(const System& reference);
+
+  /**
+   * \brief Recomputes everything derived from the configuration after the atoms/molecules were
+   * replaced wholesale (configuration exchange between replicas, restart): Ewald parameters and
+   * structure factors, running energies, loadings, per-molecule bookkeeping, pseudo-atom and
+   * tail-correction counts, net charge.
+   */
+  void rebuildConfigurationDerivedState();
+
+  /**
+   * \brief The growth context of an isolated molecule: no framework, no interpolation grids, no
+   * external field, and no background molecules, evaluated at the full cut-offs and always grown with
+   * configurational bias.
+   *
+   * For the ideal-gas grows (the conformation reservoirs and the recoil-growth reference
+   * conformations): the external energies are identically zero, only the intramolecular terms act.
+   * Configurational bias is forced because these conformations seed recoil growth's own reference
+   * and Widom sampling, which must not depend on the production chain scheme.
+   */
+  CBMC::GrowContext makeIdealGasGrowContext() const;
+
   std::span<const AtomDynamics> spanOfFrameworkDynamics() const;
   std::span<AtomDynamics> spanOfFrameworkDynamics();
   std::span<const AtomDynamics> spanOfMoleculeDynamics() const;
@@ -465,6 +1123,14 @@ export struct System
   void initializeFrameworkGroupData();
   std::span<GroupState> spanOfGroupData();
   std::span<const GroupState> spanOfGroupData() const;
+  /// The index in 'groupData' of the first rigid-fragment state of molecule 'moleculeId' of component 'componentId'.
+  std::size_t groupDataOffsetOfMolecule(std::size_t componentId, std::size_t moleculeId) const;
+  /// Keeps 'groupData' (when in use) aligned with the molecules as they are inserted, deleted, moved and exchanged:
+  /// the rigid-fragment states of an inserted molecule are derived from its atoms (as 'initializeGroupData' derives
+  /// a fresh state), those of a deleted one are removed. A misaligned 'groupData' was read past its end by the kinetic
+  /// energies, and grafted the momenta of one molecule onto another.
+  void groupDataMoleculeInserted(std::size_t selectedComponent, std::size_t moleculeIndex);
+  void groupDataMoleculeDeleted(std::size_t selectedComponent, std::size_t moleculeIndex);
   std::span<GroupState> spanOfFrameworkGroupData();
   std::span<const GroupState> spanOfFrameworkGroupData() const;
   std::span<double> spanOfMoleculeElectrostaticPotential();
@@ -477,6 +1143,37 @@ export struct System
   std::span<double3> spanElectricFieldOld(std::size_t selectedComponent, std::size_t selectedMolecule);
   const std::span<const double3> spanElectricFieldOld(std::size_t selectedComponent,
                                                       std::size_t selectedMolecule) const;
+
+  /// Why a thermobarostat cannot deform the cell of this system (nullopt when it can): a lab-frozen framework keeps
+  /// its atoms in place while its periodic images move with the cell, and the framework interpolation grids tabulate
+  /// the framework of the initial cell.
+  std::optional<std::string> thermobarostatUnsupportedReason() const
+  {
+    if (!thermobarostat.has_value() || !framework.has_value()) return std::nullopt;
+    if (framework->rigid && !framework->isMixed())
+      return "a barostat with a rigid framework (its atoms do not follow the cell); make the framework flexible";
+    if (!forceField.settings.gridPseudoAtomIndices.empty())
+      return "a barostat with framework interpolation grids (tabulated for the initial cell); switch off "
+             "'UseInterpolationGrids'";
+    return std::nullopt;
+  }
+
+  /// The points the ideal-gas pressure counts: the integer molecules and the mobile framework points (each flexible
+  /// framework atom, and each rigid framework group as one), whose virial the excess pressure tensor holds as well.
+  std::size_t numberOfIdealGasPressurePoints() const
+  {
+    std::size_t points =
+        std::accumulate(numberOfIntegerMoleculesPerComponent.begin(), numberOfIntegerMoleculesPerComponent.end(), 0uz);
+    if (framework.has_value() && framework->hasMobileAtoms())
+    {
+      for (std::size_t i = 0; i < numberOfFrameworkAtoms; ++i)
+      {
+        if (framework->isFlexibleAtom(i)) ++points;
+      }
+      points += framework->numberOfRigidGroups();
+    }
+    return points;
+  }
 
   std::size_t numberOfMolecules() const
   {
@@ -496,24 +1193,116 @@ export struct System
   // product of the individual lambda weights (each weight() already equals exp(-W_i)). This
   // reduces to a single term when only one fractional molecule is present; inactive lambda
   // coordinates contribute exp(0) = 1 and drop out of the product.
+  // The ion-pair and group CFCMC lambda coordinates live on the driving component of the pair/group
+  // (see componentDrivesPairSwapLambda / componentDrivesGroupSwapLambda) and are included under the
+  // same gating as in sampleProperties(), so that every biased coordinate is unbiased exactly once.
   // Improving the accuracy of computing chemical potentials in CFCMC simulations
   // A. Rahbari, R. Hens, D. Dubbeldam, and T.J.H Vlugt
   // Mol. Phys.  117(23-24), 3493-3508, 2019
   double weight() const
   {
-    double w = std::transform_reduce(
-        components.begin(), components.end(), 1.0, [](const double& acc, const double& b) { return acc * b; },
-        [](const Component& component) { return component.lambdaGC.weight() * component.lambdaGibbs.weight(); });
+    double w = 1.0;
+    for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+    {
+      const Component& component = components[componentId];
+      if (!component.hasFractionalMolecule)
+      {
+        continue;
+      }
+
+      // the GC lambda bias is the active box's: the inactive box of a serial Gibbs swap holds a switched-off
+      // placeholder and is not reweighted by it
+      // (and only of a component that has a GC lambda coordinate at all, see usesGCLambda)
+      // (nor on an (N, lambda) chain, where the moves leave the bias of the GC histogram out, see
+      // tmmcOwnsGCLambda)
+      w *= (gcFractionalMoleculeIsActive(componentId) && usesGCLambda(componentId) && !tmmcOwnsGCLambda(componentId)
+                ? component.lambdaGC.weight()
+                : 1.0) *
+           // (of a component that has the conventional Gibbs CFCMC move only: the histogram of another holds no
+           // molecule)
+           (component.usesGibbsConventionalCFCMC() ? component.lambdaGibbs.weight() : 1.0);
+
+      if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCFCMC))
+      {
+        w *= component.lambdaPairSwap.weight();
+      }
+      if (componentDrivesPairSwapLambda(componentId, Move::Types::PairSwapCBCFCMC))
+      {
+        w *= component.lambdaPairSwapCB.weight();
+      }
+      if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCFCMC))
+      {
+        w *= component.lambdaGroupSwap.weight();
+      }
+      if (componentDrivesGroupSwapLambda(componentId, Move::Types::GroupSwapCBCFCMC))
+      {
+        w *= component.lambdaGroupSwapCB.weight();
+      }
+    }
 
     if (usesReactionConventionalCFCMC())
     {
       for (const Reaction& reaction : reactions.list)
       {
+        // (a reaction of the ReactionCBMC move among them has no fractional molecules and no lambda)
+        if (!reaction.isSerialRxCFC() && !reaction.isParallelRxCFC()) continue;
         w *= activeReactionLambdaHistogram(reaction).weight();
       }
     }
 
     return w;
+  }
+
+  /// Wang-Landau updates the GC lambda bias only while this box holds a real fractional molecule.
+  /// `containsTheFractionalMolecule` alone is not enough: it is true for every component of a box outside a
+  /// serial Gibbs swap, including conventional GCMC that has no lambda coordinate.
+  /// 'hasFractionalMolecule' is not enough either: it is also set for a component whose only fractional molecule
+  /// is that of a conventional Gibbs, a pair or a group CFCMC move (the partner and the satellites included).
+  /// Such a component never leaves bin 0 of its GC histogram, which was lowered there on every step, some twenty
+  /// times deeper than the histogram the move really walks.
+  bool lambdaWangLandauIsActive(std::size_t componentId) const
+  {
+    return gcFractionalMoleculeIsActive(componentId) && usesGCLambda(componentId);
+  }
+  /// Whether the fractional molecule of 'componentId' on the GC lambda coordinate is active in this box.
+  /// 'containsTheFractionalMolecule' belongs to the serial Gibbs CFCMC swaps: the fractional molecule of a
+  /// component that uses them is active in one box at a time and switched off in the other, each component on
+  /// its own. The fractional molecule of a box-local move (SwapCFCMC, SwapCBCFCMC, their Widom moves, a pinned GC
+  /// lambda) of another component in the same boxes never leaves its box and is never switched off: read through
+  /// the flag of the box, its Wang-Landau bias, lambda histogram, dU/dlambda and its factor in System::weight()
+  /// were dropped whenever the Gibbs fractional molecule of the other component was in the other box.
+  bool gcFractionalMoleculeIsActive(std::size_t componentId) const
+  {
+    if (componentId < numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC.size() &&
+        numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId] > 0uz)
+    {
+      return containsTheFractionalMolecule(componentId);
+    }
+    return true;
+  }
+  /// Whether 'componentId' has a fractional molecule on the GC lambda coordinate (the histogram 'lambdaGC'):
+  /// that of SwapCFCMC, SwapCBCFCMC, their Widom moves, a pinned GC lambda, or the serial Gibbs CFCMC swaps.
+  bool usesGCLambda(std::size_t componentId) const
+  {
+    return componentId < components.size() &&
+           (numberOfGCFractionalMoleculesPerComponent_CFCMC[componentId] > 0uz ||
+            numberOfPairGCFractionalMoleculesPerComponent_CFCMC[componentId] > 0uz ||
+            numberOfGibbsSwapFractionalMoleculesPerComponent_CFCMC[componentId] > 0uz);
+  }
+
+  /// Refuses polarization with a framework that has mobile (flexible or rigid-group) atoms. The input reader refuses
+  /// this combination; a system put together in code reaches a driver without that check. The polarization field of
+  /// the framework is taken from the structure factor of its lab-fixed atoms: the charges of mobile framework atoms
+  /// are missing from the Monte Carlo field differences, and the energies drift.
+  void refusePolarizationWithMobileFramework(std::string_view driver) const
+  {
+    if (forceField.computePolarization && framework.has_value() && framework->hasMobileAtoms())
+    {
+      throw std::runtime_error(std::format(
+          "{} with 'ComputePolarization' is not supported with a flexible or mixed framework (its mobile atoms are "
+          "not part of the framework field)\n",
+          driver));
+    }
   }
 
   void removeRedundantMoves();
@@ -539,8 +1328,11 @@ export struct System
   [[nodiscard]] bool usesSerialReactionCFCMC() const noexcept;
   [[nodiscard]] bool usesParallelReactionCFCMC() const noexcept;
   [[nodiscard]] bool usesGibbsConventionalCFCMC() const noexcept;
-  void initializeGibbsConventionalFractionalMolecules() noexcept;
-  void initializeFixedLambdaFractionalMolecules() noexcept;
+  /// Whether a component moves by the serial Gibbs swap (GibbsSwapCFCMC or GibbsSwapCBCFCMC): one active
+  /// fractional molecule travels between the boxes, the other box holds a switched-off placeholder.
+  [[nodiscard]] bool usesGibbsSwapCFCMC() const noexcept;
+  void initializeGibbsConventionalFractionalMolecules(bool complementaryBox = false) noexcept;
+  void initializeFixedLambdaFractionalMolecules();
   void initializeGibbsSwapFractionalMoleculeGroupIds() noexcept;
   [[nodiscard]] bool hasReactionFractionalMolecules() const noexcept;
   [[nodiscard]] PropertyLambdaProbabilityHistogram& activeReactionLambdaHistogram(Reaction& reaction) noexcept;
@@ -552,11 +1344,22 @@ export struct System
   void reactionLambdaFinalize() noexcept;
   [[nodiscard]] bool componentDrivesPairSwapLambda(std::size_t componentId, Move::Types move) const noexcept;
   [[nodiscard]] bool componentDrivesGroupSwapLambda(std::size_t componentId, Move::Types move) const noexcept;
-  /// The component whose group-swap lambda histogram drives the group fractional slots of
-  /// 'componentId' for the given group CFCMC move (the driver itself or a component listing
-  /// 'componentId' among its GroupComponents). Returns std::nullopt when there is none.
+  /// The component whose group-swap lambda histogram drives the first group fractional sub-slot of
+  /// 'componentId' for the given group CFCMC move (the driver itself or the first component listing
+  /// 'componentId' among its GroupComponents). Returns std::nullopt when there is none. A component may
+  /// belong to several groups (a counter-ion shared by two salts): its group sub-slots are laid out
+  /// driver by driver in component order, each driver's central slot first and then one per occurrence
+  /// among that driver's satellites; see groupSwapFractionalSubSlotRange and groupSwapLambdaDriverOfSubSlot.
   [[nodiscard]] std::optional<std::size_t> groupSwapLambdaDriver(std::size_t componentId,
                                                                  Move::Types move) const noexcept;
+  /// The group fractional sub-slots of 'componentId' that belong to the group of 'driverComponentId' for
+  /// the given group CFCMC move: {first sub-slot, count} (count 0 when the component is not in that group).
+  [[nodiscard]] std::pair<std::size_t, std::size_t> groupSwapFractionalSubSlotRange(std::size_t componentId,
+                                                                                    std::size_t driverComponentId,
+                                                                                    Move::Types move) const noexcept;
+  /// The driver whose group owns the group fractional sub-slot 'subIndex' of 'componentId'.
+  [[nodiscard]] std::optional<std::size_t> groupSwapLambdaDriverOfSubSlot(std::size_t componentId, std::size_t subIndex,
+                                                                          Move::Types move) const noexcept;
   void assignDUdlambdaGroups();
   [[nodiscard]] std::uint8_t fractionalSlotDUdlambdaGroupId(std::size_t componentId,
                                                             std::size_t slotIndex) const noexcept;
@@ -568,12 +1371,31 @@ export struct System
   void pairSwapLambdaWriteBiasingFiles(std::size_t systemId);
   [[nodiscard]] double reactionLambdaMinBias() const noexcept;
   void reactionLambdaNormalize(double minBias) noexcept;
+  /// Shifts every lambda bias of this system (GC, pair and group swaps, reactions) so that its smallest value
+  /// is zero, each histogram by its own minimum: a shift common to all of them would underflow the weight of
+  /// a shallow histogram next to a deep one. The histograms of one serial Rx/CFC reaction share a shift, the
+  /// side-switch acceptance comparing the two. For the drivers whose systems do not exchange lambda biases.
+  void normalizeLambdaBiasFactors() noexcept;
+  /// The same for the systems of one simulation. The GC histograms of a component that the serial Gibbs CFCMC
+  /// swaps move between the boxes share one shift: the box switch compares the bias of the two boxes at the same
+  /// bin. One shift for every histogram of every system, as was applied, left a shallow histogram hundreds
+  /// above a deep one (a conventional Gibbs or pair histogram next to a GC one, a co-adsorbate with its own
+  /// lambda), and its weight exp(-bias) at zero for the whole production run.
+  static void normalizeLambdaBiasFactors(std::span<System> systems) noexcept;
+  void reactionLambdaWriteBiasingFiles(std::size_t systemId);
   void reactionLambdaSampleProductionHistograms(std::size_t blockIndex, double weight) noexcept;
   void rescaleMolarFractions();
   void computeComponentFluidProperties();
   void computeNumberOfPseudoAtoms();
-  /// Rebuilds effectiveNumberOfPseudoAtomsVDW and fractionalPseudoAtomCountsPerGroup from the current molecule atoms.
+  /// Rebuilds the scaling-dependent aggregates from the current molecule atoms: effectiveNumberOfPseudoAtomsVDW and
+  /// fractionalPseudoAtomCountsPerGroup (tail corrections) and the Coulomb-scaled net charges (Ewald net-charge
+  /// correction, see 'computeNetCharge'). Called after every accepted change of the atom scaling.
   void computeTailCorrectionCounts();
+  /// Rebuilds netChargeAdsorbates, netChargePerComponent and netCharge as the Coulomb-scaled charge of the current
+  /// molecule atoms plus the framework charge.
+  void computeNetCharge();
+  /// Coulomb-scaled charge sum(scalingCoulomb * charge) of a set of atoms.
+  [[nodiscard]] static double scaledNetCharge(std::span<const Atom> atoms);
   /// Incrementally adds a single atom's contribution to the aggregated tail-correction counts.
   void addAtomToTailCorrectionCounts(const Atom& atom);
   /// Incrementally removes a single atom's contribution from the aggregated tail-correction counts.
@@ -585,13 +1407,55 @@ export struct System
   std::string writePreInitializationStatusReport(std::size_t currentCycle, std::size_t numberOfProductionCycles) const;
   std::string writeInitializationStatusReport(std::size_t currentCycle, std::size_t numberOfProductionCycles) const;
   std::string writeEquilibrationStatusReportMC(std::size_t currentCycle, std::size_t numberOfProductionCycles) const;
+  /// One line describing the Monte Carlo cell list (grid, neighbourhood size, rebuild count), or that it is disabled.
+  std::string writeCellListStatus() const;
   std::string writeEquilibrationStatusReportMD(std::size_t currentCycle, std::size_t numberOfProductionCycles) const;
-  std::string writeProductionStatusReportMC(const std::string& statusLine) const;
+  /// Production status report; 'progress' = (current cycle, number of cycles) enables the rate/ETA line.
+  std::string writeProductionStatusReportMC(
+      const std::string& statusLine, std::optional<std::pair<std::size_t, std::size_t>> progress = std::nullopt) const;
   std::string writeProductionStatusReportMD(std::size_t currentCycle, std::size_t numberOfProductionCycles) const;
+  /// Writes the files of the properties sampled by the Monte Carlo drivers (radial distribution functions, density
+  /// grid, energy and number-of-molecules histograms, molecule properties, end-to-end ACF, shape and backbone).
+  void writeSampledPropertiesMC(std::size_t systemId, std::size_t currentCycle);
+  /// Writes the time-evolution properties (number of molecules, volume, conserved energy) at 'absoluteCurrentCycle';
+  /// 'lastWrite' (with the number of cycles completed) writes every collected sample.
+  void writePropertiesEvolution(std::size_t systemId, std::size_t absoluteCurrentCycle, bool lastWrite = false);
   std::string writeMBXStatus() const;
+  void configureEnergyTermsLog(std::string filePath, bool append);
+  void flushEnergyTermsLog() const;
+  void writeAcceptedEnergyLog(std::string_view moveType, std::size_t componentId, const RunningEnergy& totalEnergy,
+                              std::span<const double> mbxTerms, double energyDifference,
+                              double acceptanceProbability) const;
+
+  /**
+   * Write one completed, non-mutating Widom trial to the dedicated Widom CSV.
+   * The live loading remains N; trialTotalEnergy describes only the hypothetical N+1 state.
+   */
+  void writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& trialTotalEnergy,
+                           std::span<const double> mbxTerms, double insertionEnergy, double widomWeight) const;
+
   std::string writeSystemStatus() const;
   std::string writeComponentStatus() const;
   std::string writeMCMoveStatistics() const;
+
+  /// Whether the periodic status reports include the compact move-statistics table ('PrintMoveStatistics').
+  bool printMoveStatistics{true};
+
+  /// Cycle and wall-clock time of the previous periodic status report (for the rate/ETA line).
+  mutable std::optional<std::pair<std::size_t, std::chrono::steady_clock::time_point>> previousStatusReport;
+
+  /**
+   * \brief Compact move-statistics table for the periodic status reports.
+   *
+   * One line per Monte Carlo move (per component and for the system moves) with the attempts and
+   * acceptance since the previous report and cumulative, the current maximum change, and the share of
+   * the move CPU time. Moves with at least 1000 attempts and no acceptance are flagged. Marks the
+   * statistics as reported (start of the next window). Empty when there are no moves.
+   */
+  std::string writeMoveStatisticsSummary() const;
+
+  /// Elapsed time since the previous report, cycle rate, and estimated time to the end of the stage.
+  std::string writeProgressLine(std::size_t currentCycle, std::size_t numberOfCycles) const;
 
   nlohmann::json jsonSystemStatus() const;
   nlohmann::json jsonComponentStatus() const;
@@ -613,7 +1477,105 @@ export struct System
   void deleteMolecule(std::size_t selectedComponent, std::size_t selectedMolecule, const std::span<Atom> atoms);
   void deleteFractionalMolecule(std::size_t selectedComponent, std::size_t selectedMolecule,
                                 const std::span<Atom> atoms);
-  void updateMoleculeAtomInformation();
+
+  /**
+   * \brief Exchanges two molecules of one component, slot for slot.
+   *
+   * The atoms with their dynamics and stored electric field, and the molecule record, change places; what
+   * names a slot stays behind: the molecule id of the atoms and the atom index of the record. The cross-link
+   * sites follow their molecules. The counts, the charges and the tail-correction bookkeeping are unchanged by
+   * construction. The cell list is kept current.
+   */
+  void swapMolecules(std::size_t selectedComponent, std::size_t moleculeA, std::size_t moleculeB);
+
+  /**
+   * \brief Makes fractional molecule 'moleculeIndex' of the component a whole molecule in place: it moves to the
+   * end of the component with its atoms, dynamics, field, tags and record (the molecules after it shift down by
+   * one), and leaves the fractional count for the integer count.
+   *
+   * The scaling of its atoms is the caller's, and so are the net charge and the tail-correction counts that depend
+   * on it ('computeTailCorrectionCounts'). The cell list is invalidated.
+   */
+  void makeFractionalMoleculeWhole(std::size_t selectedComponent, std::size_t moleculeIndex);
+
+  /**
+   * \brief Makes whole molecule 'moleculeIndex' of the component the fractional molecule of slot 'slotIndex' in
+   * place: it moves to the slot with its atoms, dynamics, field, tags and record (the molecules from the slot up
+   * to its old position shift up by one), and leaves the integer count for the fractional count. The molecule must
+   * not carry cross-links. The scaling and the counts are the caller's, as in 'makeFractionalMoleculeWhole'.
+   */
+  void makeWholeMoleculeFractional(std::size_t selectedComponent, std::size_t moleculeIndex, std::size_t slotIndex);
+
+  /// Moves molecule 'moleculeIndex' of the component to 'newIndex' of the component, the molecules in between
+  /// shifting by one; the atoms with their dynamics, field and tags, the record and the cross-link sites follow.
+  void moveMolecule(std::size_t selectedComponent, std::size_t moleculeIndex, std::size_t newIndex);
+
+  /**
+   * \brief The exchange of 'swapMolecules' between a molecule of this system and one of 'other', of the same
+   * component index in both (the boxes of a Gibbs ensemble).
+   *
+   * The cell list of each system is refreshed for its slot; a caller that goes on editing the exchanged atoms (a
+   * slot records the group id and scaling of its atom) applies the span again with 'cellListAtomsMoved'. Calling
+   * it a second time with the same arguments undoes the exchange. A molecule carrying a cross-link can not change
+   * system (the moves guarantee that): the call throws.
+   */
+  void exchangeMolecule(System& other, std::size_t selectedComponent, std::size_t molecule, std::size_t otherMolecule);
+
+  /**
+   * \brief Exchanges the configuration with 'other' (replica exchange).
+   *
+   * Everything that belongs to the positions changes systems: the adsorbate atoms with their dynamics, electric
+   * fields and potentials, the molecule and rigid-group records, the molecule counts, the adsorbate charges and
+   * degrees of freedom, the cross-link topology, the fractional-molecule state with its lambda bins, and the box
+   * when there is no framework. The thermodynamic state, the force field, the learned biases, the move controls
+   * and the statistics stay. The cell lists are invalidated; both systems need 'rebuildConfigurationDerivedState'
+   * afterwards.
+   */
+  void exchangeConfiguration(System& other);
+
+  /**
+   * \brief Swaps the ensemble averages of two systems.
+   *
+   * For an exchange that moves the thermodynamic state between two systems and leaves the configurations where
+   * they are (the lambda exchange of the parallel thermodynamic integration): the averages are those of a state,
+   * so they move with it. Swapped are the block averages (energies, loadings, enthalpies, partial molar
+   * properties, temperatures, pressure, box), the elastic-constant fluctuations, the radial distribution
+   * functions, the density grid, the histograms and the molecule properties. The time series and correlation
+   * functions (mean-squared displacement, autocorrelations, evolutions, movies) describe the trajectory of the
+   * configuration and stay, as do the lambda histograms, which are binned by lambda already. The Widom averages
+   * and the move statistics of every component, and the move statistics of the system, go with the state too.
+   */
+  void swapEnsembleAverages(System& other) noexcept;
+
+  /**
+   * \brief Exchanges what names and accompanies the atoms at two storage indices, leaving the atoms themselves
+   * as they are: the tags (with their inverse entries), the dynamics and the stored electric field.
+   *
+   * For a move that has written exchanged coordinates into two slots, so that the physical atoms changed slots
+   * while the slots kept their chemistry (double bridging: two chains exchange their tails).
+   */
+  void exchangeAtomTags(std::size_t atomA, std::size_t atomB);
+
+  /// Throws when the polymer link table is activated: its group bookkeeping is laid out over the molecules at
+  /// activation, so no molecule may be inserted, deleted, moved or exchanged afterwards ('operation' names the
+  /// attempt). Called by every primitive above that changes the molecule layout.
+  void checkPolymerLayoutIsFixed(std::string_view operation) const;
+
+  /// Hands the lowest free tags, or new ones, to 'count' atoms just inserted at 'offset' of 'atomData'.
+  void insertAtomTags(std::size_t offset, std::size_t count);
+  /// Frees the tags of the 'count' atoms at 'offset' of 'atomData' (before their erase) and erases them.
+  void eraseAtomTags(std::size_t offset, std::size_t count);
+  /// Numbers the atoms afresh in storage order.
+  void resetAtomTags();
+  /// Rebuilds 'atomIndexOfTag' from 'atomTags' (a restart); throws when a tag is the free-tag marker.
+  void rebuildAtomIndexOfTag();
+  /// Throws when the tags are not distinct with 'atomIndexOfTag' their exact inverse.
+  void checkAtomTags() const;
+
+  /// Rewrites the molecule records and the per-atom molecule and component ids after the atom array changed size
+  /// or order. The layout of the components before 'firstComponent' is unchanged by an insertion into or a
+  /// deletion from a later one and is left alone.
+  void updateMoleculeAtomInformation(std::size_t firstComponent = 0);
   void checkMoleculeIds();
 
   std::vector<Atom> randomConfiguration(RandomNumber& random, std::size_t selectedComponent,
@@ -647,9 +1609,12 @@ export struct System
    *
    * \param random A random number generator instance.
    * \param selectedComponent The component to sample an internal conformation for.
+   * \param singleTrialDirection Grow with one trial direction per step (the same distribution, see
+   *        buildConformationReservoirs).
    * \return The sampled, mass-centered internal conformation.
    */
-  std::vector<Atom> equilibratedIdealGasConformation(RandomNumber& random, std::size_t selectedComponent);
+  std::vector<Atom> equilibratedIdealGasConformation(RandomNumber& random, std::size_t selectedComponent,
+                                                     bool singleTrialDirection = false);
 
   /**
    * \brief Fills each flexible/semi-flexible component's ideal-gas conformation reservoir.
@@ -661,13 +1626,59 @@ export struct System
    * (together with the ring conformer-hopping move) samples every ring conformer. The reservoir seeds
    * the internal MC only; it does not enter any Rosenbluth weight. Built once at the system temperature
    * with a fixed local RNG so it does not perturb the simulation's random stream; a temperature change
-   * (e.g. parallel tempering) would require rebuilding it.
+   * (e.g. parallel tempering) would require rebuilding it. Because drivers that change the temperature
+   * call this to rebuild, it first re-prepares the growth plans for the current 'beta'
+   * (prepareGrowthPlans).
    */
   void buildConformationReservoirs();
 
+  /**
+   * \brief Prepares every component's cached CBMC growth plans for the system's current 'beta'
+   * (Component::prepareGrowthPlans): fills the frozen base-coupling constants of the flexible attach
+   * steps. Must run before the first grow, and again after any change of the temperature.
+   */
+  void prepareGrowthPlans();
+
+  /**
+   * \brief Fills each flexible component's recoil-growth openness reference conformations.
+   *
+   * When recoil growth is enabled, draws a few independent ideal-gas conformations per flexible
+   * multi-atom component (via equilibratedIdealGasConformation, forced through the CBMC path) and
+   * stores them in Component::recoilReferenceConformations. The recoil-growth open/closed test measures
+   * every trial direction against the same growth step evaluated in these conformations (per-step
+   * maximum energy), so molecules whose correctly grown chains carry unavoidable intramolecular strain
+   * (crowded united-atom beads) are not rejected as 'closed'. Built once with a fixed local RNG so the
+   * reference is a fixed constant of the run (grow and retrace share it; detailed balance holds).
+   */
+  void buildRecoilReferenceConformations();
+
+  /**
+   * \brief Works out the blocking pockets of the components that asked for them.
+   *
+   * A component with 'BlockingPockets' : 'auto' has its spheres measured from the framework here, for a probe
+   * standing for the molecule, and the request is cleared once they are. This has to happen after the
+   * framework is in place and before a single molecule is put anywhere, which is the whole of the reason it
+   * is done by the system rather than by the reader: the spheres are a property of the framework, and the
+   * framework does not exist while the components are being read.
+   *
+   * \throws std::runtime_error If a component asking for them has no framework or no atoms.
+   */
+  void computeAutomaticBlockingPockets();
+
   bool insideBlockedPockets(const Component& component, std::span<const Atom> molecule_atoms) const;
 
-  void sampleProperties(std::size_t systemId, std::size_t currentBlock, std::size_t currentCycle);
+  /**
+   * \brief Samples the block averages of the thermodynamic properties of the current state.
+   *
+   * \param kineticEnergiesFromRunningEnergies When true the temperatures are formed from the kinetic energies
+   *        stored in 'runningEnergies' (set by the molecular-dynamics step) instead of being recomputed from the
+   *        velocities in 'moleculeData' / the atom dynamics. The GPU-resident integrator keeps the velocities on
+   *        the device and only downloads them when the host needs them (every 'PrintEvery' cycles or for a
+   *        per-step property), so the host velocities are stale in between; the kinetic energies of the step are
+   *        reduced on the device and are current every cycle.
+   */
+  void sampleProperties(std::size_t systemId, std::size_t currentBlock, std::size_t currentCycle,
+                        bool kineticEnergiesFromRunningEnergies = false, bool excessPressureIsCurrent = true);
   void samplePropertiesEvolution(std::size_t absoluteCurrentCycle);
 
   void writeCPUTimeStatistics(std::ostream& stream) const;
@@ -678,24 +1689,6 @@ export struct System
    * virial correction. Does not mutate live AtomDynamics gradients used by MD.
    */
   [[nodiscard]] std::pair<EnergyStatus, double3x3> computeMolecularPressure();
-
-  /**
-   * Write one accepted-move energy record. MBX subterms use the seven-element order
-   * [1B, 2B, 3B, 4B, dispersion, permanent electrostatics, induced electrostatics]
-   * returned by the MBX interaction helpers and are supplied in kcal/mol.
-   */
-  void configureEnergyTermsLog(std::string filePath, bool append);
-  void flushEnergyTermsLog() const;
-  void writeAcceptedEnergyLog(std::string_view moveType, std::size_t componentId, const RunningEnergy& totalEnergy,
-                              std::span<const double> mbxTerms, double energyDifference,
-                              double acceptanceProbability) const;
-
-  /**
-   * Write one completed, non-mutating Widom trial to the dedicated Widom CSV.
-   * The live loading remains N; trialTotalEnergy describes only the hypothetical N+1 state.
-   */
-  void writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& trialTotalEnergy,
-                           std::span<const double> mbxTerms, double insertionEnergy, double widomWeight) const;
 
   /// True when the force-based RDF is enabled and should sample on this cycle.
   [[nodiscard]] bool forceBasedRDFSampleDue(std::size_t currentCycle) const;
@@ -745,6 +1738,16 @@ export struct System
   void setPropertyRDF(const std::optional<PropertyRadialDistributionFunction>& rdf);
   void setPropertyMSD(const std::optional<PropertyMeanSquaredDisplacement>& msd);
   void setPropertyVACF(const std::optional<PropertyVelocityAutoCorrelationFunction>& vacf);
+  void setPropertyRadicalWaitingTimes(const std::optional<PropertyRadicalWaitingTimes>& property);
+
+  /// Creates the intra-molecular analyses requested by the components (their 'moleculePropertiesSettings',
+  /// 'moleculeShapeSettings', 'moleculeBackboneSettings' and 'endToEndACFSettings'): the molecule-properties
+  /// histograms, the shape descriptors, the backbone statistics and the end-to-end autocorrelation function.
+  /// Call once the components, the molecules and the time step are known; throws when a component asks for an
+  /// analysis it cannot support (e.g. the autocorrelation function without end-to-end atoms).
+  /// 'timeAxisInPicoseconds' selects the lag axis of the autocorrelation function: the MD time step for the
+  /// molecular-dynamics drivers, cycles for the Monte Carlo drivers (where 'timeStep' is meaningless).
+  void initializeMoleculeProperties(std::size_t numberOfBlocks, bool timeAxisInPicoseconds);
 
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s);

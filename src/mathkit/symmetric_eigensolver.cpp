@@ -16,6 +16,19 @@ module symmetric_eigensolver;
 
 import std;
 
+namespace
+{
+// Whether a number is finite, read off its bits: the library is compiled with finite mathematics only, under which
+// 'std::isfinite' is true of everything. (Taken by reference and read as bytes, so that the test is not folded
+// away with it.)
+[[maybe_unused]] bool isFiniteNumber(const double& value)
+{
+  std::uint64_t bits{};
+  std::memcpy(&bits, &value, sizeof(bits));
+  return (bits & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
+}
+}  // namespace
+
 SymmetricEigenSystem diagonalizeSymmetric(std::span<const double> matrix, std::size_t size)
 {
   if (matrix.size() != size * size)
@@ -35,12 +48,14 @@ SymmetricEigenSystem diagonalizeSymmetric(std::span<const double> matrix, std::s
                               .eigenvectors = std::vector<double>(size * size)};
   // A symmetric matrix has the same values under row-major/column-major reinterpretation.
   // Copy explicitly while symmetrizing to avoid propagating small assembly asymmetries.
-  for (std::size_t row = 0; row < size; ++row)
+  // LAPACK reads the upper triangle (row <= column) of the column-major array: only that half is filled, column
+  // by column at stride one; the symmetrized value takes both triangles of the input in.
+  for (std::size_t column = 0; column < size; ++column)
   {
-    for (std::size_t column = 0; column < size; ++column)
+    for (std::size_t row = 0; row <= column; ++row)
     {
       const double value = 0.5 * (matrix[row * size + column] + matrix[column * size + row]);
-      if (!std::isfinite(value))
+      if (!isFiniteNumber(value))
       {
         throw std::runtime_error("diagonalizeSymmetric: matrix contains a non-finite value");
       }

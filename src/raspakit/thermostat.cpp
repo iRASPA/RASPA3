@@ -122,19 +122,33 @@ void Thermostat::initialize(RandomNumber &random)
   const std::size_t effectiveTranslationalDegreesOfFreedom =
       translationalDegreesOfFreedom - translationalCenterOfMassConstraint;
 
+  // The chain momenta p_i = Q_i v_i are canonically distributed, exp(-p_i^2 / (2 Q_i k_B T)), so every chain
+  // velocity is Gaussian with variance k_B T / Q_i (independent of the number of particle degrees of freedom).
+  const double kT = Units::KB * temperature;
   for (std::size_t i = 0; i != thermostatChainLength; ++i)
   {
     thermostatVelocityTranslation[i] = effectiveTranslationalDegreesOfFreedom == 0
                                            ? 0.0
-                                           : random.Gaussian() *
-                                                 std::sqrt(static_cast<double>(effectiveTranslationalDegreesOfFreedom) /
-                                                           thermostatMassTranslation[i]);
+                                           : random.Gaussian() * std::sqrt(kT / thermostatMassTranslation[i]);
 
     thermostatVelocityRotation[i] = rotationalDegreesOfFreedom == 0
                                         ? 0.0
-                                        : random.Gaussian() *
-                                              std::sqrt(static_cast<double>(rotationalDegreesOfFreedom) /
-                                                        thermostatMassTranslation[i]);
+                                        : random.Gaussian() * std::sqrt(kT / thermostatMassRotation[i]);
+  }
+
+  // The first (inward) Yoshida-Suzuki sweep of 'NoseHooverNVT' propagates every chain element with the forces
+  // of the preceding sweep; the forces on the elements 1..M-1 follow from the chain velocities drawn above.
+  // (The force on element 0 needs the particle kinetic energy and is set on entry of 'NoseHooverNVT'.)
+  for (std::size_t i = 1; i < thermostatChainLength; ++i)
+  {
+    thermostatForceTranslation[i] =
+        (thermostatMassTranslation[i - 1] * thermostatVelocityTranslation[i - 1] * thermostatVelocityTranslation[i - 1] -
+         thermostatDegreesOfFreedomTranslation[i]) /
+        thermostatMassTranslation[i];
+    thermostatForceRotation[i] =
+        (thermostatMassRotation[i - 1] * thermostatVelocityRotation[i - 1] * thermostatVelocityRotation[i - 1] -
+         thermostatDegreesOfFreedomRotation[i]) /
+        thermostatMassRotation[i];
   }
 }
 
@@ -146,8 +160,11 @@ std::pair<double, double> Thermostat::NoseHooverNVT(double UKineticTranslation, 
   std::size_t nc = numberOfRespaSteps;
   std::size_t nyosh = numberOfYoshidaSuzukiSteps;
 
+  // The chain only acts when there are particle degrees of freedom left after the centre-of-mass constraint
+  // (a single molecule with a constrained centre of mass has none; integrating the chain against g_0 = 0 would
+  // let the chain run away and leak into the conserved quantity).
   double scale_translation = 1.0;
-  if (translationalDegreesOfFreedom > 0)
+  if (translationalDegreesOfFreedom > translationalCenterOfMassConstraint)
   {
     thermostatForceTranslation[0] =
         (2.0 * UKineticTranslation - thermostatDegreesOfFreedomTranslation[0]) / thermostatMassTranslation[0];
@@ -255,7 +272,7 @@ double Thermostat::getEnergy()
 {
   double energy{};
 
-  if (translationalDegreesOfFreedom > 0)
+  if (translationalDegreesOfFreedom > translationalCenterOfMassConstraint)
   {
     energy += 0.5 * thermostatMassTranslation[0] * thermostatVelocityTranslation[0] * thermostatVelocityTranslation[0] +
               static_cast<double>(translationalDegreesOfFreedom - translationalCenterOfMassConstraint) * Units::KB *
@@ -297,6 +314,12 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Thermo
   archive << t.numberOfYoshidaSuzukiSteps;
   archive << t.timeScaleParameterThermostat;
 
+  // version 2: the particle degrees of freedom the chain acts on (NoseHooverNVT and getEnergy are
+  // gated on them; without these a resumed thermostat is silently inactive)
+  archive << t.translationalDegreesOfFreedom;
+  archive << t.rotationalDegreesOfFreedom;
+  archive << t.translationalCenterOfMassConstraint;
+
   archive << t.thermostatForceTranslation;
   archive << t.thermostatVelocityTranslation;
   archive << t.thermostatPositionTranslation;
@@ -323,7 +346,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Thermostat &
   if (versionNumber > t.versionNumber)
   {
     const std::source_location &location = std::source_location::current();
-    throw std::runtime_error(std::format("Invalid version reading 'EquationOfState' at line {} in file {}\n",
+    throw std::runtime_error(std::format("Invalid version reading 'Thermostat' at line {} in file {}\n",
                                          location.line(), location.file_name()));
   }
 
@@ -335,6 +358,10 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Thermostat &
   archive >> t.numberOfRespaSteps;
   archive >> t.numberOfYoshidaSuzukiSteps;
   archive >> t.timeScaleParameterThermostat;
+
+  archive >> t.translationalDegreesOfFreedom;
+  archive >> t.rotationalDegreesOfFreedom;
+  archive >> t.translationalCenterOfMassConstraint;
 
   archive >> t.thermostatForceTranslation;
   archive >> t.thermostatVelocityTranslation;

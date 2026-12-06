@@ -7,9 +7,44 @@ import std;
 import stringutils;
 import archive;
 import randomnumbers;
+import rejection_envelope;
 import double3;
 import double3x3;
 import units;
+
+// Exact rejection sampling of the bond-length density p(r) ~ r^2 exp(-beta u(r)) on [lo, hi] (also used for the
+// Urey-Bradley 1-3 distances):
+// uniform proposals against a grid-estimated envelope (the 10% headroom covers the discretization
+// error of the grid maximum for these smooth one-dimensional densities). The former samplers
+// accepted with r^2 exp(-beta u) directly, which exceeds one for r > 1 or u < 0 and silently
+// truncates -- not a valid rejection scheme for the anharmonic bond types.
+export template <typename EnergyFunction>
+double sampleBondLengthRejection(const Potentials::PotentialTag& tag, RandomNumber& random, double lo, double hi,
+                                 double beta, EnergyFunction energy)
+{
+  // the envelope depends on the potential, the temperature and the interval only: estimated once per thread
+  const double envelope = Potentials::cachedEnvelope(tag, beta, lo, hi,
+                                                     [&]
+                                                     {
+                                                       constexpr std::size_t numberOfGridPoints = 1024;
+                                                       double maximum = 0.0;
+                                                       for (std::size_t i = 0; i != numberOfGridPoints; ++i)
+                                                       {
+                                                         double r = lo + (hi - lo) * (static_cast<double>(i) + 0.5) /
+                                                                             static_cast<double>(numberOfGridPoints);
+                                                         maximum = std::max(maximum, r * r * std::exp(-beta * energy(r)));
+                                                       }
+                                                       return 1.1 * maximum;
+                                                     });
+
+  double bond_length, density;
+  do
+  {
+    bond_length = lo + (hi - lo) * random.uniform();
+    density = bond_length * bond_length * std::exp(-beta * energy(bond_length));
+  } while (random.uniform() > density / envelope);
+  return bond_length;
+}
 
 /**
  * \brief Maximum number of parameters allowed for bond potentials.
@@ -50,7 +85,7 @@ export struct BondPotential
 
   std::array<std::size_t, 2> identifiers;                        ///< Identifiers of the two particles forming the bond.
   BondType type{BondType::None};                                 ///< The type of bond potential.
-  std::array<double, maximumNumberOfBondParameters> parameters;  ///< Parameters associated with the bond potential.
+  std::array<double, maximumNumberOfBondParameters> parameters{};  ///< Parameters associated with the bond potential.
 
   /**
    * \brief Default constructor for BondPotential.
@@ -107,6 +142,27 @@ export struct BondPotential
       {"MM3", BondType::MM3}};
 
   double generateBondLength(RandomNumber &random, double beta) const;
+
+  /**
+   * \brief Multiplies every parameter with units of energy by 'factor'.
+   *
+   * The potential energy is homogeneous of degree one in these parameters, so the energy, its
+   * derivatives and the CBMC sampling of the term are all scaled by the same factor (used by
+   * solute tempering, which scales the intramolecular Hamiltonian of one component).
+   */
+  void scaleEnergy(double factor);
+
+  /**
+   * \brief The log of the normalization of the bond-length density sampled by generateBondLength.
+   *
+   * Returns log Int r^2 exp(-beta u(r)) dr over the support of the sampled density;
+   * delta-distributed types (None, Fixed) contribute the log of their fixed r^2 Jacobian.
+   * Memoized per (type, parameters, beta). Used by CBMC to normalize the base-conformation
+   * sampler density across different growth plans (the reptation move pairs the grow weight of
+   * one chain end's plan against the retrace weight of the other's, so unequal base
+   * normalizations would violate detailed balance).
+   */
+  double logBoltzmannVolumeNormalization(double beta) const;
 
   double calculateEnergy(const double3 &posA, const double3 &posB) const;
 

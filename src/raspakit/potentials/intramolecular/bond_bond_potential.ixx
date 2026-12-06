@@ -39,7 +39,7 @@ export struct BondBondPotential
   std::array<std::size_t, 3> identifiers;  ///< Identifiers of the two particles forming the bond_bond.
   BondBondType type;                       ///< The type of bond_bond potential.
   std::array<double, maximumNumberOfBondBondParameters>
-      parameters;  ///< Parameters associated with the bond_bond potential.
+      parameters{};  ///< Parameters associated with the bond_bond potential.
 
   /**
    * \brief Default constructor for BondBondPotential.
@@ -78,6 +78,15 @@ export struct BondBondPotential
    * A static vector indicating the number of parameters needed for each bond_bond type.
    */
   static inline std::array<std::size_t, 2> numberOfBondBondParameters{3, 3};
+
+  /**
+   * \brief Multiplies every parameter with units of energy by 'factor'.
+   *
+   * The potential energy is homogeneous of degree one in these parameters, so the energy, its
+   * derivatives and the CBMC sampling of the term are all scaled by the same factor (used by
+   * solute tempering, which scales the intramolecular Hamiltonian of one component).
+   */
+  void scaleEnergy(double factor);
 
   /**
    * \brief Mapping of bond_bond type strings to BondBondType enums.

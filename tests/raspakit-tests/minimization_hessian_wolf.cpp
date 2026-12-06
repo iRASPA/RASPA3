@@ -2,6 +2,8 @@
 
 import std;
 
+import ewald_structure_factor;
+
 import double3;
 import double3x3;
 import simd_quatd;
@@ -33,8 +35,8 @@ struct WolfExclusionEnergyEvaluator
   std::vector<std::complex<double>> eik_y;
   std::vector<std::complex<double>> eik_z;
   std::vector<std::complex<double>> eik_xy;
-  std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> fixedFrameworkStoredEik;
-  std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> storedEik;
+  EwaldStructureFactor fixedFrameworkStoredEik;
+  EwaldStructureFactor storedEik;
 
   double operator()(const System& system, const SimulationBox& box)
   {
@@ -317,7 +319,7 @@ TEST(minimization_hessian_wolf, flexible_framework_excluded_pairs_match_finite_d
   auto exclusionEnergy = [&]() -> double
   {
     std::vector<std::complex<double>> ex, ey, ez, exy;
-    std::vector<std::pair<std::complex<double>, std::array<std::complex<double>, 4>>> total, fixed;
+    EwaldStructureFactor total, fixed;
     std::vector<AtomDynamics> mScratch(system.spanOfMoleculeAtoms().size());
     std::vector<AtomDynamics> fScratch(system.spanOfFrameworkAtoms().size());
     const RunningEnergy value = Interactions::computeEwaldFourierGradient(
@@ -379,4 +381,74 @@ TEST(minimization_hessian_wolf, flexible_framework_excluded_pairs_match_finite_d
       }
     }
   }
+  // The isotropic strain blocks (one strain degree of freedom, all positions scaled by exp(epsilon)): the shifted
+  // completion of the excluded framework pairs added its strain gradient but no strain-strain or position-strain
+  // second derivative.
+  const double strainStep = 1e-4;
+  auto strainedEnergy = [&](double epsilon, std::optional<std::pair<std::size_t, double>> shift = std::nullopt)
+  {
+    std::vector<double3> saved(atoms.size());
+    for (std::size_t a = 0; a < atoms.size(); ++a) saved[a] = atoms[a].position;
+    if (shift) perturb(shift->first / 3, shift->first % 3, shift->second);
+    for (Atom& atom : atoms) atom.position = atom.position * std::exp(epsilon);
+    const double energy = exclusionEnergy();
+    for (std::size_t a = 0; a < atoms.size(); ++a) atoms[a].position = saved[a];
+    return energy;
+  };
+  {
+    const double numerical = (strainedEnergy(strainStep) - 2.0 * strainedEnergy(0.0) + strainedEnergy(-strainStep)) /
+                             (strainStep * strainStep);
+    const double value = hessian.strainStrain()[0];
+    EXPECT_NEAR(numerical, value, 1e-3 * std::max({1.0, std::abs(numerical), std::abs(value)})) << "strain-strain";
+  }
+  for (std::size_t i = 0; i < 3 * atoms.size(); ++i)
+  {
+    const double numerical =
+        (strainedEnergy(strainStep, std::pair{i, delta}) - strainedEnergy(-strainStep, std::pair{i, delta}) -
+         strainedEnergy(strainStep, std::pair{i, -delta}) + strainedEnergy(-strainStep, std::pair{i, -delta})) /
+        (4.0 * delta * strainStep);
+    const double value = hessian.positionStrain()[dofOf(i / 3, i % 3)];
+    EXPECT_NEAR(numerical, value, 1e-3 * std::max({1.0, std::abs(numerical), std::abs(value)}))
+        << "position-strain " << i;
+  }
+}
+
+// With polarization the Fourier-and-corrections energy comes from the field routine instead of the energy routine;
+// under a shifted method (Wolf) the two must agree. The field routine left out the self term and the excluded pairs
+// of the mobile framework atoms.
+TEST(minimization_hessian_wolf, field_routine_energy_includes_the_flexible_framework_corrections)
+{
+  ForceField forceField = makeWolfForceField();
+  const SimulationBox box(25.0, 25.0, 25.0);
+  const std::uint16_t typeP = static_cast<std::uint16_t>(*forceField.findPseudoAtom("P"));
+  const std::uint16_t typeN = static_cast<std::uint16_t>(*forceField.findPseudoAtom("N"));
+  std::vector<Atom> frameworkAtoms = {Atom(double3(0.30, 0.40, 0.50), 0.8, 1.0, 0, typeP, 0, 0, 1),
+                                      Atom(double3(0.34, 0.40, 0.50), -0.4, 1.0, 0, typeN, 0, 0, 1),
+                                      Atom(double3(0.39, 0.41, 0.50), -0.4, 1.0, 0, typeN, 0, 0, 1)};
+  Framework framework(forceField, "wolf-flexible-framework", box, 1, frameworkAtoms, frameworkAtoms, int3(1, 1, 1));
+  framework.rigid = false;
+  ConnectivityTable connectivity(3);
+  connectivity[0, 1] = true;
+  connectivity[1, 0] = true;
+  connectivity[1, 2] = true;
+  connectivity[2, 1] = true;
+  framework.connectivityTable = connectivity;
+  Component component(forceField, "ion", 100.0, 1e6, 0.2, {Atom(double3(0.0, 0.0, 0.0), -0.4, 1.0, 0, typeN, 0, 0, 0)},
+                      ConnectivityTable(1), Potentials::IntraMolecularPotentials{}, 5, 21);
+  System system(forceField, box, false, 300.0, 1e4, 1.0, {framework}, {component}, {}, {1}, 5);
+
+  std::vector<std::complex<double>> ex, ey, ez, exy;
+  EwaldStructureFactor stored, fixed;
+  const RunningEnergy energy = Interactions::computeEwaldFourierEnergy(
+      ex, ey, ez, exy, fixed, stored, system.forceField, system.simulationBox, system.components,
+      system.numberOfMoleculesPerComponent, system.spanOfMoleculeAtoms(), system.netChargeFramework, system.framework,
+      system.spanOfFrameworkAtoms());
+  std::vector<double3> field(system.spanOfMoleculeAtoms().size());
+  const RunningEnergy fieldEnergy = Interactions::computeEwaldFourierElectricField(
+      ex, ey, ez, exy, fixed, stored, system.forceField, system.simulationBox, field, system.components,
+      system.numberOfMoleculesPerComponent, system.spanOfMoleculeAtoms(), system.netChargeFramework, system.framework,
+      system.spanOfFrameworkAtoms());
+  ASSERT_NE(energy.ewald_exclusion, 0.0);
+  EXPECT_NEAR(fieldEnergy.ewald_self, energy.ewald_self, 1e-10 * std::abs(energy.ewald_self));
+  EXPECT_NEAR(fieldEnergy.ewald_exclusion, energy.ewald_exclusion, 1e-10 * std::abs(energy.ewald_exclusion));
 }

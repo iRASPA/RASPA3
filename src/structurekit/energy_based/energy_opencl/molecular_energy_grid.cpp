@@ -88,11 +88,18 @@ MolecularEnergyGrid MolecularEnergyGridOpenCL::compute(const PairInteractions &i
   std::vector<double3> directions = orientationSet(numberOfOrientations, probe.headTailSymmetric);
   grid.numberOfOrientations = directions.size();
 
-  std::size_t numberOfVoxels = gridSize.x * gridSize.y * gridSize.z;
+  std::size_t numberOfVoxels = static_cast<std::size_t>(gridSize.x) * gridSize.y * gridSize.z;
+  // the device kernels index the grid with a 32-bit int
+  if (numberOfVoxels > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+  {
+    throw std::runtime_error(
+        std::format("MolecularEnergyGridOpenCL: a grid of {} voxels is more than the device kernels can index ({})\n",
+                    numberOfVoxels, std::numeric_limits<std::int32_t>::max()));
+  }
   grid.freeEnergy.assign(numberOfVoxels, 0.0f);
   grid.minimumEnergy.assign(numberOfVoxels, 0.0f);
 
-  std::vector<double3> fractionalPositions = framework.fractionalPositions;
+  std::vector<double3> fractionalPositions = framework.fractionalPositionsOfAtoms();
   if (fractionalPositions.empty()) return grid;
 
   const std::size_t numberOfAtoms = fractionalPositions.size();
@@ -173,7 +180,7 @@ MolecularEnergyGrid MolecularEnergyGridOpenCL::compute(const PairInteractions &i
   if (err != CL_SUCCESS)
   {
     std::size_t length;
-    char buffer[2048];
+    char buffer[2048] = {};  // a log too long for it is not written at all, and the text read was whatever lay there
     clGetProgramBuildInfo(program, OpenCL::clDeviceId.value(), CL_PROGRAM_BUILD_LOG, sizeof(buffer), buffer, &length);
     throw std::runtime_error(std::format("MolecularEnergyGridOpenCL: OpenCL failed to build program at {} (error: {})\n",
                                          __LINE__, std::string(buffer)));
@@ -360,10 +367,17 @@ std::vector<std::int32_t> MolecularEnergyGridOpenCL::strongestAtoms(const PairIn
     throw std::runtime_error("MolecularEnergyGridOpenCL: the weighting over orientations needs a temperature\n");
   }
 
-  const std::size_t numberOfVoxels = gridSize.x * gridSize.y * gridSize.z;
+  const std::size_t numberOfVoxels = static_cast<std::size_t>(gridSize.x) * gridSize.y * gridSize.z;
+  // the device kernels index the grid with a 32-bit int
+  if (numberOfVoxels > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+  {
+    throw std::runtime_error(
+        std::format("MolecularEnergyGridOpenCL: a grid of {} voxels is more than the device kernels can index ({})\n",
+                    numberOfVoxels, std::numeric_limits<std::int32_t>::max()));
+  }
   std::vector<std::int32_t> labels(numberOfVoxels, -1);
 
-  std::vector<double3> fractionalPositions = framework.fractionalPositions;
+  std::vector<double3> fractionalPositions = framework.fractionalPositionsOfAtoms();
   if (fractionalPositions.empty()) return labels;
 
   const bool useCharges = probe.isCharged() && potential != nullptr && potential->numberOfVoxels() > 0;
@@ -736,6 +750,7 @@ __kernel void MolecularEnergyField(__global const float4 *position,
   for(int o = 0; o < numberOfOrientations; o++)
   {
     float total = 0.0f;
+    int excluded = 0;
 
     for(int site = 0; site < numberOfSites; site++)
     {
@@ -788,16 +803,37 @@ __kernel void MolecularEnergyField(__global const float4 *position,
               // ceiling and contributes nothing to the average either way.
               rr = fmax(rr, 1.0e-6f);
 
-              if(rr < cutOffSquared)
+              // A pair with no strength has no dispersion energy and is left out rather than worked out: the
+              // product is nought before the ratio is squared, and the skip keeps it from ever being
+              // otherwise under a build allowed to reorder products, and saves the work besides.
+              //
+              // A pair pressed into its core is an overlap, and its dispersion is held at the ceiling, so its
+              // Coulomb term goes with it: left in, an opposite charge at a vanishing separation would dig a
+              // hole under the ceiling and the weight of the point would be infinite. A site whose only
+              // hold on this atom is its charge is given the well field's core of one Ångström about the
+              // nucleus instead, and an orientation that puts it inside is excluded as a whole.
+              int overlapping = 0;
+              if(epsilon4 != 0.0f)
               {
-                float ratio = sigma2 / rr;
-                float ratio3 = ratio * ratio * ratio;
-                total += min(epsilon4 * ratio3 * (ratio3 - 1.0f) - shiftForSite[iatom], ceiling);
+                if(rr < cutOffSquared)
+                {
+                  float ratio = sigma2 / rr;
+                  float ratio3 = ratio * ratio * ratio;
+                  float dispersion = epsilon4 * ratio3 * (ratio3 - 1.0f) - shiftForSite[iatom];
+                  overlapping = dispersion >= ceiling;
+                  // and the orientation is excluded with it (see the CPU route)
+                  if(overlapping) excluded = 1;
+                  total += min(dispersion, ceiling);
+                }
+              }
+              else if(useCharges != 0 && charges != 0.0f && rr < 1.0f)
+              {
+                excluded = 1;
               }
 
               // The near half of the electrostatic sum. The dispersion has already walked to this neighbour
               // and worked out how far away it is, so all this costs is the erfc.
-              if(useCharges != 0 && rr < coulombCutOffSquared && charges != 0.0f)
+              if(useCharges != 0 && !overlapping && rr < coulombCutOffSquared && charges != 0.0f)
               {
                 float r = sqrt(rr);
                 total += min(charges * erfc(alpha * r) / r, ceiling);
@@ -808,7 +844,7 @@ __kernel void MolecularEnergyField(__global const float4 *position,
       }
     }
 
-    total = min(total, ceiling);
+    total = excluded ? ceiling : min(total, ceiling);
 
     if(total < least)
     {
@@ -833,8 +869,7 @@ __kernel void MolecularEnergyField(__global const float4 *position,
 }
 )foo";
 
-
-const char *MolecularEnergyGridOpenCL::tessellationKernelSource = R"foo(
+const char* MolecularEnergyGridOpenCL::tessellationKernelSource = R"foo(
 static float smoothPotentialAt(__global const float *smoothPotential, float3 s, int3 gridSize)
 {
   s -= floor(s);
@@ -890,7 +925,8 @@ static float contributionOfAtom(__global const float4 *position,
                                 const float alpha,
                                 const int useCharges,
                                 const float ceiling,
-                                float *closestSquared)
+                                float *closestSquared,
+                                int *excluded)
 {
   float contribution = 0.0f;
   float closest = MAXFLOAT;
@@ -932,14 +968,30 @@ static float contributionOfAtom(__global const float4 *position,
           rr = fmax(rr, 1.0e-6f);
           closest = fmin(closest, rr);
 
-          if(rr < cutOffSquared)
+          // As above: no strength, no dispersion term; an overlapping pair keeps no Coulomb term, and a
+          // site holding this atom by its charge alone, inside the one Ångström core, excludes the orientation.
+          int overlapping = 0;
+          if(epsilon4 != 0.0f)
           {
-            float ratio = sigma2 / rr;
-            float ratio3 = ratio * ratio * ratio;
-            contribution += min(epsilon4 * ratio3 * (ratio3 - 1.0f) - shift, ceiling);
+            if(rr < cutOffSquared)
+            {
+              float ratio = sigma2 / rr;
+              float ratio3 = ratio * ratio * ratio;
+              float dispersion = epsilon4 * ratio3 * (ratio3 - 1.0f) - shift;
+              overlapping = dispersion >= ceiling;
+              if(overlapping) *excluded = 1;
+              contribution += min(dispersion, ceiling);
+            }
+          }
+          else if(useCharges != 0 && charges != 0.0f && rr < 1.0f)
+          {
+            // and keeps no Coulomb term either: the unshielded -1/r at the core made a buried ion the atom that
+            // pulls hardest on every voxel round it (the orientation is excluded, so no energy needs it)
+            *excluded = 1;
+            overlapping = 1;
           }
 
-          if(useCharges != 0 && rr < coulombCutOffSquared && charges != 0.0f)
+          if(useCharges != 0 && !overlapping && rr < coulombCutOffSquared && charges != 0.0f)
           {
             float r = sqrt(rr);
             contribution += min(charges * erfc(alpha * r) / r, ceiling);
@@ -1003,13 +1055,14 @@ __kernel void MolecularOrientationEnergies(__global const float4 *position,
   for(int o = 0; o < numberOfOrientations; o++)
   {
     float total = 0.0f;
+    int excluded = 0;
     for(int iatom = 0; iatom < numberOfAtoms; iatom++)
     {
       float closest;
       total += contributionOfAtom(position, epsilonTimesFour, sigmaSquared, chargeProduct, shiftValue, siteOffset,
                                   centre, o, iatom, cellRow0, cellRow1, cellRow2, widths, numberOfAtoms,
                                   numberOfSites, shells, cutOff, cutOffSquared, coulombCutOffSquared,
-                                  longestCutOffSquared, alpha, useCharges, ceiling, &closest);
+                                  longestCutOffSquared, alpha, useCharges, ceiling, &closest, &excluded);
     }
 
     // The reciprocal half of the electrostatic sum belongs to no one atom, so it takes no part in the label.
@@ -1023,7 +1076,9 @@ __kernel void MolecularOrientationEnergies(__global const float4 *position,
       }
     }
 
-    orientationEnergy[slabVoxel * numberOfOrientations + o] = min(total, ceiling);
+    // in size_t, as the read in MolecularStrongestAtom: a slab of voxels times the orientations exceeds INT_MAX
+    orientationEnergy[(size_t)(slabVoxel) * (size_t)(numberOfOrientations) + (size_t)(o)] =
+        excluded ? ceiling : min(total, ceiling);
   }
 }
 
@@ -1086,6 +1141,7 @@ __kernel void MolecularStrongestAtom(__global const float4 *position,
   float nearestDistanceSquared = MAXFLOAT;
   int pullingAtom = -1;
   int nearestAtom = -1;
+  float netPull = 0.0f;
 
   for(int iatom = 0; iatom < numberOfAtoms; iatom++)
   {
@@ -1095,16 +1151,18 @@ __kernel void MolecularStrongestAtom(__global const float4 *position,
     for(int o = 0; o < numberOfOrientations; o++)
     {
       float closest;
+      int unused = 0;
       float contribution =
           contributionOfAtom(position, epsilonTimesFour, sigmaSquared, chargeProduct, shiftValue, siteOffset,
                              centre, o, iatom, cellRow0, cellRow1, cellRow2, widths, numberOfAtoms, numberOfSites,
                              shells, cutOff, cutOffSquared, coulombCutOffSquared, longestCutOffSquared, alpha,
-                             useCharges, ceiling, &closest);
+                             useCharges, ceiling, &closest, &unused);
 
       pull += (exp(-beta * (energies[o] - least)) / normalisation) * contribution;
       closestOverOrientations = fmin(closestOverOrientations, closest);
     }
 
+    netPull += pull;
     if(pull < strongestPull)
     {
       strongestPull = pull;
@@ -1118,6 +1176,7 @@ __kernel void MolecularStrongestAtom(__global const float4 *position,
   }
 
   int index = (iz * gridSize.y + iy) * gridSize.x + ix;
-  label[index] = (pullingAtom >= 0) ? pullingAtom : nearestAtom;
+  // (a point the framework pushes away on balance is in a wall, and is the nearest atom's)
+  label[index] = (pullingAtom >= 0 && netPull <= 0.0f) ? pullingAtom : nearestAtom;
 }
 )foo";

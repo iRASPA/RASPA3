@@ -7,7 +7,7 @@ import std;
 import atom;
 import randomnumbers;
 import running_energy;
-import cbmc_chain_data;
+import cbmc_results;
 import reaction;
 import system;
 import mc_moves_move_types;
@@ -23,20 +23,26 @@ enum class ReactionMoveKind : std::uint8_t
 
 struct MoleculeGroupGrowData
 {
-  std::vector<ChainGrowData> molecules;
-  double RosenbluthWeight{1.0};
+  std::vector<CBMC::GrowResult> molecules;
+  /// Exact log of the product of the members' Rosenbluth weights; the single stored representation
+  /// (the raw product underflows for long chains, see CBMC::GrowResult).
+  double logRosenbluthWeight{0.0};
   RunningEnergy energies{};
+
+  /// The product of the members' Rosenbluth weights, exp(logRosenbluthWeight); for reporting only.
+  [[nodiscard]] double rosenbluthWeight() const noexcept { return std::exp(logRosenbluthWeight); }
 };
 
 struct MoleculeGroupRetraceData
 {
-  std::vector<ChainRetraceData> molecules;
-  double RosenbluthWeight{1.0};
+  std::vector<CBMC::RetraceResult> molecules;
+  /// Exact log of the product of the members' Rosenbluth weights; the single stored representation.
+  double logRosenbluthWeight{0.0};
   RunningEnergy energies{};
-};
 
-void appendAllReactionFractionalMoleculeExclusions(const System& system,
-                                                   std::vector<std::pair<std::size_t, std::size_t>>& exclude) noexcept;
+  /// The product of the members' Rosenbluth weights, exp(logRosenbluthWeight); for reporting only.
+  [[nodiscard]] double rosenbluthWeight() const noexcept { return std::exp(logRosenbluthWeight); }
+};
 
 [[nodiscard]] std::size_t totalStoichiometry(std::span<const std::size_t> stoichiometry) noexcept;
 
@@ -47,7 +53,7 @@ void appendAllReactionFractionalMoleculeExclusions(const System& system,
 [[nodiscard]] std::optional<MoleculeGroupGrowData> growMoleculeGroupInsertion(
     RandomNumber& random, System& system, std::span<const std::size_t> stoichiometry,
     std::span<const std::pair<std::size_t, std::size_t>> excludeMolecules, double scaling = 1.0,
-    bool isFractional = false, std::uint8_t dUdlambdaGroupId = 0, bool useCBMC = true) noexcept;
+    bool isFractional = false, std::uint8_t dUdlambdaGroupId = 0, bool useCBMC = true);
 
 // Retraces a group of molecules for deletion. To satisfy detailed balance the retrace mirrors the
 // nested environments of the reverse move's sequential growth: molecule k is retraced with the group
@@ -57,10 +63,24 @@ void appendAllReactionFractionalMoleculeExclusions(const System& system,
 // by the corresponding growMoleculeGroupInsertion call of the reverse move.
 [[nodiscard]] std::optional<MoleculeGroupRetraceData> retraceMoleculeGroupDeletion(
     RandomNumber& random, System& system, std::span<const std::pair<std::size_t, std::size_t>> selectedMolecules,
-    std::span<const std::pair<std::size_t, std::size_t>> excludeMolecules = {}, bool useCBMC = true) noexcept;
+    std::span<const std::pair<std::size_t, std::size_t>> excludeMolecules = {}, bool useCBMC = true);
 
 [[nodiscard]] double idealGasRosenbluthWeightProduct(const System& system,
                                                      std::span<const std::size_t> stoichiometry) noexcept;
+
+// Energy change of replacing the molecules 'oldAtoms' by 'newAtoms' (external field, framework, molecule-molecule
+// against the background of the molecules not in 'oldAtoms' or 'excludeFromBackground', the pairs inside each
+// group, and optionally the Ewald Fourier and the tail terms). Empty on an overlap, with the background or
+// inside the new group.
+[[nodiscard]] std::optional<RunningEnergy> computeGroupSwapEnergyDifference(
+    System& system, std::span<const Atom> newAtoms, std::span<const Atom> oldAtoms, bool includeTailCorrections = true,
+    bool includeEwaldCorrections = true, std::span<const Atom> excludeFromBackground = {}) noexcept;
+
+// Tail-correction change (molecule-molecule and framework-molecule) of replacing the molecules 'oldAtoms' by
+// 'newAtoms', pairwise over the present molecules with their scalings (and therefore with the dU/dlambda of the
+// fractional molecules they interact with).
+[[nodiscard]] RunningEnergy computeGroupSwapTailEnergyDifference(System& system, std::span<const Atom> newAtoms,
+                                                                 std::span<const Atom> oldAtoms) noexcept;
 
 void setReactionFractionalScaling(System& system, Reaction& reaction, double lambda) noexcept;
 
@@ -70,11 +90,11 @@ void setReactionFractionalScaling(System& system, Reaction& reaction, double lam
 void deleteSelectedMolecules(System& system,
                              std::span<const std::pair<std::size_t, std::size_t>> selectedMolecules) noexcept;
 
-void insertGrownMolecules(System& system, std::span<const ChainGrowData> growData,
+void insertGrownMolecules(System& system, std::span<const CBMC::GrowResult> growData,
                           std::span<const std::size_t> productStoichiometry) noexcept;
 
 [[nodiscard]] std::optional<RunningEnergy> parallelReactionMove(RandomNumber& random, System& system,
-                                                                Move::Types move, bool useCBMC) noexcept;
+                                                                Move::Types move, bool useCBMC);
 
 enum class SerialMoveKind : std::uint8_t
 {
@@ -90,6 +110,6 @@ void setSerialReactionFractionalScaling(System& system, Reaction& reaction, doub
 // unless 'forcedKind' selects one deterministically (used by the tests).
 [[nodiscard]] std::optional<RunningEnergy> serialReactionMove(
     RandomNumber& random, System& system, Reaction& reaction, Move::Types move, bool useCBMC,
-    std::optional<SerialMoveKind> forcedKind = std::nullopt) noexcept;
+    std::optional<SerialMoveKind> forcedKind = std::nullopt);
 
 }  // namespace MC_Moves::ReactionCommon

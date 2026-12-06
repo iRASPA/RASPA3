@@ -28,14 +28,14 @@ import scaling;
 export struct Atom
 {
   double3 position;               ///< The position of the atom in 3D space.
-  double charge;                  ///< The electric charge of the atom.
+  double charge{0.0};             ///< The electric charge of the atom.
   double scalingVDW{1.0};         ///< Scaling factor for van der Waals interactions.
   double scalingCoulomb{1.0};     ///< Scaling factor for Coulomb interactions.
   std::uint32_t moleculeId{0};    ///< Identifier for the molecule this atom belongs to.
   std::uint16_t type{0};          ///< Pseudo-atom type identifier of the atom.
   std::uint8_t componentId{0};    ///< Component identifier within the system.
-  std::uint8_t groupId : 4;       ///< 1-based dU/dlambda group id (0 = not tracked).
-  std::uint8_t isFractional : 4;  ///< Fractional or not, defaults to false.
+  std::uint8_t groupId : 4 {0};   ///< 1-based dU/dlambda group id (0 = not tracked).
+  std::uint8_t isFractional : 4 {0};  ///< Fractional or not, defaults to false.
 
   /**
    * \brief Default constructor for the Atom struct.
@@ -209,6 +209,15 @@ export struct Atom
     groupId = false;
     isFractional = false;
   }
+
+  /**
+   * \brief Whether the atom is in the integer state (fully coupled, not fractional).
+   *
+   * The framework interpolation grids store the unscaled (lambda = 1) energies, so only atoms in this
+   * state may be read from a grid. A fractional atom at any lambda and a switched-off atom (scaling 0,
+   * not fractional) must be evaluated by pairs so that their scaling is applied.
+   */
+  bool isFullyCoupled() const { return !isFractional && scalingVDW == 1.0 && scalingCoulomb == 1.0; }
 
   // scaling is linear and first switch LJ on in 0-0.5, then the electrostatics from 0.5 to 1.0
   friend Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Atom &atom);

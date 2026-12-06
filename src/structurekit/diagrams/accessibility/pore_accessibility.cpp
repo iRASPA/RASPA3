@@ -21,9 +21,36 @@ std::pair<int, int> binAndImage(int coordinate, int gridExtent)
 
 int3 binOfFractional(const double3& fractional, const int3& gridSize)
 {
-  return int3(std::min(gridSize.x - 1, static_cast<int>(fractional.x * static_cast<double>(gridSize.x))),
-              std::min(gridSize.y - 1, static_cast<int>(fractional.y * static_cast<double>(gridSize.y))),
-              std::min(gridSize.z - 1, static_cast<int>(fractional.z * static_cast<double>(gridSize.z))));
+  // (clamped from below as well: a fractional coordinate that was not wrapped indexed before the first bin)
+  return int3(std::clamp(static_cast<int>(fractional.x * static_cast<double>(gridSize.x)), 0, gridSize.x - 1),
+              std::clamp(static_cast<int>(fractional.y * static_cast<double>(gridSize.y)), 0, gridSize.y - 1),
+              std::clamp(static_cast<int>(fractional.z * static_cast<double>(gridSize.z)), 0, gridSize.z - 1));
+}
+
+// A fractional position split into the cell it is in and the place in that cell, so that the two always add up
+// to it. Taken apart as the floor and as double3::fract, they do not for a coordinate just below zero (from
+// -2^-54, which is where an atom on a face of the cell lands after a round trip through a skewed cell): the floor
+// is -1, and the place 1 - 2^-54 rounds to 1 and is put back to 0 by fract, so that the point was held to be one
+// cell away from where it was wrapped to.
+double3 wrapFractional(const double3& unwrapped, int3& wrap)
+{
+  auto component = [](double value, std::int32_t& cellIndex)
+  {
+    const double floor = std::floor(value);
+    double place = value - floor;
+    cellIndex = static_cast<std::int32_t>(floor);
+    if (place >= 1.0)
+    {
+      place = 0.0;
+      ++cellIndex;
+    }
+    return place;
+  };
+  double3 fractional;
+  fractional.x = component(unwrapped.x, wrap.x);
+  fractional.y = component(unwrapped.y, wrap.y);
+  fractional.z = component(unwrapped.z, wrap.z);
+  return fractional;
 }
 
 PoreAccessibility PoreAccessibility::create(const UnitCell& unitCell,
@@ -43,11 +70,18 @@ PoreAccessibility PoreAccessibility::createFromNetwork(VoronoiNetwork network, M
 {
   PoreAccessibility accessibility;
   const UnitCell unitCell = network.unitCell;
+  // a cell without volume has bins of no width, and the walks over shells of bins, which stop once a shell is
+  // further off than what they look for, would never stop
+  if (!(unitCell.volume > 0.0))
+  {
+    throw std::invalid_argument("PoreAccessibility: the unit cell has no volume");
+  }
   accessibility.unitCell = unitCell;
   accessibility.metric = metric;
   accessibility.probeRadius = probeRadius;
   accessibility.atomRadii = network.atomRadii;
-  accessibility.maximumAtomRadius = *std::max_element(network.atomRadii.begin(), network.atomRadii.end());
+  accessibility.maximumAtomRadius =
+      network.atomRadii.empty() ? 0.0 : *std::max_element(network.atomRadii.begin(), network.atomRadii.end());
   accessibility.network = std::move(network);
 
   // With inflated atoms, any node with positive radius has room for the probe centre, so
@@ -135,10 +169,8 @@ PointClassification PoreAccessibility::classify(const double3& point) const
   // the wrapped point equals that of the original. The translation that wrapping removed is kept, since
   // the frame the answer refers to is the caller's point and not the wrapped one.
   double3 unwrappedFractional = unitCell.inverseCell * point;
-  const int3 wrap(static_cast<int>(std::floor(unwrappedFractional.x)),
-                  static_cast<int>(std::floor(unwrappedFractional.y)),
-                  static_cast<int>(std::floor(unwrappedFractional.z)));
-  double3 fractional = double3::fract(unwrappedFractional);
+  int3 wrap(0, 0, 0);
+  double3 fractional = wrapFractional(unwrappedFractional, wrap);
   double3 wrappedPoint = unitCell.cell * fractional;
   const int3 pointBin = binOfFractional(fractional, gridSize);
 
@@ -153,6 +185,19 @@ PointClassification PoreAccessibility::classify(const double3& point) const
     classification.poreId = channels.nodePoreId[nodeIndex];
     classification.latticeOffset = -nearestLift(wrappedPoint, classification.poreId) - wrap;
   };
+
+  // With no atoms there is no cell for the point to fall in and no atom for it to be inside, and the walk
+  // below, which goes on until it has found an atom and no nearer one can follow, would never return. All
+  // that is left to ask is whether a node's free ball holds the point, and a network of no atoms has no
+  // nodes either unless it was made by hand; failing that there is nothing to decide it with.
+  if (atomPositions.empty())
+  {
+    if (std::optional<std::size_t> holder = containingNode(wrappedPoint); holder.has_value())
+      decideFrom(holder.value());
+    else
+      classification.resample = true;
+    return classification;
+  }
 
   // The cell containing the point is the one nearest in the metric the network's cells are cut by:
   // the power distance |x-x_i|^2 - r_i^2 for a radical diagram, the clearance |x-x_i| - r_i for an
@@ -228,12 +273,21 @@ PointClassification PoreAccessibility::classify(const double3& point) const
 
   // Line-of-sight test against the Voronoi nodes of the nearest atom's cell, for the points no ball
   // holds: those nearer to an atom than any node has room, which is most of a surface-area sweep.
+  //
+  // A node too narrow for the probe carries no pore and is passed over here as it is in the two other
+  // tests. Geometry all but does that already: a vertex beyond the point as seen from the atom is further
+  // from the atom than the point is, so outside that atom, and a vertex of an atom's cell that is outside
+  // its own atom is outside every atom and has room. What geometry does not cover is a node several
+  // vertices were merged into, which has the least room of them and may have none while the cell's own
+  // vertex still has a little. A point in the sliver between was then decided by a node of no pore, and
+  // came back as void that is in no pore at all, which nothing downstream has a place for.
   double3 sampleRay = wrappedPoint - nearestAtomImage;
   double bestDistanceSquared = std::numeric_limits<double>::max();
   bool decided = false;
   std::size_t bestNode = 0;
   for (const auto& [nodeIndex, vertexRelative] : network.atomNodeVectors[nearestAtom])
   {
+    if (channels.nodePoreId[nodeIndex] < 0) continue;
     double3 nodePosition = nearestAtomImage + vertexRelative;
     double3 otherRay = wrappedPoint - nodePosition;
     double distanceSquared = double3::dot(otherRay, otherRay);
@@ -297,6 +351,9 @@ PointClassification PoreAccessibility::classify(const double3& point) const
 
 std::optional<std::size_t> PoreAccessibility::containingNode(const double3& point, bool accessibleOnly) const
 {
+  // No nodes, no ball to hold the point; and a classifier that was never built has no bins to look in.
+  if (network.nodes.empty() || nodeBins.empty()) return std::nullopt;
+
   double3 fractional = double3::fract(unitCell.inverseCell * point);
   double3 wrappedPoint = unitCell.cell * fractional;
   const int3 pointBin = binOfFractional(fractional, gridSize);
@@ -356,18 +413,14 @@ int3 PoreAccessibility::nearestLift(const double3& point, std::int32_t poreId) c
   for (std::size_t nodeIndex : pore.nodeIndices)
   {
     // Where this node sits in the lift the pore is assembled in, and the translation carrying that to the
-    // copy of it nearest the point, which is the minimum image and needs no search.
+    // copy of it nearest the point: the shortest image, which the cell finds, and which in a skewed cell is
+    // not the one nearest in fractions.
     const int3& offset = channels.nodeLatticeOffset[nodeIndex];
     double3 assembled = network.nodes[nodeIndex].position +
                         unitCell.cell * double3(static_cast<double>(offset.x), static_cast<double>(offset.y),
                                                      static_cast<double>(offset.z));
-    double3 fractional = unitCell.inverseCell * (point - assembled);
-    int3 translation(static_cast<int>(std::lround(fractional.x)), static_cast<int>(std::lround(fractional.y)),
-                     static_cast<int>(std::lround(fractional.z)));
-    double3 shift = unitCell.cell * double3(static_cast<double>(translation.x),
-                                                static_cast<double>(translation.y),
-                                                static_cast<double>(translation.z));
-    double distance = (point - (assembled + shift)).length();
+    int3 translation(0, 0, 0);
+    double distance = unitCell.shortestImage(point - assembled, &translation).length();
     if (distance < nearest)
     {
       nearest = distance;
@@ -384,6 +437,10 @@ bool PoreAccessibility::provablyAccessible(const double3& point) const
 
 double PoreAccessibility::clearance(const double3& point) const
 {
+  // Nothing to be near. The walk below stops once it has an atom and no shell left can hold a nearer one,
+  // so with no atom at all it would not stop.
+  if (atomPositions.empty()) return std::numeric_limits<double>::max();
+
   double3 fractional = double3::fract(unitCell.inverseCell * point);
   double3 wrappedPoint = unitCell.cell * fractional;
   const int3 pointBin = binOfFractional(fractional, gridSize);
@@ -428,6 +485,8 @@ double PoreAccessibility::clearance(const double3& point) const
 
 std::vector<std::pair<double3, double>> PoreAccessibility::neighbourAtoms(const double3& point, double reach) const
 {
+  if (atomPositions.empty()) return {};
+
   double3 fractional = double3::fract(unitCell.inverseCell * point);
   double3 wrappedPoint = unitCell.cell * fractional;
   const int3 pointBin = binOfFractional(fractional, gridSize);
@@ -472,15 +531,15 @@ std::vector<std::pair<double3, double>> PoreAccessibility::neighbourAtoms(const 
 
 std::vector<NeighbourImage> PoreAccessibility::neighbourAtomImages(const double3& point, double reach) const
 {
+  if (atomPositions.empty()) return {};
+
   // The same walk as `neighbourAtoms`, keeping what that one drops: which atom each image is of, and
   // which image. The bin walk knows both -- the atom by its index in the bin, the image by how far the
   // shell reached outside the cell -- and the only correction is the wrap the query point itself went
   // through on the way in, since the translations are wanted relative to the point as given.
   double3 unwrappedFractional = unitCell.inverseCell * point;
-  const int3 wrap(static_cast<int>(std::floor(unwrappedFractional.x)),
-                  static_cast<int>(std::floor(unwrappedFractional.y)),
-                  static_cast<int>(std::floor(unwrappedFractional.z)));
-  double3 fractional = double3::fract(unwrappedFractional);
+  int3 wrap(0, 0, 0);
+  double3 fractional = wrapFractional(unwrappedFractional, wrap);
   double3 wrappedPoint = unitCell.cell * fractional;
   const int3 pointBin = binOfFractional(fractional, gridSize);
 
@@ -527,7 +586,18 @@ std::vector<NeighbourImage> PoreAccessibility::neighbourAtomImages(const double3
 
 bool PoreAccessibility::overlapsAtom(const double3& point, std::size_t excludedAtom) const
 {
-  double3 fractional = double3::fract(unitCell.inverseCell * point);
+  if (atomPositions.empty()) return false;
+
+  // The point is drawn on the home-cell image of `excludedAtom` and may spill over a face of the cell.
+  // Once it is wrapped back by the lattice translation `wrap`, that image is no longer the one at lattice
+  // shift zero but the one at `-wrap`, and that is the image to leave out. Leaving out shift zero instead
+  // lets a sphere bury the points on its own surface that lie outside the cell, half of them by
+  // round-off, and a sampled area comes out short by the part of every boundary-crossing sphere that
+  // pokes out.
+  double3 unwrappedFractional = unitCell.inverseCell * point;
+  int3 wrap(0, 0, 0);
+  double3 fractional = wrapFractional(unwrappedFractional, wrap);
+  const int3 excludedImage(-wrap.x, -wrap.y, -wrap.z);
   double3 wrappedPoint = unitCell.cell * fractional;
   const int3 pointBin = binOfFractional(fractional, gridSize);
 
@@ -555,7 +625,9 @@ bool PoreAccessibility::overlapsAtom(const double3& point, std::size_t excludedA
 
           for (std::size_t j : bins[static_cast<std::size_t>((bz * gridSize.y + by) * gridSize.x + bx)])
           {
-            if (j == excludedAtom) continue;
+            // Ignore only the image of the atom the point was drawn on; other images of that atom must
+            // still be tested when 2r exceeds a cell edge.
+            if (j == excludedAtom && lx == excludedImage.x && ly == excludedImage.y && lz == excludedImage.z) continue;
             double3 delta = atomPositions[j] + imageShift;
             if (double3::dot(delta, delta) < atomRadii[j] * atomRadii[j]) return true;
           }

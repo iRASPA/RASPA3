@@ -35,16 +35,23 @@ import bond_bend_potential;
 import bond_torsion_potential;
 import bend_bend_potential;
 import bend_torsion_potential;
+import cmap_potential;
 import van_der_waals_potential;
 import coulomb_potential;
 import intra_molecular_potentials;
 import chiral_center;
 import connectivity_table;
+import intra_molecular_exclusions;
+import cross_links;
+import reactive_group;
 export import fragment;
 export import fragment_graph;
 export import cbmc_growth_plan;
+import cbmc_closure_guide;
+import cbmc_lookahead_guide;
 import json;
-import cbmc_move_statistics;
+import cbmc_statistics;
+export import molecule_property_settings;
 
 /**
  * \brief Represents a component within the simulation system.
@@ -142,7 +149,7 @@ export struct Component
             std::optional<double> fugacityCoefficient = std::nullopt,
             bool thermodynamicIntegration = false, std::vector<double4> blockingPockets = {}) noexcept(false);
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization.
+  std::uint64_t versionNumber{2};  ///< Version number for serialization.
 
   Type type{0};  ///< Type of the component (Adsorbate or Cation).
 
@@ -171,6 +178,13 @@ export struct Component
   std::optional<double> idealGasRosenbluthWeight{};  ///< Optional ideal gas Rosenbluth weight [-].
   std::optional<double> idealGasEnergy{};            ///< Optional ideal gas energy [J].
 
+  /// Probe cross-section for BET surface area [Å²]. Required with 'ComputeBET'.
+  std::optional<double> crossSection{};
+  /// Liquid molar volume for Gurvich packing and t-plot [Å³ / molecule]. Required with 'ComputeBET'.
+  std::optional<double> liquidVolume{};
+  /// Saturation pressure P0 for relative-pressure BET [Pa]. Required with 'ComputeBET'.
+  std::optional<double> saturationPressure{};
+
   /// Partner component index for distance-biased ion-pair GCMC (Orkoulas & Panagiotopoulos).
   std::optional<std::size_t> pairComponentId{};
   /// Maximum ion-pair separation R_max for distance-biased pair insertion/deletion [m].
@@ -193,7 +207,56 @@ export struct Component
 
   double netCharge{0.0};                                ///< Net charge of the component [e].
   std::size_t startingBead{0};                          ///< Starting bead index for simulations.
+
+  // Fraction of pivot-move attempts that randomize the rotation angle completely (uniform in
+  // [-pi, pi]) instead of perturbing it within the adaptive window. Sampling both length scales is
+  // robustly more efficient than either alone: small steps relax dense (collapsed) states, full
+  // randomizations decorrelate expanded states and escape local minima (Vitalis & Pappu, Methods
+  // 2009). The two channels have separate acceptance statistics, so the randomizations do not bias
+  // the adaptive maximum angle.
+  double pivotRandomizationFraction{0.2};  ///< Fraction of pivot attempts with a fully random angle.
+  // Configurational-bias pivot: number of trial angles 'k' among which the rotation angle is
+  // selected with Rosenbluth weights (k = 1 is the plain pivot), and the fraction of attempts that
+  // draw the trial angles from the full circle instead of the adaptive window. The bias pays off
+  // for the large rotations, so the randomization fraction defaults higher than for the plain pivot.
+  std::size_t pivotCBMCNumberOfTrialAngles{10};  ///< Number of trial angles of the CBMC pivot.
+  double pivotCBMCRandomizationFraction{0.5};    ///< Fraction of CBMC-pivot attempts with trial angles in [-pi, pi].
+  /// Number of complete trial molecules M of the multiple-try moves (SwapMultiTrialCBMC,
+  /// ReinsertionMultiTrialCBMC, GibbsSwapMultiTrialCBMC); M = 1 reduces them to the ordinary CBMC moves.
+  std::size_t numberOfTrialMolecules{10};
+  // Fraction of crankshaft-move attempts that randomize the rotation angle completely (uniform in
+  // [-pi, pi]) instead of perturbing it within the adaptive window; same rationale as
+  // 'pivotRandomizationFraction'.
+  double crankshaftRandomizationFraction{0.2};  ///< Fraction of crankshaft attempts with a fully random angle.
+  // Maximum number of atoms in the rotated segment of a crankshaft unit. Small segments carry small
+  // lever arms and accept at large angles; without a cap the unit list of a long chain would be
+  // dominated by large segments with poor acceptance, which would also drag the shared adaptive
+  // angle window down for the useful small segments.
+  std::size_t crankshaftMaxSegmentSize{4};  ///< Maximum size of the rotated segment of a crankshaft unit.
+  // Fraction of concerted-rotation attempts that randomize the driver angle completely (uniform in
+  // [-pi, pi]) instead of perturbing it within the adaptive window; same rationale as
+  // 'pivotRandomizationFraction'.
+  double concertedRotationRandomizationFraction{0.2};  ///< Fraction of ConRot attempts with a fully random driver.
+  // Fraction of bead-flip attempts that randomize the rotation completely (uniform angle in
+  // [-pi, pi] about the neighbour axis, or a uniform bond direction for a terminal bead) instead of
+  // perturbing it within the adaptive window; same rationale as 'pivotRandomizationFraction'.
+  double beadFlipRandomizationFraction{0.2};  ///< Fraction of bead-flip attempts with a full randomization.
   std::vector<std::pair<Atom, double>> definedAtoms{};  ///< List of defined atoms and their masses.
+
+  /// The masses of the force field's pseudo-atoms by type (ForceField::pseudoAtoms[].mass), so that the mass of
+  /// an atom can follow its current type: a reaction of the Polymerization driver retypes atoms
+  /// (PolymerLinkTable::retype, which also updates Molecule::mass), and the dynamics of a flexible molecule use
+  /// the mass of the atom's current pseudo-atom. For an atom of the component's own type this is
+  /// 'definedAtoms[i].second'.
+  std::vector<double> pseudoAtomMasses{};
+
+  /// The mass of bead 'index' of a molecule of this component whose current atom is 'atom': the pseudo-atom mass
+  /// of the atom's type ('definedAtoms[index].second' when the table does not cover the type).
+  double atomMass(std::size_t index, const Atom &atom) const
+  {
+    const std::size_t type = static_cast<std::size_t>(atom.type);
+    return type < pseudoAtomMasses.size() ? pseudoAtomMasses[type] : definedAtoms[index].second;
+  }
 
   double3 inertiaVector{};         ///< Inertia vector of the component.
   double3 inverseInertiaVector{};  ///< Inverse of the inertia vector.
@@ -201,7 +264,23 @@ export struct Component
   std::vector<Atom> atoms{};       ///< List of atoms in the component.
 
   ConnectivityTable connectivityTable{};                            ///< Connectivity table for the component.
-  Potentials::IntraMolecularPotentials intraMolecularPotentials{};  ///< List of internal potentials.
+  /// The internal potentials: the bonded terms and, as 'intraMolecularPotentials.exclusions', the non-bonded
+  /// exclusion topology (the 1-2, 1-3 and same-rigid-fragment pairs that do not interact through the pair
+  /// potentials, every pair for a rigid molecule, and the 1-4 pairs with their scaling). The non-excluded pairs are
+  /// implicit (enumerated, not stored); the explicit pair lists of the potentials are empty for a component.
+  Potentials::IntraMolecularPotentials intraMolecularPotentials{};
+
+  double intra14VanDerWaalsScaling{0.0};   ///< Scaling of the van der Waals interaction of the 1-4 pairs.
+  double intra14ChargeChargeScaling{0.0};  ///< Scaling of the Coulomb interaction of the 1-4 pairs.
+
+  /// Atoms of this molecule that can form cross-links (inter-molecular bonds owned by the system's
+  /// CrossLinkTable). Read from the component's 'ReactiveSites'. Empty for ordinary components.
+  std::vector<ReactiveSite> reactiveSites{};
+
+  /// Reactive functional groups of this molecule for the reaction rules of the 'Polymerization' driver (the
+  /// bonds formed are owned by the system's PolymerLinkTable). Read from the component's 'ReactiveGroups';
+  /// independent of 'ReactiveSites'. Empty for ordinary components.
+  std::vector<ReactiveGroup> reactiveGroups{};
 
   /// The fragment decomposition of the molecule and its deterministic CBMC growth structure. Every
   /// molecule has one: a fully flexible molecule is all single-atom fragments, a fully rigid molecule
@@ -221,12 +300,41 @@ export struct Component
   // fully rigid or single-atom components, and empty during its own construction so the grows that
   // fill it cold-start. Not serialized (a restart rebuilds it) and not thread-shared.
   mutable std::vector<std::vector<Atom>> conformationReservoir{};
+  // A few equilibrated ideal-gas conformations used as the energy reference of the recoil-growth
+  // open/closed test: a trial direction's openness is measured against the same growth step evaluated
+  // in these conformations (per-step maximum), so a molecule whose best placements carry intrinsic
+  // positive non-bonded strain (crowded united-atom beads, intramolecular charges) still tests 'open'
+  // where a correctly grown chain must pass. Built once at setup with a fixed local RNG (a fixed
+  // constant during the run, so grow and retrace share it and detailed balance is unaffected); empty
+  // for rigid/single-atom components and when recoil growth is disabled. Not serialized (a restart
+  // rebuilds it) and not thread-shared.
+  std::vector<std::vector<Atom>> recoilReferenceConformations{};
   // Persistent scratch conformation of a flexible molecule grown in isolation (ideal-gas), i.e. drawn
   // from exp(-beta * U_intra). Kept between calls so the CBMC reinsertion Markov chain that produces
   // equilibrated ideal-gas conformations (System::equilibratedIdealGasConformation) stays warm.
   // Derived scratch state: not serialized (re-seeded from the reference geometry after a restart).
   mutable std::vector<Atom> grownIdealGasAtoms{};
   std::vector<std::vector<std::size_t>> partialReinsertionFixedAtoms{};
+  // The repeat units of a periodic chain molecule ('RepeatUnits' in the molecule JSON): an ordered
+  // partition of the atoms into monomer blocks (backbone plus side group), used by the reptation
+  // move. Validated at parse time to be shift-periodic: identical pseudo-atom types and charges per
+  // block slot, and connectivity, intramolecular potential terms and rigid fragments that map onto
+  // themselves under the one-unit shift. Empty when the molecule declares no repeat units; the
+  // reptation move then rejects immediately.
+  std::vector<std::vector<std::size_t>> repeatUnits{};
+  // The two atoms whose distance is the molecule's end-to-end distance (sampled by the
+  // molecule-properties histograms). Explicitly set with 'EndToEndAtoms' in the molecule JSON;
+  // otherwise inferred: for a chain declared with 'RepeatUnits' the backbone entry bead of the
+  // first unit and the backbone exit bead of the last unit (side chains never qualify), else the
+  // endpoints of the topological diameter of the bond graph (the chain termini of a linear
+  // molecule). Nullopt for rigid or single-bead molecules.
+  std::optional<std::array<std::size_t, 2>> endToEndAtoms{};
+
+  /// The backbone of the molecule: the atoms on the shortest topological path between the
+  /// 'endToEndAtoms', in order from the first end to the second. Empty when the molecule has no
+  /// end-to-end atoms (rigid or single-bead molecules). Shared by the bridging moves and the
+  /// backbone-statistics sampling.
+  std::vector<std::size_t> backboneAtoms() const;
   // Cache of CBMC growth plans keyed by the set of already-placed beads. A plan is deterministic
   // (it depends only on the molecule's topology and the placed set), and building one filters the
   // intramolecular potentials per step, so the plans for the common placed sets (the starting bead
@@ -234,8 +342,125 @@ export struct Component
   // Derived data: rebuilt on demand, never serialized. Marked 'mutable' so retraces on a
   // 'const Component&' can populate it.
   mutable std::map<std::vector<std::size_t>, std::vector<CBMC::GrowStep>> growthPlanCache{};
+  // The inverse temperature the cached plans' base-coupling constants were prepared for (see
+  // 'prepareGrowthPlans'); nullopt until the system prepares the component. The memo shares one
+  // frozen estimate among congruent steps of all plans of this component. Derived data, not
+  // serialized: a restart re-prepares at setup.
+  mutable std::optional<double> growthPlanBeta{};
+  mutable std::map<std::string, CBMC::BaseCouplingConstants> baseCouplingConstantsMemo{};
+  // The closure-guide tables of fixed-endpoint regrowth (see cbmc_closure_guide), memoised per path
+  // signature for the same 'growthPlanBeta'; shared by every plan of the component. Not serialized.
+  mutable std::map<std::string, std::shared_ptr<const CBMC::ClosureGuideTable>> closureGuideMemo{};
+  // The lookahead-guide tables of the torsion-spin selection (see cbmc_lookahead_guide), memoised per
+  // model signature for the same 'growthPlanBeta'; shared by every plan of the component. Not serialized.
+  mutable std::map<std::string, std::shared_ptr<const CBMC::LookaheadGuideTable>> lookaheadGuideMemo{};
+  // Per-plan recoil-growth openness reference (see 'recoilReferenceStepEnergies'), keyed like the
+  // plan cache. Derived from 'recoilReferenceConformations' and the plan; dropped when either
+  // changes. Not serialized.
+  mutable std::map<std::vector<std::size_t>, std::vector<double>> recoilReferenceStepEnergiesCache{};
+
+  /// A valid pivot axis of the molecule together with the atoms that rotate about it. The bond is
+  /// not part of a ring, not interior to a rigid fragment, and the rotated set (the smaller of the
+  /// two molecule parts hanging off the bond, chosen deterministically) is non-empty.
+  struct PivotBond
+  {
+    std::array<std::size_t, 2> bond{};        ///< The two atoms defining the rotation axis.
+    std::vector<std::size_t> rotatedAtoms{};  ///< The atoms rotated about the axis (the smaller side).
+  };
+  // Cache of the valid pivot bonds used by the pivot move. Derived data: rebuilt on demand from the
+  // connectivity table and the fragment graph, never serialized. Marked 'mutable' so the pivot move
+  // can populate it on a 'const Component&'.
+  mutable std::optional<std::vector<PivotBond>> pivotBondsCache{};
+
+  /// A valid crankshaft unit of the molecule: two anchor atoms defining the rotation axis and the
+  /// connected segment between them (attached to the rest of the molecule only through the two
+  /// anchors) that rotates about it. The segment has at most 'crankshaftMaxSegmentSize' atoms and
+  /// every rigid fragment lies entirely inside or entirely outside it.
+  struct CrankshaftUnit
+  {
+    std::array<std::size_t, 2> axis{};        ///< The two anchor atoms defining the rotation axis.
+    std::vector<std::size_t> rotatedAtoms{};  ///< The segment rotated about the axis.
+  };
+  // Cache of the valid crankshaft units used by the crankshaft move. Derived data: rebuilt on
+  // demand from the connectivity table and the fragment graph, never serialized. Marked 'mutable'
+  // so the crankshaft move can populate it on a 'const Component&'.
+  mutable std::optional<std::vector<CrankshaftUnit>> crankshaftUnitsCache{};
+
+  /// A concerted-rotation window (Dodd, Boone and Theodorou, Mol. Phys. 78, 961 (1993)): a backbone
+  /// path a0-a1-a2-a3-a4-a5-a6-a7 of the bond graph, optionally continued by a8 (any further
+  /// neighbour of a7). The driver rotates a2 about the a0-a1 axis, the trimer a3, a4, a5 is
+  /// re-bridged onto the fixed a6, a7; a0, a1, a6, a7, a8 and everything outside the window keep
+  /// their positions. Side groups hanging off a2 ... a5 move rigidly with the local frame of their
+  /// backbone atom.
+  struct ConcertedRotationWindow
+  {
+    std::array<std::size_t, 8> backbone{};                  ///< a0 ... a7.
+    std::optional<std::size_t> a8{};                        ///< A neighbour of a7 other than a6, if any.
+    std::array<std::vector<std::size_t>, 4> substituents{};  ///< Side-group atoms carried by a2 ... a5.
+  };
+  // Cache of the valid concerted-rotation windows. Derived data, never serialized; 'mutable' so the
+  // move can populate it on a 'const Component&'.
+  mutable std::optional<std::vector<ConcertedRotationWindow>> concertedRotationWindowsCache{};
+
+  /// The backbone decomposition used by the connectivity-altering bridging moves (double bridging
+  /// and intramolecular double rebridging; Karayiannis, Mavrantzas and Theodorou, Phys. Rev. Lett.
+  /// 88, 105503 (2002), J. Chem. Phys. 117, 5465 (2002)). The molecule is viewed as an ordered
+  /// sequence of backbone units, each a backbone atom together with the side-group atoms hanging off
+  /// it. A bridging site 's' denotes the trimer of units s+1, s+2, s+3, anchored on the dimer
+  /// (s-1, s) upstream and the dimer (s+4, s+5) downstream (unit s+6, when present, is the third
+  /// downstream atom of the closure chart). Only acyclic molecules with a backbone of at least seven
+  /// units have sites.
+  struct BridgingTopology
+  {
+    struct Unit
+    {
+      std::size_t backboneAtom{};            ///< The backbone atom of the unit.
+      std::vector<std::size_t> sideAtoms{};  ///< Side-group atoms in breadth-first order from the backbone atom.
+    };
+    std::vector<Unit> units{};            ///< The units in backbone order.
+    std::vector<std::size_t> unitOfAtom{};  ///< Maps each atom to its unit.
+    /// Valid trimer sites 's' of the double-bridging move (the same site is used on both chains,
+    /// which keeps every chain length unchanged).
+    std::vector<std::size_t> sites{};
+    /// Valid site pairs (a, b), b >= a + 5, of the intramolecular double rebridging: the trimers at
+    /// a and b are excised and the segment of units a+4 ... b between them is reversed, which
+    /// requires unit k and unit a+4+b-k to be congruent (same types, charges and side-group
+    /// structure).
+    std::vector<std::array<std::size_t, 2>> sitePairs{};
+    /// Per site pair: how the side groups of the reversed segment are placed. True: carried rigidly from the
+    /// local frame (atom, previous, next) of the source unit to that of the target slot, which keeps the
+    /// handedness of every unit with respect to the chain direction. False: copied in place, which inverts it
+    /// (the chain runs through the unit in the opposite direction). Decided from the declared chiral centres
+    /// in the reference geometry so that the move maps the declared stereo pattern onto itself (an isotactic
+    /// pattern, alternating along the chain, needs the in-place copy for pairs with a + b odd); true when no
+    /// centre decides it.
+    std::vector<bool> sitePairReprojectsSideGroups{};
+    /// Upper bound [Angstrom] on the distance a trimer can bridge (the sum of its four backbone bond
+    /// lengths in the reference geometry). Used as the deterministic, symmetric criterion that
+    /// selects bridging partners.
+    double maximumBridgeDistance{};
+  };
+  // Cache of the bridging topology (see bridgingTopology()). Derived data, never serialized;
+  // 'mutable' so the moves can populate it on a 'const Component&'.
+  mutable std::optional<BridgingTopology> bridgingTopologyCache{};
+
+  // Cache of the beads that may be displaced individually (see displaceableBeads()). Derived data,
+  // never serialized; 'mutable' so the move can populate it on a 'const Component&'.
+  mutable std::optional<std::vector<std::size_t>> displaceableBeadsCache{};
+
+  /// A bead that can be rotated on its own while keeping every bond length: a terminal bead (one
+  /// bonded neighbour) rotates on the sphere about its neighbour, a bead with two bonded neighbours
+  /// rotates about the axis through them (kink jump).
+  struct FlipBead
+  {
+    std::size_t atom{};                     ///< The rotated bead.
+    std::vector<std::size_t> neighbours{};  ///< Its one or two bonded neighbours (the rotation anchors).
+  };
+  // Cache of the valid flip beads (see flipBeads()). Derived data, never serialized.
+  mutable std::optional<std::vector<FlipBead>> flipBeadsCache{};
   std::vector<std::size_t> identityChanges{};
   std::vector<std::size_t> gibbsIdentityChanges{};
+  std::vector<std::size_t> identitySwitches{};  ///< Partner components for the canonical identity-switch move.
 
   std::size_t initialNumberOfMolecules{0};  ///< Initial number of molecules in the component.
 
@@ -282,19 +507,59 @@ export struct Component
   }
 
   MCMoveProbabilities mc_moves_probabilities;  ///< Move probabilities for Monte Carlo simulations.
+
+  /// Whether this component has a conventional Gibbs CFCMC move, and with it a fractional molecule on the Gibbs
+  /// lambda 'lambdaGibbs'. The lambda bookkeeping of that histogram (Wang-Landau, occupancy, sampling, the factor
+  /// in the weight of a configuration) is of such a component only: run for every component of a system in which
+  /// some component has the move, it lowered the bias of bin 0 of a histogram no molecule is on, step after
+  /// step, and the weight exp(-bias) of that bin entered every weighted average.
+  [[nodiscard]] bool usesGibbsConventionalCFCMC() const
+  {
+    return mc_moves_probabilities.getProbability(Move::Types::GibbsConventionalCFCMC) > 0.0 ||
+           mc_moves_probabilities.getProbability(Move::Types::GibbsConventionalCBCFCMC) > 0.0;
+  }
   MCMoveStatistics mc_moves_statistics;
   MCMoveCpuTime mc_moves_cputime;  ///< CPU time statistics for Monte Carlo moves.
 
-  // CBMC internal-move statistics counters. Marked 'mutable' so that the trial-orientation
-  // Monte-Carlo scheme, which only updates these counters, can run on a 'const Component&'.
-  mutable std::vector<CBMCMoveStatistics> cbmc_moves_statistics;
+  // Per-bead counters and adaptive step sizes of the CBMC internal Monte-Carlo samplers (ring closure,
+  // rigid tilt), indexed by the anchor bead of a growth step. Marked 'mutable' so that the samplers,
+  // which only update these counters, can run on a 'const Component&'.
+  mutable std::vector<CBMC::InternalMoveStatistics> cbmcMoveStatistics;
+
+  // Diagnostic counters of the recoil-growth chain scheme (grow outcomes, available directions per
+  // step); 'mutable' for the same reason, updated from the recoil grow on a 'const Component&'.
+  mutable CBMC::RecoilGrowthStatistics recoilGrowthStatistics{};
 
   PropertyWidom averageRosenbluthWeights;            ///< Average Rosenbluth weights for Widom insertion.
   PropertyGibbsWidom averageGibbsRosenbluthWeights;  ///< Average Rosenbluth weights for Widom insertion.
   
   std::vector<double4> blockingPockets{};  ///< List of blocking pockets defined by position and radius.
 
+  /// Whether the blocking pockets are to be worked out from the framework rather than read. Set by
+  /// 'BlockingPockets' : 'auto', and cleared by the system once it has the framework and has done so; the
+  /// spheres depend on the framework, which does not exist yet when the components are read.
+  bool automaticBlockingPockets{false};
+
   double lnPartitionFunction{0};  ///< Natural logarithm of the partition function [-].
+
+  // Inputs a driver derives anew at each state point (the replicas of 'ParallelTempering' run at their own
+  // temperatures; the reader derived them at the first): the 'ChemicalPotential' (energy units), the
+  // 'LnPartitionFunction' given as a species of the thermochemical database (JANAF or NASA), and whether the
+  // 'FugacityCoefficient' was given rather than taken from the Peng-Robinson equation of state.
+  std::optional<double> chemicalPotential{};
+  std::optional<std::string> lnPartitionFunctionSpecies{};
+  bool lnPartitionFunctionFromJANAF{false};
+  bool fugacityCoefficientGiven{false};
+
+  /// Evaluates 'lnPartitionFunction' at 'temperature' when it was given as a thermochemical species.
+  void updateLnPartitionFunction(double temperature);
+
+  // Intra-molecular analyses requested for this component ('Compute...' keys of the 'Components'
+  // block). Nullopt: not sampled. The accumulators are the 'Property...' members of the System.
+  std::optional<MoleculePropertiesSettings> moleculePropertiesSettings{};
+  std::optional<MoleculeShapeSettings> moleculeShapeSettings{};
+  std::optional<MoleculeBackboneSettings> moleculeBackboneSettings{};
+  std::optional<EndToEndACFSettings> endToEndACFSettings{};
 
   //MultiSiteIsotherm isotherm{};            ///< Isotherm information for the component.
   //double massTransferCoefficient{0.0};     ///< Mass transfer coefficient [1/s].
@@ -338,6 +603,15 @@ export struct Component
    */
   std::string printStatus(std::size_t componentId, const ForceField &forceField, double inputPressure) const;
 
+  /**
+   * \brief Scales the component's own Hamiltonian by 'lambda' (solute tempering, REST2).
+   *
+   * The partial charges of the atom definitions are scaled by sqrt(lambda) and the complete
+   * intramolecular potential (bonded terms, intramolecular van der Waals and Coulomb) by lambda.
+   * The scaling of the inter-molecular pair parameters of the component's pseudo-atom types is
+   * the force field's task (ForceField::scaleSoluteInteractions).
+   */
+  void scaleSoluteHamiltonian(double lambda);
 
   /**
    * \brief Serializes the component's status to JSON.
@@ -347,6 +621,13 @@ export struct Component
    * \return A JSON object representing the component's status.
    */
   nlohmann::json jsonStatus() const;
+
+  /// Per-sub-move acceptance tables (partial-reinsertion fixed sets, reptation directions, pivot
+  /// bonds); empty when none of these moves was attempted.
+  std::string writeSubMoveStatistics() const;
+  nlohmann::json jsonSubMoveStatistics() const;
+  /// Human-readable description of each sub-choice of 'move' (same order as the statistics index).
+  std::vector<std::string> subMoveLabels(Move::Types move) const;
 
   /**
    * \brief Computes rigid body properties of the component.
@@ -453,13 +734,59 @@ export struct Component
   std::vector<BendTorsionPotential> readBendTorsionPotentials(
       const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data);
 
-  std::vector<VanDerWaalsPotential> readVanDerWaalsPotentials(
-      const ForceField &forceField, const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data);
-  std::vector<CoulombPotential> readCoulombPotentials(
-      const ForceField &forceField, const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data);
+  /**
+   * \brief Reads the CMAP correction terms into 'intraMolecularPotentials' ('cmapMaps' and 'cmaps').
+   *
+   * 'CMAPs' lists the maps of the component ({"Name", "Resolution", "Energies"}, energies in K with the first angle as
+   * the slow index, angles from -180 degrees); the maps of the force field ('CMAPs' in force_field.json) are
+   * available as well. 'CMAPTorsions' lists the terms as [[A, B, C, D, E], "MapName"]: phi = (A, B, C, D) and
+   * psi = (B, C, D, E).
+   */
+  void readCMAPPotentials(const ForceField &forceField, const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data);
+
+  /// Reads 'Intra14VanDerWaalsScalingValue' / 'Intra14ChargeChargeScalingValue' (zero when absent).
+  static double readIntra14Scaling(const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data, std::string_view key);
+
+  /**
+   * \brief Builds the exclusion topology of the molecule ('intraMolecularPotentials.exclusions').
+   *
+   * The excluded pairs are the 1-2 and 1-3 pairs of the bond graph and the pairs inside one rigid fragment (every
+   * pair for a rigid molecule). Every other pair interacts implicitly at full strength, the 1-4 pairs with the 1-4
+   * scalings. Explicit pair terms present in 'intraMolecularPotentials.vanDerWaals' / '.coulombs' (programmatic
+   * components) are taken as scaling overrides of their pairs and removed: a component has no explicit pair terms.
+   * The parameters to materialise the implicit pairs for the CBMC growth plans are captured from the force field.
+   */
+  void buildIntraMolecularNonBondedPairs(const ForceField &forceField);
+
+  /// Reads and validates the 'RepeatUnits' of a periodic chain molecule (see 'repeatUnits'); throws
+  /// with a descriptive message when the units do not form a shift-periodic partition.
+  std::vector<std::vector<std::size_t>> readRepeatUnits(const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data);
+
+  /// Resolves 'endToEndAtoms' (see that field): the explicit 'EndToEndAtoms' key when present,
+  /// otherwise inference from 'repeatUnits' or the bond-graph diameter. Requires 'connectivityTable'
+  /// and 'repeatUnits' to be set.
+  std::optional<std::array<std::size_t, 2>> determineEndToEndAtoms(
+      const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data) const;
 
   std::vector<std::vector<std::size_t>> readPartialReinsertionFixedAtoms(
       const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data);
+
+  /**
+   * \brief Reads the optional 'ReactiveSites' of a molecule: the atoms that can carry cross-links.
+   *
+   * Each entry is an object {"Atom": index, "Type": "name", "Valence": n} (Valence optional, default 1)
+   * or the shorthand [index, "name"]. The type names are matched against the 'CrossLinkBonds' of the
+   * system. Throws for indices out of range, duplicates, or a zero valence.
+   */
+  std::vector<ReactiveSite> readReactiveSites(const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data) const;
+  /**
+   * \brief Reads the optional 'ReactiveGroups' of a molecule (see ReactiveGroup): objects
+   *        {"Type" : "name", "State" : "initial", "Atoms" : {"role" : index, ...}}.
+   *
+   * Throws for indices out of range, an atom in two groups or twice in one group, duplicate roles, or an
+   * empty 'Atoms'.
+   */
+  std::vector<ReactiveGroup> readReactiveGroups(const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data) const;
 
   /**
    * \brief Reads the optional 'ChiralCenters' of a molecule: a list of atom-index quadruples
@@ -469,7 +796,9 @@ export struct Component
    * volume of the tetrahedron (neighbor1 - center, neighbor2 - center, neighbor3 - center). CBMC
    * growth preserves this parity: branch swaps and ring-conformation moves that would invert a
    * declared center are rejected. Throws when an index is out of range, the four indices are not
-   * distinct, or the reference geometry of the center is (near-)planar so its parity is undefined.
+   * distinct, a neighbor is not bonded to the center (the growth and the rigid-rotation moves rely on
+   * the centers being local), or the reference geometry of the center is (near-)planar so its parity
+   * is undefined.
    */
   std::vector<ChiralCenter> readChiralCenters(const nlohmann::basic_json<nlohmann::raspa_map> &parsed_data);
 
@@ -495,13 +824,91 @@ export struct Component
   void buildFragmentGraph(const std::vector<std::vector<std::size_t>> &rigidBodies);
 
   /**
+   * \brief Moves the CBMC starting bead and reroots the growth graph (and drops the cached growth plans) at it.
+   *
+   * Throws when the bead is outside the molecule.
+   */
+  void setStartingBead(std::size_t bead);
+
+  /**
    * \brief Returns the (cached) deterministic CBMC growth plan starting from 'beadsAlreadyPlaced'.
    *
    * The plan is built once per distinct placed set and reused afterwards; grow and retrace of the
    * same move obtain the identical plan, as required for detailed balance. The returned reference
-   * stays valid for the lifetime of the component (the cache never erases entries).
+   * stays valid for the lifetime of the component (the cache never erases entries). When the
+   * component has been prepared for a temperature ('prepareGrowthPlans'), a plan built here is
+   * prepared as well, so every returned step carries its base-coupling constants.
    */
   const std::vector<CBMC::GrowStep> &growthPlan(const std::vector<std::size_t> &beadsAlreadyPlaced) const;
+
+  /// Whether a configured Monte Carlo move of the component (or its partial-reinsertion sets / reactive sites)
+  /// may grow the molecule through a growth plan; decides whether the plans are built when the component is read.
+  bool mayUseGrowthPlans() const;
+
+  /**
+   * \brief Prepares the cached growth plans for inverse temperature 'beta': fills the frozen
+   * base-coupling constants of every flexible attach step (see 'CBMC::BaseCouplingConstants').
+   *
+   * Called by the system at setup and whenever a driver changes the system temperature; plans built
+   * later by 'growthPlan' are prepared on construction. The estimates are memoised per step signature
+   * in 'baseCouplingConstantsMemo' so congruent steps share one number (their factors then cancel
+   * exactly in the reptation acceptance). A no-op when already prepared for this 'beta'. Const
+   * because it only touches derived, mutable caches (retraces hold a 'const Component&').
+   *
+   * This is the ONLY place the constants are produced: the operator engine never prepares on the
+   * fly (the sampler is a hot path and a 'const Component&' shared between threads) and throws
+   * std::logic_error when asked to grow a flexible attach step with base coupling that was not
+   * prepared for the context's 'beta'. Code that drives the engine without a System (unit tests)
+   * must call this itself.
+   */
+  void prepareGrowthPlans(double beta) const;
+
+  /**
+   * \brief Sets the recoil-growth openness reference conformations and drops the derived per-plan
+   * reference step energies (see 'recoilReferenceStepEnergies').
+   */
+  void setRecoilReferenceConformations(std::vector<std::vector<Atom>> conformations);
+
+  /**
+   * \brief The per-step openness reference energies of recoil growth for the plan starting from
+   * 'beadsAlreadyPlaced' (cached on the same key as the plan).
+   *
+   * Per step: the maximum over 'recoilReferenceConformations' of the step's intramolecular vdW plus
+   * Coulomb energy, floored at zero; with no reference conformations built (e.g. a unit test that
+   * constructs the context directly) the component's declared geometry is used instead. The returned
+   * reference stays valid for the lifetime of the component (the cache never erases entries).
+   */
+  const std::vector<double> &recoilReferenceStepEnergies(const ForceField &forceField,
+                                                         const SimulationBox &simulationBox,
+                                                         const std::vector<std::size_t> &beadsAlreadyPlaced) const;
+
+  /// Returns the valid pivot bonds of the molecule (see PivotBond); computed on first use and
+  /// cached, since the topology of a component does not change during a simulation.
+  const std::vector<PivotBond> &pivotBonds() const;
+
+  /// Returns the valid crankshaft units of the molecule (see CrankshaftUnit); computed on first use
+  /// and cached.
+  const std::vector<CrankshaftUnit> &crankshaftUnits() const;
+
+  /// Returns the valid concerted-rotation windows of the molecule (see ConcertedRotationWindow);
+  /// computed on first use and cached. Empty for molecules without a flexible backbone path of
+  /// eight atoms.
+  const std::vector<ConcertedRotationWindow> &concertedRotationWindows() const;
+
+  /// Returns the bridging topology of the molecule (see BridgingTopology); computed on first use
+  /// and cached. The site lists are empty for cyclic, rigid, or short molecules.
+  const BridgingTopology &bridgingTopology() const;
+
+  /// Returns the beads that the single-bead displacement move may move: beads that are not part of
+  /// a rigid fragment and do not take part in any FIXED or RIGID bond, bend or torsion (a random
+  /// displacement would violate such a holonomic constraint). Computed on first use and cached.
+  const std::vector<std::size_t> &displaceableBeads() const;
+
+  /// Returns the beads that the bead-flip move may rotate (see FlipBead): beads with one or two
+  /// bonded neighbours that are not part of a rigid fragment and whose rotation does not change a
+  /// FIXED or RIGID bend or torsion (all bond lengths are preserved by construction). Computed on
+  /// first use and cached.
+  const std::vector<FlipBead> &flipBeads() const;
 
   /**
    * \brief Returns whether all given atom indices lie inside one and the same rigid-body fragment.
@@ -557,6 +964,11 @@ export struct Component
 
   static Component makeMethane(const ForceField &forceField, std::size_t id = 0);
   static Component makeCO2(const ForceField &forceField, std::size_t id = 0, bool useCharges = true);
+  static Component makeN2(const ForceField &forceField, std::size_t id = 0, bool useCharges = true);
+  /// One uncharged LJ site. Nitrogen critical constants so Peng-Robinson fugacity is still N2.
+  /// `typeName` is a force-field pseudo-atom (the CLI custom probe is "-"). Mass 0 in the FF is
+  /// replaced by 28.0134 g/mol.
+  static Component makeSphericalProbe(const ForceField &forceField, std::size_t id, std::string_view typeName);
   static Component makeWater(const ForceField &forceField, std::size_t id = 0, bool useCharges = true);
   static Component makeIon(const ForceField &forceField, std::size_t id, std::string_view name, std::size_t type, double q);
 };

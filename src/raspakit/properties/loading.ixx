@@ -7,6 +7,7 @@ import std;
 import archive;
 import int3;
 import averages;
+import json;
 import component;
 export import property_block_average;
 import simulationbox;
@@ -27,6 +28,7 @@ export struct LoadingData
 
   void resize(std::size_t numberOfComponents)
   {
+    size = numberOfComponents;
     numberOfMolecules.resize(numberOfComponents);
     numberDensities.resize(numberOfComponents);
     inverseNumberDensities.resize(numberOfComponents);
@@ -43,10 +45,10 @@ export struct LoadingData
     {
       this->numberOfMolecules[i] = static_cast<double>(numberOfIntegerMolecules[i]);
       totalNumberOfMolecules += static_cast<double>(numberOfIntegerMolecules[i]);
-      ;
       this->numberDensities[i] = static_cast<double>(numberOfIntegerMolecules[i]) * inverseVolume;
       totalDensity += static_cast<double>(numberOfIntegerMolecules[i]) * inverseVolume;
-      this->inverseNumberDensities[i] = box.volume / static_cast<double>(numberOfIntegerMolecules[i]);
+      this->inverseNumberDensities[i] =
+          numberOfIntegerMolecules[i] > 0uz ? box.volume / static_cast<double>(numberOfIntegerMolecules[i]) : 0.0;
     }
   }
 
@@ -74,9 +76,9 @@ export struct LoadingData
 
   std::uint64_t versionNumber{1};
 
-  std::size_t size;
-  double totalNumberOfMolecules;
-  double totalDensity;
+  std::size_t size{};
+  double totalNumberOfMolecules{0.0};
+  double totalDensity{0.0};
   std::vector<double> numberOfMolecules;
   std::vector<double> numberDensities;
   std::vector<double> inverseNumberDensities;
@@ -189,9 +191,16 @@ export struct PropertyLoading : BlockAverage<LoadingData>
 
   std::pair<double, double> averageLoadingNumberOfMolecules(std::size_t comp) const;
 
+  /// The mole fraction of a component in the fluid, <N_i> / <N>, with the error of that ratio over the blocks.
+  std::pair<double, double> averageMoleFraction(std::size_t comp) const;
+
   std::string writeAveragesStatistics(std::vector<Component> components, 
                                       std::optional<double> frameworkMass, 
                                       std::optional<int3> numberOfUnitCells) const;
+
+  /// JSON counterpart of the text writer above (same quantities and units).
+  nlohmann::json jsonAveragesStatistics(const std::vector<Component> &components, std::optional<double> frameworkMass,
+                                        std::optional<int3> numberOfUnitCells) const;
 
   /**
    * \brief Returns a string representation of the PropertyLoading.
