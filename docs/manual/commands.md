@@ -2744,7 +2744,9 @@ reweighted loading.
 ## Force field options <a name="force-field-options"></a>
 
 The following keywords control the force field. `"MixingRule"`,
-`"TruncationMethod"`, `"TailCorrections"`, the cutoffs (`"CutOff"`,
+`"TruncationMethod"`, `"TailCorrections"`, their per-pair overrides
+(`"TailCorrectionPairs"`, `"NoTailCorrectionPairs"`, `"ShiftedPotentialPairs"`,
+`"TruncatedPotentialPairs"`), the cutoffs (`"CutOff"`,
 `"CutOffVDW"`, `"CutOffFrameworkVDW"`, `"CutOffMoleculeVDW"`, `"CutOffCoulomb"`),
 `"PseudoAtoms"`, `"SelfInteractions"`, and `"BinaryInteractions"` are read from
 the force field file (`force_field.json`); the cutoffs cannot be overridden per
@@ -2813,6 +2815,28 @@ system. `"ChargeMethod"` is set per system.
 -   `"TailCorrections" : boolean`\
     Whether to apply analytic tail corrections for the truncated Van der Waals
     potential.
+
+-   `"TailCorrectionPairs" : [[string, string], ...]`\
+    `"NoTailCorrectionPairs" : [[string, string], ...]`\
+    Pairs of pseudo-atoms for which the tail corrections are switched on or
+    off, overriding `"TailCorrections"` for those pairs only. A pair listed in
+    both is switched off.
+
+-   `"ShiftedPotentialPairs" : [[string, string], ...]`\
+    `"TruncatedPotentialPairs" : [[string, string], ...]`\
+    Pairs of pseudo-atoms whose Van der Waals potential is shifted to zero at
+    the cutoff, or truncated without a shift, overriding `"TruncationMethod"`
+    `"truncated"` or `"shifted"` for those pairs only. A pair listed in both is
+    truncated. With `"switched"` or `"force-switched"` the Lennard-Jones pairs
+    are not shifted, since the switched forms are already zero at the cutoff.
+
+    The force-field section of the output lists the shift and the tail-correction
+    setting of every pair. For example, a truncated force field without tail
+    corrections except for the water oxygens:
+
+        "TruncationMethod" : "truncated",
+        "TailCorrections" : false,
+        "TailCorrectionPairs" : [["Ow", "Ow"]]
 
 -   `"CutOffVDW" : floating-point-number`\
     The cutoff of the Van der Waals potential (both framework-molecule and
