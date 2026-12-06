@@ -85,5 +85,29 @@ def main():
         run(binary,source,root/name,host,memo,block,cycles,attempts)
         if name=="block": print(name, "accepted blocks and recomputed drift (K)",check_blocks(root/name,cycles))
         elif name!="reference": print(name,"matched accepted rows and max native energy difference",check_exact(root/"reference",root/name))
+    # Both jobs make exactly 30 selections. Six-move blocks cross five-move
+    # reporting boundaries and may finish more than once in a ten-move cycle.
+    block = 6
+    paths = []
+    for stride, cycles in ((5, 6), (10, 3)):
+        case = root / f"block6-report{stride}"
+        run(binary, source, case, True, True, block, cycles, stride)
+        check_blocks(case, 5)
+        records = [row.split(",") for row in (case / "stdout.log").read_text().splitlines()
+                   if row.startswith("MBX_BLOCK,")]
+        assert [int(row[1]) for row in records] == list(range(5))
+        clocks = [line.split(",") for line in (case / "stdout.log").read_text().splitlines()
+                  if line.startswith("MBX_BLOCK_CLOCK,")]
+        assert len(clocks) == cycles
+        for cycle, fields in enumerate(clocks):
+            total = (cycle + 1) * stride
+            assert [int(v) for v in fields[1:]] == [cycle, stride, total,
+                total // block - (total-stride) // block, total // block, total % block]
+        assert all(int(row[2]) == block for row in records)
+        # Independent move stream: N, proposal RNG and hashes match regardless of reporting.
+        paths.append([(row[3:8], row[11:16]) for row in records])
+    assert paths[0] == paths[1]
+    print("matched five complete six-selection blocks at both reporting intervals")
+
 if __name__=="__main__":
     main()

@@ -111,7 +111,7 @@ if __name__ == "__main__":
     powers = {1: q}
     for m in range(2, 21):
         powers[m] = multiply(powers[m - 1], q)
-    for m in [1, 2, 5, 20]:
+    for m in [1, 2, 5, 7, 20]:
         flux, stat = check(corrected(powers[m]), pi)
         print(f"m={m}: max flux residual={flux:.3e}, stationarity residual={stat:.3e}")
         assert max(flux, stat) < 1e-13

@@ -19,7 +19,7 @@ The keys above are a fragment of the complete system entry and inherit its frame
 | `RASPA_MBX_HOST_CACHE=1` | Reuse the reciprocal potential mesh of the fixed framework, then evaluate the periodic host potential and field at the guest's current sites. |
 | `RASPA_MBX_OLD_CACHE=1` | Reuse previously evaluated matching MBX configurations. The surrogate and full potential have separate entries. |
 | `RASPA_MBX_CBMC_BLOCK=m` | In production, perform exactly `m` native inner proposals at fixed volume and then one outer Metropolis decision. Use a positive integer; unset or zero selects the original per-move target. |
-| `RASPA_MBX_STEPS_PER_CYCLE=m` | In ordinary Monte Carlo production, use exactly `m` elementary attempts per observation. This enables a matching full-energy control; if both length controls are supplied they must agree. |
+| `RASPA_MBX_STEPS_PER_CYCLE=S` | Override the production cycle budget with a fixed number of selections for matched comparisons. `S` and the block length `m` can be chosen independently. Leaving this unset retains the native RASPA cycle budget. |
 | `RASPA_MBX_TRACE_BLOCKS=1` | Emit one `MBX_BLOCK` CSV line to standard output at each production block endpoint. Leave unset to suppress it. |
 
 A 20-attempt example using the manuscript's force field and move probabilities:
@@ -29,27 +29,31 @@ RASPA_MBX_HOST_CACHE=1 RASPA_MBX_OLD_CACHE=1 \
 RASPA_MBX_CBMC_BLOCK=20 RASPA_MBX_TRACE_BLOCKS=1 raspa3
 ```
 
-For the full-energy comparator use the same input, host and old-state cache choices, and `RASPA_MBX_STEPS_PER_CYCLE=20` with `RASPA_MBX_CBMC_BLOCK` unset. The stock RASPA cycle length for this system is `max(20,N)`. Specifying 20 makes the observation interval 20 attempts even when the loading exceeds 20. Equilibration and initialization retain their native move and tuning schedules. Use the same explicit settings on a resumed run.
+The production block length counts global **elementary move selections**. Translation, rotation, CBMC reinsertion and CBMC swap each advance the clock once, including unsuccessful growth, rejected moves and selections with no eligible molecule. The individual trial poses inside a CBMC growth or retrace contribute to that one selection. The outer Metropolis decision consumes no additional selection.
+
+An ordinary one-component RASPA cycle allocates `max(20,N)` selections from its starting retained population. Cycle boundaries control progress, printing and checkpointing. For example, with `MBXCBMCBlockLength=7` and a 20-selection cycle, the first two decisions occur at selections 7 and 14. The cycle ends with six selections made in a pending block. Selection 21 completes that block. A run that stops after selection 20 exposes the retained configuration from selection 14 as its physical output. A binary checkpoint at that boundary stores the pending candidate and generator state. When binary restart output is enabled, the driver also saves any pending block at the last production cycle. A coordinate-only restart contains the retained physical configuration. On continuation from an intermediate binary checkpoint, the driver completes the pending block at its original length and applies any new length, including zero, to subsequent moves. The native driver retains the production-cycle limit from the checkpoint. Equilibration and initialization retain their native move and tuning schedules.
 
 ## Acceptance rule
 
 Write the target potential as `U(x) = U0(x) + E_ind(x)`. The surrogate retains permanent electrostatics, dispersion, guest many-body interactions and the same RASPA framework force field. Each inner step calls the original production move dispatcher with the surrogate target. CBMC thus retains its original growth, retrace and Rosenbluth weights, along with activity, volume and molecule-count factors. A state-independent random mixture of reversible kernels is reversible for the grand-canonical surrogate distribution. Running exactly `m` steps of that same mixture gives a reversible block proposal.
 
-At candidate `y`, the full endpoint solve includes the mutual induction of all guest molecules. Given current state `x`, the outer log ratio is `-beta * (E_ind(y) - E_ind(x))`. This also holds when `N(y) != N(x)`: the same activity and indistinguishability weights appear in the target and the surrogate. Using a block length chosen from the *starting* loading can change the probability of the reverse path. The driver uses the fixed configured length for the entire production run.
+At candidate `y`, the full endpoint solve includes the mutual induction of all guest molecules. Given current state `x`, the outer log ratio is `-beta * (E_ind(y) - E_ind(x))`. This also holds when `N(y) != N(x)`: the same activity and indistinguishability weights appear in the target and the surrogate. Using a block length chosen from the *starting* loading can change the probability of the reverse path. The driver fixes the length before the first proposal in each block. A user-specified change on restart takes effect at the next block.
 
 At the beginning of each block the current exact MBX energy is available from the last retained endpoint (or initial energy calculation). One surrogate current-state evaluation supplies its induction residual by subtraction. Each candidate receives a complete endpoint evaluation. The driver checks that the running surrogate MBX energy plus the endpoint induced term agrees with the complete MBX value to the configured numerical check. It stores the complete MBX energy on acceptance and restores the saved physical state on rejection. This includes molecule layout and counts, pseudoatom/tail bookkeeping, electric fields, Ewald arrays and running energies. Host interpolation tables depend only on the static host and cell. MBX memoization is keyed by configuration and energy mode.
 
 ## Sampling and diagnostics
 
-The ordinary cycle-boundary loading, total energy, fluctuation heat, density-grid and conventional RDF estimators sample the *retained* endpoint, including repeated states after rejection. The counts and CPU times in the native move table describe inner proposals. For example, an internally accepted insertion can belong to a rejected block and produce no lasting change of loading. When `PrintEnergyTerms` is enabled, accepted energy records in block production are labeled `cbmc_induction_block`. Inner states are excluded from that stream. The physical sample count is the number of completed outer blocks.
+During block sampling, thermodynamic averages accumulate completed, corrected endpoints, including the retained starting configuration after an outer rejection. Progress reports can repeat a retained state while the next proposal is in flight. The counts and CPU times in the native move table describe inner proposals. For example, an internally accepted insertion can belong to a rejected block and produce no lasting change of loading. When `PrintEnergyTerms` is enabled, accepted energy records in block production are labeled `cbmc_induction_block`. Inner states are excluded from that stream. Loading uses one sample per completed block. Observables with their own sampling interval use the completed-block index. A pressure or energy diagnostic may request the exact energy of an already corrected state. The number of outer decisions counts corrections, and MBX cache statistics count evaluations and hits.
 
 The `MBX_BLOCK` fields following the marker are:
 
 ```text
-cycle,inner_attempts,N_start,N_candidate,N_retained,inner_accepted_insertions,
+block_index,inner_attempts,N_start,N_candidate,N_retained,inner_accepted_insertions,
 inner_accepted_deletions,Eind_start,Eind_candidate,log_outer_ratio,uniform,
 outer_accepted,position_hash_start,position_hash_candidate,position_hash_retained,U_retained
 ```
+
+The first field after `MBX_BLOCK` is the zero-based block index. With tracing enabled, each production cycle also emits `MBX_BLOCK_CLOCK` followed by the zero-based cycle index, selections this cycle, cumulative selections, blocks completed this cycle, cumulative completed blocks and attempts in the in-flight block. For a single fixed length throughout production, `cumulative selections = m × completed blocks + pending attempts`. The `output.MBXBlockClock` object in the result JSON records this final accounting.
 
 All energies in this diagnostic use native RASPA internal energy units, including `U_retained`. Multiply by `Units::EnergyToKCalPerMol` for kcal/mol or by the energy-to-kelvin factor for `U/kB`. Position hashes cover guest coordinates in storage order. Rejected records should reproduce the starting hash and `N`; accepted records should reproduce the candidate hash and `N`. Absolute restart energies provide a separate comparison. Use autocorrelation-aware errors for uptake and the joint energy/population moments when comparing sampling rates.
 
@@ -61,7 +65,7 @@ Run the finite-state regression independently of MBX with:
 python tests/mbx-tests/grand_block_balance.py
 ```
 
-It enumerates auxiliary trials for insertion, deletion and reinsertion and checks pair fluxes of both the surrogate move mix and the exactly corrected endpoint chains. The native regression runs the bundled Mg-MOF-74 input with the three cache choices and a CBMC block. It compares the exact variants' accepted moves and final coordinates and checks each block's retained state and final energy drift.
+It enumerates auxiliary trials for insertion, deletion and reinsertion and checks pair fluxes of both the surrogate move mix and the exactly corrected endpoint chains. The native regression runs the bundled Mg-MOF-74 input with the three cache choices and a CBMC block. It compares the exact variants' accepted moves and final coordinates, checks each block's retained state and final energy drift, and exercises independent cycle and block lengths.
 
 ```sh
 python tests/mbx-tests/verify_cbmc_acceleration.py /path/to/raspa3 /path/to/new/test-output

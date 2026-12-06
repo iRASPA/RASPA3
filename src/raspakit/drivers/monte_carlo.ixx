@@ -16,6 +16,30 @@ import archive;
 import json;
 import simulation_schedule;
 
+// All physical state changed by the four supported native moves is transactional.
+// Move statistics and timers intentionally count all inner trials, including rejected blocks.
+// Histograms and thermodynamic observables are sampled by the caller at the retained endpoint.
+inline auto grandBlockState(System& s)
+{
+  return std::tie(s.atomData, s.atomDynamics, s.moleculeData, s.electricPotential, s.electricField, s.electricFieldNew,
+                  s.numberOfMoleculesPerComponent, s.numberOfIntegerMoleculesPerComponent,
+                  s.numberOfPseudoAtoms, s.totalNumberOfPseudoAtoms, s.effectiveNumberOfPseudoAtomsVDW,
+                  s.fractionalPseudoAtomCountsPerGroup, s.netCharge, s.netChargeAdsorbates, s.netChargePerComponent,
+                  s.translationalDegreesOfFreedom, s.rotationalDegreesOfFreedom,
+                  s.storedEik, s.trialEik, s.eik_x, s.eik_y, s.eik_z, s.eik_xy, s.runningEnergies);
+}
+
+// Only the candidate's physical fields are kept between cycle boundaries. Force fields,
+// statistics and timers remain in the single, public System.
+struct MBXGrandBlockClock
+{
+  using PhysicalState = decltype(std::apply([](const auto&... fields) { return std::make_tuple(fields...); },
+                                             grandBlockState(std::declval<System&>())));
+  std::optional<PhysicalState> candidate;
+  std::size_t completed{}, length{}, attempted{}, insertions{}, deletions{};
+  double oldInduction{};
+};
+
 /**
  * \brief Performs Monte Carlo simulations for molecular systems.
  *
@@ -77,7 +101,7 @@ export struct MonteCarlo
   MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
-  std::uint64_t versionNumber{2};  ///< Version number for serialization.
+  std::uint64_t versionNumber{3};  ///< Version number for serialization.
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.
@@ -86,7 +110,7 @@ export struct MonteCarlo
   std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
-  std::size_t numberOfSteps;                    ///< Total number of steps performed.
+  std::size_t numberOfSteps{0};                    ///< Total number of steps performed.
 
   std::size_t printEvery;               ///< Frequency of printing status reports.
   std::size_t writeRestartEvery{5000};  ///< Frequency of writing restart files (0 disables periodic writes).
@@ -105,6 +129,7 @@ export struct MonteCarlo
   std::vector<std::string> outputJsonFileNames;  ///< Filenames for output JSON files.
   std::vector<nlohmann::json> outputJsons;       ///< Output data in JSON format.
 
+  MBXGrandBlockClock mbxBlockClock{};
   BlockErrorEstimation estimation{};  ///< Block error estimation object.
 
   std::chrono::duration<double> totalGridCreationTime{0};  ///< Total time for calculating the interpolation grid.
@@ -150,6 +175,7 @@ export struct MonteCarlo
    * and handles output generation and restart file writing.
    */
   void performCycle();
+  void sampleProductionProperties(std::size_t sampleIndex);
 
   /**
    * \brief Performs the pre-initialization stage of the simulation.

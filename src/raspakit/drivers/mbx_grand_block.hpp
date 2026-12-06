@@ -13,6 +13,11 @@ std::size_t readStepCount(const char* option)
   return steps;
 }
 
+std::size_t configuredGrandBlockLength(const System& system)
+{
+  return system.mbxCBMCBlockLength ? *system.mbxCBMCBlockLength : readStepCount("RASPA_MBX_CBMC_BLOCK");
+}
+
 #ifdef BUILD_MBX
 void validateGrandBlock(const std::vector<System>& systems)
 {
@@ -30,19 +35,6 @@ void validateGrandBlock(const std::vector<System>& systems)
         move != Move::Types::SwapCBMC && move != Move::Types::ReinsertionCBMC)
       throw std::invalid_argument("MBX CBMC blocks support translation, rotation, CBMC swap and CBMC reinsertion");
   }
-}
-
-// All physical state changed by the four supported native moves is transactional.
-// Move statistics and timers intentionally count all inner trials, including rejected blocks.
-// Histograms and thermodynamic observables are sampled by the caller at the retained endpoint.
-auto grandBlockState(System& s)
-{
-  return std::tie(s.atomData, s.atomDynamics, s.moleculeData, s.electricPotential, s.electricField, s.electricFieldNew,
-                  s.numberOfMoleculesPerComponent, s.numberOfIntegerMoleculesPerComponent,
-                  s.numberOfPseudoAtoms, s.totalNumberOfPseudoAtoms, s.effectiveNumberOfPseudoAtomsVDW,
-                  s.fractionalPseudoAtomCountsPerGroup, s.netCharge, s.netChargeAdsorbates, s.netChargePerComponent,
-                  s.translationalDegreesOfFreedom, s.rotationalDegreesOfFreedom,
-                  s.storedEik, s.trialEik, s.eik_x, s.eik_y, s.eik_z, s.eik_xy, s.runningEnergies);
 }
 
 double mbxStateEnergy(const System& s, std::span<double> terms = {})
@@ -83,17 +75,33 @@ class BlockSurrogateScope
   bool logEnabled;
 };
 
-void performGrandBlock(System& s, RandomNumber& random, std::size_t steps, std::size_t cycle,
-                       std::size_t currentBin, std::size_t& fractionalSystem)
+// While the candidate is live, the saved tuple owns the retained exact state.
+void exchangeGrandBlockState(System& s, MBXGrandBlockClock::PhysicalState& saved)
 {
-  auto live = grandBlockState(s);
-  auto saved = std::apply([](const auto&... fields) { return std::make_tuple(fields...); }, live);
+  std::apply([&](auto&... live) {
+    std::apply([&](auto&... fields) { (std::swap(live, fields), ...); }, saved);
+  }, grandBlockState(s));
+}
+
+void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockClock& clock,
+                              std::size_t length, std::size_t steps, std::size_t currentBin,
+                              std::size_t& fractionalSystem)
+{
   const bool trace = std::getenv("RASPA_MBX_TRACE_BLOCKS") != nullptr;
   const auto oldN = s.numberOfMolecules();
   const auto oldHash = trace ? blockPositionHash(s) : 0;
   const auto oldEnergy = s.runningEnergies;
-  std::size_t innerInsertions{}, innerDeletions{};
-  double oldInduction{}, candidateInduction{}, logRatio{}, uniform{};
+  const bool continuing = clock.candidate.has_value();
+  if (continuing)
+    exchangeGrandBlockState(s, *clock.candidate);
+  else
+  {
+    clock.candidate.emplace(grandBlockState(s));
+    clock.length = length;
+    clock.attempted = clock.insertions = clock.deletions = 0;
+  }
+
+  double candidateInduction{}, logRatio{}, uniform{};
   std::size_t candidateN{};
   std::uint64_t candidateHash{};
   bool accepted{};
@@ -102,18 +110,26 @@ void performGrandBlock(System& s, RandomNumber& random, std::size_t steps, std::
   {
     {
       BlockSurrogateScope surrogate(s);
-      s.runningEnergies.mbxEnergy = mbxStateEnergy(s);
-      oldInduction = oldEnergy.mbxEnergy - s.runningEnergies.mbxEnergy;
+      if (!continuing)
+      {
+        s.runningEnergies.mbxEnergy = mbxStateEnergy(s);
+        clock.oldInduction = oldEnergy.mbxEnergy - s.runningEnergies.mbxEnergy;
+      }
       for (std::size_t j = 0; j < steps; ++j)
       {
         const auto beforeN = s.numberOfMolecules();
-        // Sample the same constant-weight native kernel at every step. Its swap move
-        // includes the usual zV/(N+1), reverse deletion and Rosenbluth factors.
+        // Empty-box moves and rejected inner trials also consume one selection.
         MC_Moves::performRandomMoveProduction(random, s, s, 0, fractionalSystem, currentBin);
         const auto afterN = s.numberOfMolecules();
-        innerInsertions += afterN > beforeN;
-        innerDeletions += afterN < beforeN;
+        clock.insertions += afterN > beforeN;
+        clock.deletions += afterN < beforeN;
+        ++clock.attempted;
       }
+    }
+    if (clock.attempted < clock.length)
+    {
+      exchangeGrandBlockState(s, *clock.candidate);
+      return;
     }
     candidateN = s.numberOfMolecules();
     if (trace) candidateHash = blockPositionHash(s);
@@ -124,18 +140,20 @@ void performGrandBlock(System& s, RandomNumber& random, std::size_t steps, std::
     const double scale = std::max({1.0, std::abs(candidateSurrogate), std::abs(candidateMBX)});
     if (!std::isfinite(error) || std::abs(error) > 1e-8 * scale)
       throw std::runtime_error(std::format("CBMC block surrogate/full endpoint energy mismatch: {}", error));
-    logRatio = -s.beta * (candidateInduction - oldInduction);
+    logRatio = -s.beta * (candidateInduction - clock.oldInduction);
     if (!std::isfinite(logRatio)) throw std::runtime_error("Nonfinite MBX block acceptance ratio");
     uniform = random.uniform();
     accepted = std::log(uniform) < std::min(0.0, logRatio);
     if (accepted)
       s.runningEnergies.mbxEnergy = candidateMBX;
     else
-      live = std::move(saved);
+      exchangeGrandBlockState(s, *clock.candidate);
   }
   catch (...)
   {
-    live = std::move(saved);
+    exchangeGrandBlockState(s, *clock.candidate);
+    clock.candidate.reset();
+    clock.length = clock.attempted = 0;
     throw;
   }
   if (accepted)
@@ -145,9 +163,12 @@ void performGrandBlock(System& s, RandomNumber& random, std::size_t steps, std::
   if (trace)
     std::println(std::cout,
                  "MBX_BLOCK,{},{},{},{},{},{},{},{:.17g},{:.17g},{:.17g},{:.17g},{},{},{},{},{:.17g}",
-                 cycle, steps, oldN, candidateN, s.numberOfMolecules(), innerInsertions, innerDeletions,
-                 oldInduction, candidateInduction, logRatio, uniform, accepted ? 1 : 0,
+                 clock.completed, clock.length, oldN, candidateN, s.numberOfMolecules(), clock.insertions, clock.deletions,
+                 clock.oldInduction, candidateInduction, logRatio, uniform, accepted ? 1 : 0,
                  oldHash, candidateHash, blockPositionHash(s), s.runningEnergies.potentialEnergy());
+  ++clock.completed;
+  clock.candidate.reset();
+  clock.length = clock.attempted = 0;
 }
 #endif
 }  // namespace
