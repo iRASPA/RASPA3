@@ -281,23 +281,40 @@ def parallel_coordinates(binary, source, modern, work, env):
     get_deck(work, source, modern, "legacy")
     deck = read_json(work / "simulation.json")
     deck.update(SimulationType="ParallelTMMC", NumberOfWindows=2, ReweightingNumberOfPressures=5,
-                NumberOfProductionCycles=30, WriteBinaryRestartEvery=8)
+                NumberOfProductionCycles=300, WriteBinaryRestartEvery=64)
     system = deck["Systems"][0]
+    system.pop("MacroStateUseBias", None)  # ParallelTMMC selects the Wang-Landau and collection-matrix biases.
     temperature = system.pop("ExternalTemperature")
+    # The driver pads each six-state partition by four states at its interior edge.
+    # Choose a span that gives distinct walker ranges and a fugacity centered near N=8.
     system.update(RestartFileName="coordinates.json", ExternalTemperatures=[temperature],
-                  MacroStateMinimumNumberOfMolecules=2, MacroStateMaximumNumberOfMolecules=4)
+                  MacroStateMinimumNumberOfMolecules=2, MacroStateMaximumNumberOfMolecules=14,
+                  ExternalPressure=2 * system["ExternalPressure"])
     deck["Components"][0]["CreateNumberOfMolecules"] = 0
     write_json(work / "coordinates.json", {"A": [[2., 3., 4.]]})
     write_json(work / "simulation.json", deck)
     native(binary, work, env)
-    files = sorted((work / "tmmc").glob("*.parallel_tmmc.txt"))
+    files = sorted((work / "tmmc").glob("tmmc_statistics_*_w*.parallel_tmmc.txt"))
     assert len(files) == 2, files
-    windows = []
-    for path, expected in zip(files, ([2, 3], [3, 4])):
-        _, rows = matrix(work, path.name)
-        assert [row[0] for row in rows] == expected and all(row[-1] > 0 for row in rows), rows
-        assert math.isclose(sum(sum(row[1:4]) for row in rows), sum(row[-1] for row in rows), rel_tol=1e-12)
-        windows.append(expected)
+    windows, recorded = [], []
+    for path, expected in zip(files, (range(2, 13), range(4, 15))):
+        labels, rows = matrix(work, path.name)
+        macrostate, histogram = labels.index("N"), labels.index("histogram")
+        collection = [i for i, label in enumerate(labels) if label.startswith("CM[")]
+        assert len(collection) == 3, labels
+        assert [row[macrostate] for row in rows] == list(expected), rows
+        assert all(row[histogram] > 0 for row in rows), rows
+        # The collection counts departures, while the histogram counts arrivals. Only
+        # the initial and final N can differ, each by one visit on a continuous walk.
+        visits = sum(row[histogram] for row in rows)
+        departures = [sum(row[i] for i in collection) for row in rows]
+        residuals = [count - row[histogram] for count, row in zip(departures, rows)]
+        endpoints = sorted(round(r) for r in residuals if abs(r) > 1e-8)
+        assert all(abs(r - round(r)) < 1e-8 for r in residuals), residuals
+        assert endpoints in ([], [-1, 1]), (path, residuals)
+        assert math.isclose(sum(departures), visits, rel_tol=1e-12), (path, departures, visits)
+        windows.append([expected.start, expected.stop - 1])
+        recorded.append(int(visits))
     bad = work.with_name("parallel-coordinates-outside")
     resumed = work.with_name("parallel-coordinates-resumed")
     deck["Components"][0]["CreateNumberOfMolecules"] = 2  # One coordinate plus two created exceeds the first lower edge.
@@ -308,14 +325,15 @@ def parallel_coordinates(binary, source, modern, work, env):
         write_json(directory / "simulation.json", deck)
     proc = subprocess.run([str(binary)], cwd=bad, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (bad / "console.log").write_text(proc.stdout)
-    assert proc.returncode != 0 and "initial population (3)" in proc.stdout, proc.stdout
+    assert proc.returncode != 0 and "initial number of molecules (3" in proc.stdout, proc.stdout
     shutil.copyfile(work / "restart_data.bin", resumed / "source.bin")
     deck.update(RestartFromBinaryFile=True, BinaryRestartFileName="source.bin", RandomSeed=50235)
     write_json(resumed / "simulation.json", deck)
     native(binary, resumed, env)
     for path in files:
         assert path.read_bytes() == (resumed / "tmmc" / path.name).read_bytes()
-    return {"walker_windows": windows, "excess_initial_population_rejected": True, "identical_restarted_matrices": 2}
+    return {"walker_windows": windows, "recorded_moves_per_window": recorded,
+            "excess_initial_population_rejected": True, "identical_restarted_matrices": len(files)}
 
 
 def main():
