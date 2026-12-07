@@ -91,6 +91,8 @@ void runSimulation(InputReader& inputReader)
         const bool disablingEquilibrationBlocks = !acceleration.empty() && acceleration.front().blockLength == 0 &&
             !mc.systems.empty() && mc.systems.front().mbxBlockDuringEquilibration.value_or(false);
         applyInputDevices(mc.systems);
+        if (inputReader.trackMBXInductionFraction.has_value())
+          mc.inductionFraction.enabled = *inputReader.trackMBXInductionFraction;
         if (inputReader.mbxBlockWasteRecycling.has_value())
           mc.mbxBlockClock.wasteRecycling.enabled = *inputReader.mbxBlockWasteRecycling;
         else if (disablingEquilibrationBlocks)

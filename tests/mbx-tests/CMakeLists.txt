@@ -19,6 +19,8 @@ if(Python3_Interpreter_FOUND)
   if(BUILD_APP)
     add_test(NAME MBX.CBMCInverseProposalSupport
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_cbmc_retrace_support.py" $<TARGET_FILE:raspa3>)
+    add_test(NAME MBX.InductionFraction
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_mbx_induction_fraction.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.EquilibrationBlocks
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_equilibration_blocks.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.FrameworkSiteCache

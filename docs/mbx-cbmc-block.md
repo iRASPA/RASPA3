@@ -96,3 +96,11 @@ It enumerates auxiliary trials for insertion, deletion and reinsertion and check
 ```sh
 python tests/mbx-tests/verify_cbmc_acceleration.py /path/to/raspa3 /path/to/new/test-output
 ```
+
+## Induction fraction in production
+
+`TrackMBXInductionFraction` is a Boolean system option for single-box MBX Monte Carlo. Collection defaults to on when `MBXCBMCBlockLength` is positive and off for ordinary per-move runs. Set it to `true` in a per-move reference run to use the same estimator. A fixed-block run obtains induction from the retained endpoint. A per-move run requests the full energy terms at each reporting cycle and can reuse a matching state-energy cache entry.
+
+The sampler observes the retained configuration after production cycles 0, `PrintEvery`, `2 × PrintEvery`, and so on. A rejected block contributes its starting state. A block still in progress contributes the last retained state. Each text report gives the instantaneous induction and total interaction energies in K per box (energy divided by the Boltzmann constant), the sample count and cumulative percentage. The percentage is `100 × sumInduction / sumInteractionEnergy`, using signed energies on those same frames. A zero denominator gives an undefined percentage; empty-box observations still count.
+
+The final JSON record `output.MBXInductionFraction` contains `sumInduction [K]`, `sumInteractionEnergy [K]`, `percent`, `samples`, `sampleEveryCycles`, and the first and last sampled production cycles. A zero denominator is reported as JSON `null`. The paired observations in the text report can be grouped into contiguous blocks to estimate the uncertainty in the ratio. Binary checkpoints retain the collection setting and cumulative sums. Older checkpoints start with zero observations, so the first recorded cycle identifies the beginning of the available history.

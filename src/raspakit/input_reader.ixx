@@ -202,6 +202,7 @@ export struct InputReader
   std::size_t numberOfPreInitializationCycles{0};  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles{0};     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles{0};   ///< Number of equilibration cycles.
+  std::optional<bool> trackMBXInductionFraction;
   std::optional<bool> mbxBlockWasteRecycling;  ///< Explicit setting overrides a restored Monte Carlo estimator.
   std::size_t printEvery{5000};                 ///< Interval for printing simulation progress.
   /// Interval for writing coordinate restart JSON files (0 disables periodic writes).

@@ -72,6 +72,7 @@ MonteCarlo::MonteCarlo(InputReader& reader) noexcept
       outputJsons(systems.size()),
       estimation(reader.numberOfBlocks, reader.numberOfProductionCycles)
 {
+  inductionFraction.enabled = reader.trackMBXInductionFraction;
   mbxBlockClock.wasteRecycling.enabled = reader.mbxBlockWasteRecycling.value_or(false);
 }
 
@@ -1073,6 +1074,39 @@ void MonteCarlo::sampleProductionProperties(std::size_t sampleIndex)
   }
 }
 
+bool MonteCarlo::tracksInductionFraction(const System& system) const
+{
+  return system.usesMBX() && inductionFraction.enabled.value_or(configuredGrandBlockLength(system) > 0);
+}
+
+double MonteCarlo::sampleInductionFraction(const System& system)
+{
+  double induction{};
+  if (mbxBlockClock.candidate)
+  {
+    // An unfinished proposal keeps the original endpoint exposed, including after a binary restart.
+    induction = mbxBlockClock.oldInduction;
+  }
+  else if (mbxBlockClock.retainedInduction)
+  {
+    induction = *mbxBlockClock.retainedInduction;
+  }
+  else
+  {
+    // Ordinary per-move MC can request the same estimator at its reporting cycles.
+    std::array<double, 7> terms{};
+    mbxStateEnergy(system, &terms);
+    induction = terms[6] / Units::EnergyToKCalPerMol;
+  }
+  const double inductionKelvin = induction * Units::EnergyToKelvin;
+  if (inductionFraction.samples == 0) inductionFraction.firstCycle = currentCycle;
+  ++inductionFraction.samples;
+  inductionFraction.lastCycle = currentCycle;
+  inductionFraction.sumInductionKelvin += inductionKelvin;
+  inductionFraction.sumInteractionKelvin += system.runningEnergies.potentialEnergy() * Units::EnergyToKelvin;
+  return inductionKelvin;
+}
+
 void MonteCarlo::production(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   std::chrono::steady_clock::time_point t1, t2;
@@ -1080,6 +1114,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
   simulationStage = SimulationStage::Production;
+  inductionFraction = {.enabled = inductionFraction.enabled};
   {
     const bool collectWasteRecycling = mbxBlockClock.wasteRecycling.enabled;
     mbxBlockClock = {};
@@ -1172,6 +1207,8 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
         system.loadings =
             LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent, system.simulationBox);
 
+        std::optional<double> inductionKelvin;
+        if (tracksInductionFraction(system)) inductionKelvin = sampleInductionFraction(system);
         if (outputToFiles)
         {
           std::ostream stream(streams[system_id].rdbuf());
@@ -1185,6 +1222,13 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
           std::print(stream, "{}",
                      system.writeProductionStatusReportMC(status_line,
                                                           std::make_pair(currentCycle, numberOfProductionCycles)));
+          if (inductionKelvin)
+          {
+            const auto percent = inductionFraction.percent();
+            std::print(stream, "MBX induction [K]: {:.17g}  interaction energy [K]: {:.17g}  cumulative share [%]: {}  samples: {}\n",
+                       *inductionKelvin, system.runningEnergies.potentialEnergy() * Units::EnergyToKelvin,
+                       percent ? std::format("{:.12g}", *percent) : "undefined", inductionFraction.samples);
+          }
           std::flush(stream);
         }
 
@@ -1387,6 +1431,21 @@ void MonteCarlo::output()
           {"selectedMoves", numberOfSteps}, {"completedBlocks", mbxBlockClock.completed},
           {"pendingAttempts", mbxBlockClock.attempted}, {"activeBlockLength", mbxBlockClock.length}};
 
+    if (tracksInductionFraction(system) || inductionFraction.samples > 0)
+    {
+      const auto& stats = inductionFraction;
+      auto& report = outputJsons[system_id]["output"]["MBXInductionFraction"];
+      report = {{"samples", stats.samples}, {"sampleEveryCycles", printEvery},
+                {"firstProductionCycle", nullptr}, {"lastProductionCycle", nullptr},
+                {"sumInduction [K]", stats.sumInductionKelvin}, {"sumInteractionEnergy [K]", stats.sumInteractionKelvin},
+                {"percent", nullptr}};
+      if (stats.samples)
+      {
+        report["firstProductionCycle"] = stats.firstCycle;
+        report["lastProductionCycle"] = stats.lastCycle;
+      }
+      if (const auto percent = stats.percent()) report["percent"] = *percent;
+    }
     const auto& wr = mbxBlockClock.wasteRecycling;
     if (wr.enabled || wr.samples)
     {
@@ -1527,6 +1586,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
   archive << clock.wasteRecycling.meanLoading;
   archive << clock.wasteRecycling.meanPotentialEnergy;
 
+  const auto& fraction = mc.inductionFraction;
+  archive << fraction.enabled << fraction.samples << fraction.firstCycle << fraction.lastCycle;
+  archive << fraction.sumInductionKelvin << fraction.sumInteractionKelvin;
+
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
   return archive;
@@ -1536,8 +1599,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber != 1 && versionNumber != 6 && versionNumber != 7)
-    throw std::runtime_error("Unsupported Monte Carlo checkpoint format (official v1, pre-merge v6 or integrated v7 required)");
+  if (versionNumber != 1 && versionNumber != 6 && versionNumber != 7 && versionNumber != 8)
+    throw std::runtime_error("Unsupported Monte Carlo checkpoint format (expected v1, v6, v7 or v8)");
   archive.preOfficialMerge = versionNumber == 6;
   if (versionNumber > mc.versionNumber)
   {
@@ -1616,6 +1679,14 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
     archive >> clock.wasteRecycling.samples;
     archive >> clock.wasteRecycling.meanLoading;
     archive >> clock.wasteRecycling.meanPotentialEnergy;
+  }
+
+  auto& fraction = mc.inductionFraction;
+  fraction = {};
+  if (versionNumber >= 8)
+  {
+    archive >> fraction.enabled >> fraction.samples >> fraction.firstCycle >> fraction.lastCycle;
+    archive >> fraction.sumInductionKelvin >> fraction.sumInteractionKelvin;
   }
 
   std::uint64_t magicNumber;

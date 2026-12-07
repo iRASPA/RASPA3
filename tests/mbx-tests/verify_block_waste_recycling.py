@@ -19,7 +19,7 @@ def write(path, data):
 
 
 def run(binary, fixture, path, *, enabled=None, checkpoint=None, system_options=None, cycles=28,
-        simulation_options=None, production_steps=5):
+        simulation_options=None, production_steps=5, initial_molecules=3):
     path.mkdir()
     for name in ("co2.json", "force_field.json", "mbx.json", "Mg_MOF74_pacman.cif"):
         shutil.copyfile(fixture / name, path / name)
@@ -36,7 +36,7 @@ def run(binary, fixture, path, *, enabled=None, checkpoint=None, system_options=
     system.update(system_options or {})
     if enabled is not None:
         system["MBXBlockWasteRecycling"] = enabled
-    deck["Components"][0]["CreateNumberOfMolecules"] = 3
+    deck["Components"][0]["CreateNumberOfMolecules"] = initial_molecules
     if checkpoint:
         shutil.copyfile(checkpoint, path / "input.bin")
         deck.update(RestartFromBinaryFile=True, BinaryRestartFileName="input.bin", RandomSeed=12345)

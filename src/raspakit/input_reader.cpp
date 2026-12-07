@@ -4101,6 +4101,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
            (!effectiveBlockLength && (!restartFromBinary || cbmcBlockLength.has_value()))))
         throw std::invalid_argument("MBXBlockDuringEquilibration requires a positive MBXCBMCBlockLength in one MonteCarlo MBX system");
 
+      if (const auto requested = cacheOption("TrackMBXInductionFraction"); requested.has_value())
+      {
+        if (*requested && (!useMBXCalculator || jsonNumberOfSystems != 1 || simulationType != SimulationType::MonteCarlo))
+          throw std::invalid_argument("TrackMBXInductionFraction requires one MBX MonteCarlo system");
+        if (jsonNumberOfSystems == 1) trackMBXInductionFraction = *requested;
+      }
+
       if (const auto requested = cacheOption("MBXBlockWasteRecycling"); requested.has_value())
       {
         if (*requested && (!useMBXCalculator || jsonNumberOfSystems != 1 ||
@@ -7935,6 +7942,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXReuseStateEnergy",
     "MBXReuseFrameworkSiteFields",
     "MBXCBMCBlockLength",
+    "TrackMBXInductionFraction",
     "MBXBlockWasteRecycling",
     "MBXBlockDuringEquilibration",
     "PrintEnergyTerms",

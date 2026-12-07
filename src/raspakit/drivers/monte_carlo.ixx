@@ -120,7 +120,7 @@ export struct MonteCarlo
   MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
-  std::uint64_t versionNumber{7};  ///< Upstream layout with complete fixed-move MBX blocks.
+  std::uint64_t versionNumber{8};  ///< Includes the production MBX induction fraction accumulator.
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.
@@ -152,6 +152,19 @@ export struct MonteCarlo
   std::vector<nlohmann::json> outputJsons;       ///< Output data in JSON format.
 
   MBXGrandBlockClock mbxBlockClock{};
+  struct InductionFraction
+  {
+    std::optional<bool> enabled;  ///< By default, collect when MBX block correction supplies the endpoint energies.
+    std::size_t samples{}, firstCycle{}, lastCycle{};
+    double sumInductionKelvin{}, sumInteractionKelvin{};
+    std::optional<double> percent() const
+    {
+      if (sumInteractionKelvin == 0.0) return std::nullopt;
+      return 100.0 * (sumInductionKelvin / sumInteractionKelvin);
+    }
+  } inductionFraction;
+  bool tracksInductionFraction(const System& system) const;
+  double sampleInductionFraction(const System& system);
   void sampleProductionProperties(std::size_t sampleIndex);
   BlockErrorEstimation estimation{};  ///< Block error estimation object.
 
