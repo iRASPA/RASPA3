@@ -22,6 +22,7 @@ esac
 export RASPA_DIR=$example_directory
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
 export MBX_GPU_ELECTROSTATICS=${MBX_GPU_ELECTROSTATICS:-1}
+export MBX_GPU_FRAMEWORK_FIELD=${MBX_GPU_FRAMEWORK_FIELD:-1}
 export MBX_DISPERSION_ENERGY_ONLY=${MBX_DISPERSION_ENERGY_ONLY:-1}
 cd "$example_directory"
 exec "$executable" "$@"

@@ -27,12 +27,8 @@ inline void fft_ok(cufftResult error, const char* site) {
     if (error != CUFFT_SUCCESS) throw std::runtime_error(std::string(site) + ": cuFFT code " + std::to_string(int(error)));
 }
 
-__global__ void make_axes(int sites, Grid g, const double* xyz, Axis* axes) {
-    int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k >= sites*3) return;
-    int d = k%3, dim = g.n[d];
-    const double* r = xyz + (k/3)*3;
-    double s = r[0]*g.inv[d] + r[1]*g.inv[3+d] + r[2]*g.inv[6+d] - static_cast<double>(1.e-6f);
+__device__ Axis spline_axis(double fractional, int dim) {
+    double s = fractional - static_cast<double>(1.e-6f);
     s = (s - floor(s))*dim;
     int start = int(s);
     double f = s - start;
@@ -56,7 +52,15 @@ __global__ void make_axes(int sites, Grid g, const double* xyz, Axis* axes) {
         row.value[t] = b[t];
         row.gradient[t] *= dim;
     }
-    axes[k] = row;
+    return row;
+}
+
+__global__ void make_axes(int sites, Grid g, const double* xyz, Axis* axes) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= sites*3) return;
+    int d = k%3, dim = g.n[d];
+    const double* r = xyz + (k/3)*3;
+    axes[k] = spline_axis(r[0]*g.inv[d] + r[1]*g.inv[3+d] + r[2]*g.inv[6+d], dim);
 }
 __global__ void assign(Grid g, const Axis* axes, const double* charge, const double* mu, double* grid) {
     int site = blockIdx.x;

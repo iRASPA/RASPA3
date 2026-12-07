@@ -5,12 +5,18 @@
         const bool reference = dip_method_ == "iter" && tolerance_ == 1.e60;
         const bool oneType = mon_type_count_.size() == 1 && nmon_total_ > 0 &&
                              mon_type_count_.front().second == nmon_total_ && nmon_total_ < (INT_MAX - 128)/12;
-        const bool water = oneType && mon_type_count_.front().first == "h2o" && nmon_total_ <= 512 &&
+#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
+        const bool deviceFramework = mbx_gpu_framework_field_active() != nullptr;
+#else
+        constexpr bool deviceFramework = false;
+#endif
+        const bool water = !deviceFramework && oneType && mon_type_count_.front().first == "h2o" && nmon_total_ <= 512 &&
                            nsites_ == 4*nmon_total_ && !mon_j_.contains("h2o") &&
                            external_phi_.empty() && external_ef_.empty();
         const bool co2 = oneType && mon_type_count_.front().first == "co2" &&
                          nsites_ == 3*nmon_total_ && !mon_j_.contains("co2") &&
-                         external_phi_.size() == nsites_ && external_ef_.size() == 3*nsites_;
+                         ((external_phi_.size() == nsites_ && external_ef_.size() == 3*nsites_) ||
+                          (deviceFramework && external_phi_.empty() && external_ef_.empty()));
         if ((water || co2) && !do_grads_ && !use_ghost && !mpi_initialized_ && use_pbc_ &&
             external_charge_.empty() && external_def_.empty() && external_dmui_.empty() &&
             (exact || reference) && tolerance_ > 0 && std::isfinite(tolerance_) && maxit_ > 0 && maxit_ < INT_MAX &&
@@ -34,7 +40,8 @@
                         &steps, &residual);
                 } else {
                     mbx_full_co2(n, sys_xyz_.data(), sys_chg_.data(), pol_.data(), polfac_.data(), box_.data(),
-                        box_inverse_.data(), external_phi_.data(), external_ef_.data(), mesh.grid.data(),
+                        box_inverse_.data(), deviceFramework ? nullptr : external_phi_.data(),
+                        deviceFramework ? nullptr : external_ef_.data(), mesh.grid.data(),
                         mesh.influence(), pme_spline_order_, cutoff_, ewald_alpha_, aCC_, g34_, constants::COULOMB,
                         tolerance_, static_cast<int>(maxit_), exact, &permanent, &external, &induced, &steps, &residual);
                 }
@@ -57,5 +64,6 @@
                 return Eperm_ + Eind_;
             }
         }
+        if (deviceFramework) throw mbx_full_electrostatics::FrameworkNeedsSiteFields{};
         ++stats.fallback;
     }

@@ -49,6 +49,12 @@ if(Python3_Interpreter_FOUND)
         add_executable(mbx_full_api full_electrostatics_api.cpp)
         target_include_directories(mbx_full_api PRIVATE "${MBX_INCLUDE_DIR}" "${MBX_CONFIG_INCLUDE_DIR}")
         target_link_libraries(mbx_full_api PRIVATE "${MBX_LIBRARY}" "${MBX_GPU_PME_LIBRARY}" "${FFTW3_LIBRARY}" OpenMP::OpenMP_CXX)
+        file(STRINGS "${MBX_INCLUDE_DIR}/potential/electrostatics/guest_pme_cuda.h" framework_gpu_api
+          REGEX "^#define MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD 1$")
+        if(framework_gpu_api)
+          add_test(NAME MBX.GPUFrameworkField COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/verify_gpu_framework_field.py" $<TARGET_FILE:raspa3>)
+        endif()
         add_test(NAME MBX.FullGPUKeepsNativeOutputs COMMAND mbx_full_api)
         set_tests_properties(MBX.FullGPUKeepsNativeOutputs PROPERTIES
           ENVIRONMENT "MBX_GPU_ELECTROSTATICS=1;OMP_NUM_THREADS=1")

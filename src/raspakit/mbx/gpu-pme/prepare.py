@@ -64,9 +64,11 @@ PORTABLE = {
     Path("src/Makefile.am"): MAKEFILE_EDITS,
 }
 FILES[ELEC / "helpme.h"][1].extend(HELPME_EDITS)
+FRAMEWORK_HEADER_EDIT = ("# FF sources and headers", "elec_headers += potential/electrostatics/framework_field_cuda.h\n\n")
 FILES[Path("src/Makefile.am")][1].extend([
     ("# Buckingham sources and headers",
      "elec_headers += potential/electrostatics/mbx_full_solver.hpp potential/electrostatics/mbx_full_dispatch.inc\n\n"),
+    FRAMEWORK_HEADER_EDIT,
     *MAKEFILE_EDITS,
 ])
 
@@ -75,7 +77,7 @@ def inserted(anchor, addition, side="before"):
     return anchor + addition if side == "after" else addition + anchor
 
 
-def apply(source, device=True):
+def apply(source, device=True, cuda_framework=False):
     changes = {}
     for relative, (expected, edits) in FILES.items():
         path = source / relative
@@ -88,7 +90,7 @@ def apply(source, device=True):
             raise SystemExit(f"{path}: unexpected source. Use a checkout of MBX 0e01b75.")
         patched = pristine
         for edit in edits:
-            if not device and edit not in PORTABLE[relative]:
+            if (not device and edit not in PORTABLE[relative]) or (not cuda_framework and edit == FRAMEWORK_HEADER_EDIT):
                 continue
             anchor = edit[0]
             if anchor not in patched:
@@ -100,11 +102,16 @@ def apply(source, device=True):
     for local, name in [
         ("guest_pme_bridge.inc", "guest_pme_bridge.inc"),
         ("guest_pme_cuda.h", "guest_pme_cuda.h"),
+        ("framework_field_cuda.h", "framework_field_cuda.h"),
         ("full-electrostatics/solver.hpp", "mbx_full_solver.hpp"),
         ("full-electrostatics/dispatch.inc", "mbx_full_dispatch.inc"),
     ] if device else []:
+        if name == "framework_field_cuda.h" and not cuda_framework:
+            continue
         path = source / ELEC / name
         contents = (HERE / local).read_bytes()
+        if name == "guest_pme_cuda.h" and cuda_framework:
+            contents = b"#define MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD 1\n" + contents
         if not path.exists() or path.read_bytes() != contents:
             changes[path] = contents
     for path, contents in changes.items():
@@ -114,7 +121,10 @@ def apply(source, device=True):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("working_source", type=Path)
-    parser.add_argument("--without-device-hooks", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--with-cuda-framework-field", action="store_true",
+                      help="Enable the rigid-framework field in the external CUDA companion.")
+    mode.add_argument("--without-device-hooks", action="store_true",
                         help="Leave out the hooks of the electrostatics on a device.")
     arguments = parser.parse_args()
-    apply(arguments.working_source, not arguments.without_device_hooks)
+    apply(arguments.working_source, not arguments.without_device_hooks, arguments.with_cuda_framework_field)

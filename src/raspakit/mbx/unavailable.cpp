@@ -9,6 +9,10 @@ struct MBXEngine::Slot
 {
 };
 
+struct MBXEngine::DeviceField
+{
+};
+
 bool MBXEngine::available() noexcept { return false; }
 
 bool MBXEngine::gradientsWithoutMutualInduction() noexcept { return false; }

@@ -258,6 +258,8 @@ void matvec(Work& w,int n,double self,const double* v) {
 }
 }  // namespace co2_full
 
+#include "framework_field.cuh"
+
 extern "C" bool mbx_full_co2_reserve_pairs(int sites) {
     return full_electrostatics::workspace<co2_full::Work>().pairs.tryReservePairs(sites);
 }
@@ -268,8 +270,9 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     double alpha,double acc,double gamma34,double coulomb,double tolerance,int maxiter,int exact,
     double* eperm,double* eperm_ext,double* eind,int* iterations,double* residual) {
     using namespace co2_full;
+    auto* framework = (!host_phi && !host_field) ? mbx_gpu_framework_field_active() : nullptr;
     if(nmol<=0 || nmol>(INT_MAX-threads)/9 || !(alpha>0) || !(cutoff>0) || !(acc>0) ||
-       !(tolerance>0) || maxiter<=0 || !box || !inverse || !host_phi || !host_field)
+       !(tolerance>0) || maxiter<=0 || !box || !inverse || (!framework && (!host_phi || !host_field)))
         throw std::invalid_argument("invalid CO2 electrostatic parameters or missing framework fields");
     if(!xyz || !q || !pol || !polfac || !mesh || !influence || !eperm || !eperm_ext || !eind || !iterations || !residual)
         throw std::invalid_argument("missing CO2 GPU data");
@@ -289,11 +292,18 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     w.reserve(n,exact!=0);
     w.xyz.upload(xyz,dims); w.charge.upload(q,n);
     w.pol.upload(pol,n); w.factor.upload(polfac,n);
-    w.host_phi.upload(host_phi,n); w.host_field.upload(host_field,dims);
+    const double *device_phi = nullptr, *device_field = nullptr;
+    if (framework) {
+        framework->evaluate(n, reinterpret_cast<const double3*>(w.xyz.p), box, mesh, order, alpha, cutoff,
+                            device_phi, device_field);
+    } else {
+        w.host_phi.upload(host_phi,n); w.host_field.upload(host_field,dims);
+        device_phi=w.host_phi.p; device_field=w.host_field.p;
+    }
     w.reciprocal.prepare(n,w.xyz.p,box,mesh,order,alpha,influence);
     w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
     real_permanent<<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
-        cell,w.host_phi.p,(const double3*)w.host_field.p,cutoff*cutoff,alpha,acc,gamma34,
+        cell,device_phi,reinterpret_cast<const double3*>(device_field),cutoff*cutoff,alpha,acc,gamma34,
         exact!=0,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p);
     initial_mu<<<blocks,threads>>>(dims,w.pol.p,w.field.p,exact!=0,w.mu.p);
     Steps* s=w.steps.p;
@@ -320,7 +330,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         scale<<<blocks,threads>>>(dims,w.pol.p,w.mu.p,w.physical.p);
     }
     dot(w,n,w.charge.p,w.phi.p,&s->ep);
-    dot(w,n,w.charge.p,w.host_phi.p,&s->ext);
+    dot(w,n,w.charge.p,device_phi,&s->ext);
     dot(w,dims,exact?w.physical.p:w.mu.p,w.field.p,&s->ei);
     finish_energy<<<1,1>>>(s,coulomb);
     double result[3];
