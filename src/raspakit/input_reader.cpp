@@ -175,6 +175,33 @@ std::string deriveNameFromFileName(const std::string& owner, const std::string& 
   return stem;
 }
 
+// The molecule file of a component with a 'MoleculeDefinition': '<fileName>.json' in the working directory first,
+// then '<definition>/<fileName>.json' in the working directory and in the installed
+// 'share/raspa3/molecules' of RASPA_DIR (the key was read and ignored, so the installed definitions were never found).
+// Without a definition the component reader looks in the working directory and directly in RASPA_DIR.
+std::string resolveMoleculeFileName(const std::string& fileName, const std::string& definition)
+{
+  const std::string file = addExtension(fileName, ".json");
+  if (std::filesystem::exists(file)) return fileName;
+
+  std::vector<std::filesystem::path> candidates{std::filesystem::path(definition) / file};
+  const char* raspaDirectory = std::getenv("RASPA_DIR");
+  if (raspaDirectory)
+  {
+    candidates.push_back(std::filesystem::path(raspaDirectory) / "share" / "raspa3" / "molecules" /
+                         definition / file);
+  }
+  std::string tried = std::format("'{}'", file);
+  for (const std::filesystem::path& candidate : candidates)
+  {
+    if (std::filesystem::exists(candidate)) return candidate.string();
+    tried += std::format(", '{}'", candidate.string());
+  }
+  throw std::runtime_error(std::format("[Input reader]: molecule '{}' of 'MoleculeDefinition' '{}' not found, tried {}{}\n",
+                                       fileName, definition, tried,
+                                       raspaDirectory ? "" : " (RASPA_DIR is not set)"));
+}
+
 namespace
 {
 // The 'Polymerization' block of the system (see PolymerizationSettings and PolymerLinkTable): the reaction
@@ -2361,6 +2388,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         {
           jsonComponentFileName = jsonComponentName;
         }
+      }
+      if (item.contains("MoleculeDefinition"))
+      {
+        if (!item["MoleculeDefinition"].is_string())
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: component 'MoleculeDefinition' must have a value of string-type\n"));
+        }
+        jsonComponentFileName =
+            resolveMoleculeFileName(jsonComponentFileName, item["MoleculeDefinition"].get<std::string>());
       }
 
       if (!usedComponentNames.insert(jsonComponentName).second)
@@ -6299,6 +6336,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   for (System& system : systems)
   {
     system.printMoveStatistics = printMoveStatistics;
+    system.checkMinimumImageCutOffs();
   }
 
   // for (std::size_t i = 0uz; i < systems.size(); ++i)

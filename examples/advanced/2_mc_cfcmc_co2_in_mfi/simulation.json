@@ -21,7 +21,7 @@
   [ 
     {
       "Name" : "CO2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "FugacityCoefficient" : 1.0,
       "ThermodynamicIntegration" : true,
       "TranslationProbability" : 0.5,

@@ -38,7 +38,7 @@ final snapshots are still written. Consider the following Gibbs-ensemble simulat
   [
     {
       "Name" : "CO2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 0.5,
       "RotationProbability" : 0.5,
       "ReinsertionProbability" : 0.5,
@@ -144,7 +144,7 @@ positions and energies.
   [
     {
       "Name" : "CO2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 0.5,
       "RotationProbability" : 0.5,
       "ReinsertionProbability" : 0.5,

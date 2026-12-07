@@ -1311,6 +1311,30 @@ void System::checkPairAndGroupDistances() const
   }
 }
 
+void System::checkMinimumImageCutOffs() const
+{
+  if (components.empty()) return;
+
+  const double cutOff =
+      std::max({forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
+                framework.has_value() && !forceField.cutOffFrameworkVDWAutomatic ? forceField.cutOffFrameworkVDW : 0.0,
+                forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0});
+  const double3 widths = simulationBox.perpendicularWidths();
+  if (std::min({widths.x, widths.y, widths.z}) >= 2.0 * cutOff) return;
+
+  std::string remedy = "use a larger box";
+  if (framework.has_value())
+  {
+    const int3 cells = framework->simulationBox.smallestNumberOfUnitCellsForMinimumImagesConvention(cutOff);
+    remedy = std::format("use at least [{}, {}, {}] for 'NumberOfUnitCells', or \"auto\"", std::max(cells.x, std::int32_t{1}),
+                         std::max(cells.y, std::int32_t{1}), std::max(cells.z, std::int32_t{1}));
+  }
+  throw std::runtime_error(std::format(
+      "[System]: the perpendicular widths {:.5f} {:.5f} {:.5f} of the cell are not all at least twice the cut-off "
+      "{:.5f}; the energies would miss the periodic images within the cut-off (minimum-image convention), {}\n",
+      widths.x, widths.y, widths.z, cutOff, remedy));
+}
+
 void System::refreshStoredEwaldStructureFactors() noexcept
 {
   if (forceField.computePolarization)

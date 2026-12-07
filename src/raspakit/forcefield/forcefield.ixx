@@ -326,11 +326,13 @@ export struct ForceField
   /**
    * \brief Reads a ForceField from a file.
    *
-   * Attempts to read the force field parameters from the specified file.
+   * Reads '<directoryName>/<forceFieldFileName>' (the working directory without a directory name), and otherwise
+   * the same path under '$RASPA_DIR/share/raspa3/forcefields'.
    *
    * \param directoryName Optional directory name where the file is located.
    * \param forceFieldFileName Name of the force field file.
-   * \return An optional ForceField object if successful.
+   * \return The force field, or nullopt when no directory name is given and no file is found.
+   * \throws std::runtime_error When a directory name is given and the file is found in neither place.
    */
   static std::optional<ForceField> readForceField(std::optional<std::string> directoryName,
                                                   std::string forceFieldFileName) noexcept(false);

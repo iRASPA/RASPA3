@@ -567,6 +567,11 @@ export struct System
   [[nodiscard]] double largestPairOrGroupDistance() const noexcept;
   /// Throws when a maximum pair or group distance of a component with such a move does not fit the box.
   void checkPairAndGroupDistances() const;
+  /// Throws when the cell is narrower than twice a cut-off that the energies of the molecules take by minimum image:
+  /// the molecule-molecule and framework-molecule van der Waals cut-offs and the Coulomb cut-off, unless automatic.
+  /// The interactions of a framework with itself are not checked, they are listed over the periodic images in a
+  /// narrow cell (a flexible framework minimized in a single unit cell); a system without components has no others.
+  void checkMinimumImageCutOffs() const;
 
   /// Whether molecular dynamics conserves a total momentum that can be removed from the velocities (with its three
   /// degrees of freedom): more than one mobile entity, no lab-fixed framework atoms and no external field.

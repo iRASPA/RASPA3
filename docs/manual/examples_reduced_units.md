@@ -40,7 +40,7 @@ Here, we use a cutoff of 4.0 \f$\sigma\f$ and tail-corrections and compute via W
   [
     {
       "Name" : "particle",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "ReinsertionProbability" : 0.25,
       "WidomProbability" : 1.0,
@@ -159,7 +159,7 @@ Using Widom insertion, we find the chemical potential is given by:
   [
     {
       "Name" : "particle",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "ThermoDynamicIntegration" : true,
       "FugacityCoefficient" : 1.0,
       "TranslationProbability" : 1.0,
@@ -318,7 +318,7 @@ Shifted potential at a  cutoff of \f$r_c=2.5\sigma\f$.
   [
     {
       "Name" : "particle",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "ThermoDynamicIntegration" : true,
       "TranslationProbability" : 1.0,
       "ReinsertionProbability" : 0.25,
@@ -395,7 +395,7 @@ Vapor
   [
     {
       "Name" : "particle",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "ThermoDynamicIntegration" : true,
       "TranslationProbability" : 1.0,
       "ReinsertionProbability" : 0.25,

@@ -20,7 +20,7 @@
   [ 
     {
       "Name" : "particle",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "ThermoDynamicIntegration" : true,
       "FugacityCoefficient" : 1.0,
       "TranslationProbability" : 1.0,

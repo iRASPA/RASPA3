@@ -55,7 +55,7 @@ The inputs for the simulation are specified in a json-file called `simulation.js
   [
     {
       "Name" : "methane",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "CreateNumberOfMolecules" : 100
     }
@@ -189,7 +189,7 @@ RASPA has a build-in structure of being able to simulate several systems at the 
   [
     {
       "Name" : "CO2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "RotationProbability" : 1.0,
       "ReinsertionProbability" : 1.0,
@@ -197,7 +197,7 @@ RASPA has a build-in structure of being able to simulate several systems at the 
     },
     {
       "Name" : "N2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "RotationProbability" : 1.0,
       "ReinsertionProbability" : 1.0,
@@ -382,7 +382,7 @@ At every MC-step, each move will be randomly selected with 1/3 probability.
   [
     {
       "Name" : "CO2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "RotationProbability" : 1.0,
       "ReinsertionProbability" : 1.0,
@@ -390,7 +390,7 @@ At every MC-step, each move will be randomly selected with 1/3 probability.
     },
     {
       "Name" : "N2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 1.0,
       "RotationProbability" : 1.0,
       "ReinsertionProbability" : 1.0,
@@ -929,7 +929,7 @@ plt.savefig('example_basic_5_msd.png')
   [
     {
       "Name" : "methane",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "WidomProbability" : 1.0,
       "CreateNumberOfMolecules" : 0
     }
@@ -1310,7 +1310,7 @@ Component 0 (butane)
   [
     {
       "Name" : "CO2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "FugacityCoefficient" : 1.0,
       "TranslationProbability" : 0.5,
       "RotationProbability" : 0.5,
@@ -1844,7 +1844,7 @@ Run from `examples/basic/18_mc_gibbs_co2`:
   [
     {
       "Name" : "CO2",
-      "MoleculeDefinition" : "ExampleDefinitions",
+      "MoleculeDefinition" : "example_definitions",
       "TranslationProbability" : 0.5,
       "RotationProbability" : 0.5,
       "ReinsertionProbability" : 0.5,

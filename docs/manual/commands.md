@@ -1811,11 +1811,15 @@ reported separately at the end of the simulation.
 ### Force field definition <a name="force-field-definition"></a>
 
 -   `"ForceField" : string`\
-    Reads the force field from `string/force_field.json`. If a local
-    `force_field.json` is present in the working directory it is used instead;
-    otherwise the file is looked up under:
+    Reads the force field from `string/force_field.json` relative to the
+    working directory; when it is not there, the installed force field
+    is looked up under:
 
-        ${RASPA_DIR}/simulations/share/raspa3/forcefield/string/force_field.json
+        ${RASPA_DIR}/share/raspa3/forcefields/string/force_field.json
+
+    (for example `"example_molecule_forcefield"`). The run stops with the paths
+    it tried when the file is found in neither place. Without `"ForceField"`,
+    the `force_field.json` in the working directory is used.
 
 -   `"UseMBX" : boolean`\
     Selects the MBX guest-energy model for this system. The current MBX
@@ -2808,7 +2812,9 @@ reweighted loading.
 ## Force field options <a name="force-field-options"></a>
 
 The following keywords control the force field. `"MixingRule"`,
-`"TruncationMethod"`, `"TailCorrections"`, the cutoffs (`"CutOff"`,
+`"TruncationMethod"`, `"TailCorrections"`, their per-pair overrides
+(`"TailCorrectionPairs"`, `"NoTailCorrectionPairs"`, `"ShiftedPotentialPairs"`,
+`"TruncatedPotentialPairs"`), the cutoffs (`"CutOff"`,
 `"CutOffVDW"`, `"CutOffFrameworkVDW"`, `"CutOffMoleculeVDW"`, `"CutOffCoulomb"`),
 `"PseudoAtoms"`, `"SelfInteractions"`, and `"BinaryInteractions"` are read from
 the force field file (`force_field.json`); the cutoffs cannot be overridden per
@@ -2877,6 +2883,28 @@ system. `"ChargeMethod"` is set per system.
 -   `"TailCorrections" : boolean`\
     Whether to apply analytic tail corrections for the truncated Van der Waals
     potential.
+
+-   `"TailCorrectionPairs" : [[string, string], ...]`\
+    `"NoTailCorrectionPairs" : [[string, string], ...]`\
+    Pairs of pseudo-atoms for which the tail corrections are switched on or
+    off, overriding `"TailCorrections"` for those pairs only. A pair listed in
+    both is switched off.
+
+-   `"ShiftedPotentialPairs" : [[string, string], ...]`\
+    `"TruncatedPotentialPairs" : [[string, string], ...]`\
+    Pairs of pseudo-atoms whose Van der Waals potential is shifted to zero at
+    the cutoff, or truncated without a shift, overriding `"TruncationMethod"`
+    `"truncated"` or `"shifted"` for those pairs only. A pair listed in both is
+    truncated. With `"switched"` or `"force-switched"` the Lennard-Jones pairs
+    are not shifted, since the switched forms are already zero at the cutoff.
+
+    The force-field section of the output lists the shift and the tail-correction
+    setting of every pair. For example, a truncated force field without tail
+    corrections except for the water oxygens:
+
+        "TruncationMethod" : "truncated",
+        "TailCorrections" : false,
+        "TailCorrectionPairs" : [["Ow", "Ow"]]
 
 -   `"CutOffVDW" : floating-point-number`\
     The cutoff of the Van der Waals potential (both framework-molecule and
@@ -3134,6 +3162,14 @@ not improved by it.
     may be omitted). The component name is derived from the file stem, unless
     `"Name"` overrides it — useful when two components share one definition
     file.
+
+-   `"MoleculeDefinition" : string`\
+    The directory of molecule definitions to look in when the definition file
+    is not in the working directory: first `string/Name.json` relative to the
+    working directory, then the installed definitions in
+    `${RASPA_DIR}/share/raspa3/molecules/string/Name.json` (for example
+    `"example_definitions"`). The run stops with the paths it tried when the
+    file is found in none of them.
 
 -   `"Type" : string`\
     The component type: `"Adsorbate"` (default) or `"Cation"`.
