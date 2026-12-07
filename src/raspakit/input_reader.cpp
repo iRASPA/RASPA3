@@ -4131,12 +4131,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       System::MBXSettingOverrides settingOverrides;
       settingOverrides.ewaldAlphaElectrostatics = positiveNumberOption("MBXEwaldAlphaElectrostatics");
       settingOverrides.gridDensityElectrostatics = positiveNumberOption("MBXGridDensityElectrostatics");
-      // MBX uses second derivatives of the electrostatic potential on the mesh. These need a spline order of 4 or more.
+      // The PME library of MBX needs a spline order of the derivative level plus 2, or more.
+      // The gradients of the MBX electrostatics use second derivatives of the potential. A minimum spline order
+      // of 4 is thus sufficient for each electrostatics calculation of MBX.
       settingOverrides.splineOrderElectrostatics = integerOption("MBXSplineOrderElectrostatics", 4uz);
       settingOverrides.ewaldAlphaDispersion = positiveNumberOption("MBXEwaldAlphaDispersion");
       settingOverrides.gridDensityDispersion = positiveNumberOption("MBXGridDensityDispersion");
-      // The dispersion energy uses no derivative on the mesh. It needs a spline order of 2 or more.
-      settingOverrides.splineOrderDispersion = integerOption("MBXSplineOrderDispersion", 2uz);
+      // MBX computes the dispersion energy together with the forces, which are first derivatives.
+      // The minimum spline order is thus 3.
+      settingOverrides.splineOrderDispersion = integerOption("MBXSplineOrderDispersion", 3uz);
       if (settingOverrides.any() && !useMBXCalculator)
         throw std::invalid_argument("[Input reader]: the MBX PME settings of a system require UseMBX");
       const auto cacheFrameworkField = cacheOption("MBXCacheFrameworkField");

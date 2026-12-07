@@ -44,6 +44,7 @@ void runSimulation(InputReader& inputReader)
     std::optional<bool> reuseSites;
     std::optional<bool> blockDuringEquilibration;
     bool useGPUPME;
+    System::MBXSettingOverrides settingOverrides;
   };
   std::vector<InputAcceleration> acceleration;
   if (inputReader.restartFromBinary)
@@ -52,7 +53,8 @@ void runSimulation(InputReader& inputReader)
     {
       inputUsesMBX.push_back(system.usesMBX());
       acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
-                              system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration, system.mbxUseGPUPME});
+                              system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration,
+                              system.mbxUseGPUPME, system.mbxSettingOverrides});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -66,6 +68,13 @@ void runSimulation(InputReader& inputReader)
       {
         const auto& options = acceleration[i];
         system.mbxUseGPUPME = options.useGPUPME;
+        if (system.usesMBX())
+        {
+          // The binary restart contains the MBX settings of the first run. A different PME setting changes the
+          // energy function, thus a requested value must agree with the stored value.
+          system.requireMBXSettingOverrides(options.settingOverrides);
+          system.mbxSettingOverrides = options.settingOverrides;
+        }
         if (options.cacheHost) system.mbxCacheFrameworkField = options.cacheHost;
         if (options.reuseEnergy) system.mbxReuseStateEnergy = options.reuseEnergy;
         if (options.blockLength) system.mbxCBMCBlockLength = options.blockLength;

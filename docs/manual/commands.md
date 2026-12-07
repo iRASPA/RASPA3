@@ -1837,6 +1837,59 @@ reported separately at the end of the simulation.
     `true`; relative paths are resolved from the directory containing
     `simulation.json`.
 
+-   `"MBXEwaldAlphaElectrostatics" : floating-point-number`\
+    The Ewald splitting parameter of the MBX electrostatics, in Å⁻¹. The value
+    must be positive. It replaces `"alpha_ewald_elec"` in the `"MBX"` object of
+    the MBX settings file. Requires `"UseMBX"`. Default: the value of the
+    settings file.
+
+-   `"MBXGridDensityElectrostatics" : floating-point-number`\
+    The density of the particle-mesh Ewald (PME) mesh of the MBX
+    electrostatics, in grid points per Å. The value must be positive. It
+    replaces `"grid_density_elec"` in the `"MBX"` object of the MBX settings
+    file. The input is refused when the settings file sets the mesh dimensions
+    with a non-empty `"grid_fftdim_elec"`, because MBX then ignores the grid
+    density. Requires `"UseMBX"`. Default: the value of the settings file.
+
+-   `"MBXSplineOrderElectrostatics" : integer`\
+    The B-spline order of the PME mesh of the MBX electrostatics. The minimum
+    is `4`. It replaces `"spline_order_elec"` in the `"MBX"` object of the MBX
+    settings file. Requires `"UseMBX"`. Default: the value of the settings
+    file.
+
+-   `"MBXEwaldAlphaDispersion" : floating-point-number`\
+    The Ewald splitting parameter of the MBX dispersion, in Å⁻¹. The value
+    must be positive. It replaces `"alpha_ewald_disp"` in the `"MBX"` object of
+    the MBX settings file. Requires `"UseMBX"`. Default: the value of the
+    settings file.
+
+-   `"MBXGridDensityDispersion" : floating-point-number`\
+    The density of the PME mesh of the MBX dispersion, in grid points per Å.
+    The value must be positive. It replaces `"grid_density_disp"` in the
+    `"MBX"` object of the MBX settings file. The input is refused when the
+    settings file sets the mesh dimensions with a non-empty
+    `"grid_fftdim_disp"`, because MBX then ignores the grid density. Requires
+    `"UseMBX"`. Default: the value of the settings file.
+
+-   `"MBXSplineOrderDispersion" : integer`\
+    The B-spline order of the PME mesh of the MBX dispersion. The minimum is
+    `3`. It replaces `"spline_order_disp"` in the `"MBX"` object of the MBX
+    settings file. Requires `"UseMBX"`. Default: the value of the settings
+    file.
+
+    Set the six MBX PME keys per system. RASPA writes each given value into
+    the MBX settings of that system, and the output reports the given values.
+    A binary restart stores the MBX settings, and thus keeps the PME settings
+    of the first run. A continued run can omit the six keys. If a continued
+    run gives a key, its value must be equal to the stored value. If not, the
+    run stops with an error. A different PME setting changes the energy
+    function, and the running energies of a continued run would then contain
+    two energy functions.
+
+    A smaller alpha with a proportionally smaller grid density reduces the
+    size of the PME mesh. Before production use, compare the energies with
+    the energies that the reference settings give.
+
 -   `"PrintEnergyTerms" : boolean`\
     Writes accepted-move energies to `output/energy_terms.s<system-id>.csv` and completed conventional Widom trials to `output/widom_energy_terms.s<system-id>.csv`. Default: `false`. Legacy alias: `WriteEnergyLog`; the two keys must agree.
     Logged moves include translation, rotation, insertion/deletion, CBMC reinsertion and volume changes in regular MC (supported classical moves also in serial TMMC). A fresh run replaces the files; binary continuation appends. Restarting from an earlier checkpoint can repeat rows written after it. Checkpoints preserve the setting; version-1 system archives default to disabled.
