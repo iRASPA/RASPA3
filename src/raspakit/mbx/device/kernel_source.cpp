@@ -13,6 +13,7 @@ module mbx_device_electrostatics;
 //  - mbxFftStage: one radix-r stage of a Stockham autosort FFT along one axis of a complex mesh, for any radix (the
 //    meshes of helPME have prime factors up to 13, and there is no FFT library on these devices). The stages of an
 //    axis ping-pong between two meshes; the result is in natural order. Unnormalized, like FFTW.
+//  - mbxFftNarrow / mbxFftWiden / mbxConvolveHalf: the same for a real mesh, on half of its spectrum.
 //  - mbxSpread / mbxGather: the parameters of the sites onto the mesh and the mesh back onto the sites, with the
 //    B-splines of helPME the host supplies. Every mesh point is written by one work-item that adds the sites of its
 //    row in the order of the host: no atomics, and a result that does not depend on the scheduling.
@@ -51,6 +52,90 @@ KERNEL void mbxFftStage(GLOBAL const REAL* RESTRICT inMesh, GLOBAL REAL* RESTRIC
     const REAL wi = direction * twiddle[2 * e + 1];
     const REAL ar = inMesh[2 * from];
     const REAL ai = inMesh[2 * from + 1];
+    sumRe += ar * wr - ai * wi;
+    sumIm += ar * wi + ai * wr;
+  }
+  const uint e = s * j * p;
+  const REAL wr = twiddle[2 * e];
+  const REAL wi = direction * twiddle[2 * e + 1];
+  outMesh[2 * g] = sumRe * wr - sumIm * wi;
+  outMesh[2 * g + 1] = sumRe * wi + sumIm * wr;
+}
+
+// The real meshes of the particle-mesh Ewald need half of the spectrum along the first axis: N / 2 + 1 points, the
+// rest being the conjugate. mbxFftNarrow is the last forward stage of that axis and writes the half only;
+// mbxFftWiden is the first inverse stage of it and reads the other half as the conjugate, as the complex-to-real
+// transform of FFTW does. The stages of the other two axes run on the half mesh in between.
+KERNEL void mbxFftNarrow(GLOBAL const REAL* RESTRICT inMesh, GLOBAL REAL* RESTRICT outMesh,
+                         GLOBAL const REAL* RESTRICT twiddle, VALUE_ARG(uint, N), VALUE_ARG(uint, s), VALUE_ARG(uint, r),
+                         VALUE_ARG(uint, total), VALUE_ARG(REAL, direction) KERNEL_INDEX_ARGS)
+{
+  const uint g = GLOBAL_ID();
+  if (g >= total) return;
+  const uint halfN = N / 2u + 1u;
+  const uint pos = g % halfN;
+  const uint base = (g / halfN) * N;
+  const uint q = pos % s;
+  const uint t = pos / s;
+  const uint j = t % r;
+  const uint p = t / r;
+  const uint m = N / (s * r);
+  const uint rootStep = N / r;
+  REAL sumRe = RL(0.0);
+  REAL sumIm = RL(0.0);
+  for (uint k = 0; k < r; ++k)
+  {
+    const uint from = base + q + s * (p + k * m);
+    const uint e = rootStep * ((j * k) % r);
+    const REAL wr = twiddle[2 * e];
+    const REAL wi = direction * twiddle[2 * e + 1];
+    const REAL ar = inMesh[2 * from];
+    const REAL ai = inMesh[2 * from + 1];
+    sumRe += ar * wr - ai * wi;
+    sumIm += ar * wi + ai * wr;
+  }
+  const uint e = s * j * p;
+  const REAL wr = twiddle[2 * e];
+  const REAL wi = direction * twiddle[2 * e + 1];
+  outMesh[2 * g] = sumRe * wr - sumIm * wi;
+  outMesh[2 * g + 1] = sumRe * wi + sumIm * wr;
+}
+
+KERNEL void mbxFftWiden(GLOBAL const REAL* RESTRICT inMesh, GLOBAL REAL* RESTRICT outMesh,
+                        GLOBAL const REAL* RESTRICT twiddle, VALUE_ARG(uint, N), VALUE_ARG(uint, s), VALUE_ARG(uint, r),
+                        VALUE_ARG(uint, total), VALUE_ARG(REAL, direction) KERNEL_INDEX_ARGS)
+{
+  const uint g = GLOBAL_ID();
+  if (g >= total) return;
+  const uint halfN = N / 2u + 1u;
+  const uint pos = g % N;
+  const uint base = (g / N) * halfN;
+  const uint q = pos % s;
+  const uint t = pos / s;
+  const uint j = t % r;
+  const uint p = t / r;
+  const uint m = N / (s * r);
+  const uint rootStep = N / r;
+  REAL sumRe = RL(0.0);
+  REAL sumIm = RL(0.0);
+  for (uint k = 0; k < r; ++k)
+  {
+    const uint column = q + s * (p + k * m);
+    const uint e = rootStep * ((j * k) % r);
+    const REAL wr = twiddle[2 * e];
+    const REAL wi = direction * twiddle[2 * e + 1];
+    REAL ar;
+    REAL ai;
+    if (column < halfN)
+    {
+      ar = inMesh[2 * (base + column)];
+      ai = inMesh[2 * (base + column) + 1];
+    }
+    else
+    {
+      ar = inMesh[2 * (base + N - column)];
+      ai = -inMesh[2 * (base + N - column) + 1];
+    }
     sumRe += ar * wr - ai * wi;
     sumIm += ar * wi + ai * wr;
   }
@@ -138,6 +223,24 @@ KERNEL void mbxConvolve(GLOBAL const REAL* RESTRICT influence, GLOBAL REAL* REST
   }
   const uint row = g / na;
   const REAL factor = mbxInfluence(influence, g % na, row % nb, row / nb, na, nb, nc);
+  mesh[2 * g] *= factor;
+  mesh[2 * g + 1] *= factor;
+}
+
+// The influence function on the half spectrum of mbxFftNarrow: the layout of the mesh is [c][b][a/2+1].
+KERNEL void mbxConvolveHalf(GLOBAL const REAL* RESTRICT influence, GLOBAL REAL* RESTRICT mesh, VALUE_ARG(uint, halfA),
+                            VALUE_ARG(uint, nb), VALUE_ARG(uint, nc), VALUE_ARG(uint, total) KERNEL_INDEX_ARGS)
+{
+  const uint g = GLOBAL_ID();
+  if (g >= total) return;
+  if (g == 0u)
+  {
+    mesh[0] = RL(0.0);
+    mesh[1] = RL(0.0);
+    return;
+  }
+  const uint row = g / halfA;
+  const REAL factor = influence[((row % nb) * halfA + g % halfA) * nc + row / nb];
   mesh[2 * g] *= factor;
   mesh[2 * g + 1] *= factor;
 }

@@ -311,6 +311,97 @@ struct Workspace
     }
   }
 
+  /// A stage of the first axis: of the whole mesh, or the one that narrows it to or widens it from the half.
+  void stageOfFirstAxis(std::string_view name, Twiddle& table, std::uint32_t n, std::uint32_t s, std::uint32_t r,
+                        std::uint32_t total, const Real& direction)
+  {
+    const std::uint32_t unit = 1;
+    if (name == "mbxFftStage")
+    {
+      const DeviceArg arguments[] = {DeviceArg::of(meshA.owner.get()), DeviceArg::of(meshB.owner.get()),
+                                     DeviceArg::of(table.buffer.owner.get()), DeviceArg::value(n),
+                                     DeviceArg::value(unit), DeviceArg::value(s),
+                                     DeviceArg::value(r), DeviceArg::value(total),
+                                     real(direction)};
+      launch(name, arguments, total);
+    }
+    else
+    {
+      const DeviceArg arguments[] = {DeviceArg::of(meshA.owner.get()), DeviceArg::of(meshB.owner.get()),
+                                     DeviceArg::of(table.buffer.owner.get()), DeviceArg::value(n),
+                                     DeviceArg::value(s), DeviceArg::value(r),
+                                     DeviceArg::value(total), real(direction)};
+      launch(name, arguments, total);
+    }
+    std::swap(meshA, meshB);
+  }
+
+  void stagesOfAxis(std::uint32_t n, std::uint32_t axisStride, std::uint32_t total, const Real& direction)
+  {
+    Twiddle& table = twiddle(n);
+    std::uint32_t s = 1;
+    for (const std::uint32_t r : table.radices)
+    {
+      const DeviceArg arguments[] = {DeviceArg::of(meshA.owner.get()), DeviceArg::of(meshB.owner.get()),
+                                     DeviceArg::of(table.buffer.owner.get()), DeviceArg::value(n),
+                                     DeviceArg::value(axisStride), DeviceArg::value(s),
+                                     DeviceArg::value(r), DeviceArg::value(total),
+                                     real(direction)};
+      launch("mbxFftStage", arguments, total);
+      std::swap(meshA, meshB);
+      s *= r;
+    }
+  }
+
+  /// The real mesh in `meshA` (imaginary parts zero) to its spectrum, times the influence function of helPME, and
+  /// back: the real parts of `meshA` are the result. The spectrum is held for half of the first axis, as helPME
+  /// and FFTW hold it; both transforms are unnormalized.
+  void convolveReal(DeviceBuffer influenceBuffer, std::array<std::uint32_t, 3> dimensions)
+  {
+    const std::uint32_t na = dimensions[0], nb = dimensions[1], nc = dimensions[2];
+    if (na < 2)
+    {
+      transform(dimensions, false);
+      convolve(influenceBuffer, dimensions);
+      transform(dimensions, true);
+      return;
+    }
+    const std::uint32_t total = na * nb * nc;
+    const std::uint32_t halfA = na / 2 + 1;
+    const std::uint32_t halfTotal = halfA * nb * nc;
+    const Real forward(1.0), backward(-1.0);
+    Twiddle& table = twiddle(na);
+    const std::size_t stages = table.radices.size();
+
+    std::uint32_t s = 1;
+    for (std::size_t i = 0; i < stages; ++i)
+    {
+      const std::uint32_t r = table.radices[i];
+      if (i + 1 == stages)
+        stageOfFirstAxis("mbxFftNarrow", table, na, s, r, halfTotal, forward);
+      else
+        stageOfFirstAxis("mbxFftStage", table, na, s, r, total, forward);
+      s *= r;
+    }
+    stagesOfAxis(nb, halfA, halfTotal, forward);
+    stagesOfAxis(nc, halfA * nb, halfTotal, forward);
+    {
+      const DeviceArg arguments[] = {DeviceArg::of(influenceBuffer), DeviceArg::of(meshA.owner.get()),
+                                     DeviceArg::value(halfA),        DeviceArg::value(nb),
+                                     DeviceArg::value(nc),           DeviceArg::value(halfTotal)};
+      launch("mbxConvolveHalf", arguments, halfTotal);
+    }
+    stagesOfAxis(nc, halfA * nb, halfTotal, backward);
+    stagesOfAxis(nb, halfA, halfTotal, backward);
+    s = 1;
+    for (std::size_t i = 0; i < stages; ++i)
+    {
+      const std::uint32_t r = table.radices[i];
+      stageOfFirstAxis(i == 0 ? "mbxFftWiden" : "mbxFftStage", table, na, s, r, total, backward);
+      s *= r;
+    }
+  }
+
   DeviceBuffer influence(const double* host, std::size_t count)
   {
     for (Influence& entry : influences)
@@ -459,10 +550,7 @@ void potential(const mbx_gpu::Mesh& mesh, const double* influence, const mbx_gpu
                                    DeviceArg::value(components),             DeviceArg::value(total)};
     ws.launch("mbxSpread", arguments, total);
   }
-  ws.transform(dimensions, false);
-  ws.convolve(influenceBuffer, dimensions);
-  // (both transforms are unnormalized, as those of FFTW and cuFFT)
-  ws.transform(dimensions, true);
+  ws.convolveReal(influenceBuffer, dimensions);
   {
     const std::uint32_t degree = static_cast<std::uint32_t>(probes.degree);
     const std::uint32_t components = static_cast<std::uint32_t>(probes.components);
@@ -634,9 +722,7 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
           DeviceArg::value(total)};
       ws.launch("mbxAssign", arguments, total);
     }
-    ws.transform(dimensions, false);
-    ws.convolve(influenceBuffer, dimensions);
-    ws.transform(dimensions, true);
+    ws.convolveReal(influenceBuffer, dimensions);
     {
       const DeviceArg arguments[] = {
           DeviceArg::of(ws.axisIndices.owner.get()),
@@ -802,6 +888,23 @@ void MBXDevice::transform(std::array<int, 3> dimensions, std::span<std::complex<
   ws.transform(n, inverse);
   ws.readReals(ws.meshA, values);
   for (std::size_t i = 0; i < total; ++i) mesh[i] = {values[2 * i], values[2 * i + 1]};
+}
+
+void MBXDevice::convolve(std::array<int, 3> dimensions, std::span<double> mesh, std::span<const double> influence)
+{
+  const std::array<std::uint32_t, 3> n = meshDimensions(dimensions[0], dimensions[1], dimensions[2], 1);
+  const std::size_t total = static_cast<std::size_t>(n[0]) * n[1] * n[2];
+  if (mesh.size() != total || influence.size() != (static_cast<std::size_t>(n[0]) / 2 + 1) * n[1] * n[2])
+    throw std::invalid_argument("MBX device convolution: sizes do not match the mesh");
+  Workspace& ws = workspace();
+  ws.reserveReals(ws.meshA, 2 * total);
+  ws.reserveReals(ws.meshB, 2 * total);
+  std::vector<double> values(2 * total, 0.0);
+  for (std::size_t i = 0; i < total; ++i) values[2 * i] = mesh[i];
+  ws.uploadReals(ws.meshA, values);
+  ws.convolveReal(ws.influence(influence.data(), influence.size()), n);
+  ws.readReals(ws.meshA, values);
+  for (std::size_t i = 0; i < total; ++i) mesh[i] = values[2 * i];
 }
 
 // The entry points MBX calls (declared by guest_pme_cuda.h and mbx_full_solver.hpp of the prepared MBX sources).

@@ -246,6 +246,56 @@ TEST(mbx_device_electrostatics, transform_is_the_discrete_fourier_transform)
   MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
+// The convolution of a real mesh on half of its spectrum (what the particle-mesh Ewald runs) against the transform
+// of the whole complex mesh, with the influence function taken to the full spectrum as the complex-to-real
+// transform of FFTW implies: the other half is the conjugate, and the imaginary part of the end planes drops out.
+// Even and odd first dimensions, with the prime factors 2, 3, 5, 7 and 13.
+TEST(mbx_device_electrostatics, convolution_on_the_half_spectrum_is_that_of_the_full_one)
+{
+  for (const std::array<int, 3>& n : {std::array<int, 3>{12, 10, 26}, std::array<int, 3>{15, 9, 14}})
+  {
+    const std::size_t na = static_cast<std::size_t>(n[0]), nb = static_cast<std::size_t>(n[1]),
+                      nc = static_cast<std::size_t>(n[2]);
+    const std::size_t total = na * nb * nc, halfA = na / 2 + 1;
+    std::mt19937_64 generator(11);
+    std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+    std::vector<double> input(total), influence(halfA * nb * nc);
+    for (double& value : input) value = uniform(generator);
+    for (double& value : influence) value = uniform(generator);
+    const auto factor = [&](std::size_t x, std::size_t y, std::size_t z)
+    {
+      if (x > na / 2)
+      {
+        x = na - x;
+        y = (nb - y) % nb;
+        z = (nc - z) % nc;
+      }
+      double value = influence[(y * halfA + x) * nc + z];
+      if (x == 0 || 2 * x == na) value = 0.5 * value + 0.5 * influence[(((nb - y) % nb) * halfA + x) * nc + (nc - z) % nc];
+      return value;
+    };
+
+    for (const MBXDevice::Backend backend : backends())
+    {
+      MBXDevice::select(backend);
+      std::vector<std::complex<double>> reference(input.begin(), input.end());
+      MBXDevice::transform(n, reference, false);
+      for (std::size_t i = 0; i < total; ++i) reference[i] *= factor(i % na, (i / na) % nb, i / (na * nb));
+      reference[0] = 0.0;
+      MBXDevice::transform(n, reference, true);
+
+      std::vector<double> mesh = input;
+      MBXDevice::convolve(n, mesh, influence);
+      const double tolerance = (MBXDevice::doublePrecision() ? 1.0e-9 : 2.0e-3) * std::sqrt(static_cast<double>(total));
+      double largest = 0.0;
+      for (std::size_t i = 0; i < total; ++i) largest = std::max(largest, std::abs(mesh[i] - reference[i].real()));
+      EXPECT_LT(largest, tolerance) << nameOf(backend) << " mesh " << n[0] << "x" << n[1] << "x" << n[2];
+      EXPECT_GT(std::abs(reference[1].real()), 1.0);
+    }
+  }
+  MBXDevice::select(MBXDevice::Backend::Automatic);
+}
+
 // The particle-mesh Ewald of the molecules on the device; the real-space sums and the dipole solver stay in MBX.
 TEST(mbx_device_electrostatics, mesh_of_carbon_dioxide_agrees_with_the_cpu)
 {

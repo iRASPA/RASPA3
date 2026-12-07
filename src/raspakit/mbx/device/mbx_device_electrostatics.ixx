@@ -37,6 +37,9 @@ std::string deviceName();
 bool doublePrecision();
 /// The unnormalized transform of a complex mesh of `dimensions` (the first index runs fastest), on the device.
 void transform(std::array<int, 3> dimensions, std::span<std::complex<double>> mesh, bool inverse);
+/// What the particle-mesh Ewald does to a real mesh, on the device: its transform, times the influence function
+/// (the half spectrum of helPME: [b][a/2+1][c]), transformed back. Unnormalized.
+void convolve(std::array<int, 3> dimensions, std::span<double> mesh, std::span<const double> influence);
 }  // namespace MBXDevice
 
 /// The device kernels (kernel_source.cpp).
