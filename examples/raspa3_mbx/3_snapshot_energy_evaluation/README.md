@@ -1,4 +1,4 @@
-# Energy evaluation of a fixed CO2 snapshot
+# Single-point energy calculation for CO₂ in MFI
 
 `SimulationType: EnergyEvaluation` loads `co2_snapshot.json`, evaluates the
 configuration once and exits without a Monte Carlo trial.

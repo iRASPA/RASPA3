@@ -25,14 +25,15 @@ void validateGrandBlock(const std::vector<System>& systems)
   if (!s.usesMBX() || s.components.size() != 1 || !s.components[0].rigid ||
       !s.framework || s.framework->hasMobileAtoms() ||
       s.numberOfFractionalMoleculesPerComponent.at(0) != 0 || s.tmmc.doTMMC || s.tmmc.joint)
-    throw std::invalid_argument("MBX CBMC blocks require one rigid guest species, a fixed framework, and ordinary integer-molecule MC");
+    throw std::invalid_argument(
+        "MBX CBMC blocks require one rigid guest species in a fixed framework, with no fractional molecules or transition-matrix sampling");
   const auto& probabilities = s.components[0].mc_moves_probabilities.probabilities;
   for (std::size_t i = 0; i < probabilities.size(); ++i)
   {
     const auto move = static_cast<Move::Types>(i);
     if (probabilities[i] != 0.0 && move != Move::Types::Translation && move != Move::Types::Rotation &&
         move != Move::Types::SwapCBMC && move != Move::Types::ReinsertionCBMC)
-      throw std::invalid_argument("MBX CBMC blocks support translation, rotation, CBMC swap and CBMC reinsertion");
+      throw std::invalid_argument("MBX CBMC blocks support translation, rotation, CBMC insertion/deletion and CBMC reinsertion");
   }
 }
 
@@ -58,7 +59,7 @@ class BlockSurrogateScope
  public:
   BlockSurrogateScope(System& s) : system(s), logEnabled(s.writeEnergyLog)
   {
-    system.writeEnergyLog = false;  // Inner states are samples of the surrogate only.
+    system.writeEnergyLog = false;  // Inner moves use the reference potential without induction.
     system.mbxBlockSurrogate = true;
   }
   ~BlockSurrogateScope()
@@ -73,7 +74,7 @@ class BlockSurrogateScope
   bool logEnabled;
 };
 
-// While the candidate is live, the saved tuple owns the retained exact state.
+// Save the original configuration while generating the block proposal.
 void exchangeGrandBlockState(System& s, MBXGrandBlockClock::PhysicalState& saved)
 {
   std::apply([&](auto&... live) {
@@ -125,7 +126,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
       for (std::size_t j = 0; j < steps; ++j)
       {
         const auto beforeN = s.numberOfMolecules();
-        // Empty-box moves and rejected inner trials also consume one selection.
+        // Rejections and moves unavailable in an empty box count toward the block length.
         if (production)
           MC_Moves::performRandomMoveProduction(random, s, s, 0, fractionalSystem, currentBin);
         else
@@ -154,9 +155,10 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     const double error = (candidateMBX - candidateSurrogate) - candidateInduction;
     const double scale = std::max({1.0, std::abs(candidateSurrogate), std::abs(candidateMBX)});
     if (!isFiniteDouble(error) || std::abs(error) > 1e-8 * scale)
-      throw std::runtime_error(std::format("CBMC block surrogate/full endpoint energy mismatch: {}", error));
+      throw std::runtime_error(std::format(
+          "MBX energy mismatch at the proposed configuration (full minus reference minus induction): {}", error));
     logRatio = -s.beta * (candidateInduction - clock.oldInduction);
-    if (!isFiniteDouble(logRatio)) throw std::runtime_error("Nonfinite MBX block acceptance ratio");
+    if (!isFiniteDouble(logRatio)) throw std::runtime_error("Nonfinite log Metropolis ratio for the MBX block proposal");
     uniform = random.uniform();
     accepted = std::log(uniform) < std::min(0.0, logRatio);
     s.runningEnergies.mbxEnergy = candidateMBX;
@@ -172,7 +174,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   }
   if (collectWasteRecycling)
   {
-    // Conditional expectation over the outer accept/reject draw, with both endpoint energies exact.
+    // Average the observables of the two configurations using the block acceptance probability.
     const double alpha = std::exp(std::min(0.0, logRatio));
     const double oldPotentialEnergy = oldEnergy.potentialEnergy();
     clock.wasteRecycling.observe(alpha, oldN, candidateN, oldPotentialEnergy, trialPotentialEnergy);

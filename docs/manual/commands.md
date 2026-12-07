@@ -1823,8 +1823,8 @@ reported separately at the end of the simulation.
 
 -   `"UseMBX" : boolean`\
     Selects the MBX guest-energy model for this system. The current MBX
-    integration supports regular Monte Carlo, single-box transition-matrix Monte Carlo and one-shot
-    `"EnergyEvaluation"`. Default: `false`.
+    integration supports regular Monte Carlo, single-box transition-matrix Monte Carlo and single-point energy calculations
+    (`"EnergyEvaluation"`). Default: `false`.
 
 -   `"MBXSettingsFile" : string`\
     Path to the MBX JSON settings file. It is required when `"UseMBX"` is
@@ -4056,8 +4056,8 @@ override the respective endpoints independently. The short names also work at
 system level. Supply each system endpoint under one spelling only.
 
 For example, this fragment fixes the first component at 2 molecules and lets the
-second range from 1 through 4. Setting its maximum to 1 gives an NVT-W window
-at the single joint state (2, 1). Initialize each tracked molecule count within
+second range from 1 through 4. Setting its maximum to 1 gives a 2D NVT + W calculation
+at the fixed particle-number macrostate (2, 1). Initialize each tracked molecule count within
 its inclusive bounds. For a fresh run with `RestartFileName`, count both the
 molecules loaded from coordinates and those added by `CreateNumberOfMolecules`.
 A binary continuation uses the populations and bounds saved in its checkpoint.
@@ -4077,23 +4077,24 @@ apply to adsorbates.
 
 With system bounds, all adsorbates are tracked in component order. Component-only
 bounds select the specified adsorbates. Other species can exchange normally and
-their attempts contribute to the stay column. With no explicit bounds, all
+their attempts contribute to the diagonal collection-matrix element. With no explicit bounds, all
 adsorbates use the default range. A single-component simulation retains the
 one-dimensional collection-matrix estimator and file format.
 
 The joint output `tmmc/tmmc_statistics.txt` lists the component IDs for each
-axis, the population tuple, and the physical collection weights in the order
+axis, the particle numbers defining each macrostate, and the collection-matrix elements in the order
 `stay, axis0-, axis0+, axis1-, axis1+, ...`. Each trial contributes one unit to
-the row at its **pre-move** population. A wall prevents a population change and
-still records the unbiased exchange probability in the outward column. The
+the row corresponding to the **initial** macrostate. At a window boundary,
+an insertion or deletion that would leave the window is rejected, but its unbiased
+acceptance probability is accumulated for the corresponding transition. The
 histogram and mean potential energy use the retained configuration. Collection,
 visits, and energy averages begin afresh at production. For multiple systems,
 additional files carry a `.s1`, `.s2`, ... suffix.
 
 The joint sampler retains the development version's histogram-based adaptive
-bias. `lnpi` is its histogram estimate. Use the raw physical collection weights
-for transition-matrix analysis. In a singleton window the directional weights
-provide virtual exchange statistics. `SampleTMMCEvery` and `WriteTMMCEvery`
+bias. `lnpi` is its histogram estimate. Use the collection-matrix elements
+for transition-matrix analysis. At fixed (N₁, N₂), the off-diagonal elements accumulate
+the unbiased acceptance probabilities for virtual insertions and deletions. `SampleTMMCEvery` and `WriteTMMCEvery`
 control the joint update and write intervals in completed cycles (default 1000
 each). Set `UseTMMCBias` to `false` for unbiased sampling within the window.
 `MacroStateUseBias` overrides it per system. Binary checkpoints preserve the

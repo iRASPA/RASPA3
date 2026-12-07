@@ -161,7 +161,7 @@ a different temperature) you would still need a significant amount of initializa
 The number of `CreateNumberOfMolecules` should be put to zero, since the molecules are read from the restart-files.
 For a normal simulation, additional molecules may still be created on top of
 the loaded coordinates. This can be useful for constructing high-density
-systems. For a one-shot energy comparison, additional random molecules would
+systems. For a single-point energy calculation, additional random molecules would
 change the snapshot and are therefore rejected, as described below.
 
 ----------------------------------------------------------------------------------

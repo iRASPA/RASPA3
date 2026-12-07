@@ -494,8 +494,8 @@ void MonteCarlo::performCycle()
       const auto fixedSteps = readStepCount("RASPA_MBX_STEPS_PER_CYCLE");
       if (fixedSteps) numberOfStepsPerCycle = fixedSteps;
     }
-    // Freeze the proposal parameters through the endpoint. Finish a full block before tuning
-    // or starting production, even when the native cycle ends a few selections earlier.
+    // Keep the proposal parameters fixed until the block acceptance test. Complete the block
+    // before adjusting move sizes or starting production, even if it extends past the cycle.
     const bool finishBeforeBoundary = equilibration &&
         (currentCycle % optimizeMCMovesEvery == 0 || currentCycle + 1 == numberOfEquilibrationCycles);
 
@@ -610,8 +610,8 @@ void MonteCarlo::performCycle()
       selectedSecondSystem.reactionLambdaSampleOccupancy();
     }
   }
-  // The only mixed cycle finishes a saved block and then runs ordinary exact moves
-  // after a restart explicitly disabling blocks.
+  // If the restart disables block proposals, finish the saved block and use the full
+  // potential for each remaining move in the cycle.
   if (selectedInBlocks)
   {
     if (production && selectedInBlocks < numberOfStepsPerCycle) sampleProductionProperties(currentCycle);
@@ -1084,7 +1084,7 @@ double MonteCarlo::sampleInductionFraction(const System& system)
   double induction{};
   if (mbxBlockClock.candidate)
   {
-    // An unfinished proposal keeps the original endpoint exposed, including after a binary restart.
+    // Until the block acceptance test, sample the configuration at the start of the block.
     induction = mbxBlockClock.oldInduction;
   }
   else if (mbxBlockClock.retainedInduction)

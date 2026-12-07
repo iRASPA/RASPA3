@@ -7,12 +7,12 @@
 The Molecular Thermodynamics and Advanced Processes Lab (MTAP Lab, Chung Research Group) at Pusan National University
 contributed this integration of the Paesani Lab's [MBX v1.4.0](https://github.com/paesanilab/MBX/releases/tag/v1.4.0)
 into [RASPA3](https://github.com/iRASPA/RASPA3). The integration uses the MBX release commit [`0e01b75b`](https://github.com/paesanilab/MBX/commit/0e01b75b47611d7d51f27a34b112bdc5e2090a50).
-It retains the normal classical RASPA3 build while adding an
-optional MBX path for supported Monte Carlo calculations, Morse-potential
-inputs, accepted-move and Widom-trial energy diagnostics, configurable coordinate restarts,
-and one-shot evaluation of coordinate snapshots.
+The classical RASPA3 build is also available. This branch supports Monte Carlo (MC)
+sampling with MBX, Morse pair potentials, energy decomposition for accepted moves
+and Widom test-particle insertions, coordinate restarts, and single-point energy
+calculations for saved configurations.
 
-The `mbx-integration` branch combines official RASPA3 with the fork’s rigid-MBX, corrected induction blocks and two-component TMMC implementation.
+The `mbx-integration` branch adds rigid-molecule sampling with MBX, nested Monte Carlo for polarizable adsorbates, and binary-mixture transition-matrix Monte Carlo (TMMC) to RASPA3.
 The [standalone 2d-tmmc branch](https://github.com/Chung-Research-Group/RASPA3-MBX/tree/2d-tmmc)
 provides the force-field implementation on the v3.0.30 release base. For the Linux
 executable, start with the [branch installation guide](INSTALLATION.md). The version printed in simulation output identifies the upstream release. Record the fork commit (`git rev-parse HEAD`) alongside it to identify the MBX and TMMC code used.
@@ -21,41 +21,41 @@ executable, start with the [branch installation guide](INSTALLATION.md). The ver
 
 | Capability | RASPA3-MBX behavior |
 |---|---|
-| MBX guest energy | Enabled per system with `"UseMBX": true` and an `MBXSettingsFile` |
-| Rigid-framework MBX acceleration | Enable the host-field and configuration caches separately. On the host-field path, `MBXReuseFrameworkSiteFields` also reuses the permanent potential and field at unchanged CO₂ sites. For ordinary fixed-volume single-component MC, set the number of selected moves per production induction correction. Set `MBXBlockDuringEquilibration` to extend the corrected blocks to equilibration. See [MBX block settings and supported moves](docs/mbx-cbmc-block.md). |
-| Block waste recycling | Set `MBXBlockWasteRecycling` to `true` for additional two-endpoint means of population and potential energy. The default is off. |
-| Binary-mixture 2D-NVT+W | Run the [CALF-20 fixed-population window](examples/advanced/2d_nvt_w_calf20/README.md) for virtual exchange statistics. The [notebook](mpd.ipynb) uses adjacent integer windows to reconstruct their relative probabilities. |
-| Two-component TMMC | Set per-component population windows for force-field or rigid MBX exchange. See the [input reference](docs/manual/commands.md#joint-particle-number-windows-for-transition-matrix-monte-carlo). |
-| Morse potential | Supported by the current native RASPA3 force-field implementation and retained in the MOF-74 inputs |
+| Guest many-body interactions from MBX | Enabled per system with `"UseMBX": true` and an `MBXSettingsFile` |
+| Rigid-framework MBX acceleration | For rigid CO₂, reuse the framework electrostatic potential on the particle-mesh Ewald (PME) grid. `MBXReuseFrameworkSiteFields` also reuses the framework potential and electric field at unchanged guest-site coordinates. In single-component grand canonical Monte Carlo (GCMC), `MBXCBMCBlockLength` sets the number of attempted moves under the reference potential before the Metropolis test for induction. `MBXBlockDuringEquilibration` applies the same procedure during equilibration. See [MBX block settings and supported moves](docs/mbx-cbmc-block.md). |
+| Waste-recycling estimators | `MBXBlockWasteRecycling` estimates the mean number of adsorbed molecules and mean potential energy by weighting the initial and proposed configurations by their rejection and acceptance probabilities, respectively. The default is off. |
+| Binary-mixture 2D NVT + W | At fixed molecule numbers (N₁, N₂), the [CALF-20 example](examples/advanced/2d_nvt_w_calf20/README.md) collects virtual insertion and deletion probabilities. The [notebook](mpd.ipynb) reconstructs the joint macrostate probability distribution from neighboring particle-number states. |
+| Two-component TMMC | Set particle-number bounds for each component when sampling insertions and deletions using classical force fields or MBX with rigid molecules. See the [input reference](docs/manual/commands.md#joint-particle-number-windows-for-transition-matrix-monte-carlo). |
+| Morse potential | The [Mg-MOF-74 Morse force field](calculations/MOF74-CO2/morse/force_field.json) specifies the short-range Mg–CO₂ pair interactions |
 | Energy-term logs | Opt in with `PrintEnergyTerms: true` to write accepted moves to `output/energy_terms.s<id>.csv` and conventional Widom trials to `output/widom_energy_terms.s<id>.csv` |
-| Zero-loading heat | `ComputeZeroLoadingHeatOfAdsorption` reports energy-weighted conventional-Widom (Q_{st}^0) statistics |
-| Coordinate restart cadence | Top-level `WriteRestartEvery` replaces the previous hard-coded interval of 5000 cycles |
-| Snapshot comparison | `SimulationType: EnergyEvaluation` reads a coordinate-restart JSON, evaluates it once, and exits without a Monte Carlo move |
+| Isosteric heat of adsorption at zero loading | `ComputeZeroLoadingHeatOfAdsorption` estimates $Q_{\mathrm{st}}^{0}$ from Widom test-particle insertions at zero loading |
+| Coordinate restart interval | Top-level `WriteRestartEvery` replaces the previous hard-coded interval of 5000 cycles |
+| Single-point energy | `SimulationType: EnergyEvaluation` reads a coordinate-restart JSON, evaluates it once, and exits without a Monte Carlo move |
 | Binary restart | Ordinary fixed-volume MC and joint TMMC can read supported pre-merge native checkpoints. The [SG migration guide](tools/sg-v3-restart/README.md) covers equilibration files from the pinned SG executable. |
 
-The retained MBX total is
+The total potential energy used for Monte Carlo sampling with MBX is
 
 ```text
 U = U_external-field + U_framework-guest-VDW + U_framework-tail + U_MBX
 ```
 
-Raw MBX values are received in kcal/mol and converted to RASPA's internal
-energy units (10 J/mol per unit). Energy outputs labeled in K report the energy divided by the Boltzmann constant. The raw MBX one-body term is reported for diagnosis
-but is deliberately excluded from the retained RASPA3-MBX total, matching the
-established model in this fork. See the
+The interface converts MBX energies from kcal/mol to RASPA internal units (10 J/mol per unit).
+An energy reported in K denotes energy divided by the Boltzmann constant.
+For rigid molecules the MBX one-body energy is reported separately. The interaction energy
+used in the acceptance criterion excludes this intramolecular contribution. See the
 [energy-definition section](docs/mbx-upstream-sync.md#mbx-energy-definition)
 before comparing results with another program.
 
 ## Supported MBX calculations
 
-Rigid MBX trajectory generation supports the single-system `MonteCarlo` and
+Monte Carlo sampling of rigid molecules with MBX supports the single-system `MonteCarlo` and
 `MonteCarloTransitionMatrix` drivers. Supported state-changing moves include translation,
-rotation, CBMC reinsertion, conventional or CBMC insertion/deletion, and a
+rotation, configurational-bias Monte Carlo (CBMC) reinsertion, conventional or CBMC insertion/deletion, and a
 framework-free isotropic volume move without an external field. All guest components must be rigid, including for CBMC and `EnergyEvaluation`.
 For TMMC use a fixed volume and a fixed host. The documented joint particle-number
 windows support conventional and CBMC exchange of rigid guests.
 See [component and system macrostate bounds](docs/manual/commands.md#joint-particle-number-windows-for-transition-matrix-monte-carlo).
-Flexible-guest targets are maintained on development branches. Widom evaluation and the non-mutating `EnergyEvaluation` mode are supported.
+Development branches also contain work on flexible guest molecules. This branch supports Widom test-particle insertions and single-point energy calculations (`EnergyEvaluation`).
 
 The input reader rejects unported MBX combinations before starting a run. In
 particular, do not enable MBX for molecular dynamics, minimization,
@@ -63,7 +63,7 @@ thermodynamic integration, CFCMC, Gibbs/reaction moves or
 parallel-replica drivers, smart/gradient moves, anisotropic volume changes, or
 flexible-framework volume changes. The full support matrix and pressure/virial
 limitations are in
-[Supported MBX execution surface](docs/mbx-upstream-sync.md#supported-mbx-execution-surface).
+[Supported MC moves and ensembles](docs/mbx-upstream-sync.md#supported-mbx-moves-and-ensembles).
 
 Classical RASPA3 calculations remain available by building with
 `BUILD_MBX=OFF` or by leaving `UseMBX` false.
@@ -76,7 +76,7 @@ site count, order and supported interaction combinations.
 
 The current maintenance and branch policy is in [Maintaining the MBX interface](docs/mbx-maintenance.md).
 The archived synchronization report records earlier verification and must not
-be read as the test receipt for a new build.
+be read as the validation results for a new build.
 
 ## Building
 
@@ -173,8 +173,8 @@ On this branch, select the `raspa-classical` preset and follow the
 
 `raspa3` reads `simulation.json` from the current working directory.
 [Self-contained MBX examples](examples/raspa3_mbx) include water NPT MC,
-CO2/Mg-MOF-74 GCMC, conventional Widom zero-loading Qst, energy logging,
-coordinate restarts and one-shot snapshot evaluation. Every numbered directory
+CO₂ adsorption in Mg-MOF-74 by GCMC, the isosteric heat of adsorption at zero loading from Widom test-particle insertions, energy logging,
+coordinate restarts and single-point energy calculations. Every numbered directory
 contains its own force field, molecular definition, MBX settings and any
 framework or snapshot file. Each may be copied and run independently.
 
@@ -236,18 +236,16 @@ disabled.
 
 With logging enabled, a fresh run truncates `output/energy_terms.s<id>.csv`. A binary-resumed run
 appends without duplicating the header. Each row represents an accepted move
-and contains the move type, component, loading, retained total, framework-guest
+and contains the move type, component, loading, total potential energy after acceptance, framework-guest
 VDW and tail terms, the energy difference, and the acceptance factor. Classical
 rows additionally contain guest-guest VDW, framework-guest and guest-guest
-charge, and combined Ewald terms. MBX rows instead contain the retained MBX
-total plus its 2B, 3B, 4B, dispersion, permanent-electrostatic, and
+charge, and combined Ewald terms. MBX rows give the MBX contribution to the interaction energy plus its 2B, 3B, 4B, dispersion, permanent-electrostatic, and
 induced-electrostatic terms. The raw MBX 1B diagnostic is not part of this
 historical CSV schema.
 
-Conventional Widom insertions never enter the live system and therefore do not
-produce accepted-move rows. When `PrintEnergyTerms` is enabled, each completed
-ghost insertion is instead written to
-`output/widom_energy_terms.s<id>.csv`. Its row retains the actual loading `N`,
+Conventional Widom trials measure the insertion energy at fixed loading. When `PrintEnergyTerms` is enabled, each completed
+test-particle insertion is instead written to
+`output/widom_energy_terms.s<id>.csv`. Each row lists the actual loading `N`,
 labels the hypothetical loading as `trial_N`, and contains the current and
 hypothetical total energies, the hypothetical energy decomposition, insertion
 energy `E_insert`, Widom/Rosenbluth `weight`, and `weighted_E_insert =
@@ -354,7 +352,7 @@ Morse interactions are selected in `force_field.json`, for example:
 }
 ```
 
-The retained MOF-74 force field contains explicit Mg-CO2 Morse pairs. Use the
+The [Morse parameter set for Mg-MOF-74](calculations/MOF74-CO2/morse/force_field.json) specifies explicit Mg–CO₂ pair potentials. Use the
 direct CPU energy routes documented in the synchronization report; do not
 assume that every interpolation or OpenCL path implements a Morse override.
 
@@ -398,7 +396,11 @@ branch retains its release base. See the [release synchronization guide](docs/mb
 
 ## Citation and credit
 
-When using this fork, cite RASPA3:
+For the RASPA3–MBX interface and its applications to fluid and adsorption simulations, cite the integration manuscript:
+
+Yu Chen, Muhammad Hassan, Ethan F. Bull-Vulpe, Youri A. Ran, Suman Saha, David Dubbeldam, Francesco Paesani, and Yongchul G. Chung. “RASPA3–MBX: Monte Carlo with Many-Body Potentials for Bulk and Adsorbed Fluids.” Manuscript in preparation.
+
+For the RASPA3 simulation package, cite:
 
 Y. A. Ran, S. Sharma, S. R. G. Balestra, Z. Li, S. Calero, T. J. H. Vlugt,
 R. Q. Snurr, and D. Dubbeldam, “RASPA3: A Monte Carlo code for computing
@@ -414,6 +416,8 @@ A. C. Simmonett, and F. Paesani, “MBX: A many-body energy and force calculator
 for data-driven many-body simulations,” *Journal of Chemical Physics* **159**,
 054802 (2023),
 [doi:10.1063/5.0156036](https://doi.org/10.1063/5.0156036).
+
+For nested Monte Carlo, see [Gelb (2003)](https://doi.org/10.1063/1.1563597). For the waste-recycling estimator, see [Frenkel (2004)](https://doi.org/10.1073/pnas.0407950101) and [Delmas and Jourdain (2009)](https://doi.org/10.1239/jap/1261670681). For the binary-mixture 2D NVT + W method, see [Chen and Lin (2023)](https://doi.org/10.1021/acs.langmuir.3c02466).
 
 RASPA3 authors and contributors remain credited in the upstream repository and
 source history.
@@ -443,5 +447,7 @@ Anserme, better README.md and packaging
 Samiha Sharlin, canonical identity-switch move
 
 # Citing RASPA3
+
+For the RASPA3–MBX integration manuscript and the MBX reference, see [Citation and credit](#citation-and-credit).
 
 Y.A. Ran, S. Sharma, S.R.G. Balestra, Z. Li, S. Calero, T.J.H. Vlugt, R.Q. Snurr, D. Dubbeldam, _"RASPA3: A Monte Carlo code for computing adsorption and diffusion in nanoporous materials and thermodynamics properties of fluids"_, **2024**, J. Chem. Phys., 161, 114106, [DOI](https://doi.org/10.1063/5.0226249)

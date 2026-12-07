@@ -2,11 +2,10 @@
 
 An initially empty MFI framework at 298 K and 100000 Pa uses translation,
 rotation and conventional insertion/deletion moves (2 initialization,
-2 equilibration and 5 production cycles). This demonstrates grand canonical
-particle exchange with MBX; it does not exercise configurational-bias
-insertion or establish a converged isotherm point. `PrintEnergyTerms` enables
-accepted-move energy diagnostics. The production report includes molecular
-population and move statistics.
+2 equilibration and 5 production cycles). This grand-canonical Monte Carlo (GCMC) example uses conventional particle
+insertion and deletion with MBX. The short run illustrates these moves. `PrintEnergyTerms` enables
+accepted-move energy diagnostics. The production report includes the adsorbate loading and the acceptance
+statistics for each move type.
 
 ## Run
 

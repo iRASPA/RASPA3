@@ -11,7 +11,7 @@ Use a RASPA3-MBX build with `BUILD_MBX=ON`, built against the maintained
 | --- | --- |
 | `1_energy_logging_and_restarts` | CO2/MFI: accepted-move energy CSV and coordinate restarts |
 | `2_widom_zero_loading_qst` | CO2/MFI: conventional Widom trials and zero-loading heat of adsorption |
-| `3_snapshot_energy_evaluation` | CO2/MFI: one-shot energy evaluation of a supplied snapshot |
+| `3_snapshot_energy_evaluation` | CO2/MFI: single-point energy calculation for a specified configuration |
 | `4_gcmc_co2_adsorption` | CO2/MFI: conventional insertion/deletion GCMC |
 | `5_water_npt` | Rigid MB-pol water: NPT MC with translation, rotation, CBMC reinsertion and volume moves |
 | `6_gcmc_co2_mg_mof74` | CO2/Mg-MOF-74: GCMC with CBMC insertion/deletion and reinsertion |
@@ -51,17 +51,18 @@ It is not an equilibrated liquid. The Mg-MOF-74 example uses the manuscript's
 2 × 2 × 5 framework at 298 K and 1000 Pa but only a few cycles.
 
 Directories 5 and 6 also include `simulation.production.json`: the longer
-512-water NPT and CO2/Mg-MOF-74 GCMC setups from the manuscript input bundle.
+512-water NPT and CO2/Mg-MOF-74 GCMC setups from the input files for the
+[manuscript in preparation](../../README.md#citation-and-credit).
 In a fresh copy of the desired example directory, use
 `cp simulation.production.json simulation.json` before running. All other
 required files are already present. These calculations can be expensive and
 require independent equilibration and sampling checks.
 
 MBX identifiers are case-sensitive. The included rigid component definitions
-use `h2o` in O,H,H order and `co2` in C,O,O order. MBX supplies guest many-body
-energy and guest–guest/framework–guest electrostatics and polarization.
-The retained classical framework contribution is framework–guest vdW and its
-tail correction. Framework charges are fixed, nonpolarizable input charges.
+use `h2o` in O,H,H order and `co2` in C,O,O order. MBX evaluates the guest many-body energy and the guest–framework electrostatic
+interaction. Guest induced dipoles respond to the other guests and to the fixed
+framework charges.
+RASPA evaluates the framework–guest van der Waals energy and its tail correction.
 
 ## Verify directory portability
 

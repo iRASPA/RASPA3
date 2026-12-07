@@ -16,9 +16,9 @@ import archive;
 import json;
 import simulation_schedule;
 
-// All physical state changed by the four supported native moves is transactional.
+// Restore these quantities to their pre-block values if the block proposal is rejected.
 // Move statistics and timers intentionally count all inner trials, including rejected blocks.
-// Histograms and thermodynamic observables are sampled by the caller at the retained endpoint.
+// The caller samples histograms and thermodynamic observables at the retained configuration.
 inline auto grandBlockState(System& s)
 {
   return std::tie(s.atomData, s.atomDynamics, s.atomTags, s.atomIndexOfTag, s.lowestFreeTagBound,

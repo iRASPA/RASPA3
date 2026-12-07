@@ -37,10 +37,10 @@ population can change, while framework coordinates and cell remain fixed.
 The default has two initialization, two equilibration and five production
 cycles. It demonstrates input loading and move execution, **not an equilibrated
 isotherm or converged heat of adsorption**. The framework charges are read from
-the included CIF. MBX supplies guest–guest many-body interactions and
-guest–guest/framework–guest electrostatics and polarization; the retained
-classical contribution is framework–guest vdW plus its tail correction.
-Framework atoms carry fixed charges and are not polarizable MBX monomers.
+the included CIF. MBX evaluates the CO₂ many-body energy and the CO₂–framework electrostatic
+interaction. Induced dipoles on the CO₂ molecules respond to the other guests
+and to the fixed framework charges. RASPA evaluates the framework–guest
+van der Waals energy and its tail correction.
 
 ## Longer calculation
 
@@ -62,6 +62,6 @@ force-field values or framework charges.
 Native text/JSON reports and coordinate snapshots appear in `output/`.
 The short default also opts into `output/energy_terms.s0.csv`, recording
 accepted moves with their energy decomposition, and writes a density grid
-and molecular movie. Inspect the final native move statistics for attempts
-and acceptance. A few cycles do not provide reliable adsorption averages
+and a trajectory of molecular configurations. The final Monte Carlo move
+statistics report attempts and acceptances for each move type. A few cycles do not provide reliable adsorption averages
 or uncertainties. Run each calculation in a fresh directory.

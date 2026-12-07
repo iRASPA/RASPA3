@@ -72,7 +72,7 @@ The integration copy has two remotes:
 
 ## MBX energy definition
 
-The retained total potential energy in an MBX Monte Carlo run is
+The total potential energy used for Monte Carlo sampling with MBX is
 
 ```text
 U = U_external-field + U_framework-guest-VDW + U_framework-tail + U_MBX
@@ -87,7 +87,7 @@ U = U_external-field + U_framework-guest-VDW + U_framework-tail + U_MBX
 ```
 
 The MBX 1B value is recorded as a diagnostic raw term but is deliberately not
-included in the retained total, matching the established RASPA3-MBX model.
+included in the interaction energy used for sampling, matching the established RASPA3-MBX model.
 MBX Buckingham and Lennard-Jones energies are also excluded. Classical RASPA
 supplies only the framework–guest VDW contribution. This division is explicit
 so that guest electrostatics, Ewald, and polarization are not counted twice.
@@ -102,7 +102,9 @@ Raw MBX values arrive in kcal/mol and are converted to the RASPA internal
 energy unit before they are combined with `RunningEnergy`. The historical CSV
 column order is preserved.
 
-## Supported MBX execution surface
+<a id="supported-mbx-execution-surface"></a>
+
+## Supported MBX moves and ensembles
 
 Use `MonteCarlo` for rigid MBX sampling and `MonteCarloTransitionMatrix` for fixed-volume particle-number windows in a single system. `EnergyEvaluation` evaluates a supplied configuration.
 The input reader rejects unported combinations instead of allowing a classical
@@ -112,10 +114,10 @@ move to corrupt an MBX trajectory.
 |---|---|
 | Translation | Supported |
 | Rotation | Supported |
-| Reinsertion CBMC | Supported for rigid components |
+| CBMC reinsertion | Supported for rigid components |
 | Conventional insertion/deletion (`SwapConventionalProbability`) | Supported for rigid components only |
 | CBMC insertion/deletion (`SwapProbability`) | Supported for rigid components |
-| Widom | Supported |
+| Widom test-particle insertion | Supported |
 | Isotropic volume, framework-free box without an external field | Supported |
 | Isotropic volume with a framework | Rejected |
 | Isotropic volume with an external field | Rejected; an accepted box change would invalidate the field grid |
@@ -127,8 +129,8 @@ move to corrupt an MBX trajectory.
 | Transition-matrix Monte Carlo | Fixed-volume, single-system scalar or joint particle-number windows with rigid guests and a fixed host |
 | Parallel-replica drivers | Rejected |
 | Molecular dynamics, minimization, thermodynamic integration | Rejected; MBX gradients are not forward-ported |
-| One-shot `EnergyEvaluation` | Supported for rigid-guest JSON coordinate snapshots; no moves or MBX gradients are used |
-| Classical RASPA polarization together with MBX | Rejected; MBX supplies the retained induced term |
+| Single-point energy calculation (`EnergyEvaluation`) | Supported for rigid-guest JSON coordinate snapshots; no moves or MBX gradients are used |
+| Classical RASPA polarization together with MBX | Rejected; MBX evaluates the induction energy |
 | Force-based RDF sampling | Rejected; it invokes the classical full-gradient path and would overwrite MBX running energy |
 
 NPT acceptance for the supported framework-free isotropic-volume move uses the

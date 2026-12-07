@@ -13,18 +13,20 @@ in [the release synchronization guide](mbx-upstream-sync.md#published-release-sy
 Upstream acceptance and the form of an eventual contribution remain the original
 maintainers' decisions; a clean local branch is not an accepted upstream branch.
 
-## Retained target and state contract
+<a id="retained-target-and-state-contract"></a>
 
-For rigid guests the retained energy is external-field energy, framework–guest
+## Potential energy for rigid-molecule Monte Carlo
+
+For rigid guests the total potential energy includes external-field energy, framework–guest
 van der Waals energy and its tail, plus MBX 2B/3B/4B, dispersion, permanent
 and induced electrostatics. Bare-framework permanent electrostatics is subtracted
 once. MBX 1B is reported but omitted. Classical guest energies guide proposals and
-screening and must not be added to the retained target. `U_trial - U_current`
-uses the complete retained state energy. Insertion/deletion/CBMC reservoir and
+screening. They are excluded from the full potential energy to avoid double counting.
+`U_trial - U_current` is the difference in full potential energy between the trial and current configurations. Insertion/deletion/CBMC reservoir and
 Rosenbluth factors remain in the move-specific acceptance code.
 
 Coordinates are in angstroms. The seven diagnostic terms are in kcal/mol;
-`RunningEnergy` uses RASPA internal units. Site order is a model contract:
+`RunningEnergy` uses RASPA internal units. The MBX model specifies the site order for each monomer:
 `co2`: C,O,O; `h2o`: O,H,H. Pseudo-atom names do not reorder positions. Other
 monomers require their installed database's order and model coverage. Do not
 sort coordinates or introduce generic body terms for unsupported combinations.
@@ -48,7 +50,7 @@ restart stores these per-system overrides. Explicit JSON options can also overri
 
 Set `RASPA_MBX_HOST_CACHE=1` to use the fixed-charge framework reciprocal mesh on ordinary energy calls. Each evaluation samples this mesh at the current CO₂ sites, sums the host real-space Ewald contribution inside the configured cutoff, and passes both potential and electric field to MBX. All guest–guest terms and mutual polarization use the current configuration. The current implementation supports a single CO₂ component, MBX's built-in parameters, density-selected PME grids, an X-aligned cell and perpendicular cell heights greater than twice the cutoff. Other inputs retain explicit framework charges.
 
-Set `RASPA_MBX_OLD_CACHE=1` to retain complete energy decompositions for the two most recent CO₂ configurations. This permits accepted and rejected CBMC moves to reuse current-state energies. A hit compares full coordinates (in site order within each CO₂) and preserves species identity through the single-component restriction. Coordinates, charge values, cell and settings defining the host are checked before a lookup. Exact and no-induction results have separate cache entries. The two flags may be combined. Both default to off.
+Set `RASPA_MBX_OLD_CACHE=1` to retain complete energy decompositions for the two most recent CO₂ configurations. This permits accepted and rejected CBMC moves to reuse current-state energies. A hit compares full coordinates (in site order within each CO₂) and preserves species identity through the single-component restriction. Coordinates, charge values, cell and settings defining the host are checked before a lookup. Energies evaluated with the full potential and with the reference potential (induction omitted) are cached separately. The two flags may be combined. Both default to off.
 
 Set `RASPA_MBX_CACHE_STATS=1` to print per-thread evaluation, cache-hit and host-mesh counters at process exit. A zero-particle endpoint can hit the cache but requires no molecular energy evaluation. A full recomputation can be obtained by running with both cache flags unset.
 

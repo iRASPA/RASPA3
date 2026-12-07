@@ -71,7 +71,7 @@ struct Cache
   };
   std::vector<SiteEntry> siteFields;
   std::size_t siteEvaluations{}, siteHits{};
-  // Separate exact and surrogate entries. Keep the current and candidate states across rejection.
+  // Cache the full and reference potential energies separately for the current and proposed configurations.
   std::array<std::array<std::optional<CachedEnergy>, 2>, 2> energies;
   std::size_t exactCalls{}, surrogateCalls{}, exactHits{}, surrogateHits{}, fieldBuilds{}, fieldCalls{};
   ~Cache()

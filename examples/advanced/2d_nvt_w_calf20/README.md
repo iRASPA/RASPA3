@@ -1,4 +1,4 @@
-# H₂O–CO₂ NVT-W window in CALF-20
+# H₂O–CO₂ adsorption in CALF-20 with 2D NVT + W
 
 The `raspa-2d-tmmc` CMake preset and `env-linux-2d-tmmc.yml` build the classical application used by this example.
 
@@ -6,14 +6,14 @@ After installing the app and examples, copy this directory to a writable locatio
 
 The conventional force field describes four H₂O and four CO₂ molecules in a 3 × 3 × 3 CALF-20 supercell at 295 K and a reservoir pressure of 97,000 Pa. The input runs 2 initialization cycles, 2 equilibration cycles and 20 production cycles as a short functionality test.
 
-Each component sets its minimum and maximum macrostate to 4. Translation, rotation and reinsertion sample configurations within the fixed population. The sampler evaluates insertion and deletion proposals for both species and retains their unbiased virtual transition weights at the window boundaries.
+Setting both particle-number bounds to 4 fixes the macrostate at (N_H₂O, N_CO₂) = (4, 4). Translation, rotation and reinsertion sample configurations at this composition. The transition-matrix Monte Carlo (TMMC) collection matrix accumulates the unbiased acceptance probabilities for attempted insertions and deletions of each species, even when a move would leave the window.
 
-Read `tmmc/tmmc_statistics.txt`. The single production row gives the state index, H₂O and CO₂ populations, the stay weight, H₂O deletion and insertion weights, CO₂ deletion and insertion weights, bias, histogram estimate of ln π, retained visit count and mean potential energy in native units. The five collection weights sum to the number of production attempts, up to floating-point rounding.
+Read `tmmc/tmmc_statistics.txt`. The single production row lists the macrostate index and the two species’ molecule counts. The next five entries are collection-matrix elements for remaining in the same macrostate, deleting or inserting H₂O, and deleting or inserting CO₂, in that order. Their sum equals the number of production move attempts up to rounding. The remaining columns give the bias, the histogram estimate of the log macrostate probability, the number of visits and the mean potential energy in RASPA internal units.
 
 The CIF, force field and component definitions come from `tmmc/nvt_w/base` in Chung-Research-Group/RASPA3-MBX at commit `0140ee08d18f90e42eb12a409b3aeb6410c68147`. The simulation input selects its (4, 4) window and shortens the run for this example.
 
 ## Direct Widom insertions and composition windows
 
-The supplied input records virtual insertion and deletion probabilities through `SwapProbability`. For direct Widom test-particle measurements as well, add `"WidomProbability": 1.0` to each component and retain `SwapProbability`. Each component's JSON move statistics then report the trial count under `Widom` and the measured Rosenbluth weight and fugacity under `widom`. For fixed volume and particle number, the measured fugacity satisfies `f_i = (N_i + 1) k_B T / (V <W_i>)`. Both types of virtual trial leave the fixed populations unchanged.
+The supplied input uses `SwapProbability` to record the acceptance probabilities of virtual CBMC insertions and deletions. To estimate fugacity by Widom test-particle insertion as well, add `"WidomProbability": 1.0` to each component and retain `SwapProbability`. Each component's JSON move statistics then report the trial count under `Widom` and the measured Rosenbluth weight and fugacity under `widom`. For fixed volume and particle number, the measured fugacity satisfies `f_i = (N_i + 1) k_B T / (V <W_i>)`. Both types of virtual trial leave the fixed populations unchanged.
 
-For a grid, run one such calculation per composition. Supply consecutive integer counts along both axes to the repository's `mpd.ipynb` when reconstructing a distribution. A single-particle swap measures transitions between `N_i` and `N_i ± 1`. A stride of four supplies individual windows, and reconstructing their relative probabilities requires the intermediate states. A single run with different lower and upper bounds on each component instead samples a two-dimensional rectangle where accepted swaps can change composition.
+To reconstruct the joint macrostate probability distribution with `mpd.ipynb`, run one fixed-composition calculation for each pair of particle numbers on a contiguous grid. An insertion or deletion connects `N_i` to `N_i ± 1`. Windows four molecules apart therefore require results for the intervening macrostates. A run with distinct lower and upper bounds samples a range of compositions in a single window.
