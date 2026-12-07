@@ -21,11 +21,12 @@ using namespace CBMC;
 /// not overlap, so a weight is undefined: see the error contract in the 'cbmc' module).
 RunningEnergy existingFirstBeadEnergy(const GrowContext &context, const Component &component, const Atom &atom)
 {
+  bool guestOverlap = false;
   const std::optional<RunningEnergy> energy =
-      computeExternalNonOverlappingEnergy(context, component, std::span<const Atom>(&atom, 1));
+      computeExternalNonOverlappingEnergy(context, component, std::span<const Atom>(&atom, 1), {}, &guestOverlap);
   if (!energy.has_value())
   {
-    throw std::runtime_error(
+    throwRetraceOverlap(guestOverlap,
         std::format("CBMC retrace: the first bead of the existing molecule (component '{}', molecule {}) overlaps "
                     "with its environment; the configuration is inconsistent and has no Rosenbluth weight",
                     component.name, atom.moleculeId));

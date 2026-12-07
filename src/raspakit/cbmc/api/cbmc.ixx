@@ -35,8 +35,9 @@ export import cbmc_grow_step;
 //    step overlaps or falls below 'minimumRosenbluthFactor', a recoil-growth dead end, an overlap at
 //    the full cut-offs of the dual cut-off scheme, ...). This is an ordinary outcome of the move -- the
 //    caller counts it as a rejection.
-//  - A retrace has no such outcome: the old configuration is an accepted state and always has a
-//    weight.
+//  - retraceMolecule requires the pinned old configuration to have proposal support. In MBX
+//    moves the target can admit a guest pair excluded by the classical proposal; retraceForMove
+//    lets those moves reject that specific zero-probability reverse path.
 //  - The functions throw std::runtime_error when the simulation state itself is inconsistent: no
 //    growth step can be built for the requested placed set, the exact base sampler exhausts its
 //    rejection budget, or the existing molecule overlaps with its environment (at the growth or at the
@@ -111,6 +112,13 @@ struct RetraceRequest
 [[nodiscard]] RetraceResult retraceMolecule(RandomNumber &random, const GrowContext &context,
                                             const Component &component, std::span<const Atom> moleculeAtoms,
                                             const RetraceRequest &request = {});
+
+/// The MBX target can visit configurations excluded by the classical proposal's guest overlap filter.
+/// For rigid MBX deletion and whole-molecule reinsertion, 'rejectGuestOverlap' returns std::nullopt
+/// when the pinned old pose fails that filter (zero reverse proposal probability). Other errors propagate.
+[[nodiscard]] std::optional<RetraceResult> retraceForMove(RandomNumber &random, const GrowContext &context,
+                                                          const Component &component, std::span<const Atom> moleculeAtoms,
+                                                          bool rejectGuestOverlap, const RetraceRequest &request = {});
 
 /// The log of the base-sampler normalization of a growth plan ('Component::growthPlan'). The Rosenbluth
 /// weights of a grow and a retrace are comparable only up to the ratio of their plans' normalizations:

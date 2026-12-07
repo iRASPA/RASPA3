@@ -41,7 +41,8 @@ struct EvaluatedTrials
 
 EvaluatedTrials evaluateTrials(const CBMC::GrowContext &context, const Component &component,
                                const CBMC::GrowStep &step, std::vector<Atom> &chainAtoms,
-                               std::vector<CBMC::StepTrial> stepTrials, const CBMC::StepTethers &tethersOfStep)
+                               std::vector<CBMC::StepTrial> stepTrials, const CBMC::StepTethers &tethersOfStep,
+                               bool *oldGuestOverlap = nullptr)
 {
   EvaluatedTrials evaluated{};
   if (stepTrials.empty()) return evaluated;
@@ -67,7 +68,8 @@ EvaluatedTrials evaluateTrials(const CBMC::GrowContext &context, const Component
     // a dead direction (every spin behind a chiral wall, see the torsion selection) is no trial at all
     if (stepTrials[i].dead) continue;
     std::optional<CBMC::StepTrialEnergy> energy =
-        CBMC::evaluateStepTrial(batchContext, component, step, chainAtoms, stepTrials[i].positions, tethersOfStep);
+        CBMC::evaluateStepTrial(batchContext, component, step, chainAtoms, stepTrials[i].positions, tethersOfStep,
+                                i == 0 ? oldGuestOverlap : nullptr);
     if (!energy.has_value()) continue;
     if (i == 0) evaluated.firstSurvived = true;
     evaluated.trials.push_back({std::move(stepTrials[i].positions), energy.value(), stepTrials[i].logTorsionWeight});
@@ -202,14 +204,15 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
 
     // The old positions of this step's beads are trial direction 0 of the retrace (read from
     // 'chainAtoms', which holds the old configuration of every bead at this point).
+    bool oldGuestOverlap = false;
     EvaluatedTrials evaluated =
         evaluateTrials(context, component, step, chainAtoms,
                        generateRetraceTrials(random, settings, beta, context.forceField, context.simulationBox, component, chainAtoms, step,
                                              settings.numberOfTrialDirections),
-                       tethers.at(seg));
+                       tethers.at(seg), &oldGuestOverlap);
 
     // The old configuration must survive the overlap filter as trial direction 0.
-    if (!evaluated.firstSurvived) throwExistingConfigurationOverlaps("CBMC", component, seg, step);
+    if (!evaluated.firstSurvived) throwExistingConfigurationOverlaps("CBMC", component, seg, step, oldGuestOverlap);
 
     const std::vector<EvaluatedTrial> &trials = evaluated.trials;
     const StepWeight weight =

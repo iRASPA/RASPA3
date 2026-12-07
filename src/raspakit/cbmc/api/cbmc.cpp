@@ -198,11 +198,12 @@ void correctRetracedToFullCutOffs(const GrowContext &context, const Component &c
   if (!context.growsAtInnerCutOff()) return;
 
   const CorrectionSet set = regrownAtoms(context, moleculeAtoms, placed);
+  bool guestOverlap = false;
   const std::optional<RunningEnergy> correction =
-      computeDualCutOffCorrection(context, component, set.atoms, set.overlapExempt);
+      computeDualCutOffCorrection(context, component, set.atoms, set.overlapExempt, &guestOverlap);
   if (!correction.has_value())
   {
-    throw std::runtime_error(std::format(
+    throwRetraceOverlap(guestOverlap, std::format(
         "CBMC retrace: the existing configuration of component '{}' (molecule {}) overlaps at the full cut-offs of "
         "the dual cut-off scheme; the retrace of an overlapping molecule has no defined weight. The simulation state "
         "is inconsistent (overlapping molecules in the initial/restart configuration, or a force field or scaling "
@@ -304,6 +305,21 @@ CBMC::RetraceResult CBMC::retraceMolecule(RandomNumber &random, const GrowContex
                                                           : std::span<const std::size_t>{};
   correctRetracedToFullCutOffs(context, component, moleculeAtoms, result, placed);
   return result;
+}
+
+std::optional<CBMC::RetraceResult> CBMC::retraceForMove(RandomNumber &random, const GrowContext &context,
+                                                        const Component &component, std::span<const Atom> moleculeAtoms,
+                                                        bool rejectGuestOverlap, const RetraceRequest &request)
+{
+  try
+  {
+    return retraceMolecule(random, context, component, moleculeAtoms, request);
+  }
+  catch (const RetraceGuestOverlap &)
+  {
+    if (rejectGuestOverlap) return std::nullopt;
+    throw;
+  }
 }
 
 double CBMC::logBaseSamplerNormalization(double beta, const Component &component, const std::vector<GrowStep> &plan)
