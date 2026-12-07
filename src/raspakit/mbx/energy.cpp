@@ -1,6 +1,9 @@
 module;
 #include "../interactions/mbx_host_field.h"
 #include "bblock/system.h"
+#ifdef BUILD_MBX_GPU_PME
+#include "potential/electrostatics/guest_pme_cuda.h"
+#endif
 #include <cstdio>
 #include <cstdlib>
 
@@ -16,6 +19,17 @@ import units;
 
 namespace
 {
+#ifdef BUILD_MBX_GPU_PME
+struct GuestPMEScope
+{
+  explicit GuestPMEScope(bool useGPU) : previous(mbx_gpu_pme_set_enabled(useGPU)) {}
+  ~GuestPMEScope() { mbx_gpu_pme_set_enabled(previous); }
+  GuestPMEScope(const GuestPMEScope&) = delete;
+  GuestPMEScope& operator=(const GuestPMEScope&) = delete;
+  int previous;
+};
+#endif
+
 struct MBXEnergyTerms
 {
   double oneBody{};
@@ -62,6 +76,8 @@ struct Cache
   const bool report = enabled("RASPA_MBX_CACHE_STATS");
   bool configured{};
   bool hostEnabled{};
+  bool gpuPME{};
+  unsigned long long gpuPMECalls{};
   const System* system{};
   std::string settings;
   std::vector<double> box, hostCoordinates, hostCharges;
@@ -83,14 +99,15 @@ struct Cache
   ~Cache()
   {
     if (report)
-      std::fprintf(stderr, "MBX_CACHE_STATS exact_calls=%zu surrogate_calls=%zu exact_hits=%zu surrogate_hits=%zu host_builds=%zu host_calls=%zu site_evaluations=%zu site_hits=%zu\n",
-                   exactCalls, surrogateCalls, exactHits, surrogateHits, fieldBuilds, fieldCalls, siteEvaluations, siteHits);
+      std::fprintf(stderr, "MBX_CACHE_STATS exact_calls=%zu surrogate_calls=%zu exact_hits=%zu surrogate_hits=%zu host_builds=%zu host_calls=%zu site_evaluations=%zu site_hits=%zu gpu_pme_calls=%llu\n",
+                   exactCalls, surrogateCalls, exactHits, surrogateHits, fieldBuilds, fieldCalls, siteEvaluations, siteHits,
+                   gpuPMECalls);
   }
 
   void synchronize(const System& nextSystem, const std::string& nextSettings, const std::vector<double>& nextBox,
                    std::span<const Atom> atoms, double nextBareEnergy, bool useHost)
   {
-    bool same = configured && hostEnabled == useHost && system == &nextSystem && settings == nextSettings && box == nextBox &&
+    bool same = configured && hostEnabled == useHost && gpuPME == nextSystem.mbxUseGPUPME && system == &nextSystem && settings == nextSettings && box == nextBox &&
                 bareEnergy == nextBareEnergy && hostCharges.size() == atoms.size();
     for (std::size_t i=0; same && i<atoms.size(); ++i)
     {
@@ -105,6 +122,7 @@ struct Cache
     system = &nextSystem;
     configured = true;
     hostEnabled = useHost;
+    gpuPME = nextSystem.mbxUseGPUPME;
     settings = nextSettings;
     box = nextBox;
     bareEnergy = nextBareEnergy;
@@ -382,7 +400,14 @@ MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system,
     setPeriodicCell(mbx, simulationBox);
   }
   if (mbx.GetNumMon()) ++(useBlockSurrogate ? cache.surrogateCalls : cache.exactCalls);
+#ifdef BUILD_MBX_GPU_PME
+  const GuestPMEScope device(system.mbxUseGPUPME);
+  const auto callsBefore = mbx_gpu_pme_call_count();
+#endif
   const auto terms = evaluateMBX(mbx, system.mbxFrameworkPermanentEnergy, usedHost, useBlockSurrogate);
+#ifdef BUILD_MBX_GPU_PME
+  cache.gpuPMECalls += mbx_gpu_pme_call_count() - callsBefore;
+#endif
   if (useMemo)
   {
     entries[1] = std::move(entries[0]);
@@ -422,6 +447,16 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
 
 void System::configureMBX(const std::string& path)
 {
+  if (mbxUseGPUPME)
+  {
+#ifdef BUILD_MBX_GPU_PME
+    if (mbx_gpu_pme_hook_version() != 1)
+      throw std::runtime_error("Incompatible MBX CUDA PME extension");
+    mbx_gpu_pme_require_device();
+#else
+    throw std::runtime_error("MBXUseGPUPME requires RASPA built with -DBUILD_MBX_GPU_PME=ON");
+#endif
+  }
   std::ifstream input(path, std::ios::binary);
   if (!input) throw std::runtime_error("Could not open MBXSettingsFile '" + path + "'");
   std::ostringstream buffer;

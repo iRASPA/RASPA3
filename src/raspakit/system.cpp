@@ -108,12 +108,13 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
                std::optional<std::string> mbxFilePath, bool enableEnergyLog, bool zeroLoadingHeat,
                std::optional<bool> cacheFrameworkField, std::optional<bool> reuseStateEnergy,
                std::optional<std::size_t> cbmcBlockLength, std::optional<bool> reuseFrameworkSiteFields,
-               std::optional<bool> blockDuringEquilibration)
+               std::optional<bool> blockDuringEquilibration, bool useGPUPME)
     : mbxCacheFrameworkField(cacheFrameworkField),
       mbxReuseStateEnergy(reuseStateEnergy),
       mbxCBMCBlockLength(cbmcBlockLength),
       mbxReuseFrameworkSiteFields(reuseFrameworkSiteFields),
       mbxBlockDuringEquilibration(blockDuringEquilibration),
+      mbxUseGPUPME(useGPUPME),
       writeEnergyLog(enableEnergyLog),
       computeZeroLoadingHeatOfAdsorption(zeroLoadingHeat),
       temperature(T),
@@ -2960,6 +2961,7 @@ std::string System::writeMBXStatus() const
       "MBX energy model\n"
       "===============================================================================\n"
       "Settings file: {}\n"
+      "Guest electrostatic PME device: {}\n"
       "Accepted-move energy terms: {}\n"
       "Widom-trial energy terms: {}\n"
       "Zero-loading Widom heat: {}\n"
@@ -2967,7 +2969,8 @@ std::string System::writeMBXStatus() const
       "NPT acceptance uses the imposed pressure, not the reported diagnostic.\n"
       "Current retained MBX guest energy: {: .6e} [{}]\n"
       "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
-      mbxSettingsFilePath, energyTermsDestination, widomEnergyTermsDestination,
+      mbxSettingsFilePath, mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU", energyTermsDestination,
+      widomEnergyTermsDestination,
       computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled", runningEnergies.mbxEnergy * Units::EnergyToKelvin,
       Units::displayedUnitOfEnergyString, frameworkPermanentInternal * Units::EnergyToKelvin,
       Units::displayedUnitOfEnergyString);
@@ -3632,6 +3635,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   s.mbxReuseFrameworkSiteFields.reset();
   s.mbxBlockDuringEquilibration.reset();
   s.mbxBlockSurrogate = false;
+  s.mbxUseGPUPME = false;
   s.writeEnergyLog = false;
   s.computeZeroLoadingHeatOfAdsorption = false;
   s.mbxSettings.clear();

@@ -116,7 +116,7 @@ export struct System
          bool computeZeroLoadingHeatOfAdsorption = false,
          std::optional<bool> mbxCacheFrameworkField = {}, std::optional<bool> mbxReuseStateEnergy = {},
          std::optional<std::size_t> mbxCBMCBlockLength = {}, std::optional<bool> mbxReuseFrameworkSiteFields = {},
-         std::optional<bool> mbxBlockDuringEquilibration = {});
+         std::optional<bool> mbxBlockDuringEquilibration = {}, bool useGPUPME = false);
 
   std::uint64_t versionNumber{9};
 
@@ -129,6 +129,7 @@ export struct System
   std::optional<std::size_t> mbxCBMCBlockLength;
   std::optional<bool> mbxReuseFrameworkSiteFields;
   std::optional<bool> mbxBlockDuringEquilibration;
+  bool mbxUseGPUPME{false};  // Execution device is selected anew on restart.
   bool mbxBlockSurrogate{false};  // Only active inside an unobservable trial block.
   bool writeEnergyLog{false};
   bool computeZeroLoadingHeatOfAdsorption{false};

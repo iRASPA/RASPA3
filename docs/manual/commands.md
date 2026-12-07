@@ -1826,6 +1826,12 @@ reported separately at the end of the simulation.
     integration supports regular Monte Carlo, single-box transition-matrix Monte Carlo and single-point energy calculations
     (`"EnergyEvaluation"`). Default: `false`.
 
+-   `"MBXUseGPUPME" : boolean`\
+    Enables CUDA for supported reciprocal-space guest electrostatics. The default is CPU.
+    Set this per system on each run, including binary restarts. Requires `UseMBX`, a CUDA-capable
+    device and the [CUDA-enabled MBX build](../../tools/mbx-gpu-pme). Set
+    `RASPA_MBX_CACHE_STATS=1` to report completed GPU PME calls in `gpu_pme_calls`.
+
 -   `"MBXSettingsFile" : string`\
     Path to the MBX JSON settings file. It is required when `"UseMBX"` is
     `true`; relative paths are resolved from the directory containing

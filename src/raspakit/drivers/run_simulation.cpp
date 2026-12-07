@@ -43,6 +43,7 @@ void runSimulation(InputReader& inputReader)
     std::optional<std::size_t> blockLength;
     std::optional<bool> reuseSites;
     std::optional<bool> blockDuringEquilibration;
+    bool useGPUPME;
   };
   std::vector<InputAcceleration> acceleration;
   if (inputReader.restartFromBinary)
@@ -51,7 +52,7 @@ void runSimulation(InputReader& inputReader)
     {
       inputUsesMBX.push_back(system.usesMBX());
       acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
-                              system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration});
+                              system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration, system.mbxUseGPUPME});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -64,6 +65,7 @@ void runSimulation(InputReader& inputReader)
       if (i < acceleration.size())
       {
         const auto& options = acceleration[i];
+        system.mbxUseGPUPME = options.useGPUPME;
         if (options.cacheHost) system.mbxCacheFrameworkField = options.cacheHost;
         if (options.reuseEnergy) system.mbxReuseStateEnergy = options.reuseEnergy;
         if (options.blockLength) system.mbxCBMCBlockLength = options.blockLength;

@@ -4105,6 +4105,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           throw std::invalid_argument(std::format("[Input reader]: '{}' must be a boolean", key));
         return value.at(key).get<bool>();
       };
+      const bool useGPUPME = cacheOption("MBXUseGPUPME").value_or(false);
+      if (useGPUPME && !useMBXCalculator)
+        throw std::invalid_argument("MBXUseGPUPME requires UseMBX");
       const auto cacheFrameworkField = cacheOption("MBXCacheFrameworkField");
       const auto reuseStateEnergy = cacheOption("MBXReuseStateEnergy");
       const auto reuseFrameworkSiteFields = cacheOption("MBXReuseFrameworkSiteFields");
@@ -4836,7 +4839,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                      jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities,
                      useMBXCalculator, mbxFilePath, writeEnergyLog, computeZeroLoadingHeatOfAdsorption,
                      cacheFrameworkField, reuseStateEnergy, cbmcBlockLength, reuseFrameworkSiteFields,
-                     blockDuringEquilibration);
+                     blockDuringEquilibration, useGPUPME);
         }
         // refused like every other input error (an exit ended the Python interpreter that read the input)
         else if (cif.error() == CIFReader::ParseError::invalidInput)
@@ -4908,7 +4911,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                    jsonComponents[systemId], jsonRestartFilePositions[systemId], jsonCreateNumberOfMolecules[systemId],
                    jsonNumberOfBlocks, mc_moves_probabilities, useMBXCalculator, mbxFilePath, writeEnergyLog,
                    computeZeroLoadingHeatOfAdsorption, cacheFrameworkField, reuseStateEnergy, cbmcBlockLength,
-                   reuseFrameworkSiteFields, blockDuringEquilibration);
+                   reuseFrameworkSiteFields, blockDuringEquilibration, useGPUPME);
       }
       else
       {
@@ -7976,6 +7979,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "ExternalField",
     "UseMBX",
     "MBXSettingsFile",
+    "MBXUseGPUPME",
     "MBXCacheFrameworkField",
     "MBXReuseStateEnergy",
     "MBXReuseFrameworkSiteFields",
