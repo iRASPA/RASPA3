@@ -137,11 +137,10 @@ export struct System
          std::vector<std::size_t> initialNumberOfMolecules, std::size_t numberOfBlocks,
          const MCMoveProbabilities& systemProbabilities = MCMoveProbabilities(), bool useMBXCalculator = false,
          std::optional<std::string> mbxFilePath = std::nullopt, bool writeEnergyLog = false,
-         bool computeZeroLoadingHeatOfAdsorption = false,
-         std::optional<bool> mbxCacheFrameworkField = {}, std::optional<bool> mbxReuseStateEnergy = {},
-         std::optional<std::size_t> mbxCBMCBlockLength = {}, std::optional<bool> mbxReuseFrameworkSiteFields = {},
-         std::optional<bool> mbxBlockDuringEquilibration = {}, bool useGPUPME = false,
-         MBXSettingOverrides mbxSettingOverrides = {});
+         bool computeZeroLoadingHeatOfAdsorption = false, std::optional<bool> mbxCacheFrameworkField = {},
+         std::optional<bool> mbxReuseStateEnergy = {}, std::optional<std::size_t> mbxCBMCBlockLength = {},
+         std::optional<bool> mbxReuseFrameworkSiteFields = {}, std::optional<bool> mbxBlockDuringEquilibration = {},
+         bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {});
 
   std::uint64_t versionNumber{9};
 

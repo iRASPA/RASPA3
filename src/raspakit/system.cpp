@@ -3102,10 +3102,9 @@ std::string System::writeMBXStatus() const
       "Current retained MBX guest energy: {: .6e} [{}]\n"
       "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
       mbxSettingsFilePath, settingOverrides, mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU",
-      energyTermsDestination, widomEnergyTermsDestination,
-      computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled", runningEnergies.mbxEnergy * Units::EnergyToKelvin,
-      Units::displayedUnitOfEnergyString, frameworkPermanentInternal * Units::EnergyToKelvin,
-      Units::displayedUnitOfEnergyString);
+      energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
+      runningEnergies.mbxEnergy * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString,
+      frameworkPermanentInternal * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString);
 }
 
 void System::configureEnergyTermsLog(std::string filePath, bool append)
