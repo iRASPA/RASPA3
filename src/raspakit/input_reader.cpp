@@ -4109,24 +4109,24 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (useGPUPME && !useMBXCalculator)
         throw std::invalid_argument("MBXUseGPUPME requires UseMBX");
       // An MBX PME setting of this system replaces the value of the MBX settings file.
-      const auto positiveNumberOption = [&](const char* key) -> std::optional<double>
+      const auto positiveNumberOption = [&](const char* name) -> std::optional<double>
       {
-        if (!value.contains(key)) return std::nullopt;
-        if (!value.at(key).is_number())
-          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a positive finite number", key));
-        const double number = value.at(key).get<double>();
+        if (!value.contains(name)) return std::nullopt;
+        if (!value.at(name).is_number())
+          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a positive finite number", name));
+        const double number = value.at(name).get<double>();
         if (!isFiniteValue(number) || !(number > 0.0))
-          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a positive finite number", key));
+          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a positive finite number", name));
         return number;
       };
-      const auto integerOption = [&](const char* key, std::size_t minimum) -> std::optional<std::size_t>
+      const auto integerOption = [&](const char* name, std::size_t minimum) -> std::optional<std::size_t>
       {
-        if (!value.contains(key)) return std::nullopt;
+        if (!value.contains(name)) return std::nullopt;
         // A negative integer and a floating-point number are not unsigned JSON integers.
-        if (!value.at(key).is_number_unsigned() || value.at(key).get<std::size_t>() < minimum)
+        if (!value.at(name).is_number_unsigned() || value.at(name).get<std::size_t>() < minimum)
           throw std::invalid_argument(
-              std::format("[Input reader]: '{}' must be an integer that is not less than {}", key, minimum));
-        return value.at(key).get<std::size_t>();
+              std::format("[Input reader]: '{}' must be an integer that is not less than {}", name, minimum));
+        return value.at(name).get<std::size_t>();
       };
       System::MBXSettingOverrides settingOverrides;
       settingOverrides.ewaldAlphaElectrostatics = positiveNumberOption("MBXEwaldAlphaElectrostatics");

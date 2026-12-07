@@ -39,6 +39,9 @@ struct MBXEnergyTerms
   double dispersion{};
   double permanentElectrostatics{};
   double inducedElectrostatics{};
+  // The sum of the included terms in kcal/mol. evaluateMBX calculates it one time. A reused energy then has the
+  // same bits as the energy of the evaluation that stored it, also with -ffast-math.
+  double included{};
 
   [[nodiscard]] double includedEnergy() const noexcept
   {
@@ -382,6 +385,7 @@ void addFrameworkCharges(bblock::System& mbx, const std::optional<Framework>& fr
   terms.permanentElectrostatics = mbx.GetPermanentElectrostaticEnergy() +
       (usedHost ? mbx.GetPermanentElectrostaticEnergyExternalFieldContribution() : -bareFrameworkPermanentEnergy);
   terms.inducedElectrostatics = useBlockSurrogate ? 0.0 : mbx.GetInducedElectrostaticEnergy();
+  terms.included = terms.includedEnergy();
   return terms;
 }
 
@@ -489,7 +493,7 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                 energy.dispersion,
                 energy.permanentElectrostatics,
                 energy.inducedElectrostatics};
-    return energy.includedEnergy() / Units::EnergyToKCalPerMol;
+    return energy.included / Units::EnergyToKCalPerMol;
   };
 
   const std::span<const Atom> frameworkAtoms = spanOfFrameworkAtoms();

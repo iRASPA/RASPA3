@@ -49,7 +49,7 @@ With `RASPA_MBX_CACHE_STATS=1`, `exact_hits` and `surrogate_hits` give the numbe
 
 The stored energy can come from an evaluation with a different sequence of the same molecules. Thus an energy with reuse and an energy without reuse can differ by a round-off error.
 
-A recalculation of a known configuration also returns the stored energy. Examples are the energy recalculation at the end of a run and the energy drift in the output. To get an independent MBX evaluation for each energy request, set `"MBXReuseStateEnergy": false` or `RASPA_MBX_OLD_CACHE=0`.
+A recalculation of a known configuration at the start of a stage also returns the stored energy. The energy recalculation for the drift at the end of a run and the raw MBX terms in the JSON output do not use stored energies. MBX calculates these values again. To get an independent MBX evaluation for each energy request, set `"MBXReuseStateEnergy": false` or `RASPA_MBX_OLD_CACHE=0`.
 
 ## Acceptance rule
 

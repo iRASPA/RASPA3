@@ -275,8 +275,9 @@ def check(binary, root):
     assert default.counts["surrogate_calls"] == default.counts["surrogate_hits"] == 0, default.counts
     # Each trial move needs the energy of the old state and of the trial state. The old state is a known state.
     assert default.counts["exact_hits"] >= trials, (default.counts, trials)
-    # MBX computes the first state and each trial state. The upper limit permits two more evaluations.
-    assert trials + 1 <= default.counts["exact_calls"] <= trials + 3, (default.counts, trials)
+    # MBX computes the first state and each trial state. At the end of the run, the drift check and the raw MBX
+    # terms calculate the final state again without the stored energy. The upper limit permits two more evaluations.
+    assert trials + 3 <= default.counts["exact_calls"] <= trials + 5, (default.counts, trials)
 
     off = execute(binary, root, "reuse-off")
     assert off.status[REUSE] is False, off.status

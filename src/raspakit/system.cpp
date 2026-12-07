@@ -1683,9 +1683,16 @@ void System::requireMBXSettingOverrides(const MBXSettingOverrides& requested) co
       [&](const std::string& inputKey, const std::string& settingsKey, const std::optional<std::size_t>& value)
       {
         if (!value) return;
-        // The stored spline order must be a JSON integer that is not negative.
-        const bool same = mbx.contains(settingsKey) && mbx.at(settingsKey).is_number_unsigned() &&
-                          mbx.at(settingsKey).get<std::size_t>() == *value;
+        // MBX reads a stored spline order such as 6 or 6.0 as an integer. Accept both forms of the same value.
+        bool same = false;
+        if (mbx.contains(settingsKey))
+        {
+          const auto& stored = mbx.at(settingsKey);
+          if (stored.is_number_unsigned())
+            same = stored.get<std::size_t>() == *value;
+          else if (stored.is_number_float())
+            same = stored.get<double>() == static_cast<double>(*value);
+        }
         if (!same) refuse(inputKey, settingsKey, std::format("{}", *value));
       });
 }
