@@ -4,14 +4,14 @@ Nested Monte Carlo groups a fixed number of attempted molecular moves into one p
 
 ## Input options
 
-Set the keys in the MBX-enabled `Systems` entry of `simulation.json`. Cache and block options default to off on a fresh run, except where indicated.
+Set the keys in the MBX-enabled `Systems` entry of `simulation.json`. On a fresh run, `MBXReuseStateEnergy` is on by default. The other cache and block options are off by default, except where the table gives a different default.
 
 | System option | Effect |
 | --- | --- |
 | `MBXCBMCBlockLength` | Positive integer `m` gives the number of attempted moves per production block. Zero uses the full potential per move. Environment fallback: `RASPA_MBX_CBMC_BLOCK`. |
 | `MBXCacheFrameworkField` | Cache the fixed-charge framework's reciprocal-space electrostatic potential on a particle-mesh Ewald (PME) grid. Environment fallback: `RASPA_MBX_HOST_CACHE=1`. |
 | `MBXReuseFrameworkSiteFields` | With the framework cache, also reuse its potential and electric field at unchanged guest sites, including MBX virtual sites. |
-| `MBXReuseStateEnergy` | Reuse energies of matching configurations in bulk or in a framework. The key includes molecular species, ordered sites, coordinates, cell and model settings. Full and reference energies have separate cache entries. Environment fallback: `RASPA_MBX_OLD_CACHE=1`. |
+| `MBXReuseStateEnergy` | Reuse the energy of a configuration that MBX evaluated before, in bulk or in a framework. Default: on. Set `false` to get one MBX evaluation for each energy request. The key of a configuration contains the molecular species, the atom types in intramolecular order and the exact coordinates. The cache also checks the cell, the MBX settings and the framework. Full and reference energies have separate cache entries. Environment variable: `RASPA_MBX_OLD_CACHE=0` sets the reuse to off when no other value applies. [Reuse rules](#reusing-the-energy-of-a-known-configuration) |
 | `MBXBlockDuringEquilibration` | Apply the same fixed-length blocks during equilibration. Requires positive `MBXCBMCBlockLength`. |
 | `MBXBlockWasteRecycling` | Record optional waste-recycling estimates of mean loading and energy in production. |
 | `TrackMBXInductionFraction` | Record the signed induction fraction. Defaults to on for positive block length and off for per-move sampling. |
@@ -25,6 +25,31 @@ The default initialization and equilibration moves evaluate the full potential. 
 ### Reusing the host field at unchanged guest sites
 
 For built-in MBX monomers, the framework PME grid and real-space framework contribution give the periodic potential and field at each guest site. With site reuse enabled, exact Cartesian-coordinate matches retain those values across insertion, deletion or reordering. Moved sites are reevaluated. MBX receives the arrays in its input site order, including the virtual M site of MB-pol water. Bulk systems have no framework field to cache. On restart the site cache is rebuilt. When framework caching is unavailable, MBX uses explicit framework charges. Guest–guest electrostatics and mutual induction in the full potential still depend on all guest positions. [Framework-cache requirements](mbx-maintenance.md)
+
+### Reusing the energy of a known configuration
+
+`MBXReuseStateEnergy` is on by default. A trial move needs the MBX energy of the current configuration and of the trial configuration. The current configuration is the result of an earlier move, and MBX evaluated it in that move. With the reuse on, RASPA takes this energy from a memo. MBX then evaluates only the trial configuration.
+
+RASPA selects the value of the option in this sequence:
+
+1. The value of `MBXReuseStateEnergy` in `simulation.json`.
+2. The value that a binary restart contains. A binary restart contains a value only if `simulation.json` gave one.
+3. The environment variable `RASPA_MBX_OLD_CACHE`. The value `0` sets the reuse to off. Without the variable, or with the value `1`, the reuse stays on.
+4. The default, which is on.
+
+A binary restart does not contain the effect of the environment variable. Set the variable again for the continued run.
+
+RASPA looks for the configuration before it builds the MBX system. The key of a configuration contains one record for each molecule. A record contains the component index and, for each atom in intramolecular order, the pseudo-atom type and the exact bits of the three coordinates. RASPA sorts the records. Thus a different sequence of identical molecules gives the same key. A coordinate that is not a finite number gives no key, and MBX then evaluates the configuration.
+
+The memo holds two configurations for the full potential and two configurations for the reference potential. RASPA erases the memo when one of these items changes: the system object, the text of the MBX settings, the cell, the positions or the charges of the framework atoms, the bare-framework electrostatic energy, the names of the components, the framework-cache setting, or the GPU PME setting.
+
+The reuse applies only to the built-in MBX parameter sets. If the MBX settings name a monomer, nonbonded or connectivity parameter file, each energy request is one MBX evaluation.
+
+With `RASPA_MBX_CACHE_STATS=1`, `exact_hits` and `surrogate_hits` give the number of reused energies. `exact_calls` and `surrogate_calls` give the number of MBX evaluations of a configuration that is not empty. The initial-conditions record of the JSON output contains `MBXReuseStateEnergy` only when the option has a value from `simulation.json`.
+
+The stored energy can come from an evaluation with a different sequence of the same molecules. Thus an energy with reuse and an energy without reuse can differ by a round-off error.
+
+A recalculation of a known configuration at the start of a stage also returns the stored energy. The energy recalculation for the drift at the end of a run and the raw MBX terms in the JSON output do not use stored energies. MBX calculates these values again. To get an independent MBX evaluation for each energy request, set `"MBXReuseStateEnergy": false` or `RASPA_MBX_OLD_CACHE=0`.
 
 ## Acceptance rule
 

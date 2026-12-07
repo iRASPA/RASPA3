@@ -14,6 +14,8 @@ U = U_external_field + U_framework_guest_vdw + U_framework_tail
 
 RASPA evaluates the external potential and the short-range framework–guest pair and tail terms. MBX evaluates the many-body terms and electrostatics. The bare-framework reference removes the constant contribution of the fixed framework charges. The raw one-body term is reported separately. MBX energies in kcal/mol are converted to RASPA internal units before summation. See [site order, units and energy calls](mbx-maintenance.md).
 
+Two input features do not change this definition. The reuse of state energies is on by default. It returns the stored result of an earlier MBX evaluation of the same configuration. [Reuse rules](mbx-cbmc-block.md#reusing-the-energy-of-a-known-configuration) The numerical PME settings of the MBX terms are in the MBX settings file. Six keys of `simulation.json` can replace them for one system. [PME keys](mbx-maintenance.md#mbx-pme-settings-in-simulationjson)
+
 <a id="supported-mbx-execution-surface"></a>
 
 ## Supported MBX moves and ensembles
@@ -32,7 +34,7 @@ For Mg-MOF-74 Morse comparisons, check the tail correction in both force fields.
 
 ## Restart compatibility
 
-Use the [restart guide](manual/restart.md) for supported coordinate and binary restarts. The original RASPA3.0.21-MBX fork reused a binary archive version for an incompatible layout. For supported checkpoints from the specific SG executable, follow the [SG migration procedure](../tools/sg-v3-restart/README.md).
+Use the [restart guide](manual/restart.md) for supported coordinate and binary restarts. A binary restart contains the text of the MBX settings of the first run. That text includes the PME values that `simulation.json` gave. The system archive has no new field for the six PME keys and for the default of the state-energy reuse. The original RASPA3.0.21-MBX fork reused a binary archive version for an incompatible layout. For supported checkpoints from the specific SG executable, follow the [SG migration procedure](../tools/sg-v3-restart/README.md).
 
 ## Verification performed
 

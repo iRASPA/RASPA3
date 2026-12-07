@@ -36,6 +36,10 @@ project(raspa3
   LANGUAGES C CXX)
 
 option(BUILD_MBX "Enable the MBX many-body potential for rigid-molecule Monte Carlo" OFF)
+option(BUILD_MBX_GPU_PME "Enable the CUDA guest electrostatic PME extension for MBX" OFF)
+if(BUILD_MBX_GPU_PME AND NOT BUILD_MBX)
+  message(FATAL_ERROR "BUILD_MBX_GPU_PME requires BUILD_MBX=ON")
+endif()
 option(RASPA_USE_SYSTEM_GTEST "Use an installed GoogleTest package instead of FetchContent" OFF)
 option(RASPA_USE_SYSTEM_HDF5 "Use an installed HDF5 package instead of FetchContent" OFF)
 option(BUILD_TESTING_MBX "Enable MBX tests when the general RASPA tests are disabled" OFF)

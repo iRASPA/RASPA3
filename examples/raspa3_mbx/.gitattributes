@@ -1,0 +1,2 @@
+8_gpu_water512/run.sh text eol=lf
+9_gpu_co2_mg_mof74/run.sh text eol=lf

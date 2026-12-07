@@ -40,7 +40,7 @@ The launcher reads the example’s `simulation.json` and writes results to its `
 | Calculation | Where to start |
 | --- | --- |
 | CO₂ adsorption and bulk water | [Mg-MOF-74 GCMC with fitted Lennard–Jones parameters](examples/raspa3_mbx/6_gcmc_co2_mg_mof74/README.md) · [Mg–CO₂ Morse parameter set](calculations/MOF74-CO2/morse/force_field.json) · [IRMOF-1 with UFF or DREIDING linker sites](examples/raspa3_mbx/7_gcmc_co2_irmof1/) · [Water NPT](examples/raspa3_mbx/5_water_npt/README.md) |
-| Polarizable bulk fluids, adsorption and mixtures | [Configuration-energy and framework-field caches, polarization blocks, and component-resolved waste recycling](docs/mbx-cbmc-block.md) |
+| Polarizable bulk fluids, adsorption and mixtures | [Configuration-energy and framework-field caches, polarization blocks, and component-resolved waste recycling](docs/mbx-cbmc-block.md) · [Optional CUDA electrostatics and energy-only dispersion](tools/mbx-gpu-pme/) |
 | Binary-mixture adsorption | [2D NVT + W in CALF-20](examples/advanced/2d_nvt_w_calf20/README.md) · [Transition-matrix MC particle-number windows](docs/manual/commands.md#joint-particle-number-windows-for-transition-matrix-monte-carlo) · [Macrostate probability reconstruction](mpd.ipynb) |
 | Energy and restart analysis | [Widom insertion at zero loading, energy logs and single-point calculations](examples/raspa3_mbx/README.md) · [Coordinate and binary restarts](docs/manual/restart.md) |
 

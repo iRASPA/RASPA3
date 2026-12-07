@@ -4105,6 +4105,42 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           throw std::invalid_argument(std::format("[Input reader]: '{}' must be a boolean", key));
         return value.at(key).get<bool>();
       };
+      const bool useGPUPME = cacheOption("MBXUseGPUPME").value_or(false);
+      if (useGPUPME && !useMBXCalculator) throw std::invalid_argument("MBXUseGPUPME requires UseMBX");
+      // An MBX PME setting of this system replaces the value of the MBX settings file.
+      const auto positiveNumberOption = [&](const char* name) -> std::optional<double>
+      {
+        if (!value.contains(name)) return std::nullopt;
+        if (!value.at(name).is_number())
+          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a positive finite number", name));
+        const double number = value.at(name).get<double>();
+        if (!isFiniteValue(number) || !(number > 0.0))
+          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a positive finite number", name));
+        return number;
+      };
+      const auto integerOption = [&](const char* name, std::size_t minimum) -> std::optional<std::size_t>
+      {
+        if (!value.contains(name)) return std::nullopt;
+        // A negative integer and a floating-point number are not unsigned JSON integers.
+        if (!value.at(name).is_number_unsigned() || value.at(name).get<std::size_t>() < minimum)
+          throw std::invalid_argument(
+              std::format("[Input reader]: '{}' must be an integer that is not less than {}", name, minimum));
+        return value.at(name).get<std::size_t>();
+      };
+      System::MBXSettingOverrides settingOverrides;
+      settingOverrides.ewaldAlphaElectrostatics = positiveNumberOption("MBXEwaldAlphaElectrostatics");
+      settingOverrides.gridDensityElectrostatics = positiveNumberOption("MBXGridDensityElectrostatics");
+      // The PME library of MBX needs a spline order of the derivative level plus 2, or more.
+      // The gradients of the MBX electrostatics use second derivatives of the potential. A minimum spline order
+      // of 4 is thus sufficient for each electrostatics calculation of MBX.
+      settingOverrides.splineOrderElectrostatics = integerOption("MBXSplineOrderElectrostatics", 4uz);
+      settingOverrides.ewaldAlphaDispersion = positiveNumberOption("MBXEwaldAlphaDispersion");
+      settingOverrides.gridDensityDispersion = positiveNumberOption("MBXGridDensityDispersion");
+      // MBX computes the dispersion energy together with the forces, which are first derivatives.
+      // The minimum spline order is thus 3.
+      settingOverrides.splineOrderDispersion = integerOption("MBXSplineOrderDispersion", 3uz);
+      if (settingOverrides.any() && !useMBXCalculator)
+        throw std::invalid_argument("[Input reader]: the MBX PME settings of a system require UseMBX");
       const auto cacheFrameworkField = cacheOption("MBXCacheFrameworkField");
       const auto reuseStateEnergy = cacheOption("MBXReuseStateEnergy");
       const auto reuseFrameworkSiteFields = cacheOption("MBXReuseFrameworkSiteFields");
@@ -4836,7 +4872,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                      jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities,
                      useMBXCalculator, mbxFilePath, writeEnergyLog, computeZeroLoadingHeatOfAdsorption,
                      cacheFrameworkField, reuseStateEnergy, cbmcBlockLength, reuseFrameworkSiteFields,
-                     blockDuringEquilibration);
+                     blockDuringEquilibration, useGPUPME, settingOverrides);
         }
         // refused like every other input error (an exit ended the Python interpreter that read the input)
         else if (cif.error() == CIFReader::ParseError::invalidInput)
@@ -4908,7 +4944,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                    jsonComponents[systemId], jsonRestartFilePositions[systemId], jsonCreateNumberOfMolecules[systemId],
                    jsonNumberOfBlocks, mc_moves_probabilities, useMBXCalculator, mbxFilePath, writeEnergyLog,
                    computeZeroLoadingHeatOfAdsorption, cacheFrameworkField, reuseStateEnergy, cbmcBlockLength,
-                   reuseFrameworkSiteFields, blockDuringEquilibration);
+                   reuseFrameworkSiteFields, blockDuringEquilibration, useGPUPME, settingOverrides);
       }
       else
       {
@@ -7976,6 +8012,13 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "ExternalField",
     "UseMBX",
     "MBXSettingsFile",
+    "MBXUseGPUPME",
+    "MBXEwaldAlphaElectrostatics",
+    "MBXGridDensityElectrostatics",
+    "MBXSplineOrderElectrostatics",
+    "MBXEwaldAlphaDispersion",
+    "MBXGridDensityDispersion",
+    "MBXSplineOrderDispersion",
     "MBXCacheFrameworkField",
     "MBXReuseStateEnergy",
     "MBXReuseFrameworkSiteFields",

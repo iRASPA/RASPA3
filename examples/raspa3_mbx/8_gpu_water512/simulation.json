@@ -1,0 +1,52 @@
+{
+  "SimulationType": "MonteCarlo",
+  "NumberOfInitializationCycles": 0,
+  "PrintEvery": 10,
+  "Systems": [
+    {
+      "Type": "Box",
+      "BoxLengths": [
+        24.684553053809562,
+        24.684553053809562,
+        24.684553053809562
+      ],
+      "ExternalTemperature": 298.0,
+      "ExternalPressure": 100000.0,
+      "ChargeMethod": "Ewald",
+      "VolumeMoveProbability": 0.0,
+      "OutputPDBMovie": false,
+      "SampleMovieEvery": 10,
+      "ComputeConventionalRDF": false,
+      "NumberOfBinsConventionalRDF": 128,
+      "RangeConventionalRDF": 12.0,
+      "WriteConventionalRDFEvery": 100,
+      "UseMBX": true,
+      "MBXSettingsFile": "mbx.json",
+      "RestartFileName": "start.json",
+      "MBXCBMCBlockLength": 5,
+      "MBXReuseStateEnergy": true,
+      "MBXCacheFrameworkField": false,
+      "MBXReuseFrameworkSiteFields": false,
+      "MBXBlockWasteRecycling": true,
+      "TrackMBXInductionFraction": false,
+      "PrintEnergyTerms": false,
+      "MBXBlockDuringEquilibration": true,
+      "MBXUseGPUPME": true
+    }
+  ],
+  "Components": [
+    {
+      "Name": "h2o",
+      "TranslationProbability": 1.0,
+      "RotationProbability": 1.0,
+      "ReinsertionProbability": 0.0,
+      "CreateNumberOfMolecules": 0,
+      "MoleculeDefinition": "."
+    }
+  ],
+  "NumberOfProductionCycles": 4,
+  "ForceField": ".",
+  "RandomSeed": 2026120709,
+  "NumberOfEquilibrationCycles": 0,
+  "WriteRestartEvery": 1
+}

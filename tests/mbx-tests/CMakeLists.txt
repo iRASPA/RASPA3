@@ -4,6 +4,8 @@ target_link_libraries(unit_tests_mbx PRIVATE raspakit GTest::gtest_main)
 target_compile_definitions(unit_tests_mbx PRIVATE
   MBX_SETTINGS_FILE="${CMAKE_SOURCE_DIR}/examples/advanced/8_mbx_co2_in_mfi/mbx.json")
 gtest_add_tests(TARGET unit_tests_mbx)
+set_tests_properties(MBX.FrameworkSiteFieldsPreserveTrialEnergies MBX.CachedWaterAndIonMixturesMatchExplicitEnergies
+  PROPERTIES ENVIRONMENT "RASPA_MBX_EARLY_MEMO=1")
 
 if(BUILD_APP)
   add_test(NAME MBX.RestartRequiresMatchingModel
@@ -25,6 +27,29 @@ if(Python3_Interpreter_FOUND)
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_equilibration_blocks.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.BulkAndMixture
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_bulk_mixture.py" $<TARGET_FILE:raspa3>)
+    add_test(NAME MBX.DefaultReuseAndPMESettings
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_default_reuse_and_pme_settings.py" $<TARGET_FILE:raspa3>)
+    if(BUILD_MBX_GPU_PME)
+      add_test(NAME MBX.GPUPME COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/verify_gpu_pme.py" $<TARGET_FILE:raspa3>)
+      set_tests_properties(MBX.GPUPME PROPERTIES ENVIRONMENT "MBX_GPU_ELECTROSTATICS=0")
+      file(STRINGS "${MBX_INCLUDE_DIR}/potential/electrostatics/guest_pme_cuda.h" full_gpu_api
+        REGEX "^#define MBX_HAS_RASPA_MC_ELECTROSTATICS 1$")
+      if(full_gpu_api)
+        find_package(OpenMP REQUIRED COMPONENTS CXX)
+        add_executable(mbx_full_api full_electrostatics_api.cpp)
+        target_include_directories(mbx_full_api PRIVATE "${MBX_INCLUDE_DIR}" "${MBX_CONFIG_INCLUDE_DIR}")
+        target_link_libraries(mbx_full_api PRIVATE "${MBX_LIBRARY}" "${MBX_GPU_PME_LIBRARY}" "${FFTW3_LIBRARY}" OpenMP::OpenMP_CXX)
+        add_test(NAME MBX.FullGPUKeepsNativeOutputs COMMAND mbx_full_api)
+        set_tests_properties(MBX.FullGPUKeepsNativeOutputs PROPERTIES
+          ENVIRONMENT "MBX_GPU_ELECTROSTATICS=1;OMP_NUM_THREADS=1")
+        add_test(NAME MBX.FullGPUElectrostatics COMMAND "${Python3_EXECUTABLE}" -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/verify_full_electrostatics.py" $<TARGET_FILE:raspa3>)
+      endif()
+    else()
+      add_test(NAME MBX.GPUPMEUnavailable COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/verify_gpu_pme.py" $<TARGET_FILE:raspa3> --cpu-build)
+    endif()
     add_test(NAME MBX.FrameworkSiteCache
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_framework_site_cache.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.BlockWasteRecycling

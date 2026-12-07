@@ -108,12 +108,14 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
                std::optional<std::string> mbxFilePath, bool enableEnergyLog, bool zeroLoadingHeat,
                std::optional<bool> cacheFrameworkField, std::optional<bool> reuseStateEnergy,
                std::optional<std::size_t> cbmcBlockLength, std::optional<bool> reuseFrameworkSiteFields,
-               std::optional<bool> blockDuringEquilibration)
+               std::optional<bool> blockDuringEquilibration, bool useGPUPME, MBXSettingOverrides settingOverrides)
     : mbxCacheFrameworkField(cacheFrameworkField),
       mbxReuseStateEnergy(reuseStateEnergy),
       mbxCBMCBlockLength(cbmcBlockLength),
       mbxReuseFrameworkSiteFields(reuseFrameworkSiteFields),
       mbxBlockDuringEquilibration(blockDuringEquilibration),
+      mbxUseGPUPME(useGPUPME),
+      mbxSettingOverrides(settingOverrides),
       writeEnergyLog(enableEnergyLog),
       computeZeroLoadingHeatOfAdsorption(zeroLoadingHeat),
       temperature(T),
@@ -1575,6 +1577,126 @@ static PairListExclusions overlapExemptPairs(const PairListExclusions& unlisted,
   return PairListExclusions::fromPairs(numberOfAtoms, pairs);
 }
 
+// The MBX PME settings of simulation.json. Each call gives the key of simulation.json, the key that it
+// replaces in the "MBX" object of the MBX settings, and the value of the input.
+template <typename NumberFunction, typename OrderFunction>
+static void forEachMBXSettingOverride(const System::MBXSettingOverrides& overrides, NumberFunction&& number,
+                                      OrderFunction&& order)
+{
+  number("MBXEwaldAlphaElectrostatics", "alpha_ewald_elec", overrides.ewaldAlphaElectrostatics);
+  number("MBXGridDensityElectrostatics", "grid_density_elec", overrides.gridDensityElectrostatics);
+  order("MBXSplineOrderElectrostatics", "spline_order_elec", overrides.splineOrderElectrostatics);
+  number("MBXEwaldAlphaDispersion", "alpha_ewald_disp", overrides.ewaldAlphaDispersion);
+  number("MBXGridDensityDispersion", "grid_density_disp", overrides.gridDensityDispersion);
+  order("MBXSplineOrderDispersion", "spline_order_disp", overrides.splineOrderDispersion);
+}
+
+// Returns the parsed MBX settings. The text must be a JSON object that contains an "MBX" object.
+static nlohmann::json parseMBXSettings(const std::string& settings, const std::string& source)
+{
+  nlohmann::json document;
+  try
+  {
+    document = nlohmann::json::parse(settings);
+  }
+  catch (const nlohmann::json::exception& error)
+  {
+    throw std::runtime_error(std::format("[System MBX settings]: {} is not valid JSON: {}", source, error.what()));
+  }
+  if (!document.is_object() || !document.contains("MBX") || !document.at("MBX").is_object())
+  {
+    throw std::runtime_error(
+        std::format("[System MBX settings]: {} must be a JSON object that contains an \"MBX\" object", source));
+  }
+  return document;
+}
+
+std::string System::mbxSettingsWithOverrides(std::string settings) const
+{
+  // Without a value from simulation.json the text of the settings file stays unchanged.
+  if (!mbxSettingOverrides.any()) return settings;
+
+  const std::string source = std::format("MBXSettingsFile '{}'", mbxSettingsFilePath);
+  nlohmann::json document = parseMBXSettings(settings, source);
+  nlohmann::json& mbx = document.at("MBX");
+
+  // MBX ignores the grid density when the settings file gives the dimensions of the mesh.
+  const auto fixesMesh = [&mbx](const std::string& settingsKey)
+  { return mbx.contains(settingsKey) && mbx.at(settingsKey).is_array() && !mbx.at(settingsKey).empty(); };
+  if (mbxSettingOverrides.gridDensityElectrostatics && fixesMesh("grid_fftdim_elec"))
+  {
+    throw std::runtime_error(std::format(
+        "[System MBX settings]: 'MBXGridDensityElectrostatics' has no effect, because {} sets the mesh with "
+        "'grid_fftdim_elec'. Remove 'MBXGridDensityElectrostatics' or the values of 'grid_fftdim_elec'.",
+        source));
+  }
+  if (mbxSettingOverrides.gridDensityDispersion && fixesMesh("grid_fftdim_disp"))
+  {
+    throw std::runtime_error(
+        std::format("[System MBX settings]: 'MBXGridDensityDispersion' has no effect, because {} sets the mesh with "
+                    "'grid_fftdim_disp'. Remove 'MBXGridDensityDispersion' or the values of 'grid_fftdim_disp'.",
+                    source));
+  }
+
+  // MBX keeps its default when the type of a value is wrong. The alpha and the grid density are written as
+  // JSON numbers. The spline order is written as a JSON integer.
+  const auto writeValue = [&mbx](const std::string&, const std::string& settingsKey, const auto& value)
+  {
+    if (value) mbx[settingsKey] = *value;
+  };
+  forEachMBXSettingOverride(mbxSettingOverrides, writeValue, writeValue);
+  return document.dump(2);
+}
+
+void System::requireMBXSettingOverrides(const MBXSettingOverrides& requested) const
+{
+  if (!requested.any()) return;
+  if (!usesMBX())
+    throw std::runtime_error("[System MBX settings]: the MBX PME settings of simulation.json require an MBX system");
+
+  const nlohmann::json document = parseMBXSettings(mbxSettings, "the MBX settings text of the binary restart");
+  const nlohmann::json& mbx = document.at("MBX");
+
+  // A different PME setting changes the energy function. The running energies of a continued run would then
+  // contain two energy functions.
+  const auto refuse = [&mbx](const std::string& inputKey, const std::string& settingsKey, const std::string& value)
+  {
+    const std::string stored = mbx.contains(settingsKey)
+                                   ? std::format("'{}' = {}", settingsKey, mbx.at(settingsKey).dump())
+                                   : std::format("no value for '{}'", settingsKey);
+    throw std::runtime_error(std::format(
+        "[System MBX settings]: '{}' is {} in simulation.json, but the MBX settings of the binary restart have {}. "
+        "A continued run keeps the PME settings of the first run. Remove '{}' from simulation.json or give the "
+        "stored value.",
+        inputKey, value, stored, inputKey));
+  };
+  forEachMBXSettingOverride(
+      requested,
+      [&](const std::string& inputKey, const std::string& settingsKey, const std::optional<double>& value)
+      {
+        if (!value) return;
+        // Each JSON number is a permitted stored value.
+        const bool same =
+            mbx.contains(settingsKey) && mbx.at(settingsKey).is_number() && mbx.at(settingsKey).get<double>() == *value;
+        if (!same) refuse(inputKey, settingsKey, std::format("{}", *value));
+      },
+      [&](const std::string& inputKey, const std::string& settingsKey, const std::optional<std::size_t>& value)
+      {
+        if (!value) return;
+        // MBX reads a stored spline order such as 6 or 6.0 as an integer. Accept both forms of the same value.
+        bool same = false;
+        if (mbx.contains(settingsKey))
+        {
+          const auto& stored = mbx.at(settingsKey);
+          if (stored.is_number_unsigned())
+            same = stored.get<std::size_t>() == *value;
+          else if (stored.is_number_float())
+            same = stored.get<double>() == static_cast<double>(*value);
+        }
+        if (!same) refuse(inputKey, settingsKey, std::format("{}", *value));
+      });
+}
+
 void System::validateMBX() const
 {
   if (!usesMBX()) return;
@@ -2956,10 +3078,22 @@ std::string System::writeMBXStatus() const
           ? std::string{"disabled"}
           : (energyTermsLogSink.widomFilePath.empty() ? std::string{"enabled"}
                                                        : energyTermsLogSink.widomFilePath);
+  // The settings that simulation.json replaced, with the keys of the MBX settings file.
+  std::string settingOverrides;
+  const auto listOverride = [&settingOverrides](const std::string&, const std::string& settingsKey, const auto& value)
+  {
+    if (!value) return;
+    if (!settingOverrides.empty()) settingOverrides += ", ";
+    settingOverrides += std::format("{}={}", settingsKey, *value);
+  };
+  forEachMBXSettingOverride(mbxSettingOverrides, listOverride, listOverride);
+  if (settingOverrides.empty()) settingOverrides = "none";
   return std::format(
       "MBX energy model\n"
       "===============================================================================\n"
       "Settings file: {}\n"
+      "PME settings from simulation.json: {}\n"
+      "Guest electrostatic PME device: {}\n"
       "Accepted-move energy terms: {}\n"
       "Widom-trial energy terms: {}\n"
       "Zero-loading Widom heat: {}\n"
@@ -2967,7 +3101,8 @@ std::string System::writeMBXStatus() const
       "NPT acceptance uses the imposed pressure, not the reported diagnostic.\n"
       "Current retained MBX guest energy: {: .6e} [{}]\n"
       "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
-      mbxSettingsFilePath, energyTermsDestination, widomEnergyTermsDestination,
+      mbxSettingsFilePath, settingOverrides, mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU",
+      energyTermsDestination, widomEnergyTermsDestination,
       computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled", runningEnergies.mbxEnergy * Units::EnergyToKelvin,
       Units::displayedUnitOfEnergyString, frameworkPermanentInternal * Units::EnergyToKelvin,
       Units::displayedUnitOfEnergyString);
@@ -3632,6 +3767,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   s.mbxReuseFrameworkSiteFields.reset();
   s.mbxBlockDuringEquilibration.reset();
   s.mbxBlockSurrogate = false;
+  s.mbxUseGPUPME = false;
+  s.mbxSettingOverrides = {};
   s.writeEnergyLog = false;
   s.computeZeroLoadingHeatOfAdsorption = false;
   s.mbxSettings.clear();
