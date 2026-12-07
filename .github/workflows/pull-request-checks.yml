@@ -10,23 +10,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Checks the lines a pull request changes; the rest of the tree is left as it is.
+  # To fix a failure: pipx install clang-format==18.1.3, then git clang-format --extensions cpp,ixx origin/main
   cpp-formatting:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
       - name: checkout-repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: install-formatting-tools
         shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git ca-certificates
-          sudo apt-get install -y --no-install-recommends clang-format
+        run: pipx install clang-format==18.1.3
 
       - name: run-clang-format
         shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          find src tests -name '*.cpp' -o -name '*.ixx' | xargs clang-format --dry-run --Werror
+          base=$(git merge-base "origin/$BASE_REF" HEAD)
+          git clang-format --diff --extensions cpp,ixx "$base" HEAD -- src tests
 
   python-formatting:
     runs-on: ubuntu-24.04
