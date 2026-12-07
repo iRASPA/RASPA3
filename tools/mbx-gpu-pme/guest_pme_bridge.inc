@@ -1,4 +1,34 @@
 // Included in helPME's PMEInstance by prepare.py for MBX 1.4.0.
+    // setLatticeVectors has already established the physical cell and the actual FFT dimensions.
+    void warnIfDistortedMesh() {
+        if (algorithmType_ != AlgorithmType::PME || (rPower_ != 1 && rPower_ != 6) ||
+            myNodeRankA_ || myNodeRankB_ || myNodeRankC_ ||
+            gridDimensionA_ <= 0 || gridDimensionB_ <= 0 || gridDimensionC_ <= 0 ||
+            !(cellA_ > 0 && cellB_ > 0 && cellC_ > 0)) return;
+
+        const double da = double(cellA_) / gridDimensionA_;
+        const double db = double(cellB_) / gridDimensionB_;
+        const double dc = double(cellC_) / gridDimensionC_;
+        const double ratio = std::max({da, db, dc}) / std::min({da, db, dc});
+        const double shape = std::abs(double(cellVolume()) / cellA_ / cellB_ / cellC_);
+        if (!(shape > 0) || !std::isfinite(shape) || !std::isfinite(ratio)) return;
+        const unsigned flags = (shape < 0.5 ? 1U : 0U) | (ratio > 2.0 ? 2U : 0U);
+        if (!flags) return;
+
+        // A trial constructs new PME instances. Remember each reason across instances.
+        static std::atomic<unsigned> reported[2]{};
+        auto &seen = reported[rPower_ == 6];
+        if ((seen.load(std::memory_order_relaxed) & flags) == flags ||
+            (seen.fetch_or(flags, std::memory_order_relaxed) & flags) == flags) return;
+        std::ostringstream message;
+        message << "[MBX PME] Warning: distorted " << (rPower_ == 1 ? "electrostatic" : "dispersion")
+                << " mesh " << gridDimensionA_ << 'x' << gridDimensionB_ << 'x' << gridDimensionC_
+                << ", axis spacings (cell length units) = " << da << ", " << db << ", " << dc
+                << ", |V|/(abc)=" << shape << ", max/min axis spacing=" << ratio
+                << ". Check energy convergence against a finer mesh.\n";
+        std::cerr << message.str();
+    }
+
     struct CudaSplineTable {
         std::vector<int> starts;
         std::vector<double> values;
@@ -62,6 +92,8 @@
         const auto probeOrders = cudaDerivativeOrders(probeDegree, probeShell);
         const int nInput = static_cast<int>(srcOrders.size()) / 3;
         const int nOutput = static_cast<int>(probeOrders.size()) / 3;
+        // Native MBX reuses wider output matrices for single-shell derivatives.
+        if (potential.nRows() == points.nRows() && potential.nCols() > nOutput) return false;
         if (potential.nRows() != points.nRows() || potential.nCols() != nOutput)
             throw std::invalid_argument("MBX CUDA PME potential matrix dimensions do not match the requested probes");
         const auto fractionalParameters =

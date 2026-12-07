@@ -1830,7 +1830,9 @@ reported separately at the end of the simulation.
     Enables CUDA for supported reciprocal-space guest electrostatics. The default is CPU.
     Set this per system on each run, including binary restarts. Requires `UseMBX`, a CUDA-capable
     device and the [CUDA-enabled MBX build](../../tools/mbx-gpu-pme). Set
-    `RASPA_MBX_CACHE_STATS=1` to report completed GPU PME calls in `gpu_pme_calls`.
+    `RASPA_MBX_CACHE_STATS=1` to report reciprocal-only GPU PME calls in `gpu_pme_calls`.
+    Set `MBX_GPU_ELECTROSTATICS=1` to include GPU real space and induction for eligible
+    water and CO₂ systems. See the [supported paths and examples](../../tools/mbx-gpu-pme/).
 
 -   `"MBXSettingsFile" : string`\
     Path to the MBX JSON settings file. It is required when `"UseMBX"` is

@@ -1632,10 +1632,10 @@ std::string System::mbxSettingsWithOverrides(std::string settings) const
   }
   if (mbxSettingOverrides.gridDensityDispersion && fixesMesh("grid_fftdim_disp"))
   {
-    throw std::runtime_error(std::format(
-        "[System MBX settings]: 'MBXGridDensityDispersion' has no effect, because {} sets the mesh with "
-        "'grid_fftdim_disp'. Remove 'MBXGridDensityDispersion' or the values of 'grid_fftdim_disp'.",
-        source));
+    throw std::runtime_error(
+        std::format("[System MBX settings]: 'MBXGridDensityDispersion' has no effect, because {} sets the mesh with "
+                    "'grid_fftdim_disp'. Remove 'MBXGridDensityDispersion' or the values of 'grid_fftdim_disp'.",
+                    source));
   }
 
   // MBX keeps its default when the type of a value is wrong. The alpha and the grid density are written as
@@ -1676,8 +1676,8 @@ void System::requireMBXSettingOverrides(const MBXSettingOverrides& requested) co
       {
         if (!value) return;
         // Each JSON number is a permitted stored value.
-        const bool same = mbx.contains(settingsKey) && mbx.at(settingsKey).is_number() &&
-                          mbx.at(settingsKey).get<double>() == *value;
+        const bool same =
+            mbx.contains(settingsKey) && mbx.at(settingsKey).is_number() && mbx.at(settingsKey).get<double>() == *value;
         if (!same) refuse(inputKey, settingsKey, std::format("{}", *value));
       },
       [&](const std::string& inputKey, const std::string& settingsKey, const std::optional<std::size_t>& value)

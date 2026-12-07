@@ -8,6 +8,8 @@ extern "C" int mbx_gpu_pme_is_enabled() noexcept;
 extern "C" unsigned long long mbx_gpu_pme_call_count() noexcept;
 // Provided by the matching MBX dependency, not by the CUDA companion.
 extern "C" int mbx_gpu_pme_hook_version();
+#define MBX_HAS_RASPA_MC_ELECTROSTATICS 1
+extern "C" double raspa_mbx_mc_electrostatics(void* system);
 
 namespace mbx_gpu {
 

@@ -6,6 +6,7 @@ import component;
 import double3;
 import forcefield;
 import framework;
+import json;
 import int3;
 import randomnumbers;
 import mc_moves_deletion;
@@ -312,12 +313,12 @@ TEST(MBX, FrameworkSiteFieldsPreserveTrialEnergies)
     std::vector<std::array<double, 7>> terms;  // MBX components in kcal/mol, including permanent and induction.
     double rejectedDeletionLogRatio{};
   };
-  auto evaluateHistory = [&](bool reuse, bool surrogate)
+  auto evaluateHistory = [&](bool reuseSites, bool reuseEnergy, bool surrogate)
   {
     System s = start;
     s.mbxCacheFrameworkField = true;
-    s.mbxReuseStateEnergy = false;  // Exercise the site lookup on every call, including repeated configurations.
-    s.mbxReuseFrameworkSiteFields = reuse;
+    s.mbxReuseStateEnergy = reuseEnergy;
+    s.mbxReuseFrameworkSiteFields = reuseSites;
     s.mbxBlockSurrogate = surrogate;
     Trace trace;
     auto record = [&](std::optional<std::size_t> removed = {}, std::span<const Atom> proposal = {})
@@ -357,23 +358,45 @@ TEST(MBX, FrameworkSiteFieldsPreserveTrialEnergies)
     for (Atom& atom : s.spanOfFrameworkAtoms()) atom.position.x += 0.25;
     s.refreshMBXFrameworkEnergy();
     record();
+    record();  // The retained configuration may hit again without constructing an MBX system.
+
+    s.spanOfFrameworkAtoms()[0].charge += 0.125;
+    s.refreshMBXFrameworkEnergy();
+    record();
+    s.simulationBox = SimulationBox(42.0, 40.25, 31.5);
+    s.refreshMBXFrameworkEnergy();
+    record();
+
+    const auto initialModel = s.mbxSettings;
+    auto changedModel = nlohmann::json::parse(initialModel);
+    changedModel["MBX"]["alpha_ewald_elec"] = 0.385;
+    s.mbxSettings = changedModel.dump();
+    s.refreshMBXFrameworkEnergy();
+    record();
+    s.mbxSettings = initialModel;
+    s.refreshMBXFrameworkEnergy();
+    record();
     return trace;
   };
 
   for (bool surrogate : {false, true})
   {
     SCOPED_TRACE(surrogate ? "surrogate" : "full");
-    const auto uncached = evaluateHistory(false, surrogate);
-    const auto cached = evaluateHistory(true, surrogate);
-    ASSERT_EQ(uncached.terms.size(), cached.terms.size());
-    EXPECT_NEAR(uncached.rejectedDeletionLogRatio, cached.rejectedDeletionLogRatio, 1e-10);
-    for (std::size_t i = 0; i < uncached.terms.size(); ++i)
+    const auto uncached = evaluateHistory(false, false, surrogate);
+    for (bool reuseEnergy : {false, true})
     {
-      SCOPED_TRACE(i);
-      for (std::size_t term = 0; term < uncached.terms[i].size(); ++term)
-        EXPECT_NEAR(uncached.terms[i][term], cached.terms[i][term], 1e-10);
+      SCOPED_TRACE(reuseEnergy ? "state and site caches" : "site cache only");
+      const auto cached = evaluateHistory(true, reuseEnergy, surrogate);
+      ASSERT_EQ(uncached.terms.size(), cached.terms.size());
+      EXPECT_NEAR(uncached.rejectedDeletionLogRatio, cached.rejectedDeletionLogRatio, 1e-10);
+      for (std::size_t i = 0; i < uncached.terms.size(); ++i)
+      {
+        SCOPED_TRACE(i);
+        for (std::size_t term = 0; term < uncached.terms[i].size(); ++term)
+          EXPECT_NEAR(uncached.terms[i][term], cached.terms[i][term], 1e-10);
+      }
+      EXPECT_GT(std::abs(cached.terms.back()[5] - cached.terms[cached.terms.size() - 2][5]), 1.e-8);
     }
-    EXPECT_GT(std::abs(cached.terms.back()[5] - cached.terms[cached.terms.size() - 2][5]), 1.e-8);
   }
 }
 

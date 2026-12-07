@@ -1389,8 +1389,7 @@ void MonteCarlo::output()
 
     // The drift is a check of the running energy. MBX must calculate the final state again. Thus the stored
     // energy of this state is not used.
-    RunningEnergy recomputedEnergies =
-        withoutMBXStateReuse(system, [&] { return system.computeTotalEnergies(); });
+    RunningEnergy recomputedEnergies = withoutMBXStateReuse(system, [&] { return system.computeTotalEnergies(); });
     RunningEnergy drift = system.runningEnergies - recomputedEnergies;
     stream << system.runningEnergies.printMCDiff(recomputedEnergies);
 

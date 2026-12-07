@@ -46,7 +46,56 @@ static void check(Pme &pme, const Matrix &xyz, const Matrix &parameters, int sou
     if (withVirial) compare(cpuVirial, gpuVirial, largest);
 }
 
-int main() {
+// Exercise the installed helPME setup, including actual mesh dimensions and periodic translations.
+static void checkMeshWarnings() {
+    Matrix charges(2, 1);
+    charges[0][0] = 0.7;
+    charges[1][0] = -0.7;
+    auto trial = [&](int power, const std::vector<int> &mesh, double lengthA,
+                     double gamma, double translation, bool expectWarning) {
+        Pme solver;
+        solver.SetFFTDimension(mesh);
+        solver.setup(power, 0.4, 4, 20, 20, 20, 1.0, 1);
+        std::ostringstream log;
+        auto *old = std::cerr.rdbuf(log.rdbuf());
+        try {
+            solver.setLatticeVectors(lengthA, 12, 12, 90, 90, gamma, Pme::LatticeType::XAligned);
+        } catch (...) {
+            std::cerr.rdbuf(old);
+            throw;
+        }
+        std::cerr.rdbuf(old);
+        const auto message = log.str();
+        if (solver.GetFFTDimension() != mesh ||
+            (message.find("[MBX PME] Warning:") != std::string::npos) != expectWarning)
+            throw std::runtime_error("Unexpected PME grid or warning: " + message);
+        if (expectWarning) {
+            if (message.find("axis spacings") == std::string::npos ||
+                message.find("|V|/(abc)=") == std::string::npos)
+                throw std::runtime_error("Missing mesh geometry in warning");
+            std::cerr << message;
+        }
+        const Matrix sites{{1.2 + translation, 2.3, 3.4}, {5.6 + translation, 1.2, 2.2}};
+        return solver.computeERec(0, charges, sites);
+    };
+    const std::vector<int> cubic{20, 20, 20};
+    const double cubicEnergy = trial(1, cubic, 12, 90, 0, false);
+    if (std::abs(trial(1, cubic, 12, 90, 12, false) - cubicEnergy) > 1.e-11)
+        throw std::runtime_error("Periodic translation changed the cubic-mesh energy");
+    trial(1, cubic, 12, 60, 0, false);
+    trial(1, cubic, 12, 120, 0, false);
+    trial(1, cubic, 12, 20, 0, true);
+    trial(1, cubic, 12, 20, 0, false);
+    trial(1, cubic, 12, 90, 0, false);
+    trial(1, cubic, 12, 20, 0, false);
+    trial(1, {60, 20, 20}, 36, 90, 0, false);  // Long cell with proportional mesh.
+    trial(1, {60, 20, 20}, 12, 90, 0, true);   // Fixed cubic cell, 3:1 spacing ratio.
+    trial(6, {60, 20, 20}, 12, 90, 0, true);   // Independent dispersion warning.
+}
+
+int main(int argc, char **argv) {
+    checkMeshWarnings();
+    if (argc == 2 && std::string(argv[1]) == "--mesh-only") return 0;
     mbx_gpu_pme_require_device();
     if (mbx_gpu_pme_is_enabled()) throw std::runtime_error("CUDA must default to off");
     Matrix xyz{{0.0, 0.0, 0.0}, {1.8, 2.4, -2.1}, {13.6, -0.3, 6.1}, {4.3, 7.8, 9.2}};

@@ -16,8 +16,15 @@ if [[ -n ${CUDAHOSTCXX:-} ]]; then host_flags=(-ccbin "$CUDAHOSTCXX"); fi
 arch_flags=()
 if [[ -n ${CUDAARCH:-} ]]; then arch_flags=(-arch "$CUDAARCH"); fi
 python3 "$tools_dir/prepare.py" "$source_dir"
-"$nvcc" -std=c++17 -O3 --cudart shared -Xcompiler=-fPIC -shared "${arch_flags[@]}" "${host_flags[@]}" \
-    "$tools_dir/guest_pme_cuda.cu" -lcufft -o "$prefix/lib/libmbx_guest_pme_cuda.so"
+objects=$(mktemp -d)
+trap 'rm -rf -- "$objects"' EXIT
+for unit in guest_pme_cuda full-electrostatics/full_water full-electrostatics/full_co2; do
+    "$nvcc" -std=c++17 -O3 -Xcompiler=-fPIC "${arch_flags[@]}" "${host_flags[@]}" \
+        -c "$tools_dir/$unit.cu" -o "$objects/${unit##*/}.o"
+done
+"$nvcc" --cudart shared -shared "${arch_flags[@]}" "${host_flags[@]}" "$objects"/*.o -lcufft \
+    -o "$objects/libmbx_guest_pme_cuda.so"
+install -m 755 "$objects/libmbx_guest_pme_cuda.so" "$prefix/lib/"
 cd "$source_dir"
 autoreconf -fi
 # MBX's standalone tools request static linkage; RASPA only requires the shared library and the public headers.

@@ -4,12 +4,17 @@ import argparse
 import hashlib
 from pathlib import Path
 
+from prepare_dispersion import HELPME_EDITS, MAKEFILE_EDITS, changes as dispersion_changes
+
 HERE = Path(__file__).resolve().parent
 ELEC = Path("src/potential/electrostatics")
 FILES = {
     ELEC / "helpme.h": (
         "ca4e005435bb8c1d5b9946f142ff68a4dc5f6ad28dae98b96a1fff1663638c54",
         [
+            ("#include <array>", "#include <atomic>\n"),
+            ("    }\n\n    /*!\n     * \\return FFT grid dimension used; must be called after setup.",
+             "        warnIfDistortedMesh();\n"),
             ("#include <algorithm>", '#include <type_traits>\n#include "guest_pme_cuda.h"\n'),
             ("    /*!\n     * \\brief Runs a PME reciprocal space calculation, computing the potential and, optionally, its derivatives as",
              '#include "guest_pme_bridge.inc"\n\n'),
@@ -20,7 +25,11 @@ FILES = {
     ),
     ELEC / "electrostatics.cpp": (
         "452d43e3134df76234cec46a6badf286bed5c4c65c616d1a076ae44870040c80",
-        [("//#define DEBUG", 'extern "C" int mbx_gpu_pme_hook_version() { return 1; }\n\n')],
+        [
+            ('#include "potential/electrostatics/electrostatics.h"', '\n#include "mbx_full_solver.hpp"', "after"),
+            ("double Electrostatics::GetElectrostatics(std::vector<double> &grad, std::vector<double> *virial, bool use_ghost) {",
+             '\n#include "mbx_full_dispatch.inc"', "after"),
+            ("//#define DEBUG", 'extern "C" int mbx_gpu_pme_hook_version() { return 1; }\n\n')],
     ),
     Path("src/Makefile.am"): (
         "329b19ac7cc52d2b42d4c106aba34fd17696b7cdcf60814fff63773d197ce47f",
@@ -28,6 +37,16 @@ FILES = {
           "elec_headers += potential/electrostatics/guest_pme_cuda.h potential/electrostatics/guest_pme_bridge.inc\n\n")],
     ),
 }
+FILES[ELEC / "helpme.h"][1].extend(HELPME_EDITS)
+FILES[Path("src/Makefile.am")][1].extend([
+    ("# Buckingham sources and headers",
+     "elec_headers += potential/electrostatics/mbx_full_solver.hpp potential/electrostatics/mbx_full_dispatch.inc\n\n"),
+    *MAKEFILE_EDITS,
+])
+
+
+def inserted(anchor, addition, side="before"):
+    return anchor + addition if side == "after" else addition + anchor
 
 
 def apply(source):
@@ -37,20 +56,27 @@ def apply(source):
         original = path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
         # Support a previously prepared copy. Only remove the exact insertions we own.
         pristine = original
-        for anchor, prefix in reversed(edits):
-            pristine = pristine.replace(prefix + anchor, anchor, 1)
+        for edit in reversed(edits):
+            pristine = pristine.replace(inserted(*edit), edit[0], 1)
         if hashlib.sha256(pristine.encode()).hexdigest() != expected:
             raise SystemExit(f"{path}: unexpected source. Use a checkout of MBX 0e01b75.")
         patched = pristine
-        for anchor, prefix in edits:
+        for edit in edits:
+            anchor = edit[0]
             if anchor not in patched:
                 raise SystemExit(f"{path}: missing source anchor {anchor!r}")
-            patched = patched.replace(anchor, prefix + anchor, 1)
+            patched = patched.replace(anchor, inserted(*edit), 1)
         if patched != original:
             changes[path] = patched.encode()
-    for name in ("guest_pme_bridge.inc", "guest_pme_cuda.h"):
+    changes.update(dispersion_changes(source))
+    for local, name in [
+        ("guest_pme_bridge.inc", "guest_pme_bridge.inc"),
+        ("guest_pme_cuda.h", "guest_pme_cuda.h"),
+        ("full-electrostatics/solver.hpp", "mbx_full_solver.hpp"),
+        ("full-electrostatics/dispatch.inc", "mbx_full_dispatch.inc"),
+    ]:
         path = source / ELEC / name
-        contents = (HERE / name).read_bytes()
+        contents = (HERE / local).read_bytes()
         if not path.exists() or path.read_bytes() != contents:
             changes[path] = contents
     for path, contents in changes.items():

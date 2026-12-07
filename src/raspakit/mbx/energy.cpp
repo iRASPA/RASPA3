@@ -80,6 +80,9 @@ struct Cache
   // Reuse of state energies is the default. RASPA_MBX_OLD_CACHE=0 turns it off.
   const bool oldRequested = !disabled("RASPA_MBX_OLD_CACHE");
   const bool report = enabled("RASPA_MBX_CACHE_STATS");
+  // The default looks up the state before MBX setup. Use 0 to measure a lookup after setup.
+  const bool early = !disabled("RASPA_MBX_EARLY_MEMO");
+  std::size_t earlyExact{}, earlyReference{};
   bool configured{};
   bool hostEnabled{};
   bool gpuPME{};
@@ -112,9 +115,14 @@ struct Cache
   ~Cache()
   {
     if (report)
-      std::fprintf(stderr, "MBX_CACHE_STATS exact_calls=%zu surrogate_calls=%zu exact_hits=%zu surrogate_hits=%zu host_builds=%zu host_calls=%zu site_evaluations=%zu site_hits=%zu gpu_pme_calls=%llu\n",
-                   exactCalls, surrogateCalls, exactHits, surrogateHits, fieldBuilds, fieldCalls, siteEvaluations, siteHits,
-                   gpuPMECalls);
+      std::fprintf(stderr, "MBX_EARLY_MEMO exact_hits=%zu reference_hits=%zu enabled=%d\n", earlyExact, earlyReference,
+                   int(early));
+    if (report)
+      std::fprintf(stderr,
+                   "MBX_CACHE_STATS exact_calls=%zu surrogate_calls=%zu exact_hits=%zu surrogate_hits=%zu "
+                   "host_builds=%zu host_calls=%zu site_evaluations=%zu site_hits=%zu gpu_pme_calls=%llu\n",
+                   exactCalls, surrogateCalls, exactHits, surrogateHits, fieldBuilds, fieldCalls, siteEvaluations,
+                   siteHits, gpuPMECalls);
   }
 
   // MBX reports the parsed configuration. Parse each settings text once, on an empty system.
@@ -125,7 +133,8 @@ struct Cache
     bblock::System probe;
     probe.SetUpFromJson(text);
     const auto config = probe.GetJsonConfig().at("MBX");
-    builtIn = config.at("monomers_file") == "" && config.at("nonbonded_file") == "" && config.at("connectivity_file") == "";
+    builtIn =
+        config.at("monomers_file") == "" && config.at("nonbonded_file") == "" && config.at("connectivity_file") == "";
     automaticGrid = config.at("grid_fftdim_elec").empty();
     parsedSettings = text;
     parsed = true;
@@ -136,7 +145,12 @@ struct Cache
   {
     auto& entries = energies[surrogate ? 1 : 0];
     if (entries[1] && entries[1]->coordinates == key) std::swap(entries[0], entries[1]);
-    if (entries[0] && entries[0]->coordinates == key) return &entries[0]->terms;
+    if (entries[0] && entries[0]->coordinates == key)
+    {
+      ++(surrogate ? surrogateHits : exactHits);
+      if (early) ++(surrogate ? earlyReference : earlyExact);
+      return &entries[0]->terms;
+    }
     return nullptr;
   }
 
@@ -159,7 +173,7 @@ struct Cache
              hostCoordinates[3*i+1] == a.position.y && hostCoordinates[3*i+2] == a.position.z;
     }
     same = same && species.size() == nextSystem.components.size();
-    for (std::size_t i=0; same && i<species.size(); ++i) same = species[i] == nextSystem.components[i].name;
+    for (std::size_t i = 0; same && i < species.size(); ++i) same = species[i] == nextSystem.components[i].name;
     if (same) return;
     field.reset();
     siteFields.clear();
@@ -211,6 +225,7 @@ std::optional<Coordinates> makeKey(const System& system, std::span<const Atom> m
 {
   const std::vector<Component>& components = system.components;
   if (components.size() != system.numberOfMoleculesPerComponent.size()) return std::nullopt;
+  if (!trial.empty() && trial.size() != components[trialComponent].atoms.size()) return std::nullopt;
 
   Coordinates key;
   bool finite = true;
@@ -371,7 +386,11 @@ void addFrameworkCharges(bblock::System& mbx, const std::optional<Framework>& fr
   terms.twoBody = mbx.TwoBodyEnergy(calculateGradients);
   terms.threeBody = mbx.ThreeBodyEnergy(calculateGradients);
   terms.fourBody = mbx.FourBodyEnergy(calculateGradients);
+#ifdef MBX_HAS_RASPA_MC_DISPERSION
+  terms.dispersion = calculateGradients ? mbx.Dispersion(true) : raspa_mbx_mc_dispersion(&mbx);
+#else
   terms.dispersion = mbx.Dispersion(calculateGradients);
+#endif
   // Buckingham and Lennard-Jones are deliberately neither evaluated nor included: RASPA supplies only
   // the framework-guest VDW term, while MBX supplies the retained many-body guest terms.
   if (useBlockSurrogate)
@@ -381,7 +400,14 @@ void addFrameworkCharges(bblock::System& mbx, const std::optional<Framework>& fr
     mbx.SetDipoleMethod("iter");
     mbx.SetDipoleTol(1.e60);
   }
+#if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_MC_ELECTROSTATICS)
+  if constexpr (calculateGradients)
+    mbx.Electrostatics(true);
+  else
+    raspa_mbx_mc_electrostatics(&mbx);
+#else
   mbx.Electrostatics(calculateGradients);
+#endif
   terms.permanentElectrostatics = mbx.GetPermanentElectrostaticEnergy() +
       (usedHost ? mbx.GetPermanentElectrostaticEnergyExternalFieldContribution() : -bareFrameworkPermanentEnergy);
   terms.inducedElectrostatics = useBlockSurrogate ? 0.0 : mbx.GetInducedElectrostaticEnergy();
@@ -395,7 +421,6 @@ MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system,
                                 std::span<const Atom> frameworkAtoms, int& nextTag, bool useHostField)
 {
   const bool useBlockSurrogate = system.mbxBlockSurrogate;
-  mbx.SetUpFromJson(system.mbxSettings);
   bool usedHost = false;
   if (useHostField)
   {
@@ -497,6 +522,8 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
   };
 
   const std::span<const Atom> frameworkAtoms = spanOfFrameworkAtoms();
+  if (!framework && !frameworkAtoms.empty())
+    throw std::runtime_error("[MBX]: framework atoms were supplied without a framework");
   const bool useBlockSurrogate = mbxBlockSurrogate;
   const bool useHost = mbxCacheFrameworkField.value_or(cache.hostRequested);
   const bool useOld = mbxReuseStateEnergy.value_or(cache.oldRequested);
@@ -513,22 +540,22 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
     cache.synchronize(*this, mbxSettings, periodicCell(simulationBox), frameworkAtoms, mbxFrameworkPermanentEnergy,
                       useHost);
     // Look for the energy of this configuration before MBX builds its system. A match costs one
-    // comparison of coordinates. The old configuration of each trial move matches.
+    // comparison of the sorted molecule records when the previous state is in the memo.
     if (useOld) key = makeKey(*this, spanOfMoleculeAtoms(), excluded, component, trial);
-    if (key)
-    {
-      if (const MBXEnergyTerms* known = cache.find(useBlockSurrogate, *key))
-      {
-        ++(useBlockSurrogate ? cache.surrogateHits : cache.exactHits);
-        return report(*known);
-      }
-    }
+    if (key && cache.early)
+      if (const auto* known = cache.find(useBlockSurrogate, *key)) return report(*known);
   }
 
   bblock::System mbx;
   int nextTag = 1;
   addSystemMonomers(mbx, *this, components, spanOfMoleculeAtoms(), nextTag, excluded);
   if (!trial.empty()) addMonomer(mbx, components.at(component), trial, nextTag);
+  mbx.SetUpFromJson(mbxSettings);
+  if (key && !cache.early)
+  {
+    setPeriodicCell(mbx, simulationBox);
+    if (const auto* known = cache.find(useBlockSurrogate, *key)) return report(*known);
+  }
   const bool useHostField =
       eligible && useHost && cache.automaticGrid && framework.has_value() && !frameworkAtoms.empty();
   const MBXEnergyTerms energy =
@@ -542,8 +569,7 @@ void System::configureMBX(const std::string& path)
   if (mbxUseGPUPME)
   {
 #ifdef BUILD_MBX_GPU_PME
-    if (mbx_gpu_pme_hook_version() != 1)
-      throw std::runtime_error("Incompatible MBX CUDA PME extension");
+    if (mbx_gpu_pme_hook_version() != 1) throw std::runtime_error("Incompatible MBX CUDA PME extension");
     mbx_gpu_pme_require_device();
 #else
     throw std::runtime_error("MBXUseGPUPME requires RASPA built with -DBUILD_MBX_GPU_PME=ON");

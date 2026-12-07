@@ -1,0 +1,187 @@
+#pragma once
+#include <cuda_runtime.h>
+#include <cufft.h>
+#include <cmath>
+#include <cstddef>
+#include <climits>
+#include <stdexcept>
+#include <string>
+
+// Order-six Coulomb mesh of an orthorhombic bulk box.
+// MBX supplies its own reciprocal influence factors for this cell and FFT grid.
+namespace water_reciprocal {
+constexpr int Order = 6;
+constexpr int Threads = 64;
+struct Axis {
+    int indices[Order];
+    double value[Order], gradient[Order];
+};
+struct Grid {
+    int n[3];
+    double length[3];
+};
+inline void cuda_ok(cudaError_t error, const char* site) {
+    if (error != cudaSuccess) throw std::runtime_error(std::string(site) + ": " + cudaGetErrorString(error));
+}
+inline void fft_ok(cufftResult error, const char* site) {
+    if (error != CUFFT_SUCCESS) throw std::runtime_error(std::string(site) + ": cuFFT code " + std::to_string(int(error)));
+}
+
+__global__ void make_axes(int sites, Grid g, const double* xyz, Axis* axes) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= sites*3) return;
+    int d = k%3, dim = g.n[d];
+    double s = xyz[k] / g.length[d] - static_cast<double>(1.e-6f);
+    s = (s - floor(s))*dim;
+    int start = int(s);
+    double f = s - start;
+    double b[Order] = {1-f,f,0.0,0.0,0.0,0.0};
+    Axis row;
+    // Recurrence and fractional origin from helPME::BSpline and makeBSplines.
+    for (int n=3; n<=Order; ++n) {
+        if (n==Order) {
+            row.gradient[0] = -b[0];
+            for (int j=1; j<Order-1; ++j) row.gradient[j] = b[j-1] - b[j];
+            row.gradient[Order-1] = b[Order-2];
+        }
+        const double den = 1.0 / (n-1);
+        b[n-1] = den*f*b[n-2];
+        for (int j=1; j<n-1; ++j)
+            b[n-j-1] = den*((f+j)*b[n-j-2]+(n-j-f)*b[n-j-1]);
+        b[0] *= den*(1-f);
+    }
+    for (int t=0;t<Order;++t) {
+        row.indices[t] = (start+t)%dim;
+        row.value[t] = b[t];
+        row.gradient[t] *= dim/g.length[d];
+    }
+    axes[k] = row;
+}
+__global__ void assign(Grid g, const Axis* axes, const double* charge, const double* mu, double* grid) {
+    int site = blockIdx.x;
+    const Axis* ax = axes+3*site;
+    const double q = charge ? charge[site] : 0.0;
+    const double mx = mu ? mu[site*3] : 0.0, my = mu ? mu[site*3+1] : 0.0, mz = mu ? mu[site*3+2] : 0.0;
+    if (!(q || mx || my || mz)) return;
+    for (int t=threadIdx.x;t<Order*Order*Order;t+=blockDim.x) {
+        int x=t%Order, y=(t/Order)%Order, z=t/(Order*Order);
+        double a=ax[0].value[x], b=ax[1].value[y], c=ax[2].value[z];
+        double v=q*a*b*c;
+        if (mu) v += mx*ax[0].gradient[x]*b*c + my*a*ax[1].gradient[y]*c + mz*a*b*ax[2].gradient[z];
+        int index=(ax[2].indices[z]*g.n[1]+ax[1].indices[y])*g.n[0]+ax[0].indices[x];
+        atomicAdd(grid+index, v);
+    }
+}
+__global__ void multiply(Grid g, const double* influence, cufftDoubleComplex* data, int count) {
+    int k=blockIdx.x*blockDim.x+threadIdx.x;
+    if (k>=count) return;
+    if (!k) { data[0]=make_cuDoubleComplex(0,0); return; }
+    int half=g.n[0]/2+1, x=k%half, y=(k/half)%g.n[1], z=k/(half*g.n[1]);
+    double v=influence[(y*half+x)*g.n[2]+z];
+    if (x==0 || 2*x==g.n[0]) {
+        int yy=(g.n[1]-y)%g.n[1], zz=(g.n[2]-z)%g.n[2];
+        v=0.5*v+0.5*influence[(yy*half+x)*g.n[2]+zz];
+    }
+    data[k].x*=v; data[k].y*=v;
+}
+__global__ void interpolate(Grid g,const Axis* axes,const double* grid,double* phi,double* field) {
+    int site=blockIdx.x, lane=threadIdx.x;
+    const Axis* ax=axes+3*site;
+    double v=0, ex=0, ey=0, ez=0;
+    for (int t=lane;t<Order*Order*Order;t+=Threads) {
+        int x=t%Order, y=(t/Order)%Order, z=t/(Order*Order);
+        int index=(ax[2].indices[z]*g.n[1]+ax[1].indices[y])*g.n[0]+ax[0].indices[x];
+        double u=grid[index], a=ax[0].value[x], b=ax[1].value[y], c=ax[2].value[z];
+        if (phi) v+=u*a*b*c;
+        if (field) {
+            ex-=u*ax[0].gradient[x]*b*c;
+            ey-=u*a*ax[1].gradient[y]*c;
+            ez-=u*a*b*ax[2].gradient[z];
+        }
+    }
+    __shared__ double sums[4][Threads];
+    sums[0][lane]=v; sums[1][lane]=ex; sums[2][lane]=ey; sums[3][lane]=ez;
+    __syncthreads();
+    for (int stride=Threads/2;stride;stride/=2) {
+        if (lane<stride) for(int j=0;j<4;++j) sums[j][lane]+=sums[j][lane+stride];
+        __syncthreads();
+    }
+    if (!lane) {
+        if (phi) phi[site]=sums[0][0];
+        if (field) for(int d=0;d<3;++d) field[3*site+d]=sums[1+d][0];
+    }
+}
+class Operator {
+public:
+    Operator()=default;
+    Operator(const Operator&)=delete;
+    Operator& operator=(const Operator&)=delete;
+    ~Operator(){ release(); }
+    void prepare(int nsites,const double* d_xyz_aos,const double cell[3],const int mesh[3],
+                 int order,double alpha,const double* host_influence_yxz) {
+        if (order!=Order || !nsites || !host_influence_yxz)
+            throw std::invalid_argument("Full GPU electrostatics requires a six-point PME spline and native influence");
+        bool changed = !influenceReady || alpha!=kappa;
+        for (int d=0;d<3;++d) {
+            if (mesh[d]<order || cell[d]<=0) throw std::invalid_argument("Invalid water PME grid");
+            changed |= g.n[d]!=mesh[d] || g.length[d]!=cell[d];
+        }
+        // The CUDA kernels index the mesh using int, including rounded block counts.
+        if (mesh[0] > (INT_MAX - 127) / mesh[1] / mesh[2])
+            throw std::overflow_error("GPU electrostatics mesh exceeds 32-bit kernel indexing");
+        if (changed) {
+            release();
+            influenceReady = false;
+            for(int d=0;d<3;++d) {g.n[d]=mesh[d]; g.length[d]=cell[d];}
+            kappa=alpha;
+            real_count=g.n[0]*g.n[1]*g.n[2];
+            freq_count=(g.n[0]/2+1)*g.n[1]*g.n[2];
+            fft_ok(cufftPlan3d(&forward,g.n[2],g.n[1],g.n[0],CUFFT_D2Z),"water PME forward plan");
+            fft_ok(cufftPlan3d(&backward,g.n[2],g.n[1],g.n[0],CUFFT_Z2D),"water PME inverse plan");
+            cuda_ok(cudaMalloc(&real,real_count*sizeof(double)),"water PME grid");
+            cuda_ok(cudaMalloc(&freq,freq_count*sizeof(cufftDoubleComplex)),"water PME complex grid");
+            cuda_ok(cudaMalloc(&influence,freq_count*sizeof(double)),"water PME influence");
+            cuda_ok(cudaMemcpy(influence,host_influence_yxz,freq_count*sizeof(double),cudaMemcpyHostToDevice),"water PME native influence upload");
+            influenceReady = true;
+        }
+        if (nsites!=sites) {
+            if (axes) cuda_ok(cudaFree(axes),"release water splines");
+            axes=nullptr;
+            cuda_ok(cudaMalloc(&axes,nsites*3*sizeof(Axis)),"water PME spline allocation");
+            sites=nsites;
+        }
+        make_axes<<<(3*sites+127)/128,128>>>(sites,g,d_xyz_aos,axes);
+        cuda_ok(cudaGetLastError(),"water PME site geometry");
+    }
+    void apply(const double* d_charge,const double* d_mu,double* d_phi,double* d_field) {
+        cuda_ok(cudaMemsetAsync(real,0,real_count*sizeof(double)),"water PME zero");
+        assign<<<sites,Threads>>>(g,axes,d_charge,d_mu,real);
+        cuda_ok(cudaGetLastError(),"water PME spread");
+        fft_ok(cufftExecD2Z(forward,real,freq),"water PME forward FFT");
+        multiply<<<(freq_count+127)/128,128>>>(g,influence,freq,freq_count);
+        cuda_ok(cudaGetLastError(),"water PME influence");
+        fft_ok(cufftExecZ2D(backward,freq,real),"water PME inverse FFT");
+        interpolate<<<sites,Threads>>>(g,axes,real,d_phi,d_field);
+        cuda_ok(cudaGetLastError(),"water PME interpolate");
+    }
+private:
+    void release() {
+        if(forward) cufftDestroy(forward);
+        if(backward) cufftDestroy(backward);
+        forward=backward=0;
+        if(real) cudaFree(real);
+        if(freq) cudaFree(freq);
+        if(influence) cudaFree(influence);
+        if(axes) cudaFree(axes);
+        real=nullptr; freq=nullptr; influence=nullptr; axes=nullptr; sites=0;
+    }
+    bool influenceReady = false;
+    Grid g{};
+    int sites=0,real_count=0,freq_count=0;
+    double kappa=0;
+    cufftHandle forward=0,backward=0;
+    Axis* axes=nullptr;
+    double* real=nullptr; double* influence=nullptr;
+    cufftDoubleComplex* freq=nullptr;
+};
+}  // namespace water_reciprocal

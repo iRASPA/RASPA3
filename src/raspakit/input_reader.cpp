@@ -4106,8 +4106,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         return value.at(key).get<bool>();
       };
       const bool useGPUPME = cacheOption("MBXUseGPUPME").value_or(false);
-      if (useGPUPME && !useMBXCalculator)
-        throw std::invalid_argument("MBXUseGPUPME requires UseMBX");
+      if (useGPUPME && !useMBXCalculator) throw std::invalid_argument("MBXUseGPUPME requires UseMBX");
       // An MBX PME setting of this system replaces the value of the MBX settings file.
       const auto positiveNumberOption = [&](const char* name) -> std::optional<double>
       {
