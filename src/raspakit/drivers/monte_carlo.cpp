@@ -1159,6 +1159,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
     system.runningEnergies = system.computeTotalEnergies();
 
     system.mc_moves_statistics.clearMoveStatistics();
+    system.mbxAcceptance = {};
     system.mc_moves_cputime.clearTimingStatistics();
 
     for (Component& component : system.components)

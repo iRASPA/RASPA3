@@ -200,6 +200,18 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
   // The trial box is applied to the live system and its exact total energy computed; every non-accepting exit
   // restores the saved state.
   const SavedVolumeState saved = saveVolumeState(system);
+  // (also when an energy routine throws, as MBX does for a configuration it refuses: the caller that goes on
+  // finds the system as it was)
+  struct RestoreOnException
+  {
+    System& system;
+    const SavedVolumeState& saved;
+    int pending{std::uncaught_exceptions()};
+    ~RestoreOnException()
+    {
+      if (std::uncaught_exceptions() > pending) restoreVolumeState(system, saved);
+    }
+  } const restoreOnException{system, saved};
   const std::optional<RunningEnergy> trialEnergy = timed(
       system, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(system, newBox, mbxDelayedAcceptance); });
 

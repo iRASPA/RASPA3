@@ -409,6 +409,76 @@ DEVICE_FUNCTION REAL mbxGammaQ34(REAL x, REAL gamma34)
   return front * h;
 }
 
+// The Ewald parts of the pair functions without their 1/r singularities, for a = alpha r:
+//   mbxEwaldFirst(a)  = (erf(a) / a - 2 exp(-a^2) / sqrt(pi)) / a^2
+//   mbxEwaldSecond(a) = (3 mbxEwaldFirst(a) - 4 exp(-a^2) / sqrt(pi)) / a^2
+// Both are finite at a = 0 (4 / (3 sqrt(pi)) and 8 / (5 sqrt(pi))); the differences lose every digit there, and the
+// series take over.
+DEVICE_FUNCTION REAL mbxEwaldFirst(REAL a)
+{
+  const REAL twoInvSqrtPi = RL(1.12837916709551257390);
+  const REAL a2 = a * a;
+  if (a < RL(0.5))
+  {
+    return twoInvSqrtPi *
+           (RL(2.0) / RL(3.0) +
+            a2 * (RL(-2.0) / RL(5.0) +
+                  a2 * (RL(1.0) / RL(7.0) +
+                        a2 * (RL(-1.0) / RL(27.0) +
+                              a2 * (RL(1.0) / RL(132.0) +
+                                    a2 * (RL(-1.0) / RL(780.0) +
+                                          a2 * (RL(1.0) / RL(5400.0) +
+                                                a2 * (RL(-1.0) / RL(42840.0) +
+                                                      a2 * (RL(1.0) / RL(383040.0) +
+                                                            a2 * (RL(-1.0) / RL(3810240.0) +
+                                                                  a2 * (RL(1.0) / RL(41731200.0))))))))))));
+  }
+  return (erf(a) / a - twoInvSqrtPi * exp(-a2)) / a2;
+}
+
+DEVICE_FUNCTION REAL mbxEwaldSecond(REAL a)
+{
+  const REAL twoInvSqrtPi = RL(1.12837916709551257390);
+  const REAL a2 = a * a;
+  if (a < RL(0.5))
+  {
+    return twoInvSqrtPi *
+           (RL(4.0) / RL(5.0) +
+            a2 * (RL(-4.0) / RL(7.0) +
+                  a2 * (RL(2.0) / RL(9.0) +
+                        a2 * (RL(-2.0) / RL(33.0) +
+                              a2 * (RL(1.0) / RL(78.0) +
+                                    a2 * (RL(-1.0) / RL(450.0) +
+                                          a2 * (RL(1.0) / RL(3060.0) +
+                                                a2 * (RL(-1.0) / RL(23940.0) +
+                                                      a2 * (RL(1.0) / RL(211680.0) +
+                                                            a2 * (RL(-1.0) / RL(2086560.0) +
+                                                                  a2 * (RL(1.0) / RL(22680000.0))))))))))));
+  }
+  return (RL(3.0) * mbxEwaldFirst(a) - RL(2.0) * twoInvSqrtPi * exp(-a2)) / a2;
+}
+
+// (1 - exp(-u)) / u
+DEVICE_FUNCTION REAL mbxDecay(REAL u)
+{
+  if (u < RL(0.25))
+  {
+    return RL(1.0) +
+           u * (RL(-1.0) / RL(2.0) +
+                u * (RL(1.0) / RL(6.0) +
+                     u * (RL(-1.0) / RL(24.0) +
+                          u * (RL(1.0) / RL(120.0) +
+                               u * (RL(-1.0) / RL(720.0) +
+                                    u * (RL(1.0) / RL(5040.0) +
+                                         u * (RL(-1.0) / RL(40320.0) +
+                                              u * (RL(1.0) / RL(362880.0) +
+                                                   u * (RL(-1.0) / RL(3628800.0) +
+                                                        u * (RL(1.0) / RL(39916800.0) +
+                                                             u * (RL(-1.0) / RL(479001600.0))))))))))));
+  }
+  return (RL(1.0) - exp(-u)) / u;
+}
+
 // One work-item per receiving site. 'tensors' gets five values per pair (r, radial, iso), zero outside the cut-off.
 // A pair without damping width (a site without polarizability factor) takes the undamped limit, which the CUDA
 // extension reaches through 1e50 in double precision.
@@ -460,7 +530,8 @@ KERNEL void mbxRealPermanent(GLOBAL const REAL* RESTRICT position, GLOBAL const 
       // a coincident pair of two molecules has no defined energy: the potential of the site is not a number
       if (r2 == RL(0.0) && intra == 0u) coincident = 1u;
     }
-    if (r2 > RL(0.0) && r2 < cutoff2)
+    // (the pairs of a molecule are excluded ones: the Ewald sum takes them out at any distance)
+    if (r2 > RL(0.0) && (intra != 0u || r2 < cutoff2))
     {
       const REAL dist = sqrt(r2);
       const REAL ri1 = RL(1.0) / dist;
@@ -473,12 +544,14 @@ KERNEL void mbxRealPermanent(GLOBAL const REAL* RESTRICT position, GLOBAL const 
       const REAL inverseWidth2 = inverseWidth * inverseWidth;
       const REAL arg4 = r2 * r2 * inverseWidth2 * inverseWidth2;
       const REAL erfcArg = erfc(arg);
-      const REAL v = (intra != 0u ? erfcArg - RL(1.0) : erfcArg) * ri1;
+      // (for the pairs of a molecule -erf, not erfc - 1, and the field without the two terms that cancel)
+      const REAL alpha3 = alpha * alpha * alpha;
+      const REAL v = (intra != 0u ? -erf(arg) : erfcArg) * ri1;
       const REAL damp = (intra != 0u || damped == 0u) ? RL(0.0) : exp(-acc * arg4);
       const REAL basis = v - damp * ri1;
       REAL s0 = basis;
       if (intra == 0u && damped != 0u) s0 += accRoot * inverseWidth * gamma34 * mbxGammaQ34(acc * arg4, gamma34);
-      const REAL e = charge[j] * (basis + h) * ri2;
+      const REAL e = charge[j] * (intra != 0u ? -alpha3 * mbxEwaldFirst(arg) : (basis + h) * ri2);
       sumphi += charge[j] * s0;
       ex += rx * e;
       ey += ry * e;
@@ -494,10 +567,14 @@ KERNEL void mbxRealPermanent(GLOBAL const REAL* RESTRICT position, GLOBAL const 
         radial = b2;
         if (damped != 0u)
         {
-          const REAL u = add * arg4;
-          const REAL thole = exp(-u);
-          iso = b1 - thole * ri1 * ri2;
-          radial = b2 - (RL(3.0) + RL(4.0) * u) * thole * ri1 * ri2 * ri2;
+          // iso = b1 - exp(-u) / r^3 and radial = b2 - (3 + 4 u) exp(-u) / r^5 with u = add r^4 / width^4, written
+          // without the 1/r^3 and 1/r^5 that cancel: the damped tensor stays bounded where two sites meet, and a
+          // device in single precision keeps its digits (and does not find infinity minus infinity).
+          const REAL scale = add * inverseWidth2 * inverseWidth2;
+          const REAL u = scale * r2 * r2;
+          const REAL decay = mbxDecay(u);
+          iso = scale * dist * decay - alpha3 * mbxEwaldFirst(arg);
+          radial = scale * ri1 * (RL(3.0) * decay - RL(4.0) * exp(-u)) - alpha3 * alpha * alpha * mbxEwaldSecond(arg);
         }
       }
     }

@@ -477,6 +477,28 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
     savedFrameworkDynamics.assign(frameworkDynamicsData.begin(), frameworkDynamicsData.end());
   }
 
+  // the old configuration, structure factors and electric field back into the system
+  const auto restoreSavedConfiguration = [&]
+  {
+    std::copy(savedAtoms.begin(), savedAtoms.end(), atomData.begin());
+    std::copy(savedDynamics.begin(), savedDynamics.end(), dynamicsData.begin());
+    system.moleculeData = savedMolecules;
+    system.groupData = savedGroups;
+    system.frameworkGroupData = savedFrameworkGroups;
+    if (flexibleFramework)
+    {
+      std::copy(savedFrameworkAtoms.begin(), savedFrameworkAtoms.end(), frameworkAtomData.begin());
+      std::copy(savedFrameworkDynamics.begin(), savedFrameworkDynamics.end(), frameworkDynamicsData.begin());
+    }
+    system.storedEik = savedStoredEik;
+    if (system.forceField.computePolarization)
+    {
+      std::copy(savedElectricField.begin(), savedElectricField.end(), system.spanOfMoleculeElectricField().begin());
+    }
+    // the molecule cell list was rebuilt by 'computeTotalEnergies' for the rejected trial positions
+    system.invalidateCellList();
+  };
+
   system.moleculeData = std::move(moleculeData);
   system.groupData = std::move(groupData);
   system.frameworkGroupData = std::move(frameworkGroupData);
@@ -495,7 +517,17 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
   // electric field)
   time_begin = std::chrono::steady_clock::now();
   bool overlap = false;
-  RunningEnergy newEnergy = system.computeTotalEnergies(&overlap);
+  RunningEnergy newEnergy;
+  try
+  {
+    newEnergy = system.computeTotalEnergies(&overlap);
+  }
+  catch (...)
+  {
+    // an energy routine that throws (MBX refusing the configuration) leaves the system as it was before the move
+    restoreSavedConfiguration();
+    throw;
+  }
   system.mc_moves_cputime[move][Move::Timing::Energy] += (std::chrono::steady_clock::now() - time_begin);
 
   // the Metropolis rule on the exact Hamiltonian H = U + K: a trajectory that lowers H is always accepted (the
@@ -518,22 +550,6 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
   }
 
   // rejected: the old configuration, structure factors and electric field
-  std::copy(savedAtoms.begin(), savedAtoms.end(), atomData.begin());
-  std::copy(savedDynamics.begin(), savedDynamics.end(), dynamicsData.begin());
-  system.moleculeData = savedMolecules;
-  system.groupData = savedGroups;
-  system.frameworkGroupData = savedFrameworkGroups;
-  if (flexibleFramework)
-  {
-    std::copy(savedFrameworkAtoms.begin(), savedFrameworkAtoms.end(), frameworkAtomData.begin());
-    std::copy(savedFrameworkDynamics.begin(), savedFrameworkDynamics.end(), frameworkDynamicsData.begin());
-  }
-  system.storedEik = savedStoredEik;
-  if (system.forceField.computePolarization)
-  {
-    std::copy(savedElectricField.begin(), savedElectricField.end(), system.spanOfMoleculeElectricField().begin());
-  }
-  // the molecule cell list was rebuilt by 'computeTotalEnergies' for the rejected trial positions
-  system.invalidateCellList();
+  restoreSavedConfiguration();
   return std::nullopt;
 }

@@ -45,7 +45,7 @@ void runSimulation(InputReader& inputReader)
     std::optional<bool> reuseSites;
     std::optional<bool> blockDuringEquilibration;
     bool useGPUPME;
-    bool delayedAcceptance;
+    std::optional<bool> delayedAcceptance;
     System::MBXSettingOverrides settingOverrides;
   };
   std::vector<InputAcceleration> acceleration;
@@ -56,7 +56,7 @@ void runSimulation(InputReader& inputReader)
       inputUsesMBX.push_back(system.usesMBX());
       acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
                               system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration,
-                              system.mbxUseGPUPME, system.mbxDelayedAcceptance, system.mbxSettingOverrides});
+                              system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxSettingOverrides});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -77,8 +77,9 @@ void runSimulation(InputReader& inputReader)
           system.requireMBXSettingOverrides(options.settingOverrides);
           system.mbxSettingOverrides = options.settingOverrides;
         }
-        // (the two ways of testing a move sample the same distribution: the input chooses, as on a first run)
-        if (system.usesMBX()) system.mbxDelayedAcceptance = options.delayedAcceptance;
+        // (the two ways of testing a move sample the same distribution: the input chooses if it names one, and the
+        // stored choice stays otherwise, as for the options below)
+        if (system.usesMBX() && options.delayedAcceptance) system.mbxDelayedAcceptance = *options.delayedAcceptance;
         if (options.cacheHost) system.mbxCacheFrameworkField = options.cacheHost;
         if (options.reuseEnergy) system.mbxReuseStateEnergy = options.reuseEnergy;
         if (options.blockLength) system.mbxCBMCBlockLength = options.blockLength;

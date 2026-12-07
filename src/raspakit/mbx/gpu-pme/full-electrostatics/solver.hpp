@@ -73,8 +73,9 @@ inline bool supportedCell(const std::vector<double>& box, const std::vector<doub
     // hold a molecule (O-O of CO2 is 2.33 A).
     if (box.size() != 9 || inverse.size() != 9 || !(cutoff > 3.0) || !std::isfinite(cutoff)) return false;
     // helPME constructs the native cell in its X-aligned convention.
+    // (written so that a value that is not a number is refused as well)
     for (int i : {1, 2, 5})
-        if (std::abs(box[i]) > 1.e-10) return false;
+        if (!(std::abs(box[i]) <= 1.e-10)) return false;
     for (int i = 0; i < 3; ++i) {
         if (!(box[4*i] > 0)) return false;
         const double u = inverse[i], v = inverse[i+3], w = inverse[i+6];
@@ -83,7 +84,7 @@ inline bool supportedCell(const std::vector<double>& box, const std::vector<doub
     }
     if (water)
         for (int i : {3, 6, 7})
-            if (std::abs(box[i]) > 1.e-10) return false;
+            if (!(std::abs(box[i]) <= 1.e-10)) return false;
     return true;
 }
 

@@ -4961,6 +4961,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
       systems[systemId].initialVelocities = std::move(restart_velocities);
       systems[systemId].mbxDelayedAcceptance = delayedAcceptance.value_or(true);
+      systems[systemId].mbxDelayedAcceptanceInput = delayedAcceptance;
 
       if (useMBXCalculator &&
           simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation &&

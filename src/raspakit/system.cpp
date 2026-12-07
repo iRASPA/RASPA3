@@ -1322,7 +1322,9 @@ void System::checkMinimumImageCutOffs() const
   const double cutOff =
       std::max({forceField.cutOffMoleculeVDWAutomatic ? 0.0 : forceField.cutOffMoleculeVDW,
                 framework.has_value() && !forceField.cutOffFrameworkVDWAutomatic ? forceField.cutOffFrameworkVDW : 0.0,
-                forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0});
+                forceField.useCharge && !forceField.cutOffCoulombAutomatic ? forceField.cutOffCoulomb : 0.0,
+                // (the cut-offs of MBX are those of its settings; the volume move holds its trial boxes to them)
+                usesMBX() ? mbx.largestCutOff(mbxSettings) : 0.0});
   const double3 widths = simulationBox.perpendicularWidths();
   if (std::min({widths.x, widths.y, widths.z}) >= 2.0 * cutOff) return;
 
@@ -1719,6 +1721,11 @@ void System::validateMBX() const
     throw std::runtime_error(
         "MBX requires rigid molecules and a fixed host, and supplies its own polarization. "
         "Reactions, cross-links and force-based RDF sampling are unsupported.");
+  // (the overlap screen of the moves is the classical energy of the molecules with each other: without it a
+  // molecule reaches the short distances where the polynomials of MBX are not meant to be used)
+  if (forceField.omitInterInteractions)
+    throw std::runtime_error("MBX requires the interactions between the molecules: 'OmitInterInteractions' is "
+                             "unsupported with MBX");
   for (std::size_t i = 0; i < std::to_underlying(Move::Types::Count); ++i)
   {
     const auto move = static_cast<Move::Types>(i);

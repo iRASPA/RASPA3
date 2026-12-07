@@ -486,6 +486,12 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       break;
   }
   terms[MBXEngine::InducedElectrostatics] = slot.withoutInduction ? 0.0 : mbx.GetInducedElectrostaticEnergy();
+  // Dipoles that did not converge give an energy that is not a number. It is refused here, before it is
+  // remembered or reaches an acceptance rule: this unit is built with the flags of RASPA, under which a comparison
+  // does not see such a value (isFiniteDouble asks its bits).
+  if (!std::ranges::all_of(terms, isFiniteDouble) || !std::ranges::all_of(gradients, isFiniteDouble) ||
+      (virial && !std::ranges::all_of(*virial, isFiniteDouble)))
+    throw std::runtime_error("[MBX]: the energy, gradients or virial of MBX are not finite");
   return terms;
 }
 

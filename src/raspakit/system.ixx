@@ -163,6 +163,8 @@ export struct System
   /// for the moves that pass (the second test makes the product exact for the sampled energy). Without it every
   /// trial is tested once, on the sampled energy.
   bool mbxDelayedAcceptance{true};
+  /// What the input asks for, if it does: a binary restart keeps the stored choice otherwise. Not archived.
+  std::optional<bool> mbxDelayedAcceptanceInput{};
   /// The moves the second test of the delayed acceptance saw (0) and accepted (1).
   std::array<std::array<std::size_t, 2>, std::to_underlying(Move::Types::Count)> mbxAcceptance{};
   /// The MBX systems, energies and host field of the last configurations. A cache, hence mutable and not archived:

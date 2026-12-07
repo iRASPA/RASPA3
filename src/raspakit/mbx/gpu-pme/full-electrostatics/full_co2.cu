@@ -130,21 +130,24 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
             const double arg=alpha*sqrt(r2);
             const double h=2*invsqrtpi*alpha*exp(-arg*arg);
             const double fac=factor[i]*factor[j];
-            const double inv_a=fac>DBL_EPSILON?pow(fac,-1.0/6.0):1e50;
+            // A pair without damping width takes the undamped limit by its own branch. (A stand-in width of
+            // 1e50 gave r^4 1e50 where its fourth power is 1e200: below 1e-11 A the damping came back.)
+            const bool damped=fac>DBL_EPSILON;
+            const double inv_a=damped?pow(fac,-1.0/6.0):0.0;
             const double inv_a2=inv_a*inv_a;
-            const double arg4=fac>DBL_EPSILON?r2*r2*inv_a2*inv_a2:r2*r2*1e50;
+            const double arg4=r2*r2*inv_a2*inv_a2;
             const bool intra=(i/3==j/3);
             const double v=(intra?-erf(arg):erfc(arg))*ri1;
-            const double damp=intra?0.0:exp(-acc*arg4);
+            const double damp=(intra||!damped)?0.0:exp(-acc*arg4);
             const double base=v-damp*ri1;
-            const double s0=base+(intra?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
+            const double s0=base+((intra||!damped)?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
             const double e=q[j]*(base+h)*ri2;
             sumphi+=q[j]*s0;
             x+=r.x*e; y+=r.y*e; z+=r.z*e;
             if(exact) {
                 const double add=intra ? 0.3 : 0.055;
                 const double u=add*arg4;
-                const double ex=exp(-u);
+                const double ex=damped?exp(-u):0.0;
                 const double b1=(erfc(arg)*ri1+h)*ri2;
                 const double b2=(3*b1+2*alpha*alpha*h)*ri2;
                 iso=b1-ex*ri1*ri2;
@@ -268,6 +271,11 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     if(nmol<=0 || nmol>(INT_MAX-threads)/9 || !(alpha>0) || !(cutoff>0) || !(acc>0) ||
        !(tolerance>0) || maxiter<=0 || !box || !inverse || !host_phi || !host_field)
         throw std::invalid_argument("invalid CO2 electrostatic parameters or missing framework fields");
+    if(!xyz || !q || !pol || !polfac || !mesh || !influence || !eperm || !eperm_ext || !eind || !iterations || !residual)
+        throw std::invalid_argument("missing CO2 GPU data");
+    // (a coordinate that is not a number has no mesh point: its index would be outside the mesh)
+    for(long k=0;k<3L*3*nmol;++k) if(!std::isfinite(xyz[k]))
+        throw std::invalid_argument("nonfinite CO2 site coordinate");
     Cell cell;
     std::copy_n(box,9,cell.box);
     std::copy_n(inverse,9,cell.inv);
@@ -296,7 +304,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p);
         dot(w,dims,w.residual.p,w.residual.p,&s->r2);
         check(cudaMemcpy(residual,&s->r2,sizeof(double),cudaMemcpyDeviceToHost),"initial SCF residual");
-        while(*residual>=tolerance && *iterations<maxiter+1) {
+        while(*residual>=tolerance && *iterations<=maxiter) {
             matvec(w,n,self,w.p.p);
             dot(w,dims,w.p.p,w.ap.p,&s->pap);
             update_solution<<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);

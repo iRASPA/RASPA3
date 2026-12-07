@@ -332,6 +332,43 @@ TEST(mbx_device_electrostatics, full_electrostatics_of_water_agrees_with_the_cpu
   MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
+// Molecules that have drifted many cells away are the same configuration. A device in single precision would lose
+// the distances within a molecule on such positions: they reach it wrapped, each molecule as a whole.
+TEST(mbx_device_electrostatics, molecules_far_outside_the_cell_give_the_energy_of_those_inside)
+{
+  System system = waterBox(18, 20.0);
+  const Evaluation inside = evaluate(system, false);
+  for (std::size_t molecule = 0; molecule < 18; ++molecule)
+  {
+    const double3 shift(20.0 * 4000.0 * static_cast<double>(molecule % 3), -20.0 * 2500.0, 20.0 * 100000.0);
+    for (Atom& atom : system.spanOfMolecule(0, molecule)) atom.position += shift;
+  }
+  // (the CPU on the same positions, for the terms the device has no part in; its electrostatics are those of the
+  // molecules inside the cell to the rounding of the shifted positions)
+  const Evaluation cpu = evaluate(system, false);
+  EXPECT_NEAR(cpu.terms[MBXEngine::PermanentElectrostatics], inside.terms[MBXEngine::PermanentElectrostatics], 1e-6);
+  EXPECT_NEAR(cpu.terms[MBXEngine::InducedElectrostatics], inside.terms[MBXEngine::InducedElectrostatics], 1e-6);
+  const FullElectrostatics full(true);
+  for (const MBXDevice::Backend backend : backends())
+  {
+    MBXDevice::select(backend);
+    expectElectrostaticsNear(evaluate(system, true), cpu);
+  }
+  MBXDevice::select(MBXDevice::Backend::Automatic);
+}
+
+// The cut-offs of MBX are part of the minimum-image check of a system: a cell that is narrower than twice the
+// largest of them is refused at the start, as the volume move refuses it as a trial.
+TEST(mbx_device_electrostatics, cell_below_twice_the_cutoff_of_mbx_is_refused)
+{
+  System fits = waterBox(2, 20.0);
+  EXPECT_NO_THROW(fits.checkMinimumImageCutOffs());
+  System narrow = waterBox(2, 17.0);  // the two-body cut-off of the settings is 9
+  narrow.forceField.cutOffMoleculeVDW = 8.0;
+  narrow.forceField.cutOffCoulomb = 8.0;
+  EXPECT_THROW(narrow.checkMinimumImageCutOffs(), std::runtime_error);
+}
+
 // The full electrostatics of carbon dioxide in the field of a rigid framework.
 TEST(mbx_device_electrostatics, full_electrostatics_of_carbon_dioxide_in_a_framework_agrees_with_the_cpu)
 {

@@ -6,6 +6,7 @@ module mbx_device_electrostatics;
 
 import std;
 
+import finite_double;
 import spatial_decomposition_device_context;
 import spatial_decomposition_opencl_context;
 #ifdef RASPA_DEVICE_METAL
@@ -257,7 +258,8 @@ struct Workspace
   void launch(std::string_view name, std::span<const DeviceArg> arguments, std::size_t items)
   {
     const DeviceKernel k = kernel(name);
-    const std::size_t group = std::min(groupSize, context->maxGroupSize(k));
+    // (a context that can not tell the limit of a kernel answers 0)
+    const std::size_t group = std::max<std::size_t>(std::min(groupSize, context->maxGroupSize(k)), 1);
     context->launch(k, arguments, (std::max<std::size_t>(items, 1) + group - 1) / group, group);
   }
 
@@ -438,8 +440,10 @@ std::array<std::uint32_t, 3> meshDimensions(int a, int b, int c, int order)
 {
   if (order <= 0 || a < order || b < order || c < order)
     throw std::invalid_argument("MBX device electrostatics: the spline order must fit each mesh dimension");
-  const std::size_t total = static_cast<std::size_t>(a) * static_cast<std::size_t>(b) * static_cast<std::size_t>(c);
-  narrow(2 * total, "mesh points");
+  // (each factor is below 2^31 and the product of two of them is checked before the third is taken in)
+  const std::size_t plane = static_cast<std::size_t>(a) * static_cast<std::size_t>(b);
+  narrow(2 * plane, "mesh points");
+  narrow(2 * plane * static_cast<std::size_t>(c), "mesh points");
   return {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(c)};
 }
 
@@ -505,6 +509,14 @@ void potential(const mbx_gpu::Mesh& mesh, const double* influence, const mbx_gpu
   {
     std::fill_n(fractionalPotential, outputCount, 0.0);
     return;
+  }
+  for (const mbx_gpu::Sites* sites : {&sources, &probes})
+  {
+    // the kernels index the spline tables and the site values with 32 bits
+    narrow(static_cast<std::size_t>(sites->count) * 3 * (static_cast<std::size_t>(sites->degree) + 1) *
+               static_cast<std::size_t>(mesh.order),
+           "spline values");
+    narrow(static_cast<std::size_t>(sites->count) * static_cast<std::size_t>(sites->components), "site values");
   }
   Workspace& ws = workspace();
   const std::uint32_t total = dimensions[0] * dimensions[1] * dimensions[2];
@@ -592,11 +604,36 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
            double coulomb, double tolerance, int maxiter, bool exact, double* permanent, double* external,
            double* induced, int* iterations, double* residual)
 {
-  if (numberOfMolecules <= 0 || !(alpha > 0) || !(cutoff > 0) || !(acc > 0) || !(tolerance > 0) || maxiter <= 0 ||
-      !box || !mesh || !influence || order != splineOrder)
+  // This unit is built with the flags of RASPA, which let the compiler take every number for finite: what has to
+  // hold for a value that is not a number is asked of its bits (isFiniteDouble), not of a comparison.
+  if (!xyz || !charges || !polarizabilities || !polfac || !box || !mesh || !influence || !permanent || !induced ||
+      !iterations || !residual)
+    throw std::invalid_argument(std::format("missing {} electrostatic data", model.name));
+  for (const double parameter : {cutoff, alpha, acc, gamma34, coulomb, tolerance})
+  {
+    if (!isFiniteDouble(parameter))
+      throw std::invalid_argument(std::format("invalid {} electrostatic parameters", model.name));
+  }
+  // (the pairs of a molecule are taken from the cut-off sphere of the others: it has to hold a molecule)
+  if (numberOfMolecules <= 0 || !(alpha > 0) || !(cutoff > 3.0) || !(acc > 0) || !(tolerance > 0) || maxiter <= 0 ||
+      order != splineOrder)
     throw std::invalid_argument(std::format("invalid {} electrostatic parameters", model.name));
   const std::size_t n = static_cast<std::size_t>(numberOfMolecules) * model.sitesPerMolecule;
   const std::size_t dims = 3 * n;
+  narrow(dims * splineOrder, "spline values");
+  if (!std::ranges::all_of(std::span<const double>(box, 9), isFiniteDouble))
+    throw std::invalid_argument(std::format("nonfinite {} cell", model.name));
+  if (!std::ranges::all_of(std::span<const double>(xyz, dims), isFiniteDouble))
+    throw std::invalid_argument(std::format("nonfinite {} site coordinate", model.name));
+  for (std::size_t i = 0; i < n; ++i)
+  {
+    if (!isFiniteDouble(charges[i]) || !isFiniteDouble(polarizabilities[i]) || !isFiniteDouble(polfac[i]) ||
+        polarizabilities[i] < 0.0 || polfac[i] < 0.0)
+      throw std::invalid_argument(std::format("invalid {} site parameters", model.name));
+  }
+  if (model.hostPhi && (!std::ranges::all_of(std::span<const double>(model.hostPhi, n), isFiniteDouble) ||
+                        !std::ranges::all_of(std::span<const double>(model.hostField, dims), isFiniteDouble)))
+    throw std::invalid_argument(std::format("nonfinite framework field at the {} sites", model.name));
   const std::array<std::uint32_t, 3> dimensions = meshDimensions(mesh[0], mesh[1], mesh[2], order);
   const std::uint32_t total = dimensions[0] * dimensions[1] * dimensions[2];
   if (exact) narrow(5 * n * n, "dipole tensors");
@@ -626,6 +663,23 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
           std::format("{} real-space cutoff reaches half a cell face separation", model.name));
   }
 
+  // The molecules, each as a whole, in the cell at the origin: a device in single precision gets the positions
+  // with seven digits, which are lost on the distances within a molecule that has drifted cells away.
+  std::vector<double> wrapped(xyz, xyz + dims);
+  for (std::size_t molecule = 0; molecule < static_cast<std::size_t>(numberOfMolecules); ++molecule)
+  {
+    double* first = wrapped.data() + 3 * molecule * model.sitesPerMolecule;
+    double shift[3];
+    for (std::size_t d = 0; d < 3; ++d)
+      shift[d] = std::floor(first[0] * inverse[d] + first[1] * inverse[3 + d] + first[2] * inverse[6 + d]);
+    for (std::size_t site = 0; site < model.sitesPerMolecule; ++site)
+    {
+      for (std::size_t c = 0; c < 3; ++c)
+        first[3 * site + c] -= shift[0] * box[c] + shift[1] * box[3 + c] + shift[2] * box[6 + c];
+    }
+  }
+  xyz = wrapped.data();
+
   // The B-splines of the sites: the recurrence and the fractional origin of helPME (BSpline, makeBSplines).
   std::vector<int> indices(dims * splineOrder);
   std::vector<double> value(dims * splineOrder), gradient(dims * splineOrder);
@@ -636,8 +690,9 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
     const double* r = xyz + (k / 3) * 3;
     double s = r[0] * inverse[d] + r[1] * inverse[3 + d] + r[2] * inverse[6 + d] - static_cast<double>(1.e-6f);
     s = (s - std::floor(s)) * dimension;
-    if (!std::isfinite(s)) throw std::runtime_error(std::format("nonfinite {} site coordinate", model.name));
-    const int start = static_cast<int>(s);
+    if (!isFiniteDouble(s)) throw std::runtime_error(std::format("nonfinite {} site coordinate", model.name));
+    // (s can round up to the dimension itself)
+    const int start = std::clamp(static_cast<int>(s), 0, dimension - 1);
     const double f = s - start;
     double b[splineOrder] = {1 - f, f, 0.0, 0.0, 0.0, 0.0};
     double g[splineOrder] = {};
@@ -762,6 +817,10 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   std::vector<double> phi(n), field(dims);
   ws.readReals(ws.phi, phi);
   ws.readReals(ws.field, field);
+  // (two sites of different molecules at one point have no energy: the kernel answers with no number for them,
+  // and there is nothing to solve the dipoles for)
+  if (!std::ranges::all_of(phi, isFiniteDouble) || !std::ranges::all_of(field, isFiniteDouble))
+    throw std::runtime_error(std::format("nonfinite MBX device {} field (coincident sites?)", model.name));
 
   // The induced dipoles. With `exact` the symmetrized system (1 - a^1/2 T a^1/2) x = a^1/2 E for x = mu / a^1/2
   // (a: the polarizabilities) is solved by conjugate gradients, in double precision on the host: the device
@@ -800,10 +859,16 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
     for (std::size_t i = 0; i < dims; ++i) r[i] = p[i] = root[i] * field[i] - ap[i];
     double r2 = dot(r, r);
     *residual = r2;
-    while (*residual >= tolerance && *iterations < maxiter + 1)
+    while (*residual >= tolerance && *iterations <= maxiter)
     {
       multiply(p);
-      const double step = r2 / dot(p, ap);
+      const double curvature = dot(p, ap);
+      // The matrix is positive definite as long as the dipoles are bounded. A direction without positive
+      // curvature is the polarization catastrophe of sites that are too close (or a field that is not a number).
+      if (!isFiniteDouble(curvature) || !(curvature > 0.0))
+        throw std::runtime_error(std::format("full-{} device SCF broke down: the dipole matrix is not positive "
+                                             "definite", model.name));
+      const double step = r2 / curvature;
       for (std::size_t i = 0; i < dims; ++i)
       {
         dipoles[i] += step * p[i];
@@ -816,7 +881,7 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
       for (std::size_t i = 0; i < dims; ++i) p[i] = r[i] + (next / r2) * p[i];
       r2 = next;
     }
-    if (!std::isfinite(*residual) || !(*residual < tolerance))
+    if (!isFiniteDouble(*residual) || !(*residual < tolerance))
       throw std::runtime_error(std::format("full-{} device SCF failed to converge", model.name));
     for (std::size_t i = 0; i < dims; ++i) dipoles[i] *= root[i];
   }
@@ -835,7 +900,7 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   *permanent = 0.5 * coulomb * sumPermanent;
   if (external) *external = 0.5 * coulomb * sumExternal;
   *induced = -0.5 * coulomb * sumInduced;
-  if (!std::isfinite(*permanent) || !std::isfinite(sumExternal) || !std::isfinite(*induced))
+  if (!isFiniteDouble(*permanent) || !isFiniteDouble(sumExternal) || !isFiniteDouble(*induced))
     throw std::runtime_error(std::format("nonfinite MBX device {} energy", model.name));
 }
 
@@ -945,10 +1010,11 @@ extern "C"
                       double alpha, double damping, double gamma34, double coulomb, double tolerance, int maxiter,
                       int exact, double* permanent, double* induced, int* iterations, double* residual)
   {
-    if (nmol > 512) throw std::invalid_argument("unsupported bulk-water device parameters");
+    if (nmol > 512 || !box) throw std::invalid_argument("unsupported bulk-water device parameters");
     for (const int k : {1, 2, 3, 5, 6, 7})
     {
-      if (std::abs(box[k]) > 1.e-10) throw std::invalid_argument("water device solver requires an orthorhombic cell");
+      if (!isFiniteDouble(box[k]) || std::abs(box[k]) > 1.e-10)
+        throw std::invalid_argument("water device solver requires an orthorhombic cell");
     }
     const Model model{4, 0.626, 0.055, nullptr, nullptr, "water"};
     solve(model, nmol, xyz, charge, pol, polfac, box, grid, influence, order, cutoff, alpha, damping, gamma34,
