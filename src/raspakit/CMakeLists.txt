@@ -168,9 +168,20 @@ if(BUILD_MBX)
   target_link_libraries(${PROJECT_NAME} PRIVATE "${RASPA_MBX_LIBRARIES}" "${FFTW3_LIBRARY}"
                         "$<LINK_ONLY:OpenMP::OpenMP_CXX>")
   if(BUILD_MBX_GPU_PME)
-    # The CUDA extension is part of an installed MBX that mbx/gpu-pme prepared (see the root CMakeLists.txt).
     set_property(SOURCE mbx/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_MBX_GPU_PME)
-    target_link_libraries(${PROJECT_NAME} PRIVATE "${MBX_GPU_PME_LIBRARY}")
+    if(RASPA_MBX_DEVICE_ELECTROSTATICS)
+      # The electrostatics of MBX on the device contexts of the spatial decomposition (OpenCL, Metal, CUDA), for
+      # the MBX sources of this tree (see the root CMakeLists.txt).
+      target_sources(${PROJECT_NAME} PRIVATE mbx/device/mbx_device_electrostatics.cpp mbx/device/kernel_source.cpp)
+      target_sources(${PROJECT_NAME} PUBLIC FILE_SET CXX_MODULES FILES
+                     ${PROJECT_SOURCE_DIR}/mbx/device/mbx_device_electrostatics.ixx)
+      set_source_files_properties(mbx/device/mbx_device_electrostatics.cpp PROPERTIES
+                                  INCLUDE_DIRECTORIES "${RASPA_MBX_INCLUDE_DIRS}")
+      target_compile_definitions(${PROJECT_NAME} PUBLIC RASPA_MBX_DEVICE_ELECTROSTATICS)
+    else()
+      # The CUDA extension is part of an installed MBX that mbx/gpu-pme prepared (see the root CMakeLists.txt).
+      target_link_libraries(${PROJECT_NAME} PRIVATE "${MBX_GPU_PME_LIBRARY}")
+    endif()
   endif()
 else()
   target_sources(${PROJECT_NAME} PRIVATE mbx/unavailable.cpp)

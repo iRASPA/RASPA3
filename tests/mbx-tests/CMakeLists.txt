@@ -6,6 +6,14 @@ target_compile_definitions(unit_tests_mbx PRIVATE
   MBX_SETTINGS_FILE="${CMAKE_SOURCE_DIR}/examples/advanced/8_mbx_co2_in_mfi/mbx.json")
 gtest_add_tests(TARGET unit_tests_mbx)
 
+if(RASPA_MBX_DEVICE_ELECTROSTATICS)
+  # The electrostatics of MBX on the device contexts (OpenCL, Metal, CUDA): each available device against the CPU.
+  add_executable(unit_tests_mbx_device device_electrostatics.cpp)
+  raspa_target_link_libraries(unit_tests_mbx_device)
+  target_link_libraries(unit_tests_mbx_device PRIVATE raspakit GTest::gtest_main)
+  gtest_add_tests(TARGET unit_tests_mbx_device)
+endif()
+
 if(BUILD_APP)
   add_test(NAME MBX.RestartRequiresMatchingModel
     COMMAND ${CMAKE_COMMAND} -DRASPA=$<TARGET_FILE:raspa3>
@@ -28,7 +36,9 @@ if(Python3_Interpreter_FOUND)
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_bulk_mixture.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.DefaultReuseAndPMESettings
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_default_reuse_and_pme_settings.py" $<TARGET_FILE:raspa3>)
-    if(BUILD_MBX_GPU_PME)
+    if(RASPA_MBX_DEVICE_ELECTROSTATICS)
+      # (the comparisons of unit_tests_mbx_device; the scripts below are those of the CUDA companion library)
+    elseif(BUILD_MBX_GPU_PME)
       add_test(NAME MBX.GPUPME COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/verify_gpu_pme.py" $<TARGET_FILE:raspa3>)
       set_tests_properties(MBX.GPUPME PROPERTIES ENVIRONMENT "MBX_GPU_ELECTROSTATICS=0")

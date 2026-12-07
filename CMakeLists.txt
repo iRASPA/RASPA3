@@ -171,9 +171,6 @@ if(BUILD_MBX)
       get_filename_component(MBX_LIBRARY_DIR "${MBX_LIBRARY}" DIRECTORY)
       find_library(MBX_GPU_PME_LIBRARY mbx_guest_pme_cuda HINTS "${MBX_LIBRARY_DIR}" REQUIRED)
     endif()
-  elseif(BUILD_MBX_GPU_PME)
-    # the CUDA extension is a patch of the MBX sources that src/raspakit/mbx/gpu-pme builds and installs
-    message(FATAL_ERROR "BUILD_MBX_GPU_PME requires the MBX that src/raspakit/mbx/gpu-pme installs: set MBX_ROOT to it.")
   else()
     include(FetchContent)
     FetchContent_Declare(mbx
@@ -181,15 +178,34 @@ if(BUILD_MBX)
       GIT_TAG 0e01b75b47611d7d51f27a34b112bdc5e2090a50  # v1.4.0
       EXCLUDE_FROM_ALL)
     FetchContent_MakeAvailable(mbx)  # MBX has no CMakeLists.txt: this only fetches the sources
+    set(RASPA_MBX_SOURCE_DIR ${mbx_SOURCE_DIR})
+    if(BUILD_MBX_GPU_PME)
+      # The electrostatics of MBX on a device (src/raspakit/mbx/device: OpenCL, Metal and CUDA through the device
+      # contexts of the spatial decomposition). MBX calls it through the hooks that mbx/gpu-pme/prepare.py puts
+      # into a copy of its sources; the fetched sources stay as they are for a build without the option. (With
+      # MBX_ROOT the option selects the CUDA companion library that mbx/gpu-pme/install.sh built instead.)
+      find_package(Python3 REQUIRED COMPONENTS Interpreter)
+      set(RASPA_MBX_SOURCE_DIR ${CMAKE_BINARY_DIR}/_deps/mbx-device-src)
+      if(NOT EXISTS ${RASPA_MBX_SOURCE_DIR}/src/bblock/system.h)
+        file(COPY ${mbx_SOURCE_DIR}/src ${mbx_SOURCE_DIR}/mbx_version.h.in DESTINATION ${RASPA_MBX_SOURCE_DIR})
+      endif()
+      execute_process(
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/prepare.py ${RASPA_MBX_SOURCE_DIR}
+        RESULT_VARIABLE RASPA_MBX_PREPARE_RESULT)
+      if(NOT RASPA_MBX_PREPARE_RESULT EQUAL 0)
+        message(FATAL_ERROR "BUILD_MBX_GPU_PME: could not put the device hooks into the MBX sources")
+      endif()
+      set(RASPA_MBX_DEVICE_ELECTROSTATICS ON)
+    endif()
     set(PACKAGE_VERSION 1.4.0)
-    configure_file(${mbx_SOURCE_DIR}/mbx_version.h.in ${mbx_BINARY_DIR}/mbx_version.h @ONLY)
+    configure_file(${RASPA_MBX_SOURCE_DIR}/mbx_version.h.in ${mbx_BINARY_DIR}/mbx_version.h @ONLY)
     # The sources of libmbx in src/Makefile.am: everything in these directories but the optional NMA potential
     # and the files that are not part of the library.
     file(GLOB MBX_SOURCES
-      ${mbx_SOURCE_DIR}/src/bblock/*.cpp
-      ${mbx_SOURCE_DIR}/src/tools/*.cpp
-      ${mbx_SOURCE_DIR}/src/io_tools/*.cpp
-      ${mbx_SOURCE_DIR}/src/potential/*/*.cpp)
+      ${RASPA_MBX_SOURCE_DIR}/src/bblock/*.cpp
+      ${RASPA_MBX_SOURCE_DIR}/src/tools/*.cpp
+      ${RASPA_MBX_SOURCE_DIR}/src/io_tools/*.cpp
+      ${RASPA_MBX_SOURCE_DIR}/src/potential/*/*.cpp)
     list(FILTER MBX_SOURCES EXCLUDE REGEX "A1B1C1D3E1F1G1H3|_oldswitch")
     add_library(mbx STATIC EXCLUDE_FROM_ALL ${MBX_SOURCES})
     # MBX is C++17 (it does not compile as C++20 or later) and is built as its own configure script builds it:
@@ -203,11 +219,11 @@ if(BUILD_MBX)
     target_compile_definitions(mbx PRIVATE HAVE_FFTWD=1 fftw_cleanup=raspa_mbx_fftw_cleanup)
     # the polynomial sources use std::fill without <algorithm>, which a current libc++ no longer brings along
     set(MBX_UNOPTIMIZED_SOURCES
-      ${mbx_SOURCE_DIR}/src/potential/1b/poly_1b_A1B2C4_deg5_v1.cpp
-      ${mbx_SOURCE_DIR}/src/potential/1b/poly_1b_A1B2C4_deg5_v1x.cpp
-      ${mbx_SOURCE_DIR}/src/potential/1b/x1b_A1B2C4_deg5_v1x.cpp
-      ${mbx_SOURCE_DIR}/src/potential/3b/poly_3b_A1B2C4_D1E2_D1E2_deg3_grad_v1.cpp
-      ${mbx_SOURCE_DIR}/src/potential/3b/poly_3b_A1B2C4_D1E2_D1E2_deg3_nograd_v1.cpp)
+      ${RASPA_MBX_SOURCE_DIR}/src/potential/1b/poly_1b_A1B2C4_deg5_v1.cpp
+      ${RASPA_MBX_SOURCE_DIR}/src/potential/1b/poly_1b_A1B2C4_deg5_v1x.cpp
+      ${RASPA_MBX_SOURCE_DIR}/src/potential/1b/x1b_A1B2C4_deg5_v1x.cpp
+      ${RASPA_MBX_SOURCE_DIR}/src/potential/3b/poly_3b_A1B2C4_D1E2_D1E2_deg3_grad_v1.cpp
+      ${RASPA_MBX_SOURCE_DIR}/src/potential/3b/poly_3b_A1B2C4_D1E2_D1E2_deg3_nograd_v1.cpp)
     if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
       # the same in the spelling of cl and clang-cl (the flags below are those of the GCC and Clang drivers)
       target_compile_options(mbx PRIVATE /w /O2 /fp:precise "SHELL:${OpenMP_CXX_FLAGS}" /FIalgorithm)
@@ -217,9 +233,9 @@ if(BUILD_MBX)
                              "SHELL:-include algorithm")
       set_source_files_properties(${MBX_UNOPTIMIZED_SOURCES} PROPERTIES COMPILE_OPTIONS -O0)
     endif()
-    target_include_directories(mbx SYSTEM PRIVATE ${mbx_SOURCE_DIR}/src ${mbx_BINARY_DIR} ${FFTW3_INCLUDE_DIR}
+    target_include_directories(mbx SYSTEM PRIVATE ${RASPA_MBX_SOURCE_DIR}/src ${mbx_BINARY_DIR} ${FFTW3_INCLUDE_DIR}
                                ${OpenMP_CXX_INCLUDE_DIRS})
-    set(RASPA_MBX_INCLUDE_DIRS "${mbx_SOURCE_DIR}/src;${mbx_BINARY_DIR}")
+    set(RASPA_MBX_INCLUDE_DIRS "${RASPA_MBX_SOURCE_DIR}/src;${mbx_BINARY_DIR}")
     set(RASPA_MBX_LIBRARIES mbx)
   endif()
 endif()

@@ -170,6 +170,7 @@ class CUDAContext final : public DeviceContext
   ~CUDAContext() override;
 
   std::string deviceName() const override { return info.name; }
+  bool supportsDouble() const override { return true; }
   std::size_t localMemorySize() const override { return info.sharedOptIn; }
 
   DeviceBuffer createBuffer(std::size_t bytes, DeviceMemory memory) override;

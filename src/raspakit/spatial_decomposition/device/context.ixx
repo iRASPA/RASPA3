@@ -95,6 +95,8 @@ export class DeviceContext
   virtual std::string deviceName() const = 0;
   /// Local (threadgroup) memory per work-group, bytes.
   virtual std::size_t localMemorySize() const = 0;
+  /// Whether the kernels of this device can compute in double precision (Metal has none; OpenCL with fp64).
+  virtual bool supportsDouble() const { return false; }
 
   virtual DeviceBuffer createBuffer(std::size_t bytes, DeviceMemory memory) = 0;
   virtual void releaseBuffer(DeviceBuffer& buffer) = 0;

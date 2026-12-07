@@ -34,6 +34,12 @@ class OpenCLContext final : public DeviceContext
 
   std::string deviceName() const override;
   std::size_t localMemorySize() const override { return localMemory; }
+  bool supportsDouble() const override
+  {
+    cl_device_fp_config config = 0;
+    return clGetDeviceInfo(device, CL_DEVICE_DOUBLE_FP_CONFIG, sizeof(config), &config, nullptr) == CL_SUCCESS &&
+           config != 0;
+  }
 
   DeviceBuffer createBuffer(std::size_t bytes, DeviceMemory memory) override;
   void releaseBuffer(DeviceBuffer& buffer) override;
