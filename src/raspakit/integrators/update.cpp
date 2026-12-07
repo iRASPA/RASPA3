@@ -1384,7 +1384,8 @@ RunningEnergy Integrators::updateGradients(
     EwaldStructureFactor& fixedFrameworkStoredEik,
     const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
     const std::vector<std::size_t> numberOfMoleculesPerComponent, const std::optional<Framework>& framework,
-    std::span<AtomDynamics> frameworkDynamics, const CrossLinkTable* crossLinks, PolymerLinkTable* polymerLinks)
+    std::span<AtomDynamics> frameworkDynamics, const CrossLinkTable* crossLinks, PolymerLinkTable* polymerLinks,
+    const AdditionalGradients& additionalGradients)
 {
   std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
 
@@ -1451,6 +1452,7 @@ RunningEnergy Integrators::updateGradients(
                                                                   moleculeDynamics, *polymerLinks, nullptr, nullptr,
                                                                   true);
   }
+  if (additionalGradients) internal_energies += additionalGradients(moleculeAtomPositions, moleculeDynamics);
 
   std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
   integratorsCPUTime.updateGradients += end - begin;

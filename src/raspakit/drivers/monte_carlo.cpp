@@ -1399,6 +1399,7 @@ void MonteCarlo::output()
     std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", system.writeMCMoveStatistics());
+    std::print(stream, "{}", system.writeMBXStatistics());
 
     std::print(stream, "Production run counting of the MC moves summed over systems and components\n");
     std::print(stream, "========================================================================================================================\n\n");
@@ -1509,7 +1510,7 @@ void MonteCarlo::output()
     if (system.usesMBX())
     {
       auto& output = outputJsons[system_id]["output"];
-      output["pressureEstimator"] = "classical virial diagnostic";
+      output["pressureEstimator"] = "molecular virial of the sampled energy (MBX gradients and virial)";
       std::array<double, 7> terms{};
       // Report the terms of a new MBX calculation, not the stored terms.
       withoutMBXStateReuse(system, [&] { return system.mbxEnergy(0, {}, {}, &terms); });

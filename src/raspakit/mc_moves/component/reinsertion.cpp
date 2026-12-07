@@ -155,24 +155,31 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
   double logAcceptance =
       -system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy()) +
       growData->logRosenbluthWeight - retraceData->logRosenbluthWeight;
-  RunningEnergy targetDifference;
+  // The classical energy difference; with MBX what the classical force field proposes with. MBX then decides on
+  // the regrowth it accepts ('System::acceptMBX'), unless the move is tested once on the MBX energy.
+  const RunningEnergy growthDifference = growData->energies - retraceData->energies;
+  RunningEnergy energyDifference = growthDifference + energyFourierDifference + polarizationDifference;
+  const double classicalEnergyDifference = energyDifference.potentialEnergy();
   std::array<double, 7> terms{};
-  if (system.usesMBX())
+  if (system.mbxSingleTest(move, selectedComponent))
   {
-    const RunningEnergy proposalDifference = growData->energies - retraceData->energies;
-    targetDifference = timed(system, component, move, Move::Timing::MBX,
+    energyDifference = timed(system, component, move, Move::Timing::MBX,
         [&]
         {
-          return system.mbxTrialDifference(selectedComponent, selectedMolecule, newMolecule, proposalDifference,
+          return system.mbxTrialDifference(selectedComponent, selectedMolecule, newMolecule, growthDifference,
                                            system.writeEnergyLog ? &terms : nullptr);
         });
     logAcceptance = growData->logRosenbluthWeight - retraceData->logRosenbluthWeight -
-                    system.beta * (targetDifference.potentialEnergy() - proposalDifference.potentialEnergy());
+                    system.beta * (energyDifference.potentialEnergy() - growthDifference.potentialEnergy());
   }
 
   // Apply Metropolis acceptance criterion.
   // the exponent held to the range of a double: a regrowth out of a high-energy state overflowed to infinity
-  if (random.uniform() < MC_Moves::boundedExp(logAcceptance))
+  double acceptanceProbability = MC_Moves::boundedExp(logAcceptance);
+  if (random.uniform() < acceptanceProbability &&
+      system.acceptMBX(random, move, selectedComponent, selectedMolecule, newMolecule, growthDifference,
+                       classicalEnergyDifference, energyDifference, system.writeEnergyLog ? &terms : nullptr,
+                       &acceptanceProbability))
   {
     // Move is accepted; update statistics and state.
     component.mc_moves_statistics.addAccepted(move);
@@ -204,16 +211,11 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
 
     if (system.writeEnergyLog)
     {
-      const RunningEnergy difference = system.usesMBX()
-                   ? targetDifference
-                   : (growData->energies - retraceData->energies) + energyFourierDifference + polarizationDifference;
-      system.writeAcceptedEnergyLog("reinsertion", selectedComponent, system.runningEnergies + difference,
+      system.writeAcceptedEnergyLog("reinsertion", selectedComponent, system.runningEnergies + energyDifference,
                                     system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                    difference.potentialEnergy(), MC_Moves::boundedExp(logAcceptance));
+                                    energyDifference.potentialEnergy(), acceptanceProbability);
     }
-    return system.usesMBX()
-               ? targetDifference
-               : (growData->energies - retraceData->energies) + energyFourierDifference + polarizationDifference;
+    return energyDifference;
   };
 
   // Move is rejected.

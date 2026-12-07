@@ -45,7 +45,7 @@ nlohmann::json rawMBXTerms(const std::array<double, 7>& terms)
 }  // namespace
 
 EnergyEvaluation::EnergyEvaluation(const InputReader& inputReader)
-    : restartFromBinary(inputReader.restartFromBinary), systems(inputReader.systems)
+    : systems(inputReader.systems), restartFromBinary(inputReader.restartFromBinary)
 {
 }
 

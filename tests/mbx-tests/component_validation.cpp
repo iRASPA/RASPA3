@@ -75,9 +75,10 @@ TEST(mbx_component_validation, PressureMetadataSeparatesImposedInputAndDiagnosti
   const double imposedPressure = system.pressure;
   const nlohmann::json status = system.jsonSystemStatus();
   EXPECT_TRUE(status.at("pressureIsImposedInput").get<bool>());
-  EXPECT_EQ(status.at("pressureEstimator"), "classical virial diagnostic; MBX virial not implemented");
+  EXPECT_EQ(status.at("pressureEstimator"), "molecular virial of the sampled energy (MBX gradients and virial)");
   EXPECT_DOUBLE_EQ(status.at("pressure").get<double>(), imposedPressure * Units::PressureConversionFactor);
-  EXPECT_NE(system.writeMBXStatus().find("MBX virial is not implemented"), std::string::npos);
+  EXPECT_NE(system.writeMBXStatus().find("molecular virial of the sampled energy (MBX gradients and virial)"),
+            std::string::npos);
   EXPECT_DOUBLE_EQ(system.pressure, imposedPressure);
   system.mbxSettings.clear();
   EXPECT_FALSE(system.jsonSystemStatus().contains("pressureEstimator"));

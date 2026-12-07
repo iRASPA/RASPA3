@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -215,7 +216,7 @@ def execute(binary, root, label):
 
 
 def constructed_trials(report):
-    """Return the number of translation and rotation trials that got an MBX energy difference."""
+    """Return the number of translation and rotation trials that the run constructed."""
     statistics = report["MCMoveStatistics"]["system"]
     total = 0.0
     for name in NAMES:
@@ -224,6 +225,17 @@ def constructed_trials(report):
                 value = move["constructed"]
                 total += sum(value) if isinstance(value, list) else value
     return round(total)
+
+
+def tested_trials(case):
+    """Return the number of translation and rotation trials that got an MBX energy difference.
+
+    The classical force field tests each trial first, and MBX evaluates only a trial that passes this test.
+    The text output gives the number of these trials for each move.
+    """
+    output, = (case / "output").glob("output*.txt")
+    return sum(int(count) for count in re.findall(r"^\w+ +tested: +(\d+) ", output.read_text(encoding="utf-8"),
+                                                   re.MULTILINE))
 
 
 def require_same(a, b, label):
@@ -252,10 +264,10 @@ def require_close(a, b, label, rel_tol, abs_tol):
 def require_close_energies(a, b, label):
     """Compare the energies of two runs that use a different sequence of MBX evaluations for the same states.
 
-    A reused energy comes from the evaluation of the trial state. In that evaluation the trial molecule is last
-    in the list of MBX monomers. An evaluation without reuse has the molecule at its position in the list. MBX
-    then adds the same terms in a different sequence. The two energies can thus differ by a round-off error, and
-    the code does not make them exactly equal. The tolerances apply in the unit of each reported value.
+    A reused energy comes from the evaluation of the trial state, and a run without reuse evaluates the state
+    again. RASPA keeps the MBX systems between evaluations and gives them the new coordinates, so the two
+    evaluations can use systems with a different history. The two energies can thus differ by a round-off error,
+    and the code does not make them exactly equal. The tolerances apply in the unit of each reported value.
     """
     for key in FINAL:
         require_close(a.report[key], b.report[key], f"{label}: {key}", 1e-9, 1e-6)
@@ -269,14 +281,16 @@ def check(binary, root):
 
     # (a) Without the option and without the environment variable, RASPA reuses the energy of a known state.
     default = execute(binary, root, "default")
-    trials = constructed_trials(default.report)
-    assert trials > 0, default.report["MCMoveStatistics"]
+    trials = tested_trials(root / "default")
+    assert 0 < trials <= constructed_trials(default.report), (trials, default.report["MCMoveStatistics"])
     assert default.status["useMBX"] is True and REUSE not in default.status, default.status
     assert default.counts["surrogate_calls"] == default.counts["surrogate_hits"] == 0, default.counts
-    # Each trial move needs the energy of the old state and of the trial state. The old state is a known state.
+    # Each trial move that MBX tests needs the energy of the old state and of the trial state. The old state is a
+    # known state.
     assert default.counts["exact_hits"] >= trials, (default.counts, trials)
-    # MBX computes the first state and each trial state. At the end of the run, the drift check and the raw MBX
-    # terms calculate the final state again without the stored energy. The upper limit permits two more evaluations.
+    # MBX computes the first state and each tested trial state. At the end of the run, the drift check and the raw
+    # MBX terms calculate the final state again without the stored energy. The upper limit permits two more
+    # evaluations.
     assert trials + 3 <= default.counts["exact_calls"] <= trials + 5, (default.counts, trials)
 
     off = execute(binary, root, "reuse-off")
@@ -333,7 +347,7 @@ def check(binary, root):
     for label in ("restart-different-alpha", "restart-different-order"):
         execute(binary, root, label)
 
-    result = dict(constructed_trials=trials,
+    result = dict(tested_trials=trials,
                   counts={label: run.counts for label, run in (("default", default), ("reuse-off", off),
                                                                 ("pme-input", pme_input), ("restart-same", same))},
                   refused_cases=sum("error" in spec for spec in CASES.values()))

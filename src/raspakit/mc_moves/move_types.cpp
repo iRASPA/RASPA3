@@ -203,7 +203,7 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
     // ParallelTempering
     std::vector<Move::Timing>{Move::Timing::Energy, Move::Timing::Fugacity},
     // HybridMC
-    std::vector<Move::Timing>{Move::Timing::Integration, Move::Timing::Energy},
+    std::vector<Move::Timing>{Move::Timing::Integration, Move::Timing::Energy, Move::Timing::MBX},
     // ReactionCBMC
     std::vector<Move::Timing>{},
     // ReactionConventionalCFCMC

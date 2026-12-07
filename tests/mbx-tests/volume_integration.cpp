@@ -142,6 +142,8 @@ class WaterBox
     // Each full-state energy of a retained state is then an independent MBX evaluation.
     system->mbxReuseStateEnergy = false;
     system->configureMBX((workspace.path() / "mbx.json").string());
+    // These tests follow the single test on the MBX energy; engine.cpp holds those of the delayed acceptance.
+    system->mbxDelayedAcceptance = false;
     const std::array<double3, 2> centers{double3(6.5, 9.0, 9.0), double3(11.5, 9.0, 9.0)};
     for (std::size_t m = 0; m < 2; ++m)
     {

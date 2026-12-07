@@ -4,6 +4,7 @@ module run_simulation;
 
 import std;
 import system;
+import mbx_engine;
 import energy_evaluation;
 
 import archive;
@@ -88,11 +89,29 @@ void runSimulation(InputReader& inputReader)
     }
   };
 
+  // One record of what the MBX engines of the systems did, for the scripts that count the evaluations.
+  auto reportMBXStatistics = [](const std::vector<System>& systems)
+  {
+    const char* requested = std::getenv("RASPA_MBX_CACHE_STATS");
+    if (!requested || std::string_view(requested) != "1") return;
+    MBXEngine::Statistics total{};
+    for (const System& system : systems) total += system.mbx.statistics;
+    std::println(std::cerr,
+                 "MBX_CACHE_STATS exact_calls={} surrogate_calls={} exact_hits={} surrogate_hits={} host_builds={} "
+                 "host_calls={} site_evaluations={} site_hits={} gpu_pme_calls={}",
+                 total.exactCalls, total.surrogateCalls, total.exactHits, total.surrogateHits, total.fieldBuilds,
+                 total.fieldCalls, total.siteEvaluations, total.siteHits, total.gpuPMECalls);
+  };
+
   switch (inputReader.simulationType)
   {
     case InputReader::SimulationType::EnergyEvaluation:
-      EnergyEvaluation(inputReader).run();
+    {
+      EnergyEvaluation evaluation(inputReader);
+      evaluation.run();
+      reportMBXStatistics(evaluation.systems);
       break;
+    }
     case InputReader::SimulationType::MonteCarlo:
     {
       MonteCarlo mc(inputReader);
@@ -115,6 +134,7 @@ void runSimulation(InputReader& inputReader)
       }
 
       mc.run();
+      reportMBXStatistics(mc.systems);
       break;
     }
     case InputReader::SimulationType::MonteCarloTransitionMatrix:
@@ -130,6 +150,7 @@ void runSimulation(InputReader& inputReader)
         mc.createInterpolationGrids();
       }
       mc.run();
+      reportMBXStatistics(mc.systems);
       break;
     }
     case InputReader::SimulationType::MolecularDynamics:

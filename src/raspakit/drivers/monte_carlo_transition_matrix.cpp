@@ -1052,6 +1052,7 @@ void MonteCarloTransitionMatrix::output()
     std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", system.writeMCMoveStatistics());
+    std::print(stream, "{}", system.writeMBXStatistics());
 
     std::print(stream, "Production run counting of the MC moves summed over systems and components\n");
     std::print(stream, "========================================================================================================================\n\n");

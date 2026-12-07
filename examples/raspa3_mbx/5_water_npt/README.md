@@ -13,7 +13,7 @@ The short example starts from dilute water and tests move execution. The rigid `
 
 ## Longer calculation
 
-In a fresh copy, select the 512-water input with `cp simulation.production.json simulation.json`, then run `./run.sh`. To enable polarization blocks, set `"MBXCBMCBlockLength": 5` and optionally `"MBXBlockWasteRecycling": true` inside `Systems[0]`. The reuse of state energies (`MBXReuseStateEnergy`) is on by default. Isotropic volume trials use the full energy. Check equilibration and the volume distribution before interpreting density or structure. The fixed 12 Å cutoff sets a minimum cubic side of 24 Å. The imposed pressure enters the volume-move acceptance rule. The reported mechanical-pressure diagnostic uses only the classical virial.
+In a fresh copy, select the 512-water input with `cp simulation.production.json simulation.json`, then run `./run.sh`. To enable polarization blocks, set `"MBXCBMCBlockLength": 5` and optionally `"MBXBlockWasteRecycling": true` inside `Systems[0]`. The reuse of state energies (`MBXReuseStateEnergy`) is on by default. Isotropic volume trials use the full energy. Check equilibration and the volume distribution before interpreting density or structure. The fixed 12 Å cutoff sets a minimum cubic side of 24 Å. The imposed pressure enters the volume-move acceptance rule. The reported mechanical-pressure diagnostic is the molecular virial of the sampled energy, with the gradients and virial of MBX.
 
 ## Output
 

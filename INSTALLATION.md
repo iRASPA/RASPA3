@@ -93,7 +93,9 @@ ninja -C build install      # optional
 
 ### Optional MBX support
 
-The Linux x86-64 `raspa-mbx` preset uses MBX v1.4.0, double-precision FFTW and OpenMP. From the [integration checkout with its Conda environment active](README.md#building), install MBX using the same compiler and C++ ABI as RASPA3:
+`-DBUILD_MBX=ON` adds the MBX potentials. It needs double-precision FFTW and OpenMP. CMake fetches MBX v1.4.0 and compiles it as part of RASPA3, with the same compiler and C++ runtime, so there is nothing to install first. This in-tree build takes out the `fftw_cleanup()` call in the particle-mesh Ewald of MBX: the call invalidates every FFTW plan of the process and crashes with FFTW 3.3.11.
+
+An installed MBX is used instead when `MBX_ROOT` (a CMake or an environment variable) names its prefix or when `RASPA_USE_SYSTEM_MBX=ON`. It has to be built with the same compiler and C++ ABI as RASPA3, and it keeps the `fftw_cleanup()` call. The Linux x86-64 `raspa-mbx` preset works this way. From the [integration checkout with its Conda environment active](README.md#building), install MBX:
 
 ```bash
 (
@@ -109,7 +111,7 @@ The Linux x86-64 `raspa-mbx` preset uses MBX v1.4.0, double-precision FFTW and O
 )
 ```
 
-Continue with the [RASPA3 build and example](README.md#building). If MBX is already installed in another compatible prefix, pass that directory as `-DMBX_ROOT` when configuring RASPA3. Set `BUILD_MBX=OFF` for a classical build.
+Continue with the [RASPA3 build and example](README.md#building). If MBX is already installed in another compatible prefix, pass that directory as `-DMBX_ROOT` when configuring RASPA3. Set `BUILD_MBX=OFF` for a classical build. Set `FETCHCONTENT_SOURCE_DIR_MBX` to a checkout of MBX v1.4.0 to build in tree without network access.
 
 ### 2.3 Linux examples
 

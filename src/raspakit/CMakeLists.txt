@@ -157,23 +157,19 @@ target_link_libraries(${PROJECT_NAME} PUBLIC structurekit symmetrykit mathkit fo
 find_path(FFTW3_INCLUDE_DIR fftw3.h PATHS /opt/homebrew/include /usr/local/include REQUIRED)
 target_include_directories(${PROJECT_NAME} PRIVATE ${FFTW3_INCLUDE_DIR})
 
+# The MBX many-body potentials: the 'mbx_engine' module is the only place that touches MBX. Its implementation
+# (mbx/engine.cpp) includes the MBX headers and calls the library the root CMakeLists.txt provides when BUILD_MBX
+# is set; mbx/unavailable.cpp refuses an MBX calculation otherwise.
+target_sources(${PROJECT_NAME} PUBLIC FILE_SET CXX_MODULES FILES ${PROJECT_SOURCE_DIR}/mbx/mbx_engine.ixx)
 if(BUILD_MBX)
   target_compile_definitions(${PROJECT_NAME} PUBLIC BUILD_MBX)
-  find_path(MBX_INCLUDE_DIR bblock/system.h HINTS "${MBX_ROOT}" ENV MBX_ROOT PATH_SUFFIXES include REQUIRED)
-  find_path(MBX_CONFIG_INCLUDE_DIR mbx_version.h HINTS "${MBX_INCLUDE_DIR}" REQUIRED)
-  find_library(MBX_LIBRARY mbx HINTS "${MBX_ROOT}" ENV MBX_ROOT PATH_SUFFIXES lib lib64 REQUIRED)
-  find_package(OpenMP REQUIRED COMPONENTS CXX)
-  target_sources(${PROJECT_NAME} PRIVATE mbx/energy.cpp)
-  set_source_files_properties(mbx/energy.cpp PROPERTIES
-    INCLUDE_DIRECTORIES "${MBX_INCLUDE_DIR};${MBX_CONFIG_INCLUDE_DIR}")
-  target_link_libraries(${PROJECT_NAME} PRIVATE "${MBX_LIBRARY}" "${FFTW3_LIBRARY}" "$<LINK_ONLY:OpenMP::OpenMP_CXX>")
+  target_sources(${PROJECT_NAME} PRIVATE mbx/engine.cpp)
+  set_source_files_properties(mbx/engine.cpp PROPERTIES INCLUDE_DIRECTORIES "${RASPA_MBX_INCLUDE_DIRS}")
+  target_link_libraries(${PROJECT_NAME} PRIVATE "${RASPA_MBX_LIBRARIES}" "${FFTW3_LIBRARY}"
+                        "$<LINK_ONLY:OpenMP::OpenMP_CXX>")
   if(BUILD_MBX_GPU_PME)
-    if(NOT EXISTS "${MBX_INCLUDE_DIR}/potential/electrostatics/guest_pme_cuda.h")
-      message(FATAL_ERROR "BUILD_MBX_GPU_PME requires the patched MBX headers. See tools/mbx-gpu-pme.")
-    endif()
-    get_filename_component(MBX_LIBRARY_DIR "${MBX_LIBRARY}" DIRECTORY)
-    find_library(MBX_GPU_PME_LIBRARY mbx_guest_pme_cuda HINTS "${MBX_LIBRARY_DIR}" REQUIRED)
-    set_property(SOURCE mbx/energy.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_MBX_GPU_PME)
+    # The CUDA extension is part of an installed MBX that tools/mbx-gpu-pme prepared (see the root CMakeLists.txt).
+    set_property(SOURCE mbx/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_MBX_GPU_PME)
     target_link_libraries(${PROJECT_NAME} PRIVATE "${MBX_GPU_PME_LIBRARY}")
   endif()
 else()

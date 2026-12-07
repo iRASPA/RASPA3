@@ -70,6 +70,7 @@ import spatial_decomposition_settings;
 import cbmc_grow_context;
 import write_lammps_data;
 import minimization_cell_layout;
+import mbx_engine;
 
 /**
  * \brief Represents the central system for simulations.
@@ -142,7 +143,7 @@ export struct System
          std::optional<bool> mbxReuseFrameworkSiteFields = {}, std::optional<bool> mbxBlockDuringEquilibration = {},
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {});
 
-  std::uint64_t versionNumber{9};
+  std::uint64_t versionNumber{10};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -158,11 +159,20 @@ export struct System
   // their values.
   MBXSettingOverrides mbxSettingOverrides;
   bool mbxBlockSurrogate{false};  // Only active inside an unobservable trial block.
+  /// Delayed acceptance: a move is first tested on the classical force field, and the MBX energy is evaluated only
+  /// for the moves that pass (the second test makes the product exact for the sampled energy). Without it every
+  /// trial is tested once, on the sampled energy.
+  bool mbxDelayedAcceptance{true};
+  /// The moves the second test of the delayed acceptance saw (0) and accepted (1).
+  std::array<std::array<std::size_t, 2>, std::to_underlying(Move::Types::Count)> mbxAcceptance{};
+  /// The MBX systems, energies and host field of the last configurations. A cache, hence mutable and not archived:
+  /// every evaluation passes the settings, the host and the molecules, and gets the same energy from an empty one.
+  mutable MBXEngine mbx{};
   bool writeEnergyLog{false};
   bool computeZeroLoadingHeatOfAdsorption{false};
   void refreshMBXFrameworkEnergy();
   void validateMBXMonteCarloConfiguration(bool transitionMatrixDriver = false) const;
-  static bool mbxAvailable();
+  static bool mbxAvailable() { return MBXEngine::available(); }
   bool usesMBX() const { return !mbxSettings.empty(); }
   void configureMBX(const std::string& path);
   /// Returns the text of the MBX settings with the values of mbxSettingOverrides. Without such a value the
@@ -172,11 +182,55 @@ export struct System
   void requireMBXSettingOverrides(const MBXSettingOverrides& requested) const;
   void validateMBX() const;
   void validateMBXComponentDefinitions() const;
+  /// The cell and the charges of the fixed framework, as MBX takes them.
+  MBXEngine::Host mbxHost() const;
+  /// The molecules of 'atoms' (those of the system, in its order) as MBX takes them. With 'replacedMolecule' that
+  /// molecule of 'component' is left out and 'trial' takes its place; a trial alone stands behind the last molecule
+  /// of 'component', where an insertion puts it.
+  MBXEngine::Configuration mbxConfiguration(std::span<const Atom> atoms, std::size_t component = 0,
+                                            std::optional<std::size_t> replacedMolecule = {},
+                                            std::span<const Atom> trial = {}) const;
   double mbxEnergy(std::size_t component = 0, std::optional<std::size_t> replacedMolecule = {},
                    std::span<const Atom> trial = {}, std::array<double, 7>* terms = nullptr) const;
+  /// The MBX energy of the molecules at 'moleculeAtoms'; its gradients are added to 'moleculeDynamics' and its
+  /// strain derivative to '*strainDerivative'.
+  RunningEnergy mbxGradients(std::span<const Atom> moleculeAtoms, std::span<AtomDynamics> moleculeDynamics,
+                             double3x3* strainDerivative = nullptr) const;
+  /// The classical force field of the terms MBX leaves in place: the van der Waals energy of the molecules with the
+  /// framework. The charges and the interactions between the molecules are those of MBX.
+  ForceField mbxRetainedForceField() const;
   RunningEnergy mbxTrialDifference(std::size_t component, std::optional<std::size_t> replacedMolecule,
                                    std::span<const Atom> trial, const RunningEnergy& shortRange,
                                    std::array<double, 7>* terms = nullptr) const;
+  /// Whether the transition matrix records the acceptance of this swap move: it is then tested once, with the MBX
+  /// difference folded into its acceptance probability, so that the recorded probability is that of the sampled
+  /// energy.
+  [[nodiscard]] bool mbxFoldsSwap(Move::Types move, std::size_t component) const
+  {
+    return usesMBX() && (move == Move::Types::Swap || move == Move::Types::SwapCBMC) && tmmc.doTMMC &&
+           (tmmc.joint || tmmcTracks(component));
+  }
+  /// Whether 'move' of 'component' is tested once, on the sampled energy, instead of first on the classical one.
+  /// The moves inside a polarization block are: the block is the delayed acceptance there, with MBX without
+  /// induction as its first test.
+  [[nodiscard]] bool mbxSingleTest(Move::Types move, std::size_t component) const
+  {
+    return usesMBX() && (!mbxDelayedAcceptance || mbxBlockSurrogate || mbxFoldsSwap(move, component));
+  }
+  /// The second test of a move of 'component' that the classical force field accepted on
+  /// exp(-beta 'classicalEnergyDifference'): it accepts with min(1, exp(-beta (dU_sampled - dU_classical))), which
+  /// makes the product exact for the sampled energy. On acceptance 'energyDifference' becomes the sampled
+  /// difference (the running energies are those of the sampled energy) and '*acceptanceProbability' is multiplied
+  /// by the probability of this test. True without MBX and for a move that was tested once ('mbxSingleTest').
+  bool acceptMBX(RandomNumber& random, Move::Types move, std::size_t component,
+                 std::optional<std::size_t> replacedMolecule, std::span<const Atom> trial,
+                 const RunningEnergy& shortRange, double classicalEnergyDifference, RunningEnergy& energyDifference,
+                 std::array<double, 7>* terms = nullptr, double* acceptanceProbability = nullptr);
+  /// The classical energy of the configuration, in full: the state the moves are proposed with.
+  RunningEnergy computeClassicalEnergies(bool* overlap = nullptr);
+  /// The sampled energy of the configuration, the classical overlap test of the framework included.
+  RunningEnergy computeMBXEnergies(bool* overlap = nullptr, std::span<double> mbxEnergyTerms = {});
+  std::string writeMBXStatistics() const;
 
   double temperature{300.0};
   double pressure{1e4};

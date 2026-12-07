@@ -6,24 +6,24 @@ The [supported moves](mbx-upstream-sync.md#supported-mbx-moves-and-ensembles) an
 
 ## Potential energy for rigid-molecule Monte Carlo
 
-Use the [full potential](mbx-upstream-sync.md#mbx-energy-definition) in the final acceptance test. Classical guest energies used to generate or screen CBMC trials enter through their proposal corrections. Insertion and deletion retain the reservoir, particle-number and Rosenbluth factors. In nested MC, the outer test accounts for the remaining induction energy.
+Use the [full potential](mbx-upstream-sync.md#mbx-energy-definition) in the final acceptance test. Classical guest energies used to generate or screen CBMC trials enter through their proposal corrections. Insertion and deletion retain the reservoir, particle-number and Rosenbluth factors. In nested MC, the outer test accounts for the remaining induction energy. With [delayed acceptance](mbx-upstream-sync.md#delayed-acceptance) the classical force field is the first test and the full potential the second.
 
 Coordinates are in ångströms. The adapter reports seven MBX energy terms in kcal/mol: `[1B, 2B, 3B, 4B, dispersion, permanent-minus-bare-host, induction]`. `RunningEnergy` uses RASPA internal units. Supply `co2` sites in C,O,O order, `h2o` in O,H,H order and other monomers in their MBX model order.
 
 ## Optional MBX caches
 
 - The fixed-charge framework PME grid supplies the reciprocal-space potential. The calculation adds the real-space Ewald term and evaluates the potential and electric field at the current guest sites, including virtual sites. Site-field reuse requires identical site coordinates. Full-target evaluations include the response of all guest induced dipoles. The framework-grid optimization requires built-in MBX parameters, density-selected PME grids, an X-aligned cell and perpendicular cell heights greater than twice the cutoff. Other inputs use explicit framework charges.
-- Configuration-energy reuse is on by default. `System::mbxEnergy` looks for the configuration in a memo before it builds the MBX system. The key contains the component index of each molecule and, for each atom in intramolecular order, the pseudo-atom type and the exact coordinates. The cache checks the MBX settings, the cell, the framework, the component names and the cache settings, and erases the memo when one of them changes. The memo stores full and induction-free reference energies separately. Configurations that load separate monomer, nonbonded or connectivity parameter files use direct MBX evaluation. Set `RASPA_MBX_CACHE_STATS=1` to inspect the per-thread counters. To compare fixed configurations, use explicit framework charges and set `MBXReuseStateEnergy` to `false`. [Cache options and restart behavior](mbx-cbmc-block.md#reusing-the-energy-of-a-known-configuration)
+- Configuration-energy reuse is on by default. `MBXEngine::energy` looks for the configuration among the remembered ones before it touches an MBX system. A configuration is the monomer name, the site names and the number of molecules of each component, and the exact coordinates in the order of the system. The engine compares the MBX settings, the cell, the framework charges and the GPU PME setting with those of the call, and forgets the energies when one of them changes. Full and induction-free reference energies are remembered separately. Configurations that load separate monomer, nonbonded or connectivity parameter files use direct MBX evaluation. Set `RASPA_MBX_CACHE_STATS=1` to inspect the counters, summed over the systems. To compare fixed configurations, use explicit framework charges and set `MBXReuseStateEnergy` to `false`. [Cache options and restart behavior](mbx-cbmc-block.md#reusing-the-energy-of-a-known-configuration)
 
-### Rules for the memo of state energies
+### Rules for the remembered state energies
 
-The memo is in `src/raspakit/mbx/energy.cpp`. The function `makeKey` makes the key of a configuration. The function `Cache::synchronize` compares the data that are the same for all configurations of a run, and erases the memo when they change. A reused energy is correct only if these three rules stay true:
+The remembered energies are in `MBXEngine::memo` (`src/raspakit/mbx/mbx_engine.ixx`), a member of the engine that each `System` holds by value. `System::mbxConfiguration` and `System::mbxHost` turn the system into the arguments of an evaluation, and `synchronize` in `src/raspakit/mbx/engine.cpp` compares the settings and the host with those of the evaluation before. A reused energy is correct only if these three rules stay true:
 
-1. Each input of the MBX energy is in the key or in the comparison of `Cache::synchronize`. The key contains the molecules. `Cache::synchronize` contains the system object, the MBX settings text, the cell, the positions and charges of the framework atoms, the bare-framework energy, the component names, the framework-cache setting and the GPU PME setting. The full potential and the reference potential have separate entries.
-2. If you add data to `System` that change the MBX energy, add them to the key or to `Cache::synchronize` in the same change. Without this step, a changed input can return the energy of the old input.
-3. The key describes only the RASPA input that `addSystemMonomers` and `addMonomer` give to MBX. Do not put data that MBX calculates into the key. RASPA can then make the key before it builds the MBX system.
+1. Each input of the MBX energy is an argument of `MBXEngine::energy`: the settings text, the host (cell, positions and charges of the framework atoms), the configuration and the options. The engine reads nothing else, so it can not return the energy of another input.
+2. If you add data to `System` that change the MBX energy, pass them to the engine in one of these arguments in the same change, and compare them in `synchronize` or in the configuration.
+3. The configuration holds only what RASPA gives to MBX. Do not put data that MBX calculates into it. The engine can then compare it before it touches an MBX system.
 
-MBX gets the component name as the monomer name and the pseudo-atom type index as the site name. The key contains the type index and the component index. `Cache::synchronize` compares the component names, because the key does not contain them. The memo is a `thread_local` object, thus each thread has its own memo and its own counters.
+MBX gets the component name as the monomer name and the pseudo-atom type index as the site name; both are in the configuration. A trial molecule takes the place of the molecule it replaces, and an inserted molecule comes behind the last one of its component, so the configuration of an accepted trial is the configuration of the system afterwards. The engine has no global or `thread_local` state: a copy of a `System` has its own engine, with the remembered energies and its own counters.
 
 In a test, the default is on for a `System` object without a value of `mbxReuseStateEnergy`. A test that compares two MBX evaluations of the same configuration must set `mbxReuseStateEnergy` to `false`. If not, the second energy is the stored first energy.
 
@@ -32,9 +32,13 @@ In a test, the default is on for a `System` object without a value of `mbxReuseS
 | Operation | Function | Result |
 | --- | --- | --- |
 | Entire configuration | `System::mbxEnergy()` | MBX contribution for all guests |
-| Replace, insert or perform Widom insertion | `System::mbxEnergy`, with the trial atoms | MBX contribution including the replacement or new molecule |
-| Delete | `System::mbxEnergy`, with the molecule to remove and no trial atoms | MBX contribution with the selected molecule removed |
-| Energy difference of a trial | `System::mbxTrialDifference` | New minus old MBX contribution, with the given short-range terms |
+| Replace, insert or perform Widom insertion | `System::mbxEnergy`, with trial atoms | MBX contribution including the replacement or new molecule |
+| Delete | `System::mbxEnergy`, with a molecule and no trial atoms | MBX contribution with the selected molecule removed |
+| Energy difference of a move | `System::mbxTrialDifference` | New minus old sampled energy, with the retained classical terms |
+| Second test of the delayed acceptance | `System::acceptMBX` | Whether the move the classical force field accepted is accepted |
+| Gradients and virial | `System::mbxGradients` | MBX gradients added to the atoms, MBX virial taken from the strain derivative |
+
+The MBX library is behind `MBXEngine` (`src/raspakit/mbx/`), a value member of `System`: it keeps the MBX systems, the framework field and the remembered energies of that system. A copy of a `System` takes the settings and what is remembered and builds its own MBX systems when it first needs them.
 
 Molecular storage is component-major. Replacement and deletion require an existing molecule ID. Insertion gives no molecule ID. A diagnostic output array, when requested, has seven elements.
 

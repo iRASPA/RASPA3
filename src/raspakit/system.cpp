@@ -58,6 +58,7 @@ import move_statistics;
 import mc_moves_probabilities;
 import mc_moves_move_types;
 import mc_moves_cputime;
+import mc_moves_acceptance;
 import reaction;
 import reactions;
 import cross_links;
@@ -1712,6 +1713,7 @@ void System::validateMBX() const
     const auto move = static_cast<Move::Types>(i);
     if (move == Move::Types::Translation || move == Move::Types::Rotation || move == Move::Types::Swap ||
         move == Move::Types::SwapCBMC || move == Move::Types::ReinsertionCBMC || move == Move::Types::Widom ||
+        move == Move::Types::HybridMC ||
         (move == Move::Types::VolumeChange && !tmmc.doTMMC && !framework && !hasExternalField))
       continue;
     if (mc_moves_probabilities.getProbability(move) > 0.0 ||
@@ -1804,35 +1806,281 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
   return result;
 }
 
+void System::configureMBX(const std::string& path)
+{
+  if (!mbxAvailable()) throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
+  if (mbxUseGPUPME) MBXEngine::requireGPUPME();
+  std::ifstream input(path, std::ios::binary);
+  if (!input) throw std::runtime_error("Could not open MBXSettingsFile '" + path + "'");
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  std::string settings = std::move(buffer).str();
+  if (!input || !buffer || settings.empty()) throw std::runtime_error("Could not read MBX settings");
+  if (framework && framework->hasMobileAtoms()) throw std::runtime_error("MBX requires a fixed framework");
+  mbxSettingsFilePath = path;
+  mbxSettings = mbxSettingsWithOverrides(std::move(settings));
+  refreshMBXFrameworkEnergy();
+}
+
+void System::refreshMBXFrameworkEnergy()
+{
+  mbxFrameworkPermanentEnergy = framework ? mbx.bareHostEnergy(mbxSettings, mbxHost()) : 0.0;
+}
+
+MBXEngine::Host System::mbxHost() const
+{
+  MBXEngine::Host host;
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    for (std::size_t j = 0; j < 3; ++j) host.cell[3 * i + j] = simulationBox.cell.mm[i][j];
+  }
+  if (!framework) return host;
+  const std::span<const Atom> frameworkAtoms = spanOfFrameworkAtoms();
+  host.xyz.reserve(3 * frameworkAtoms.size());
+  host.charges.reserve(frameworkAtoms.size());
+  for (const Atom& atom : frameworkAtoms)
+  {
+    host.xyz.insert(host.xyz.end(), {atom.position.x, atom.position.y, atom.position.z});
+    host.charges.push_back(atom.charge);
+  }
+  return host;
+}
+
+MBXEngine::Configuration System::mbxConfiguration(std::span<const Atom> atoms, std::size_t component,
+                                                  std::optional<std::size_t> replacedMolecule,
+                                                  std::span<const Atom> trial) const
+{
+  if ((replacedMolecule || !trial.empty()) && component >= components.size())
+    throw std::out_of_range("MBX trial component is outside the system");
+  if (replacedMolecule && *replacedMolecule >= numberOfMoleculesPerComponent.at(component))
+    throw std::out_of_range("MBX trial molecule is outside the component");
+  if (!trial.empty() && trial.size() != components[component].atoms.size())
+  {
+    throw std::runtime_error(std::format("[MBX]: component '{}' expects {} atoms per monomer, received {}",
+                                         components[component].name, components[component].atoms.size(),
+                                         trial.size()));
+  }
+
+  MBXEngine::Configuration configuration;
+  configuration.xyz.reserve(3 * (atoms.size() + trial.size()));
+  const auto append = [&configuration](std::span<const Atom> molecule)
+  {
+    for (const Atom& atom : molecule)
+    {
+      configuration.xyz.insert(configuration.xyz.end(), {atom.position.x, atom.position.y, atom.position.z});
+    }
+  };
+
+  // The trial takes the place of the molecule it replaces and an inserted molecule comes behind the last one of
+  // its component, where the system puts them when the move is accepted: the configuration of an accepted trial
+  // is the configuration of the system afterwards.
+  std::size_t offset = 0;
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    const std::size_t size = components[componentId].atoms.size();
+    const std::size_t count = numberOfMoleculesPerComponent[componentId];
+    if (offset > atoms.size() || (size != 0 && count > (atoms.size() - offset) / size))
+    {
+      throw std::runtime_error(std::format("[MBX]: molecule atom storage is too short for component '{}'",
+                                           components[componentId].name));
+    }
+    std::size_t numberOfMolecules = 0;
+    for (std::size_t molecule = 0; molecule < count; ++molecule)
+    {
+      const bool replaced = componentId == component && replacedMolecule == molecule;
+      if (replaced && trial.empty()) continue;
+      append(replaced ? trial : atoms.subspan(offset + molecule * size, size));
+      ++numberOfMolecules;
+    }
+    if (componentId == component && !replacedMolecule && !trial.empty())
+    {
+      append(trial);
+      ++numberOfMolecules;
+    }
+    offset += size * count;
+    if (numberOfMolecules == 0) continue;
+
+    // the RASPA-MBX settings and database name an MBX site by the number of the RASPA pseudo-atom type
+    std::vector<std::string> siteNames(size);
+    for (std::size_t site = 0; site < size; ++site)
+    {
+      siteNames[site] = std::to_string(static_cast<std::size_t>(components[componentId].atoms[site].type));
+    }
+    configuration.runs.push_back({components[componentId].name, std::move(siteNames), numberOfMolecules});
+  }
+  if (offset != atoms.size())
+  {
+    throw std::runtime_error(
+        std::format("[MBX]: molecule atom storage has {} unaccounted atoms", atoms.size() - offset));
+  }
+  return configuration;
+}
+
+double System::mbxEnergy(std::size_t component, std::optional<std::size_t> replacedMolecule,
+                         std::span<const Atom> trial, std::array<double, 7>* terms) const
+{
+  // what an option of the input leaves open, the environment decides
+  static const auto requested = [](const char* name) -> std::optional<bool>
+  {
+    const char* value = std::getenv(name);
+    return value ? std::optional<bool>(std::string_view(value) == "1") : std::nullopt;
+  };
+  static const bool hostFieldRequested = requested("RASPA_MBX_HOST_CACHE").value_or(false);
+  // the old state of a move is the new state of the last accepted one: its energy is kept unless switched off
+  static const bool reuseEnergiesRequested = requested("RASPA_MBX_OLD_CACHE").value_or(true);
+
+  const MBXEngine::Options options{.withoutInduction = mbxBlockSurrogate,
+                                   .hostField = mbxCacheFrameworkField.value_or(hostFieldRequested),
+                                   .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
+                                   .reuseEnergies = mbxReuseStateEnergy.value_or(reuseEnergiesRequested),
+                                   .gpuPME = mbxUseGPUPME};
+  const MBXEngine::Terms result =
+      mbx.energy(mbxSettings, mbxHost(), mbxFrameworkPermanentEnergy,
+                 mbxConfiguration(spanOfMoleculeAtoms(), component, replacedMolecule, trial), options);
+  if (terms) *terms = result;
+  return MBXEngine::retainedEnergy(result) / Units::EnergyToKCalPerMol;
+}
+
+RunningEnergy System::mbxGradients(std::span<const Atom> moleculeAtoms, std::span<AtomDynamics> moleculeDynamics,
+                                   double3x3* strainDerivative) const
+{
+  if (moleculeDynamics.size() != moleculeAtoms.size())
+    throw std::invalid_argument("[MBX]: the gradients require an entry per atom of the molecules");
+
+  const MBXEngine::Configuration configuration = mbxConfiguration(moleculeAtoms);
+  std::vector<double> gradients(configuration.xyz.size());
+  std::array<double, 9> virial{};
+  const MBXEngine::Terms terms = mbx.energyAndGradients(mbxSettings, mbxHost(), mbxFrameworkPermanentEnergy,
+                                                        configuration, gradients, virial);
+  for (std::size_t i = 0; i < moleculeDynamics.size(); ++i)
+  {
+    moleculeDynamics[i].gradient +=
+        Units::KCalPerMolToEnergy * double3(gradients[3 * i], gradients[3 * i + 1], gradients[3 * i + 2]);
+  }
+  if (strainDerivative)
+  {
+    // the virial of MBX is minus the derivative with respect to the strain
+    *strainDerivative -= Units::KCalPerMolToEnergy * double3x3(virial[0], virial[3], virial[6], virial[1], virial[4],
+                                                               virial[7], virial[2], virial[5], virial[8]);
+  }
+  RunningEnergy result{};
+  result.mbxEnergy = MBXEngine::retainedEnergy(terms) / Units::EnergyToKCalPerMol;
+  return result;
+}
+
+ForceField System::mbxRetainedForceField() const
+{
+  ForceField retained = forceField;
+  retained.useCharge = false;
+  retained.omitInterInteractions = true;
+  retained.omitEwaldFourier = true;
+  return retained;
+}
+
+bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t component,
+                       std::optional<std::size_t> replacedMolecule, std::span<const Atom> trial,
+                       const RunningEnergy& shortRange, double classicalEnergyDifference,
+                       RunningEnergy& energyDifference, std::array<double, 7>* terms, double* acceptanceProbability)
+{
+  if (!usesMBX() || mbxSingleTest(move, component)) return true;
+
+  const RunningEnergy sampledDifference =
+      MC_Moves::timed(*this, components[component], move, Move::Timing::MBX,
+                      [&] { return mbxTrialDifference(component, replacedMolecule, trial, shortRange, terms); });
+
+  // the classical test accepted on exp(-beta dU_classical); this one makes the product exact for dU_sampled
+  const double probability =
+      MC_Moves::boundedExp(-beta * (sampledDifference.potentialEnergy() - classicalEnergyDifference));
+  if (acceptanceProbability)
+    *acceptanceProbability = std::min(1.0, *acceptanceProbability) * std::min(1.0, probability);
+  std::array<std::size_t, 2>& counts = mbxAcceptance[std::to_underlying(move)];
+  ++counts[0];
+  if (random.uniform() >= probability) return false;
+  ++counts[1];
+  energyDifference = sampledDifference;
+  return true;
+}
+
+std::string System::writeMBXStatistics() const
+{
+  if (!usesMBX()) return {};
+  std::ostringstream stream;
+  if (mbxDelayedAcceptance)
+  {
+    std::print(stream, "MBX acceptance of the moves the classical force field accepted\n");
+    std::print(stream, "===============================================================================\n\n");
+  }
+  for (std::size_t move = 0; move < mbxAcceptance.size(); ++move)
+  {
+    if (mbxAcceptance[move][0] == 0) continue;
+    std::print(stream, "{:<32} tested: {:>12} accepted: {:>12} ({:8.4f} [%])\n", Move::moveNames[move],
+               mbxAcceptance[move][0], mbxAcceptance[move][1],
+               100.0 * static_cast<double>(mbxAcceptance[move][1]) / static_cast<double>(mbxAcceptance[move][0]));
+  }
+  const MBXEngine::Statistics& statistics = mbx.statistics;
+  std::print(stream, "\nMBX evaluations\n");
+  std::print(stream, "===============================================================================\n\n");
+  std::print(stream, "Energies:                 {:>12} (remembered: {:>12})\n", statistics.exactCalls,
+             statistics.exactHits);
+  std::print(stream, "Energies, no induction:   {:>12} (remembered: {:>12})\n", statistics.surrogateCalls,
+             statistics.surrogateHits);
+  std::print(stream, "Energies with gradients:  {:>12}\n", statistics.gradientCalls);
+  std::print(stream, "MBX systems built:        {:>12} (used again: {:>12})\n", statistics.rebuilds,
+             statistics.reuses);
+  std::print(stream, "Framework field meshes:   {:>12} (evaluations with it: {:>12})\n", statistics.fieldBuilds,
+             statistics.fieldCalls);
+  constexpr std::array<std::string_view, 5> termNames{"two-body", "three-body", "four-body", "dispersion",
+                                                      "electrostatics"};
+  for (std::size_t term = 0; term < termNames.size(); ++term)
+  {
+    std::print(stream, "{:<25} {:14f} [s]\n", std::format("Time {}:", termNames[term]), statistics.seconds[term]);
+  }
+  std::print(stream, "\n");
+  return stream.str();
+}
+
 RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxEnergyTerms)
 {
-  validateMBXComponentDefinitions();
   if (!mbxEnergyTerms.empty() && (!usesMBX() || mbxEnergyTerms.size() != 7))
+    throw std::invalid_argument("MBX energy decomposition requires a configured MBX system and seven terms");
+  return usesMBX() ? computeMBXEnergies(overlap, mbxEnergyTerms) : computeClassicalEnergies(overlap);
+}
+
+RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEnergyTerms)
+{
+  validateMBXComponentDefinitions();
+  if (!mbxEnergyTerms.empty() && mbxEnergyTerms.size() != 7)
     throw std::invalid_argument("MBX energy decomposition requires a configured MBX system and seven terms");
   if (fixedFrameworkStoredEik.empty())
   {
     precomputeTotalRigidEnergy();
   }
 
-  if (usesMBX())
+  const auto host = spanOfFrameworkAtoms();
+  const auto guests = spanOfMoleculeAtoms();
+  RunningEnergy result;
+  Interactions::computeExternalFieldEnergy(hasExternalField, forceField, simulationBox, guests, result,
+                                           externalFieldInterpolationGrid, overlap);
+  result.frameworkMoleculeVDW = Interactions::computeFrameworkMoleculeEnergy(
+                                    forceField, simulationBox, interpolationGrids, framework, host, guests, overlap)
+                                    .frameworkMoleculeVDW;
+  result.tail = Interactions::computeFrameworkMoleculeTailEnergy(forceField, simulationBox, host, guests).tail;
+  // The classical force field proposes the next trial with these reciprocal-space structure factors.
+  (void)Interactions::computeEwaldFourierEnergy(eik_x, eik_y, eik_z, eik_xy, fixedFrameworkStoredEik, storedEik,
+                                                forceField, simulationBox, components, numberOfMoleculesPerComponent,
+                                                guests, netChargeFramework, framework, host);
+  std::array<double, 7> terms{};
+  result.mbxEnergy = mbxEnergy(0, {}, {}, mbxEnergyTerms.empty() ? nullptr : &terms);
+  if (!mbxEnergyTerms.empty()) std::ranges::copy(terms, mbxEnergyTerms.begin());
+  return result;
+}
+
+RunningEnergy System::computeClassicalEnergies(bool* overlap)
+{
+  validateMBXComponentDefinitions();
+  if (fixedFrameworkStoredEik.empty())
   {
-    const auto host = spanOfFrameworkAtoms();
-    const auto guests = spanOfMoleculeAtoms();
-    RunningEnergy result;
-    Interactions::computeExternalFieldEnergy(hasExternalField, forceField, simulationBox, guests, result,
-                                             externalFieldInterpolationGrid, overlap);
-    result.frameworkMoleculeVDW = Interactions::computeFrameworkMoleculeEnergy(
-                                      forceField, simulationBox, interpolationGrids, framework, host, guests, overlap)
-                                      .frameworkMoleculeVDW;
-    result.tail = Interactions::computeFrameworkMoleculeTailEnergy(forceField, simulationBox, host, guests).tail;
-    // The classical pressure diagnostic and the next trial use these reciprocal-space caches.
-    (void)Interactions::computeEwaldFourierEnergy(eik_x, eik_y, eik_z, eik_xy, fixedFrameworkStoredEik, storedEik,
-                                                  forceField, simulationBox, components, numberOfMoleculesPerComponent,
-                                                  guests, netChargeFramework, framework, host);
-    std::array<double, 7> terms{};
-    result.mbxEnergy = mbxEnergy(0, {}, {}, mbxEnergyTerms.empty() ? nullptr : &terms);
-    if (!mbxEnergyTerms.empty()) std::ranges::copy(terms, mbxEnergyTerms.begin());
-    return result;
+    precomputeTotalRigidEnergy();
   }
 
   std::span<const Atom> frameworkAtomPositions = spanOfFrameworkAtoms();
@@ -2149,6 +2397,22 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
   std::vector<AtomDynamics> pressureMoleculeDynamics(spanOfMoleculeAtoms().size());
   std::span<AtomDynamics> pressureDynamics(pressureMoleculeDynamics);
 
+  // With MBX the classical force field keeps the terms MBX leaves in place (the van der Waals energy with the
+  // framework) for the length of this function; the energy, gradients and virial of MBX are added below.
+  struct RetainedForceField
+  {
+    ForceField& live;
+    ForceField full;
+    ~RetainedForceField() { live = std::move(full); }
+  };
+  std::optional<RetainedForceField> retainedForceField;
+  if (usesMBX())
+  {
+    ForceField retained = mbxRetainedForceField();
+    retainedForceField.emplace(forceField, std::move(forceField));
+    forceField = std::move(retained);
+  }
+
   const std::span<const Atom> moleculeAtoms = spanOfMoleculeAtoms();
 
   // Polarization rides along with the real-space Coulomb strain loops: they gather the per-atom electric
@@ -2431,7 +2695,7 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
 
   if (usesMBX())
   {
-    // The classical virial remains a diagnostic. Only the retained energy terms enter averages and heats.
+    // Only the retained energy terms enter averages and heats.
     auto& status = pressureInfo.first;
     for (auto& entry : status.interComponentEnergies) entry.zero();
     for (auto& entry : status.intraComponentEnergies) entry.zero();
@@ -2441,7 +2705,9 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
       entry.CoulombicFourier = EnergyDuDlambda(0.0, 0.0);
     }
     status.frameworkEnergy = EnergyDuDlambda(0.0, 0.0);
-    status.mbxEnergy = EnergyDuDlambda(mbxEnergy(), 0.0);
+    // (the gradients take part in the atomic-to-molecular correction of the rigid molecules below)
+    status.mbxEnergy =
+        EnergyDuDlambda(mbxGradients(moleculeAtoms, pressureDynamics, &pressureInfo.second).mbxEnergy, 0.0);
   }
   pressureInfo.first.sumTotal();
 
@@ -3097,12 +3363,14 @@ std::string System::writeMBXStatus() const
       "Accepted-move energy terms: {}\n"
       "Widom-trial energy terms: {}\n"
       "Zero-loading Widom heat: {}\n"
-      "Pressure estimator: classical virial diagnostic; MBX virial is not implemented.\n"
-      "NPT acceptance uses the imposed pressure, not the reported diagnostic.\n"
+      "Acceptance: {}\n"
+      "Pressure estimator: molecular virial of the sampled energy (MBX gradients and virial).\n"
       "Current retained MBX guest energy: {: .6e} [{}]\n"
       "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
       mbxSettingsFilePath, settingOverrides, mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU",
       energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
+      mbxDelayedAcceptance ? "delayed (classical force field first, MBX for the moves it accepts)"
+                           : "single test on the MBX energy",
       runningEnergies.mbxEnergy * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString,
       frameworkPermanentInternal * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString);
 }
@@ -3285,7 +3553,10 @@ void System::writeAcceptedEnergyLog(std::string_view moveType, std::size_t compo
            << ',' << totalEnergy.frameworkMoleculeCharge << ',' << totalEnergy.moleculeMoleculeCharge << ','
            << totalEnergy.ewald_fourier + totalEnergy.ewald_self + totalEnergy.ewald_exclusion << ',';
   }
-  output << energyDifference << ',' << acceptanceProbability << '\n' << std::flush_emit;
+  output << energyDifference << ',' << acceptanceProbability << '\n';
+  // std::flush_emit, which libc++ does not have
+  output.emit();
+  target.flush();
 }
 
 void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& trialTotalEnergy,
@@ -3341,8 +3612,9 @@ void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& t
            << trialTotalEnergy.moleculeMoleculeCharge << ','
            << trialTotalEnergy.ewald_fourier + trialTotalEnergy.ewald_self + trialTotalEnergy.ewald_exclusion << ',';
   }
-  output << insertionEnergy << ',' << widomWeight << ',' << insertionEnergy * widomWeight << '\n'
-         << std::flush_emit;
+  output << insertionEnergy << ',' << widomWeight << ',' << insertionEnergy * widomWeight << '\n';
+  output.emit();
+  target.flush();
 }
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s)
@@ -3352,7 +3624,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   // Use the earliest layout that represents all explicit options, including explicit false.
   std::uint64_t version = extended ? 7 : 2;
   if (s.mbxReuseFrameworkSiteFields.has_value()) version = 8;
-  if (s.mbxBlockDuringEquilibration.has_value()) version = s.versionNumber;
+  if (s.mbxBlockDuringEquilibration.has_value()) version = 9;
+  if (!s.mbxDelayedAcceptance) version = s.versionNumber;
   archive << version;
 
   archive << s.temperature;
@@ -3522,6 +3795,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   }
   if (version >= 8) archive << s.mbxReuseFrameworkSiteFields;
   if (version >= 9) archive << s.mbxBlockDuringEquilibration;
+  if (version >= 10) archive << s.mbxDelayedAcceptance;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -3789,6 +4063,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   }
   if (versionNumber >= 8) archive >> s.mbxReuseFrameworkSiteFields;
   if (versionNumber >= 9) archive >> s.mbxBlockDuringEquilibration;
+  s.mbxDelayedAcceptance = true;
+  if (versionNumber >= 10) archive >> s.mbxDelayedAcceptance;
+  // the kept MBX systems and energies belong to the state that was replaced
+  s.mbx.clear();
   // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
   // system read into one that was in use (with as many atoms in the same box) kept the list of its old positions
   if (archive.preOfficialMerge)

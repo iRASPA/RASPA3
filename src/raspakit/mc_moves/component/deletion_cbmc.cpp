@@ -128,19 +128,22 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     double logCorrectionFactorEwald =
         -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
                         polarizationDifference.potentialEnergy());
-    RunningEnergy targetDifference;
+    // The classical energy difference; with MBX what the classical force field proposes with (see insertion)
+    RunningEnergy energyDifference =
+        -retraceData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
+    const double classicalEnergyDifference = energyDifference.potentialEnergy();
     std::array<double, 7> terms{};
-    if (system.usesMBX())
+    if (system.mbxSingleTest(move, selectedComponent))
     {
       const RunningEnergy proposalDifference = -retraceData->energies;
-      targetDifference = timed(system, component, move, Move::Timing::MBX,
+      energyDifference = timed(system, component, move, Move::Timing::MBX,
           [&]
           {
             return system.mbxTrialDifference(selectedComponent, selectedMolecule, {}, proposalDifference,
                                              system.writeEnergyLog ? &terms : nullptr);
           });
       logCorrectionFactorEwald =
-          -system.beta * (targetDifference.potentialEnergy() - proposalDifference.potentialEnergy());
+          -system.beta * (energyDifference.potentialEnergy() - proposalDifference.potentialEnergy());
     }
 
     // Compute acceptance probability factors
@@ -168,7 +171,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
           : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
     // Apply acceptance/rejection rule
-    if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
+    double acceptanceProbability = Pacc;
+    if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc) &&
+        system.acceptMBX(random, move, selectedComponent, selectedMolecule, {}, -retraceData->energies,
+                         classicalEnergyDifference, energyDifference, system.writeEnergyLog ? &terms : nullptr,
+                         &acceptanceProbability))
     {
       component.mc_moves_statistics.addAccepted(move, 1);
 
@@ -187,15 +194,12 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
 
       if (system.writeEnergyLog)
       {
-        const RunningEnergy difference = system.usesMBX() ? targetDifference : -retraceData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
-        system.writeAcceptedEnergyLog("deletion_cbmc", selectedComponent, system.runningEnergies + difference,
+        system.writeAcceptedEnergyLog("deletion_cbmc", selectedComponent, system.runningEnergies + energyDifference,
                                       system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                      difference.potentialEnergy(), Pacc);
+                                      energyDifference.potentialEnergy(), acceptanceProbability);
       }
-      return {system.usesMBX()
-                  ? -targetDifference
-                  : retraceData->energies - energyFourierDifference - tailEnergyDifference - polarizationDifference,
-              double3(Pacc, 1.0 - Pacc, 0.0)};
+      // The caller subtracts the returned energy from the running energies.
+      return {-energyDifference, double3(Pacc, 1.0 - Pacc, 0.0)};
     };
     return {std::nullopt, double3(Pacc, 1.0 - Pacc, 0.0)};
   }

@@ -65,5 +65,5 @@ RunningEnergy velocityVerlet(
     const std::optional<Framework>& framework = std::nullopt,
     std::span<AtomDynamics> frameworkDynamics = {}, std::span<GroupState> groupData = {},
     std::span<GroupState> frameworkGroupData = {}, const CrossLinkTable* crossLinks = nullptr,
-    PolymerLinkTable* polymerLinks = nullptr);
+    PolymerLinkTable* polymerLinks = nullptr, const AdditionalGradients& additionalGradients = {});
 }  // namespace Integrators

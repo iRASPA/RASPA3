@@ -45,7 +45,7 @@ std::string System::writeOutputHeader() const
   std::ostringstream stream;
 
   if (usesMBX())
-    std::print(stream, "MBX rigid-molecule potential enabled. Reported pressure tensors use the classical virial.\n");
+    std::print(stream, "MBX rigid-molecule potential enabled. Reported pressure tensors hold the gradients and virial of MBX.\n");
   std::print(stream, "Compiler and run-time data\n");
   std::print(stream, "========================================================================================================================\n");
 
@@ -890,7 +890,7 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
   {
     if (usesMBX())
     {
-      std::print(stream, "Pressure below is a classical virial diagnostic, not an MBX mechanical pressure.\n");
+      std::print(stream, "Pressure below is the molecular virial of the sampled energy (MBX gradients and virial).\n");
     }
     std::pair<PressureData, PressureData> average_pressure = averagePressure.average();
 
@@ -1318,7 +1318,7 @@ nlohmann::json System::jsonSystemStatus() const
   }
   if (usesMBX())
   {
-    system["pressureEstimator"] = "classical virial diagnostic; MBX virial not implemented";
+    system["pressureEstimator"] = "molecular virial of the sampled energy (MBX gradients and virial)";
     system["pressureIsImposedInput"] = true;
     system["mbxSettingsFile"] = mbxSettingsFilePath;
     system["MBXUseGPUPME"] = mbxUseGPUPME;

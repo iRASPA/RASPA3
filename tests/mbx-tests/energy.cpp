@@ -179,6 +179,7 @@ TEST(MBX, SingleTrialDualCutoffGrandCanonicalRatio)
   // The reuse of state energies is on by default. This test sets it to off, and the copy below keeps the value.
   // Each full-state energy is then an independent MBX evaluation.
   system.mbxReuseStateEnergy = false;
+  system.mbxDelayedAcceptance = false;  // the ratios below are those of the single test on the MBX energy
   for (std::size_t i = 0; i < 2; ++i)
   {
     auto atoms = system.spanOfMolecule(0, i);
@@ -253,6 +254,7 @@ TEST(MBX, ConventionalDeletionUsesFullMBXAndHandlesZeroFugacity)
   System start(ff, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeMFI(ff, int3(2, 2, 2)),
                {co2}, {}, {1}, 5);
   start.configureMBX(MBX_SETTINGS_FILE);
+  start.mbxDelayedAcceptance = false;  // the ratio below is that of the single test on the MBX energy
   auto atoms = start.spanOfMolecule(0, 0);
   atoms[0].position = {10.011, 6.97475, 0.0};
   atoms[1].position = {10.011, 6.97475, 1.149};

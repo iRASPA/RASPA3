@@ -32,7 +32,8 @@ RunningEnergy Integrators::velocityVerlet(
     const std::vector<std::optional<InterpolationEnergyGrid>>& interpolationGrids,
     const std::vector<std::size_t> &numberOfMoleculesPerComponent, const std::optional<Framework>& framework,
     std::span<AtomDynamics> frameworkDynamics, std::span<GroupState> groupData,
-    std::span<GroupState> frameworkGroupData, const CrossLinkTable* crossLinks, PolymerLinkTable* polymerLinks)
+    std::span<GroupState> frameworkGroupData, const CrossLinkTable* crossLinks, PolymerLinkTable* polymerLinks,
+    const AdditionalGradients& additionalGradients)
 {
   // apply thermo for temperature control
   if (thermostat.has_value())
@@ -81,7 +82,7 @@ RunningEnergy Integrators::velocityVerlet(
       moleculeData, moleculeAtomPositions, moleculeDynamics, frameworkAtomPositions, forceField, simulationBox,
       components, eik_x, eik_y, eik_z, eik_xy,
       trialEik, fixedFrameworkStoredEik, interpolationGrids, numberOfMoleculesPerComponent, framework,
-      frameworkDynamics, crossLinks, polymerLinks);
+      frameworkDynamics, crossLinks, polymerLinks, additionalGradients);
 
   // compute the gradients on the center of mass and the orientation
   updateCenterOfMassAndQuaternionGradients(moleculeData, moleculeAtomPositions, moleculeDynamics, components, groupData,

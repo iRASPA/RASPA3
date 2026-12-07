@@ -21,7 +21,7 @@ cmake --build build-gpu-pme --target raspa3 --parallel 4
 
 ## Run
 
-Add `"MBXUseGPUPME": true` to the desired entry in `simulation.json`'s `Systems` array with MBX enabled. Omission or `false` selects CPU. Select the visible device with `CUDA_VISIBLE_DEVICES`. Set `RASPA_MBX_CACHE_STATS=1` to inspect `gpu_pme_calls` for the current process thread.
+Add `"MBXUseGPUPME": true` to the desired entry in `simulation.json`'s `Systems` array with MBX enabled. Omission or `false` selects CPU. Select the visible device with `CUDA_VISIBLE_DEVICES`. Set `RASPA_MBX_CACHE_STATS=1` to inspect `gpu_pme_calls`, summed over the systems.
 
 The reciprocal-only path covers conventional, single-rank Coulomb PME for permanent charges and induced dipoles, including potential derivatives through second order. Real-space interactions, dispersion, explicit reciprocal virial requests and the cached framework calculation use their existing CPU paths. GPU FFT plans and buffers persist between evaluations. The spread uses the current site order, coordinates and source moments after translations, rotations, insertions and deletions. Reciprocal influence data follow the mesh and cell geometry.
 
@@ -35,15 +35,14 @@ With `MBXUseGPUPME` enabled, `MBX_GPU_ELECTROSTATICS=1` selects the real- and re
 | --- | --- |
 | `MBX_GPU_ELECTROSTATICS` | GPU guest real space, reciprocal space and induction on supported systems with `MBXUseGPUPME` |
 | `MBX_DISPERSION_ENERGY_ONLY` | CPU energy-only reciprocal dispersion with FFT plan reuse for scalar MC evaluations. Gradient and virial evaluations use the native MBX routine |
-| `RASPA_MBX_EARLY_MEMO` | Look up a cached energy before building the MBX system when state-energy reuse is enabled |
 
 Set `RASPA_MBX_CACHE_STATS=1` to inspect full and reference electrostatic evaluations, fallbacks and memo hits. Set `MBX_DISPERSION_STATS=1` for dispersion plan builds and hits.
 
-Full GPU electrostatics and energy-only dispersion default to off. Early lookup defaults to on when configuration-energy reuse is enabled. Set `RASPA_MBX_EARLY_MEMO=0` to move the lookup after MBX setup, or `"MBXReuseStateEnergy": false` to disable energy reuse. The [water input](../../examples/raspa3_mbx/8_gpu_water512/) and [CO₂/Mg-MOF-74 input](../../examples/raspa3_mbx/9_gpu_co2_mg_mof74/) enable them in their launchers. At 298 K these inputs use a 9 Å real-space cutoff, sixth-order interpolation, electrostatic Ewald coefficient 0.385 Å⁻¹ and dispersion Ewald coefficient 0.4 Å⁻¹. Requested mesh densities are approximately 1.135 Å⁻¹ for electrostatics and 1.67 Å⁻¹ for dispersion. For another system, check representative MC energy differences against a refined mesh.
+Full GPU electrostatics and energy-only dispersion default to off. A remembered energy is looked up before an MBX system is touched; set `"MBXReuseStateEnergy": false` to disable energy reuse. The [water input](../../examples/raspa3_mbx/8_gpu_water512/) and [CO₂/Mg-MOF-74 input](../../examples/raspa3_mbx/9_gpu_co2_mg_mof74/) enable them in their launchers. At 298 K these inputs use a 9 Å real-space cutoff, sixth-order interpolation, electrostatic Ewald coefficient 0.385 Å⁻¹ and dispersion Ewald coefficient 0.4 Å⁻¹. Requested mesh densities are approximately 1.135 Å⁻¹ for electrostatics and 1.67 Å⁻¹ for dispersion. For another system, check representative MC energy differences against a refined mesh.
 
 `MBXCBMCBlockLength` counts attempted molecular moves. The [nested MC endpoint correction](../../docs/mbx-cbmc-block.md) restores the full induction energy after each block. In four-cycle runs with four seeds, `m=5` gave water translational and orientational changes per wall time close to `m=1`. At 100 kPa, `m=20` gave the largest measured acceptance-weighted squared change in CO₂ loading per wall time. Select a fixed production block length in a pilot using the observable of interest. Long equilibrium runs are needed to compare effective samples per hour.
 
-For a CPU-only build with the energy-only dispersion option, run `python3 tools/mbx-gpu-pme/prepare_dispersion.py /path/to/MBX-working-copy` before building the pinned MBX normally. Configure RASPA with `BUILD_MBX=ON` and `BUILD_MBX_GPU_PME=OFF`. A stock MBX installation uses its native dispersion evaluator.
+For a CPU-only build with the energy-only dispersion option, run `python3 tools/mbx-gpu-pme/prepare_dispersion.py /path/to/MBX-working-copy` before building the pinned MBX normally. Configure RASPA with `BUILD_MBX=ON` and `BUILD_MBX_GPU_PME=OFF`. When RASPA builds MBX itself, pass the prepared copy with `-DFETCHCONTENT_SOURCE_DIR_MBX=/path/to/MBX-working-copy`. A stock MBX installation uses its native dispersion evaluator.
 
 ## Numerical check
 
