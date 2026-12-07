@@ -17,10 +17,13 @@
             ewald_alpha_ > 0 && std::isfinite(ewald_alpha_) && pme_spline_order_ == 6 &&
             aCC_ == 0.4 && aCD_ == 0.4 && aDD_ == 0.055 &&
             mbx_full_electrostatics::supportedCell(box_, box_inverse_, cutoff_, water)) {
-            mbx_full_electrostatics::Mesh mesh;
-            if (mesh.prepare(box_ABCabc_, ewald_alpha_, pme_grid_density_, pme_spline_order_, user_fft_grid_) &&
+            static thread_local mbx_full_electrostatics::MeshCache meshes;
+            mbx_full_electrostatics::Mesh* const cached =
+                meshes.acquire(box_ABCabc_, ewald_alpha_, pme_grid_density_, pme_spline_order_, user_fft_grid_);
+            if (cached &&
                 (!exact || (water ? mbx_full_water_reserve_pairs(static_cast<int>(nsites_))
                                   : mbx_full_co2_reserve_pairs(static_cast<int>(nsites_))))) {
+                mbx_full_electrostatics::Mesh& mesh = *cached;
                 double permanent = 0, external = 0, induced = 0, residual = 0;
                 int steps = 0;
                 const int n = static_cast<int>(nmon_total_);

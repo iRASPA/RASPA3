@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 extern "C" bool mbx_full_water_reserve_pairs(int sites);
@@ -111,6 +113,39 @@ public:
     }
     const double* influence() const { return cachedInfluenceFunction_.data(); }
     std::vector<int> grid;
+};
+
+// The FFT plans and the influence function of a mesh follow from the cell and the PME settings alone. The two
+// last ones are kept: the cell of an MC run changes only in a volume move, whose rejected trial returns to the
+// cell before it. (One was made, and its influence function computed, for every energy.)
+class MeshCache {
+public:
+    // The mesh of these settings, or null when they are not supported.
+    Mesh* acquire(const std::vector<double>& abc, double alpha, double density, int order,
+                  const std::vector<int>& requested) {
+        for (int i = 0; i < 2; ++i) {
+            const Entry& entry = entries[i];
+            if (entry.mesh && entry.abc == abc && entry.alpha == alpha && entry.density == density &&
+                entry.order == order && entry.requested == requested) {
+                if (i == 1) std::swap(entries[0], entries[1]);
+                return entries[0].mesh.get();
+            }
+        }
+        std::unique_ptr<Mesh> fresh(new Mesh);
+        if (!fresh->prepare(abc, alpha, density, order, requested)) return nullptr;
+        entries[1] = std::move(entries[0]);
+        entries[0] = Entry{abc, alpha, density, order, requested, std::move(fresh)};
+        return entries[0].mesh.get();
+    }
+private:
+    struct Entry {
+        std::vector<double> abc;
+        double alpha = 0, density = 0;
+        int order = 0;
+        std::vector<int> requested;
+        std::unique_ptr<Mesh> mesh;
+    };
+    Entry entries[2];
 };
 }  // namespace mbx_full_electrostatics
 

@@ -130,17 +130,23 @@ public:
         if (mesh[0] > (INT_MAX - 127) / mesh[1] / mesh[2])
             throw std::overflow_error("GPU electrostatics mesh exceeds 32-bit kernel indexing");
         if (changed) {
-            release();
+            // The plans and the grids follow from the mesh dimensions alone: a new cell on the same mesh (a volume
+            // move) only needs its influence function. (They were all made again. 'influence' is the last
+            // allocation: without it an earlier attempt failed part way.)
+            const bool resize = !influence || g.n[0]!=mesh[0] || g.n[1]!=mesh[1] || g.n[2]!=mesh[2];
+            if (resize) releaseGrid();
             influenceReady = false;
             for(int d=0;d<3;++d) {g.n[d]=mesh[d]; g.length[d]=cell[d];}
             kappa=alpha;
-            real_count=g.n[0]*g.n[1]*g.n[2];
-            freq_count=(g.n[0]/2+1)*g.n[1]*g.n[2];
-            fft_ok(cufftPlan3d(&forward,g.n[2],g.n[1],g.n[0],CUFFT_D2Z),"water PME forward plan");
-            fft_ok(cufftPlan3d(&backward,g.n[2],g.n[1],g.n[0],CUFFT_Z2D),"water PME inverse plan");
-            cuda_ok(cudaMalloc(&real,real_count*sizeof(double)),"water PME grid");
-            cuda_ok(cudaMalloc(&freq,freq_count*sizeof(cufftDoubleComplex)),"water PME complex grid");
-            cuda_ok(cudaMalloc(&influence,freq_count*sizeof(double)),"water PME influence");
+            if (resize) {
+                real_count=g.n[0]*g.n[1]*g.n[2];
+                freq_count=(g.n[0]/2+1)*g.n[1]*g.n[2];
+                fft_ok(cufftPlan3d(&forward,g.n[2],g.n[1],g.n[0],CUFFT_D2Z),"water PME forward plan");
+                fft_ok(cufftPlan3d(&backward,g.n[2],g.n[1],g.n[0],CUFFT_Z2D),"water PME inverse plan");
+                cuda_ok(cudaMalloc(&real,real_count*sizeof(double)),"water PME grid");
+                cuda_ok(cudaMalloc(&freq,freq_count*sizeof(cufftDoubleComplex)),"water PME complex grid");
+                cuda_ok(cudaMalloc(&influence,freq_count*sizeof(double)),"water PME influence");
+            }
             cuda_ok(cudaMemcpy(influence,host_influence_yxz,freq_count*sizeof(double),cudaMemcpyHostToDevice),"water PME native influence upload");
             influenceReady = true;
         }
@@ -167,15 +173,19 @@ public:
         cuda_ok(cudaGetLastError(),"water PME interpolate");
     }
 private:
-    void release() {
+    void releaseGrid() {
         if(forward) cufftDestroy(forward);
         if(backward) cufftDestroy(backward);
         forward=backward=0;
         if(real) cudaFree(real);
         if(freq) cudaFree(freq);
         if(influence) cudaFree(influence);
+        real=nullptr; freq=nullptr; influence=nullptr;
+    }
+    void release() {
+        releaseGrid();
         if(axes) cudaFree(axes);
-        real=nullptr; freq=nullptr; influence=nullptr; axes=nullptr; sites=0;
+        axes=nullptr; sites=0;
     }
     bool influenceReady = false;
     Grid g{};
