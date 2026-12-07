@@ -128,7 +128,7 @@ class BlockSurrogateScope
  public:
   BlockSurrogateScope(System& s) : system(s), logEnabled(s.writeEnergyLog)
   {
-    system.writeEnergyLog = false;  // Inner moves use the reference potential without induction.
+    system.writeEnergyLog = false;  // Inner moves use the reference potential without mutual induction.
     system.mbxBlockSurrogate = true;
   }
   ~BlockSurrogateScope()
@@ -159,6 +159,9 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
                               std::size_t length, std::size_t steps, std::size_t currentBin,
                               std::size_t& fractionalSystem, bool production, const GrandBlockMoves& moves)
 {
+  // (the block proposes on the energy without mutual induction and decides on the one with it)
+  if (!s.mbxMutualInduction)
+    throw std::runtime_error("An MBX polarization block needs the mutual induction ('MBXMutualInduction')");
   const bool trace = std::getenv("RASPA_MBX_TRACE_BLOCKS") != nullptr;
   const bool collectWasteRecycling = production && clock.wasteRecycling.enabled && clock.attempted + steps == length;
   std::vector<std::size_t> oldCounts, trialCounts;
@@ -182,7 +185,10 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     clock.attempted = clock.insertions = clock.deletions = 0;
   }
 
-  double candidateInduction{}, logRatio{}, uniform{}, trialPotentialEnergy{};
+  // The reference potential of the inner moves has the direct polarization (the dipoles in the field of the
+  // permanent charges, which costs no iterations). The block is decided on what the full potential adds to it: the
+  // mutual induction, the induced energy minus the direct polarization.
+  double candidateInduction{}, candidateMutual{}, logRatio{}, uniform{}, trialPotentialEnergy{};
   std::size_t candidateN{};
   std::uint64_t candidateHash{};
   bool accepted{};
@@ -193,8 +199,10 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
       BlockSurrogateScope surrogate(s);
       if (!continuing)
       {
-        s.runningEnergies.mbxEnergy = mbxStateEnergy(s);
+        std::array<double, 7> referenceTerms{};
+        s.runningEnergies.mbxEnergy = mbxStateEnergy(s, &referenceTerms);
         clock.oldInduction = *clock.retainedInduction;
+        clock.oldDirect = referenceTerms[6] / Units::EnergyToKCalPerMol;
       }
       for (std::size_t j = 0; j < steps; ++j)
       {
@@ -227,12 +235,20 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     const double candidateSurrogate = s.runningEnergies.mbxEnergy;
     const double candidateMBX = mbxStateEnergy(s, &exactTerms);
     candidateInduction = exactTerms[6] / Units::EnergyToKCalPerMol;
-    const double error = (candidateMBX - candidateSurrogate) - candidateInduction;
+    std::array<double, 7> referenceTerms{};
+    {
+      // (the reference energy of the proposed configuration is that of its last accepted inner move: remembered)
+      BlockSurrogateScope surrogate(s);
+      (void)mbxStateEnergy(s, &referenceTerms);
+    }
+    candidateMutual = candidateInduction - referenceTerms[6] / Units::EnergyToKCalPerMol;
+    const double error = (candidateMBX - candidateSurrogate) - candidateMutual;
     const double scale = std::max({1.0, std::abs(candidateSurrogate), std::abs(candidateMBX)});
     if (!isFiniteDouble(error) || std::abs(error) > 1e-8 * scale)
       throw std::runtime_error(std::format(
-          "MBX energy mismatch at the proposed configuration (full minus reference minus induction): {}", error));
-    logRatio = -s.beta * (candidateInduction - clock.oldInduction);
+          "MBX energy mismatch at the proposed configuration (full minus reference minus mutual induction): {}",
+          error));
+    logRatio = -s.beta * (candidateMutual - (clock.oldInduction - clock.oldDirect));
     if (!isFiniteDouble(logRatio)) throw std::runtime_error("Nonfinite log Metropolis ratio for the MBX block proposal");
     uniform = random.uniform();
     // (not log(uniform): the uniform number can be zero, and the infinity of its logarithm is not defined under
@@ -276,10 +292,11 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   }
   if (trace)
     std::println(std::cout,
-                 "{},{},{},{},{},{},{},{},{:.17g},{:.17g},{:.17g},{:.17g},{},{},{},{},{:.17g}",
+                 "{},{},{},{},{},{},{},{},{:.17g},{:.17g},{:.17g},{:.17g},{},{},{},{},{:.17g},{:.17g},{:.17g}",
                  production ? "MBX_BLOCK" : "MBX_EQUIL_BLOCK", clock.completed, clock.length, oldN, candidateN, s.numberOfMolecules(), clock.insertions, clock.deletions,
                  clock.oldInduction, candidateInduction, logRatio, uniform, accepted ? 1 : 0,
-                 oldHash, candidateHash, blockPositionHash(s), s.runningEnergies.potentialEnergy());
+                 oldHash, candidateHash, blockPositionHash(s), s.runningEnergies.potentialEnergy(),
+                 clock.oldInduction - clock.oldDirect, candidateMutual);
   clock.retainedInduction = accepted ? candidateInduction : clock.oldInduction;
   ++clock.completed;
   clock.candidate.reset();

@@ -25,6 +25,10 @@ module;
 #ifdef BUILD_MBX_GPU_PME
 #include "potential/electrostatics/guest_pme_cuda.h"
 #endif
+#ifdef RASPA_MBX_DIPOLE_SCALE
+// (of the MBX sources that mbx/gpu-pme/prepare.py prepared: the factor of the induced dipoles of this thread)
+extern "C" double* raspa_mbx_dipole_scale();
+#endif
 #if defined(__clang__)
 #pragma float_control(pop)
 #elif defined(__GNUC__)
@@ -96,6 +100,11 @@ std::array<double, 9> cleanedCell(std::array<double, 9> cell)
 }
 
 std::vector<double> boxOf(const MBXEngine::Host& host) { return {host.cell.begin(), host.cell.end()}; }
+
+// The mixing of the iterative dipole solver of MBX (electrostatics.cpp, 'alpha = 0.8'): from dipoles of zero its
+// first step gives 0.8 times the polarizability times the field. The MBX sources are pinned (CMakeLists.txt), and
+// the tests hold the direct polarization to -1/2 sum a E^2 computed from the field itself.
+constexpr double firstStepOfTheDipoles = 0.8;
 
 /// Makes 'settings' and 'host' the environment of the engine; what was remembered for another one is dropped.
 void synchronize(MBXEngine& engine, const std::string& settings, const MBXEngine::Host& host, bool gpuPME)
@@ -398,7 +407,8 @@ Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, 
     if (withoutInduction)
     {
       // The permanent term does not depend on the induced dipoles. The iterative solver leaves before its first
-      // dipole-field transform at this tolerance; its trial dipoles are not used.
+      // dipole-field transform at this tolerance, with the dipoles of its first step: a fixed fraction of the
+      // polarizability times the field of the permanent charges ('firstStepOfTheDipoles').
       slot->system.SetDipoleMethod("iter");
       slot->system.SetDipoleTol(1.e60);
     }
@@ -465,14 +475,58 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
                                       });
   // Buckingham and Lennard-Jones are neither evaluated nor included: RASPA supplies the van der Waals energy
   // with the framework, MBX the many-body energy of the molecules.
-  term(4,
-       [&]
-       {
-#if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_MC_ELECTROSTATICS)
-         if (!withGradients) return raspa_mbx_mc_electrostatics(&mbx);
+  // (MBX reports -1/2 mu E for its first-step dipoles mu = 0.8 a E without mutual induction)
+  double firstStep = slot.withoutInduction ? firstStepOfTheDipoles : 1.0;
+  if (withGradients && slot.withoutInduction)
+  {
+    // The derivatives of the direct polarization. Those of MBX are G(mu) = G0 + C(mu) + D(mu, mu) for dipoles mu
+    // that solve the dipole equations: of the charges on each other, of the charges on the dipoles (linear in
+    // them) and of the dipoles on each other (quadratic). The direct polarization -1/2 sum a E^2 has
+    // G0 + C(a E) and no more, which is G(0) + (G(a E) - G(-a E)) / 2: three evaluations of MBX with its
+    // first-step dipoles scaled, and no iterations.
+#ifdef RASPA_MBX_DIPOLE_SCALE
+    struct DipoleScale
+    {
+      ~DipoleScale() { *raspa_mbx_dipole_scale() = 1.0; }
+    } restore;
+    const std::span<double> sum = gradients;
+    std::vector<double> combined(sum.size());
+    std::array<double, 9> combinedVirial{};
+    std::array<double, 9> termVirial{};
+    for (const auto [dipoles, weight] : {std::pair{0.0, 1.0}, std::pair{-1.0, -0.5}, std::pair{1.0, 0.5}})
+    {
+      *raspa_mbx_dipole_scale() = dipoles / firstStepOfTheDipoles;
+      std::vector<double> scaled(sum.size());
+      termVirial = {};
+      gradients = scaled;
+      std::array<double, 9>* const total = std::exchange(virial, virial ? &termVirial : nullptr);
+      term(4, [&] { return mbx.Electrostatics(true); });
+      virial = total;
+      gradients = sum;
+      for (std::size_t k = 0; k < sum.size(); ++k) combined[k] += weight * scaled[k];
+      for (std::size_t k = 0; k < 9; ++k) combinedVirial[k] += weight * termVirial[k];
+    }
+    for (std::size_t k = 0; k < sum.size(); ++k) gradients[k] += combined[k];
+    if (virial)
+      for (std::size_t k = 0; k < 9; ++k) (*virial)[k] += combinedVirial[k];
+    // (the last evaluation had the dipoles a E themselves: its induced energy is the direct polarization)
+    firstStep = 1.0;
+#else
+    throw std::runtime_error("[MBX]: the gradients without mutual induction need the MBX sources that RASPA "
+                             "prepares; they are not available with an installed MBX (MBX_ROOT)");
 #endif
-         return mbx.Electrostatics(withGradients);
-       });
+  }
+  else
+  {
+    term(4,
+         [&]
+         {
+#if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_MC_ELECTROSTATICS)
+           if (!withGradients) return raspa_mbx_mc_electrostatics(&mbx);
+#endif
+           return mbx.Electrostatics(withGradients);
+         });
+  }
   terms[MBXEngine::PermanentElectrostatics] = mbx.GetPermanentElectrostaticEnergy();
   switch (slot.hostMode)
   {
@@ -485,7 +539,9 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
     case Slot::HostMode::None:
       break;
   }
-  terms[MBXEngine::InducedElectrostatics] = slot.withoutInduction ? 0.0 : mbx.GetInducedElectrostaticEnergy();
+  // Without mutual induction the term is the direct polarization, -1/2 sum_i a_i E_i^2 for the field E of the
+  // permanent charges: MBX reports -1/2 mu E for its first-step dipoles mu = 0.8 a E.
+  terms[MBXEngine::InducedElectrostatics] = mbx.GetInducedElectrostaticEnergy() / firstStep;
   // Dipoles that did not converge give an energy that is not a number. It is refused here, before it is
   // remembered or reaches an acceptance rule: this unit is built with the flags of RASPA, under which a comparison
   // does not see such a value (isFiniteDouble asks its bits).
@@ -516,6 +572,15 @@ std::array<double, 10> evaluateBareHost(const std::string& settings, const MBXEn
 }  // namespace
 
 bool MBXEngine::available() noexcept { return true; }
+
+bool MBXEngine::gradientsWithoutMutualInduction() noexcept
+{
+#ifdef RASPA_MBX_DIPOLE_SCALE
+  return true;
+#else
+  return false;
+#endif
+}
 
 void MBXEngine::requireGPUPME()
 {
@@ -595,7 +660,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
 
 MBXEngine::Terms MBXEngine::energyAndGradients(const std::string& settings, const Host& host, double bareHostEnergy,
                                                const Configuration& configuration, std::span<double> gradients,
-                                               std::array<double, 9>& virial)
+                                               std::array<double, 9>& virial, bool withoutMutualInduction)
 {
   if (gradients.size() != configuration.xyz.size())
   {
@@ -611,7 +676,7 @@ MBXEngine::Terms MBXEngine::energyAndGradients(const std::string& settings, cons
   Terms terms{};
   try
   {
-    Slot& slot = acquire(*this, configuration, hostMode, false);
+    Slot& slot = acquire(*this, configuration, hostMode, withoutMutualInduction);
     ++statistics.gradientCalls;
     terms = evaluate(*this, slot, bareHostEnergy, gradients, &virial);
   }

@@ -1846,6 +1846,25 @@ reported separately at the end of the simulation.
     sampled distribution that of the MBX potential. With `false` every move
     is tested once, on the MBX potential. Default: `true`.
 
+-   `"MBXMutualInduction" : boolean`\
+    With `false` the induced dipoles of MBX follow the field of the permanent
+    charges only (direct polarization, $-\tfrac12\sum_i \alpha_i E_i^2$, as the
+    polarization of the classical force field) and do not polarize each other.
+    The dipole equations, which MBX solves iteratively and which are its most
+    expensive part, are then not solved. The sampled energy is no longer the
+    MBX potential: use it to screen systems, and include the mutual induction
+    for the ones of interest. The pressure and hybrid Monte Carlo use the
+    gradients of this energy (the forces of the permanent field on the
+    dipoles, without iterations). These gradients take three gradient
+    evaluations of MBX, which is more than the one with converged dipoles
+    costs: the mode saves time in Monte Carlo moves on energies, not in hybrid
+    Monte Carlo. With an installed MBX (`MBX_ROOT`) these
+    are not available, the pressure then has no MBX contribution and hybrid
+    Monte Carlo is refused. `MBXCBMCBlockLength` is not available in this mode.
+    A binary restart continues with the model it was written with. The output
+    reports the induced energy in its two parts, `directPolarization` and
+    `mutualInduction`, in either mode. Default: `true`.
+
 -   `"MBXEwaldAlphaElectrostatics" : floating-point-number`\
     The Ewald splitting parameter of the MBX electrostatics, in Å⁻¹. The value
     must be positive. It replaces `"alpha_ewald_elec"` in the `"MBX"` object of

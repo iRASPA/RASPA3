@@ -78,7 +78,10 @@ export struct MBXEngine
 
   struct Options
   {
-    bool withoutInduction{false};  ///< Leave the induced dipoles out (the reference energy of a trial block).
+    /// Leave the mutual induction out: the dipoles follow the field of the permanent charges alone (the direct
+    /// polarization, -1/2 sum a E^2, which 'InducedElectrostatics' then is) and no dipole equations are solved.
+    /// The reference energy of a trial block, and the sampled energy without 'MBXMutualInduction'.
+    bool withoutInduction{false};
     bool hostField{false};         ///< Take the host from its potential and field on a mesh, when it can be.
     bool reuseSiteFields{false};   ///< Keep the sampled host field of the sites of the last evaluation.
     bool reuseEnergies{false};     ///< Return a remembered energy for a configuration evaluated before.
@@ -91,7 +94,7 @@ export struct MBXEngine
   struct Statistics
   {
     std::size_t exactCalls{};      ///< Evaluations with induction that reached MBX.
-    std::size_t surrogateCalls{};  ///< Evaluations without induction that reached MBX.
+    std::size_t surrogateCalls{};  ///< Evaluations without mutual induction that reached MBX.
     std::size_t exactHits{};       ///< Evaluations with induction answered from 'memo'.
     std::size_t surrogateHits{};
     std::size_t fieldBuilds{};      ///< Host meshes made.
@@ -111,6 +114,10 @@ export struct MBXEngine
   /// Whether this build can evaluate MBX.
   [[nodiscard]] static bool available() noexcept;
 
+  /// Whether this build has the gradients of the energy without mutual induction (it has with the MBX sources
+  /// of this tree, which scale their induced dipoles on request; not with an installed MBX).
+  [[nodiscard]] static bool gradientsWithoutMutualInduction() noexcept;
+
   /// Throws unless this build has the CUDA extension of MBX and a device to run it on.
   static void requireGPUPME();
 
@@ -122,9 +129,12 @@ export struct MBXEngine
   /// The same with the derivatives: 'gradients' (three per atom, in the order of the coordinates) and 'virial'
   /// (as MBX defines it; 'bblock::System::GetVirial') are added to. The host always enters as explicit charges
   /// here, and what its charges contribute among themselves is taken out of the virial as well.
+  /// 'withoutMutualInduction' gives the energy and derivatives of the model of 'Options::withoutInduction': the
+  /// derivatives of the direct polarization, -1/2 sum_i a_i E_i^2, are the forces of the field of the permanent
+  /// charges on the dipoles a E, without the forces of the dipoles on each other.
   Terms energyAndGradients(const std::string& settings, const Host& host, double bareHostEnergy,
                            const Configuration& configuration, std::span<double> gradients,
-                           std::array<double, 9>& virial);
+                           std::array<double, 9>& virial, bool withoutMutualInduction = false);
 
   /// The permanent electrostatic energy of the host charges without any molecule.
   [[nodiscard]] double bareHostEnergy(const std::string& settings, const Host& host);

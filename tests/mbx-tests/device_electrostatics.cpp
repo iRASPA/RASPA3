@@ -9,6 +9,7 @@ import std;
 import int3;
 import double3;
 import atom;
+import atom_dynamics;
 import pseudo_atom;
 import vdwparameters;
 import forcefield;
@@ -367,6 +368,89 @@ TEST(mbx_device_electrostatics, cell_below_twice_the_cutoff_of_mbx_is_refused)
   narrow.forceField.cutOffMoleculeVDW = 8.0;
   narrow.forceField.cutOffCoulomb = 8.0;
   EXPECT_THROW(narrow.checkMinimumImageCutOffs(), std::runtime_error);
+}
+
+// The induced energy in its two parts. The direct polarization is that of dipoles in the field E of the permanent
+// charges, -1/2 sum a E^2 (the values below are that sum, taken from the field of the device solver); the mutual
+// induction is what the converged dipoles add. Without 'MBXMutualInduction' the first is the induced energy that
+// is sampled, on the CPU and on every device, and no dipole equations are solved.
+TEST(mbx_device_electrostatics, direct_polarization_and_mutual_induction)
+{
+  struct Case
+  {
+    System system;
+    double direct;  // kcal/mol
+  };
+  std::vector<Case> cases;
+  cases.push_back({waterBox(18, 20.0), -3.84145});
+  cases.push_back({carbonDioxideInMFI(4), -0.567301});
+  for (Case& entry : cases)
+  {
+    System& system = entry.system;
+    const Evaluation full = evaluate(system, false);
+    EXPECT_NEAR(system.mbxDirectPolarization(), entry.direct, 2.0e-5);
+    // (the mutual induction is the smaller part, and here it weakens the dipoles)
+    const double mutual = full.terms[MBXEngine::InducedElectrostatics] - system.mbxDirectPolarization();
+    EXPECT_GT(mutual, 0.0);
+    EXPECT_LT(mutual, 0.25 * std::abs(entry.direct));
+
+    std::vector<AtomDynamics> withMutualInduction(system.spanOfMoleculeAtoms().size());
+    (void)system.mbxGradients(system.spanOfMoleculeAtoms(), withMutualInduction);
+
+    system.mbxMutualInduction = false;
+    const std::size_t solved = system.mbx.statistics.exactCalls;
+    const Evaluation cpu = evaluate(system, false);
+    EXPECT_EQ(system.mbx.statistics.exactCalls, solved);
+    EXPECT_NEAR(cpu.terms[MBXEngine::InducedElectrostatics], entry.direct, 2.0e-5);
+    EXPECT_NEAR(cpu.terms[MBXEngine::PermanentElectrostatics], full.terms[MBXEngine::PermanentElectrostatics], 1e-10);
+    EXPECT_DOUBLE_EQ(cpu.terms[MBXEngine::InducedElectrostatics], system.mbxDirectPolarization());
+    // the gradients are those of this energy (water has the larger dipoles), without solving for dipoles
+    {
+      const auto reuse = std::exchange(system.mbxReuseStateEnergy, false);
+      const std::span<Atom> atoms = system.spanOfMoleculeAtoms();
+      std::vector<AtomDynamics> dynamics(atoms.size());
+      (void)system.mbxGradients(atoms, dynamics);
+      EXPECT_EQ(system.mbx.statistics.exactCalls, solved);
+      const double delta = 1e-3;
+      double distinct = 0.0;
+      for (const std::size_t atom : {0uz, 4uz})
+      {
+        const double3 saved = atoms[atom].position;
+        const auto energyAt = [&](double steps)
+        {
+          atoms[atom].position.x = saved.x + steps * delta;
+          return system.mbxEnergy();
+        };
+        const double numerical =
+            (energyAt(-2.0) - 8.0 * energyAt(-1.0) + 8.0 * energyAt(1.0) - energyAt(2.0)) / (12.0 * delta);
+        atoms[atom].position = saved;
+        EXPECT_NEAR(dynamics[atom].gradient.x, numerical, 5e-3 * std::max(1.0, std::abs(numerical)));
+        distinct = std::max(distinct, std::abs(dynamics[atom].gradient.x - withMutualInduction[atom].gradient.x));
+      }
+      // (and not those of MBX with its converged dipoles)
+      EXPECT_GT(distinct, 1.0);
+      system.mbxReuseStateEnergy = reuse;
+    }
+
+    const FullElectrostatics onDevice(true);
+    for (const MBXDevice::Backend backend : backends())
+    {
+      MBXDevice::select(backend);
+      expectElectrostaticsNear(evaluate(system, true), cpu);
+    }
+    MBXDevice::select(MBXDevice::Backend::Automatic);
+  }
+}
+
+// A block and hybrid Monte Carlo need the mutual induction and the gradients it gives.
+TEST(mbx_device_electrostatics, moves_that_need_the_mutual_induction_are_refused_without_it)
+{
+  System system = waterBox(2, 20.0);
+  EXPECT_NO_THROW(system.validateMBX());
+  system.mbxMutualInduction = false;
+  EXPECT_NO_THROW(system.validateMBX());
+  system.mbxCBMCBlockLength = 5;
+  EXPECT_THROW(system.validateMBX(), std::runtime_error);
 }
 
 // The full electrostatics of carbon dioxide in the field of a rigid framework.

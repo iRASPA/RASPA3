@@ -172,12 +172,13 @@ void expectKeptEngineAnswersAsNewOnes(System& system, const std::array<double3, 
 
 // The energy RASPA takes from MBX for the molecules at 'xyz' in 'host', with an engine of its own.
 double retainedEnergy(const System& system, const MBXEngine::Host& host, MBXEngine::Configuration configuration,
-                      std::vector<double> xyz)
+                      std::vector<double> xyz, bool withoutMutualInduction = false)
 {
   MBXEngine engine;
   configuration.xyz = std::move(xyz);
-  return MBXEngine::retainedEnergy(
-      engine.energy(system.mbxSettings, host, engine.bareHostEnergy(system.mbxSettings, host), configuration, {}));
+  return MBXEngine::retainedEnergy(engine.energy(system.mbxSettings, host,
+                                                 engine.bareHostEnergy(system.mbxSettings, host), configuration,
+                                                 {.withoutInduction = withoutMutualInduction}));
 }
 
 // The gradients against the five-point derivative of the energy. 'tolerance' is what the round-off of the energies
@@ -205,6 +206,77 @@ void expectGradientsAreDerivatives(System& system, std::initializer_list<std::si
       atoms[atom].position = saved;
       EXPECT_NEAR(dynamics[atom].gradient[direction], numerical, tolerance);
     }
+  }
+}
+
+// The excess pressure of the molecular virial is -dU/dV with the molecules scaled by their centres of mass. The
+// particle-mesh sums of MBX leave noise of about 1e-5 of the energy, so the volume step is large and the
+// agreement is to a part in a thousand.
+void expectPressureIsVolumeDerivative(System& system)
+{
+  system.mbxReuseStateEnergy = false;
+  const double volume = system.simulationBox.volume;
+  const std::pair<EnergyStatus, double3x3> pressure = system.computeMolecularPressure();
+  const double analytic = pressure.second.trace() / (3.0 * volume);
+
+  const double delta = 1e-2;
+  const auto energyAt = [&](double volumeScale)
+  {
+    const double scale = std::cbrt(volumeScale);
+    System scaled(system);
+    scaled.simulationBox = SimulationBox(22.0 * scale, 22.0 * scale, 22.0 * scale);
+    const std::span<Atom> atoms = scaled.spanOfMoleculeAtoms();
+    for (std::size_t molecule = 0; molecule < atoms.size() / 3; ++molecule)
+    {
+      double3 centerOfMass(0.0, 0.0, 0.0);
+      double mass = 0.0;
+      for (const Atom& atom : atoms.subspan(3 * molecule, 3))
+      {
+        const double atomMass = scaled.forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].mass;
+        centerOfMass += atomMass * atom.position;
+        mass += atomMass;
+      }
+      centerOfMass = centerOfMass / mass;
+      for (Atom& atom : atoms.subspan(3 * molecule, 3)) atom.position += (scale - 1.0) * centerOfMass;
+    }
+    return std::pair{scaled.computeTotalEnergies().potentialEnergy(), scaled.simulationBox.volume};
+  };
+  const auto [energyPlus, volumePlus] = energyAt(1.0 + delta);
+  const auto [energyMinus, volumeMinus] = energyAt(1.0 - delta);
+  const double numerical = -(energyPlus - energyMinus) / (volumePlus - volumeMinus);
+
+  EXPECT_NEAR(analytic, numerical, 2e-3 * std::abs(numerical));
+  // the energy status holds the sampled energy
+  EXPECT_NEAR(pressure.first.totalEnergy.energy, system.computeTotalEnergies().potentialEnergy(), 1e-4);
+}
+
+// The diagonal of the virial against the derivative of the energy to a scaling of the cell along an axis.
+void expectVirialIsStrainDerivative(System& system, bool withoutMutualInduction)
+{
+  const MBXEngine::Host host = system.mbxHost();
+  const MBXEngine::Configuration configuration = system.mbxConfiguration(system.spanOfMoleculeAtoms());
+
+  MBXEngine engine;
+  std::vector<double> gradients(configuration.xyz.size());
+  std::array<double, 9> virial{};
+  const MBXEngine::Terms terms = engine.energyAndGradients(system.mbxSettings, host, system.mbxFrameworkPermanentEnergy,
+                                                           configuration, gradients, virial, withoutMutualInduction);
+  EXPECT_NEAR(MBXEngine::retainedEnergy(terms), retainedEnergy(system, host, configuration, configuration.xyz, withoutMutualInduction), 1e-7);
+
+  const double delta = 5e-4;
+  for (std::size_t axis = 0; axis < 3; ++axis)
+  {
+    const auto energyAt = [&](double scale)
+    {
+      MBXEngine::Host scaledHost = host;
+      scaledHost.cell[4 * axis] *= scale;
+      for (std::size_t i = axis; i < scaledHost.xyz.size(); i += 3) scaledHost.xyz[i] *= scale;
+      std::vector<double> xyz = configuration.xyz;
+      for (std::size_t i = axis; i < xyz.size(); i += 3) xyz[i] *= scale;
+      return retainedEnergy(system, scaledHost, configuration, std::move(xyz), withoutMutualInduction);
+    };
+    const double numerical = (energyAt(1.0 + delta) - energyAt(1.0 - delta)) / (2.0 * delta);
+    EXPECT_NEAR(-virial[4 * axis], numerical, 2e-3 * std::max(1.0, std::abs(numerical))) << axis;
   }
 }
 
@@ -339,46 +411,10 @@ TEST(mbx_engine, gradient_is_the_derivative_of_the_energy_in_a_framework)
   expectGradientsAreDerivatives(system, {1uz, 3uz}, 5e-3);
 }
 
-// The excess pressure of the molecular virial is -dU/dV with the molecules scaled by their centres of mass. The
-// particle-mesh sums of MBX leave noise of about 1e-5 of the energy, so the volume step is large and the
-// agreement is to a part in a thousand.
 TEST(mbx_engine, pressure_is_the_volume_derivative_of_the_energy)
 {
   System system = carbonDioxideBox(12, 22.0);
-  system.mbxReuseStateEnergy = false;
-  const double volume = system.simulationBox.volume;
-  const std::pair<EnergyStatus, double3x3> pressure = system.computeMolecularPressure();
-  const double analytic = pressure.second.trace() / (3.0 * volume);
-
-  const double delta = 1e-2;
-  const auto energyAt = [&](double volumeScale)
-  {
-    const double scale = std::cbrt(volumeScale);
-    System scaled(system);
-    scaled.simulationBox = SimulationBox(22.0 * scale, 22.0 * scale, 22.0 * scale);
-    const std::span<Atom> atoms = scaled.spanOfMoleculeAtoms();
-    for (std::size_t molecule = 0; molecule < atoms.size() / 3; ++molecule)
-    {
-      double3 centerOfMass(0.0, 0.0, 0.0);
-      double mass = 0.0;
-      for (const Atom& atom : atoms.subspan(3 * molecule, 3))
-      {
-        const double atomMass = scaled.forceField.pseudoAtoms[static_cast<std::size_t>(atom.type)].mass;
-        centerOfMass += atomMass * atom.position;
-        mass += atomMass;
-      }
-      centerOfMass = centerOfMass / mass;
-      for (Atom& atom : atoms.subspan(3 * molecule, 3)) atom.position += (scale - 1.0) * centerOfMass;
-    }
-    return std::pair{scaled.computeTotalEnergies().potentialEnergy(), scaled.simulationBox.volume};
-  };
-  const auto [energyPlus, volumePlus] = energyAt(1.0 + delta);
-  const auto [energyMinus, volumeMinus] = energyAt(1.0 - delta);
-  const double numerical = -(energyPlus - energyMinus) / (volumePlus - volumeMinus);
-
-  EXPECT_NEAR(analytic, numerical, 2e-3 * std::abs(numerical));
-  // the energy status holds the sampled energy
-  EXPECT_NEAR(pressure.first.totalEnergy.energy, system.computeTotalEnergies().potentialEnergy(), 1e-4);
+  expectPressureIsVolumeDerivative(system);
 }
 
 // With a framework the virial holds the strain derivative of the energy of the molecules with each other and with
@@ -388,31 +424,72 @@ TEST(mbx_engine, pressure_is_the_volume_derivative_of_the_energy)
 TEST(mbx_engine, virial_in_a_framework_is_the_strain_derivative_of_the_energy)
 {
   System system = carbonDioxideInMFI(2);
-  const MBXEngine::Host host = system.mbxHost();
-  const MBXEngine::Configuration configuration = system.mbxConfiguration(system.spanOfMoleculeAtoms());
+  expectVirialIsStrainDerivative(system, false);
+}
 
-  MBXEngine engine;
-  std::vector<double> gradients(configuration.xyz.size());
-  std::array<double, 9> virial{};
-  const MBXEngine::Terms terms = engine.energyAndGradients(system.mbxSettings, host, system.mbxFrameworkPermanentEnergy,
-                                                           configuration, gradients, virial);
-  EXPECT_NEAR(MBXEngine::retainedEnergy(terms), retainedEnergy(system, host, configuration, configuration.xyz), 1e-7);
+// Without mutual induction ('MBXMutualInduction' false) the induced energy is the direct polarization, the energy
+// -1/2 sum a E^2 of dipoles in the field of the permanent charges. Its derivatives are not those MBX has, which
+// are of dipoles that solve the dipole equations: they are put together from the derivatives of MBX for scaled
+// dipoles (mbx/engine.cpp), and are those of the energy that is sampled, for the molecules among themselves and
+// in the field of a framework.
+TEST(mbx_without_mutual_induction, gradient_is_the_derivative_of_the_energy)
+{
+  ASSERT_TRUE(MBXEngine::gradientsWithoutMutualInduction());
+  System system = carbonDioxideBox(6, 20.0);
+  system.mbxReuseStateEnergy = false;
+  const double full = system.mbxEnergy();
+  system.mbxMutualInduction = false;
+  // (the model differs from MBX, by more than the derivatives are compared to)
+  EXPECT_GT(std::abs(system.mbxEnergy() - full), 1e-5);
+  expectGradientsAreDerivatives(system, {0uz, 4uz, 11uz}, 1e-4);
+  // no dipole equations were solved for them
+  EXPECT_EQ(system.mbx.statistics.exactCalls, 1uz);
+}
 
-  const double delta = 5e-4;
-  for (std::size_t axis = 0; axis < 3; ++axis)
+TEST(mbx_without_mutual_induction, gradient_is_the_derivative_of_the_energy_in_a_framework)
+{
+  System system = carbonDioxideInMFI(2);
+  system.mbxReuseStateEnergy = false;
+  system.mbxCacheFrameworkField = false;
+  system.mbxMutualInduction = false;
+  expectGradientsAreDerivatives(system, {1uz, 3uz}, 5e-3);
+}
+
+TEST(mbx_without_mutual_induction, pressure_is_the_volume_derivative_of_the_energy)
+{
+  System system = carbonDioxideBox(12, 22.0);
+  system.mbxMutualInduction = false;
+  expectPressureIsVolumeDerivative(system);
+}
+
+TEST(mbx_without_mutual_induction, virial_in_a_framework_is_the_strain_derivative_of_the_energy)
+{
+  System system = carbonDioxideInMFI(2);
+  expectVirialIsStrainDerivative(system, true);
+}
+
+TEST(mbx_without_mutual_induction, hybrid_monte_carlo_follows_the_sampled_energy)
+{
+  System system = carbonDioxideBox(10, 22.0, exampleSettings());
+  system.mbxMutualInduction = false;
+  system.mc_moves_probabilities.setProbability(Move::Types::HybridMC, 1.0);
+  EXPECT_NO_THROW(system.validateMBX());
+  RandomNumber random(7);
+  system.runningEnergies = system.computeTotalEnergies();
+
+  std::size_t acceptedTrajectories = 0;
+  for (std::size_t cycle = 0; cycle < 6; ++cycle)
   {
-    const auto energyAt = [&](double scale)
+    if (const auto energy = MC_Moves::hybridMCMove(random, system))
     {
-      MBXEngine::Host scaledHost = host;
-      scaledHost.cell[4 * axis] *= scale;
-      for (std::size_t i = axis; i < scaledHost.xyz.size(); i += 3) scaledHost.xyz[i] *= scale;
-      std::vector<double> xyz = configuration.xyz;
-      for (std::size_t i = axis; i < xyz.size(); i += 3) xyz[i] *= scale;
-      return retainedEnergy(system, scaledHost, configuration, std::move(xyz));
-    };
-    const double numerical = (energyAt(1.0 + delta) - energyAt(1.0 - delta)) / (2.0 * delta);
-    EXPECT_NEAR(-virial[4 * axis], numerical, 2e-3 * std::max(1.0, std::abs(numerical))) << axis;
+      system.runningEnergies = *energy;
+      ++acceptedTrajectories;
+    }
   }
+  EXPECT_GE(acceptedTrajectories, 4uz);
+  EXPECT_GT(system.mbx.statistics.gradientCalls, 0uz);
+  EXPECT_EQ(system.mbx.statistics.exactCalls, 0uz);
+  EXPECT_NEAR(system.runningEnergies.potentialEnergy(), system.computeTotalEnergies().potentialEnergy(), 1e-4);
 }
 
 // The second test of the delayed acceptance: with the first one, on any classical energy difference, the ratio of

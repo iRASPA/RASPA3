@@ -15,7 +15,10 @@ def rows(directory, prefix):
 def check_endpoints(blocks, beta):
     for i, b in enumerate(blocks):
         old_n, candidate_n, retained_n = map(int, b[2:5])
-        old_induction, candidate_induction, log_ratio, draw = map(float, b[7:11])
+        # The block is decided on the mutual induction (the last two columns): the induced energy of the two
+        # endpoints (columns 7 and 8) minus the direct polarization that the reference potential has.
+        log_ratio, draw = map(float, b[9:11])
+        old_induction, candidate_induction = map(float, b[16:18])
         accept = bool(int(b[11]))
         assert math.isclose(log_ratio, -beta * (candidate_induction - old_induction),
                             rel_tol=1e-12, abs_tol=1e-12), b

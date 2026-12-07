@@ -284,7 +284,8 @@ def check(binary, root):
     trials = tested_trials(root / "default")
     assert 0 < trials <= constructed_trials(default.report), (trials, default.report["MCMoveStatistics"])
     assert default.status["useMBX"] is True and REUSE not in default.status, default.status
-    assert default.counts["surrogate_calls"] == default.counts["surrogate_hits"] == 0, default.counts
+    # (the one evaluation without mutual induction is the direct polarization of the final report)
+    assert default.counts["surrogate_calls"] == 1 and default.counts["surrogate_hits"] == 0, default.counts
     # Each trial move that MBX tests needs the energy of the old state and of the trial state. The old state is a
     # known state.
     assert default.counts["exact_hits"] >= trials, (default.counts, trials)
@@ -295,7 +296,7 @@ def check(binary, root):
 
     off = execute(binary, root, "reuse-off")
     assert off.status[REUSE] is False, off.status
-    assert off.counts["exact_hits"] == 0 and off.counts["surrogate_calls"] == 0, off.counts
+    assert off.counts["exact_hits"] == 0 and off.counts["surrogate_calls"] == 1, off.counts
     # Each reused energy of the default run is one MBX evaluation in the run without reuse.
     assert off.counts["exact_calls"] == default.counts["exact_calls"] + default.counts["exact_hits"], \
         (off.counts, default.counts)

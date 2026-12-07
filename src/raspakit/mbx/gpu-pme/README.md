@@ -42,7 +42,7 @@ Full GPU electrostatics and energy-only dispersion default to off. A remembered 
 
 `MBXCBMCBlockLength` counts attempted molecular moves. The [nested MC endpoint correction](../../docs/mbx-cbmc-block.md) restores the full induction energy after each block. In four-cycle runs with four seeds, `m=5` gave water translational and orientational changes per wall time close to `m=1`. At 100 kPa, `m=20` gave the largest measured acceptance-weighted squared change in CO₂ loading per wall time. Select a fixed production block length in a pilot using the observable of interest. Long equilibrium runs are needed to compare effective samples per hour.
 
-For a CPU-only build with the energy-only dispersion option, run `python3 src/raspakit/mbx/gpu-pme/prepare_dispersion.py /path/to/MBX-working-copy` before building the pinned MBX normally. Configure RASPA with `BUILD_MBX=ON` and `BUILD_MBX_GPU_PME=OFF`. When RASPA builds MBX itself, pass the prepared copy with `-DFETCHCONTENT_SOURCE_DIR_MBX=/path/to/MBX-working-copy`. A stock MBX installation uses its native dispersion evaluator.
+For a CPU-only build with the energy-only dispersion option, run `python3 src/raspakit/mbx/gpu-pme/prepare_dispersion.py /path/to/MBX-working-copy` before building the pinned MBX normally. Configure RASPA with `BUILD_MBX=ON` and `BUILD_MBX_GPU_PME=OFF`. When RASPA builds MBX itself (no `MBX_ROOT`) nothing has to be prepared: every such build applies `prepare.py` to a copy of the fetched sources, with `--without-device-hooks` unless `BUILD_MBX_GPU_PME` is on, and so has the energy-only dispersion and the gradients without mutual induction (`MBXMutualInduction` false). A stock MBX installation uses its native dispersion evaluator.
 
 ## Numerical check
 

@@ -40,6 +40,9 @@ struct MBXGrandBlockClock
   std::size_t completed{}, length{}, attempted{}, insertions{}, deletions{};
   std::size_t volumeAttempts{};  ///< Full-target one-step transitions between molecular blocks.
   double oldInduction{};
+  /// The direct polarization at the start of the pending block: the part of the induction its reference potential
+  /// has.
+  double oldDirect{};
   // Derived from a full endpoint calculation. Rebuilt on demand after a checkpoint.
   std::optional<double> retainedInduction;
 

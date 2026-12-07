@@ -1516,10 +1516,15 @@ void MonteCarlo::output()
       std::array<double, 7> terms{};
       // Report the terms of a new MBX calculation, not the stored terms.
       withoutMBXStateReuse(system, [&] { return system.mbxEnergy(0, {}, {}, &terms); });
+      // The induced energy in its two parts: the direct polarization (the dipoles in the field of the permanent
+      // charges) and what their mutual induction adds. Without 'MBXMutualInduction' the first is all of it.
+      const double direct = withoutMBXStateReuse(system, [&] { return system.mbxDirectPolarization(); });
       output["mbxRawEnergyTerms [kcal/mol]"] = {
           {"oneBody (1B)", terms[0]},         {"twoBody (2B)", terms[1]}, {"threeBody (3B)", terms[2]},
           {"fourBody (4B)", terms[3]},        {"dispersion", terms[4]},   {"permanentElectrostatics", terms[5]},
-          {"inducedElectrostatics", terms[6]}};
+          {"inducedElectrostatics", terms[6]}, {"directPolarization", direct},
+          {"mutualInduction", terms[6] - direct}};
+      output["mbxMutualInduction"] = system.mbxMutualInduction;
     }
 
     outputJsons[system_id]["output"]["MCMoveStatistics"]["system"] = system.jsonMCMoveStatistics();
@@ -1624,6 +1629,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
     archive << clock.insertions;
     archive << clock.deletions;
     archive << clock.oldInduction;
+    archive << clock.oldDirect;
     std::apply([&](const auto&... fields) { ((archive << fields), ...); }, *clock.candidate);
   }
 
@@ -1711,6 +1717,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
       archive >> clock.insertions;
       archive >> clock.deletions;
       archive >> clock.oldInduction;
+      archive >> clock.oldDirect;
       clock.candidate.emplace();
       std::apply([&](auto&... fields) { ((archive >> fields), ...); }, *clock.candidate);
     }

@@ -31,8 +31,11 @@ def run(binary, fixture, path, *, enabled=None, checkpoint=None, system_options=
                 NumberOfProductionCycles=cycles, PrintEvery=cycles, WriteRestartEvery=cycles, WriteBinaryRestartEvery=18)
     deck.update(simulation_options or {})
     system = deck["Systems"][0]
+    # The blocks propose with the direct polarization and are decided on the mutual induction alone, which at room
+    # temperature accepts nearly every one. At 40 K the fixed seed has outer rejections to exercise.
     system.update(MBXCacheFrameworkField=True, MBXReuseStateEnergy=True, MBXCBMCBlockLength=7,
-                  OutputPDBMovie=False, ComputeDensityGrid=False, PrintEnergyTerms=False)
+                  OutputPDBMovie=False, ComputeDensityGrid=False, PrintEnergyTerms=False,
+                  ExternalTemperature=40.0)
     system.update(system_options or {})
     if enabled is not None:
         system["MBXBlockWasteRecycling"] = enabled

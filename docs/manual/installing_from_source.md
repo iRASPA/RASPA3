@@ -3,7 +3,7 @@
 
 To install the native executable from this branch, follow the [Linux installation guide](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/mbx/INSTALLATION.md). It includes the matching CMake preset, dependency versions and an installed calculation.
 
-To add the optional MBX potential, pass `-DBUILD_MBX=ON`: MBX is fetched and built with RASPA3. Set `MBX_ROOT` to use an installed MBX instead. The standard build defaults to `BUILD_MBX=OFF`. See the [MBX source-build instructions](../../INSTALLATION.md#optional-mbx-support).
+To add the optional MBX potential, pass `-DBUILD_MBX=ON`: MBX is fetched and built with RASPA3, from a copy of its sources in the build directory to which a few hooks of RASPA3 are added (this needs Python 3 when configuring). Set `MBX_ROOT` to use an installed MBX instead. The standard build defaults to `BUILD_MBX=OFF`. See the [MBX source-build instructions](../../INSTALLATION.md#optional-mbx-support).
 
 ## 1. Building from Source
 

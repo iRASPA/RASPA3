@@ -195,12 +195,19 @@ TEST(MBX, SingleTrialDualCutoffGrandCanonicalRatio)
   std::array<double, 7> oldTerms{}, newTerms{};
   const double exactOld = system.computeTotalEnergies(std::span<double>(oldTerms)).potentialEnergy();
   const double exactNew = one.computeTotalEnergies(std::span<double>(newTerms)).potentialEnergy();
-  const double inductionDifference = (newTerms[6] - oldTerms[6]) / Units::EnergyToKCalPerMol;
+  // The reference potential has the direct polarization (the dipoles in the field of the permanent charges): the
+  // full potential adds the mutual induction to it, the induced energy minus the direct polarization.
+  const double inductionDifference = ((newTerms[6] - one.mbxDirectPolarization()) -
+                                      (oldTerms[6] - system.mbxDirectPolarization())) /
+                                     Units::EnergyToKCalPerMol;
   ASSERT_GT(std::abs(inductionDifference * system.beta), 1.e-5);
+  // (and it is the smaller part of the induction)
+  EXPECT_LT(std::abs(inductionDifference), std::abs(newTerms[6] - oldTerms[6]) / Units::EnergyToKCalPerMol);
   system.mbxBlockSurrogate = one.mbxBlockSurrogate = true;
   system.runningEnergies = system.computeTotalEnergies();
   const double surrogateOld = system.runningEnergies.potentialEnergy();
   const double surrogateNew = one.computeTotalEnergies().potentialEnergy();
+  const double mutualNew = (newTerms[6] - one.mbxDirectPolarization()) / Units::EnergyToKCalPerMol;
   ASSERT_NEAR((exactNew - exactOld) - (surrogateNew - surrogateOld), inductionDifference, 1.e-6);
 
   // Choose the fugacity so the unbiased deletion ratio is 2 and the native deletion really occurs.
@@ -231,7 +238,9 @@ TEST(MBX, SingleTrialDualCutoffGrandCanonicalRatio)
     system.mbxBlockSurrogate = false;
     std::array<double,7> finalTerms{};
     const double fullFinal = system.computeTotalEnergies(std::span<double>(finalTerms)).potentialEnergy();
-    const double inductionIncrease = (finalTerms[6] - newTerms[6]) / Units::EnergyToKCalPerMol;
+    // (the mutual induction again: what the full potential adds to the reference)
+    const double inductionIncrease =
+        (finalTerms[6] - system.mbxDirectPolarization()) / Units::EnergyToKCalPerMol - mutualNew;
     const double insertionLogPrefactor = std::log(system.beta * system.pressure * volume / 2.0);
     ASSERT_GT(std::abs(inductionIncrease * system.beta), 1.e-5);
     EXPECT_NEAR(added->potentialEnergy(), surrogateFinal - surrogateNew, 1.e-6);

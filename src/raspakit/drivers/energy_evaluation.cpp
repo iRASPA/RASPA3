@@ -34,12 +34,14 @@ nlohmann::json moleculeCounts(const System& system)
   return counts;
 }
 
-nlohmann::json rawMBXTerms(const std::array<double, 7>& terms)
+// (the induced energy also in its two parts: the direct polarization of the dipoles in the field of the permanent
+// charges, and what their mutual induction adds)
+nlohmann::json rawMBXTerms(const std::array<double, 7>& terms, double direct)
 {
   return {
-      {"oneBody (1B)", terms[0]},          {"twoBody (2B)", terms[1]}, {"threeBody (3B)", terms[2]},
-      {"fourBody (4B)", terms[3]},         {"dispersion", terms[4]},   {"permanentElectrostatics", terms[5]},
-      {"inducedElectrostatics", terms[6]},
+      {"oneBody (1B)", terms[0]},          {"twoBody (2B)", terms[1]},      {"threeBody (3B)", terms[2]},
+      {"fourBody (4B)", terms[3]},         {"dispersion", terms[4]},        {"permanentElectrostatics", terms[5]},
+      {"inducedElectrostatics", terms[6]}, {"directPolarization", direct}, {"mutualInduction", terms[6] - direct},
   };
 }
 }  // namespace
@@ -115,7 +117,8 @@ void EnergyEvaluation::run()
 
     if (system.usesMBX())
     {
-      systemOutput["mbxRawEnergyTerms [kcal/mol]"] = rawMBXTerms(mbxTerms);
+      systemOutput["mbxRawEnergyTerms [kcal/mol]"] = rawMBXTerms(mbxTerms, system.mbxDirectPolarization());
+      systemOutput["mbxMutualInduction"] = system.mbxMutualInduction;
       systemOutput["mbxEnergyConvention"] =
           "The raw MBX one-body (1B) term is reported here but excluded from the RASPA-MBX total energy.";
     }

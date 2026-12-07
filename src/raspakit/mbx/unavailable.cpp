@@ -11,6 +11,8 @@ struct MBXEngine::Slot
 
 bool MBXEngine::available() noexcept { return false; }
 
+bool MBXEngine::gradientsWithoutMutualInduction() noexcept { return false; }
+
 void MBXEngine::requireGPUPME()
 {
   throw std::runtime_error("MBXUseGPUPME requires RASPA built with -DBUILD_MBX_GPU_PME=ON");
@@ -22,7 +24,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string&, const Host&, double, cons
 }
 
 MBXEngine::Terms MBXEngine::energyAndGradients(const std::string&, const Host&, double, const Configuration&,
-                                               std::span<double>, std::array<double, 9>&)
+                                               std::span<double>, std::array<double, 9>&, bool)
 {
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }

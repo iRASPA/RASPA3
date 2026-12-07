@@ -1,4 +1,9 @@
-"""Apply the CUDA-PME hooks to a working copy of paesanilab/MBX 0e01b75 (1.4.0)."""
+"""Apply the hooks of RASPA to a working copy of paesanilab/MBX 0e01b75 (1.4.0).
+
+Every build of RASPA with MBX gets the hooks that need nothing but MBX itself: the scale of the induced dipoles
+(the gradients without mutual induction) and the reciprocal dispersion that keeps its transforms. The hooks of
+the electrostatics on a device are left out with --without-device-hooks.
+"""
 
 import argparse
 import hashlib
@@ -37,6 +42,27 @@ FILES = {
           "elec_headers += potential/electrostatics/guest_pme_cuda.h potential/electrostatics/guest_pme_bridge.inc\n\n")],
     ),
 }
+# The induced dipoles of MBX times a factor of the calling thread, between their solution and the gradients. The
+# gradient of MBX is a polynomial in the dipoles (charge-charge, charge-dipole, dipole-dipole), so that the terms
+# are separated by evaluating it for scaled dipoles: mbx/engine.cpp takes the charge-dipole term of the dipoles in
+# the field of the permanent charges this way, which is the gradient of the direct polarization.
+DIPOLE_EDITS = [
+    ("//#define DEBUG",
+     'extern "C" double* raspa_mbx_dipole_scale() {\n'
+     "    static thread_local double scale = 1.0;\n"
+     "    return &scale;\n"
+     "}\n\n"),
+    ("    CalculateDipoles(precomputedInformation, pme_solver_);\n",
+     "    if (const double raspaDipoleScale = *raspa_mbx_dipole_scale(); raspaDipoleScale != 1.0)\n"
+     "        for (double& dipole : mu_) dipole *= raspaDipoleScale;\n", "after"),
+]
+FILES[ELEC / "electrostatics.cpp"][1].extend(DIPOLE_EDITS)
+# The edits that do not need the device: applied to every working copy.
+PORTABLE = {
+    ELEC / "helpme.h": HELPME_EDITS,
+    ELEC / "electrostatics.cpp": DIPOLE_EDITS,
+    Path("src/Makefile.am"): MAKEFILE_EDITS,
+}
 FILES[ELEC / "helpme.h"][1].extend(HELPME_EDITS)
 FILES[Path("src/Makefile.am")][1].extend([
     ("# Buckingham sources and headers",
@@ -49,7 +75,7 @@ def inserted(anchor, addition, side="before"):
     return anchor + addition if side == "after" else addition + anchor
 
 
-def apply(source):
+def apply(source, device=True):
     changes = {}
     for relative, (expected, edits) in FILES.items():
         path = source / relative
@@ -62,6 +88,8 @@ def apply(source):
             raise SystemExit(f"{path}: unexpected source. Use a checkout of MBX 0e01b75.")
         patched = pristine
         for edit in edits:
+            if not device and edit not in PORTABLE[relative]:
+                continue
             anchor = edit[0]
             if anchor not in patched:
                 raise SystemExit(f"{path}: missing source anchor {anchor!r}")
@@ -74,7 +102,7 @@ def apply(source):
         ("guest_pme_cuda.h", "guest_pme_cuda.h"),
         ("full-electrostatics/solver.hpp", "mbx_full_solver.hpp"),
         ("full-electrostatics/dispatch.inc", "mbx_full_dispatch.inc"),
-    ]:
+    ] if device else []:
         path = source / ELEC / name
         contents = (HERE / local).read_bytes()
         if not path.exists() or path.read_bytes() != contents:
@@ -86,4 +114,7 @@ def apply(source):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("working_source", type=Path)
-    apply(parser.parse_args().working_source)
+    parser.add_argument("--without-device-hooks", action="store_true",
+                        help="Leave out the hooks of the electrostatics on a device.")
+    arguments = parser.parse_args()
+    apply(arguments.working_source, not arguments.without_device_hooks)

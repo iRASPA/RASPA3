@@ -178,25 +178,32 @@ if(BUILD_MBX)
       GIT_TAG 0e01b75b47611d7d51f27a34b112bdc5e2090a50  # v1.4.0
       EXCLUDE_FROM_ALL)
     FetchContent_MakeAvailable(mbx)  # MBX has no CMakeLists.txt: this only fetches the sources
-    set(RASPA_MBX_SOURCE_DIR ${mbx_SOURCE_DIR})
-    if(BUILD_MBX_GPU_PME)
-      # The electrostatics of MBX on a device (src/raspakit/mbx/device: OpenCL, Metal and CUDA through the device
-      # contexts of the spatial decomposition). MBX calls it through the hooks that mbx/gpu-pme/prepare.py puts
-      # into a copy of its sources; the fetched sources stay as they are for a build without the option. (With
-      # MBX_ROOT the option selects the CUDA companion library that mbx/gpu-pme/install.sh built instead.)
-      find_package(Python3 REQUIRED COMPONENTS Interpreter)
-      set(RASPA_MBX_SOURCE_DIR ${CMAKE_BINARY_DIR}/_deps/mbx-device-src)
-      if(NOT EXISTS ${RASPA_MBX_SOURCE_DIR}/src/bblock/system.h)
-        file(COPY ${mbx_SOURCE_DIR}/src ${mbx_SOURCE_DIR}/mbx_version.h.in DESTINATION ${RASPA_MBX_SOURCE_DIR})
-      endif()
-      execute_process(
-        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/prepare.py ${RASPA_MBX_SOURCE_DIR}
-        RESULT_VARIABLE RASPA_MBX_PREPARE_RESULT)
-      if(NOT RASPA_MBX_PREPARE_RESULT EQUAL 0)
-        message(FATAL_ERROR "BUILD_MBX_GPU_PME: could not put the device hooks into the MBX sources")
-      endif()
-      set(RASPA_MBX_DEVICE_ELECTROSTATICS ON)
+    # MBX is built from a copy of the fetched sources that mbx/gpu-pme/prepare.py has put the hooks of RASPA into
+    # (the script accepts the pinned sources only; the fetched ones stay as they are). Every build has the hooks
+    # that need MBX alone: the scale of the induced dipoles, for the gradients without mutual induction, and the
+    # reciprocal dispersion that keeps its transforms. BUILD_MBX_GPU_PME adds those of the electrostatics on a
+    # device (src/raspakit/mbx/device: OpenCL, Metal and CUDA through the device contexts of the spatial
+    # decomposition). (With MBX_ROOT nothing is prepared here, and the option selects the CUDA companion library
+    # that mbx/gpu-pme/install.sh built.)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(RASPA_MBX_SOURCE_DIR ${CMAKE_BINARY_DIR}/_deps/mbx-prepared-src)
+    if(NOT EXISTS ${RASPA_MBX_SOURCE_DIR}/src/bblock/system.h)
+      file(COPY ${mbx_SOURCE_DIR}/src ${mbx_SOURCE_DIR}/mbx_version.h.in DESTINATION ${RASPA_MBX_SOURCE_DIR})
     endif()
+    set(RASPA_MBX_PREPARE_OPTIONS)
+    if(BUILD_MBX_GPU_PME)
+      set(RASPA_MBX_DEVICE_ELECTROSTATICS ON)
+    else()
+      set(RASPA_MBX_PREPARE_OPTIONS --without-device-hooks)
+    endif()
+    execute_process(
+      COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/prepare.py
+              ${RASPA_MBX_SOURCE_DIR} ${RASPA_MBX_PREPARE_OPTIONS}
+      RESULT_VARIABLE RASPA_MBX_PREPARE_RESULT)
+    if(NOT RASPA_MBX_PREPARE_RESULT EQUAL 0)
+      message(FATAL_ERROR "BUILD_MBX: could not put the hooks of RASPA into the MBX sources")
+    endif()
+    set(RASPA_MBX_DIPOLE_SCALE ON)
     set(PACKAGE_VERSION 1.4.0)
     configure_file(${RASPA_MBX_SOURCE_DIR}/mbx_version.h.in ${mbx_BINARY_DIR}/mbx_version.h @ONLY)
     # The sources of libmbx in src/Makefile.am: everything in these directories but the optional NMA potential

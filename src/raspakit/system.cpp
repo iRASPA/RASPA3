@@ -1726,6 +1726,18 @@ void System::validateMBX() const
   if (forceField.omitInterInteractions)
     throw std::runtime_error("MBX requires the interactions between the molecules: 'OmitInterInteractions' is "
                              "unsupported with MBX");
+  if (!mbxMutualInduction)
+  {
+    // (a block proposes on the energy without mutual induction and decides on the one with it; hybrid Monte Carlo
+    // follows the gradients of the sampled energy, which an installed MBX has for converged dipoles only)
+    if (mbxCBMCBlockLength.value_or(0) > 0)
+      throw std::runtime_error("'MBXCBMCBlockLength' needs the mutual induction: it is unsupported with "
+                               "'MBXMutualInduction' false");
+    if (mc_moves_probabilities.getProbability(Move::Types::HybridMC) > 0.0 &&
+        !MBXEngine::gradientsWithoutMutualInduction())
+      throw std::runtime_error("Move 'HybridMC' with 'MBXMutualInduction' false needs the MBX sources that RASPA "
+                               "prepares: it is unsupported with an installed MBX (MBX_ROOT)");
+  }
   for (std::size_t i = 0; i < std::to_underlying(Move::Types::Count); ++i)
   {
     const auto move = static_cast<Move::Types>(i);
@@ -1935,7 +1947,7 @@ MBXEngine::Configuration System::mbxConfiguration(std::span<const Atom> atoms, s
 }
 
 double System::mbxEnergy(std::size_t component, std::optional<std::size_t> replacedMolecule,
-                         std::span<const Atom> trial, std::array<double, 7>* terms) const
+                         std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly) const
 {
   // what an option of the input leaves open, the environment decides
   static const auto requested = [](const char* name) -> std::optional<bool>
@@ -1947,7 +1959,8 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
   // the old state of a move is the new state of the last accepted one: its energy is kept unless switched off
   static const bool reuseEnergiesRequested = requested("RASPA_MBX_OLD_CACHE").value_or(true);
 
-  const MBXEngine::Options options{.withoutInduction = mbxBlockSurrogate,
+  const MBXEngine::Options options{.withoutInduction =
+                                       mbxBlockSurrogate || !mbxMutualInduction || directPolarizationOnly,
                                    .hostField = mbxCacheFrameworkField.value_or(hostFieldRequested),
                                    .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
                                    .reuseEnergies = mbxReuseStateEnergy.value_or(reuseEnergiesRequested),
@@ -1957,6 +1970,13 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                  mbxConfiguration(spanOfMoleculeAtoms(), component, replacedMolecule, trial), options);
   if (terms) *terms = result;
   return MBXEngine::retainedEnergy(result) / Units::EnergyToKCalPerMol;
+}
+
+double System::mbxDirectPolarization() const
+{
+  std::array<double, 7> terms{};
+  (void)mbxEnergy(0, {}, {}, &terms, true);
+  return terms[MBXEngine::InducedElectrostatics];
 }
 
 RunningEnergy System::mbxGradients(std::span<const Atom> moleculeAtoms, std::span<AtomDynamics> moleculeDynamics,
@@ -1969,7 +1989,7 @@ RunningEnergy System::mbxGradients(std::span<const Atom> moleculeAtoms, std::spa
   std::vector<double> gradients(configuration.xyz.size());
   std::array<double, 9> virial{};
   const MBXEngine::Terms terms = mbx.energyAndGradients(mbxSettings, mbxHost(), mbxFrameworkPermanentEnergy,
-                                                        configuration, gradients, virial);
+                                                        configuration, gradients, virial, !mbxMutualInduction);
   for (std::size_t i = 0; i < moleculeDynamics.size(); ++i)
   {
     moleculeDynamics[i].gradient +=
@@ -2040,7 +2060,7 @@ std::string System::writeMBXStatistics() const
   std::print(stream, "===============================================================================\n\n");
   std::print(stream, "Energies:                 {:>12} (remembered: {:>12})\n", statistics.exactCalls,
              statistics.exactHits);
-  std::print(stream, "Energies, no induction:   {:>12} (remembered: {:>12})\n", statistics.surrogateCalls,
+  std::print(stream, "Energies, direct only:    {:>12} (remembered: {:>12})\n", statistics.surrogateCalls,
              statistics.surrogateHits);
   std::print(stream, "Energies with gradients:  {:>12}\n", statistics.gradientCalls);
   std::print(stream, "MBX systems built:        {:>12} (used again: {:>12})\n", statistics.rebuilds,
@@ -2735,8 +2755,12 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
     }
     status.frameworkEnergy = EnergyDuDlambda(0.0, 0.0);
     // (the gradients take part in the atomic-to-molecular correction of the rigid molecules below)
+    // (an installed MBX has no gradients of the energy without mutual induction: the energy is reported then, and
+    // the pressure has no part of MBX)
     status.mbxEnergy =
-        EnergyDuDlambda(mbxGradients(moleculeAtoms, pressureDynamics, &pressureInfo.second).mbxEnergy, 0.0);
+        mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction()
+            ? EnergyDuDlambda(mbxGradients(moleculeAtoms, pressureDynamics, &pressureInfo.second).mbxEnergy, 0.0)
+            : EnergyDuDlambda(mbxEnergy(), 0.0);
   }
   pressureInfo.first.sumTotal();
 
@@ -3393,13 +3417,21 @@ std::string System::writeMBXStatus() const
       "Widom-trial energy terms: {}\n"
       "Zero-loading Widom heat: {}\n"
       "Acceptance: {}\n"
-      "Pressure estimator: molecular virial of the sampled energy (MBX gradients and virial).\n"
+      "Induction: {}\n"
+      "Pressure estimator: {}\n"
       "Current retained MBX guest energy: {: .6e} [{}]\n"
       "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
       mbxSettingsFilePath, settingOverrides, mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU",
       energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
       mbxDelayedAcceptance ? "delayed (classical force field first, MBX for the moves it accepts)"
                            : "single test on the MBX energy",
+      mbxMutualInduction ? "full (the induced dipoles polarize each other; solved iteratively)"
+                         : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
+                           "the permanent charges, without mutual induction. NOT the full MBX potential",
+      mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction()
+          ? "molecular virial of the sampled energy (MBX gradients and virial)."
+                         : "NOT AVAILABLE for MBX without mutual induction: the reported pressure has no "
+                           "contribution of MBX.",
       runningEnergies.mbxEnergy * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString,
       frameworkPermanentInternal * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString);
 }
@@ -3814,6 +3846,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.writeEnergyLog;
   archive << s.computeZeroLoadingHeatOfAdsorption;
   archive << s.mbxReuseFrameworkSiteFields;
+  archive << s.mbxMutualInduction;
   archive << s.mbxBlockDuringEquilibration;
   archive << s.mbxDelayedAcceptance;
 
@@ -4059,6 +4092,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   s.mbxSettings.clear();
   s.mbxFrameworkPermanentEnergy = 0.0;
   s.mbxDelayedAcceptance = true;
+  s.mbxMutualInduction = true;
   if (versionNumber >= 3)
   {
     archive >> s.mbxSettings;
@@ -4071,6 +4105,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     archive >> s.writeEnergyLog;
     archive >> s.computeZeroLoadingHeatOfAdsorption;
     archive >> s.mbxReuseFrameworkSiteFields;
+    archive >> s.mbxMutualInduction;
     archive >> s.mbxBlockDuringEquilibration;
     archive >> s.mbxDelayedAcceptance;
   }

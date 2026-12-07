@@ -159,6 +159,13 @@ export struct System
   // their values.
   MBXSettingOverrides mbxSettingOverrides;
   bool mbxBlockSurrogate{false};  // Only active inside an unobservable trial block.
+  /// Whether the induced dipoles of MBX polarize each other (the dipole equations, solved iteratively: the
+  /// expensive part of MBX). Without it the sampled energy has the direct polarization only, -1/2 sum a E^2 for
+  /// the field E of the permanent charges, as the polarization of the classical force field: a cheaper model for
+  /// screening, and not the MBX potential.
+  bool mbxMutualInduction{true};
+  /// What the input asks for, if it does: a binary restart holds the stored model to it. Not archived.
+  std::optional<bool> mbxMutualInductionInput{};
   /// Delayed acceptance: a move is first tested on the classical force field, and the MBX energy is evaluated only
   /// for the moves that pass (the second test makes the product exact for the sampled energy). Without it every
   /// trial is tested once, on the sampled energy.
@@ -195,8 +202,13 @@ export struct System
   MBXEngine::Configuration mbxConfiguration(std::span<const Atom> atoms, std::size_t component = 0,
                                             std::optional<std::size_t> replacedMolecule = {},
                                             std::span<const Atom> trial = {}) const;
+  /// (with 'directPolarizationOnly' the energy without mutual induction, whatever the system samples)
   double mbxEnergy(std::size_t component = 0, std::optional<std::size_t> replacedMolecule = {},
-                   std::span<const Atom> trial = {}, std::array<double, 7>* terms = nullptr) const;
+                   std::span<const Atom> trial = {}, std::array<double, 7>* terms = nullptr,
+                   bool directPolarizationOnly = false) const;
+  /// The direct polarization of the configuration in kcal/mol: the induced energy of dipoles that follow the field
+  /// of the permanent charges alone. The induced energy of MBX minus this is the mutual induction.
+  [[nodiscard]] double mbxDirectPolarization() const;
   /// The MBX energy of the molecules at 'moleculeAtoms'; its gradients are added to 'moleculeDynamics' and its
   /// strain derivative to '*strainDerivative'.
   RunningEnergy mbxGradients(std::span<const Atom> moleculeAtoms, std::span<AtomDynamics> moleculeDynamics,

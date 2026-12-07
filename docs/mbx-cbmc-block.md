@@ -13,6 +13,7 @@ Set the keys in the MBX-enabled `Systems` entry of `simulation.json`. On a fresh
 | `MBXReuseFrameworkSiteFields` | With the framework cache, also reuse its potential and electric field at unchanged guest sites, including MBX virtual sites. |
 | `MBXReuseStateEnergy` | Reuse the energy of a configuration that MBX evaluated before, in bulk or in a framework. Default: on. Set `false` to get one MBX evaluation for each energy request. The key of a configuration contains the molecular species, the atom types in intramolecular order and the exact coordinates. The engine also checks the cell, the MBX settings and the framework. Full and reference energies have separate entries. Environment variable: `RASPA_MBX_OLD_CACHE=0` sets the reuse to off when no other value applies. [Reuse rules](#reusing-the-energy-of-a-known-configuration) |
 | `MBXDelayedAcceptance` | Test a move with the classical force field first and with MBX only when it passes. Default: on. The moves inside a block and the swaps recorded by TMMC are tested once. [Delayed acceptance](mbx-upstream-sync.md#delayed-acceptance) |
+| `MBXMutualInduction` | With `false`, sample the energy without mutual induction (direct polarization only, no dipole iterations): a cheaper model for screening, not the MBX potential. Blocks are not available then. Default: on. [Commands](manual/commands.md) |
 | `MBXBlockDuringEquilibration` | Apply the same fixed-length blocks during equilibration. Requires positive `MBXCBMCBlockLength`. |
 | `MBXBlockWasteRecycling` | Record optional waste-recycling estimates of mean loading and energy in production. |
 | `TrackMBXInductionFraction` | Record the signed induction fraction. Defaults to on for positive block length and off for per-move sampling. |
@@ -54,15 +55,15 @@ A recalculation of a known configuration at the start of a stage also returns th
 
 ## Acceptance rule
 
-Write the full potential as $U=U_0+E_{\mathrm{ind}}$. The reference potential $U_0$ includes the same permanent electrostatics, dispersion, short-range guest many-body and framework–guest interactions. Inner CBMC moves retain the activity, volume, particle-number and forward/reverse Rosenbluth factors. Inner moves are tested once, on $U_0$: the block itself is the delayed acceptance, and `MBXDelayedAcceptance` does not apply to them. When `UseDualCutOff` is enabled in `force_field.json`, growth and retracing use `DualCutOff` (in Å), with one correction to the full cutoff in the Rosenbluth weight.
+Write the full potential as $U=U_0+E_{\mathrm{mut}}$. The induced energy of MBX has two parts, $E_{\mathrm{ind}}=E_{\mathrm{dir}}+E_{\mathrm{mut}}$: the direct polarization $E_{\mathrm{dir}}=-\tfrac12\sum_i\alpha_i E_i^2$ of the dipoles in the field of the permanent charges, which needs no iterations, and the mutual induction $E_{\mathrm{mut}}$ of the dipoles on each other, which is the iterative and expensive part. The reference potential $U_0$ includes the direct polarization and the same permanent electrostatics, dispersion, short-range guest many-body and framework–guest interactions. Inner CBMC moves retain the activity, volume, particle-number and forward/reverse Rosenbluth factors. Inner moves are tested once, on $U_0$: the block itself is the delayed acceptance, and `MBXDelayedAcceptance` does not apply to them. When `UseDualCutOff` is enabled in `force_field.json`, growth and retracing use `DualCutOff` (in Å), with one correction to the full cutoff in the Rosenbluth weight.
 
 Each of the `m` attempts counts, including rejections, unsuccessful growth and moves for which no molecule is available. A CBMC growth or retracing procedure counts as one attempt regardless of the number of trial orientations. With state-independent move probabilities and fixed $m$, both the reference molecular kernel $K_0$ and its power $K_0^m$ are reversible at the current volume. In grand-canonical sampling the reference and full distributions use the same species activities and molecular counting factors. From starting configuration $x$ and proposed configuration $y$, the full-target Metropolis test is therefore
 
 $$
-\alpha(x,y)=\min\!\left(1,\exp\{-\beta[E_{\mathrm{ind}}(y)-E_{\mathrm{ind}}(x)]\}\right).
+\alpha(x,y)=\min\!\left(1,\exp\{-\beta[E_{\mathrm{mut}}(y)-E_{\mathrm{mut}}(x)]\}\right).
 $$
 
-The driver reads induction from the full MBX decomposition and checks the proposed reference energy plus induction against the full MBX energy. Acceptance retains $y$ and its full energy. Rejection restores $x$, including its molecule count, energies and electrostatic state. The proof assumes fixed `m`, including when a block changes the molecule count. [Gelb, nested Monte Carlo](https://doi.org/10.1063/1.1563597)
+The driver takes the mutual induction as the induced energy of the full MBX decomposition minus the direct polarization of the reference, and checks the proposed reference energy plus mutual induction against the full MBX energy. In the systems tested the mutual induction is the smaller part of the induction (about a tenth for CO₂ in Mg-MOF-74), so most blocks are accepted. `MBXMutualInduction: false` samples $U_0$ itself; blocks are not available then. Acceptance retains $y$ and its full energy. Rejection restores $x$, including its molecule count, energies and electrostatic state. The proof assumes fixed `m`, including when a block changes the molecule count. [Gelb, nested Monte Carlo](https://doi.org/10.1063/1.1563597)
 
 ### Fixed-composition bulk NPT
 
@@ -85,7 +86,8 @@ The `MBX_BLOCK` columns after the marker are:
 ```text
 block_index,inner_attempts,N_start,N_candidate,N_retained,inner_accepted_insertions,
 inner_accepted_deletions,Eind_start,Eind_candidate,log_outer_ratio,uniform,
-outer_accepted,position_hash_start,position_hash_candidate,position_hash_retained,U_retained
+outer_accepted,position_hash_start,position_hash_candidate,position_hash_retained,U_retained,
+Emut_start,Emut_candidate
 ```
 
 Indices start at zero. Energies in the trace use RASPA internal units (10 J/mol per unit). The retained position hash and molecule count match the candidate on acceptance and the initial state on rejection. `MBX_BLOCK_CLOCK` reports the cycle index, attempted moves this cycle and cumulatively, completed blocks this cycle and cumulatively, and attempts in the partial block.
