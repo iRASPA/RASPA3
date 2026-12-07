@@ -54,16 +54,18 @@ bool enabled(const char* name)
   return value && std::string_view(value) == "1";
 }
 
-// A proposal may append the replaced molecule last. Preserve species, site labels and
-// intramolecular order, while treating permutations of identical monomers as the same state.
-struct MonomerKey
+bool disabled(const char* name)
 {
-  std::string id;
-  std::vector<std::string> siteNames;
-  std::vector<double> xyz;
-  auto operator<=>(const MonomerKey&) const = default;
-};
-using Coordinates = std::vector<MonomerKey>;
+  const char* value = std::getenv(name);
+  return value && std::string_view(value) == "0";
+}
+
+// The key of a configuration holds one record for each molecule: the component, then the type and the
+// exact coordinate bits of each atom in intramolecular order. MBX receives the same data, so equal keys
+// give equal energies. A proposal may append the replaced molecule last. The records are therefore
+// sorted, which treats permutations of identical molecules as the same state.
+using MoleculeKey = std::vector<std::uint64_t>;
+using Coordinates = std::vector<MoleculeKey>;
 struct CachedEnergy
 {
   Coordinates coordinates;
@@ -72,7 +74,8 @@ struct CachedEnergy
 struct Cache
 {
   const bool hostRequested = enabled("RASPA_MBX_HOST_CACHE");
-  const bool oldRequested = enabled("RASPA_MBX_OLD_CACHE");
+  // Reuse of state energies is the default. RASPA_MBX_OLD_CACHE=0 turns it off.
+  const bool oldRequested = !disabled("RASPA_MBX_OLD_CACHE");
   const bool report = enabled("RASPA_MBX_CACHE_STATS");
   bool configured{};
   bool hostEnabled{};
@@ -80,7 +83,14 @@ struct Cache
   unsigned long long gpuPMECalls{};
   const System* system{};
   std::string settings;
+  // Properties of the settings text that MBX parsed last.
+  std::string parsedSettings;
+  bool parsed{};
+  bool builtIn{};        // No external parameter file. Such a file can change independently of the settings.
+  bool automaticGrid{};  // MBX derives the electrostatic mesh from the grid density.
   std::vector<double> box, hostCoordinates, hostCharges;
+  // MBX identifies a monomer by the component name. The key of a configuration holds the component index.
+  std::vector<std::string> species;
   double bareEnergy{};
   std::unique_ptr<MBXHost::Field> field;
   // The host potential and field depend only on the site position for this fixed host and mesh.
@@ -104,6 +114,36 @@ struct Cache
                    gpuPMECalls);
   }
 
+  // MBX reports the parsed configuration. Parse each settings text once, on an empty system.
+  void learn(const std::string& text)
+  {
+    if (parsed && parsedSettings == text) return;
+    parsed = false;
+    bblock::System probe;
+    probe.SetUpFromJson(text);
+    const auto config = probe.GetJsonConfig().at("MBX");
+    builtIn = config.at("monomers_file") == "" && config.at("nonbonded_file") == "" && config.at("connectivity_file") == "";
+    automaticGrid = config.at("grid_fftdim_elec").empty();
+    parsedSettings = text;
+    parsed = true;
+  }
+
+  // Each model keeps two entries: the current and the proposed configuration.
+  const MBXEnergyTerms* find(bool surrogate, const Coordinates& key)
+  {
+    auto& entries = energies[surrogate ? 1 : 0];
+    if (entries[1] && entries[1]->coordinates == key) std::swap(entries[0], entries[1]);
+    if (entries[0] && entries[0]->coordinates == key) return &entries[0]->terms;
+    return nullptr;
+  }
+
+  void store(bool surrogate, Coordinates key, const MBXEnergyTerms& terms)
+  {
+    auto& entries = energies[surrogate ? 1 : 0];
+    entries[1] = std::move(entries[0]);
+    entries[0] = CachedEnergy{std::move(key), terms};
+  }
+
   void synchronize(const System& nextSystem, const std::string& nextSettings, const std::vector<double>& nextBox,
                    std::span<const Atom> atoms, double nextBareEnergy, bool useHost)
   {
@@ -115,10 +155,14 @@ struct Cache
       same = hostCharges[i] == a.charge && hostCoordinates[3*i] == a.position.x &&
              hostCoordinates[3*i+1] == a.position.y && hostCoordinates[3*i+2] == a.position.z;
     }
+    same = same && species.size() == nextSystem.components.size();
+    for (std::size_t i=0; same && i<species.size(); ++i) same = species[i] == nextSystem.components[i].name;
     if (same) return;
     field.reset();
     siteFields.clear();
     energies = {};
+    species.clear();
+    for (const Component& component : nextSystem.components) species.push_back(component.name);
     system = &nextSystem;
     configured = true;
     hostEnabled = useHost;
@@ -139,26 +183,60 @@ struct Cache
 };
 thread_local Cache cache;
 
-Coordinates makeKey(bblock::System& mbx, const std::vector<double>& xyz)
+void appendMoleculeKey(Coordinates& key, std::size_t componentId, std::span<const Atom> atoms, bool& finite)
 {
-  auto ids = mbx.GetMonId();
-  const auto counts = mbx.GetSitesVector();
-  const auto siteNames = mbx.GetAtomNames();
-  Coordinates key;
-  key.reserve(ids.size());
-  std::size_t first = 0;
-  for (std::size_t i = 0; i < ids.size(); ++i)
+  MoleculeKey molecule;
+  molecule.reserve(1 + 4 * atoms.size());
+  molecule.push_back(static_cast<std::uint64_t>(componentId));
+  for (const Atom& atom : atoms)
   {
-    const std::size_t end = first + counts[i];
-    key.push_back({std::move(ids[i]), {siteNames.begin() + first, siteNames.begin() + end},
-                                      {xyz.begin() + 3 * first, xyz.begin() + 3 * end}});
-    first = end;
+    molecule.push_back(static_cast<std::uint64_t>(atom.type));
+    for (const double value : {atom.position.x, atom.position.y, atom.position.z})
+    {
+      finite = finite && isFiniteDouble(value);
+      molecule.push_back(std::bit_cast<std::uint64_t>(value));
+    }
   }
+  key.push_back(std::move(molecule));
+}
+
+// The key describes the molecules that addSystemMonomers and addMonomer give to MBX, without an MBX system.
+// No key is returned when the configuration cannot be described exactly. The evaluation then reports the error.
+std::optional<Coordinates> makeKey(const System& system, std::span<const Atom> moleculeAtoms,
+                                   std::optional<std::pair<std::size_t, std::size_t>> excludedMolecule,
+                                   std::size_t trialComponent, std::span<const Atom> trial)
+{
+  const std::vector<Component>& components = system.components;
+  if (components.size() != system.numberOfMoleculesPerComponent.size()) return std::nullopt;
+
+  Coordinates key;
+  bool finite = true;
+  std::size_t moleculeOffset{};
+  for (std::size_t componentId = 0; componentId < components.size(); ++componentId)
+  {
+    const std::size_t atomsPerMolecule = components[componentId].atoms.size();
+    const std::size_t moleculeCount = system.numberOfMoleculesPerComponent[componentId];
+    if (atomsPerMolecule == 0 && moleculeCount != 0) return std::nullopt;
+    if (moleculeOffset > moleculeAtoms.size() ||
+        (atomsPerMolecule != 0 && moleculeCount > (moleculeAtoms.size() - moleculeOffset) / atomsPerMolecule))
+      return std::nullopt;
+
+    for (std::size_t moleculeId = 0; moleculeId < moleculeCount; ++moleculeId)
+    {
+      if (excludedMolecule == std::pair{componentId, moleculeId}) continue;
+      const std::size_t base = moleculeOffset + moleculeId * atomsPerMolecule;
+      appendMoleculeKey(key, componentId, moleculeAtoms.subspan(base, atomsPerMolecule), finite);
+    }
+    moleculeOffset += atomsPerMolecule * moleculeCount;
+  }
+  if (moleculeOffset != moleculeAtoms.size()) return std::nullopt;
+  if (!trial.empty()) appendMoleculeKey(key, trialComponent, trial, finite);
+  if (!finite) return std::nullopt;
   std::sort(key.begin(), key.end());
   return key;
 }
 
-void setPeriodicCell(bblock::System& mbx, const SimulationBox& simulationBox)
+std::vector<double> periodicCell(const SimulationBox& simulationBox)
 {
   std::vector<double> box{simulationBox.cell.mm[0][0], simulationBox.cell.mm[0][1], simulationBox.cell.mm[0][2],
                           simulationBox.cell.mm[1][0], simulationBox.cell.mm[1][1], simulationBox.cell.mm[1][2],
@@ -168,7 +246,12 @@ void setPeriodicCell(bblock::System& mbx, const SimulationBox& simulationBox)
   {
     if (std::abs(value) < 1.0e-10) value = 0.0;
   }
-  mbx.SetPBC(box);
+  return box;
+}
+
+void setPeriodicCell(bblock::System& mbx, const SimulationBox& simulationBox)
+{
+  mbx.SetPBC(periodicCell(simulationBox));
 }
 
 void advanceTag(int& nextTag, std::size_t numberOfAtoms)
@@ -302,55 +385,27 @@ void addFrameworkCharges(bblock::System& mbx, const std::optional<Framework>& fr
   return terms;
 }
 
+// The caller synchronized the cache with this system when useHostField is true.
 MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system,
                                 const SimulationBox& simulationBox, const std::optional<Framework>& framework,
-                                std::span<const Atom> frameworkAtoms, int& nextTag)
+                                std::span<const Atom> frameworkAtoms, int& nextTag, bool useHostField)
 {
-  const std::string& settings = system.mbxSettings;
   const bool useBlockSurrogate = system.mbxBlockSurrogate;
-  mbx.SetUpFromJson(settings);
-  const bool useHost = system.mbxCacheFrameworkField.value_or(cache.hostRequested);
-  const bool useOld = system.mbxReuseStateEnergy.value_or(cache.oldRequested);
-  // Custom external parameter files can change independently of the main configuration.
-  bool eligible = false;
-  bool automaticGrid = false;
-  if (useOld || (useHost && !frameworkAtoms.empty()))
-  {
-    const auto config = mbx.GetJsonConfig().at("MBX");
-    eligible = config.at("monomers_file") == "" && config.at("nonbonded_file") == "" && config.at("connectivity_file") == "";
-    automaticGrid = config.at("grid_fftdim_elec").empty();
-  }
+  mbx.SetUpFromJson(system.mbxSettings);
   bool usedHost = false;
-  std::vector<double> xyz;
-  Coordinates key;
-  bool useMemo = false;
-  auto& entries = cache.energies[useBlockSurrogate ? 1 : 0];
-  if (eligible)
+  if (useHostField)
   {
-    // This installs the physical cell even for the first lookup after a restart, or after a volume change.
+    // This installs the physical cell even for the first evaluation after a restart, or after a volume change.
     setPeriodicCell(mbx, simulationBox);
     const auto box = mbx.GetBox();
-    cache.synchronize(system, settings, box, frameworkAtoms, system.mbxFrameworkPermanentEnergy, useHost);
     // SetPBC rebuilt the virtual sites (including the MB-pol M site). GetXyz returns every
     // electrostatic site in the same input order expected by the external-field setter.
-    xyz = mbx.GetXyz();
-    useMemo = useOld && std::ranges::all_of(xyz, isFiniteDouble);
-    if (useMemo)
-    {
-      key = makeKey(mbx, xyz);
-      if (entries[1] && entries[1]->coordinates == key) std::swap(entries[0], entries[1]);
-      if (entries[0] && entries[0]->coordinates == key)
-      {
-        ++(useBlockSurrogate ? cache.surrogateHits : cache.exactHits);
-        return entries[0]->terms;
-      }
-    }
+    const std::vector<double> xyz = mbx.GetXyz();
     double alpha{}, density{};
     std::size_t order{};
     mbx.GetEwaldParamsElectrostatics(alpha, density, order);
     const double cutoff = mbx.GetRealspaceCutoff();
-    if (useHost && automaticGrid && framework && !frameworkAtoms.empty() && !xyz.empty() &&
-        alpha > 0.0 && density > 0.0 && order >= 2 && MBXHost::Field::supports(box, cutoff))
+    if (!xyz.empty() && alpha > 0.0 && density > 0.0 && order >= 2 && MBXHost::Field::supports(box, cutoff))
     {
       if (!cache.field)
       {
@@ -408,11 +463,6 @@ MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system,
 #ifdef BUILD_MBX_GPU_PME
   cache.gpuPMECalls += mbx_gpu_pme_call_count() - callsBefore;
 #endif
-  if (useMemo)
-  {
-    entries[1] = std::move(entries[0]);
-    entries[0] = CachedEnergy{std::move(key), terms};
-  }
   return terms;
 }
 
@@ -427,22 +477,60 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
     throw std::out_of_range("MBX trial component is outside the system");
   if (replacedMolecule && *replacedMolecule >= numberOfMoleculesPerComponent.at(component))
     throw std::out_of_range("MBX trial molecule is outside the component");
-  bblock::System mbx;
-  int nextTag = 1;
   std::optional<std::pair<std::size_t, std::size_t>> excluded;
   if (replacedMolecule) excluded.emplace(component, *replacedMolecule);
+  const auto report = [terms](const MBXEnergyTerms& energy)
+  {
+    if (terms)
+      *terms = {energy.oneBody,
+                energy.twoBody,
+                energy.threeBody,
+                energy.fourBody,
+                energy.dispersion,
+                energy.permanentElectrostatics,
+                energy.inducedElectrostatics};
+    return energy.includedEnergy() / Units::EnergyToKCalPerMol;
+  };
+
+  const std::span<const Atom> frameworkAtoms = spanOfFrameworkAtoms();
+  const bool useBlockSurrogate = mbxBlockSurrogate;
+  const bool useHost = mbxCacheFrameworkField.value_or(cache.hostRequested);
+  const bool useOld = mbxReuseStateEnergy.value_or(cache.oldRequested);
+  // Custom external parameter files can change independently of the main configuration.
+  bool eligible = false;
+  if (useOld || (useHost && !frameworkAtoms.empty()))
+  {
+    cache.learn(mbxSettings);
+    eligible = cache.builtIn;
+  }
+  std::optional<Coordinates> key;
+  if (eligible)
+  {
+    cache.synchronize(*this, mbxSettings, periodicCell(simulationBox), frameworkAtoms, mbxFrameworkPermanentEnergy,
+                      useHost);
+    // Look for the energy of this configuration before MBX builds its system. A match costs one
+    // comparison of coordinates. The old configuration of each trial move matches.
+    if (useOld) key = makeKey(*this, spanOfMoleculeAtoms(), excluded, component, trial);
+    if (key)
+    {
+      if (const MBXEnergyTerms* known = cache.find(useBlockSurrogate, *key))
+      {
+        ++(useBlockSurrogate ? cache.surrogateHits : cache.exactHits);
+        return report(*known);
+      }
+    }
+  }
+
+  bblock::System mbx;
+  int nextTag = 1;
   addSystemMonomers(mbx, *this, components, spanOfMoleculeAtoms(), nextTag, excluded);
   if (!trial.empty()) addMonomer(mbx, components.at(component), trial, nextTag);
-  const auto energy = finishEvaluation(mbx, *this, simulationBox, framework, spanOfFrameworkAtoms(), nextTag);
-  if (terms)
-    *terms = {energy.oneBody,
-              energy.twoBody,
-              energy.threeBody,
-              energy.fourBody,
-              energy.dispersion,
-              energy.permanentElectrostatics,
-              energy.inducedElectrostatics};
-  return energy.includedEnergy() / Units::EnergyToKCalPerMol;
+  const bool useHostField =
+      eligible && useHost && cache.automaticGrid && framework.has_value() && !frameworkAtoms.empty();
+  const MBXEnergyTerms energy =
+      finishEvaluation(mbx, *this, simulationBox, framework, frameworkAtoms, nextTag, useHostField);
+  if (key) cache.store(useBlockSurrogate, std::move(*key), energy);
+  return report(energy);
 }
 
 void System::configureMBX(const std::string& path)
@@ -465,7 +553,7 @@ void System::configureMBX(const std::string& path)
   if (!input || !buffer || settings.empty()) throw std::runtime_error("Could not read MBX settings");
   if (framework && framework->hasMobileAtoms()) throw std::runtime_error("MBX requires a fixed framework");
   mbxSettingsFilePath = path;
-  mbxSettings = std::move(settings);
+  mbxSettings = mbxSettingsWithOverrides(std::move(settings));
   refreshMBXFrameworkEnergy();
 }
 

@@ -89,6 +89,30 @@ export struct System
   System() {};
 
   /**
+   * \brief MBX PME settings of one system in simulation.json.
+   *
+   * A value that is set replaces the value of the MBX settings file. The members have no default member
+   * initializers, because the constructor of System uses this type in a default argument.
+   */
+  struct MBXSettingOverrides
+  {
+    std::optional<double> ewaldAlphaElectrostatics;        // "alpha_ewald_elec", 1/angstrom
+    std::optional<double> gridDensityElectrostatics;       // "grid_density_elec", grid points per angstrom
+    std::optional<std::size_t> splineOrderElectrostatics;  // "spline_order_elec"
+    std::optional<double> ewaldAlphaDispersion;            // "alpha_ewald_disp", 1/angstrom
+    std::optional<double> gridDensityDispersion;           // "grid_density_disp", grid points per angstrom
+    std::optional<std::size_t> splineOrderDispersion;      // "spline_order_disp"
+
+    /// True when at least one value is set.
+    bool any() const noexcept
+    {
+      return ewaldAlphaElectrostatics.has_value() || gridDensityElectrostatics.has_value() ||
+             splineOrderElectrostatics.has_value() || ewaldAlphaDispersion.has_value() ||
+             gridDensityDispersion.has_value() || splineOrderDispersion.has_value();
+    }
+  };
+
+  /**
    * \brief Constructs a System object programmatically.
    *
    * Initializes a System with the provided parameters, including system ID,
@@ -116,7 +140,8 @@ export struct System
          bool computeZeroLoadingHeatOfAdsorption = false,
          std::optional<bool> mbxCacheFrameworkField = {}, std::optional<bool> mbxReuseStateEnergy = {},
          std::optional<std::size_t> mbxCBMCBlockLength = {}, std::optional<bool> mbxReuseFrameworkSiteFields = {},
-         std::optional<bool> mbxBlockDuringEquilibration = {}, bool useGPUPME = false);
+         std::optional<bool> mbxBlockDuringEquilibration = {}, bool useGPUPME = false,
+         MBXSettingOverrides mbxSettingOverrides = {});
 
   std::uint64_t versionNumber{9};
 
@@ -130,6 +155,9 @@ export struct System
   std::optional<bool> mbxReuseFrameworkSiteFields;
   std::optional<bool> mbxBlockDuringEquilibration;
   bool mbxUseGPUPME{false};  // Execution device is selected anew on restart.
+  // The MBX PME settings of the input. The binary archive does not store them, because mbxSettings contains
+  // their values.
+  MBXSettingOverrides mbxSettingOverrides;
   bool mbxBlockSurrogate{false};  // Only active inside an unobservable trial block.
   bool writeEnergyLog{false};
   bool computeZeroLoadingHeatOfAdsorption{false};
@@ -138,6 +166,11 @@ export struct System
   static bool mbxAvailable();
   bool usesMBX() const { return !mbxSettings.empty(); }
   void configureMBX(const std::string& path);
+  /// Returns the text of the MBX settings with the values of mbxSettingOverrides. Without such a value the
+  /// text stays unchanged.
+  std::string mbxSettingsWithOverrides(std::string settings) const;
+  /// Throws when a requested value differs from the value in mbxSettings. A binary restart uses this check.
+  void requireMBXSettingOverrides(const MBXSettingOverrides& requested) const;
   void validateMBX() const;
   void validateMBXComponentDefinitions() const;
   double mbxEnergy(std::size_t component = 0, std::optional<std::size_t> replacedMolecule = {},

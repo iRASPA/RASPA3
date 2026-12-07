@@ -1322,6 +1322,19 @@ nlohmann::json System::jsonSystemStatus() const
     system["pressureIsImposedInput"] = true;
     system["mbxSettingsFile"] = mbxSettingsFilePath;
     system["MBXUseGPUPME"] = mbxUseGPUPME;
+    // The MBX PME settings of simulation.json. Only the values that are set are reported.
+    if (mbxSettingOverrides.ewaldAlphaElectrostatics)
+      system["MBXEwaldAlphaElectrostatics"] = *mbxSettingOverrides.ewaldAlphaElectrostatics;
+    if (mbxSettingOverrides.gridDensityElectrostatics)
+      system["MBXGridDensityElectrostatics"] = *mbxSettingOverrides.gridDensityElectrostatics;
+    if (mbxSettingOverrides.splineOrderElectrostatics)
+      system["MBXSplineOrderElectrostatics"] = *mbxSettingOverrides.splineOrderElectrostatics;
+    if (mbxSettingOverrides.ewaldAlphaDispersion)
+      system["MBXEwaldAlphaDispersion"] = *mbxSettingOverrides.ewaldAlphaDispersion;
+    if (mbxSettingOverrides.gridDensityDispersion)
+      system["MBXGridDensityDispersion"] = *mbxSettingOverrides.gridDensityDispersion;
+    if (mbxSettingOverrides.splineOrderDispersion)
+      system["MBXSplineOrderDispersion"] = *mbxSettingOverrides.splineOrderDispersion;
     if (mbxCacheFrameworkField) system["MBXCacheFrameworkField"] = *mbxCacheFrameworkField;
     if (mbxReuseStateEnergy) system["MBXReuseStateEnergy"] = *mbxReuseStateEnergy;
     if (mbxReuseFrameworkSiteFields) system["MBXReuseFrameworkSiteFields"] = *mbxReuseFrameworkSiteFields;
