@@ -109,7 +109,7 @@ std::string refusalOf(nlohmann::json input, std::string_view suffix, const std::
     InputReader reader(temporary.path().filename().string());
     static_cast<void>(reader);
   }
-  catch (const std::runtime_error& error)
+  catch (const std::exception& error)
   {
     return error.what();
   }

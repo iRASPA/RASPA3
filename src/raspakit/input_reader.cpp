@@ -1385,8 +1385,10 @@ bool biasSetting(const SimulationInput& input, const char* key, bool fallback)
   return input.at(key).get<bool>();
 }
 
+// An automatic maximum ('ComputeBET') is placed after the system exists: the key may hold "auto" or be left out, and
+// until then the range has no upper end to hold the minimum or the initial population against.
 void configureComponentMacrostates(System& system, const SimulationInput& input, std::size_t systemIndex,
-                                   bool restartFromBinary, bool fillFromBelow = false)
+                                   bool restartFromBinary, bool fillFromBelow = false, bool automaticMaximum = false)
 {
   auto& matrix = system.tmmc;
   const auto& defaults = input.at("Systems").at(systemIndex);
@@ -1403,7 +1405,9 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
   const auto defaultMin =
       unsignedSetting(defaults, "MinMacrostate", unsignedSetting(defaults, systemMin, matrix.minMacrostate));
   const auto defaultMax =
-      unsignedSetting(defaults, "MaxMacrostate", unsignedSetting(defaults, systemMax, matrix.maxMacrostate));
+      automaticMaximum
+          ? matrix.maxMacrostate
+          : unsignedSetting(defaults, "MaxMacrostate", unsignedSetting(defaults, systemMax, matrix.maxMacrostate));
   matrix.useBias = biasSetting(defaults, "MacroStateUseBias", biasSetting(input, "UseTMMCBias", true));
   std::vector<std::size_t> ids, lower, upper;
   for (std::size_t id = 0; id < system.components.size(); ++id)
@@ -1419,8 +1423,9 @@ void configureComponentMacrostates(System& system, const SimulationInput& input,
     const auto lo = unsignedSetting(item, "MinMacrostate", defaultMin);
     const auto hi = unsignedSetting(item, "MaxMacrostate", defaultMax);
     const auto n = system.numberOfIntegerMoleculesPerComponent[id];
-    if (lo > hi || hi - lo == std::numeric_limits<std::size_t>::max() ||
-        (!restartFromBinary && ((!fillFromBelow && n < lo) || n > hi)))
+    const bool emptyRange = lo > hi || hi - lo == std::numeric_limits<std::size_t>::max();
+    const bool outsideRange = !restartFromBinary && ((!fillFromBelow && n < lo) || (!automaticMaximum && n > hi));
+    if ((!automaticMaximum && emptyRange) || outsideRange)
       throw std::invalid_argument(
           std::format("TMMC: component {} initial population {} and macrostate bounds [{}, {}] are inconsistent",
                       system.components[id].name, n, lo, hi));
@@ -4105,10 +4110,49 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           throw std::invalid_argument(std::format("[Input reader]: '{}' must be a boolean", key));
         return value.at(key).get<bool>();
       };
+      const bool useGPUPME = cacheOption("MBXUseGPUPME").value_or(false);
+      if (useGPUPME && !useMBXCalculator) throw std::invalid_argument("MBXUseGPUPME requires UseMBX");
+      // An MBX PME setting of this system replaces the value of the MBX settings file.
+      const auto positiveNumberOption = [&](const char* name) -> std::optional<double>
+      {
+        if (!value.contains(name)) return std::nullopt;
+        if (!value.at(name).is_number())
+          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a positive finite number", name));
+        const double number = value.at(name).get<double>();
+        if (!isFiniteValue(number) || !(number > 0.0))
+          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a positive finite number", name));
+        return number;
+      };
+      const auto integerOption = [&](const char* name, std::size_t minimum) -> std::optional<std::size_t>
+      {
+        if (!value.contains(name)) return std::nullopt;
+        // A negative integer and a floating-point number are not unsigned JSON integers.
+        if (!value.at(name).is_number_unsigned() || value.at(name).get<std::size_t>() < minimum)
+          throw std::invalid_argument(
+              std::format("[Input reader]: '{}' must be an integer that is not less than {}", name, minimum));
+        return value.at(name).get<std::size_t>();
+      };
+      System::MBXSettingOverrides settingOverrides;
+      settingOverrides.ewaldAlphaElectrostatics = positiveNumberOption("MBXEwaldAlphaElectrostatics");
+      settingOverrides.gridDensityElectrostatics = positiveNumberOption("MBXGridDensityElectrostatics");
+      // The PME library of MBX needs a spline order of the derivative level plus 2, or more.
+      // The gradients of the MBX electrostatics use second derivatives of the potential. A minimum spline order
+      // of 4 is thus sufficient for each electrostatics calculation of MBX.
+      settingOverrides.splineOrderElectrostatics = integerOption("MBXSplineOrderElectrostatics", 4uz);
+      settingOverrides.ewaldAlphaDispersion = positiveNumberOption("MBXEwaldAlphaDispersion");
+      settingOverrides.gridDensityDispersion = positiveNumberOption("MBXGridDensityDispersion");
+      // MBX computes the dispersion energy together with the forces, which are first derivatives.
+      // The minimum spline order is thus 3.
+      settingOverrides.splineOrderDispersion = integerOption("MBXSplineOrderDispersion", 3uz);
+      if (settingOverrides.any() && !useMBXCalculator)
+        throw std::invalid_argument("[Input reader]: the MBX PME settings of a system require UseMBX");
       const auto cacheFrameworkField = cacheOption("MBXCacheFrameworkField");
       const auto reuseStateEnergy = cacheOption("MBXReuseStateEnergy");
       const auto reuseFrameworkSiteFields = cacheOption("MBXReuseFrameworkSiteFields");
       const auto blockDuringEquilibration = cacheOption("MBXBlockDuringEquilibration");
+      const auto delayedAcceptance = cacheOption("MBXDelayedAcceptance");
+      if (delayedAcceptance.has_value() && !useMBXCalculator)
+        throw std::invalid_argument("[Input reader]: 'MBXDelayedAcceptance' requires UseMBX");
       std::optional<std::size_t> cbmcBlockLength;
       if (value.contains("MBXCBMCBlockLength"))
       {
@@ -4194,8 +4238,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 #ifndef BUILD_MBX
         throw std::runtime_error(
             "[Input reader]: 'UseMBX' is true, but this RASPA binary was built without BUILD_MBX support; "
-            "reconfigure with -DBUILD_MBX=ON and provide MBX_INCLUDE_DIR, MBX_CONFIG_INCLUDE_DIR, and "
-            "MBX_LIBRARY (or make MBX discoverable through CMAKE_PREFIX_PATH)");
+            "reconfigure with -DBUILD_MBX=ON (MBX is then fetched and built with RASPA; "
+            "-DRASPA_USE_SYSTEM_MBX=ON or MBX_ROOT select an installed MBX instead)");
 #else
         if (!value.contains("MBXSettingsFile") || !value["MBXSettingsFile"].is_string())
         {
@@ -4836,7 +4880,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                      jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities,
                      useMBXCalculator, mbxFilePath, writeEnergyLog, computeZeroLoadingHeatOfAdsorption,
                      cacheFrameworkField, reuseStateEnergy, cbmcBlockLength, reuseFrameworkSiteFields,
-                     blockDuringEquilibration);
+                     blockDuringEquilibration, useGPUPME, settingOverrides);
         }
         // refused like every other input error (an exit ended the Python interpreter that read the input)
         else if (cif.error() == CIFReader::ParseError::invalidInput)
@@ -4908,7 +4952,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
                    jsonComponents[systemId], jsonRestartFilePositions[systemId], jsonCreateNumberOfMolecules[systemId],
                    jsonNumberOfBlocks, mc_moves_probabilities, useMBXCalculator, mbxFilePath, writeEnergyLog,
                    computeZeroLoadingHeatOfAdsorption, cacheFrameworkField, reuseStateEnergy, cbmcBlockLength,
-                   reuseFrameworkSiteFields, blockDuringEquilibration);
+                   reuseFrameworkSiteFields, blockDuringEquilibration, useGPUPME, settingOverrides);
       }
       else
       {
@@ -4916,6 +4960,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             std::format("[Input reader]: system key 'Type' must have value 'Box' or 'Framework'\n"));
       }
       systems[systemId].initialVelocities = std::move(restart_velocities);
+      systems[systemId].mbxDelayedAcceptance = delayedAcceptance.value_or(true);
 
       if (useMBXCalculator &&
           simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation &&
@@ -7711,7 +7756,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
     System& system = systems.front();
     system.tmmc.doTMMC = true;
-    configureComponentMacrostates(system, parsed_data, 0, restartFromBinary, true);
+    configureComponentMacrostates(system, parsed_data, 0, restartFromBinary, true, autoMacroStateMaximum);
     system.tmmc.useTMBias = true;
     system.tmmc.useWangLandau = true;
     system.tmmc.rejectOutOfBound = true;
@@ -7976,6 +8021,13 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "ExternalField",
     "UseMBX",
     "MBXSettingsFile",
+    "MBXUseGPUPME",
+    "MBXEwaldAlphaElectrostatics",
+    "MBXGridDensityElectrostatics",
+    "MBXSplineOrderElectrostatics",
+    "MBXEwaldAlphaDispersion",
+    "MBXGridDensityDispersion",
+    "MBXSplineOrderDispersion",
     "MBXCacheFrameworkField",
     "MBXReuseStateEnergy",
     "MBXReuseFrameworkSiteFields",
@@ -7983,6 +8035,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "TrackMBXInductionFraction",
     "MBXBlockWasteRecycling",
     "MBXBlockDuringEquilibration",
+    "MBXDelayedAcceptance",
     "PrintEnergyTerms",
     "WriteEnergyLog",
     "ComputeZeroLoadingHeatOfAdsorption",

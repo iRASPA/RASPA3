@@ -138,7 +138,12 @@ class WaterBox
                                       std::nullopt, std::vector<Component>{water}, std::vector<std::vector<double3>>{},
                                       std::vector<std::size_t>{2}, 5);
     system->writeEnergyLog = false;
+    // The reuse of state energies is on by default. This fixture sets it to off.
+    // Each full-state energy of a retained state is then an independent MBX evaluation.
+    system->mbxReuseStateEnergy = false;
     system->configureMBX((workspace.path() / "mbx.json").string());
+    // These tests follow the single test on the MBX energy; engine.cpp holds those of the delayed acceptance.
+    system->mbxDelayedAcceptance = false;
     const std::array<double3, 2> centers{double3(6.5, 9.0, 9.0), double3(11.5, 9.0, 9.0)};
     for (std::size_t m = 0; m < 2; ++m)
     {

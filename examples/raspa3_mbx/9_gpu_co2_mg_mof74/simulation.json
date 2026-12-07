@@ -1,0 +1,53 @@
+{
+  "SimulationType": "MonteCarlo",
+  "NumberOfInitializationCycles": 0,
+  "PrintEvery": 10,
+  "ForceField": ".",
+  "Systems": [
+    {
+      "Type": "Framework",
+      "Name": "Mg_MOF74_pacman",
+      "NumberOfUnitCells": [
+        2,
+        2,
+        5
+      ],
+      "ExternalTemperature": 298.0,
+      "ExternalPressure": 100000.0,
+      "UseChargesFrom": "CIF_File",
+      "ChargeMethod": "Ewald",
+      "OutputPDBMovie": false,
+      "SampleMovieEvery": 1000,
+      "ComputeDensityGrid": false,
+      "WriteDensityGridEvery": 10,
+      "UseMBX": true,
+      "MBXSettingsFile": "mbx.json",
+      "RestartFileName": "start.json",
+      "PrintEnergyTerms": false,
+      "MBXCacheFrameworkField": true,
+      "MBXReuseStateEnergy": true,
+      "MBXReuseFrameworkSiteFields": true,
+      "MBXCBMCBlockLength": 20,
+      "MBXBlockWasteRecycling": true,
+      "MBXBlockDuringEquilibration": true,
+      "MBXUseGPUPME": true
+    }
+  ],
+  "Components": [
+    {
+      "Name": "co2",
+      "MoleculeDefinition": ".",
+      "FugacityCoefficient": 1.0,
+      "TranslationProbability": 1.0,
+      "RotationProbability": 1.0,
+      "ReinsertionProbability": 1.0,
+      "SwapProbability": 4.0,
+      "SwapConventionalProbability": 0.0,
+      "CreateNumberofmolecules": 0
+    }
+  ],
+  "NumberOfProductionCycles": 4,
+  "NumberOfEquilibrationCycles": 0,
+  "WriteRestartEvery": 1,
+  "RandomSeed": 2026120709
+}

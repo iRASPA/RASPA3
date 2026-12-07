@@ -266,6 +266,14 @@ void updateCenterOfMassAndQuaternionGradients(std::span<Molecule> moleculeData, 
                                               std::span<GroupState> frameworkGroupData = {});
 
 /**
+ * \brief Gradients of an energy the force field does not hold (the MBX many-body potentials).
+ *
+ * Called by 'updateGradients' with the atoms of the molecules, after the gradients of the force field: adds its
+ * gradients to the dynamics and returns its energy.
+ */
+using AdditionalGradients = std::function<RunningEnergy(std::span<const Atom>, std::span<AtomDynamics>)>;
+
+/**
  * \brief Updates gradients and computes energies due to interactions.
  *
  * \param moleculeAtomPositions Span of molecule atom positions.
@@ -293,5 +301,5 @@ RunningEnergy updateGradients(
     const std::vector<std::size_t> numberOfMoleculesPerComponent,
     const std::optional<Framework>& framework = std::nullopt,
     std::span<AtomDynamics> frameworkDynamics = {}, const CrossLinkTable* crossLinks = nullptr,
-    PolymerLinkTable* polymerLinks = nullptr);
+    PolymerLinkTable* polymerLinks = nullptr, const AdditionalGradients& additionalGradients = {});
 }  // namespace Integrators

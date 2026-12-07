@@ -1,0 +1,643 @@
+module;
+
+// MBX and the helPME it carries are C++17 library code: they are included here, in the global module fragment of
+// the one unit that calls MBX, and nothing of them reaches the module interface.
+#ifndef HAVE_FFTWD
+#define HAVE_FFTWD 1  // the double-precision FFTW transform of helPME
+#endif
+// helPME calls fftw_cleanup() between destroying the plans of its three transforms, which leaves every plan of the
+// process undefined (FFTW 3.3.11 crashes on the next one). The call goes to 'raspa_mbx_fftw_cleanup' below, here and
+// in the MBX library the root CMakeLists.txt builds.
+#define fftw_cleanup raspa_mbx_fftw_cleanup
+#include "bblock/system.h"
+#include "potential/electrostatics/helpme.h"
+#ifdef BUILD_MBX_GPU_PME
+#include "potential/electrostatics/guest_pme_cuda.h"
+#endif
+
+module mbx_engine;
+
+import std;
+import finite_double;
+
+/// An MBX system and what it was built for: it serves every configuration of the same molecules, with the host
+/// taken the same way, by receiving the new positions.
+struct MBXEngine::Slot
+{
+  enum class HostMode : std::size_t
+  {
+    None = 0,     ///< No host charges.
+    Charges = 1,  ///< The host as external point charges.
+    Field = 2     ///< The host as a potential and field at the sites.
+  };
+
+  bblock::System system{};
+  std::vector<Run> runs{};
+  HostMode hostMode{HostMode::None};
+  bool withoutInduction{false};
+  /// 'MBXEngine::environment' when the system last got the cell and the host charges.
+  std::size_t environment{std::numeric_limits<std::size_t>::max()};
+};
+
+extern "C" void raspa_mbx_fftw_cleanup(void) {}
+
+namespace
+{
+using Vec = std::array<double, 3>;
+using Slot = MBXEngine::Slot;
+
+#ifdef BUILD_MBX_GPU_PME
+// The CUDA extension is switched on for the process; an evaluation sets it and puts it back.
+struct GuestPMEScope
+{
+  explicit GuestPMEScope(bool useGPU) : previous(mbx_gpu_pme_set_enabled(useGPU)) {}
+  ~GuestPMEScope() { mbx_gpu_pme_set_enabled(previous); }
+  GuestPMEScope(const GuestPMEScope&) = delete;
+  GuestPMEScope& operator=(const GuestPMEScope&) = delete;
+  int previous;
+};
+#endif
+
+// The configurations a grand-canonical run alternates between (N-1, N and N+1 molecules), with and without
+// induction, and room for the next N.
+constexpr std::size_t maximumNumberOfSlots = 8;
+// The current configuration, the trial and the one before it.
+constexpr std::size_t maximumNumberOfMemos = 3;
+
+double dot(const Vec& a, const Vec& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+Vec cross(const Vec& a, const Vec& b)
+{
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+std::array<double, 9> cleanedCell(std::array<double, 9> cell)
+{
+  for (double& value : cell)
+  {
+    if (std::abs(value) < 1.0e-10) value = 0.0;
+  }
+  return cell;
+}
+
+std::vector<double> boxOf(const MBXEngine::Host& host) { return {host.cell.begin(), host.cell.end()}; }
+
+/// Makes 'settings' and 'host' the environment of the engine; what was remembered for another one is dropped.
+void synchronize(MBXEngine& engine, const std::string& settings, const MBXEngine::Host& host, bool gpuPME)
+{
+  // the energies of the CUDA extension and of the CPU agree to rounding, not to the bit
+  if (engine.gpuPME != gpuPME) engine.memo = {};
+  engine.gpuPME = gpuPME;
+  const std::array<double, 9> cell = cleanedCell(host.cell);
+  const bool sameSettings = engine.environment != 0 && engine.settings == settings;
+  if (sameSettings && engine.host.cell == cell && engine.host.xyz == host.xyz && engine.host.charges == host.charges)
+  {
+    return;
+  }
+  // an MBX system holds its settings and the number of its external charges; a new cell or new charge positions
+  // it receives when it is next used
+  if (!sameSettings || engine.host.charges.size() != host.charges.size()) engine.slots.clear();
+  if (!sameSettings) engine.facts = {};
+  engine.settings = settings;
+  engine.host = host;
+  engine.host.cell = cell;
+  ++engine.environment;
+  engine.hostField = {};
+  engine.siteFields.clear();
+  engine.memo = {};
+  engine.bareHost.reset();
+}
+
+void readFacts(MBXEngine& engine)
+{
+  if (engine.facts.known) return;
+  bblock::System probe;
+  probe.SetUpFromJson(engine.settings);
+  const auto config = probe.GetJsonConfig().at("MBX");
+  MBXEngine::Facts facts{};
+  // files of the user can change without the settings changing
+  facts.builtInDatabase =
+      config.at("monomers_file") == "" && config.at("nonbonded_file") == "" && config.at("connectivity_file") == "";
+  facts.automaticMesh = config.at("grid_fftdim_elec").empty();
+  probe.GetEwaldParamsElectrostatics(facts.alpha, facts.meshDensity, facts.splineOrder);
+  facts.cutOff = probe.GetRealspaceCutoff();
+  facts.known = true;
+  engine.facts = facts;
+}
+
+void setHostCharges(bblock::System& mbx, const MBXEngine::Host& host, std::size_t firstTag)
+{
+  if (host.charges.empty()) return;
+  if (firstTag + host.charges.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+  {
+    throw std::overflow_error("[MBX]: atom tags exceed the range supported by MBX");
+  }
+  std::vector<int> tags(host.charges.size());
+  std::iota(tags.begin(), tags.end(), static_cast<int>(firstTag));
+  mbx.SetExternalChargesAndPositions(host.charges, host.xyz, std::vector<std::size_t>(host.charges.size(), 1),
+                                     std::move(tags));
+}
+
+// The mesh needs an x-aligned cell that holds a sphere of twice the cut-off of the real-space sum.
+bool hostFieldSupports(const std::array<double, 9>& cell, double cutOff)
+{
+  if (cell[0] <= 0 || cell[4] <= 0 || cell[8] <= 0 || std::abs(cell[1]) > 1.e-12 || std::abs(cell[2]) > 1.e-12 ||
+      std::abs(cell[5]) > 1.e-12)
+  {
+    return false;
+  }
+  const std::array<Vec, 3> axes{Vec{cell[0], cell[1], cell[2]}, Vec{cell[3], cell[4], cell[5]},
+                                Vec{cell[6], cell[7], cell[8]}};
+  const double volume = dot(axes[0], cross(axes[1], axes[2]));
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    const Vec normal = cross(axes[(i + 1) % 3], axes[(i + 2) % 3]);
+    if (!(volume / std::sqrt(dot(normal, normal)) > 2.0 * cutOff)) return false;
+  }
+  return true;
+}
+
+/// The reciprocal-space potential of the host charges, with the particle-mesh Ewald of MBX itself.
+void buildHostField(MBXEngine& engine)
+{
+  using PME = helpme::PMEInstance<double>;
+  MBXEngine::HostField field{};
+  field.alpha = engine.facts.alpha;
+  field.splineOrder = static_cast<int>(engine.facts.splineOrder);
+  field.cutOffSquared = engine.facts.cutOff * engine.facts.cutOff;
+  for (std::size_t i = 0; i < 3; ++i) std::copy_n(engine.host.cell.begin() + 3 * i, 3, field.lattice[i].begin());
+  const double volume = dot(field.lattice[0], cross(field.lattice[1], field.lattice[2]));
+  std::array<double, 3> lengths, angles;
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    lengths[i] = std::sqrt(dot(field.lattice[i], field.lattice[i]));
+    field.dual[i] = cross(field.lattice[(i + 1) % 3], field.lattice[(i + 2) % 3]);
+    for (double& d : field.dual[i]) d /= volume;
+  }
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    const std::size_t j = (i + 1) % 3, k = (i + 2) % 3;
+    angles[i] = std::acos(std::clamp(dot(field.lattice[j], field.lattice[k]) / (lengths[j] * lengths[k]), -1.0, 1.0)) *
+                180.0 / std::acos(-1.0);
+  }
+  const double density = engine.facts.meshDensity;
+  PME pme;
+  pme.setup(1, field.alpha, field.splineOrder, static_cast<int>(density * lengths[0]),
+            static_cast<int>(density * lengths[1]), static_cast<int>(density * lengths[2]), 1.0, 1);
+  pme.setLatticeVectors(lengths[0], lengths[1], lengths[2], angles[0], angles[1], angles[2],
+                        PME::LatticeType::XAligned);
+  const std::vector<int> dimensions = pme.GetFFTDimension();
+  std::copy_n(dimensions.begin(), 3, field.dimensions.begin());
+  helpme::Matrix<double> positions(engine.host.xyz.data(), engine.host.charges.size(), 3);
+  helpme::Matrix<double> charges(engine.host.charges.data(), engine.host.charges.size(), 1);
+  pme.filterAtomsAndBuildSplineCache(0, positions);
+  auto real = pme.spreadParameters(0, charges);
+  auto reciprocal = pme.forwardTransform(real);
+  pme.convolveE(reciprocal);
+  auto potential = pme.inverseTransform(reciprocal);
+  field.mesh.assign(potential, potential + static_cast<std::size_t>(field.dimensions[0]) *
+                                               static_cast<std::size_t>(field.dimensions[1]) *
+                                               static_cast<std::size_t>(field.dimensions[2]));
+  field.built = true;
+  engine.hostField = std::move(field);
+}
+
+/// The potential and the field of the host at 'position': the mesh interpolated with the B-splines of helPME,
+/// and the real-space sum over the host charges within the cut-off.
+std::array<double, 4> sampleHostField(const MBXEngine::HostField& field, const MBXEngine::Host& host,
+                                      const Vec& position)
+{
+  const int order = field.splineOrder;
+  const std::array<int, 3>& dimensions = field.dimensions;
+  std::array<int, 3> first;
+  std::array<helpme::BSpline<double>, 3> spline;
+  for (std::size_t d = 0; d < 3; ++d)
+  {
+    // the fractional origin of helPME's makeBSplines
+    const double f = dot(position, field.dual[d]) - static_cast<double>(1.e-6f);
+    const double u = (f - std::floor(f)) * dimensions[d];
+    first[d] = static_cast<int>(u);
+    spline[d].update(static_cast<short>(first[d]), u - first[d], static_cast<short>(order), 1);
+  }
+  double phi = 0.0;
+  Vec gradient{};
+  for (int z = 0; z < order; ++z)
+  {
+    for (int y = 0; y < order; ++y)
+    {
+      for (int x = 0; x < order; ++x)
+      {
+        const int ix = (first[0] + x) % dimensions[0], iy = (first[1] + y) % dimensions[1],
+                  iz = (first[2] + z) % dimensions[2];
+        const double v = field.mesh[(static_cast<std::size_t>(iz) * static_cast<std::size_t>(dimensions[1]) +
+                                     static_cast<std::size_t>(iy)) *
+                                        static_cast<std::size_t>(dimensions[0]) +
+                                    static_cast<std::size_t>(ix)];
+        phi += v * spline[0][0][x] * spline[1][0][y] * spline[2][0][z];
+        gradient[0] += v * spline[0][1][x] * spline[1][0][y] * spline[2][0][z];
+        gradient[1] += v * spline[0][0][x] * spline[1][1][y] * spline[2][0][z];
+        gradient[2] += v * spline[0][0][x] * spline[1][0][y] * spline[2][1][z];
+      }
+    }
+  }
+  std::array<double, 4> value{phi, 0.0, 0.0, 0.0};
+  for (std::size_t i = 0; i < 3; ++i)
+  {
+    for (std::size_t d = 0; d < 3; ++d) value[i + 1] -= gradient[d] * dimensions[d] * field.dual[d][i];
+  }
+  constexpr double twoOverSqrtPi = 1.1283791670955125739;
+  for (std::size_t i = 0; i < host.charges.size(); ++i)
+  {
+    Vec r{position[0] - host.xyz[3 * i], position[1] - host.xyz[3 * i + 1], position[2] - host.xyz[3 * i + 2]};
+    const Vec shifts{std::nearbyint(dot(r, field.dual[0])), std::nearbyint(dot(r, field.dual[1])),
+                     std::nearbyint(dot(r, field.dual[2]))};
+    for (std::size_t d = 0; d < 3; ++d)
+    {
+      for (std::size_t j = 0; j < 3; ++j) r[j] -= shifts[d] * field.lattice[d][j];
+    }
+    const double r2 = dot(r, r);
+    if (r2 >= field.cutOffSquared) continue;
+    if (r2 == 0.0) throw std::domain_error("MBX host-field probe coincides with a framework charge");
+    const double distance = std::sqrt(r2), a = field.alpha * distance;
+    const double g = std::erfc(a) / distance;
+    const double coefficient = host.charges[i] * (g + twoOverSqrtPi * field.alpha * std::exp(-a * a)) / r2;
+    value[0] += host.charges[i] * g;
+    for (std::size_t d = 0; d < 3; ++d) value[d + 1] += coefficient * r[d];
+  }
+  return value;
+}
+
+/// Gives the electrostatic sites of 'mbx' (the virtual ones included) the potential and field of the host.
+void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields)
+{
+  if (!engine.hostField.built)
+  {
+    buildHostField(engine);
+    ++engine.statistics.fieldBuilds;
+  }
+  // SetPBC placed the virtual sites (the M site of MB-pol among them); GetXyz returns every electrostatic site in
+  // the order the setter of the external field expects.
+  const std::vector<double> xyz = mbx.GetXyz();
+  const auto byKey = [](const MBXEngine::SiteField& a, const MBXEngine::SiteField& b) { return a.key < b.key; };
+  std::vector<MBXEngine::SiteField> nextSites;
+  if (reuseSiteFields) nextSites.reserve(xyz.size() / 3);
+  std::vector<double> phi(xyz.size() / 3), field(xyz.size());
+  for (std::size_t i = 0; i < phi.size(); ++i)
+  {
+    const Vec position{xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]};
+    // The host potential and field depend only on the position of the site for this host and mesh: the exact
+    // bits of the coordinates are the key, whatever the order of the monomers and the fate of the trial.
+    const MBXEngine::SiteField probe{std::bit_cast<std::array<std::uint64_t, 3>>(position), {}};
+    auto previous = engine.siteFields.end();
+    if (reuseSiteFields) previous = std::lower_bound(engine.siteFields.begin(), engine.siteFields.end(), probe, byKey);
+    std::array<double, 4> values;
+    if (previous != engine.siteFields.end() && previous->key == probe.key)
+    {
+      values = previous->values;
+      ++engine.statistics.siteHits;
+    }
+    else
+    {
+      values = sampleHostField(engine.hostField, engine.host, position);
+      ++engine.statistics.siteEvaluations;
+    }
+    if (reuseSiteFields) nextSites.push_back({probe.key, values});
+    phi[i] = values[0];
+    std::copy_n(values.begin() + 1, 3, field.begin() + static_cast<std::ptrdiff_t>(3 * i));
+  }
+  mbx.SetExternalElectrostaticPotentialAndFieldInSites(std::move(phi), std::move(field));
+  // a rejected trial can supply the same positions again: the sites of the latest evaluation are kept
+  std::sort(nextSites.begin(), nextSites.end(), byKey);
+  engine.siteFields = std::move(nextSites);
+  ++engine.statistics.fieldCalls;
+}
+
+/// The MBX system for 'configuration', at its positions and in the cell of the engine: the kept one of the same
+/// molecules, or a new one in the place of the one unused the longest.
+Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, Slot::HostMode hostMode,
+              bool withoutInduction)
+{
+  std::size_t numberOfAtoms = 0;
+  for (const MBXEngine::Run& run : configuration.runs) numberOfAtoms += run.numberOfMolecules * run.siteNames.size();
+  if (3 * numberOfAtoms != configuration.xyz.size())
+  {
+    throw std::runtime_error(
+        std::format("[MBX]: {} coordinates for {} atoms", configuration.xyz.size(), numberOfAtoms));
+  }
+
+  auto slot = std::ranges::find_if(engine.slots,
+                                   [&](const Slot& candidate)
+                                   {
+                                     return candidate.hostMode == hostMode &&
+                                            candidate.withoutInduction == withoutInduction &&
+                                            candidate.runs == configuration.runs;
+                                   });
+  if (slot != engine.slots.end())
+  {
+    engine.slots.splice(engine.slots.begin(), engine.slots, slot);
+    slot->system.SetRealXyz(configuration.xyz);
+    ++engine.statistics.reuses;
+  }
+  else
+  {
+    if (engine.slots.size() >= maximumNumberOfSlots) engine.slots.pop_back();
+    slot = engine.slots.emplace(engine.slots.begin());
+    slot->runs = configuration.runs;
+    slot->hostMode = hostMode;
+    slot->withoutInduction = withoutInduction;
+    int tag = 1;
+    auto coordinates = configuration.xyz.begin();
+    for (const MBXEngine::Run& run : configuration.runs)
+    {
+      const std::ptrdiff_t size = static_cast<std::ptrdiff_t>(3 * run.siteNames.size());
+      for (std::size_t molecule = 0; molecule < run.numberOfMolecules; ++molecule)
+      {
+        slot->system.AddMonomer(std::vector<double>(coordinates, coordinates + size), run.siteNames, run.monomer, 1,
+                                tag);
+        tag += static_cast<int>(run.siteNames.size());
+        coordinates += size;
+      }
+    }
+    slot->system.SetUpFromJson(engine.settings);
+    if (withoutInduction)
+    {
+      // The permanent term does not depend on the induced dipoles. The iterative solver leaves before its first
+      // dipole-field transform at this tolerance; its trial dipoles are not used.
+      slot->system.SetDipoleMethod("iter");
+      slot->system.SetDipoleTol(1.e60);
+    }
+    ++engine.statistics.rebuilds;
+  }
+
+  if (slot->environment != engine.environment && hostMode == Slot::HostMode::Charges)
+  {
+    setHostCharges(slot->system, engine.host, numberOfAtoms + 1);
+  }
+  slot->environment = engine.environment;
+  // also places the virtual sites of the new positions
+  slot->system.SetPBC(boxOf(engine.host));
+  return *slot;
+}
+
+/// The terms of the system of 'slot'; MBX starts every term from zeroed gradients and virial, so these are added
+/// up here term by term.
+MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, std::span<double> gradients,
+                          std::array<double, 9>* virial)
+{
+  bblock::System& mbx = slot.system;
+  // a kept system answers as a new one: no dipoles of an earlier configuration enter the induction
+  mbx.ResetDipoleHistory();
+  const bool withGradients = !gradients.empty();
+  const auto term = [&](std::size_t timer, auto&& function) -> double
+  {
+    const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+    const double energy = function();
+    engine.statistics.seconds[timer] += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    if (withGradients)
+    {
+      const std::vector<double> termGradients = mbx.GetRealGrads();
+      if (termGradients.size() != gradients.size())
+      {
+        throw std::runtime_error("[MBX]: the gradients are not those of the atoms of the molecules");
+      }
+      for (std::size_t k = 0; k < gradients.size(); ++k) gradients[k] += termGradients[k];
+      if (virial)
+      {
+        const std::vector<double> termVirial = mbx.GetVirial();
+        for (std::size_t k = 0; k < 9; ++k) (*virial)[k] += termVirial[k];
+      }
+    }
+    return energy;
+  };
+
+  MBXEngine::Terms terms{};
+  // the one-body energy is reported and not sampled; of a rigid molecule it has no force to give
+  terms[MBXEngine::OneBody] = mbx.OneBodyEnergy(false);
+  terms[MBXEngine::TwoBody] = term(0, [&] { return mbx.TwoBodyEnergy(withGradients); });
+  terms[MBXEngine::ThreeBody] = term(1, [&] { return mbx.ThreeBodyEnergy(withGradients); });
+  terms[MBXEngine::FourBody] = term(2, [&] { return mbx.FourBodyEnergy(withGradients); });
+  // An MBX that tools/mbx-gpu-pme prepared has entry points for the energy alone: the reciprocal dispersion that
+  // keeps its transforms (MBX_DISPERSION_ENERGY_ONLY=1) and the electrostatics of the CUDA extension
+  // (MBX_GPU_ELECTROSTATICS=1). Both fall back to the calculation of MBX itself, which the gradients always use.
+  terms[MBXEngine::Dispersion] = term(3,
+                                      [&]
+                                      {
+#ifdef MBX_HAS_RASPA_MC_DISPERSION
+                                        if (!withGradients) return raspa_mbx_mc_dispersion(&mbx);
+#endif
+                                        return mbx.Dispersion(withGradients);
+                                      });
+  // Buckingham and Lennard-Jones are neither evaluated nor included: RASPA supplies the van der Waals energy
+  // with the framework, MBX the many-body energy of the molecules.
+  term(4,
+       [&]
+       {
+#if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_MC_ELECTROSTATICS)
+         if (!withGradients) return raspa_mbx_mc_electrostatics(&mbx);
+#endif
+         return mbx.Electrostatics(withGradients);
+       });
+  terms[MBXEngine::PermanentElectrostatics] = mbx.GetPermanentElectrostaticEnergy();
+  switch (slot.hostMode)
+  {
+    case Slot::HostMode::Field:
+      terms[MBXEngine::PermanentElectrostatics] += mbx.GetPermanentElectrostaticEnergyExternalFieldContribution();
+      break;
+    case Slot::HostMode::Charges:
+      terms[MBXEngine::PermanentElectrostatics] -= bareHostEnergy;
+      break;
+    case Slot::HostMode::None:
+      break;
+  }
+  terms[MBXEngine::InducedElectrostatics] = slot.withoutInduction ? 0.0 : mbx.GetInducedElectrostaticEnergy();
+  return terms;
+}
+
+/// The energy and virial of the host charges without any molecule.
+std::array<double, 10> evaluateBareHost(const std::string& settings, const MBXEngine::Host& host, bool withVirial)
+{
+  std::array<double, 10> result{};
+  if (host.charges.empty()) return result;
+  bblock::System bare;
+  bare.SetUpFromJson(settings);
+  setHostCharges(bare, host, 1);
+  bare.SetPBC(boxOf(host));
+  bare.Electrostatics(withVirial);
+  result[0] = bare.GetPermanentElectrostaticEnergy();
+  if (withVirial)
+  {
+    const std::vector<double> virial = bare.GetVirial();
+    std::copy_n(virial.begin(), 9, result.begin() + 1);
+  }
+  return result;
+}
+}  // namespace
+
+bool MBXEngine::available() noexcept { return true; }
+
+void MBXEngine::requireGPUPME()
+{
+#ifdef BUILD_MBX_GPU_PME
+  if (mbx_gpu_pme_hook_version() != 1) throw std::runtime_error("Incompatible MBX CUDA PME extension");
+  mbx_gpu_pme_require_device();
+#else
+  throw std::runtime_error("MBXUseGPUPME requires RASPA built with -DBUILD_MBX_GPU_PME=ON");
+#endif
+}
+
+MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host, double bareHostEnergy,
+                                   const Configuration& configuration, const Options& options)
+{
+  if (configuration.xyz.empty()) return {};
+  synchronize(*this, settings, host, options.gpuPME);
+  if (options.reuseEnergies || (options.hostField && !host.charges.empty())) readFacts(*this);
+
+  std::vector<Memo>& remembered = memo[options.withoutInduction ? 1 : 0];
+  const bool useMemo =
+      options.reuseEnergies && facts.builtInDatabase && std::ranges::all_of(configuration.xyz, isFiniteDouble);
+  if (useMemo)
+  {
+    const auto known =
+        std::ranges::find_if(remembered, [&](const Memo& entry) { return entry.configuration == configuration; });
+    if (known != remembered.end())
+    {
+      std::rotate(remembered.begin(), known, known + 1);
+      ++(options.withoutInduction ? statistics.surrogateHits : statistics.exactHits);
+      return remembered.front().terms;
+    }
+  }
+
+  const bool useField = options.hostField && !host.charges.empty() && facts.builtInDatabase && facts.automaticMesh &&
+                        facts.alpha > 0.0 && facts.meshDensity > 0.0 && facts.splineOrder >= 2 &&
+                        hostFieldSupports(this->host.cell, facts.cutOff);
+  const Slot::HostMode hostMode =
+      host.charges.empty() ? Slot::HostMode::None : (useField ? Slot::HostMode::Field : Slot::HostMode::Charges);
+  Terms terms{};
+  try
+  {
+    Slot& slot = acquire(*this, configuration, hostMode, options.withoutInduction);
+    if (useField) applyHostField(*this, slot.system, options.reuseSiteFields);
+    ++(options.withoutInduction ? statistics.surrogateCalls : statistics.exactCalls);
+#ifdef BUILD_MBX_GPU_PME
+    const GuestPMEScope device(options.gpuPME);
+    const unsigned long long callsBefore = mbx_gpu_pme_call_count();
+#endif
+    terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr);
+#ifdef BUILD_MBX_GPU_PME
+    statistics.gpuPMECalls += mbx_gpu_pme_call_count() - callsBefore;
+#endif
+  }
+  catch (...)
+  {
+    // an MBX system that threw is not used again
+    if (!slots.empty()) slots.pop_front();
+    throw;
+  }
+  if (useMemo)
+  {
+    if (remembered.size() >= maximumNumberOfMemos) remembered.pop_back();
+    remembered.insert(remembered.begin(), Memo{configuration, terms});
+  }
+  return terms;
+}
+
+MBXEngine::Terms MBXEngine::energyAndGradients(const std::string& settings, const Host& host, double bareHostEnergy,
+                                               const Configuration& configuration, std::span<double> gradients,
+                                               std::array<double, 9>& virial)
+{
+  if (gradients.size() != configuration.xyz.size())
+  {
+    throw std::invalid_argument("[MBX]: three gradients per atom are required");
+  }
+  if (configuration.xyz.empty()) return {};
+  // the memo holds energies only, and this evaluation is on the CPU: what is remembered stays as it is
+  synchronize(*this, settings, host, gpuPME);
+  if (!host.charges.empty() && !bareHost) bareHost = evaluateBareHost(this->settings, this->host, true);
+
+  const Slot::HostMode hostMode = host.charges.empty() ? Slot::HostMode::None : Slot::HostMode::Charges;
+  Terms terms{};
+  try
+  {
+    Slot& slot = acquire(*this, configuration, hostMode, false);
+    ++statistics.gradientCalls;
+    terms = evaluate(*this, slot, bareHostEnergy, gradients, &virial);
+  }
+  catch (...)
+  {
+    if (!slots.empty()) slots.pop_front();
+    throw;
+  }
+  if (bareHost)
+  {
+    for (std::size_t k = 0; k < 9; ++k) virial[k] -= (*bareHost)[k + 1];
+  }
+  return terms;
+}
+
+double MBXEngine::bareHostEnergy(const std::string& settings, const Host& host)
+{
+  Host cleaned = host;
+  cleaned.cell = cleanedCell(host.cell);
+  return evaluateBareHost(settings, cleaned, false)[0];
+}
+
+void MBXEngine::clear()
+{
+  const Statistics kept = statistics;
+  *this = MBXEngine();
+  statistics = kept;
+}
+
+MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other) noexcept
+{
+  exactCalls += other.exactCalls;
+  surrogateCalls += other.surrogateCalls;
+  exactHits += other.exactHits;
+  surrogateHits += other.surrogateHits;
+  fieldBuilds += other.fieldBuilds;
+  fieldCalls += other.fieldCalls;
+  siteEvaluations += other.siteEvaluations;
+  siteHits += other.siteHits;
+  gradientCalls += other.gradientCalls;
+  rebuilds += other.rebuilds;
+  reuses += other.reuses;
+  gpuPMECalls += other.gpuPMECalls;
+  for (std::size_t i = 0; i < seconds.size(); ++i) seconds[i] += other.seconds[i];
+  return *this;
+}
+
+MBXEngine::MBXEngine() = default;
+MBXEngine::~MBXEngine() = default;
+MBXEngine::MBXEngine(MBXEngine&& other) noexcept = default;
+MBXEngine& MBXEngine::operator=(MBXEngine&& other) noexcept = default;
+
+MBXEngine::MBXEngine(const MBXEngine& other)
+    : settings(other.settings),
+      host(other.host),
+      environment(other.environment),
+      gpuPME(other.gpuPME),
+      facts(other.facts),
+      hostField(other.hostField),
+      siteFields(other.siteFields),
+      memo(other.memo),
+      bareHost(other.bareHost),
+      statistics(other.statistics),
+      slots()
+{
+}
+
+MBXEngine& MBXEngine::operator=(const MBXEngine& other)
+{
+  if (this == &other) return *this;
+  settings = other.settings;
+  host = other.host;
+  environment = other.environment;
+  gpuPME = other.gpuPME;
+  facts = other.facts;
+  hostField = other.hostField;
+  siteFields = other.siteFields;
+  memo = other.memo;
+  bareHost = other.bareHost;
+  statistics = other.statistics;
+  slots.clear();
+  return *this;
+}

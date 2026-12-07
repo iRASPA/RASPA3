@@ -97,11 +97,12 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   // compute molecule-molecule energy contribution (and, for molecule-molecule polarization, the electric field on
   // the inserted molecule as well as the change of the field on every existing molecule)
   std::optional<RunningEnergy> interMolecule;
-  if (system.usesMBX())
-  {
-    interMolecule = RunningEnergy{};
-  }
-  else if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
+  // With MBX the classical force field proposes and MBX decides on what it accepts ('System::acceptMBX'), unless
+  // the move is tested once on the MBX energy (a swap the transition matrix records): of the classical energy
+  // between the molecules only the overlap is then used, which keeps a trial out of the short distances the
+  // polynomials of MBX were not fitted for.
+  const bool mbxSingleTest = system.mbxSingleTest(move, selectedComponent);
+  if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
   {
     electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
     interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
@@ -169,7 +170,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
                                    energyFourierDifference + tailEnergyDifference + polarizationDifference;
   std::array<double, 7> terms{};
-  if (system.usesMBX())
+  if (mbxSingleTest)
     energyDifference = timed(system, component, move, Move::Timing::MBX,
         [&]
         {
@@ -193,12 +194,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   // intramolecular pairs is not part of the generation probability (see 'System::intraCoulombScalingEnergy')
   // The exponent is added to the logarithm of the prefactor and held to the range of a double: the Boltzmann
   // factor of a strongly bound ion overflowed on its own, and a prefactor of zero times that is not a number.
-  double Pacc = MC_Moves::biasedAcceptance(
-                    preFactor,
-                    -system.beta * (energyDifference.potentialEnergy() +
-                                    (system.usesMBX() ? 0.0 : system.intraCoulombScalingEnergy(trialMolecule.second))),
-                    0.0)
-                    .physical;
+  const double intraCorrection = mbxSingleTest ? 0.0 : system.intraCoulombScalingEnergy(trialMolecule.second);
+  const double acceptanceEnergy = energyDifference.potentialEnergy() + intraCorrection;
+  double Pacc = MC_Moves::biasedAcceptance(preFactor, -system.beta * acceptanceEnergy, 0.0).physical;
   std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
   // Calculate acceptance probability and bias from the transition matrix.
@@ -213,7 +211,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
           : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
   // apply acceptance/rejection rule
-  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
+  double acceptanceProbability = Pacc;
+  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc) &&
+      system.acceptMBX(random, move, selectedComponent, std::nullopt, trialMolecule.second,
+                       *externalFieldMolecule + *frameworkMolecule, acceptanceEnergy, energyDifference,
+                       system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability))
   {
     component.mc_moves_statistics.addAccepted(move, 0);
 
@@ -244,7 +246,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
       const RunningEnergy difference = energyDifference + internalEnergyNew;
       system.writeAcceptedEnergyLog("insertion", selectedComponent, system.runningEnergies + difference,
                                     system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                    difference.potentialEnergy(), Pacc);
+                                    difference.potentialEnergy(), acceptanceProbability);
     }
     return {energyDifference + internalEnergyNew, double3(0.0, 1.0 - Pacc, Pacc)};
   };

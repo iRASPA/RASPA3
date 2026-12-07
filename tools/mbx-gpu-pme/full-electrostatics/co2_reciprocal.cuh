@@ -1,0 +1,205 @@
+#pragma once
+#include <cuda_runtime.h>
+#include <cufft.h>
+#include <cmath>
+#include <cstddef>
+#include <climits>
+#include <stdexcept>
+#include <string>
+
+// Order-six Coulomb mesh in a periodic cell.
+// MBX supplies its own reciprocal influence factors for this cell and FFT grid.
+namespace co2_reciprocal {
+constexpr int Order = 6;
+constexpr int Threads = 64;
+struct Axis {
+    int indices[Order];
+    double value[Order], gradient[Order];
+};
+struct Grid {
+    int n[3];
+    double inv[9];
+};
+inline void cuda_ok(cudaError_t error, const char* site) {
+    if (error != cudaSuccess) throw std::runtime_error(std::string(site) + ": " + cudaGetErrorString(error));
+}
+inline void fft_ok(cufftResult error, const char* site) {
+    if (error != CUFFT_SUCCESS) throw std::runtime_error(std::string(site) + ": cuFFT code " + std::to_string(int(error)));
+}
+
+__global__ void make_axes(int sites, Grid g, const double* xyz, Axis* axes) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= sites*3) return;
+    int d = k%3, dim = g.n[d];
+    const double* r = xyz + (k/3)*3;
+    double s = r[0]*g.inv[d] + r[1]*g.inv[3+d] + r[2]*g.inv[6+d] - static_cast<double>(1.e-6f);
+    s = (s - floor(s))*dim;
+    int start = int(s);
+    double f = s - start;
+    double b[Order] = {1-f,f,0.0,0.0,0.0,0.0};
+    Axis row;
+    // Recurrence and fractional origin from helPME::BSpline and makeBSplines.
+    for (int n=3; n<=Order; ++n) {
+        if (n==Order) {
+            row.gradient[0] = -b[0];
+            for (int j=1; j<Order-1; ++j) row.gradient[j] = b[j-1] - b[j];
+            row.gradient[Order-1] = b[Order-2];
+        }
+        const double den = 1.0 / (n-1);
+        b[n-1] = den*f*b[n-2];
+        for (int j=1; j<n-1; ++j)
+            b[n-j-1] = den*((f+j)*b[n-j-2]+(n-j-f)*b[n-j-1]);
+        b[0] *= den*(1-f);
+    }
+    for (int t=0;t<Order;++t) {
+        row.indices[t] = (start+t)%dim;
+        row.value[t] = b[t];
+        row.gradient[t] *= dim;
+    }
+    axes[k] = row;
+}
+__global__ void assign(Grid g, const Axis* axes, const double* charge, const double* mu, double* grid) {
+    int site = blockIdx.x;
+    const Axis* ax = axes+3*site;
+    const double q = charge ? charge[site] : 0.0;
+    double mf[3] = {};
+    if (mu) for (int d=0; d<3; ++d)
+        for (int c=0; c<3; ++c) mf[d] += mu[3*site+c] * g.inv[3*c+d];
+    const double mx=mf[0], my=mf[1], mz=mf[2];
+    if (!(q || mx || my || mz)) return;
+    for (int t=threadIdx.x;t<Order*Order*Order;t+=blockDim.x) {
+        int x=t%Order, y=(t/Order)%Order, z=t/(Order*Order);
+        double a=ax[0].value[x], b=ax[1].value[y], c=ax[2].value[z];
+        double v=q*a*b*c;
+        if (mu) v += mx*ax[0].gradient[x]*b*c + my*a*ax[1].gradient[y]*c + mz*a*b*ax[2].gradient[z];
+        int index=(ax[2].indices[z]*g.n[1]+ax[1].indices[y])*g.n[0]+ax[0].indices[x];
+        atomicAdd(grid+index, v);
+    }
+}
+__global__ void multiply(Grid g, const double* influence, cufftDoubleComplex* data, int count) {
+    int k=blockIdx.x*blockDim.x+threadIdx.x;
+    if (k>=count) return;
+    if (!k) { data[0]=make_cuDoubleComplex(0,0); return; }
+    int half=g.n[0]/2+1, x=k%half, y=(k/half)%g.n[1], z=k/(half*g.n[1]);
+    double v=influence[(y*half+x)*g.n[2]+z];
+    if (x==0 || 2*x==g.n[0]) {
+        int yy=(g.n[1]-y)%g.n[1], zz=(g.n[2]-z)%g.n[2];
+        v=0.5*v+0.5*influence[(yy*half+x)*g.n[2]+zz];
+    }
+    data[k].x*=v; data[k].y*=v;
+}
+__global__ void interpolate(Grid g,const Axis* axes,const double* grid,double* phi,double* field) {
+    int site=blockIdx.x, lane=threadIdx.x;
+    const Axis* ax=axes+3*site;
+    double v=0, ex=0, ey=0, ez=0;
+    for (int t=lane;t<Order*Order*Order;t+=Threads) {
+        int x=t%Order, y=(t/Order)%Order, z=t/(Order*Order);
+        int index=(ax[2].indices[z]*g.n[1]+ax[1].indices[y])*g.n[0]+ax[0].indices[x];
+        double u=grid[index], a=ax[0].value[x], b=ax[1].value[y], c=ax[2].value[z];
+        if (phi) v+=u*a*b*c;
+        if (field) {
+            ex-=u*ax[0].gradient[x]*b*c;
+            ey-=u*a*ax[1].gradient[y]*c;
+            ez-=u*a*b*ax[2].gradient[z];
+        }
+    }
+    __shared__ double sums[4][Threads];
+    sums[0][lane]=v; sums[1][lane]=ex; sums[2][lane]=ey; sums[3][lane]=ez;
+    __syncthreads();
+    for (int stride=Threads/2;stride;stride/=2) {
+        if (lane<stride) for(int j=0;j<4;++j) sums[j][lane]+=sums[j][lane+stride];
+        __syncthreads();
+    }
+    if (!lane) {
+        if (phi) phi[site]=sums[0][0];
+        if (field) for(int c=0;c<3;++c)
+            field[3*site+c] = g.inv[3*c]*sums[1][0] + g.inv[3*c+1]*sums[2][0] + g.inv[3*c+2]*sums[3][0];
+    }
+}
+class Operator {
+public:
+    Operator()=default;
+    Operator(const Operator&)=delete;
+    Operator& operator=(const Operator&)=delete;
+    ~Operator(){ release(); }
+    void prepare(int nsites,const double* d_xyz_aos,const double cell[9],const int mesh[3],
+                 int order,double alpha,const double* host_influence_yxz) {
+        if (order!=Order || !nsites || !host_influence_yxz)
+            throw std::invalid_argument("Full GPU electrostatics requires a six-point PME spline and native influence");
+        bool changed = !influenceReady || alpha!=kappa;
+        for (int d=0;d<3;++d) {
+            if (mesh[d]<order) throw std::invalid_argument("Invalid PME dimensions");
+            changed |= g.n[d]!=mesh[d];
+        }
+        for (int k=0;k<9;++k) changed |= lattice[k]!=cell[k];
+        // The CUDA kernels index the mesh using int, including rounded block counts.
+        if (mesh[0] > (INT_MAX - 127) / mesh[1] / mesh[2])
+            throw std::overflow_error("GPU electrostatics mesh exceeds 32-bit kernel indexing");
+        if (changed) {
+            release();
+            influenceReady = false;
+            // Cell vectors are rows. Fractional row coordinates are r_cart * inverse(cell).
+            double det=cell[0]*(cell[4]*cell[8]-cell[5]*cell[7]) -
+                       cell[1]*(cell[3]*cell[8]-cell[5]*cell[6]) +
+                       cell[2]*(cell[3]*cell[7]-cell[4]*cell[6]);
+            if (!(det>0)) throw std::invalid_argument("Invalid PME lattice determinant");
+            for(int i=0;i<3;++i) {
+                g.n[i]=mesh[i];
+                for(int j=0;j<3;++j) {
+                    int a=(j+1)%3,b=(j+2)%3,c=(i+1)%3,d=(i+2)%3;
+                    g.inv[3*i+j]=(cell[3*a+c]*cell[3*b+d]-cell[3*a+d]*cell[3*b+c])/det;
+                    lattice[3*i+j]=cell[3*i+j];
+                }
+            }
+            kappa=alpha;
+            real_count=g.n[0]*g.n[1]*g.n[2];
+            freq_count=(g.n[0]/2+1)*g.n[1]*g.n[2];
+            fft_ok(cufftPlan3d(&forward,g.n[2],g.n[1],g.n[0],CUFFT_D2Z),"CO2 PME forward plan");
+            fft_ok(cufftPlan3d(&backward,g.n[2],g.n[1],g.n[0],CUFFT_Z2D),"CO2 PME inverse plan");
+            cuda_ok(cudaMalloc(&real,real_count*sizeof(double)),"CO2 PME grid");
+            cuda_ok(cudaMalloc(&freq,freq_count*sizeof(cufftDoubleComplex)),"CO2 PME complex grid");
+            cuda_ok(cudaMalloc(&influence,freq_count*sizeof(double)),"CO2 PME influence");
+            cuda_ok(cudaMemcpy(influence,host_influence_yxz,freq_count*sizeof(double),cudaMemcpyHostToDevice),"CO2 PME native influence upload");
+            influenceReady = true;
+        }
+        if (nsites!=sites) {
+            if (axes) cuda_ok(cudaFree(axes),"release CO2 splines");
+            axes=nullptr;
+            cuda_ok(cudaMalloc(&axes,nsites*3*sizeof(Axis)),"CO2 PME spline allocation");
+            sites=nsites;
+        }
+        make_axes<<<(3*sites+127)/128,128>>>(sites,g,d_xyz_aos,axes);
+        cuda_ok(cudaGetLastError(),"CO2 PME site geometry");
+    }
+    void apply(const double* d_charge,const double* d_mu,double* d_phi,double* d_field) {
+        cuda_ok(cudaMemsetAsync(real,0,real_count*sizeof(double)),"CO2 PME zero");
+        assign<<<sites,Threads>>>(g,axes,d_charge,d_mu,real);
+        cuda_ok(cudaGetLastError(),"CO2 PME spread");
+        fft_ok(cufftExecD2Z(forward,real,freq),"CO2 PME forward FFT");
+        multiply<<<(freq_count+127)/128,128>>>(g,influence,freq,freq_count);
+        cuda_ok(cudaGetLastError(),"CO2 PME influence");
+        fft_ok(cufftExecZ2D(backward,freq,real),"CO2 PME inverse FFT");
+        interpolate<<<sites,Threads>>>(g,axes,real,d_phi,d_field);
+        cuda_ok(cudaGetLastError(),"CO2 PME interpolate");
+    }
+private:
+    void release() {
+        if(forward) cufftDestroy(forward);
+        if(backward) cufftDestroy(backward);
+        forward=backward=0;
+        if(real) cudaFree(real);
+        if(freq) cudaFree(freq);
+        if(influence) cudaFree(influence);
+        if(axes) cudaFree(axes);
+        real=nullptr; freq=nullptr; influence=nullptr; axes=nullptr; sites=0;
+    }
+    bool influenceReady = false;
+    Grid g{};
+    int sites=0,real_count=0,freq_count=0;
+    double kappa=0, lattice[9]{};
+    cufftHandle forward=0,backward=0;
+    Axis* axes=nullptr;
+    double* real=nullptr; double* influence=nullptr;
+    cufftDoubleComplex* freq=nullptr;
+};
+}  // namespace co2_reciprocal

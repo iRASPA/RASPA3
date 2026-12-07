@@ -23,6 +23,8 @@ import interactions_ewald;
 import interactions_intermolecular;
 import interactions_framework_molecule;
 import mc_moves_move_types;
+import mc_moves_cputime;
+import forcefield;
 import mc_moves_volume;
 import simulationbox;
 import double3;
@@ -70,6 +72,8 @@ struct HybridMCEngine
 HybridMCEngine* hybridMCEngine(System& system)
 {
   if (!system.hybridMCUseForceEngine || system.numberOfHybridMCSteps == 0) return nullptr;
+  // the engine knows the force field only: the MBX gradients come with the exact path
+  if (system.usesMBX()) return nullptr;
   std::string reason;
   if (!ForceEngine::supports(system, reason))
   {
@@ -410,12 +414,23 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
         trialFrameworkDynamics, &system.forceField, groupDataSpan, frameworkGroupDataSpan);
   }
 
+  // With MBX the trajectory follows the sampled energy: the terms the force field keeps, and the gradients of MBX.
+  const std::optional<ForceField> mbxRetainedForceField =
+      system.usesMBX() ? std::optional<ForceField>(system.mbxRetainedForceField()) : std::nullopt;
+  const ForceField& trajectoryForceField = mbxRetainedForceField ? *mbxRetainedForceField : system.forceField;
+  Integrators::AdditionalGradients mbxGradients{};
+  if (system.usesMBX())
+  {
+    mbxGradients = [&system, move](std::span<const Atom> atoms, std::span<AtomDynamics> dynamics)
+    { return MC_Moves::timed(system, move, Move::Timing::MBX, [&] { return system.mbxGradients(atoms, dynamics); }); };
+  }
+
   // Gradients must live on the trial copies: Velocity Verlet's first half-kick uses them.
   RunningEnergy referenceEnergy = Integrators::updateGradients(
-      moleculeData, moleculeAtomPositions, moleculeDynamics, trialFrameworkAtoms, system.forceField,
+      moleculeData, moleculeAtomPositions, moleculeDynamics, trialFrameworkAtoms, trajectoryForceField,
       system.simulationBox, system.components, system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.trialEik,
       system.fixedFrameworkStoredEik, system.interpolationGrids, system.numberOfMoleculesPerComponent, system.framework,
-      trialFrameworkDynamics, &system.crossLinks, &system.polymerLinks);
+      trialFrameworkDynamics, &system.crossLinks, &system.polymerLinks, mbxGradients);
   Integrators::updateCenterOfMassAndQuaternionGradients(moleculeData, moleculeAtomPositions, moleculeDynamics,
                                                         system.components, groupDataSpan, system.framework,
                                                         trialFrameworkDynamics, frameworkGroupDataSpan);
@@ -432,10 +447,10 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
   {
     currentEnergy = Integrators::velocityVerlet(
         moleculeData, moleculeAtomPositions, moleculeDynamics, system.components, dt, thermostat, trialFrameworkAtoms,
-        system.forceField, system.simulationBox, system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
+        trajectoryForceField, system.simulationBox, system.eik_x, system.eik_y, system.eik_z, system.eik_xy,
         system.trialEik, system.fixedFrameworkStoredEik, system.interpolationGrids,
         system.numberOfMoleculesPerComponent, system.framework, trialFrameworkDynamics, groupDataSpan,
-        frameworkGroupDataSpan, &system.crossLinks, &system.polymerLinks);
+        frameworkGroupDataSpan, &system.crossLinks, &system.polymerLinks, mbxGradients);
   }
   time_end = std::chrono::steady_clock::now();
 

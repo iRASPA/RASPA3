@@ -1,23 +1,44 @@
 module;
 
-module system;
+module mbx_engine;
 
 import std;
-import atom;
 
-bool System::mbxAvailable() { return false; }
+// The engine of a build without MBX: it holds nothing and refuses every evaluation.
+struct MBXEngine::Slot
+{
+};
 
-void System::configureMBX(const std::string&)
+bool MBXEngine::available() noexcept { return false; }
+
+void MBXEngine::requireGPUPME()
+{
+  throw std::runtime_error("MBXUseGPUPME requires RASPA built with -DBUILD_MBX_GPU_PME=ON");
+}
+
+MBXEngine::Terms MBXEngine::energy(const std::string&, const Host&, double, const Configuration&, const Options&)
 {
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }
 
-void System::refreshMBXFrameworkEnergy()
+MBXEngine::Terms MBXEngine::energyAndGradients(const std::string&, const Host&, double, const Configuration&,
+                                               std::span<double>, std::array<double, 9>&)
 {
-  throw std::runtime_error("This binary was built without MBX support");
+  throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }
 
-double System::mbxEnergy(std::size_t, std::optional<std::size_t>, std::span<const Atom>, std::array<double, 7>*) const
+double MBXEngine::bareHostEnergy(const std::string&, const Host&)
 {
-  throw std::runtime_error("This binary was built without MBX support");
+  throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }
+
+void MBXEngine::clear() {}
+
+MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics&) noexcept { return *this; }
+
+MBXEngine::MBXEngine() = default;
+MBXEngine::~MBXEngine() = default;
+MBXEngine::MBXEngine(MBXEngine&& other) noexcept = default;
+MBXEngine& MBXEngine::operator=(MBXEngine&& other) noexcept = default;
+MBXEngine::MBXEngine(const MBXEngine&) : slots() {}
+MBXEngine& MBXEngine::operator=(const MBXEngine&) { return *this; }

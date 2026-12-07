@@ -1,0 +1,200 @@
+module;
+
+export module mbx_engine;
+
+import std;
+
+/**
+ * \brief The MBX many-body potentials (https://github.com/paesanilab/MBX) behind plain data.
+ *
+ * An engine is a value: a system holds one as a member ('System::mbx') and a copy of the system has an engine of
+ * its own. It keeps what makes the next evaluation cheaper and nothing the system does not also know:
+ *  - the MBX systems of the last configurations ('slots'). Building one is a large part of the cost of a small
+ *    evaluation, so a system is kept and only receives new positions as long as its monomers, the settings and
+ *    the way the host enters stay the same; the configurations of N-1, N and N+1 molecules that a grand-canonical
+ *    run alternates between each keep their own.
+ *  - the energies of the last configurations ('memo'): the old state of the next move is the new state of the
+ *    move just accepted.
+ *  - the electrostatic potential and field of the fixed host on a mesh ('hostField'), sampled at the sites of
+ *    the molecules instead of carrying every host charge through the evaluation.
+ *
+ * All of it follows from the arguments of an evaluation, so the result never depends on what an engine holds.
+ * The MBX systems themselves are the one part that can not be a member by value of an exported type (MBX is
+ * C++17 library code that does not enter a module interface): they live in a std::list of a type that only the
+ * implementation defines, and a copied engine starts without them.
+ *
+ * Energies are in kcal/mol, lengths in Angstrom and charges in units of e, as in MBX. Without BUILD_MBX every
+ * evaluation throws.
+ */
+export struct MBXEngine
+{
+  enum Term : std::size_t
+  {
+    OneBody = 0,
+    TwoBody = 1,
+    ThreeBody = 2,
+    FourBody = 3,
+    Dispersion = 4,
+    PermanentElectrostatics = 5,
+    InducedElectrostatics = 6,
+    NumberOfTerms = 7
+  };
+  using Terms = std::array<double, NumberOfTerms>;
+
+  /// The energy RASPA takes from MBX. The one-body (deformation) energy of the rigid molecules, the Buckingham
+  /// and Lennard-Jones terms of MBX and the electrostatics of the bare host are not part of it.
+  [[nodiscard]] static double retainedEnergy(const Terms& terms) noexcept
+  {
+    return terms[TwoBody] + terms[ThreeBody] + terms[FourBody] + terms[Dispersion] + terms[PermanentElectrostatics] +
+           terms[InducedElectrostatics];
+  }
+
+  /// Molecules of one kind that follow each other in the coordinates.
+  struct Run
+  {
+    std::string monomer;                 ///< The MBX monomer id ("co2", "h2o", ...).
+    std::vector<std::string> siteNames;  ///< The names of the atoms of one molecule, in MBX order.
+    std::size_t numberOfMolecules{};
+    bool operator==(const Run&) const = default;
+  };
+
+  /// The molecules: run after run, molecule after molecule, three coordinates per atom.
+  struct Configuration
+  {
+    std::vector<Run> runs;
+    std::vector<double> xyz;
+    bool operator==(const Configuration&) const = default;
+  };
+
+  /// What surrounds the molecules: the periodic cell (the three lattice vectors one after the other) and the
+  /// point charges of the fixed framework.
+  struct Host
+  {
+    std::array<double, 9> cell{};
+    std::vector<double> xyz;
+    std::vector<double> charges;
+    bool operator==(const Host&) const = default;
+  };
+
+  struct Options
+  {
+    bool withoutInduction{false};  ///< Leave the induced dipoles out (the reference energy of a trial block).
+    bool hostField{false};         ///< Take the host from its potential and field on a mesh, when it can be.
+    bool reuseSiteFields{false};   ///< Keep the sampled host field of the sites of the last evaluation.
+    bool reuseEnergies{false};     ///< Return a remembered energy for a configuration evaluated before.
+    /// Evaluate the particle-mesh Ewald of the electrostatics of the molecules on the GPU. This needs an MBX with
+    /// the CUDA extension of tools/mbx-gpu-pme (BUILD_MBX_GPU_PME); an evaluation with gradients stays on the CPU.
+    bool gpuPME{false};
+  };
+
+  /// Counters of what the engine did; they add up over the systems of a run.
+  struct Statistics
+  {
+    std::size_t exactCalls{};      ///< Evaluations with induction that reached MBX.
+    std::size_t surrogateCalls{};  ///< Evaluations without induction that reached MBX.
+    std::size_t exactHits{};       ///< Evaluations with induction answered from 'memo'.
+    std::size_t surrogateHits{};
+    std::size_t fieldBuilds{};      ///< Host meshes made.
+    std::size_t fieldCalls{};       ///< Evaluations that took the host from its mesh.
+    std::size_t siteEvaluations{};  ///< Sites the host field was sampled at.
+    std::size_t siteHits{};         ///< Sites that had their host field from the evaluation before.
+    std::size_t gradientCalls{};    ///< Evaluations with gradients.
+    std::size_t rebuilds{};         ///< MBX systems built.
+    std::size_t reuses{};           ///< Evaluations in an MBX system that was there already.
+    std::size_t gpuPMECalls{};      ///< Particle-mesh Ewald evaluations of the CUDA extension.
+    /// Seconds in the two-, three- and four-body terms, the dispersion and the electrostatics.
+    std::array<double, 5> seconds{};
+
+    Statistics& operator+=(const Statistics& other) noexcept;
+  };
+
+  /// Whether this build can evaluate MBX.
+  [[nodiscard]] static bool available() noexcept;
+
+  /// Throws unless this build has the CUDA extension of MBX and a device to run it on.
+  static void requireGPUPME();
+
+  /// The energy terms of 'configuration' in 'host'. 'bareHostEnergy' is the electrostatic energy of the host
+  /// charges among themselves ('bareHostEnergy' below), which every evaluation with those charges contains.
+  Terms energy(const std::string& settings, const Host& host, double bareHostEnergy, const Configuration& configuration,
+               const Options& options);
+
+  /// The same with the derivatives: 'gradients' (three per atom, in the order of the coordinates) and 'virial'
+  /// (as MBX defines it; 'bblock::System::GetVirial') are added to. The host always enters as explicit charges
+  /// here, and what its charges contribute among themselves is taken out of the virial as well.
+  Terms energyAndGradients(const std::string& settings, const Host& host, double bareHostEnergy,
+                           const Configuration& configuration, std::span<double> gradients,
+                           std::array<double, 9>& virial);
+
+  /// The permanent electrostatic energy of the host charges without any molecule.
+  [[nodiscard]] double bareHostEnergy(const std::string& settings, const Host& host);
+
+  /// Forget everything but the statistics.
+  void clear();
+
+  // The settings and the host the remembered state below belongs to; anything else starts it over.
+  std::string settings{};
+  Host host{};
+  std::size_t environment{0};  ///< Counts the changes of 'settings' and 'host'.
+  bool gpuPME{false};          ///< Whether the remembered energies are those of the CUDA extension.
+
+  /// What the settings say about the electrostatics, read once per settings.
+  struct Facts
+  {
+    bool known{false};
+    bool builtInDatabase{false};  ///< No monomer, non-bonded or connectivity file of the user.
+    bool automaticMesh{false};    ///< The mesh of the electrostatics follows from the density.
+    double alpha{};
+    double meshDensity{};
+    std::size_t splineOrder{};
+    double cutOff{};
+  };
+  Facts facts{};
+
+  /// The reciprocal-space potential of the host charges on the mesh MBX itself would use.
+  struct HostField
+  {
+    bool built{false};
+    std::array<std::array<double, 3>, 3> lattice{};
+    std::array<std::array<double, 3>, 3> dual{};
+    std::array<int, 3> dimensions{};
+    std::vector<double> mesh;
+    double alpha{};
+    int splineOrder{};
+    double cutOffSquared{};
+  };
+  HostField hostField{};
+
+  /// The potential and field of the host at a site, keyed on the bits of its position.
+  struct SiteField
+  {
+    std::array<std::uint64_t, 3> key;
+    std::array<double, 4> values;
+  };
+  std::vector<SiteField> siteFields{};
+
+  struct Memo
+  {
+    Configuration configuration;
+    Terms terms;
+  };
+  /// The last configurations with (0) and without (1) induction, the latest first.
+  std::array<std::vector<Memo>, 2> memo{};
+
+  /// The energy and the virial of the host charges alone, for the evaluations with gradients.
+  std::optional<std::array<double, 10>> bareHost{};
+
+  Statistics statistics{};
+
+  /// A kept MBX system; defined by the implementation.
+  struct Slot;
+  std::list<Slot> slots;
+
+  MBXEngine();
+  ~MBXEngine();
+  /// Copies what is remembered as plain data; the MBX systems are made again when the copy first needs them.
+  MBXEngine(const MBXEngine& other);
+  MBXEngine(MBXEngine&& other) noexcept;
+  MBXEngine& operator=(const MBXEngine& other);
+  MBXEngine& operator=(MBXEngine&& other) noexcept;
+};

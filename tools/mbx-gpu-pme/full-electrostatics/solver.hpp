@@ -1,0 +1,121 @@
+// Private to the prepared MBX electrostatics.cpp translation unit.
+#pragma once
+
+#include "bblock/system.h"
+#include "guest_pme_cuda.h"
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+extern "C" bool mbx_full_water_reserve_pairs(int sites);
+extern "C" bool mbx_full_co2_reserve_pairs(int sites);
+
+// Both entry points receive current native MBX coordinates, site parameters and PME influence.
+extern "C" void mbx_full_water(int nmol, const double* xyz, const double* charge, const double* pol,
+    const double* polfac, const double* box, const int* grid, const double* influence, int order, double cutoff,
+    double alpha, double damping, double gamma34, double coulomb, double tolerance, int maxiter, int exact,
+    double* permanent, double* induced, int* iterations, double* residual);
+extern "C" void mbx_full_co2(int nmol, const double* xyz, const double* charge, const double* pol,
+    const double* polfac, const double* box, const double* inverse, const double* hostPhi, const double* hostField,
+    const int* grid, const double* influence, int order, double cutoff, double alpha, double damping, double gamma34,
+    double coulomb, double tolerance, int maxiter, int exact, double* permanent, double* external,
+    double* induced, int* iterations, double* residual);
+
+namespace mbx_full_electrostatics {
+
+inline bool requested() {
+    const char* flag = std::getenv("MBX_GPU_ELECTROSTATICS");
+    if (!flag || std::strcmp(flag, "0") == 0) return false;
+    if (std::strcmp(flag, "1") == 0) return true;
+    throw std::invalid_argument("MBX_GPU_ELECTROSTATICS must be 0 or 1");
+}
+
+class ScalarScope {
+public:
+    explicit ScalarScope(bool active) : previous(activeFlag()) { activeFlag() = active; }
+    ~ScalarScope() { activeFlag() = previous; }
+    ScalarScope(const ScalarScope&) = delete;
+    ScalarScope& operator=(const ScalarScope&) = delete;
+    static bool& activeFlag() {
+        static thread_local bool active = false;
+        return active;
+    }
+private:
+    bool previous;
+};
+
+struct Stats {
+    unsigned long long waterExact = 0, waterReference = 0, co2Exact = 0, co2Reference = 0;
+    unsigned long long iterations = 0, fallback = 0;
+    int grid[3] = {};
+    double maxResidual = 0;
+    ~Stats() {
+        const char* flag = std::getenv("RASPA_MBX_CACHE_STATS");
+        if (flag && std::strcmp(flag, "1") == 0)
+            std::fprintf(stderr, "MBX_GPU_ELEC_STATS water_exact=%llu water_reference=%llu co2_exact=%llu "
+                "co2_reference=%llu scf_iterations=%llu max_converged_residual=%.17g "
+                "grid_a=%d grid_b=%d grid_c=%d fallback=%llu\n", waterExact, waterReference, co2Exact,
+                co2Reference, iterations, maxResidual, grid[0], grid[1], grid[2], fallback);
+    }
+};
+
+// Full real-space kernels visit the nearest periodic image of each pair once.
+inline bool supportedCell(const std::vector<double>& box, const std::vector<double>& inverse,
+                          double cutoff, bool water) {
+    if (box.size() != 9 || inverse.size() != 9 || !(cutoff > 0) || !std::isfinite(cutoff)) return false;
+    // helPME constructs the native cell in its X-aligned convention.
+    for (int i : {1, 2, 5})
+        if (std::abs(box[i]) > 1.e-10) return false;
+    for (int i = 0; i < 3; ++i) {
+        if (!(box[4*i] > 0)) return false;
+        const double u = inverse[i], v = inverse[i+3], w = inverse[i+6];
+        const double norm = std::sqrt(u*u + v*v + w*w);
+        if (!(norm > 0 && 2*cutoff*norm < 1)) return false;
+    }
+    if (water)
+        for (int i : {3, 6, 7})
+            if (std::abs(box[i]) > 1.e-10) return false;
+    return true;
+}
+
+class Mesh : public helpme::PMEInstance<double> {
+public:
+    bool prepare(const std::vector<double>& abc, double alpha, double density, int order,
+                 const std::vector<int>& requested) {
+        if (abc.size() != 6 || order != 6 || (!requested.empty() && requested.size() != 3)) return false;
+        int dimensions[3];
+        for (int i = 0; i < 3; ++i) {
+            const double estimate = abc[i]*density;
+            if (!(estimate >= 1 && estimate < INT_MAX)) return false;
+            dimensions[i] = static_cast<int>(estimate);
+            if (!requested.empty() && requested[i] < order) return false;
+        }
+        // The two device FFT grids and the native influence interpolation use integer indices.
+        const int* input = requested.empty() ? dimensions : requested.data();
+        if (input[0] > (INT_MAX-127) / input[1] / input[2]) return false;
+        if (!requested.empty()) SetFFTDimension(requested);
+        setup(1, alpha, order, dimensions[0], dimensions[1], dimensions[2], 1, 0);
+        setLatticeVectors(abc[0], abc[1], abc[2], abc[3], abc[4], abc[5], LatticeType::XAligned);
+        grid = GetFFTDimension();
+        if (grid[0] < order || grid[1] < order || grid[2] < order ||
+            grid[0] > (INT_MAX-127) / grid[1] / grid[2]) return false;
+        updateInfluenceFunction();
+        return true;
+    }
+    const double* influence() const { return cachedInfluenceFunction_.data(); }
+    std::vector<int> grid;
+};
+}  // namespace mbx_full_electrostatics
+
+// Only RASPA's scalar-energy evaluation calls this entry point. General MBX calls
+// retain their native fields, dipoles, gradients and virial for downstream getters.
+extern "C" double raspa_mbx_mc_electrostatics(void* system) {
+    const bool full = mbx_gpu_pme_is_enabled() && mbx_full_electrostatics::requested();
+    mbx_full_electrostatics::ScalarScope scope(full);
+    return static_cast<bblock::System*>(system)->Electrostatics(false);
+}

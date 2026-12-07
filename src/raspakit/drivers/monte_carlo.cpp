@@ -54,6 +54,24 @@ import ewald_structure_factor;
 
 #include "mbx_grand_block.hpp"
 
+namespace
+{
+// Calls f with the reuse of stored MBX state energies set to off, then sets the previous value again.
+// A recalculation that is a check must not get the stored energy of the same state.
+template <typename F>
+auto withoutMBXStateReuse(System& system, F&& f)
+{
+  struct Restore
+  {
+    System& system;
+    std::optional<bool> previous;
+    ~Restore() { system.mbxReuseStateEnergy = previous; }
+  } restore{system, system.mbxReuseStateEnergy};
+  system.mbxReuseStateEnergy = false;
+  return f();
+}
+}  // namespace
+
 MonteCarlo::MonteCarlo() : outputToFiles(false), random(std::nullopt) {};
 
 MonteCarlo::MonteCarlo(InputReader& reader) noexcept
@@ -1369,7 +1387,9 @@ void MonteCarlo::output()
   {
     std::ostream stream(streams[system_id].rdbuf());
 
-    RunningEnergy recomputedEnergies = system.computeTotalEnergies();
+    // The drift is a check of the running energy. MBX must calculate the final state again. Thus the stored
+    // energy of this state is not used.
+    RunningEnergy recomputedEnergies = withoutMBXStateReuse(system, [&] { return system.computeTotalEnergies(); });
     RunningEnergy drift = system.runningEnergies - recomputedEnergies;
     stream << system.runningEnergies.printMCDiff(recomputedEnergies);
 
@@ -1379,6 +1399,7 @@ void MonteCarlo::output()
     std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", system.writeMCMoveStatistics());
+    std::print(stream, "{}", system.writeMBXStatistics());
 
     std::print(stream, "Production run counting of the MC moves summed over systems and components\n");
     std::print(stream, "========================================================================================================================\n\n");
@@ -1489,9 +1510,10 @@ void MonteCarlo::output()
     if (system.usesMBX())
     {
       auto& output = outputJsons[system_id]["output"];
-      output["pressureEstimator"] = "classical virial diagnostic";
+      output["pressureEstimator"] = "molecular virial of the sampled energy (MBX gradients and virial)";
       std::array<double, 7> terms{};
-      system.mbxEnergy(0, {}, {}, &terms);
+      // Report the terms of a new MBX calculation, not the stored terms.
+      withoutMBXStateReuse(system, [&] { return system.mbxEnergy(0, {}, {}, &terms); });
       output["mbxRawEnergyTerms [kcal/mol]"] = {
           {"oneBody (1B)", terms[0]},         {"twoBody (2B)", terms[1]}, {"threeBody (3B)", terms[2]},
           {"fourBody (4B)", terms[3]},        {"dispersion", terms[4]},   {"permanentElectrostatics", terms[5]},

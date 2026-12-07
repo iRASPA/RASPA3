@@ -23,7 +23,8 @@ export struct EnergyEvaluation
   /// \throws std::runtime_error if a binary restart was requested or output cannot be written.
   void run();
 
+  std::vector<System> systems{};  ///< The owned copies, in the state the evaluation left them.
+
  private:
   bool restartFromBinary{};
-  std::vector<System> systems{};
 };

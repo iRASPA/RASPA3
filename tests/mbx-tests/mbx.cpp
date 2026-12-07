@@ -152,6 +152,9 @@ TEST(mbx_static_energy, Test_2_CO2_in_MFI_2x2x2_matches_stored_reference_and_sel
 
   System system = System(forceField, std::nullopt, false, 300.0, 1e4, 1.0, {f}, components, {}, {2}, 5);
   system.configureMBX(mbxSettingsFile().path().string());
+  // The reuse of state energies is on by default. This test sets it to off.
+  // The selected-molecule call below is then an independent MBX evaluation.
+  system.mbxReuseStateEnergy = false;
   setTwoCO2MFIPositions(system.spanOfMoleculeAtoms());
   std::array<double, 7> reportedTerms{};
   const auto energy = system.computeTotalEnergies(reportedTerms);

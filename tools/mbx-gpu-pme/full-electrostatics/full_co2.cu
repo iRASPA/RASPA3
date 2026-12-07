@@ -1,0 +1,321 @@
+// Energy-only MB-nrg CO2 with supplied rigid-framework potential and field. Units follow
+// pinned MBX fields.cpp and electrostatics.cpp. Lengths in Angstrom.
+#include <cuda_runtime.h>
+#include <math_constants.h>
+#include <algorithm>
+#include <cmath>
+#include <cfloat>
+#include <climits>
+#include <stdexcept>
+#include <string>
+#include "co2_reciprocal.cuh"
+#include "device_workspace.cuh"
+
+namespace co2_full {
+constexpr int threads = 128;
+constexpr double invsqrtpi = 0.56418958354775628695;
+
+void check(cudaError_t status, const char* context) {
+    if (status != cudaSuccess)
+        throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
+}
+
+using full_electrostatics::Buffer;
+
+struct TensorPair { double3 r; double radial, iso; int source; };
+struct Steps { double r2, next_r2, pap, ep, ext, ei; };
+
+struct Work {
+    Buffer<double> xyz, charge, pol, factor, host_phi, host_field, phi, field, physical, rec_field, mu, residual, p, ap, partial;
+    Buffer<TensorPair> pairs;
+    Buffer<int> neighbor_count;
+    Buffer<Steps> steps;
+    co2_reciprocal::Operator reciprocal;
+    void reserve(int n, bool exact) {
+        phi.reserve(n); field.reserve(3*n); mu.reserve(3*n); partial.reserve((3*n+threads-1)/threads);
+        if (exact) {
+            pairs.reserve(size_t(n)*n); neighbor_count.reserve(n); physical.reserve(3*n);
+            rec_field.reserve(3*n); residual.reserve(3*n); p.reserve(3*n); ap.reserve(3*n);
+        }
+        steps.reserve(1);
+    }
+};
+
+__device__ double gamma_q34(double x, double gamma34) {
+    // Regularized upper incomplete gamma. At large x the tail is below FP64 range.
+    if (x <= 0.0) return 1.0;
+    if (x > 700.0) return 0.0;
+    const double a = 0.75;
+    const double front = exp(a*log(x) - x) / gamma34;
+    if (x < a+1.0) {
+        double term=1.0/a, sum=term;
+        for(int k=1;k<=128;++k) {
+            term *= x/(a+k);
+            sum += term;
+            if (fabs(term) <= fabs(sum)*DBL_EPSILON) break;
+        }
+        return 1.0-front*sum;
+    }
+    double b=x+1-a, d=1.0/b, c=1e300, h=d;
+    for(int k=1;k<=200;++k) {
+        const double num=k*(a-k);
+        b+=2;
+        d=num*d+b;
+        c=b+num/c;
+        if(fabs(d)<1e-300) d=1e-300;
+        if(fabs(c)<1e-300) c=1e-300;
+        d=1.0/d;
+        const double step=c*d;
+        h*=step;
+        if(fabs(step-1.0)<DBL_EPSILON) break;
+    }
+    return front*h;
+}
+struct Cell { double box[9], inv[9]; };
+
+// MBX stores the three lattice vectors consecutively. The cutoff below half
+// each face separation makes this fractional-image selection unique in range.
+__device__ double3 image(double x, double y, double z, const Cell& cell) {
+    const double* h=cell.box;
+    const double* a=cell.inv;
+    double u=a[0]*x+a[3]*y+a[6]*z;
+    double v=a[1]*x+a[4]*y+a[7]*z;
+    double w=a[2]*x+a[5]*y+a[8]*z;
+    u-=floor(u+0.5); v-=floor(v+0.5); w-=floor(w+0.5);
+    return make_double3(h[0]*u+h[3]*v+h[6]*w,h[1]*u+h[4]*v+h[7]*w,h[2]*u+h[5]*v+h[8]*w);
+}
+__device__ double warp_sum(double val) {
+    for(int k=16;k>0;k/=2) val += __shfl_down_sync(0xffffffffu,val,k);
+    return val;
+}
+__device__ double block_sum(double val, double* shared) {
+    int lane=threadIdx.x%32, w=threadIdx.x/32;
+    val=warp_sum(val);
+    if(lane==0) shared[w]=val;
+    __syncthreads();
+    val=threadIdx.x<blockDim.x/32?shared[lane]:0.;
+    if(w==0) val=warp_sum(val);
+    __syncthreads();
+    return val;
+}
+
+// One block per receiving site. Ordered tiles compact the dipole tensors on the
+// GPU so all later SCF matvecs visit the same neighboring sites in the same order.
+__global__ void real_permanent(int n, const double3* xyz, const double* q,
+                  const double* factor, Cell cell, const double* host_phi, const double3* host_field,
+                  double cutoff2, double alpha,
+                  double acc, double gamma34, bool exact, double* phi, double3* field,
+                  TensorPair* tensors, int* nrows) {
+    int i=blockIdx.x, tid=threadIdx.x;
+    const double3 ri=xyz[i];
+    double sumphi=0, x=0,y=0,z=0;
+    int used=0;
+    __shared__ int count[threads/32];
+    __shared__ double scratch[threads/32];
+    for(int tile=0;tile<n;tile+=threads) {
+        const int j=tile+tid;
+        double3 r={0,0,0};
+        double r2=0, radial=0, iso=0;
+        if(j<n && i!=j) {
+            const double3 rj=xyz[j];
+            r=image(ri.x-rj.x,ri.y-rj.y,ri.z-rj.z,cell);
+            r2=r.x*r.x+r.y*r.y+r.z*r.z;
+            // A coincident intermolecular pair has no defined native electrostatic energy.
+            // Propagate the singularity through the energy reduction.
+            if (r2 == 0.0 && i/3 != j/3) sumphi = CUDART_NAN;
+        }
+        const bool hit = r2>0 && r2<cutoff2;
+        if(hit) {
+            const double ri1=rsqrt(r2), ri2=ri1*ri1;
+            const double arg=alpha*sqrt(r2);
+            const double h=2*invsqrtpi*alpha*exp(-arg*arg);
+            const double fac=factor[i]*factor[j];
+            const double inv_a=fac>DBL_EPSILON?pow(fac,-1.0/6.0):1e50;
+            const double inv_a2=inv_a*inv_a;
+            const double arg4=fac>DBL_EPSILON?r2*r2*inv_a2*inv_a2:r2*r2*1e50;
+            const bool intra=(i/3==j/3);
+            const double v=(intra?-erf(arg):erfc(arg))*ri1;
+            const double damp=intra?0.0:exp(-acc*arg4);
+            const double base=v-damp*ri1;
+            const double s0=base+(intra?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
+            const double e=q[j]*(base+h)*ri2;
+            sumphi+=q[j]*s0;
+            x+=r.x*e; y+=r.y*e; z+=r.z*e;
+            if(exact) {
+                const double add=intra ? 0.3 : 0.055;
+                const double u=add*arg4;
+                const double ex=exp(-u);
+                const double b1=(erfc(arg)*ri1+h)*ri2;
+                const double b2=(3*b1+2*alpha*alpha*h)*ri2;
+                iso=b1-ex*ri1*ri2;
+                radial=b2-(3+4*u)*ex*ri1*ri2*ri2;
+            }
+        }
+        if(exact) {
+            const unsigned mask=__ballot_sync(0xffffffffu,hit);
+            int lane=tid%32, w=tid/32;
+            if(lane==0) count[w]=__popc(mask);
+            __syncthreads();
+            int offset=used;
+            for(int k=0;k<w;++k) offset+=count[k];
+            if(hit) {
+                offset+=__popc(mask & ((1u<<lane)-1u));
+                tensors[size_t(i)*n+offset]={r,radial,iso,j};
+            }
+            for(int k=0;k<threads/32;++k) used+=count[k];
+            __syncthreads();
+        }
+    }
+    sumphi=block_sum(sumphi,scratch); x=block_sum(x,scratch); y=block_sum(y,scratch); z=block_sum(z,scratch);
+    if(!tid) {
+        phi[i]+=sumphi-2*invsqrtpi*alpha*q[i]+host_phi[i];
+        const double3 ext=host_field[i];
+        field[i].x+=x+ext.x; field[i].y+=y+ext.y; field[i].z+=z+ext.z;
+        if(exact) nrows[i]=used;
+    }
+}
+
+__global__ void initial_mu(int dims,const double* pol,const double* ef,bool exact,double* mu) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<dims) mu[i]=(exact?1.0:0.8)*pol[i/3]*ef[i];
+}
+__global__ void scale(int dims,const double* pol,const double* v,double* physical) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<dims) physical[i]=sqrt(pol[i/3])*v[i];
+}
+__global__ void apply_field(int n, const TensorPair* pairs, const int* counts,
+                            const double3* v, const double3* recip, double self,
+                            const double* pol,const double3* original,double3* out) {
+    const int i=blockIdx.x, t=threadIdx.x;
+    double x=0,y=0,z=0;
+    for(int k=t;k<counts[i];k+=blockDim.x) {
+        const TensorPair cp=pairs[size_t(i)*n+k];
+        const double3 u=v[cp.source];
+        const double rd=cp.radial*(cp.r.x*u.x+cp.r.y*u.y+cp.r.z*u.z);
+        x+=rd*cp.r.x-cp.iso*u.x;
+        y+=rd*cp.r.y-cp.iso*u.y;
+        z+=rd*cp.r.z-cp.iso*u.z;
+    }
+    __shared__ double scratch[threads/32];
+    x=block_sum(x,scratch); y=block_sum(y,scratch); z=block_sum(z,scratch);
+    if(!t) {
+        const double sq=sqrt(pol[i]);
+        const double3 u=v[i], rec=recip[i], orig=original[i];
+        out[i]=make_double3(orig.x-sq*(x+rec.x+self*u.x),orig.y-sq*(y+rec.y+self*u.y),
+                            orig.z-sq*(z+rec.z+self*u.z));
+    }
+}
+__global__ void init_residual(int dims,const double* pol,const double* ef,const double* ap,double* r,double* p) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<dims) r[i]=p[i]=sqrt(pol[i/3])*ef[i]-ap[i];
+}
+__global__ void update_solution(int dims,Steps* s,const double* p,const double* ap,double* mu,double* r) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<dims) {
+        const double alpha=s->r2/s->pap;
+        mu[i]+=alpha*p[i];
+        r[i]-=alpha*ap[i];
+    }
+}
+__global__ void update_direction(int dims,const Steps* s,const double* r,double* p) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<dims) p[i]=r[i]+(s->next_r2/s->r2)*p[i];
+}
+__global__ void dot_partial(int n,const double* a,const double* b,double* partial) {
+    __shared__ double scratch[threads/32];
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    double val=i<n?a[i]*b[i]:0.;
+    val=block_sum(val,scratch);
+    if(!threadIdx.x) partial[blockIdx.x]=val;
+}
+__global__ void finish_dot(int n,const double* partial,double* out) {
+    __shared__ double scratch[threads/32];
+    double v=0;
+    for(int i=threadIdx.x;i<n;i+=blockDim.x) v+=partial[i];
+    v=block_sum(v,scratch);
+    if(!threadIdx.x) *out=v;
+}
+void dot(Work& w,int n,const double* a,const double* b,double* out) {
+    int blocks=(n+threads-1)/threads;
+    dot_partial<<<blocks,threads>>>(n,a,b,w.partial.p);
+    finish_dot<<<1,threads>>>(blocks,w.partial.p,out);
+}
+__global__ void finish_energy(Steps* s,double coulomb) {
+    s->ep*=0.5*coulomb;
+    s->ext*=0.5*coulomb;
+    s->ei*=-0.5*coulomb;
+}
+void matvec(Work& w,int n,double self,const double* v) {
+    scale<<<(3*n+threads-1)/threads,threads>>>(3*n,w.pol.p,v,w.physical.p);
+    w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p);
+    apply_field<<<n,threads>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,(double3*)w.rec_field.p,
+                               self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
+}
+}  // namespace co2_full
+
+extern "C" bool mbx_full_co2_reserve_pairs(int sites) {
+    return full_electrostatics::workspace<co2_full::Work>().pairs.tryReservePairs(sites);
+}
+
+extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const double* pol,
+    const double* polfac,const double* box,const double* inverse,const double* host_phi,const double* host_field,
+    const int* mesh,const double* influence,int order,double cutoff,
+    double alpha,double acc,double gamma34,double coulomb,double tolerance,int maxiter,int exact,
+    double* eperm,double* eperm_ext,double* eind,int* iterations,double* residual) {
+    using namespace co2_full;
+    if(nmol<=0 || nmol>(INT_MAX-threads)/9 || !(alpha>0) || !(cutoff>0) || !(acc>0) ||
+       !(tolerance>0) || maxiter<=0 || !box || !inverse || !host_phi || !host_field)
+        throw std::invalid_argument("invalid CO2 electrostatic parameters or missing framework fields");
+    Cell cell;
+    std::copy_n(box,9,cell.box);
+    std::copy_n(inverse,9,cell.inv);
+    for(int k=0;k<3;++k) {
+        const double inverse_height=std::sqrt(inverse[k]*inverse[k]+inverse[k+3]*inverse[k+3]+inverse[k+6]*inverse[k+6]);
+        if(!(inverse_height>0 && 2*cutoff*inverse_height<1))
+            throw std::invalid_argument("CO2 real-space cutoff reaches half a cell face separation");
+    }
+    const int n=3*nmol, dims=3*n, blocks=(dims+threads-1)/threads;
+    Work& w = full_electrostatics::workspace<Work>();
+    w.reserve(n,exact!=0);
+    w.xyz.upload(xyz,dims); w.charge.upload(q,n);
+    w.pol.upload(pol,n); w.factor.upload(polfac,n);
+    w.host_phi.upload(host_phi,n); w.host_field.upload(host_field,dims);
+    w.reciprocal.prepare(n,w.xyz.p,box,mesh,order,alpha,influence);
+    w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
+    real_permanent<<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
+        cell,w.host_phi.p,(const double3*)w.host_field.p,cutoff*cutoff,alpha,acc,gamma34,
+        exact!=0,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p);
+    initial_mu<<<blocks,threads>>>(dims,w.pol.p,w.field.p,exact!=0,w.mu.p);
+    Steps* s=w.steps.p;
+    *iterations=0; *residual=0;
+    if(exact) {
+        const double self=(4.0/3.0)*alpha*alpha*alpha*invsqrtpi;
+        matvec(w,n,self,w.mu.p);
+        init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p);
+        dot(w,dims,w.residual.p,w.residual.p,&s->r2);
+        check(cudaMemcpy(residual,&s->r2,sizeof(double),cudaMemcpyDeviceToHost),"initial SCF residual");
+        while(*residual>=tolerance && *iterations<maxiter+1) {
+            matvec(w,n,self,w.p.p);
+            dot(w,dims,w.p.p,w.ap.p,&s->pap);
+            update_solution<<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
+            dot(w,dims,w.residual.p,w.residual.p,&s->next_r2);
+            check(cudaMemcpy(residual,&s->next_r2,sizeof(double),cudaMemcpyDeviceToHost),"SCF convergence readback");
+            ++*iterations;
+            if (*residual<tolerance) break;
+            update_direction<<<blocks,threads>>>(dims,s,w.residual.p,w.p.p);
+            check(cudaMemcpy(&s->r2,&s->next_r2,sizeof(double),cudaMemcpyDeviceToDevice),"SCF residual update");
+        }
+        if(!std::isfinite(*residual) || !(*residual<tolerance))
+            throw std::runtime_error("full-CO2 GPU SCF failed to converge");
+        scale<<<blocks,threads>>>(dims,w.pol.p,w.mu.p,w.physical.p);
+    }
+    dot(w,n,w.charge.p,w.phi.p,&s->ep);
+    dot(w,n,w.charge.p,w.host_phi.p,&s->ext);
+    dot(w,dims,exact?w.physical.p:w.mu.p,w.field.p,&s->ei);
+    finish_energy<<<1,1>>>(s,coulomb);
+    double result[3];
+    check(cudaMemcpy(result,&s->ep,sizeof(result),cudaMemcpyDeviceToHost),"CO2 electrostatic energies");
+    *eperm=result[0]; *eperm_ext=result[1]; *eind=result[2];
+    if(!std::isfinite(*eperm) || !std::isfinite(*eperm_ext) || !std::isfinite(*eind))
+        throw std::runtime_error("nonfinite MBX CUDA CO2 energy");
+}

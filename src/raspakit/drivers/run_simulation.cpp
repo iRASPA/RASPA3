@@ -4,6 +4,7 @@ module run_simulation;
 
 import std;
 import system;
+import mbx_engine;
 import energy_evaluation;
 
 import archive;
@@ -43,6 +44,8 @@ void runSimulation(InputReader& inputReader)
     std::optional<std::size_t> blockLength;
     std::optional<bool> reuseSites;
     std::optional<bool> blockDuringEquilibration;
+    bool useGPUPME;
+    System::MBXSettingOverrides settingOverrides;
   };
   std::vector<InputAcceleration> acceleration;
   if (inputReader.restartFromBinary)
@@ -51,7 +54,8 @@ void runSimulation(InputReader& inputReader)
     {
       inputUsesMBX.push_back(system.usesMBX());
       acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
-                              system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration});
+                              system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration,
+                              system.mbxUseGPUPME, system.mbxSettingOverrides});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -64,6 +68,14 @@ void runSimulation(InputReader& inputReader)
       if (i < acceleration.size())
       {
         const auto& options = acceleration[i];
+        system.mbxUseGPUPME = options.useGPUPME;
+        if (system.usesMBX())
+        {
+          // The binary restart contains the MBX settings of the first run. A different PME setting changes the
+          // energy function, thus a requested value must agree with the stored value.
+          system.requireMBXSettingOverrides(options.settingOverrides);
+          system.mbxSettingOverrides = options.settingOverrides;
+        }
         if (options.cacheHost) system.mbxCacheFrameworkField = options.cacheHost;
         if (options.reuseEnergy) system.mbxReuseStateEnergy = options.reuseEnergy;
         if (options.blockLength) system.mbxCBMCBlockLength = options.blockLength;
@@ -77,11 +89,29 @@ void runSimulation(InputReader& inputReader)
     }
   };
 
+  // One record of what the MBX engines of the systems did, for the scripts that count the evaluations.
+  auto reportMBXStatistics = [](const std::vector<System>& systems)
+  {
+    const char* requested = std::getenv("RASPA_MBX_CACHE_STATS");
+    if (!requested || std::string_view(requested) != "1") return;
+    MBXEngine::Statistics total{};
+    for (const System& system : systems) total += system.mbx.statistics;
+    std::println(std::cerr,
+                 "MBX_CACHE_STATS exact_calls={} surrogate_calls={} exact_hits={} surrogate_hits={} host_builds={} "
+                 "host_calls={} site_evaluations={} site_hits={} gpu_pme_calls={}",
+                 total.exactCalls, total.surrogateCalls, total.exactHits, total.surrogateHits, total.fieldBuilds,
+                 total.fieldCalls, total.siteEvaluations, total.siteHits, total.gpuPMECalls);
+  };
+
   switch (inputReader.simulationType)
   {
     case InputReader::SimulationType::EnergyEvaluation:
-      EnergyEvaluation(inputReader).run();
+    {
+      EnergyEvaluation evaluation(inputReader);
+      evaluation.run();
+      reportMBXStatistics(evaluation.systems);
       break;
+    }
     case InputReader::SimulationType::MonteCarlo:
     {
       MonteCarlo mc(inputReader);
@@ -104,6 +134,7 @@ void runSimulation(InputReader& inputReader)
       }
 
       mc.run();
+      reportMBXStatistics(mc.systems);
       break;
     }
     case InputReader::SimulationType::MonteCarloTransitionMatrix:
@@ -119,6 +150,7 @@ void runSimulation(InputReader& inputReader)
         mc.createInterpolationGrids();
       }
       mc.run();
+      reportMBXStatistics(mc.systems);
       break;
     }
     case InputReader::SimulationType::MolecularDynamics:

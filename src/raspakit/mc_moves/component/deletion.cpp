@@ -81,7 +81,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     // Compute molecule-molecule energy contribution (and, for molecule-molecule polarization, the electric field
     // on the deleted molecule as well as the change of the field on every remaining molecule)
     std::optional<RunningEnergy> interMolecule;
-    if (system.usesMBX())
+    // With MBX the classical force field proposes and MBX decides on what it accepts ('System::acceptMBX'), unless
+    // the move is tested once on the MBX energy (a swap the transition matrix records): the classical energy
+    // between the molecules is then not needed.
+    const bool mbxSingleTest = system.mbxSingleTest(move, selectedComponent);
+    if (mbxSingleTest)
     {
       interMolecule = RunningEnergy{};
     }
@@ -153,7 +157,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
                                      energyFourierDifference + tailEnergyDifference + polarizationDifference;
     std::array<double, 7> terms{};
-    if (system.usesMBX())
+    if (mbxSingleTest)
       energyDifference = timed(system, component, move, Move::Timing::MBX,
           [&]
           {
@@ -183,8 +187,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
     // 'System::intraCoulombScalingEnergy')
     // The exponent is added to the logarithm of the prefactor and held to the range of a double: the Boltzmann
     // factor of a strongly bound ion underflowed to zero before the prefactor could bring it back.
-    const double intraCorrection = system.usesMBX() ? 0.0 : system.intraCoulombScalingEnergy(molecule);
-    const double logPhysical = logPreFactor - system.beta * (energyDifference.potentialEnergy() - intraCorrection);
+    const double intraCorrection = mbxSingleTest ? 0.0 : system.intraCoulombScalingEnergy(molecule);
+    const double acceptanceEnergy = energyDifference.potentialEnergy() - intraCorrection;
+    const double logPhysical = logPreFactor - system.beta * acceptanceEnergy;
     const double Pacc = MC_Moves::biasedAcceptance(logPhysical, 0.0).physical;
     std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
@@ -200,7 +205,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
           : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
     // Apply acceptance/rejection rule
-    if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
+    double acceptanceProbability = Pacc;
+    if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc) &&
+        system.acceptMBX(random, move, selectedComponent, selectedMolecule, {}, *externalFieldMolecule + *frameworkMolecule,
+                         acceptanceEnergy, energyDifference, system.writeEnergyLog ? &terms : nullptr,
+                         &acceptanceProbability))
     {
       // Move accepted; update acceptance statistics
       component.mc_moves_statistics.addAccepted(move, 1);
@@ -226,7 +235,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMove(RandomNu
         const RunningEnergy difference = energyDifference - internalEnergyOld;
         system.writeAcceptedEnergyLog("deletion", selectedComponent, system.runningEnergies + difference,
                                       system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                      difference.potentialEnergy(), Pacc);
+                                      difference.potentialEnergy(), acceptanceProbability);
       }
       return {-(energyDifference - internalEnergyOld), double3(Pacc, 1.0 - Pacc, 0.0)};
     };

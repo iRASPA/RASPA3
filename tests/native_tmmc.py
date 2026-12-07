@@ -72,7 +72,9 @@ def get_deck(work, source, modern, kind):
     one_axis = kind in ("legacy", "cation")
     # z_i = V f_i / (k_B T). Set z_A=1/2, z_B=7/2 by choosing total z=4.
     temperature, length = 300.0, 24.0
-    pressure = 4 * 1.380650324e-23 * temperature / (length * 1e-10) ** 3
+    # RASPA takes the Boltzmann constant as the gas constant per particle.
+    boltzmann = 8.314464919 / 6.0221419947e23
+    pressure = 4 * boltzmann * temperature / (length * 1e-10) ** 3
     system = {"Type": "Box", "BoxLengths": [length] * 3, "ExternalTemperature": temperature,
               "ExternalPressure": pressure, "ChargeMethod": "Ewald" if use_mbx else "None",
               "MacroStateUseBias": False}

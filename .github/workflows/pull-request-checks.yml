@@ -4,6 +4,11 @@ on:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 
+# A new push to a pull request replaces the run of the previous one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   cpp-formatting:
     runs-on: ubuntu-24.04

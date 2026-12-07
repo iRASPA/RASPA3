@@ -127,19 +127,24 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   double logCorrectionFactorEwald =
       -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
                       polarizationDifference.potentialEnergy());
-  RunningEnergy targetDifference;
+  // The classical energy difference; with MBX what the classical force field proposes with. MBX then decides on
+  // the growth it accepts ('System::acceptMBX'), unless the move is tested once on the MBX energy (a swap the
+  // transition matrix records): the growth is then weighted with the MBX energy right away.
+  RunningEnergy energyDifference =
+      growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
+  const double classicalEnergyDifference = energyDifference.potentialEnergy();
   std::array<double, 7> terms{};
-  if (system.usesMBX())
+  if (system.mbxSingleTest(move, selectedComponent))
   {
     const RunningEnergy proposalDifference = growData->energies;
-    targetDifference = timed(system, component, move, Move::Timing::MBX,
+    energyDifference = timed(system, component, move, Move::Timing::MBX,
         [&]
         {
           return system.mbxTrialDifference(selectedComponent, std::nullopt, newMolecule, proposalDifference,
                                            system.writeEnergyLog ? &terms : nullptr);
         });
     logCorrectionFactorEwald =
-        -system.beta * (targetDifference.potentialEnergy() - proposalDifference.potentialEnergy());
+        -system.beta * (energyDifference.potentialEnergy() - proposalDifference.potentialEnergy());
   }
 
   // Compute the acceptance probability pre-factor
@@ -170,7 +175,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
           : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
   // Apply acceptance/rejection criterion
-  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
+  double acceptanceProbability = Pacc;
+  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc) &&
+      system.acceptMBX(random, move, selectedComponent, std::nullopt, newMolecule, growData->energies,
+                       classicalEnergyDifference, energyDifference, system.writeEnergyLog ? &terms : nullptr,
+                       &acceptanceProbability))
   {
     // Move accepted; update acceptance statistics
     component.mc_moves_statistics.addAccepted(move, 0);
@@ -191,15 +200,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
 
     if (system.writeEnergyLog)
     {
-      const RunningEnergy difference = system.usesMBX() ? targetDifference : growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
-      system.writeAcceptedEnergyLog("insertion_cbmc", selectedComponent, system.runningEnergies + difference,
+      system.writeAcceptedEnergyLog("insertion_cbmc", selectedComponent, system.runningEnergies + energyDifference,
                                     system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
-                                    difference.potentialEnergy(), Pacc);
+                                    energyDifference.potentialEnergy(), acceptanceProbability);
     }
-    return {system.usesMBX()
-                ? targetDifference
-                : growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference,
-            double3(0.0, 1.0 - Pacc, Pacc)};
+    return {energyDifference, double3(0.0, 1.0 - Pacc, Pacc)};
   };
 
   // Move rejected

@@ -1037,7 +1037,12 @@ void MonteCarloTransitionMatrix::output()
   {
     std::ostream stream(streams[system_id].rdbuf());
 
+    // The drift is a check of the running energy. MBX must calculate the final state again. Thus the stored
+    // energy of this state is not used.
+    const std::optional<bool> reuseStateEnergy = system.mbxReuseStateEnergy;
+    system.mbxReuseStateEnergy = false;
     RunningEnergy recomputedEnergies = system.computeTotalEnergies();
+    system.mbxReuseStateEnergy = reuseStateEnergy;
     RunningEnergy drift = system.runningEnergies - recomputedEnergies;
     stream << system.runningEnergies.printMCDiff(recomputedEnergies);
 
@@ -1047,6 +1052,7 @@ void MonteCarloTransitionMatrix::output()
     std::print(stream, "========================================================================================================================\n\n");
 
     std::print(stream, "{}", system.writeMCMoveStatistics());
+    std::print(stream, "{}", system.writeMBXStatistics());
 
     std::print(stream, "Production run counting of the MC moves summed over systems and components\n");
     std::print(stream, "========================================================================================================================\n\n");

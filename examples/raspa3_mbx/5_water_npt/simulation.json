@@ -13,7 +13,7 @@
       "ExternalTemperature": 298.0,
       "ExternalPressure": 100000.0,
       "ChargeMethod": "Ewald",
-      "VolumeMoveProbability": 0.05,
+      "VolumeMoveProbability": 0.25,
       "OutputPDBMovie": true,
       "SampleMovieEvery": 1,
       "ComputeConventionalRDF": true,

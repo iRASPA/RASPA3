@@ -36,6 +36,11 @@ project(raspa3
   LANGUAGES C CXX)
 
 option(BUILD_MBX "Enable the MBX many-body potential for rigid-molecule Monte Carlo" OFF)
+option(RASPA_USE_SYSTEM_MBX "Use an installed MBX library instead of FetchContent" OFF)
+option(BUILD_MBX_GPU_PME "Enable the CUDA guest electrostatic PME extension for MBX" OFF)
+if(BUILD_MBX_GPU_PME AND NOT BUILD_MBX)
+  message(FATAL_ERROR "BUILD_MBX_GPU_PME requires BUILD_MBX=ON")
+endif()
 option(RASPA_USE_SYSTEM_GTEST "Use an installed GoogleTest package instead of FetchContent" OFF)
 option(RASPA_USE_SYSTEM_HDF5 "Use an installed HDF5 package instead of FetchContent" OFF)
 option(BUILD_TESTING_MBX "Enable MBX tests when the general RASPA tests are disabled" OFF)
@@ -142,6 +147,74 @@ include_directories(${HDF5_INCLUDE_DIRS})
 # An OpenCL installation may share a prefix with a different HDF5 release. Apply its include path
 # only to RASPA targets, after the bundled HDF5 targets have been configured.
 include_directories(${OpenCL_INCLUDE_DIRS})
+
+# The MBX many-body potentials (https://github.com/paesanilab/MBX). MBX passes std::string and std::vector across
+# its interface, so it has to be compiled by our compiler against our C++ runtime: the pinned release is fetched
+# and built here, as a C++17 library without `import std`. An installation is used instead when MBX_ROOT names
+# one (or RASPA_USE_SYSTEM_MBX is set); it must have been built with the same compiler and C++ ABI.
+if(BUILD_MBX)
+  find_package(OpenMP REQUIRED COMPONENTS CXX)  # MBX 1.4.0 calls the OpenMP API unguarded
+  find_path(FFTW3_INCLUDE_DIR fftw3.h PATHS /opt/homebrew/include /usr/local/include REQUIRED)
+  find_library(FFTW3_LIBRARY fftw3 PATHS /opt/homebrew/lib /usr/local/lib REQUIRED)
+  if(RASPA_USE_SYSTEM_MBX OR DEFINED MBX_ROOT OR DEFINED ENV{MBX_ROOT})
+    find_path(MBX_INCLUDE_DIR bblock/system.h HINTS "${MBX_ROOT}" ENV MBX_ROOT PATH_SUFFIXES include REQUIRED)
+    find_path(MBX_CONFIG_INCLUDE_DIR mbx_version.h HINTS "${MBX_INCLUDE_DIR}" REQUIRED)
+    find_library(MBX_LIBRARY mbx HINTS "${MBX_ROOT}" ENV MBX_ROOT PATH_SUFFIXES lib lib64 REQUIRED)
+    set(RASPA_MBX_INCLUDE_DIRS "${MBX_INCLUDE_DIR};${MBX_CONFIG_INCLUDE_DIR}")
+    set(RASPA_MBX_LIBRARIES "${MBX_LIBRARY}")
+    if(BUILD_MBX_GPU_PME)
+      if(NOT EXISTS "${MBX_INCLUDE_DIR}/potential/electrostatics/guest_pme_cuda.h")
+        message(FATAL_ERROR "BUILD_MBX_GPU_PME requires the patched MBX headers. See tools/mbx-gpu-pme.")
+      endif()
+      get_filename_component(MBX_LIBRARY_DIR "${MBX_LIBRARY}" DIRECTORY)
+      find_library(MBX_GPU_PME_LIBRARY mbx_guest_pme_cuda HINTS "${MBX_LIBRARY_DIR}" REQUIRED)
+    endif()
+  elseif(BUILD_MBX_GPU_PME)
+    # the CUDA extension is a patch of the MBX sources that tools/mbx-gpu-pme builds and installs
+    message(FATAL_ERROR "BUILD_MBX_GPU_PME requires the MBX that tools/mbx-gpu-pme installs: set MBX_ROOT to it.")
+  else()
+    include(FetchContent)
+    FetchContent_Declare(mbx
+      GIT_REPOSITORY https://github.com/paesanilab/MBX.git
+      GIT_TAG 0e01b75b47611d7d51f27a34b112bdc5e2090a50  # v1.4.0
+      EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(mbx)  # MBX has no CMakeLists.txt: this only fetches the sources
+    set(PACKAGE_VERSION 1.4.0)
+    configure_file(${mbx_SOURCE_DIR}/mbx_version.h.in ${mbx_BINARY_DIR}/mbx_version.h @ONLY)
+    # The sources of libmbx in src/Makefile.am: everything in these directories but the optional NMA potential
+    # and the files that are not part of the library.
+    file(GLOB MBX_SOURCES
+      ${mbx_SOURCE_DIR}/src/bblock/*.cpp
+      ${mbx_SOURCE_DIR}/src/tools/*.cpp
+      ${mbx_SOURCE_DIR}/src/io_tools/*.cpp
+      ${mbx_SOURCE_DIR}/src/potential/*/*.cpp)
+    list(FILTER MBX_SOURCES EXCLUDE REGEX "A1B1C1D3E1F1G1H3|_oldswitch")
+    add_library(mbx STATIC EXCLUDE_FROM_ALL ${MBX_SOURCES})
+    # MBX is C++17 (it does not compile as C++20 or later) and is built as its own configure script builds it:
+    # -O2 without -ffast-math, and the N2O5 polynomials without optimization.
+    set_target_properties(mbx PROPERTIES CXX_STANDARD 17 POSITION_INDEPENDENT_CODE TRUE
+                          INTERPROCEDURAL_OPTIMIZATION FALSE)
+    # The particle-mesh Ewald of MBX (helpme.h) calls fftw_cleanup() between destroying the plans of its three
+    # transforms. FFTW leaves every plan undefined after that call: FFTW 3.3.11 crashes on the next plan, and the
+    # plans of our own particle-mesh code would go with them. The call is sent to a function of mbx/engine.cpp
+    # that does nothing.
+    target_compile_definitions(mbx PRIVATE HAVE_FFTWD=1 fftw_cleanup=raspa_mbx_fftw_cleanup)
+    # the polynomial sources use std::fill without <algorithm>, which a current libc++ no longer brings along
+    target_compile_options(mbx PRIVATE -w -g0 -O2 -fno-fast-math "SHELL:${OpenMP_CXX_FLAGS}"
+                           "SHELL:-include algorithm")
+    set_source_files_properties(
+      ${mbx_SOURCE_DIR}/src/potential/1b/poly_1b_A1B2C4_deg5_v1.cpp
+      ${mbx_SOURCE_DIR}/src/potential/1b/poly_1b_A1B2C4_deg5_v1x.cpp
+      ${mbx_SOURCE_DIR}/src/potential/1b/x1b_A1B2C4_deg5_v1x.cpp
+      ${mbx_SOURCE_DIR}/src/potential/3b/poly_3b_A1B2C4_D1E2_D1E2_deg3_grad_v1.cpp
+      ${mbx_SOURCE_DIR}/src/potential/3b/poly_3b_A1B2C4_D1E2_D1E2_deg3_nograd_v1.cpp
+      PROPERTIES COMPILE_OPTIONS -O0)
+    target_include_directories(mbx SYSTEM PRIVATE ${mbx_SOURCE_DIR}/src ${mbx_BINARY_DIR} ${FFTW3_INCLUDE_DIR}
+                               ${OpenMP_CXX_INCLUDE_DIRS})
+    set(RASPA_MBX_INCLUDE_DIRS "${mbx_SOURCE_DIR}/src;${mbx_BINARY_DIR}")
+    set(RASPA_MBX_LIBRARIES mbx)
+  endif()
+endif()
 
 # Our kits and drivers use `import std`; enable it only for targets created from here on.
 set(CMAKE_CXX_MODULE_STD ON)

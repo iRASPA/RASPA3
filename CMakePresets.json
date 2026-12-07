@@ -52,7 +52,8 @@
       "inherits": "raspa-linux-runtime",
       "binaryDir": "${sourceDir}/build-mbx-app",
       "cacheVariables": {
-        "BUILD_MBX": true
+        "BUILD_MBX": true,
+        "RASPA_USE_SYSTEM_MBX": true
       }
     },
     {
