@@ -22,6 +22,12 @@ RASPA3_EXECUTABLE=/absolute/path/to/raspa3 ./run.sh
 
 The launcher sets `RASPA_DIR` to the example directory and defaults `OMP_NUM_THREADS` to 1. From this parent directory, `./run-example.sh 5_water_npt` is also supported. MBX monomer names and site order are case-sensitive: `co2` uses C,O,O and `h2o` uses O,H,H.
 
+## MBX options of the examples
+
+The examples do not set `MBXReuseStateEnergy`. The reuse of state energies is thus on, which is the default. Set `"MBXReuseStateEnergy": false` in the `Systems` entry to get one MBX evaluation for each energy request. [Reuse rules](../../docs/mbx-cbmc-block.md#reusing-the-energy-of-a-known-configuration)
+
+The PME settings of MBX are in the `mbx.json` file of each example. Six keys in the `Systems` entry of `simulation.json` can replace them: `MBXEwaldAlphaElectrostatics`, `MBXGridDensityElectrostatics`, `MBXSplineOrderElectrostatics`, `MBXEwaldAlphaDispersion`, `MBXGridDensityDispersion` and `MBXSplineOrderDispersion`. [Description of the keys](../../docs/manual/commands.md#force-field-definition)
+
 ## Short examples and longer calculations
 
 The defaults are short functional runs. Examples 5 and 6 also include `simulation.production.json` from the [integration manuscript](../../README.md#citation-and-credit). In a fresh copy, select the longer input with `cp simulation.production.json simulation.json` before starting. Assess equilibration and statistical uncertainty for any physical estimate.
