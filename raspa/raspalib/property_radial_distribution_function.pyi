@@ -9,15 +9,7 @@ class PropertyRadialDistributionFunction:
     """
 
     @typing.overload
-    def __init__(
-        self,
-        number_of_bins: int,
-        range: float,
-        sample_every: int = 10,
-        write_every: int = 5000
-    ) -> None:
-        ...
-
+    def __init__(self, number_of_bins: int, range: float, sample_every: int = 10, write_every: int = 5000) -> None: ...
     @typing.overload
     def __init__(
         self,
@@ -26,7 +18,7 @@ class PropertyRadialDistributionFunction:
         number_of_bins: int,
         range: float,
         sample_every: int,
-        write_every: int
+        write_every: int,
     ) -> None:
         ...
         """

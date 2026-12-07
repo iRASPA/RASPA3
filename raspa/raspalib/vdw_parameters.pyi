@@ -2,8 +2,7 @@ import collections.abc
 import enum
 import typing
 
-
-class VDWParameters():
+class VDWParameters:
     """
     Store the parameters of a Van der Waals pair potential.
 
@@ -13,6 +12,7 @@ class VDWParameters():
 
     class Type(enum.IntEnum):
         """The form of the pair potential."""
+
         NONE: int = 0
         LENNARD_JONES: int = 1
         BUCKINGHAM: int = 2
@@ -48,7 +48,7 @@ class VDWParameters():
         ...
 
     @typing.overload
-    def __init__(self, type: 'VDWParameters.Type', parameters: collections.abc.Sequence[float]) -> None:
+    def __init__(self, type: "VDWParameters.Type", parameters: collections.abc.Sequence[float]) -> None:
         """
         Initialize a potential of the given type.
 
@@ -60,6 +60,6 @@ class VDWParameters():
         ...
 
     @property
-    def type(self) -> 'VDWParameters.Type':
+    def type(self) -> "VDWParameters.Type":
         """The form of the pair potential."""
         ...

@@ -1,4 +1,4 @@
-class EnergyDuDlambda():
+class EnergyDuDlambda:
     """
     Store an energy term and its thermodynamic-integration derivative.
 

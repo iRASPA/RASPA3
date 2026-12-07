@@ -3,7 +3,7 @@ import typing
 
 from raspalib.average_energy_type import *
 
-class PropertyEnergyHistogram():
+class PropertyEnergyHistogram:
     """
     Configure and access energy-histogram sampling in RASPA.
 
@@ -17,10 +17,8 @@ class PropertyEnergyHistogram():
         number_of_bins: int,
         value_range: tuple[float, float],
         sample_every: int = 1,
-        write_every: int | None = None
-    ) -> None:
-        ...
-
+        write_every: int | None = None,
+    ) -> None: ...
     @typing.overload
     def __init__(
         self,
@@ -28,7 +26,7 @@ class PropertyEnergyHistogram():
         number_of_bins: int,
         value_range: tuple[float, float],
         sample_every: int,
-        write_every: int | None = None
+        write_every: int | None = None,
     ) -> None:
         ...
         """
@@ -44,8 +42,12 @@ class PropertyEnergyHistogram():
             write_every: Optional output-write interval in cycles. Defaults to ``None``.
         """
 
-    def result(self) -> tuple[collections.abc.Sequence[float], \
-                              collections.abc.Sequence[AverageEnergyType], \
-                              collections.abc.Sequence[AverageEnergyType]]:
+    def result(
+        self,
+    ) -> tuple[
+        collections.abc.Sequence[float],
+        collections.abc.Sequence[AverageEnergyType],
+        collections.abc.Sequence[AverageEnergyType],
+    ]:
         """Return histogram bin positions and averaged energy contributions."""
         ...

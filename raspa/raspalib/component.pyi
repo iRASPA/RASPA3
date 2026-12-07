@@ -11,7 +11,7 @@ from raspalib.mc_move_statistics import *
 from raspalib.property_widom import *
 from raspalib.property_lambda_probability_histogram import *
 
-class Component():
+class Component:
     """
     Represent a simulation component in RASPA.
 
@@ -22,6 +22,7 @@ class Component():
 
     class Type(enum.IntEnum):
         """Whether the component is an adsorbate or a cation."""
+
         ADSORBATE: int = 0
         CATION: int = 1
 
@@ -31,12 +32,12 @@ class Component():
         file_name: str,
         component_name: str | None = None,
         particle_probabilities: MCMoveProbabilities = ...,
-        type: 'Component.Type' = ...,
+        type: "Component.Type" = ...,
         fugacity_coefficient: float | None = None,
         thermodynamic_integration: bool = False,
         number_of_blocks: int = 5,
         number_of_lambda_bins: int = 41,
-    ) -> 'Component':
+    ) -> "Component":
         """
         Read a component from a molecule file (JSON), as the command-line
         program reads the molecule of a component of ``simulation.json``.
@@ -153,27 +154,22 @@ class Component():
     def lambda_histogram(self) -> PropertyLambdaProbabilityHistogram:
         """Return lambda-probability histogram statistics."""
         ...
-
     # settings and results that are properties: a setting is made before the component is given to a system
 
     @property
-    def type(self) -> 'Component.Type':
+    def type(self) -> "Component.Type":
         """Adsorbate or cation."""
         ...
 
     @type.setter
-    def type(self, value: 'Component.Type') -> None:
-        ...
-
+    def type(self, value: "Component.Type") -> None: ...
     @property
     def mol_fraction(self) -> float:
         """The mole fraction of the component in the reservoir [-]."""
         ...
 
     @mol_fraction.setter
-    def mol_fraction(self, value: float) -> None:
-        ...
-
+    def mol_fraction(self, value: float) -> None: ...
     @property
     def fugacity_coefficient(self) -> float | None:
         """The fugacity coefficient [-]; None takes it from the equation of
@@ -181,9 +177,7 @@ class Component():
         ...
 
     @fugacity_coefficient.setter
-    def fugacity_coefficient(self, value: float | None) -> None:
-        ...
-
+    def fugacity_coefficient(self, value: float | None) -> None: ...
     @property
     def critical_temperature(self) -> float:
         """[K]"""
@@ -215,9 +209,7 @@ class Component():
         ...
 
     @starting_bead.setter
-    def starting_bead(self, value: int) -> None:
-        ...
-
+    def starting_bead(self, value: int) -> None: ...
     @property
     def ideal_gas_rosenbluth_weight(self) -> float | None:
         """The Rosenbluth weight of the isolated molecule [-]; None computes
@@ -225,9 +217,7 @@ class Component():
         ...
 
     @ideal_gas_rosenbluth_weight.setter
-    def ideal_gas_rosenbluth_weight(self, value: float | None) -> None:
-        ...
-
+    def ideal_gas_rosenbluth_weight(self, value: float | None) -> None: ...
     @property
     def ideal_gas_rosenbluth_weight_tolerance(self) -> float | None:
         """The relative standard error to which a weight that is not given
@@ -235,9 +225,7 @@ class Component():
         ...
 
     @ideal_gas_rosenbluth_weight_tolerance.setter
-    def ideal_gas_rosenbluth_weight_tolerance(self, value: float | None) -> None:
-        ...
-
+    def ideal_gas_rosenbluth_weight_tolerance(self, value: float | None) -> None: ...
     @property
     def constraint_tolerance(self) -> float:
         """The relative error to which molecular dynamics restores a FIXED
@@ -245,9 +233,7 @@ class Component():
         ...
 
     @constraint_tolerance.setter
-    def constraint_tolerance(self, value: float) -> None:
-        ...
-
+    def constraint_tolerance(self, value: float) -> None: ...
     @property
     def constraint_maximum_iterations(self) -> int:
         """The iteration limit of SHAKE and of RATTLE per molecule and step.
@@ -255,9 +241,7 @@ class Component():
         ...
 
     @constraint_maximum_iterations.setter
-    def constraint_maximum_iterations(self, value: int) -> None:
-        ...
-
+    def constraint_maximum_iterations(self, value: int) -> None: ...
     @property
     def distance_constraints(self) -> list[tuple[int, int, float]]:
         """The distance constraints (atom, atom, length [Å]) that molecular
@@ -271,18 +255,14 @@ class Component():
         ...
 
     @ideal_gas_energy.setter
-    def ideal_gas_energy(self, value: float | None) -> None:
-        ...
-
+    def ideal_gas_energy(self, value: float | None) -> None: ...
     @property
     def pair_component(self) -> int | None:
         """The index of the partner component of the pair-swap moves."""
         ...
 
     @pair_component.setter
-    def pair_component(self, value: int | None) -> None:
-        ...
-
+    def pair_component(self, value: int | None) -> None: ...
     @property
     def maximum_pair_distance(self) -> float | None:
         """The largest separation of the pair of the pair-swap moves
@@ -290,9 +270,7 @@ class Component():
         ...
 
     @maximum_pair_distance.setter
-    def maximum_pair_distance(self, value: float | None) -> None:
-        ...
-
+    def maximum_pair_distance(self, value: float | None) -> None: ...
     @property
     def group_components(self) -> collections.abc.Sequence[int]:
         """The indices of the satellite components of the group-swap moves,
@@ -300,9 +278,7 @@ class Component():
         ...
 
     @group_components.setter
-    def group_components(self, value: collections.abc.Sequence[int]) -> None:
-        ...
-
+    def group_components(self, value: collections.abc.Sequence[int]) -> None: ...
     @property
     def maximum_group_distance(self) -> float | None:
         """The largest distance of a satellite from the central molecule of
@@ -310,19 +286,19 @@ class Component():
         ...
 
     @maximum_group_distance.setter
-    def maximum_group_distance(self, value: float | None) -> None:
-        ...
-
+    def maximum_group_distance(self, value: float | None) -> None: ...
     @property
-    def tethered_proton_hop_sites(self) -> collections.abc.Sequence[collections.abc.Sequence[tuple[float, float, float]]]:
+    def tethered_proton_hop_sites(
+        self,
+    ) -> collections.abc.Sequence[collections.abc.Sequence[tuple[float, float, float]]]:
         """The sites of the tethered proton-hop move: per tethering site a
         list of fractional positions."""
         ...
 
     @tethered_proton_hop_sites.setter
-    def tethered_proton_hop_sites(self, value: collections.abc.Sequence[collections.abc.Sequence[tuple[float, float, float]]]) -> None:
-        ...
-
+    def tethered_proton_hop_sites(
+        self, value: collections.abc.Sequence[collections.abc.Sequence[tuple[float, float, float]]]
+    ) -> None: ...
     @property
     def identity_changes(self) -> collections.abc.Sequence[int]:
         """The indices of the components the identity-change move changes
@@ -330,9 +306,7 @@ class Component():
         ...
 
     @identity_changes.setter
-    def identity_changes(self, value: collections.abc.Sequence[int]) -> None:
-        ...
-
+    def identity_changes(self, value: collections.abc.Sequence[int]) -> None: ...
     @property
     def identity_switches(self) -> collections.abc.Sequence[int]:
         """The indices of the partner components of the identity-switch
@@ -340,9 +314,7 @@ class Component():
         ...
 
     @identity_switches.setter
-    def identity_switches(self, value: collections.abc.Sequence[int]) -> None:
-        ...
-
+    def identity_switches(self, value: collections.abc.Sequence[int]) -> None: ...
     @property
     def gibbs_identity_changes(self) -> collections.abc.Sequence[int]:
         """The indices of the components the Gibbs identity-change move
@@ -350,18 +322,14 @@ class Component():
         ...
 
     @gibbs_identity_changes.setter
-    def gibbs_identity_changes(self, value: collections.abc.Sequence[int]) -> None:
-        ...
-
+    def gibbs_identity_changes(self, value: collections.abc.Sequence[int]) -> None: ...
     @property
     def number_of_trial_molecules(self) -> int:
         """The number of complete trial molecules of the multiple-try moves."""
         ...
 
     @number_of_trial_molecules.setter
-    def number_of_trial_molecules(self, value: int) -> None:
-        ...
-
+    def number_of_trial_molecules(self, value: int) -> None: ...
     @property
     def pivot_cbmc_number_of_trial_angles(self) -> int:
         """The number of trial angles of the configurational-bias pivot
@@ -369,9 +337,7 @@ class Component():
         ...
 
     @pivot_cbmc_number_of_trial_angles.setter
-    def pivot_cbmc_number_of_trial_angles(self, value: int) -> None:
-        ...
-
+    def pivot_cbmc_number_of_trial_angles(self, value: int) -> None: ...
     @property
     def crankshaft_max_segment_size(self) -> int:
         """The largest number of atoms in the rotated segment of the
@@ -379,9 +345,7 @@ class Component():
         ...
 
     @crankshaft_max_segment_size.setter
-    def crankshaft_max_segment_size(self, value: int) -> None:
-        ...
-
+    def crankshaft_max_segment_size(self, value: int) -> None: ...
     @property
     def pivot_randomization_fraction(self) -> float:
         """The fraction of pivot attempts that draw the angle from the full
@@ -389,9 +353,7 @@ class Component():
         ...
 
     @pivot_randomization_fraction.setter
-    def pivot_randomization_fraction(self, value: float) -> None:
-        ...
-
+    def pivot_randomization_fraction(self, value: float) -> None: ...
     @property
     def pivot_cbmc_randomization_fraction(self) -> float:
         """The fraction of configurational-bias pivot attempts that draw the
@@ -399,9 +361,7 @@ class Component():
         ...
 
     @pivot_cbmc_randomization_fraction.setter
-    def pivot_cbmc_randomization_fraction(self, value: float) -> None:
-        ...
-
+    def pivot_cbmc_randomization_fraction(self, value: float) -> None: ...
     @property
     def crankshaft_randomization_fraction(self) -> float:
         """The fraction of crankshaft attempts that draw the angle from the
@@ -409,9 +369,7 @@ class Component():
         ...
 
     @crankshaft_randomization_fraction.setter
-    def crankshaft_randomization_fraction(self, value: float) -> None:
-        ...
-
+    def crankshaft_randomization_fraction(self, value: float) -> None: ...
     @property
     def concerted_rotation_randomization_fraction(self) -> float:
         """The fraction of concerted-rotation attempts that draw the driver
@@ -419,9 +377,7 @@ class Component():
         ...
 
     @concerted_rotation_randomization_fraction.setter
-    def concerted_rotation_randomization_fraction(self, value: float) -> None:
-        ...
-
+    def concerted_rotation_randomization_fraction(self, value: float) -> None: ...
     @property
     def bead_flip_randomization_fraction(self) -> float:
         """The fraction of bead-flip attempts that randomize the rotation
@@ -429,9 +385,7 @@ class Component():
         ...
 
     @bead_flip_randomization_fraction.setter
-    def bead_flip_randomization_fraction(self, value: float) -> None:
-        ...
-
+    def bead_flip_randomization_fraction(self, value: float) -> None: ...
     @property
     def lambda_gibbs_histogram(self) -> PropertyLambdaProbabilityHistogram:
         """(self) -> raspalib._raspalib.PropertyLambdaProbabilityHistogram"""
@@ -466,7 +420,6 @@ class Component():
     def intra_molecular_potentials(self) -> IntraMolecularPotentials:
         """The bonded terms of the molecule."""
         ...
-
     # A molecule without bonds is one rigid body. With bond potentials it is
     # flexible: the bonds are its connectivity, and every bond, bend and torsion
     # they form needs a potential. With ``rigid_bodies`` the listed groups of
@@ -529,36 +482,28 @@ class Component():
         ...
 
     @molecule_properties_settings.setter
-    def molecule_properties_settings(self, value: MoleculePropertiesSettings | None) -> None:
-        ...
-
+    def molecule_properties_settings(self, value: MoleculePropertiesSettings | None) -> None: ...
     @property
     def molecule_shape_settings(self) -> MoleculeShapeSettings | None:
         """The radius of gyration and the shape descriptors of the gyration tensor."""
         ...
 
     @molecule_shape_settings.setter
-    def molecule_shape_settings(self, value: MoleculeShapeSettings | None) -> None:
-        ...
-
+    def molecule_shape_settings(self, value: MoleculeShapeSettings | None) -> None: ...
     @property
     def molecule_backbone_settings(self) -> MoleculeBackboneSettings | None:
         """The statistics of the backbone of a chain."""
         ...
 
     @molecule_backbone_settings.setter
-    def molecule_backbone_settings(self, value: MoleculeBackboneSettings | None) -> None:
-        ...
-
+    def molecule_backbone_settings(self, value: MoleculeBackboneSettings | None) -> None: ...
     @property
     def end_to_end_acf_settings(self) -> EndToEndACFSettings | None:
         """The autocorrelation function of the end-to-end vector."""
         ...
 
     @end_to_end_acf_settings.setter
-    def end_to_end_acf_settings(self, value: EndToEndACFSettings | None) -> None:
-        ...
-
+    def end_to_end_acf_settings(self, value: EndToEndACFSettings | None) -> None: ...
     @property
     def ln_partition_function(self) -> float:
         """The logarithm of the partition function of the isolated molecule,
@@ -566,9 +511,7 @@ class Component():
         ...
 
     @ln_partition_function.setter
-    def ln_partition_function(self, value: float) -> None:
-        ...
-
+    def ln_partition_function(self, value: float) -> None: ...
     def set_ln_partition_function_species(self, species: str, database: ThermochemicalDatabase = ...) -> None:
         """Take the partition function from the thermochemical data of a
         species, at the temperature of the system the component is given
@@ -577,7 +520,6 @@ class Component():
 
     @property
     def ln_partition_function_species(self) -> str | None: ...
-
     @property
     def name(self) -> str:
         """The name of the component."""

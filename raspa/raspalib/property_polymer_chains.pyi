@@ -1,8 +1,7 @@
 import collections.abc
 from typing import Any
 
-
-class PropertyPolymerChains():
+class PropertyPolymerChains:
     """The size and shape of the chains of the polymerization driver, per
     chain length (the number of molecules of a chain), its topology, whether
     it is living and the conversion at the sample. A chain is measured once
@@ -10,9 +9,16 @@ class PropertyPolymerChains():
     steps; the raw sums per key are combined over independent runs with
     ``raspalib.polymer_chains.combine``."""
 
-    def __init__(self, sample_every: int = 1000, write_every: int = 5000, sampling: str = 'periodic',
-                 lag_steps: int = 0, conversion_bins: int = 10, minimum_length: int = 2,
-                 mass_weighted: bool = False) -> None:
+    def __init__(
+        self,
+        sample_every: int = 1000,
+        write_every: int = 5000,
+        sampling: str = "periodic",
+        lag_steps: int = 0,
+        conversion_bins: int = 10,
+        minimum_length: int = 2,
+        mass_weighted: bool = False,
+    ) -> None:
         """``sampling``: 'periodic' (every chain every ``sample_every`` MD
         steps) or 'before_reaction' (a chain just before a reaction changes
         it, and every chain once more at the end of the run)."""
@@ -38,7 +44,6 @@ class PropertyPolymerChains():
     def skipped_ramping(self) -> int: ...
     @property
     def skipped_spanning(self) -> int: ...
-
     @property
     def moments(self) -> collections.abc.Sequence[str]:
         """The names of the accumulated per-chain values, in the order of

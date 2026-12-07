@@ -2,12 +2,10 @@ import collections.abc
 from raspalib.atom import Atom
 from raspalib.simulation_box import SimulationBox
 
-
 class RandomNumber:
     """A random-number generator with a seed."""
 
     def __init__(self, seed: int = 12) -> None: ...
-
 
 class CIFReader:
     """Helpers for crystallographic input."""

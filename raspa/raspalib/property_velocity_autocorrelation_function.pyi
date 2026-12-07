@@ -17,7 +17,6 @@ class VelocityAutoCorrelationFunctionData:
     @property
     def number_of_samples(self) -> float: ...
 
-
 class PropertyVelocityAutoCorrelationFunction:
     """
     Configure and access velocity-autocorrelation sampling in RASPA.
@@ -25,11 +24,9 @@ class PropertyVelocityAutoCorrelationFunction:
     This property accumulates VACF data used for transport-property analysis.
     """
 
-    def __init__(self,
-                 number_of_buffers_vacf: int,
-                 buffer_length_vacf: int,
-                 sample_every: int,
-                 write_every: int | None = None) -> None:
+    def __init__(
+        self, number_of_buffers_vacf: int, buffer_length_vacf: int, sample_every: int, write_every: int | None = None
+    ) -> None:
         ...
         """
         Initialize a :class:`PropertyVelocityAutoCorrelationFunction`.
@@ -48,4 +45,3 @@ class PropertyVelocityAutoCorrelationFunction:
         the correlations (``xyz``, ``x``, ``y``, ``z``) and its number of samples.
         """
         ...
-

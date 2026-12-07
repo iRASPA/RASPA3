@@ -174,4 +174,3 @@ def set_number_of_threads(number_of_threads: int) -> None:
 def number_of_threads() -> int:
     """Return the number of threads the thread pool works with."""
     ...
-

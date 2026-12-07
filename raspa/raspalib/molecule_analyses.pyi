@@ -9,14 +9,19 @@ import enum
 # A histogram comes as the centers of its bins, the probability density, and
 # the error of it.
 
-
-class MoleculePropertiesSettings():
+class MoleculePropertiesSettings:
     """Histograms of the bond lengths, the bend and torsion angles, and the
     end-to-end distance of the molecules of a component."""
 
-    def __init__(self, sample_every: int = 10, write_every: int | None = None, number_of_bins: int = 128,
-                 bond_range: float = 4.0, end_to_end_range: float | None = None,
-                 end_to_end_bin_width: float = 0.25) -> None:
+    def __init__(
+        self,
+        sample_every: int = 10,
+        write_every: int | None = None,
+        number_of_bins: int = 128,
+        bond_range: float = 4.0,
+        end_to_end_range: float | None = None,
+        end_to_end_bin_width: float = 0.25,
+    ) -> None:
         """
         Args:
             sample_every: Sampling interval in cycles.
@@ -43,14 +48,19 @@ class MoleculePropertiesSettings():
     @property
     def end_to_end_bin_width(self) -> float: ...
 
-
-class MoleculeShapeSettings():
+class MoleculeShapeSettings:
     """The radius of gyration and the shape descriptors of the gyration
     tensor of the molecules of a component."""
 
-    def __init__(self, sample_every: int = 10, write_every: int | None = None, number_of_bins: int = 128,
-                 mass_weighted: bool = False, radius_of_gyration_range: float | None = None,
-                 radius_of_gyration_bin_width: float = 0.1) -> None:
+    def __init__(
+        self,
+        sample_every: int = 10,
+        write_every: int | None = None,
+        number_of_bins: int = 128,
+        mass_weighted: bool = False,
+        radius_of_gyration_range: float | None = None,
+        radius_of_gyration_bin_width: float = 0.1,
+    ) -> None:
         """
         Args:
             sample_every: Sampling interval in cycles.
@@ -77,13 +87,18 @@ class MoleculeShapeSettings():
     @property
     def radius_of_gyration_bin_width(self) -> float: ...
 
-
-class MoleculeBackboneSettings():
+class MoleculeBackboneSettings:
     """The statistics of the backbone of a chain: internal distances, bond
     correlations and the single-chain form factor."""
 
-    def __init__(self, sample_every: int = 10, write_every: int | None = None, number_of_wave_vectors: int = 64,
-                 wave_vector_lower_limit: float = 0.01, wave_vector_upper_limit: float = 5.0) -> None:
+    def __init__(
+        self,
+        sample_every: int = 10,
+        write_every: int | None = None,
+        number_of_wave_vectors: int = 64,
+        wave_vector_lower_limit: float = 0.01,
+        wave_vector_upper_limit: float = 5.0,
+    ) -> None:
         """
         Args:
             sample_every: Sampling interval in cycles.
@@ -106,13 +121,13 @@ class MoleculeBackboneSettings():
     @property
     def wave_vector_upper_limit(self) -> float: ...
 
-
-class EndToEndACFSettings():
+class EndToEndACFSettings:
     """The autocorrelation function of the end-to-end vector of the molecules
     of a component."""
 
-    def __init__(self, sample_every: int = 10, write_every: int | None = None,
-                 number_of_block_elements: int = 25) -> None:
+    def __init__(
+        self, sample_every: int = 10, write_every: int | None = None, number_of_block_elements: int = 25
+    ) -> None:
         """
         Args:
             sample_every: Sampling interval in cycles.
@@ -128,8 +143,7 @@ class EndToEndACFSettings():
     @property
     def number_of_block_elements(self) -> int: ...
 
-
-class PropertyMoleculeProperties():
+class PropertyMoleculeProperties:
     """The histograms of the bonded terms of the molecules."""
 
     @property
@@ -139,33 +153,39 @@ class PropertyMoleculeProperties():
 
     @property
     def number_of_bends(self) -> collections.abc.Sequence[int]: ...
-
     @property
     def number_of_torsions(self) -> collections.abc.Sequence[int]: ...
-
-    def bond_histogram(self, component: int, bond: int) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
+    def bond_histogram(
+        self, component: int, bond: int
+    ) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
         """The histogram of the length of a bond [Angstrom], by the index of
         its bond potential."""
         ...
 
-    def bend_histogram(self, component: int, bend: int) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
+    def bend_histogram(
+        self, component: int, bend: int
+    ) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
         """The histogram of a bend angle [degrees]."""
         ...
 
-    def torsion_histogram(self, component: int, torsion: int) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
+    def torsion_histogram(
+        self, component: int, torsion: int
+    ) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
         """The histogram of a torsion angle, from -180 to 180 [degrees]."""
         ...
 
-    def end_to_end_histogram(self, component: int) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
+    def end_to_end_histogram(
+        self, component: int
+    ) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
         """The histogram of the end-to-end distance [Angstrom]."""
         ...
 
-
-class PropertyMoleculeShape():
+class PropertyMoleculeShape:
     """The radius of gyration and the shape of the molecules."""
 
     class Moment(enum.IntEnum):
         """The averages that are kept: lengths in Angstrom, the eigenvalues of the gyration tensor, the asphericity and the acylindricity in Angstrom^2."""
+
         RADIUS_OF_GYRATION: int = 0
         RADIUS_OF_GYRATION_SQUARED: int = 1
         RADIUS_OF_GYRATION_FOURTH: int = 2
@@ -186,36 +206,42 @@ class PropertyMoleculeShape():
         TENSOR_XZ: int = 17
         TENSOR_YZ: int = 18
 
-    def result(self, component: int, moment: 'PropertyMoleculeShape.Moment') -> tuple[float, float]:
+    def result(self, component: int, moment: "PropertyMoleculeShape.Moment") -> tuple[float, float]:
         """The average of a moment over the molecules of the component, and
         its error."""
         ...
 
-    def radius_of_gyration_histogram(self, component: int) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
+    def radius_of_gyration_histogram(
+        self, component: int
+    ) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
         """The histogram of the radius of gyration [Angstrom]."""
         ...
 
-    def shape_anisotropy_histogram(self, component: int) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
+    def shape_anisotropy_histogram(
+        self, component: int
+    ) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
         """The histogram of the relative shape anisotropy, from 0 to 1."""
         ...
 
-    def prolateness_histogram(self, component: int) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
+    def prolateness_histogram(
+        self, component: int
+    ) -> tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]:
         """The histogram of the prolateness, from -1/4 to 2."""
         ...
 
-
-class PropertyMoleculeBackbone():
+class PropertyMoleculeBackbone:
     """The statistics of the backbone of chain molecules."""
 
     class Moment(enum.IntEnum):
         """The averages that are kept of the backbone."""
+
         BOND_LENGTH: int = 0
         BOND_LENGTH_SQUARED: int = 1
         END_TO_END_SQUARED: int = 2
         PROJECTION: int = 3
         RADIUS_OF_GYRATION_SQUARED: int = 4
 
-    class Averages():
+    class Averages:
         """The averages over the molecules of a component and over the run."""
 
         @property
@@ -236,9 +262,8 @@ class PropertyMoleculeBackbone():
             ``wave_vectors``."""
             ...
 
-    def result(self, component: int) -> 'PropertyMoleculeBackbone.Averages': ...
-
-    def moment(self, component: int, moment: 'PropertyMoleculeBackbone.Moment') -> tuple[float, float]:
+    def result(self, component: int) -> "PropertyMoleculeBackbone.Averages": ...
+    def moment(self, component: int, moment: "PropertyMoleculeBackbone.Moment") -> tuple[float, float]:
         """The average of a moment and its error."""
         ...
 
@@ -268,8 +293,7 @@ class PropertyMoleculeBackbone():
         """The contour length of the backbone [Angstrom]."""
         ...
 
-
-class EndToEndAutoCorrelationFunctionData():
+class EndToEndAutoCorrelationFunctionData:
     """One lag of the end-to-end autocorrelation function."""
 
     @property
@@ -294,8 +318,7 @@ class EndToEndAutoCorrelationFunctionData():
     @property
     def radius_of_gyration_squared_acf(self) -> float | None: ...
 
-
-class RelaxationTimeEstimates():
+class RelaxationTimeEstimates:
     """Estimates of a relaxation time, in the unit of the lags."""
 
     @property
@@ -307,8 +330,7 @@ class RelaxationTimeEstimates():
     @property
     def exponential_fit(self) -> float | None: ...
 
-
-class ScalarRelaxation():
+class ScalarRelaxation:
     """The relaxation of a scalar of the molecule."""
 
     @property
@@ -320,8 +342,7 @@ class ScalarRelaxation():
     @property
     def times(self) -> RelaxationTimeEstimates: ...
 
-
-class EndToEndRelaxationTimes():
+class EndToEndRelaxationTimes:
     """The relaxation times of the end-to-end vector."""
 
     @property
@@ -331,7 +352,6 @@ class EndToEndRelaxationTimes():
 
     @property
     def longest_lag(self) -> float: ...
-
     @property
     def integrated(self) -> float | None:
         """The integral of the normalized function."""
@@ -339,7 +359,6 @@ class EndToEndRelaxationTimes():
 
     @property
     def integrated_is_lower_bound(self) -> bool: ...
-
     @property
     def one_over_e(self) -> float | None:
         """The lag at which the function has decayed to 1/e."""
@@ -352,12 +371,10 @@ class EndToEndRelaxationTimes():
     @property
     def radius_of_gyration_squared(self) -> ScalarRelaxation: ...
 
-
-class PropertyEndToEndAutoCorrelationFunction():
+class PropertyEndToEndAutoCorrelationFunction:
     """The autocorrelation function of the end-to-end vector."""
 
     def has_data(self, component: int) -> bool: ...
-
     def result(self, component: int) -> collections.abc.Sequence[EndToEndAutoCorrelationFunctionData]:
         """The autocorrelation function of the component, per lag."""
         ...

@@ -1,6 +1,5 @@
 from raspalib.simulation_box import *
 
-
 class PropertySimulationBox:
     """The block-averaged simulation box."""
 

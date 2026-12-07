@@ -11,10 +11,12 @@ class WidomData:
     def total(self) -> float:
         """Return the total Widom-derived quantity."""
         ...
+
     @property
     def excess(self) -> float:
         """Return the excess (non-ideal) Widom contribution."""
         ...
+
     @property
     def ideal_gas(self) -> float:
         """Return the ideal-gas Widom contribution."""

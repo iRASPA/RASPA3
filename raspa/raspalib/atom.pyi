@@ -1,4 +1,4 @@
-class Atom():
+class Atom:
     """
     Represent a single atom in a simulation system.
 
@@ -16,7 +16,7 @@ class Atom():
         type: int = 0,
         component_id: int = 0,
         group_id: int = 0,
-        is_fractional: bool = False
+        is_fractional: bool = False,
     ) -> None:
         ...
         """
@@ -48,33 +48,25 @@ class Atom():
         ...
 
     @position.setter
-    def position(self, value: tuple[float, float, float]) -> None:
-        ...
-
+    def position(self, value: tuple[float, float, float]) -> None: ...
     @property
     def charge(self) -> float:
         """The charge of the atom [e]."""
         ...
 
     @charge.setter
-    def charge(self, value: float) -> None:
-        ...
-
+    def charge(self, value: float) -> None: ...
     @property
     def type(self) -> int:
         """The index of the pseudo-atom of the atom."""
         ...
 
     @type.setter
-    def type(self, value: int) -> None:
-        ...
-
+    def type(self, value: int) -> None: ...
     @property
     def molecule_id(self) -> int: ...
-
     @property
     def component_id(self) -> int: ...
-
     @property
     def scaling_vdw(self) -> float:
         """The scaling of the Van der Waals interactions of the atom."""

@@ -17,7 +17,6 @@ class MeanSquaredDisplacementData:
     @property
     def number_of_samples(self) -> float: ...
 
-
 class PropertyMeanSquaredDisplacement:
     """
     Configure and access mean-squared-displacement sampling in RASPA.
@@ -26,10 +25,9 @@ class PropertyMeanSquaredDisplacement:
     series used for diffusion analysis.
     """
 
-    def __init__(self,
-                 sample_every: int,
-                 write_every: int | None = None,
-                 number_of_block_elements_msd: int = 25) -> None:
+    def __init__(
+        self, sample_every: int, write_every: int | None = None, number_of_block_elements_msd: int = 25
+    ) -> None:
         ...
         """
         Initialize a :class:`PropertyMeanSquaredDisplacement`.
@@ -47,4 +45,3 @@ class PropertyMeanSquaredDisplacement:
         displacements (``xyz``, ``x``, ``y``, ``z``) and its number of samples.
         """
         ...
-

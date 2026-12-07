@@ -3,7 +3,7 @@ import collections.abc
 from raspalib.simulation_box import SimulationBox
 from raspalib.component import Component
 
-class EquationOfState():
+class EquationOfState:
     """
     Equation-of-state utilities for fluid-property calculations in RASPA.
 
@@ -34,17 +34,18 @@ class EquationOfState():
         VAPOR_LIQUID: int = 4
         GAS: int = 5
 
-    class FluidInput():
+    class FluidInput:
         """
         Input properties for one fluid component in an EOS calculation.
         """
+
         def __init__(
             self,
             critical_temperature: float,
             critical_pressure: float,
             acentric_factor: float,
             mol_fraction: float = 1.0,
-            swappable: bool = True
+            swappable: bool = True,
         ) -> None:
             ...
             """
@@ -85,7 +86,7 @@ class EquationOfState():
             """Return whether the component is marked as swappable."""
             ...
 
-    class FluidResult():
+    class FluidResult:
         """
         EOS-computed output properties for a fluid component.
         """
@@ -131,12 +132,13 @@ class EquationOfState():
         ...
 
     @staticmethod
-    def compute_fluid_properties(temperature: float,
-                                 pressure: float,
-                                 properties: collections.abc.Sequence[FluidInput],
-                                 type: EquationOfStateType = EquationOfStateType.PENG_ROBINSON,
-                                 mixing_rules: MixingRules = MixingRules.VAN_DER_WAALS,
-                                 ) -> collections.abc.Sequence[FluidResult]:
+    def compute_fluid_properties(
+        temperature: float,
+        pressure: float,
+        properties: collections.abc.Sequence[FluidInput],
+        type: EquationOfStateType = EquationOfStateType.PENG_ROBINSON,
+        mixing_rules: MixingRules = MixingRules.VAN_DER_WAALS,
+    ) -> collections.abc.Sequence[FluidResult]:
         """Compute EOS properties for all provided fluid components.
 
         Args:

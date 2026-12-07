@@ -1,8 +1,7 @@
 import collections.abc
 import typing
 
-
-class ConnectivityTable():
+class ConnectivityTable:
     """
     Store molecular connectivity information used by RASPA.
 
@@ -18,8 +17,9 @@ class ConnectivityTable():
         ...
 
     @typing.overload
-    def __init__(self, number_of_beads: int,
-                 bonds: collections.abc.Sequence[collections.abc.Sequence[int]] = []) -> None:
+    def __init__(
+        self, number_of_beads: int, bonds: collections.abc.Sequence[collections.abc.Sequence[int]] = []
+    ) -> None:
         """
         Initialize a :class:`ConnectivityTable`.
 

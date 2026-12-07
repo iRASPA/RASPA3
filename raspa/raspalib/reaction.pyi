@@ -4,27 +4,25 @@ import enum
 from raspalib.move import *
 from raspalib.property_lambda_probability_histogram import *
 
-
 class ThermochemicalDatabase(enum.IntEnum):
     """Where the thermochemical data of a species come from: the NASA
     polynomials (with the JANAF tables behind them), or the JANAF tables only."""
+
     NASA: int = 0
     JANAF: int = 1
 
-
-def ln_partition_function(species: str, temperature: float,
-                          database: ThermochemicalDatabase = ThermochemicalDatabase.NASA) -> float:
+def ln_partition_function(
+    species: str, temperature: float, database: ThermochemicalDatabase = ThermochemicalDatabase.NASA
+) -> float:
     """Return the logarithm of the partition function of an isolated molecule
     of the species at the temperature [K]."""
     ...
-
 
 def has_thermochemical_data(species: str, database: ThermochemicalDatabase = ThermochemicalDatabase.NASA) -> bool:
     """Return whether the database has the species."""
     ...
 
-
-class Reaction():
+class Reaction:
     """
     A reaction of the reaction-ensemble moves.
 
@@ -69,7 +67,6 @@ class Reaction():
     def reactants(self) -> collections.abc.Sequence[int]: ...
     @property
     def products(self) -> collections.abc.Sequence[int]: ...
-
     @property
     def move(self) -> Move.Types | None:
         """The reaction move that drives the reaction."""
@@ -81,7 +78,6 @@ class Reaction():
     def maximum_lambda_change_products(self) -> float: ...
     @property
     def lambda_switch_point(self) -> float: ...
-
     @property
     def current_lambda(self) -> float:
         """The coupling of the fractional molecules of the reaction."""

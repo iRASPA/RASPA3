@@ -2,7 +2,7 @@ import enum
 import typing
 import collections.abc
 
-class PropertyDensityGrid():
+class PropertyDensityGrid:
     """
     Configure and access spatial density-grid sampling in RASPA.
 
@@ -30,10 +30,8 @@ class PropertyDensityGrid():
         write_every: int = 5000,
         density_grid_pseudo_atoms_list: collections.abc.Sequence[int] = [],
         normalization_type: Normalization = Normalization.MAX,
-        binning_mode: Binning = Binning.STANDARD
-    ) -> None:
-        ...
-
+        binning_mode: Binning = Binning.STANDARD,
+    ) -> None: ...
     @typing.overload
     def __init__(
         self,
@@ -44,7 +42,7 @@ class PropertyDensityGrid():
         write_every: int,
         density_grid_pseudo_atoms_list: collections.abc.Sequence[int],
         normalization_type: Normalization = Normalization.MAX,
-        binning_mode: Binning = Binning.STANDARD
+        binning_mode: Binning = Binning.STANDARD,
     ) -> None:
         ...
         """
@@ -65,4 +63,3 @@ class PropertyDensityGrid():
             binning_mode: Density-grid binning mode. Defaults to
                 :attr:`Binning.STANDARD`.
         """
-

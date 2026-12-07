@@ -31,7 +31,6 @@ class PropertyWidom:
         """
         ...
 
-
 class PropertyGibbsWidom:
     """
     Widom-insertion sampling results of a box of fluctuating volume and
@@ -50,5 +49,3 @@ class PropertyGibbsWidom:
     def fugacity_result(self, temperature: float) -> tuple[float, float]:
         """Return the fugacity in Pascal and its error."""
         ...
-
-
