@@ -1,40 +1,148 @@
 name: pypi
+
+# Builds the raspalib wheels with cibuildwheel, with the commands that build them by hand: per platform four wheels
+# (Python 3.9, 3.10, 3.11 and the stable-ABI wheel for 3.12 and later), configured in pyproject.toml.
+#
+# macOS x86_64 is not built here. Homebrew has no Intel bottles of llvm, lld and libomp any more, so an Intel
+# runner would first compile LLVM. Those four wheels are built on an Intel Mac and added with 'twine upload'.
 on:
-  workflow_dispatch: 
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Upload the wheels to"
+        type: choice
+        default: none
+        options:
+          - none
+          - testpypi
+          - pypi
+
+permissions:
+  contents: read
+
+env:
+  CIBUILDWHEEL_VERSION: "4.3.5"
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/iraspa/ubuntu-22-llvm-18:latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: [3.10, 3.11, 3.12]
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            platform: linux
+            archs: x86_64
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            platform: linux
+            archs: aarch64
+          # macos-15 is the oldest runner Homebrew has bottles for: the static libraries of a bottle (libc++,
+          # fftw) are compiled for the macOS of the bottle, whatever the deployment target of the wheel
+          - name: macos-arm64
+            os: macos-15
+            platform: macos
+            archs: arm64
+          # Visual Studio 2022, as the python-windows presets are written for
+          - name: windows-x86_64
+            os: windows-2022
+            platform: windows
+            archs: AMD64
+            triplet: x64
+            vcvars: x64
+          # the ARM64 runner has Visual Studio 2026
+          - name: windows-arm64
+            os: windows-11-arm
+            platform: windows
+            archs: ARM64
+            triplet: arm64
+            vcvars: arm64
 
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v3
+      - name: Checkout code
+        uses: actions/checkout@v6
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ matrix.python-version }}
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        if [ -f "requirements.txt" ]; then pip install -r requirements.txt; fi
+      - name: Install cibuildwheel
+        run: python -m pip install cibuildwheel==${{ env.CIBUILDWHEEL_VERSION }}
 
-    - name: Build package
-      run: |
-        python -m pip install build
-        python -m build
+      # The presets take clang from the PATH and the static libc++ from HOMEBREW_PREFIX, which a login shell on
+      # a Mac sets up and a runner does not.
+      - name: Install the compiler and libraries (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm lld libomp fftw cmake
+          echo "HOMEBREW_PREFIX=$(brew --prefix)" >> "$GITHUB_ENV"
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
 
-    - name: Publish to PyPI
-      env:
-        TWINE_USERNAME: __token__ 
-        TWINE_PASSWORD: ${{ secrets.TESTPYPI_TOKEN }}
-      run: |
-        python -m pip install twine
-        twine upload -r testpypi dist/*
+      # The presets read these from C:/vcpkg/installed, where the vcpkg of the runner installs them.
+      - name: Install the libraries (Windows)
+        if: runner.os == 'Windows'
+        run: >
+          C:\vcpkg\vcpkg.exe install
+          'zlib:${{ matrix.triplet }}-windows-static'
+          'fftw3[threads]:${{ matrix.triplet }}-windows-static'
+          'openblas:${{ matrix.triplet }}-windows-static'
+          'clapack:${{ matrix.triplet }}-windows-static'
+          'opencl:${{ matrix.triplet }}-windows'
 
+      - name: Build the wheels (Linux and macOS)
+        if: runner.os != 'Windows'
+        env:
+          # the '|| bash' of pyproject.toml opens a shell to look around in when the repair fails, which would
+          # wait for input here
+          CIBW_REPAIR_WHEEL_COMMAND_LINUX: "auditwheel repair --exclude libOpenCL.so.1 -w {dest_dir} {wheel}"
+          # The module is signed ad hoc by the linker, there is no Developer ID on the runner: the import shows
+          # that macOS loads it.
+          CIBW_TEST_COMMAND_MACOS: python -c "import raspalib"
+        run: >
+          python -m cibuildwheel --platform ${{ matrix.platform }} --archs ${{ matrix.archs }}
+          --output-dir wheelhouse
+
+      # As from a Native Tools Command Prompt: cl.exe and Ninja of the newest Visual Studio on the runner.
+      - name: Build the wheels (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          CIBW_BEFORE_BUILD_WINDOWS: pip install delvewheel
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars }} || exit /b 1
+          python -m cibuildwheel --platform windows --archs ${{ matrix.archs }} --output-dir wheelhouse
+
+      - name: Upload the wheels
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels-${{ matrix.name }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  # Trusted publishing: PyPI accepts the upload from this workflow and environment, without a token.
+  publish:
+    if: inputs.publish != 'none'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.publish }}
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the wheels
+        uses: actions/download-artifact@v8
+        with:
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+
+      - name: List the wheels
+        run: ls -l dist
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: ${{ inputs.publish == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
