@@ -72,6 +72,9 @@ TEST(MBX, TwoComponentEnergyAndExchange)
   System system(ff, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeMFI(ff, int3(2, 2, 2)), components, {}, {1, 1},
                 5);
   system.configureMBX(MBX_SETTINGS_FILE);
+  // The reuse of state energies is on by default. This test sets it to off.
+  // Each comparison below then uses two independent MBX evaluations.
+  system.mbxReuseStateEnergy = false;
   for (std::size_t c = 0; c < 2; ++c)
   {
     auto atoms = system.spanOfMolecule(c, 0);
@@ -172,6 +175,9 @@ TEST(MBX, SingleTrialDualCutoffGrandCanonicalRatio)
   System system(ff, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeMFI(ff, int3(2, 2, 2)),
                 {co2}, {}, {2}, 5);
   system.configureMBX(MBX_SETTINGS_FILE);
+  // The reuse of state energies is on by default. This test sets it to off, and the copy below keeps the value.
+  // Each full-state energy is then an independent MBX evaluation.
+  system.mbxReuseStateEnergy = false;
   for (std::size_t i = 0; i < 2; ++i)
   {
     auto atoms = system.spanOfMolecule(0, i);
