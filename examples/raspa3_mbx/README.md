@@ -10,6 +10,7 @@ Each directory contains the full input for one calculation, including its launch
 | [4. CO₂ adsorption in MFI](4_gcmc_co2_adsorption/) | Grand canonical Monte Carlo with conventional insertion and deletion |
 | [5. Liquid-water model](5_water_npt/) | Rigid MB-pol water with isotropic volume moves |
 | [6. CO₂ adsorption in Mg-MOF-74](6_gcmc_co2_mg_mof74/) | GCMC with configurational-bias insertion, deletion and reinsertion |
+| [7. CO₂ adsorption in IRMOF-1](7_gcmc_co2_irmof1/) | Generic UFF or DREIDING linker LJ parameters for a fixed MOF without open metal sites |
 
 ## Run directly in an example
 

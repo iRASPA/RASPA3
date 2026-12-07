@@ -26,6 +26,7 @@ EXAMPLES = (
     "4_gcmc_co2_adsorption",
     "5_water_npt",
     "6_gcmc_co2_mg_mof74",
+    "7_gcmc_co2_irmof1",
 )
 ENERGY_TOLERANCE_K = 1.0e-5
 
@@ -301,7 +302,7 @@ def verify_output(name, directory):
             restart_box_lengths_A=lengths,
             accepted_volume_rows=sum(row["type"] == "volume" for row in rows),
         )
-    elif name == "6_gcmc_co2_mg_mof74":
+    elif name in ("6_gcmc_co2_mg_mof74", "7_gcmc_co2_irmof1"):
         swap = move_counts(report, "co2", "Swap (CBMC)")
         reinsertion = move_counts(report, "co2", "Reinsertion (CBMC)")
         require(swap["attempted"] > 0, "No CBMC insertion/deletion was attempted")
@@ -332,7 +333,7 @@ def main():
         nargs="+",
         choices=EXAMPLES,
         default=list(EXAMPLES),
-        help="Run only these named examples (default: all six)",
+        help="Run only these named examples (default: all examples)",
     )
     args = parser.parse_args()
     source, executable, output = (
