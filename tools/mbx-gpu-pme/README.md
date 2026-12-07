@@ -17,7 +17,7 @@ cmake --preset raspa-mbx -B build-gpu-pme -DBUILD_MBX=ON -DBUILD_MBX_GPU_PME=ON 
 cmake --build build-gpu-pme --target raspa3 --parallel 4
 ```
 
-`CC` and `CXX` select the MBX host compilers. `NVCC`, `CUDAHOSTCXX`, `CUDAARCH` (for example `sm_89`) and `JOBS` control the companion build. Make CUDA's runtime and cuFFT libraries available through your toolkit module or library search path. The helper checks the pinned upstream source before applying the hook.
+`CC` and `CXX` select the MBX host compilers. `NVCC`, `CUDAHOSTCXX`, `CUDAARCH` (for example `sm_89`) and `JOBS` control the companion build. Make CUDA's runtime and cuFFT libraries available through your toolkit module or library search path. The helper checks the pinned upstream source before applying the hook. CUDA-enabled binaries require the CUDA runtime and cuFFT shared libraries even when a system selects CPU. A stock MBX build with `BUILD_MBX_GPU_PME=OFF` retains the CPU-only installation.
 
 ## Run
 
