@@ -1,8 +1,8 @@
 # RASPA3–MBX
 
-RASPA3–MBX uses many-body potentials from the Paesani Lab’s [MBX](https://github.com/paesanilab/MBX) library for Monte Carlo simulations of rigid molecules in bulk fluids and porous materials. The Molecular Thermodynamics and Advanced Processes Lab (MTAP Lab, Chung Research Group) at Pusan National University contributed the interface and the nested Monte Carlo implementation for polarizable adsorbates. This branch integrates [RASPA3 v3.1.0](https://github.com/iRASPA/RASPA3/releases/tag/v3.1.0) and was tested with [MBX v1.4.0](https://github.com/paesanilab/MBX/releases/tag/v1.4.0).
+RASPA3–MBX uses many-body potentials from the Paesani Lab’s [MBX](https://github.com/paesanilab/MBX) library for Monte Carlo simulations of rigid molecules in bulk fluids and porous materials. This branch integrates [RASPA3 v3.1.0](https://github.com/iRASPA/RASPA3/releases/tag/v3.1.0) and was tested with [MBX v1.4.0](https://github.com/paesanilab/MBX/releases/tag/v1.4.0).
 
-[Installation](#building) · [Examples](examples/raspa3_mbx/README.md) · [Release notes](docs/release-notes-mbx-integration.md) · [Citation](#citation-and-credit)
+[Installation](#building) · [Examples](examples/raspa3_mbx/README.md) · [Release notes](docs/release-notes-mbx-integration.md) · [Authors](#authors) · [Contributors](#contributors) · [How to cite](#citing-raspa3-and-mbx)
 
 <a id="build-the-audited-public-mbx-dependency"></a>
 
@@ -46,11 +46,33 @@ The launcher reads the example’s `simulation.json` and writes results to its `
 
 For supported moves, ensembles and pressure-estimator limits, see the [MBX compatibility table](docs/mbx-upstream-sync.md#supported-mbx-moves-and-ensembles). The [RASPA3 manual](https://iraspa.github.io/RASPA3/) covers the underlying simulation package.
 
-## Citation and credit
+## Authors
 
-**RASPA3–MBX integration.** Yu Chen, Muhammad Hassan, Ethan F. Bull-Vulpe, Youri A. Ran, Suman Saha, David Dubbeldam, Francesco Paesani, and Yongchul G. Chung. “RASPA3–MBX: Monte Carlo with Many-Body Potentials for Bulk and Adsorbed Fluids.” Manuscript in preparation.
+**RASPA3–MBX manuscript.** Yu Chen, Muhammad Hassan, Ethan F. Bull-Vulpe, Youri A. Ran, Suman Saha, David Dubbeldam, Francesco Paesani, and Yongchul G. Chung.
 
-**Software.** Cite the original software papers and the potential used for your molecules. [Ran et al., RASPA3 (2024)](https://doi.org/10.1063/5.0226249) · [Riera et al., MBX (2023)](https://doi.org/10.1063/5.0156036) · [RASPA3 authors and contributors](https://github.com/iRASPA/RASPA3#authors)
+**RASPA3.** Youri A. Ran, Shrinjay Sharma, Salvador R. G. Balestra, Zhao Li, Sofia Calero, Thijs J. H. Vlugt, Randall Q. Snurr, and David Dubbeldam. [RASPA3 v3.1.0 authors](https://github.com/iRASPA/RASPA3/blob/v3.1.0/README.md#authors)
+
+## Contributors
+
+The Molecular Thermodynamics and Advanced Processes Lab (MTAP Lab, Chung Research Group) at Pusan National University contributed the RASPA3 interface to the Paesani Lab’s MBX library and the nested Monte Carlo implementation for polarizable adsorbates.
+
+| Contributor | Selected contributions to this branch |
+| --- | --- |
+| Yu Chen | Rigid-molecule MBX interface, validation, and GCMC and NPT examples |
+| Muhammad Hassan | MBX energy logging, production energy statistics, and energy drift checks |
+| Youri A. Ran | MBX and FFTW build support, transition-matrix Monte Carlo, and macrostate probability analysis |
+| Yongchul G. Chung | Reuse of rigid-framework fields, polarization corrections during equilibration, and the estimator for the induction fraction of the interaction energy |
+
+For contributions to the underlying codes, see the [RASPA3 contributor credits](https://github.com/iRASPA/RASPA3/blob/v3.1.0/README.md#contributors) and the [MBX developers](https://github.com/paesanilab/MBX/graphs/contributors).
+
+<a id="citation-and-credit"></a>
+<a id="citing-raspa3"></a>
+
+## Citing RASPA3 and MBX
+
+- **RASPA3 simulations.** Cite Y. A. Ran et al., *J. Chem. Phys.* **161**, 114106 (2024). [RASPA3 paper](https://doi.org/10.1063/5.0226249)
+- **Simulations with MBX.** Also cite M. Riera et al., *J. Chem. Phys.* **159**, 054802 (2023), and the references for the MBX release and molecular potential used. [MBX paper](https://doi.org/10.1063/5.0156036) · [MBX v1.4.0 citation guide](https://github.com/paesanilab/MBX/blob/v1.4.0/README.md#associated-publications-and-how-to-cite)
+- **This integration.** Y. Chen et al., “RASPA3–MBX: Monte Carlo with Many-Body Potentials for Bulk and Adsorbed Fluids.” Manuscript in preparation. Report the branch commit used for the calculation. [Full author list](#authors)
 
 **Sampling methods.** [Gelb, nested MC](https://doi.org/10.1063/1.1563597) · [Frenkel, waste recycling](https://doi.org/10.1073/pnas.0407950101) · [Delmas and Jourdain, estimator variance](https://doi.org/10.1239/jap/1261670681) · [Chen and Lin, binary-mixture NVT + W](https://doi.org/10.1021/acs.langmuir.3c02466)
 
