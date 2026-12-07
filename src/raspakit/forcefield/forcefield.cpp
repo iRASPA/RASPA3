@@ -1873,7 +1873,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > f.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
+  if (versionNumber > f.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'ForceField' at line {} in file {}\n",

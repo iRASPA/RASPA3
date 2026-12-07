@@ -1252,8 +1252,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarloTr
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  archive.preOfficialMerge = versionNumber == 2;
-  if (versionNumber > mc.versionNumber && !archive.preOfficialMerge)
+  if (versionNumber > mc.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'MonteCarloTransitionMatrix' at line {} in file {}\n",

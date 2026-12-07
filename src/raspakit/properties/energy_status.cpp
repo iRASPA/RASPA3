@@ -164,8 +164,7 @@ std::string EnergyStatus::repr() const
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const EnergyStatus &e)
 {
-  const std::uint64_t version = e.mbxEnergy.energy != 0.0 ? e.versionNumber : 2;
-  archive << version;
+  archive << e.versionNumber;
 
   archive << e.numberOfExternalFields;
   archive << e.numberOfFrameworks;
@@ -186,7 +185,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Energy
   archive << e.translationalKineticEnergy;
   archive << e.rotationalKineticEnergy;
   archive << e.noseHooverEnergy;
-  if (version >= 3) archive << e.mbxEnergy;
+  archive << e.mbxEnergy;  // (version 2)
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -226,7 +225,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, EnergyStatus
   archive >> e.rotationalKineticEnergy;
   archive >> e.noseHooverEnergy;
   e.mbxEnergy = EnergyDuDlambda(0.0, 0.0);
-  if (versionNumber >= 3) archive >> e.mbxEnergy;
+  if (versionNumber >= 2) archive >> e.mbxEnergy;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

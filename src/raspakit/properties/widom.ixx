@@ -335,26 +335,31 @@ export struct PropertyWidom
 
   //====================================================================================================================
 
-  static double zeroLoadingHeatTransform(const WidomData &terms, double beta)
+  /// Without an insertion weight (every insertion of the block overlapped) there is no estimate: no value, and not
+  /// a NaN, which went into the average and the error of the run and which a comparison under the fast-math flags
+  /// is free to call anything.
+  static std::optional<double> zeroLoadingHeatTransform(const WidomData &terms, double beta)
   {
-    if (!(terms.total > 0.0)) return std::numeric_limits<double>::quiet_NaN();
+    if (!(terms.total > 0.0)) return std::nullopt;
     return (1.0 / beta) - terms.excess / terms.total;
   }
 
+  /// (zero where there is no estimate, as the chemical potential is)
   double averagedZeroLoadingHeatOfAdsorption(double beta) const
   {
-    return zeroLoadingHeatTransform(zeroLoadingHeatTerms.averaged(), beta);
+    return zeroLoadingHeatTransform(zeroLoadingHeatTerms.averaged(), beta).value_or(0.0);
   }
 
   double averagedZeroLoadingHeatOfAdsorption(std::size_t blockIndex, double beta) const
   {
-    return zeroLoadingHeatTransform(zeroLoadingHeatTerms.averaged(blockIndex), beta);
+    return zeroLoadingHeatTransform(zeroLoadingHeatTerms.averaged(blockIndex), beta).value_or(0.0);
   }
 
+  /// From the blocks that have an estimate.
   std::pair<double, double> zeroLoadingHeatOfAdsorptionResult(double beta) const
   {
     return zeroLoadingHeatTerms.statistics(
-        [beta](const WidomData &terms) { return zeroLoadingHeatTransform(terms, beta); });
+        [beta](const WidomData &terms) -> std::optional<double> { return zeroLoadingHeatTransform(terms, beta); });
   }
 
   //====================================================================================================================

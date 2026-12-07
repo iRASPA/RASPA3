@@ -5,6 +5,7 @@ module system;
 import std;
 
 import finite_value;
+import finite_double;
 
 import archive;
 import randomnumbers;
@@ -2065,6 +2066,17 @@ RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEne
                                     forceField, simulationBox, interpolationGrids, framework, host, guests, overlap)
                                     .frameworkMoleculeVDW;
   result.tail = Interactions::computeFrameworkMoleculeTailEnergy(forceField, simulationBox, host, guests).tail;
+  // The classical overlap between the molecules is no part of the sampled energy, but it is the support of the
+  // chain: every move of a molecule refuses a trial with a pair above the overlap criterion, which keeps the
+  // configurations out of the short distances the polynomials of MBX were not fitted for. A move that asks for the
+  // overlap of a whole configuration (hybrid Monte Carlo, the volume move) is held to the same support; it took a
+  // trajectory into such a hole on a lower energy. Tested per pair, not on the sum.
+  if (overlap && !*overlap)
+  {
+    const std::optional<RunningEnergy> screening =
+        Interactions::computeInterMolecularEnergyWithOverlapCheck(forceField, simulationBox, guests);
+    if (!screening.has_value() || !isFiniteDouble(screening->moleculeMoleculeVDW)) *overlap = true;
+  }
   // The classical force field proposes the next trial with these reciprocal-space structure factors.
   (void)Interactions::computeEwaldFourierEnergy(eik_x, eik_y, eik_z, eik_xy, fixedFrameworkStoredEik, storedEik,
                                                 forceField, simulationBox, components, numberOfMoleculesPerComponent,
@@ -3619,14 +3631,7 @@ void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& t
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s)
 {
-  const bool extended = s.usesMBX() || s.writeEnergyLog || s.computeZeroLoadingHeatOfAdsorption ||
-                        s.mbxCacheFrameworkField || s.mbxReuseStateEnergy || s.mbxCBMCBlockLength;
-  // Use the earliest layout that represents all explicit options, including explicit false.
-  std::uint64_t version = extended ? 7 : 2;
-  if (s.mbxReuseFrameworkSiteFields.has_value()) version = 8;
-  if (s.mbxBlockDuringEquilibration.has_value()) version = 9;
-  if (!s.mbxDelayedAcceptance) version = s.versionNumber;
-  archive << version;
+  archive << s.versionNumber;
 
   archive << s.temperature;
   archive << s.pressure;
@@ -3782,20 +3787,18 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   // they are derived data that can dominate the checkpoint size and are rebuilt deterministically
   // on restart (MonteCarlo/MolecularDynamics::createInterpolationGrids).
 
-  if (version >= 6)
-  {
-    archive << s.mbxSettings;
-    archive << s.mbxFrameworkPermanentEnergy;
-    archive << s.mbxSettingsFilePath;
-    archive << s.mbxCacheFrameworkField;
-    archive << s.mbxReuseStateEnergy;
-    archive << s.mbxCBMCBlockLength;
-    archive << s.writeEnergyLog;
-    archive << s.computeZeroLoadingHeatOfAdsorption;
-  }
-  if (version >= 8) archive << s.mbxReuseFrameworkSiteFields;
-  if (version >= 9) archive << s.mbxBlockDuringEquilibration;
-  if (version >= 10) archive << s.mbxDelayedAcceptance;
+  // (version 3)
+  archive << s.mbxSettings;
+  archive << s.mbxFrameworkPermanentEnergy;
+  archive << s.mbxSettingsFilePath;
+  archive << s.mbxCacheFrameworkField;
+  archive << s.mbxReuseStateEnergy;
+  archive << s.mbxCBMCBlockLength;
+  archive << s.writeEnergyLog;
+  archive << s.computeZeroLoadingHeatOfAdsorption;
+  archive << s.mbxReuseFrameworkSiteFields;
+  archive << s.mbxBlockDuringEquilibration;
+  archive << s.mbxDelayedAcceptance;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -3808,11 +3811,6 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if ((archive.preOfficialMerge && versionNumber != 4 && versionNumber != 6) ||
-      (!archive.preOfficialMerge && versionNumber != 1 && versionNumber != 2 && versionNumber != 7 &&
-       versionNumber != 8 && versionNumber != 9))
-    throw std::runtime_error("System checkpoint version does not match its enclosing driver format");
-  archive.systemLayoutKnown = true;
   if (versionNumber > s.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
@@ -3981,13 +3979,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   s.rebuildAtomIndexOfTag();
   s.checkAtomTags();
 
-  if (!archive.preOfficialMerge)
-  {
-    archive >> s.initialVelocities;
-    archive >> s.propertyPolymerChains;
-  }
+  archive >> s.initialVelocities;
+  archive >> s.propertyPolymerChains;
   // (version 2; a run continued from a restart printed the move statistics it was told to leave out)
-  if (!archive.preOfficialMerge && versionNumber >= 2) archive >> s.printMoveStatistics;
+  if (versionNumber >= 2) archive >> s.printMoveStatistics;
 
   // archive >> s.columnNumberOfGridPoints;
   // archive >> s.columnTotalPressure;
@@ -4046,58 +4041,26 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   s.computeZeroLoadingHeatOfAdsorption = false;
   s.mbxSettings.clear();
   s.mbxFrameworkPermanentEnergy = 0.0;
-  if (versionNumber >= 5)
+  s.mbxDelayedAcceptance = true;
+  if (versionNumber >= 3)
   {
     archive >> s.mbxSettings;
     archive >> s.mbxFrameworkPermanentEnergy;
     s.validateMBX();
-  }
-  if (versionNumber >= 6)
-  {
     archive >> s.mbxSettingsFilePath;
     archive >> s.mbxCacheFrameworkField;
     archive >> s.mbxReuseStateEnergy;
     archive >> s.mbxCBMCBlockLength;
     archive >> s.writeEnergyLog;
     archive >> s.computeZeroLoadingHeatOfAdsorption;
+    archive >> s.mbxReuseFrameworkSiteFields;
+    archive >> s.mbxBlockDuringEquilibration;
+    archive >> s.mbxDelayedAcceptance;
   }
-  if (versionNumber >= 8) archive >> s.mbxReuseFrameworkSiteFields;
-  if (versionNumber >= 9) archive >> s.mbxBlockDuringEquilibration;
-  s.mbxDelayedAcceptance = true;
-  if (versionNumber >= 10) archive >> s.mbxDelayedAcceptance;
   // the kept MBX systems and energies belong to the state that was replaced
   s.mbx.clear();
   // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
   // system read into one that was in use (with as many atoms in the same box) kept the list of its old positions
-  if (archive.preOfficialMerge)
-  {
-    if (s.volumeFluctuates())
-      throw std::runtime_error("A pre-merge variable-volume checkpoint lacks the volume-weighted observable history");
-    const double volume = s.simulationBox.volume;
-    s.averageLoadings.excessReferenceVolume = volume;
-    s.loadings.volume = volume;
-    for (auto& [sum, weight] : s.averageLoadings.bookKeeping) sum.volume = volume * weight;
-    for (std::size_t i = 0; i < s.components.size(); ++i)
-    {
-      auto& component = s.components[i];
-      const double isolated = -s.logIsolatedChargeWeightOfRigidComponent(i) / s.beta;
-      component.lambdaGC.isolatedMoleculeEnergy = isolated;
-      component.lambdaGibbs.isolatedMoleculeEnergy = isolated;
-      auto& widom = component.averageRosenbluthWeights;
-      // At fixed volume, the missing V*W is recoverable block by block, including weighted samples.
-      widom.volumeRosenbluthWeight = widom.rosenbluthWeight;
-      for (auto& [sum, weight] : widom.volumeRosenbluthWeight.bookKeeping) sum *= volume;
-      if (s.numberOfMoleculesIsFixed(i))
-      {
-        for (auto& [terms, weight] : widom.chemicalPotentialTerms.bookKeeping)
-        {
-          terms.total = volume * weight;
-          terms.excess *= volume;
-          terms.idealGas = volume * terms.idealGas + weight;
-        }
-      }
-    }
-  }
   s.invalidateCellList();
   s.invalidateFrameworkCellList();
 

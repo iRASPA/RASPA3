@@ -2999,8 +2999,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTMMC
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  archive.preOfficialMerge = versionNumber == 3;
-  if (versionNumber > ptmmc.versionNumber && !archive.preOfficialMerge)
+  if (versionNumber > ptmmc.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'ParallelTMMC' at line {} in file {}\n",

@@ -3056,8 +3056,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ReweightedHi
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  archive.preOfficialMerge = versionNumber == 3;
-  if (versionNumber > rh.versionNumber && !archive.preOfficialMerge)
+  if (versionNumber > rh.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'ReweightedHistogram' at line {} in file {}\n",

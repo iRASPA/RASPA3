@@ -131,7 +131,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     // The classical energy difference; with MBX what the classical force field proposes with (see insertion)
     RunningEnergy energyDifference =
         -retraceData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
-    const double classicalEnergyDifference = energyDifference.potentialEnergy();
+    // (with MBX the classical test is taken without the isolated-charge energy of the molecule: see insertion)
+    const double proposalIsolatedEnergy = system.usesMBX() ? system.isolatedChargeCorrectionEnergy(molecule) : 0.0;
+    logCorrectionFactorEwald -= system.beta * proposalIsolatedEnergy;
+    const double classicalEnergyDifference = energyDifference.potentialEnergy() + proposalIsolatedEnergy;
     std::array<double, 7> terms{};
     if (system.mbxSingleTest(move, selectedComponent))
     {

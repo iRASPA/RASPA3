@@ -1216,6 +1216,10 @@ double System::isolatedChargeCorrectionEnergy(std::span<const Atom> atoms) const
 
 double System::logIsolatedChargeWeightOfRigidComponent(std::size_t componentId) const
 {
+  // With MBX the classical force field only proposes: the sampled energy, and the ideal gas the fugacity refers to,
+  // have no isolated-charge energy of the classical charge method ('isolatedChargeCorrectionEnergy' is still the
+  // one of the proposal, which the moves that test on the classical energy first take off that test).
+  if (usesMBX()) return 0.0;
   const Component& component = components[componentId];
   if (!(component.rigid || component.atoms.size() <= 1uz) || component.atoms.empty()) return 0.0;
   std::vector<Atom> atoms(component.atoms.begin(), component.atoms.end());

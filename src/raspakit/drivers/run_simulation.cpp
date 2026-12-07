@@ -118,14 +118,16 @@ void runSimulation(InputReader& inputReader)
       if (inputReader.restartFromBinary)
       {
         readBinaryRestartFile(mc, inputReader.restartFromBinaryFileName);
-        const bool disablingEquilibrationBlocks = !acceleration.empty() && acceleration.front().blockLength == 0 &&
-            !mc.systems.empty() && mc.systems.front().mbxBlockDuringEquilibration.value_or(false);
+        // The input switches the blocks off: the waste recycling of the restart, which needs them, goes with them
+        // unless the input asks for it (it was kept when the restart had no blocks during equilibration, and the
+        // run then refused to start).
+        const bool disablingBlocks = !acceleration.empty() && acceleration.front().blockLength == 0;
         applyInputDevices(mc.systems);
         if (inputReader.trackMBXInductionFraction.has_value())
           mc.inductionFraction.enabled = *inputReader.trackMBXInductionFraction;
         if (inputReader.mbxBlockWasteRecycling.has_value())
           mc.mbxBlockClock.wasteRecycling.enabled = *inputReader.mbxBlockWasteRecycling;
-        else if (disablingEquilibrationBlocks)
+        else if (disablingBlocks)
           mc.mbxBlockClock.wasteRecycling.enabled = false;
         // the output files are opened in append mode (the header is already in the file), and
         // the interpolation grids are not stored in the restart file and must be rebuilt

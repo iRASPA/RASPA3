@@ -7814,10 +7814,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     const auto& system = systems[i];
     if (system.usesMBX() && simulationType != SimulationType::EnergyEvaluation)
       system.validateMBXMonteCarloConfiguration(simulationType == SimulationType::MonteCarloTransitionMatrix);
-    // A classical box can initiate a Gibbs or tempering move on its MBX neighbour.
-    const bool hasMBXNeighbour = (i > 0 && systems[i - 1].usesMBX()) ||
-                                 (i + 1 < systems.size() && systems[i + 1].usesMBX());
-    if (!hasMBXNeighbour || system.usesMBX()) continue;
+    // A classical box can initiate a Gibbs or tempering move on an MBX box, which need not be its neighbour.
+    const bool hasMBXPartner = std::ranges::any_of(systems, [](const System& other) { return other.usesMBX(); });
+    if (!hasMBXPartner || system.usesMBX()) continue;
     for (const auto move : crossSystemMoves)
     {
       if (system.mc_moves_probabilities.getProbability(move) > 0.0 ||

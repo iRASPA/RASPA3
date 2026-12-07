@@ -790,6 +790,17 @@ MolecularDynamics::MolecularDynamics(const SimulationSchedule& schedule, const s
   }
 }
 
+// The integrators take the forces of the classical force field ('System::precomputeTotalGradients'), while the
+// energies and the virial of the barostat of an MBX system are those of MBX: the input reader refuses the
+// combination, and a system handed over through the library was integrated on the wrong forces without a word.
+static void requireClassicalSystems(const std::vector<System>& systems)
+{
+  if (std::ranges::any_of(systems, [](const System& system) { return system.usesMBX(); }))
+  {
+    throw std::runtime_error("[Molecular dynamics]: MBX systems are unsupported; MBX is sampled with Monte Carlo\n");
+  }
+}
+
 // the phases write to the streams that 'setup' opens: called before it they indexed an empty vector
 static void requireOpenedOutput(bool outputToFiles, std::size_t numberOfStreams, std::size_t numberOfSystems)
 {
@@ -904,6 +915,7 @@ void MolecularDynamics::createInterpolationGrids()
 
 void MolecularDynamics::setup()
 {
+  requireClassicalSystems(systems);
   // the Monte Carlo steps of the (pre-)initialization pair two systems and address the component of both by one
   // index (as MonteCarlo::performCycle refuses)
   if (std::ranges::any_of(
@@ -1063,6 +1075,7 @@ void MolecularDynamics::tearDown()
 
 void MolecularDynamics::preInitialize(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
+  requireClassicalSystems(systems);
   std::size_t totalNumberOfMolecules{0uz};
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
@@ -1158,6 +1171,7 @@ void MolecularDynamics::preInitialize(std::function<void()> call_back_function, 
 
 void MolecularDynamics::initialize(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
+  requireClassicalSystems(systems);
   std::size_t totalNumberOfMolecules{0uz};
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
@@ -1256,6 +1270,7 @@ void MolecularDynamics::initialize(std::function<void()> call_back_function, std
 
 void MolecularDynamics::equilibrate(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
+  requireClassicalSystems(systems);
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Equilibration) goto continueEquilibrationStage;
   simulationStage = SimulationStage::Equilibration;
@@ -1401,6 +1416,7 @@ void MolecularDynamics::equilibrate(std::function<void()> call_back_function, st
 
 void MolecularDynamics::production(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
+  requireClassicalSystems(systems);
   std::chrono::steady_clock::time_point t1, t2;
 
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());

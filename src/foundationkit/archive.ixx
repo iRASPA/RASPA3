@@ -42,10 +42,6 @@ class Archive
  public:
   Archive(STREAM& stream) : stream(stream) {};
 
-  // The enclosing driver identifies the checkpoint layout used before the official version reset.
-  bool preOfficialMerge{false};
-  bool systemLayoutKnown{false};
-
   // a function that can serialize any enum
   template <typename Enum, typename = typename std::enable_if<std::is_enum<Enum>::value>::type>
   Archive& operator<<(const Enum& e)

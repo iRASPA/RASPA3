@@ -93,6 +93,8 @@ void EnergyEvaluation::run()
   {
     // All evaluator-specific initialization is intentionally confined to the owned copy.
     System& system = systems[systemId];
+    // (a system changed after it was made, through the library, is held to what MBX supports as well)
+    system.validateMBX();
     system.forceField.initializeAutomaticCutOff(system.simulationBox);
     system.forceField.initializeEwaldParameters(system.simulationBox);
     system.precomputeTotalRigidEnergy();

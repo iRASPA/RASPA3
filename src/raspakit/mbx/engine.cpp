@@ -9,10 +9,26 @@ module;
 // process undefined (FFTW 3.3.11 crashes on the next one). The call goes to 'raspa_mbx_fftw_cleanup' below, here and
 // in the MBX library the root CMakeLists.txt builds.
 #define fftw_cleanup raspa_mbx_fftw_cleanup
+// The MBX library is built without -ffast-math, and this unit instantiates the same header-only particle-mesh
+// Ewald (for the mesh of the host): under the release flags it was a second, fast-math copy of those inline
+// functions, of which the linker keeps one. The headers are read with the floating-point rules of the library.
+// (A flag for this file alone does not do: the module interfaces it imports are then refused as built differently.)
+#if defined(__clang__)
+#pragma float_control(push)
+#pragma float_control(precise, on)
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC optimize("no-fast-math")
+#endif
 #include "bblock/system.h"
 #include "potential/electrostatics/helpme.h"
 #ifdef BUILD_MBX_GPU_PME
 #include "potential/electrostatics/guest_pme_cuda.h"
+#endif
+#if defined(__clang__)
+#pragma float_control(pop)
+#elif defined(__GNUC__)
+#pragma GCC pop_options
 #endif
 
 module mbx_engine;
@@ -313,16 +329,29 @@ void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields
 
 /// The MBX system for 'configuration', at its positions and in the cell of the engine: the kept one of the same
 /// molecules, or a new one in the place of the one unused the longest.
-Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, Slot::HostMode hostMode,
-              bool withoutInduction)
+std::size_t numberOfAtomsOf(const MBXEngine::Configuration& configuration)
 {
   std::size_t numberOfAtoms = 0;
   for (const MBXEngine::Run& run : configuration.runs) numberOfAtoms += run.numberOfMolecules * run.siteNames.size();
+  return numberOfAtoms;
+}
+
+/// Three coordinates per atom of the runs. Asked before a system is taken: what 'acquire' throws is then about the
+/// system it put first, which the caller drops (this one dropped a system that had nothing to do with it).
+void requireCoordinates(const MBXEngine::Configuration& configuration)
+{
+  const std::size_t numberOfAtoms = numberOfAtomsOf(configuration);
   if (3 * numberOfAtoms != configuration.xyz.size())
   {
     throw std::runtime_error(
         std::format("[MBX]: {} coordinates for {} atoms", configuration.xyz.size(), numberOfAtoms));
   }
+}
+
+Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, Slot::HostMode hostMode,
+              bool withoutInduction)
+{
+  const std::size_t numberOfAtoms = numberOfAtomsOf(configuration);
 
   auto slot = std::ranges::find_if(engine.slots,
                                    [&](const Slot& candidate)
@@ -415,7 +444,7 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
   terms[MBXEngine::TwoBody] = term(0, [&] { return mbx.TwoBodyEnergy(withGradients); });
   terms[MBXEngine::ThreeBody] = term(1, [&] { return mbx.ThreeBodyEnergy(withGradients); });
   terms[MBXEngine::FourBody] = term(2, [&] { return mbx.FourBodyEnergy(withGradients); });
-  // An MBX that tools/mbx-gpu-pme prepared has entry points for the energy alone: the reciprocal dispersion that
+  // An MBX that mbx/gpu-pme prepared has entry points for the energy alone: the reciprocal dispersion that
   // keeps its transforms (MBX_DISPERSION_ENERGY_ONLY=1) and the electrostatics of the CUDA extension
   // (MBX_GPU_ELECTROSTATICS=1). Both fall back to the calculation of MBX itself, which the gradients always use.
   terms[MBXEngine::Dispersion] = term(3,
@@ -496,8 +525,15 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
       options.reuseEnergies && facts.builtInDatabase && std::ranges::all_of(configuration.xyz, isFiniteDouble);
   if (useMemo)
   {
-    const auto known =
-        std::ranges::find_if(remembered, [&](const Memo& entry) { return entry.configuration == configuration; });
+    // (an energy is that of the way the host was taken as well: the mesh and the explicit charges agree to the
+    // accuracy of the particle-mesh sum, not to the bit, and the explicit charges hold 'bareHostEnergy')
+    const auto known = std::ranges::find_if(remembered,
+                                            [&](const Memo& entry)
+                                            {
+                                              return entry.hostField == options.hostField &&
+                                                     entry.bareHostEnergy == bareHostEnergy &&
+                                                     entry.configuration == configuration;
+                                            });
     if (known != remembered.end())
     {
       std::rotate(remembered.begin(), known, known + 1);
@@ -511,6 +547,12 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
                         hostFieldSupports(this->host.cell, facts.cutOff);
   const Slot::HostMode hostMode =
       host.charges.empty() ? Slot::HostMode::None : (useField ? Slot::HostMode::Field : Slot::HostMode::Charges);
+  requireCoordinates(configuration);
+  // The mesh of the host is indexed with the coordinates: one that is not a number indexed outside it.
+  if (useField && !std::ranges::all_of(configuration.xyz, isFiniteDouble))
+  {
+    throw std::domain_error("[MBX]: a coordinate of the molecules is not a finite number");
+  }
   Terms terms{};
   try
   {
@@ -535,7 +577,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   if (useMemo)
   {
     if (remembered.size() >= maximumNumberOfMemos) remembered.pop_back();
-    remembered.insert(remembered.begin(), Memo{configuration, terms});
+    remembered.insert(remembered.begin(), Memo{configuration, terms, options.hostField, bareHostEnergy});
   }
   return terms;
 }
@@ -554,6 +596,7 @@ MBXEngine::Terms MBXEngine::energyAndGradients(const std::string& settings, cons
   if (!host.charges.empty() && !bareHost) bareHost = evaluateBareHost(this->settings, this->host, true);
 
   const Slot::HostMode hostMode = host.charges.empty() ? Slot::HostMode::None : Slot::HostMode::Charges;
+  requireCoordinates(configuration);
   Terms terms{};
   try
   {

@@ -131,7 +131,7 @@ export struct MonteCarlo
   MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
-  std::uint64_t versionNumber{9};  ///< Component-resolved waste recycling and exact NPT volume-attempt counts.
+  std::uint64_t versionNumber{2};  ///< (2: the MBX block clock, waste recycling and induction fraction)
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.

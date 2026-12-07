@@ -168,7 +168,7 @@ if(BUILD_MBX)
   target_link_libraries(${PROJECT_NAME} PRIVATE "${RASPA_MBX_LIBRARIES}" "${FFTW3_LIBRARY}"
                         "$<LINK_ONLY:OpenMP::OpenMP_CXX>")
   if(BUILD_MBX_GPU_PME)
-    # The CUDA extension is part of an installed MBX that tools/mbx-gpu-pme prepared (see the root CMakeLists.txt).
+    # The CUDA extension is part of an installed MBX that mbx/gpu-pme prepared (see the root CMakeLists.txt).
     set_property(SOURCE mbx/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_MBX_GPU_PME)
     target_link_libraries(${PROJECT_NAME} PRIVATE "${MBX_GPU_PME_LIBRARY}")
   endif()

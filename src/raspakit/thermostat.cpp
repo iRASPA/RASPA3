@@ -470,17 +470,15 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Thermostat &
     throw std::runtime_error("Thermostat: the restart holds an inconsistent thermostat chain\n");
   }
 
-  if (!archive.preOfficialMerge)
-  {
-    std::uint8_t type{};
-    archive >> type;
-    if (type > static_cast<std::uint8_t>(Thermostat::Type::Langevin))
-      throw std::runtime_error("Invalid thermostat type reading 'Thermostat'\n");
-    t.type = static_cast<Thermostat::Type>(type);
-    archive >> t.langevinFriction;
-    archive >> t.langevinHeat;
-    archive >> t.langevinRandom;
-  }
+  std::uint8_t type{};
+  archive >> type;
+  if (type > static_cast<std::uint8_t>(Thermostat::Type::Langevin))
+    throw std::runtime_error("Invalid thermostat type reading 'Thermostat'\n");
+  t.type = static_cast<Thermostat::Type>(type);
+  archive >> t.langevinFriction;
+  archive >> t.langevinHeat;
+  archive >> t.langevinRandom;
+
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

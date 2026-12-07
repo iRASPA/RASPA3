@@ -1020,6 +1020,14 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
              Units::displayedUnitOfEnergyConversionString, conv * currentEnergyStatus.frameworkEnergy.energy,
              conv * energyData.first.frameworkEnergy.energy, conv * energyData.second.frameworkEnergy.energy,
              Units::displayedUnitOfEnergyString);
+  // (part of the total above: without this line the terms did not add up to it)
+  if (usesMBX())
+  {
+    std::print(stream, "MBX energy{}              {: .6e} ({: .6e} +/- {:.6e}) [{}]\n",
+               Units::displayedUnitOfEnergyConversionString, conv * currentEnergyStatus.mbxEnergy.energy,
+               conv * energyData.first.mbxEnergy.energy, conv * energyData.second.mbxEnergy.energy,
+               Units::displayedUnitOfEnergyString);
+  }
 
   std::print(stream, "\n");
 
@@ -1339,6 +1347,7 @@ nlohmann::json System::jsonSystemStatus() const
     if (mbxReuseStateEnergy) system["MBXReuseStateEnergy"] = *mbxReuseStateEnergy;
     if (mbxReuseFrameworkSiteFields) system["MBXReuseFrameworkSiteFields"] = *mbxReuseFrameworkSiteFields;
     if (mbxCBMCBlockLength) system["MBXCBMCBlockLength"] = *mbxCBMCBlockLength;
+    system["MBXDelayedAcceptance"] = mbxDelayedAcceptance;
     system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
   }
 

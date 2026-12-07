@@ -96,7 +96,9 @@ if(BUILD_LIBTORCH)
 endif()
 
 
-if(BUILD_TESTING)
+# (BUILD_TESTING_MBX asks for the MBX tests alone when the other tests are off: it was read only inside tests/,
+# which is not entered without BUILD_TESTING)
+if(BUILD_TESTING OR (BUILD_MBX AND BUILD_TESTING_MBX))
   enable_testing()
 
   if(RASPA_USE_SYSTEM_GTEST)
@@ -164,14 +166,14 @@ if(BUILD_MBX)
     set(RASPA_MBX_LIBRARIES "${MBX_LIBRARY}")
     if(BUILD_MBX_GPU_PME)
       if(NOT EXISTS "${MBX_INCLUDE_DIR}/potential/electrostatics/guest_pme_cuda.h")
-        message(FATAL_ERROR "BUILD_MBX_GPU_PME requires the patched MBX headers. See tools/mbx-gpu-pme.")
+        message(FATAL_ERROR "BUILD_MBX_GPU_PME requires the patched MBX headers. See src/raspakit/mbx/gpu-pme.")
       endif()
       get_filename_component(MBX_LIBRARY_DIR "${MBX_LIBRARY}" DIRECTORY)
       find_library(MBX_GPU_PME_LIBRARY mbx_guest_pme_cuda HINTS "${MBX_LIBRARY_DIR}" REQUIRED)
     endif()
   elseif(BUILD_MBX_GPU_PME)
-    # the CUDA extension is a patch of the MBX sources that tools/mbx-gpu-pme builds and installs
-    message(FATAL_ERROR "BUILD_MBX_GPU_PME requires the MBX that tools/mbx-gpu-pme installs: set MBX_ROOT to it.")
+    # the CUDA extension is a patch of the MBX sources that src/raspakit/mbx/gpu-pme builds and installs
+    message(FATAL_ERROR "BUILD_MBX_GPU_PME requires the MBX that src/raspakit/mbx/gpu-pme installs: set MBX_ROOT to it.")
   else()
     include(FetchContent)
     FetchContent_Declare(mbx
@@ -200,15 +202,21 @@ if(BUILD_MBX)
     # that does nothing.
     target_compile_definitions(mbx PRIVATE HAVE_FFTWD=1 fftw_cleanup=raspa_mbx_fftw_cleanup)
     # the polynomial sources use std::fill without <algorithm>, which a current libc++ no longer brings along
-    target_compile_options(mbx PRIVATE -w -g0 -O2 -fno-fast-math "SHELL:${OpenMP_CXX_FLAGS}"
-                           "SHELL:-include algorithm")
-    set_source_files_properties(
+    set(MBX_UNOPTIMIZED_SOURCES
       ${mbx_SOURCE_DIR}/src/potential/1b/poly_1b_A1B2C4_deg5_v1.cpp
       ${mbx_SOURCE_DIR}/src/potential/1b/poly_1b_A1B2C4_deg5_v1x.cpp
       ${mbx_SOURCE_DIR}/src/potential/1b/x1b_A1B2C4_deg5_v1x.cpp
       ${mbx_SOURCE_DIR}/src/potential/3b/poly_3b_A1B2C4_D1E2_D1E2_deg3_grad_v1.cpp
-      ${mbx_SOURCE_DIR}/src/potential/3b/poly_3b_A1B2C4_D1E2_D1E2_deg3_nograd_v1.cpp
-      PROPERTIES COMPILE_OPTIONS -O0)
+      ${mbx_SOURCE_DIR}/src/potential/3b/poly_3b_A1B2C4_D1E2_D1E2_deg3_nograd_v1.cpp)
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+      # the same in the spelling of cl and clang-cl (the flags below are those of the GCC and Clang drivers)
+      target_compile_options(mbx PRIVATE /w /O2 /fp:precise "SHELL:${OpenMP_CXX_FLAGS}" /FIalgorithm)
+      set_source_files_properties(${MBX_UNOPTIMIZED_SOURCES} PROPERTIES COMPILE_OPTIONS /Od)
+    else()
+      target_compile_options(mbx PRIVATE -w -g0 -O2 -fno-fast-math "SHELL:${OpenMP_CXX_FLAGS}"
+                             "SHELL:-include algorithm")
+      set_source_files_properties(${MBX_UNOPTIMIZED_SOURCES} PROPERTIES COMPILE_OPTIONS -O0)
+    endif()
     target_include_directories(mbx SYSTEM PRIVATE ${mbx_SOURCE_DIR}/src ${mbx_BINARY_DIR} ${FFTW3_INCLUDE_DIR}
                                ${OpenMP_CXX_INCLUDE_DIRS})
     set(RASPA_MBX_INCLUDE_DIRS "${mbx_SOURCE_DIR}/src;${mbx_BINARY_DIR}")
@@ -296,6 +304,8 @@ add_subdirectory(packaging)
 
 if(BUILD_TESTING)
   add_subdirectory(tests)
+elseif(BUILD_MBX AND BUILD_TESTING_MBX)
+  add_subdirectory(tests/mbx-tests)
 endif()
 
 if(BUILD_BENCHMARKS)

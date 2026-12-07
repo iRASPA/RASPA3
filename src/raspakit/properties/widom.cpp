@@ -371,12 +371,10 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyWido
                                          location.line(), location.file_name()));
   }
 
-  if (versionNumber == 2 && !archive.systemLayoutKnown && !archive.preOfficialMerge)
-    throw std::runtime_error("Ambiguous PropertyWidom v2 checkpoint: the containing System version is required");
   archive >> w.numberOfBlocks;
   archive >> w.rosenbluthWeight;
   archive >> w.chemicalPotentialTerms;
-  if (versionNumber >= 2 && !archive.preOfficialMerge)
+  if (versionNumber >= 2)
   {
     archive >> w.volumeRosenbluthWeight;
   }
@@ -384,7 +382,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyWido
   {
     w.volumeRosenbluthWeight = BlockAverage<double>(w.numberOfBlocks);
   }
-  if (versionNumber >= 3 || (versionNumber == 2 && archive.preOfficialMerge))
+  if (versionNumber >= 3)
     archive >> w.zeroLoadingHeatTerms;
   else
     w.zeroLoadingHeatTerms = BlockAverage<WidomData>(w.numberOfBlocks);

@@ -25,7 +25,7 @@ export struct MCMoveCpuTime
    */
   MCMoveCpuTime();
 
-  std::uint64_t versionNumber{3};  ///< Upstream move list with the dedicated MBX timing slot.
+  std::uint64_t versionNumber{2};  ///< (2: the timing slot of MBX)
 
   /// Timings for a single move, indexed by Move::Timing (value-initialized to zero).
   using TimingRow = std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::Count)>;

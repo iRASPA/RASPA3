@@ -620,10 +620,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLamb
 
   archive >> p.occupancyCount;
   archive >> p.occupancyTotal;
-  if (archive.preOfficialMerge)
-    p.isolatedMoleculeEnergy = 0.0;
-  else
-    archive >> p.isolatedMoleculeEnergy;
+  archive >> p.isolatedMoleculeEnergy;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

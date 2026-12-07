@@ -166,7 +166,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, SampleMovie 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > m.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
+  if (versionNumber > m.versionNumber)
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'SampleMovie' at line {} in file {}\n",

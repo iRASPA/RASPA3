@@ -1047,6 +1047,12 @@ nlohmann::json PropertyEnergy::jsonAveragesStatistics(bool externalField, std::o
     put(status["polarizationEnergy"], toKelvin, [](EnergyStatus &e) { return e.polarizationEnergy.energy; });
     put(status["crossLinkEnergy"], toKelvin, [](EnergyStatus &e) { return e.crossLinkEnergy.energy; });
     put(status["frameworkEnergy"], toKelvin, [](EnergyStatus &e) { return e.frameworkEnergy.energy; });
+    // (the total holds it, and the text report prints it: without it the terms did not add up to the total)
+    if (computedAverage.first.mbxEnergy.energy != 0.0 ||
+        std::ranges::any_of(blockEnergies, [](const EnergyStatus& e) { return e.mbxEnergy.energy != 0.0; }))
+    {
+      put(status["mbxEnergy"], toKelvin, [](EnergyStatus& e) { return e.mbxEnergy.energy; });
+    }
   }
 
   double prefactor = Units::EnergyToKelvin;

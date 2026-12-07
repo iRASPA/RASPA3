@@ -132,7 +132,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   // transition matrix records): the growth is then weighted with the MBX energy right away.
   RunningEnergy energyDifference =
       growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
-  const double classicalEnergyDifference = energyDifference.potentialEnergy();
+  // A finite-cutoff charge method gives the molecule an energy of its own with the Fourier difference
+  // ('System::isolatedChargeCorrectionEnergy'). Without MBX the ideal-gas Rosenbluth weight divides it out; MBX
+  // has no such energy and no such weight, so the classical test is taken without it, as the conventional
+  // insertion does: left in, the second test accepted with a spurious exp(+beta E_isolated).
+  const double proposalIsolatedEnergy = system.usesMBX() ? system.isolatedChargeCorrectionEnergy(newMolecule) : 0.0;
+  logCorrectionFactorEwald += system.beta * proposalIsolatedEnergy;
+  const double classicalEnergyDifference = energyDifference.potentialEnergy() - proposalIsolatedEnergy;
   std::array<double, 7> terms{};
   if (system.mbxSingleTest(move, selectedComponent))
   {

@@ -1,5 +1,4 @@
 #include <locale.h>
-#include "sg_checkpoint.hpp"
 import std;
 
 import graceful_shutdown;
@@ -32,16 +31,7 @@ int main(int argc, char* argv[])
   {
     try
     {
-      if (std::string_view(argv[1]) == "--import-sg-checkpoint")
-      {
-        if (argc != 4)
-          throw std::runtime_error("usage: raspa3 --import-sg-checkpoint exchange.json new-directory");
-        importSGCheckpoint(argv[2], argv[3]);
-      }
-      else
-      {
-        CommandLine::run(argc, argv);
-      }
+      CommandLine::run(argc, argv);
     }
     catch (std::exception const& e)
     {

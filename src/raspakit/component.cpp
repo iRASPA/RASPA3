@@ -4719,7 +4719,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > c.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
+  if (versionNumber > c.versionNumber)
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format(
@@ -4834,29 +4834,27 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Component &c
   archive >> c.moleculeBackboneSettings;
   archive >> c.endToEndACFSettings;
 
-  if (!archive.preOfficialMerge)
-  {
-    archive >> c.idealGasRosenbluthWeightLadder;
-    archive >> c.idealGasEnergyLadder;
-    archive >> c.logInsertionNormalization;
+  archive >> c.idealGasRosenbluthWeightLadder;
+  archive >> c.idealGasEnergyLadder;
+  archive >> c.logInsertionNormalization;
 
-    c.idealGasRosenbluthWeightEstimate.reset();
-    bool hasEstimate{false};
-    archive >> hasEstimate;
-    if (hasEstimate)
-    {
-      Component::IdealGasRosenbluthWeightEstimate estimate{};
-      archive >> estimate.temperature;
-      archive >> estimate.logRosenbluthWeight;
-      archive >> estimate.relativeError;
-      archive >> estimate.numberOfGrows;
-      archive >> estimate.converged;
-      c.idealGasRosenbluthWeightEstimate = estimate;
-    }
-    archive >> c.idealGasRosenbluthWeightTolerance;
-    archive >> c.constraintTolerance;
-    archive >> c.constraintMaximumIterations;
+  c.idealGasRosenbluthWeightEstimate.reset();
+  bool hasEstimate{false};
+  archive >> hasEstimate;
+  if (hasEstimate)
+  {
+    Component::IdealGasRosenbluthWeightEstimate estimate{};
+    archive >> estimate.temperature;
+    archive >> estimate.logRosenbluthWeight;
+    archive >> estimate.relativeError;
+    archive >> estimate.numberOfGrows;
+    archive >> estimate.converged;
+    c.idealGasRosenbluthWeightEstimate = estimate;
   }
+  archive >> c.idealGasRosenbluthWeightTolerance;
+  archive >> c.constraintTolerance;
+  archive >> c.constraintMaximumIterations;
+
   // the constraints follow from the potentials and the fragments
   c.buildDistanceConstraints();
 

@@ -223,7 +223,7 @@ export struct EnergyStatus
     return v;
   }
 
-  std::uint64_t versionNumber{3};
+  std::uint64_t versionNumber{2};  ///< (2: the MBX energy)
   std::size_t numberOfExternalFields;
   std::size_t numberOfFrameworks;
   std::size_t numberOfComponents;

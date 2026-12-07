@@ -281,7 +281,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MCMoveCpuTim
   archive >> versionNumber;
   if (versionNumber == 1)
   {
-    // Upstream had the same moves and no final MBX column.
+    // Version 1 had the same moves and no final MBX column.
     using UpstreamRow = std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)>;
     for (auto& row : t.timingMap)
     {
@@ -289,16 +289,6 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MCMoveCpuTim
       archive >> times;
       row = {};
       std::ranges::copy(times, row.begin());
-    }
-  }
-  else if (versionNumber == 2)
-  {
-    // The old MBX fork had 44 moves. IdentitySwitchCBMC was later inserted before Swap.
-    t.timingMap = {};
-    for (std::size_t oldMove = 0; oldMove < 44; ++oldMove)
-    {
-      const auto move = oldMove < std::to_underlying(Move::Types::IdentitySwitchCBMC) ? oldMove : oldMove + 1;
-      archive >> t.timingMap[move];
     }
   }
   else if (versionNumber == t.versionNumber)

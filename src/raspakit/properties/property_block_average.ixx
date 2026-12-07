@@ -424,17 +424,8 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, Property &p)
   archive >> p.numberOfBlocks;
   archive >> p.zeroSample;
   archive >> p.bookKeeping;
-  if (archive.preOfficialMerge)
-  {
-    // The old archive records weight sums. A weighted sum does not determine the number of samples.
-    // With existing observations use filled()'s weight-based convention until the next reset.
-    const bool empty = std::ranges::all_of(p.bookKeeping, [](const auto& block) { return block.second == 0.0; });
-    p.numberOfSamples.assign(empty ? p.numberOfBlocks : 0uz, 0uz);
-  }
-  else
-  {
-    archive >> p.numberOfSamples;
-  }
+  archive >> p.numberOfSamples;
+
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

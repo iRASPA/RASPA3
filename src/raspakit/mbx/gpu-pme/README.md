@@ -7,7 +7,7 @@ The CPU proposes Monte Carlo moves and applies the acceptance tests. The recipro
 Use an MBX working copy at [commit 0e01b75](https://github.com/paesanilab/MBX/tree/0e01b75b47611d7d51f27a34b112bdc5e2090a50), a CUDA toolkit with nvcc and cuFFT, autotools, FFTW3 and the C/C++ environment used to build RASPA. The helper modifies the specified MBX source copy and installs the library, headers and CUDA companion in the chosen prefix.
 
 ```sh
-gpu_tools="$PWD/tools/mbx-gpu-pme"
+gpu_tools="$PWD/src/raspakit/mbx/gpu-pme"
 mbx_prefix="$HOME/opt/mbx-1.4-cuda"
 export FFTW_HOME="$CONDA_PREFIX"
 bash "$gpu_tools/install.sh" /path/to/MBX-working-copy "$mbx_prefix"
@@ -42,7 +42,7 @@ Full GPU electrostatics and energy-only dispersion default to off. A remembered 
 
 `MBXCBMCBlockLength` counts attempted molecular moves. The [nested MC endpoint correction](../../docs/mbx-cbmc-block.md) restores the full induction energy after each block. In four-cycle runs with four seeds, `m=5` gave water translational and orientational changes per wall time close to `m=1`. At 100 kPa, `m=20` gave the largest measured acceptance-weighted squared change in CO₂ loading per wall time. Select a fixed production block length in a pilot using the observable of interest. Long equilibrium runs are needed to compare effective samples per hour.
 
-For a CPU-only build with the energy-only dispersion option, run `python3 tools/mbx-gpu-pme/prepare_dispersion.py /path/to/MBX-working-copy` before building the pinned MBX normally. Configure RASPA with `BUILD_MBX=ON` and `BUILD_MBX_GPU_PME=OFF`. When RASPA builds MBX itself, pass the prepared copy with `-DFETCHCONTENT_SOURCE_DIR_MBX=/path/to/MBX-working-copy`. A stock MBX installation uses its native dispersion evaluator.
+For a CPU-only build with the energy-only dispersion option, run `python3 src/raspakit/mbx/gpu-pme/prepare_dispersion.py /path/to/MBX-working-copy` before building the pinned MBX normally. Configure RASPA with `BUILD_MBX=ON` and `BUILD_MBX_GPU_PME=OFF`. When RASPA builds MBX itself, pass the prepared copy with `-DFETCHCONTENT_SOURCE_DIR_MBX=/path/to/MBX-working-copy`. A stock MBX installation uses its native dispersion evaluator.
 
 ## Numerical check
 

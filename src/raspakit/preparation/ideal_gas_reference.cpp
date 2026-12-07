@@ -401,6 +401,9 @@ std::vector<Atom> referenceAtoms(const Component& component, std::size_t compone
 // there is no such energy (the Ewald summation, no charges), and a weight that was given is kept.
 void setRigidChargeCorrectionWeights(System& system)
 {
+  // (not with MBX: the sampled energy has no isolated-charge energy of the classical proposal, and the weight
+  // shifted the chemical potential of the growing insertions and of the Widom probe by it)
+  if (system.usesMBX()) return;
   for (std::size_t componentId = 0; componentId < system.components.size(); ++componentId)
   {
     Component& component = system.components[componentId];
@@ -638,6 +641,8 @@ std::vector<std::vector<double>> Preparation::prepareIdealGasReferences(std::spa
       // was given for; the insertions that place the molecule whole take the energy of the isolated molecule off
       // their acceptance whatever the weight. (A weight that was given was skipped here, and the replicas were
       // reweighted as if they sampled beta f.)
+      // (none with MBX, whose sampled energy does not hold the isolated-charge energy of the classical proposal)
+      if (std::ranges::any_of(systems, [](const System& system) { return system.usesMBX(); })) continue;
       const double correction = systems.front().isolatedChargeCorrectionEnergy(referenceAtoms(reference, componentId));
       // Decided over all the replicas: the first one having no such energy (no charged pair within its cut-off)
       // ended this here, before the replicas whose own cut-off does give the molecule an energy were looked at, and

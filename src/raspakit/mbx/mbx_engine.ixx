@@ -83,7 +83,7 @@ export struct MBXEngine
     bool reuseSiteFields{false};   ///< Keep the sampled host field of the sites of the last evaluation.
     bool reuseEnergies{false};     ///< Return a remembered energy for a configuration evaluated before.
     /// Evaluate the particle-mesh Ewald of the electrostatics of the molecules on the GPU. This needs an MBX with
-    /// the CUDA extension of tools/mbx-gpu-pme (BUILD_MBX_GPU_PME); an evaluation with gradients stays on the CPU.
+    /// the CUDA extension of mbx/gpu-pme (BUILD_MBX_GPU_PME); an evaluation with gradients stays on the CPU.
     bool gpuPME{false};
   };
 
@@ -177,6 +177,8 @@ export struct MBXEngine
   {
     Configuration configuration;
     Terms terms;
+    bool hostField{false};       ///< 'Options::hostField' of the evaluation.
+    double bareHostEnergy{0.0};  ///< The host energy that was taken out of it.
   };
   /// The last configurations with (0) and without (1) induction, the latest first.
   std::array<std::vector<Memo>, 2> memo{};

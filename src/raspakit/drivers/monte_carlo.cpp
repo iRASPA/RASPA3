@@ -33,6 +33,7 @@ import property_widom;
 import property_simulationbox;
 import property_energy;
 import mc_moves;
+import mc_moves_acceptance;
 import system_preparation;
 import ideal_gas_reference;
 import mc_moves_hybridmc;
@@ -52,7 +53,7 @@ import atom_dynamics;
 import finite_double;
 import ewald_structure_factor;
 
-#include "mbx_grand_block.hpp"
+#include "../mbx/mbx_grand_block.hpp"
 
 namespace
 {
@@ -1645,10 +1646,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber != 1 && versionNumber != 6 && versionNumber != 7 && versionNumber != 8 && versionNumber != 9)
-    throw std::runtime_error("Unsupported Monte Carlo checkpoint format (expected v1, v6, v7, v8 or v9)");
-  archive.preOfficialMerge = versionNumber == 6;
-  if (versionNumber > mc.versionNumber)
+  if (versionNumber == 0 || versionNumber > mc.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'MonteCarlo' at line {} in file {}\n",
@@ -1699,7 +1697,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
 
   auto& clock = mc.mbxBlockClock;
   clock = {};
-  if (versionNumber >= 6)
+  if (versionNumber >= 2)
   {
     archive >> mc.writeRestartEvery;
     archive >> clock.completed;
@@ -1719,7 +1717,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
       throw std::runtime_error("Invalid empty MBX block in restart");
   }
 
-  if (versionNumber >= 7)
+  if (versionNumber >= 2)
   {
     archive >> clock.wasteRecycling.enabled;
     archive >> clock.wasteRecycling.samples;
@@ -1729,22 +1727,17 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
 
   auto& fraction = mc.inductionFraction;
   fraction = {};
-  if (versionNumber >= 8)
+  if (versionNumber >= 2)
   {
     archive >> fraction.enabled >> fraction.samples >> fraction.firstCycle >> fraction.lastCycle;
     archive >> fraction.sumInductionKelvin >> fraction.sumInteractionKelvin;
   }
-  if (versionNumber >= 9)
+  if (versionNumber >= 2)
   {
     archive >> clock.wasteRecycling.meanComponentLoadings >> clock.volumeAttempts;
     if (clock.wasteRecycling.samples && (mc.systems.size() != 1 ||
         clock.wasteRecycling.meanComponentLoadings.size() != mc.systems.front().components.size()))
       throw std::runtime_error("Inconsistent MBX waste-recycling component counts in checkpoint");
-  }
-  else if (clock.wasteRecycling.samples)
-  {
-    // Earlier versions supported blocks for a single component only.
-    clock.wasteRecycling.meanComponentLoadings = {clock.wasteRecycling.meanLoading};
   }
 
   std::uint64_t magicNumber;

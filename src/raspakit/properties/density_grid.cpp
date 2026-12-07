@@ -400,7 +400,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyDens
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > temp.versionNumber && !(archive.preOfficialMerge && versionNumber == 3))
+  if (versionNumber > temp.versionNumber)
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'PropertyDensityGrid' at line {} in file {}\n",

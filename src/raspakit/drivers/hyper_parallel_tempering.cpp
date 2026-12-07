@@ -1201,8 +1201,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, HyperParalle
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  archive.preOfficialMerge = versionNumber == 2;
-  if (versionNumber > hpt.versionNumber && !archive.preOfficialMerge)
+  if (versionNumber > hpt.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'HyperParallelTempering' at line {} in file {}\n",
@@ -1264,13 +1263,11 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, HyperParalle
   archive >> hpt.totalEquilibrationSimulationTime;
   archive >> hpt.totalProductionSimulationTime;
   archive >> hpt.totalSimulationTime;
-  if (!archive.preOfficialMerge)
-  {
-    std::vector<std::string> jsons;
-    archive >> jsons;
-    hpt.replicaJsons.clear();
-    for (const std::string& json : jsons) hpt.replicaJsons.push_back(nlohmann::json::parse(json));
-  }
+  std::vector<std::string> jsons;
+  archive >> jsons;
+  hpt.replicaJsons.clear();
+  for (const std::string& json : jsons) hpt.replicaJsons.push_back(nlohmann::json::parse(json));
+
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

@@ -4,6 +4,8 @@
 
 import std;
 
+import archive;
+import ideal_gas_reference;
 import int3;
 import double3;
 import double3x3;
@@ -599,6 +601,63 @@ TEST(mbx_delayed_acceptance, switched_off_every_move_is_tested_once)
   }
   for (const std::array<std::size_t, 2>& counts : system.mbxAcceptance) EXPECT_EQ(counts[0], 0uz);
   EXPECT_NEAR(system.runningEnergies.potentialEnergy(), system.computeTotalEnergies().potentialEnergy(), 1e-4);
+}
+
+// A system without the delayed acceptance is written in the layout that holds the option, and is read back (the
+// reader refused the version it wrote, so no such run could be resumed).
+TEST(mbx_delayed_acceptance, switched_off_survives_a_checkpoint)
+{
+  System system = carbonDioxideBox(4, 22.0, exampleSettings());
+  system.mbxDelayedAcceptance = false;
+  TemporaryDirectory directory;
+  const std::filesystem::path path = directory.path() / "system.bin";
+  {
+    std::ofstream stream(path, std::ios::binary);
+    Archive<std::ofstream> archive(stream);
+    archive << system;
+  }
+  System restored;
+  std::ifstream stream(path, std::ios::binary);
+  Archive<std::ifstream> archive(stream);
+  ASSERT_NO_THROW(archive >> restored);
+  EXPECT_FALSE(restored.mbxDelayedAcceptance);
+
+  // (version 3 holds every option, set or not)
+  system.mbxDelayedAcceptance = true;
+  system.mbxReuseFrameworkSiteFields = false;
+  {
+    std::ofstream output(path, std::ios::binary);
+    Archive<std::ofstream> written(output);
+    written << system;
+  }
+  System second;
+  std::ifstream input(path, std::ios::binary);
+  Archive<std::ifstream> read(input);
+  ASSERT_NO_THROW(read >> second);
+  EXPECT_TRUE(second.mbxDelayedAcceptance);
+  EXPECT_EQ(second.mbxReuseFrameworkSiteFields, std::optional<bool>(false));
+  EXPECT_FALSE(second.mbxBlockDuringEquilibration.has_value());
+}
+
+// A finite-cutoff charge method gives the classical proposal an energy of the molecule in isolation. The sampled
+// energy has none: no ideal-gas weight is made of it, and none is taken off the energy of adsorption (it shifted
+// the chemical potential of the growing insertions and of the Widom probe, and the enthalpy of adsorption).
+TEST(mbx_isolated_charge_energy, of_the_classical_proposal_is_no_part_of_the_sampled_model)
+{
+  ForceField forceField = ForceField::makeZeoliteForceField(9.0, true, false, true);
+  forceField.chargeMethod = ForceField::ChargeMethod::Wolf;
+  System system(forceField, SimulationBox(22.0, 22.0, 22.0), false, 300.0, 5e6, 1.0, std::nullopt,
+                {carbonDioxide(forceField)}, {lattice(4)}, {0}, 5);
+  // (the classical system has the energy, and its Boltzmann factor for an ideal-gas weight)
+  ASSERT_NE(system.isolatedChargeCorrectionEnergy(system.spanOfMolecule(0, 0)), 0.0);
+  EXPECT_NE(system.logIsolatedChargeWeightOfRigidComponent(0), 0.0);
+
+  configure(system, exampleSettings());
+  EXPECT_NE(system.isolatedChargeCorrectionEnergy(system.spanOfMolecule(0, 0)), 0.0);
+  EXPECT_EQ(system.logIsolatedChargeWeightOfRigidComponent(0), 0.0);
+  std::vector<System> systems{system};
+  Preparation::prepareIdealGasRosenbluthWeights(systems);
+  EXPECT_EQ(systems.front().components[0].logIdealGasRosenbluthWeight(), 0.0);
 }
 
 // A hybrid Monte Carlo trajectory follows the forces of the sampled energy (the retained classical terms and

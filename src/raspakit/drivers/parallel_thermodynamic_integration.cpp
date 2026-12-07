@@ -1265,8 +1265,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTher
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  archive.preOfficialMerge = versionNumber == 2;
-  if (versionNumber > pti.versionNumber && !archive.preOfficialMerge)
+  if (versionNumber > pti.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(

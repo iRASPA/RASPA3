@@ -644,6 +644,9 @@ std::string RunningEnergy::repr() const
              conv * intraCoul, Units::displayedUnitOfEnergyString);
   std::print(stream, "    cross-link{}             {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * crossLink, Units::displayedUnitOfEnergyString);
+  if (mbxEnergy != 0.0)
+    std::print(stream, "    MBX{}                    {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
+               conv * mbxEnergy, Units::displayedUnitOfEnergyString);
   std::print(stream, "    polarization{}           {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,
              conv * polarization, Units::displayedUnitOfEnergyString);
   std::print(stream, "    dU/dlambda VDW{}         {: .6e} [{}]\n", Units::displayedUnitOfEnergyConversionString,

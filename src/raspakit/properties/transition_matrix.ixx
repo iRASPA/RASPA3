@@ -20,7 +20,7 @@ import transition_matrix_nd;
  */
 export struct TransitionMatrix
 {
-  std::uint64_t versionNumber{3};  ///< Version number for serialization compatibility.
+  std::uint64_t versionNumber{2};  ///< Version number for serialization compatibility (2: the joint matrix).
 
   std::optional<TransitionMatrixMultidimensional> joint{};
   std::size_t collectionRow(const std::vector<std::size_t>& counts, std::size_t component) const;

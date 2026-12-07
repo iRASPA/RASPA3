@@ -46,7 +46,7 @@ For Mg-MOF-74 Morse comparisons, check the tail correction in both force fields.
 
 ## Restart compatibility
 
-Use the [restart guide](manual/restart.md) for supported coordinate and binary restarts. A binary restart contains the text of the MBX settings of the first run. That text includes the PME values that `simulation.json` gave. The system archive has no new field for the six PME keys and for the default of the state-energy reuse. The original RASPA3.0.21-MBX fork reused a binary archive version for an incompatible layout. For supported checkpoints from the specific SG executable, follow the [SG migration procedure](../tools/sg-v3-restart/README.md).
+Use the [restart guide](manual/restart.md) for supported coordinate and binary restarts. A binary restart contains the text of the MBX settings of the first run. That text includes the PME values that `simulation.json` gave. The system archive has no new field for the six PME keys and for the default of the state-energy reuse. Checkpoints written by the RASPA3.0.21-MBX fork or by earlier development versions are not read: start those runs again.
 
 ## Verification performed
 

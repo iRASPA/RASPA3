@@ -235,7 +235,9 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     logRatio = -s.beta * (candidateInduction - clock.oldInduction);
     if (!isFiniteDouble(logRatio)) throw std::runtime_error("Nonfinite log Metropolis ratio for the MBX block proposal");
     uniform = random.uniform();
-    accepted = std::log(uniform) < std::min(0.0, logRatio);
+    // (not log(uniform): the uniform number can be zero, and the infinity of its logarithm is not defined under
+    // the fast-math flags)
+    accepted = uniform < MC_Moves::boundedExp(logRatio);
     s.runningEnergies.mbxEnergy = candidateMBX;
     if (collectWasteRecycling)
     {

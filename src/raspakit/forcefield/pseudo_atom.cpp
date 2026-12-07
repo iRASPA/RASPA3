@@ -31,7 +31,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PseudoAtom &
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > a.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
+  if (versionNumber > a.versionNumber)
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'PseudoAtom' at line {} in file {}\n",

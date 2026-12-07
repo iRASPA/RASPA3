@@ -95,7 +95,8 @@ std::optional<RunningEnergy> MC_Moves::applyTrialVolume(System& system, const Si
   // only computes it when it is absent, so it is rebuilt here for the trial box.
   if (!system.spanOfRigidFrameworkAtoms().empty()) system.precomputeTotalRigidEnergy();
 
-  if (!mbxVolumeEndpointPassesOverlapScreen(system)) return std::nullopt;
+  // (the MBX energy of a whole configuration screens the pairs itself, 'System::computeMBXEnergies')
+  if (classicalEnergy && !mbxVolumeEndpointPassesOverlapScreen(system)) return std::nullopt;
   bool overlap = false;
   const RunningEnergy trialEnergy =
       classicalEnergy ? system.computeClassicalEnergies(&overlap) : system.computeTotalEnergies(&overlap);
