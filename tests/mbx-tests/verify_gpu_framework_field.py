@@ -17,7 +17,7 @@ def compare_terms(a, b):
 
 
 def field_placement(binary, work, on, checkpoint=None, guest_gpu=True):
-    environment = {"MBX_GPU_FRAMEWORK_FIELD": str(int(on)), "MBX_GPU_ELECTROSTATICS": "1"}
+    environment = {"MBX_GPU_FRAMEWORK_FIELD": str(int(on)), "MBX_GPU_ELECTROSTATICS": "1", "MBX_DISPERSION_ENERGY_ONLY": "0"}
     with patch.dict(os.environ, environment):
         return run(binary, FIXTURE, work, enabled=True, checkpoint=checkpoint,
                    system_options={"MBXUseGPUPME": guest_gpu, "MBXReuseFrameworkSiteFields": True})
@@ -31,7 +31,7 @@ def small_system(binary, work, requested, *, mutual=True, spline=6, guests=("co2
     settings = read(work / "mbx.json")
     settings["MBX"].update(realspace_cutoff=9.0, spline_order_elec=spline, alpha_ewald_elec=0.4, grid_density_elec=1.67)
     write(work / "mbx.json", settings)
-    with patch.dict(os.environ, {"MBX_GPU_FRAMEWORK_FIELD": str(int(requested)), "MBX_GPU_ELECTROSTATICS": "1"}):
+    with patch.dict(os.environ, {"MBX_GPU_FRAMEWORK_FIELD": str(int(requested)), "MBX_GPU_ELECTROSTATICS": "1", "MBX_DISPERSION_ENERGY_ONLY": "0"}):
         report, coordinates = run_small_case(binary, work)
     return report["mbxRawEnergyTerms [kcal/mol]"], coordinates, cache_counts(work)
 

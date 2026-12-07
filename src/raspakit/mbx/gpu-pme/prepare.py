@@ -9,7 +9,7 @@ import argparse
 import hashlib
 from pathlib import Path
 
-from prepare_dispersion import HELPME_EDITS, MAKEFILE_EDITS, changes as dispersion_changes
+from prepare_dispersion import HELPME_EDITS, MAKEFILE_EDITS, changes as dispersion_changes, undo_previous_cleanup
 
 HERE = Path(__file__).resolve().parent
 ELEC = Path("src/potential/electrostatics")
@@ -83,7 +83,7 @@ def apply(source, device=True, cuda_framework=False):
         path = source / relative
         original = path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
         # Support a previously prepared copy. Only remove the exact insertions we own.
-        pristine = original
+        pristine = undo_previous_cleanup(original) if relative == ELEC / "helpme.h" else original
         for edit in reversed(edits):
             pristine = pristine.replace(inserted(*edit), edit[0], 1)
         if hashlib.sha256(pristine.encode()).hexdigest() != expected:
