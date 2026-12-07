@@ -177,7 +177,9 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
 
 __global__ void initial_mu(int dims,const double* pol,const double* ef,bool exact,double* mu) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
-    if(i<dims) mu[i]=(exact?1.0:0.8)*pol[i/3]*ef[i];
+    // The exact solve is in the symmetrized basis x = mu/sqrt(pol): its guess without interactions is
+    // sqrt(pol)*E. The reference guess is the dipole itself.
+    if(i<dims) mu[i]=exact?sqrt(pol[i/3])*ef[i]:0.8*pol[i/3]*ef[i];
 }
 __global__ void scale(int dims,const double* pol,const double* v,double* physical) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;

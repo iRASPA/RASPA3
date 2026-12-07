@@ -263,6 +263,7 @@ void ParallelTempering::run()
 
 void ParallelTempering::setup()
 {
+  System::requireWithoutMBX(systems, "ParallelTempering");
   for (System& system : systems)
   {
     if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))

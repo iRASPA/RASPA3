@@ -129,6 +129,10 @@ export struct MBXEngine
   /// The permanent electrostatic energy of the host charges without any molecule.
   [[nodiscard]] double bareHostEnergy(const std::string& settings, const Host& host);
 
+  /// The largest of the real-space, two-, three- and four-body cut-offs of 'settings', in Angstrom: the periodic
+  /// cell has to hold a sphere of twice this radius.
+  [[nodiscard]] double largestCutOff(const std::string& settings);
+
   /// Forget everything but the statistics.
   void clear();
 
@@ -187,6 +191,9 @@ export struct MBXEngine
   std::optional<std::array<double, 10>> bareHost{};
 
   Statistics statistics{};
+
+  /// The settings 'largestCutOff' was last asked for, and its answer.
+  std::optional<std::pair<std::string, double>> cutOff{};
 
   /// A kept MBX system; defined by the implementation.
   struct Slot;

@@ -32,6 +32,11 @@ double MBXEngine::bareHostEnergy(const std::string&, const Host&)
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }
 
+double MBXEngine::largestCutOff(const std::string&)
+{
+  throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
+}
+
 void MBXEngine::clear() {}
 
 MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics&) noexcept { return *this; }

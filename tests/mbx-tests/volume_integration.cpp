@@ -37,7 +37,8 @@ constexpr Move::Types volumeMoveType = Move::Types::VolumeChange;
 constexpr std::string_view settings = R"({
   "MBX": {
     "box": [],
-    "twobody_cutoff": 9.0,
+    "realspace_cutoff": 8.0,
+    "twobody_cutoff": 8.0,
     "threebody_cutoff": 5.0,
     "dipole_tolerance": 1e-9,
     "dipole_method": "cg",
@@ -387,6 +388,17 @@ TEST(mbx_volume_integration, AcceptedExpansionCommitsMBXEnergyCoordinatesAndAuto
   ASSERT_NE(proposal.cutoffs.reciprocalIntegerSquared, system.forceField.reciprocalIntegerCutOffSquared);
   exerciseAccepted(system, proposal);
   expectCounts(system, 1, 1, 1);
+}
+
+// The classical cut-offs of this fixture follow the box; the 8 A of MBX do not, and its minimum image needs them
+// inside the trial box.
+TEST(mbx_volume_integration, TrialBoxBelowTwiceTheMBXCutoffIsRefused)
+{
+  WaterBox fixture;
+  const System& system = *fixture.system;
+  EXPECT_TRUE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(16.1, 16.1, 16.1)));
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(15.9, 15.9, 15.9)));
+  EXPECT_FALSE(MC_Moves::volumeTrialBoxFitsCutOffs(system, SimulationBox(30.0, 30.0, 15.9)));
 }
 
 TEST(mbx_volume_integration, AcceptedCompressionCommitsMBXEnergyCoordinatesAndAutomaticCutoffs)

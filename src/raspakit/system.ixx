@@ -174,6 +174,9 @@ export struct System
   void validateMBXMonteCarloConfiguration(bool transitionMatrixDriver = false) const;
   static bool mbxAvailable() { return MBXEngine::available(); }
   bool usesMBX() const { return !mbxSettings.empty(); }
+  /// Throws when one of 'systems' uses MBX: for the drivers whose exchanges and estimators take the classical
+  /// energy (the input reader refuses them; a system handed over through the library did not pass it).
+  static void requireWithoutMBX(std::span<const System> systems, std::string_view driver);
   void configureMBX(const std::string& path);
   /// Returns the text of the MBX settings with the values of mbxSettingOverrides. Without such a value the
   /// text stays unchanged.

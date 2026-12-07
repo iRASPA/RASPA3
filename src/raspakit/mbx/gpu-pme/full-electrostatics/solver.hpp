@@ -67,7 +67,9 @@ struct Stats {
 // Full real-space kernels visit the nearest periodic image of each pair once.
 inline bool supportedCell(const std::vector<double>& box, const std::vector<double>& inverse,
                           double cutoff, bool water) {
-    if (box.size() != 9 || inverse.size() != 9 || !(cutoff > 0) || !std::isfinite(cutoff)) return false;
+    // The kernels take the pairs of one molecule from the same cut-off sphere as the others: the cut-off has to
+    // hold a molecule (O-O of CO2 is 2.33 A).
+    if (box.size() != 9 || inverse.size() != 9 || !(cutoff > 3.0) || !std::isfinite(cutoff)) return false;
     // helPME constructs the native cell in its X-aligned convention.
     for (int i : {1, 2, 5})
         if (std::abs(box[i]) > 1.e-10) return false;

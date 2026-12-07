@@ -54,6 +54,7 @@ void ThermodynamicIntegration::run()
 
 void ThermodynamicIntegration::setup()
 {
+  System::requireWithoutMBX(systems, "ThermodynamicIntegration");
   for (System& system : systems)
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);

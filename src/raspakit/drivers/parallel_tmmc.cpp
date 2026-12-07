@@ -731,6 +731,7 @@ void ParallelTMMC::run()
 
 void ParallelTMMC::setup()
 {
+  System::requireWithoutMBX(systems, "ParallelTMMC");
   numberOfStepsPerCycle = std::max(1uz, maxMacrostate);
 
   for (System& system : systems)

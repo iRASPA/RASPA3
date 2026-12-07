@@ -1699,6 +1699,16 @@ void System::requireMBXSettingOverrides(const MBXSettingOverrides& requested) co
       });
 }
 
+void System::requireWithoutMBX(std::span<const System> systems, std::string_view driver)
+{
+  if (std::ranges::any_of(systems, [](const System& system) { return system.usesMBX(); }))
+  {
+    throw std::runtime_error(std::format(
+        "[{}]: MBX systems are unsupported; UseMBX requires MonteCarlo, EnergyEvaluation or single-box "
+        "MonteCarloTransitionMatrix\n", driver));
+  }
+}
+
 void System::validateMBX() const
 {
   if (!usesMBX()) return;

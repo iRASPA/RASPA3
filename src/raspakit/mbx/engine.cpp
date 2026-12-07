@@ -283,8 +283,9 @@ std::array<double, 4> sampleHostField(const MBXEngine::HostField& field, const M
 }
 
 /// Gives the electrostatic sites of 'mbx' (the virtual ones included) the potential and field of the host.
-void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields)
+void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields, bool& systemAtFault)
 {
+  systemAtFault = false;  // the mesh and its samples are made without changing 'mbx'
   if (!engine.hostField.built)
   {
     buildHostField(engine);
@@ -320,6 +321,7 @@ void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields
     phi[i] = values[0];
     std::copy_n(values.begin() + 1, 3, field.begin() + static_cast<std::ptrdiff_t>(3 * i));
   }
+  systemAtFault = true;
   mbx.SetExternalElectrostaticPotentialAndFieldInSites(std::move(phi), std::move(field));
   // a rejected trial can supply the same positions again: the sites of the latest evaluation are kept
   std::sort(nextSites.begin(), nextSites.end(), byKey);
@@ -345,6 +347,12 @@ void requireCoordinates(const MBXEngine::Configuration& configuration)
   {
     throw std::runtime_error(
         std::format("[MBX]: {} coordinates for {} atoms", configuration.xyz.size(), numberOfAtoms));
+  }
+  // The meshes of the host and of the CUDA extension are indexed with the coordinates: one that is not a number
+  // indexed outside them.
+  if (!std::ranges::all_of(configuration.xyz, isFiniteDouble))
+  {
+    throw std::domain_error("[MBX]: a coordinate of the molecules is not a finite number");
   }
 }
 
@@ -548,16 +556,13 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   const Slot::HostMode hostMode =
       host.charges.empty() ? Slot::HostMode::None : (useField ? Slot::HostMode::Field : Slot::HostMode::Charges);
   requireCoordinates(configuration);
-  // The mesh of the host is indexed with the coordinates: one that is not a number indexed outside it.
-  if (useField && !std::ranges::all_of(configuration.xyz, isFiniteDouble))
-  {
-    throw std::domain_error("[MBX]: a coordinate of the molecules is not a finite number");
-  }
   Terms terms{};
+  // a failure of the host field (a site on a host charge) is not one of the MBX system: that one is kept
+  bool systemAtFault = true;
   try
   {
     Slot& slot = acquire(*this, configuration, hostMode, options.withoutInduction);
-    if (useField) applyHostField(*this, slot.system, options.reuseSiteFields);
+    if (useField) applyHostField(*this, slot.system, options.reuseSiteFields, systemAtFault);
     ++(options.withoutInduction ? statistics.surrogateCalls : statistics.exactCalls);
 #ifdef BUILD_MBX_GPU_PME
     const GuestPMEScope device(options.gpuPME);
@@ -571,7 +576,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   catch (...)
   {
     // an MBX system that threw is not used again
-    if (!slots.empty()) slots.pop_front();
+    if (systemAtFault && !slots.empty()) slots.pop_front();
     throw;
   }
   if (useMemo)
@@ -614,6 +619,18 @@ MBXEngine::Terms MBXEngine::energyAndGradients(const std::string& settings, cons
     for (std::size_t k = 0; k < 9; ++k) virial[k] -= (*bareHost)[k + 1];
   }
   return terms;
+}
+
+double MBXEngine::largestCutOff(const std::string& settings)
+{
+  if (!cutOff || cutOff->first != settings)
+  {
+    bblock::System probe;
+    probe.SetUpFromJson(settings);
+    cutOff = {settings, std::max({probe.GetRealspaceCutoff(), probe.Get2bCutoff(), probe.Get3bCutoff(),
+                                  probe.Get4bCutoff()})};
+  }
+  return cutOff->second;
 }
 
 double MBXEngine::bareHostEnergy(const std::string& settings, const Host& host)

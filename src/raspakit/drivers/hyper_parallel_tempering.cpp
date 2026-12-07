@@ -201,6 +201,7 @@ void HyperParallelTempering::run()
 
 void HyperParallelTempering::setup()
 {
+  System::requireWithoutMBX(systems, "HyperParallelTempering");
   for (System& system : systems)
   {
     if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))

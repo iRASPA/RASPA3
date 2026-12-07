@@ -97,6 +97,7 @@ void ParallelThermodynamicIntegration::run()
 
 void ParallelThermodynamicIntegration::setup()
 {
+  System::requireWithoutMBX(systems, "ParallelThermodynamicIntegration");
   for (System& system : systems)
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);

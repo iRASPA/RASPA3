@@ -534,6 +534,7 @@ void ReweightedHistogram::run()
 
 void ReweightedHistogram::setup()
 {
+  System::requireWithoutMBX(systems, "ReweightedHistogram");
   if (!systems.empty())
   {
     numberOfStepsPerCycle = std::max(1uz, systems.front().tmmc.maxMacrostate);
