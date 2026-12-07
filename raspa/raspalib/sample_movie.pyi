@@ -1,6 +1,6 @@
 import typing
 
-class SampleMovie():
+class SampleMovie:
     """
     Configure trajectory/movie sampling for a RASPA system.
 
@@ -9,22 +9,9 @@ class SampleMovie():
     """
 
     @typing.overload
-    def __init__(
-        self,
-        sample_every: int = 1,
-        restrict_to_box: bool = True,
-        tag: str | None = None
-    ) -> None:
-        ...
-
+    def __init__(self, sample_every: int = 1, restrict_to_box: bool = True, tag: str | None = None) -> None: ...
     @typing.overload
-    def __init__(
-        self,
-        system_id: int,
-        sample_every: int,
-        restrict_to_box: bool = True,
-        tag: str | None = None
-    ) -> None:
+    def __init__(self, system_id: int, sample_every: int, restrict_to_box: bool = True, tag: str | None = None) -> None:
         ...
         """
         Initialize a :class:`SampleMovie`.

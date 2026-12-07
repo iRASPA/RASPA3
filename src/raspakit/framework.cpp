@@ -1709,7 +1709,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Framework& c
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > c.versionNumber)
+  if (versionNumber > c.versionNumber && !(archive.preOfficialMerge && versionNumber == 3))
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'Framework' at line {} in file {}\n", location.line(),
@@ -1743,12 +1743,20 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Framework& c
   archive >> c.intraMolecularImageShifts.improperTorsions;
   archive >> c.intraMolecularImageShifts.vanDerWaals;
   archive >> c.intraMolecularImageShifts.coulombs;
-  archive >> c.intraMolecularImageShifts.vanDerWaalsReplicated;
-  archive >> c.intraMolecularImageShifts.coulombsReplicated;
-  archive >> c.intraMolecularImageShifts.unreplicatedVanDerWaals;
-  archive >> c.intraMolecularImageShifts.unreplicatedVanDerWaalsImages;
-  archive >> c.intraMolecularImageShifts.unreplicatedCoulombs;
-  archive >> c.intraMolecularImageShifts.unreplicatedCoulombImages;
+  if (archive.preOfficialMerge)
+  {
+    if (!c.rigid || !c.intraMolecularImageShifts.vanDerWaals.empty() || !c.intraMolecularImageShifts.coulombs.empty())
+      throw std::runtime_error("Pre-merge framework with mobile atoms or image-shifted internal interactions requires conversion");
+  }
+  else
+  {
+    archive >> c.intraMolecularImageShifts.vanDerWaalsReplicated;
+    archive >> c.intraMolecularImageShifts.coulombsReplicated;
+    archive >> c.intraMolecularImageShifts.unreplicatedVanDerWaals;
+    archive >> c.intraMolecularImageShifts.unreplicatedVanDerWaalsImages;
+    archive >> c.intraMolecularImageShifts.unreplicatedCoulombs;
+    archive >> c.intraMolecularImageShifts.unreplicatedCoulombImages;
+  }
 
   archive >> c.groups;
   archive >> c.atomGroupIds;

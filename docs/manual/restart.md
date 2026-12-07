@@ -3,13 +3,18 @@
 
 ## Writing restart-files
 
-Restart-files are automatically written (and updated every 5000 cycles). Consider for example the following Gibbs-ensemble simulation
+Regular Monte Carlo and thermodynamic-integration coordinate restart files are
+automatically written and, by default, updated every 5000 completed cycles in
+each stage. Set the top-level `"WriteRestartEvery"` value to choose another
+interval; `0` disables periodic writes, while the drivers' existing initial and
+final snapshots are still written. Consider the following Gibbs-ensemble simulation:
 ```json
 {
   "SimulationType" : "MonteCarlo",
   "NumberOfProductionCycles" : 25000,
   "NumberOfInitializationCycles" : 10000,
   "PrintEvery" : 1000,
+  "WriteRestartEvery" : 2000,
 
   "Systems" :
   [
@@ -54,14 +59,11 @@ output/restart_240_0.s1.json
 
 ## Using restart-files
 
-To use these restart-files to start from the saved (and hopefully equilibrated) postions, 
-first copy these files to the working directory (the location of the `simulation.json`).
-```
-cp output\restart_240_0.s0.json .
-cp output\restart_240_0.s1.json .
-```
-This is because the restart-files in the output-directory are overwritten every run.
-Next change the `simulation.json` to use the restart-files
+To start from the saved (and hopefully equilibrated) positions, point each
+system's `"RestartFileName"` at the corresponding file. Relative paths are
+resolved from the directory containing `simulation.json`, so the files do not
+need to be copied out of `output/`. Because a new run can overwrite those
+paths, copy them to a separately named snapshot if they must be preserved.
 
 The contents of the restart files look like
 ```
@@ -126,7 +128,7 @@ positions and energies.
       "ExternalTemperature" : 240.0,
       "ChargeMethod" : "Ewald",
       "GibbsVolumeMoveProbability" : 0.01,
-      "RestartFileName" : "restart_240_0.s0"
+      "RestartFileName" : "output/restart_240_0.s0.json"
     },
     {
       "Type" : "Box",
@@ -134,7 +136,7 @@ positions and energies.
       "ExternalTemperature" : 240.0,
       "ChargeMethod" : "Ewald",
       "GibbsVolumeMoveProbability" : 0.01,
-      "RestartFileName" : "restart_240_0.s1"
+      "RestartFileName" : "output/restart_240_0.s1.json"
     }
   ],
 
@@ -157,34 +159,45 @@ This is the main point of using restart-file. But if you use the files to run at
 a different temperature) you would still need a significant amount of initialization cycles.
 
 The number of `CreateNumberOfMolecules` should be put to zero, since the molecules are read from the restart-files.
-However, you still have the freedom to create additional molecules on top of what was read from the restart-files.
-This might be usefull to construct very high density systems.
+For a normal simulation, additional molecules may still be created on top of
+the loaded coordinates. This can be useful for constructing high-density
+systems. For a single-point energy calculation, additional random molecules would
+change the snapshot and are therefore rejected, as described below.
+
+----------------------------------------------------------------------------------
+
+## Evaluating the energy of a coordinate snapshot
+
+Use `"SimulationType": "EnergyEvaluation"` and set each system’s `RestartFileName` to a coordinate JSON file. Set `CreateNumberOfMolecules` to zero for each component and supply its coordinate array, even when empty. A box can read `SimulationBox` from the snapshot. A framework uses its CIF and replication factors and rejects a snapshot that also supplies `SimulationBox`. [Runnable input](../../examples/raspa3_mbx/3_snapshot_energy_evaluation/simulation.json)
+
+The calculation prints the potential energy and writes `output/energy_evaluation.json` with the cell, molecule counts and RASPA energy terms in K. With MBX enabled, it also reports seven MBX terms in kcal/mol. The one-body term is excluded from the rigid-molecule interaction energy.
+
+Coordinate JSON stores whole-molecule positions. Fractional molecules and flexible-framework coordinates require more information. Use a binary restart to resume a trajectory with its random-number state and statistics.
 
 ----------------------------------------------------------------------------------
 
 ## Using binary-restart-files
 
-Binary restart-files are usefull in case of system crashes or limits on running-times in computer clusters.
-By continuing from the binary restart-file you would get identical results are running the long job, i.e.
-it contains the entire state of the simulation. Note that therefore whatever you change in the `simulation.json` 
-is ignored since it uses the state from the binary restart-file.
+A binary restart restores the simulation state, including the random-number generator and running statistics. See the [MBX restart settings](../mbx-cbmc-block.md) for options that can be overridden on continuation.
 
 During the simulation a file named `restart_data.bin` is written out.
 The option to continue from this file is
 ```json
 {
-  "RestartFromBinaryFile" : "true"
+  "RestartFromBinaryFile" : true
 }
 ```
 Note not everything can be recovered, like written pdb-movies.
 The setting
 ```json
 {
-  "WriteBinaryRestartEvery" : "5000"
+  "WriteBinaryRestartEvery" : 5000
 }
 ```
 controls how often the file is written out. The default is every 5000 cycles.
 
-NOTE: the format of the binary-restart files will keep changing until version RASPA 3.1. 
-That means that you probably cannot use restart-files from a different version.
-After the release of RASPA 3.1 we will start the process of making them backwards-compatible.
+Binary restart files are version- and layout-sensitive. Use the same RASPA3-MBX
+build (ideally the same commit) to resume them; compatibility with another
+RASPA release or fork is not guaranteed. Coordinate JSON is more portable for
+whole-molecule positions, but it does not preserve the complete simulation
+state described above.

@@ -111,9 +111,39 @@ export struct System
          std::optional<double> P, double heliumVoidFraction, std::optional<Framework> framework,
          std::vector<Component> components, std::vector<std::vector<double3>> initialPositions,
          std::vector<std::size_t> initialNumberOfMolecules, std::size_t numberOfBlocks,
-         const MCMoveProbabilities& systemProbabilities = MCMoveProbabilities());
+         const MCMoveProbabilities& systemProbabilities = MCMoveProbabilities(), bool useMBXCalculator = false,
+         std::optional<std::string> mbxFilePath = std::nullopt, bool writeEnergyLog = false,
+         bool computeZeroLoadingHeatOfAdsorption = false,
+         std::optional<bool> mbxCacheFrameworkField = {}, std::optional<bool> mbxReuseStateEnergy = {},
+         std::optional<std::size_t> mbxCBMCBlockLength = {}, std::optional<bool> mbxReuseFrameworkSiteFields = {},
+         std::optional<bool> mbxBlockDuringEquilibration = {});
 
-  std::uint64_t versionNumber{2};
+  std::uint64_t versionNumber{9};
+
+  // Settings are captured when the input is read and carried in binary checkpoints.
+  std::string mbxSettings{};
+  double mbxFrameworkPermanentEnergy{};  // kcal/mol
+  std::string mbxSettingsFilePath{};
+  std::optional<bool> mbxCacheFrameworkField;
+  std::optional<bool> mbxReuseStateEnergy;
+  std::optional<std::size_t> mbxCBMCBlockLength;
+  std::optional<bool> mbxReuseFrameworkSiteFields;
+  std::optional<bool> mbxBlockDuringEquilibration;
+  bool mbxBlockSurrogate{false};  // Only active inside an unobservable trial block.
+  bool writeEnergyLog{false};
+  bool computeZeroLoadingHeatOfAdsorption{false};
+  void refreshMBXFrameworkEnergy();
+  void validateMBXMonteCarloConfiguration(bool transitionMatrixDriver = false) const;
+  static bool mbxAvailable();
+  bool usesMBX() const { return !mbxSettings.empty(); }
+  void configureMBX(const std::string& path);
+  void validateMBX() const;
+  void validateMBXComponentDefinitions() const;
+  double mbxEnergy(std::size_t component = 0, std::optional<std::size_t> replacedMolecule = {},
+                   std::span<const Atom> trial = {}, std::array<double, 7>* terms = nullptr) const;
+  RunningEnergy mbxTrialDifference(std::size_t component, std::optional<std::size_t> replacedMolecule,
+                                   std::span<const Atom> trial, const RunningEnergy& shortRange,
+                                   std::array<double, 7>* terms = nullptr) const;
 
   double temperature{300.0};
   double pressure{1e4};
@@ -190,6 +220,35 @@ export struct System
 
   ForceField forceField;
   bool hasExternalField{true};
+
+  /// Non-serialized energy-output state. Copying a System deliberately
+  /// leaves the copy unbound so scratch/replica copies never share an open file;
+  /// moving a System transfers ownership of the stream.
+  struct EnergyTermsLogSink
+  {
+    std::unique_ptr<std::ofstream> stream{};
+    std::string filePath{};
+    bool headerWritten{false};
+    std::unique_ptr<std::ofstream> widomStream{};
+    std::string widomFilePath{};
+    bool widomHeaderWritten{false};
+
+    EnergyTermsLogSink() = default;
+    EnergyTermsLogSink(const EnergyTermsLogSink&) noexcept {}
+    EnergyTermsLogSink& operator=(const EnergyTermsLogSink&) noexcept
+    {
+      stream.reset();
+      filePath.clear();
+      headerWritten = false;
+      widomStream.reset();
+      widomFilePath.clear();
+      widomHeaderWritten = false;
+      return *this;
+    }
+    EnergyTermsLogSink(EnergyTermsLogSink&&) noexcept = default;
+    EnergyTermsLogSink& operator=(EnergyTermsLogSink&&) noexcept = default;
+  };
+  mutable EnergyTermsLogSink energyTermsLogSink{};
 
   std::vector<std::vector<std::size_t>> numberOfPseudoAtoms;
   std::vector<std::size_t> totalNumberOfPseudoAtoms;
@@ -551,7 +610,8 @@ export struct System
   /// test them (a molecule-molecule or framework-molecule van der Waals pair above the overlap criterion, an atom
   /// outside the confining geometry of an external field) and '*overlap' is set when one is found; the energy
   /// returned is then not a total (the kernels stop at the pair). '*overlap' is never cleared.
-  RunningEnergy computeTotalEnergies(bool* overlap = nullptr) noexcept;
+  RunningEnergy computeTotalEnergies(bool* overlap = nullptr, std::span<double> mbxEnergyTerms = {});
+  RunningEnergy computeTotalEnergies(std::span<double> mbxEnergyTerms) { return computeTotalEnergies(nullptr, mbxEnergyTerms); }
   RunningEnergy computePolarizationEnergy() noexcept;
   RunningEnergy computeTotalGradients() noexcept;
   void computeTotalElectrostaticPotential() noexcept;
@@ -1567,6 +1627,16 @@ export struct System
   /// the Widom CFCMC lambda path add a molecule to N of them; see sampleProperties and PropertyWidom).
   bool numberOfMoleculesIsFixed(std::size_t componentId) const
   {
+    if (tmmc.doTMMC && tmmc.joint)
+    {
+      const auto& joint = *tmmc.joint;
+      const auto found = std::ranges::find(joint.componentIds, componentId);
+      if (found != joint.componentIds.end())
+      {
+        const auto dimension = static_cast<std::size_t>(found - joint.componentIds.begin());
+        if (joint.minMacrostate[dimension] == joint.maxMacrostate[dimension]) return true;
+      }
+    }
     const MCMoveProbabilities& p = components[componentId].mc_moves_probabilities;
     for (const Move::Types move :
          {Move::Types::Swap, Move::Types::SwapCBMC, Move::Types::SwapCFCMC, Move::Types::SwapCBCFCMC,
@@ -1764,6 +1834,20 @@ export struct System
   /// Writes the time-evolution properties (number of molecules, volume, conserved energy) at 'absoluteCurrentCycle';
   /// 'lastWrite' (with the number of cycles completed) writes every collected sample.
   void writePropertiesEvolution(std::size_t systemId, std::size_t absoluteCurrentCycle, bool lastWrite = false);
+  std::string writeMBXStatus() const;
+  void configureEnergyTermsLog(std::string filePath, bool append);
+  void flushEnergyTermsLog() const;
+  void writeAcceptedEnergyLog(std::string_view moveType, std::size_t componentId, const RunningEnergy& totalEnergy,
+                              std::span<const double> mbxTerms, double energyDifference,
+                              double acceptanceProbability) const;
+
+  /**
+   * Write one completed, non-mutating Widom trial to the dedicated Widom CSV.
+   * The live loading remains N; trialTotalEnergy describes only the hypothetical N+1 state.
+   */
+  void writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& trialTotalEnergy,
+                           std::span<const double> mbxTerms, double insertionEnergy, double widomWeight) const;
+
   std::string writeSystemStatus() const;
   std::string writeComponentStatus() const;
   std::string writeMCMoveStatistics() const;

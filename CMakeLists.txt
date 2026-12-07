@@ -35,6 +35,11 @@ project(raspa3
   HOMEPAGE_URL "https://github.com/iraspa/raspa3"
   LANGUAGES C CXX)
 
+option(BUILD_MBX "Enable the MBX many-body potential for rigid-molecule Monte Carlo" OFF)
+option(RASPA_USE_SYSTEM_GTEST "Use an installed GoogleTest package instead of FetchContent" OFF)
+option(RASPA_USE_SYSTEM_HDF5 "Use an installed HDF5 package instead of FetchContent" OFF)
+option(BUILD_TESTING_MBX "Enable MBX tests when the general RASPA tests are disabled" OFF)
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
 # An lld that is newer than the clang that compiled the objects cannot be trusted to strip dead symbols under
@@ -61,7 +66,6 @@ find_package(ZLIB)
 find_package(BLAS REQUIRED)
 find_package(LAPACK)
 find_package(OpenCL)
-include_directories(${OpenCL_INCLUDE_DIRS})
 
 set(MSVC_WARNINGS /W4 /w14242 /w14254 /w14263 /w14265 /w14287 /we4289 /w14296 /w14311 /w14545 /w14546 /w14547 /w14549 /w14555 /w14619 /w14640 /w14826 /w14826 /w14905 /w14906 /w14928 /permissive-)
 
@@ -90,41 +94,54 @@ endif()
 if(BUILD_TESTING)
   enable_testing()
 
-  include(FetchContent)
-  FetchContent_Declare(googletest
-    GIT_REPOSITORY https://github.com/google/googletest.git
-    GIT_TAG v1.17.0
-    EXCLUDE_FROM_ALL)
+  if(RASPA_USE_SYSTEM_GTEST)
+    find_package(GTest CONFIG REQUIRED)
+  else()
+    include(FetchContent)
+    FetchContent_Declare(googletest
+      GIT_REPOSITORY https://github.com/google/googletest.git
+      GIT_TAG v1.17.0
+      EXCLUDE_FROM_ALL)
 
-  # For Windows: Prevent overriding the parent project's compiler/linker settings
-  set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-  FetchContent_MakeAvailable(googletest)
+    # For Windows: Prevent overriding the parent project's compiler/linker settings
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+
+    include_directories(${gtest_SOURCE_DIR}/include ${gtest_SOURCE_DIR})
+    include_directories(${gmock_SOURCE_DIR}/include ${gmock_SOURCE_DIR})
+  endif()
   include(GoogleTest)
-
-  include_directories(${gtest_SOURCE_DIR}/include ${gtest_SOURCE_DIR})
-  include_directories(${gmock_SOURCE_DIR}/include ${gmock_SOURCE_DIR})
 endif()
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 include(FetchContent)
 
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libraries" FORCE)
-set(BUILD_STATIC_LIBS ON CACHE BOOL "Build static libraries" FORCE)
-set(HDF5_BUILD_CPP_LIB ON CACHE BOOL "Build static libraries" FORCE)
-set(HDF5_ENABLE_NONSTANDARD_FEATURE_FLOAT16 OFF CACHE BOOL "Build static libraries" FORCE)
-set(HDF5_BUILD_EXAMPLES OFF CACHE BOOL "Do not build HDF5 examples" FORCE)
-FetchContent_Declare(hdf5
-  GIT_REPOSITORY https://github.com/HDFGroup/hdf5.git
-  GIT_TAG 2.1.1
-  EXCLUDE_FROM_ALL)
-# Shadow BUILD_TESTING with a normal variable so HDF5 does not register its own
-# tools/HL/C++ tests; the cache value is restored for our tests by the unset below.
-set(BUILD_TESTING OFF)
-FetchContent_MakeAvailable(hdf5)
-unset(BUILD_TESTING)
-set(HDF5_INCLUDE_DIRS "$<BUILD_INTERFACE:${hdf5_SOURCE_DIR}/src/;${hdf5_SOURCE_DIR}/src/H5FDsubfiling;${hdf5_SOURCE_DIR}/c++/src;${hdf5_BINARY_DIR};${hdf5_BINARY_DIR}/src>")
+if(RASPA_USE_SYSTEM_HDF5)
+  find_package(HDF5 REQUIRED COMPONENTS C CXX HL)
+  set(RASPA_HDF5_LIBRARIES ${HDF5_LIBRARIES} ${HDF5_HL_LIBRARIES})
+else()
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libraries" FORCE)
+  set(BUILD_STATIC_LIBS ON CACHE BOOL "Build static libraries" FORCE)
+  set(HDF5_BUILD_CPP_LIB ON CACHE BOOL "Build static libraries" FORCE)
+  set(HDF5_ENABLE_NONSTANDARD_FEATURE_FLOAT16 OFF CACHE BOOL "Build static libraries" FORCE)
+  set(HDF5_BUILD_EXAMPLES OFF CACHE BOOL "Do not build HDF5 examples" FORCE)
+  FetchContent_Declare(hdf5
+    GIT_REPOSITORY https://github.com/HDFGroup/hdf5.git
+    GIT_TAG 2.1.1
+    EXCLUDE_FROM_ALL)
+  # Shadow BUILD_TESTING with a normal variable so HDF5 does not register its own
+  # tools/HL/C++ tests; the cache value is restored for our tests by the unset below.
+  set(BUILD_TESTING OFF)
+  FetchContent_MakeAvailable(hdf5)
+  unset(BUILD_TESTING)
+  set(HDF5_INCLUDE_DIRS "$<BUILD_INTERFACE:${hdf5_SOURCE_DIR}/src/;${hdf5_SOURCE_DIR}/src/H5FDsubfiling;${hdf5_SOURCE_DIR}/c++/src;${hdf5_BINARY_DIR};${hdf5_BINARY_DIR}/src>")
+  set(RASPA_HDF5_LIBRARIES hdf5-static;hdf5_tools-static;hdf5_hl-static;hdf5_cpp-static;hdf5_hl_cpp-static)
+endif()
 include_directories(${HDF5_INCLUDE_DIRS})
+# An OpenCL installation may share a prefix with a different HDF5 release. Apply its include path
+# only to RASPA targets, after the bundled HDF5 targets have been configured.
+include_directories(${OpenCL_INCLUDE_DIRS})
 
 # Our kits and drivers use `import std`; enable it only for targets created from here on.
 set(CMAKE_CXX_MODULE_STD ON)
@@ -135,7 +152,7 @@ function(raspa_target_link_libraries target_name)
       PUBLIC
       ${BLAS_LIBRARIES}
       ${LAPACK_LIBRARIES}
-      hdf5-static;hdf5_tools-static;hdf5_hl-static;hdf5_cpp-static;hdf5_hl_cpp-static
+      ${RASPA_HDF5_LIBRARIES}
       ${TORCH_LIBRARIES}
       OpenCL::OpenCL
       ZLIB::ZLIB
@@ -146,7 +163,7 @@ function(raspa_target_link_libraries target_name)
       -static-libgcc
       ${BLAS_LIBRARIES}
       ${LAPACK_LIBRARIES}
-      hdf5-static;hdf5_tools-static;hdf5_hl-static;hdf5_cpp-static;hdf5_hl_cpp-static
+      ${RASPA_HDF5_LIBRARIES}
       ${TORCH_LIBRARIES}
       -Wl,--as-needed OpenCL::OpenCL
       -nostdlib++
@@ -172,7 +189,7 @@ function(raspa_target_link_libraries target_name)
       PUBLIC
       ${BLAS_LIBRARIES}
       ${LAPACK_LIBRARIES}
-      hdf5-static;hdf5_tools-static;hdf5_hl-static;hdf5_cpp-static;hdf5_hl_cpp-static
+      ${RASPA_HDF5_LIBRARIES}
       ${TORCH_LIBRARIES}
       OpenCL::OpenCL
       ${ZLIB_LIBRARIES}

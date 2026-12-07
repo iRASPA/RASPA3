@@ -249,6 +249,9 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyGibb
   if (versionNumber < 2)
   {
     // terms of another estimator (<V W / N> over the non-empty samples): they cannot be continued
+    if (archive.preOfficialMerge && std::ranges::any_of(w.chemicalPotentialTerms.bookKeeping,
+        [](const auto& block) { return block.second != 0.0; }))
+      throw std::runtime_error("Legacy Gibbs Widom samples use an incompatible estimator");
     w.chemicalPotentialTerms = BlockAverage<WidomData>(w.numberOfBlocks);
   }
 

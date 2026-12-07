@@ -1,11 +1,11 @@
 # RASPA 3 – Installation Guide
 
-RASPA 3 is a modern Monte‑Carlo simulation package that uses C++23.
+RASPA 3 is a modern Monte‑Carlo simulation package that uses C++ modules. The source build selects C++23 on Windows and C++26 on Linux and macOS.
 Pre‑built binaries are **statically linked** and therefore do not require any external runtime libraries.
 If you only want to *use* RASPA 3, download a pre‑built package.
 If you want to *develop* or *debug* RASPA 3, follow the build‑from‑source instructions.
 
-> **Tested toolchain:** LLVM 18 / Clang 18
+Use a compiler and standard-library combination that provides the C++ `std` module.
 
 ---
 
@@ -66,7 +66,7 @@ Run the `.exe`; the wizard adds `%RASPA3_HOME%\bin` to your `%PATH%`.
 | Package                | Min. version |
 | ---------------------- | ------------ |
 | clang/clang++          | 18           |
-| cmake                  | 3.28         |
+| cmake                  | 4.3.0        |
 | ninja                  | 1.11         |
 | python                 | 3.11         |
 | BLAS + LAPACK          | 64‑bit ints  |
@@ -76,10 +76,10 @@ Run the `.exe`; the wizard adds `%RASPA3_HOME%\bin` to your `%PATH%`.
 ### 2.2 Build with Conda (recommended)
 
 ```bash
-git clone https://github.com/raspa3/raspa3.git
-cd raspa3
+git clone https://github.com/iRASPA/RASPA3.git
+cd RASPA3
 conda env create -f env.yml
-conda activate raspa
+conda activate raspa3
 cmake --preset=linux_conda  # or mac_conda / windows_conda_raspa3
 ninja -C build
 ninja -C build install      # optional
@@ -88,6 +88,28 @@ ninja -C build install      # optional
 **Note**: remove the package ocl-icd from env.yml for Mac and Windows installations, as OpenCL is only available for Linux. For MacOS using the system OpenCL is recommended.
 
 **Note**: it is often necessary to add the conda installed libraries raspa3 links against to your dynamic library path using `export LD_LIBRARY_PATH=${CONDA_PREFIX}/lib:$LD_LIBRARY_PATH`.
+
+<a id="build-public-mbx-for-the-rigid-guest-model"></a>
+
+### Optional MBX support
+
+The Linux x86-64 `raspa-mbx` preset uses MBX v1.4.0, double-precision FFTW and OpenMP. From the [integration checkout with its Conda environment active](README.md#building), install MBX using the same compiler and C++ ABI as RASPA3:
+
+```bash
+(
+  set -e
+  mbx_src=$(mktemp -d)
+  git clone --depth 1 --branch v1.4.0 https://github.com/paesanilab/MBX.git "$mbx_src"
+  cd "$mbx_src"
+  autoreconf -fi
+  FFTW_HOME="$CONDA_PREFIX" CC="$CONDA_PREFIX/bin/clang" CXX="$CONDA_PREFIX/bin/clang++" \
+    LDFLAGS="-L$CONDA_PREFIX/lib" ./configure --prefix="$CONDA_PREFIX"
+  make -j4
+  make install
+)
+```
+
+Continue with the [RASPA3 build and example](README.md#building). If MBX is already installed in another compatible prefix, pass that directory as `-DMBX_ROOT` when configuring RASPA3. Set `BUILD_MBX=OFF` for a classical build.
 
 ### 2.3 Linux examples
 
@@ -99,8 +121,8 @@ sudo apt install -y git ca-certificates cmake ninja-build \
   libomp-dev libclang-rt-dev python3 python3-dev \
   liblapack64-dev libblas64-dev
 
-git clone https://github.com/raspa3/raspa3.git
-cd raspa3
+git clone https://github.com/iRASPA/RASPA3.git
+cd RASPA3
 cmake -B build --preset=linux-x86_64-core-avx2-ubuntu-24
 ninja -C build
 ninja -C build install
@@ -113,8 +135,8 @@ sudo dnf install -y git llvm lld cmake clang clang-tools-extra ninja-build \
   libomp-devel libcxx libcxx-devel libcxxabi libcxxabi-devel \
   lapack64 blas64 python3 python3-devel
 
-git clone https://github.com/raspa3/raspa3.git
-cd raspa3
+git clone https://github.com/iRASPA/RASPA3.git
+cd RASPA3
 cmake -B build --preset=linux-x86_64-core-avx2-fedora-40
 ninja -C build
 ninja -C build install
@@ -126,8 +148,8 @@ ninja -C build install
 brew install llvm lld libomp hdf5 libaec ninja cmake doxygen graphviz lapack
 export PATH="$(brew --prefix llvm)/bin:$PATH"  # clang‑18
 export HDF5_ROOT="$(brew --prefix hdf5)"
-git clone https://github.com/raspa3/raspa3.git
-cd raspa3
+git clone https://github.com/iRASPA/RASPA3.git
+cd RASPA3
 cmake -B build --preset=macos-apple-silicon  # or macos-x64-core-avx2
 ninja -C build
 ninja -C build install

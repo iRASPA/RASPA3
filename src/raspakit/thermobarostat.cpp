@@ -549,7 +549,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Thermobarost
   std::uint64_t version{};
   std::uint8_t ensemble{}, cellType{}, angle{};
   archive >> version;
-  if (version > value.versionNumber) throw std::runtime_error("Unsupported Thermobarostat restart version");
+  if (version > value.versionNumber && !(archive.preOfficialMerge && version == 2)) throw std::runtime_error("Unsupported Thermobarostat restart version");
   archive >> ensemble >> cellType >> angle;
   value.ensemble = static_cast<MolecularDynamicsEnsemble>(ensemble);
   value.cellType = static_cast<CellMinimizationType>(cellType);

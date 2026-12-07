@@ -235,6 +235,9 @@ Move::Types MC_Moves::performRandomMovePreInitialization(RandomNumber& random, S
 
   // save old number of molecules for reference
   std::size_t oldN = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
+  const auto& joint = selectedSystem.tmmc.joint;
+  const std::size_t jointRow = joint ? joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent) : 0;
+  double3 jointWeights(0.0, 1.0, 0.0);
   // a pair swap moves the TMMC macrostate through whichever member of the pair is tracked
   const std::optional<std::size_t> pairTMMCMember = selectedSystem.pairSwapTMMCMember(selectedComponent);
   // and of a group swap: the tracked member of the group of this central component
@@ -488,6 +491,7 @@ Move::Types MC_Moves::performRandomMovePreInitialization(RandomNumber& random, S
       break;
     }
   }
+  if (joint) selectedSystem.tmmc.recordMove(jointWeights, jointRow, selectedComponent);
   settleCellLists(moveType, selectedSystem, selectedSecondSystem);
   return moveType;
 }
@@ -503,6 +507,9 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
 
   // save old number of molecules for reference
   std::size_t oldN = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
+  const auto& joint = selectedSystem.tmmc.joint;
+  const std::size_t jointRow = joint ? joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent) : 0;
+  double3 jointWeights(0.0, 1.0, 0.0);
   // a pair swap moves the TMMC macrostate through whichever member of the pair is tracked
   const std::optional<std::size_t> pairTMMCMember = selectedSystem.pairSwapTMMCMember(selectedComponent);
   // and of a group swap: the tracked member of the group of this central component
@@ -905,7 +912,8 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
         {
           selectedSystem.runningEnergies += energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       else
       {
@@ -919,7 +927,8 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
         {
           selectedSystem.runningEnergies -= energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       break;
     }
@@ -933,7 +942,8 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
         {
           selectedSystem.runningEnergies += energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       else
       {
@@ -946,7 +956,8 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
         {
           selectedSystem.runningEnergies -= energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       break;
     }
@@ -961,7 +972,8 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
         {
           selectedSystem.runningEnergies += energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       else
       {
@@ -974,7 +986,8 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
         {
           selectedSystem.runningEnergies -= energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       break;
     }
@@ -986,7 +999,8 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
       {
         selectedSystem.runningEnergies += energyDifference.value();
       }
-      if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+      if (joint) jointWeights = Pacc;
+      else if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       break;
     }
     case Move::Types::SwapCBCFCMC:
@@ -997,7 +1011,8 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
       {
         selectedSystem.runningEnergies += energyDifference.value();
       }
-      if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+      if (joint) jointWeights = Pacc;
+      else if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       break;
     }
     case Move::Types::PairSwapCBMC:
@@ -1490,21 +1505,26 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
       break;
     }
   }
+  if (joint) selectedSystem.tmmc.recordMove(jointWeights, jointRow, selectedComponent);
   settleCellLists(moveType, selectedSystem, selectedSecondSystem);
   return moveType;
 }
 
 Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, System& selectedSystem,
                                                      System& selectedSecondSystem, std::size_t selectedComponent,
-                                                     std::size_t& fractionalMoleculeSystem)
+                                                     std::size_t& fractionalMoleculeSystem, std::optional<Move::Types> selectedMove)
 {
   // pick move type from probabilities object
-  Move::Types moveType = selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
+  const Move::Types moveType = selectedMove ? *selectedMove
+                                             : selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
   // a component without any move: nothing to do
   if (moveType == Move::Types::Count) return moveType;
 
   // save old number of molecules for reference
   std::size_t oldN = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
+  const auto& joint = selectedSystem.tmmc.joint;
+  const std::size_t jointRow = joint ? joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent) : 0;
+  double3 jointWeights(0.0, 1.0, 0.0);
   // a pair swap moves the TMMC macrostate through whichever member of the pair is tracked
   const std::optional<std::size_t> pairTMMCMember = selectedSystem.pairSwapTMMCMember(selectedComponent);
   // and of a group swap: the tracked member of the group of this central component
@@ -1907,7 +1927,8 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
         {
           selectedSystem.runningEnergies += energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       else
       {
@@ -1921,7 +1942,8 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
         {
           selectedSystem.runningEnergies -= energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       break;
     }
@@ -1935,7 +1957,8 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
         {
           selectedSystem.runningEnergies += energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       else
       {
@@ -1948,7 +1971,8 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
         {
           selectedSystem.runningEnergies -= energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       break;
     }
@@ -1963,7 +1987,8 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
         {
           selectedSystem.runningEnergies += energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       else
       {
@@ -1976,7 +2001,8 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
         {
           selectedSystem.runningEnergies -= energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       }
       break;
     }
@@ -1988,7 +2014,8 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
       {
         selectedSystem.runningEnergies += energyDifference.value();
       }
-      if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+      if (joint) jointWeights = Pacc;
+      else if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       break;
     }
     case Move::Types::SwapCBCFCMC:
@@ -1999,7 +2026,8 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
       {
         selectedSystem.runningEnergies += energyDifference.value();
       }
-      if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+      if (joint) jointWeights = Pacc;
+      else if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       break;
     }
     case Move::Types::PairSwapCFCMC:
@@ -2488,21 +2516,26 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
       break;
     }
   }
+  if (joint) selectedSystem.tmmc.recordMove(jointWeights, jointRow, selectedComponent);
   settleCellLists(moveType, selectedSystem, selectedSecondSystem);
   return moveType;
 }
 
 Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& selectedSystem,
                                                   System& selectedSecondSystem, std::size_t selectedComponent,
-                                                  std::size_t& fractionalMoleculeSystem, std::size_t currentBlock)
+                                                  std::size_t& fractionalMoleculeSystem, std::size_t currentBlock, std::optional<Move::Types> selectedMove)
 {
   // pick move type from probabilities object
-  Move::Types moveType = selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
+  const Move::Types moveType = selectedMove ? *selectedMove
+                                             : selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
   // a component without any move: nothing to do
   if (moveType == Move::Types::Count) return moveType;
 
   // save old number of molecules for reference
   std::size_t oldN = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
+  const auto& joint = selectedSystem.tmmc.joint;
+  const std::size_t jointRow = joint ? joint->collectionRow(selectedSystem.numberOfIntegerMoleculesPerComponent) : 0;
+  double3 jointWeights(0.0, 1.0, 0.0);
   // a pair swap moves the TMMC macrostate through whichever member of the pair is tracked
   const std::optional<std::size_t> pairTMMCMember = selectedSystem.pairSwapTMMCMember(selectedComponent);
   // and of a group swap: the tracked member of the group of this central component
@@ -2883,7 +2916,8 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         {
           selectedSystem.runningEnergies += energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
 
         // extra time keeping for insertion / deletion split
         std::chrono::steady_clock::time_point t3 = std::chrono::steady_clock::now();
@@ -2901,7 +2935,8 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         {
           selectedSystem.runningEnergies -= energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
 
         // extra time keeping for insertion / deletion split
         std::chrono::steady_clock::time_point t3 = std::chrono::steady_clock::now();
@@ -2921,7 +2956,8 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         {
           selectedSystem.runningEnergies += energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
 
         // extra time keeping for insertion / deletion split
         std::chrono::steady_clock::time_point t3 = std::chrono::steady_clock::now();
@@ -2940,7 +2976,8 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         {
           selectedSystem.runningEnergies -= energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
 
         // extra time keeping for insertion / deletion split
         std::chrono::steady_clock::time_point t3 = std::chrono::steady_clock::now();
@@ -2961,7 +2998,8 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         {
           selectedSystem.runningEnergies += energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
 
         std::chrono::steady_clock::time_point t3 = std::chrono::steady_clock::now();
         selectedSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::InsertionTotal] +=
@@ -2979,7 +3017,8 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
         {
           selectedSystem.runningEnergies -= energyDifference.value();
         }
-        if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+        if (joint) jointWeights = Pacc;
+        else if (selectedSystem.tmmcTracksIntegerSwap(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
 
         std::chrono::steady_clock::time_point t3 = std::chrono::steady_clock::now();
         selectedSystem.components[selectedComponent].mc_moves_cputime[moveType][Move::Timing::DeletionTotal] +=
@@ -2996,7 +3035,8 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       {
         selectedSystem.runningEnergies += energyDifference.value();
       }
-      if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+      if (joint) jointWeights = Pacc;
+      else if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       break;
     }
     case Move::Types::SwapCBCFCMC:
@@ -3007,7 +3047,8 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       {
         selectedSystem.runningEnergies += energyDifference.value();
       }
-      if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
+      if (joint) jointWeights = Pacc;
+      else if (selectedSystem.tmmcTracks(selectedComponent)) selectedSystem.tmmc.updateMatrix(Pacc, oldN);
       break;
     }
     case Move::Types::PairSwapCFCMC:
@@ -3395,7 +3436,13 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
     }
     case Move::Types::Widom:
     {
-      double value = MC_Moves::WidomMove(random, selectedSystem, selectedComponent);
+      if (selectedSystem.computeZeroLoadingHeatOfAdsorption && selectedSystem.numberOfMolecules() != 0)
+        throw std::runtime_error("ComputeZeroLoadingHeatOfAdsorption requires an empty system during Widom sampling");
+      const auto trial = MC_Moves::WidomMove(random, selectedSystem, selectedComponent);
+      const double value = trial.weight;
+      if (selectedSystem.computeZeroLoadingHeatOfAdsorption)
+        selectedSystem.components[selectedComponent].averageRosenbluthWeights.addZeroLoadingHeatSample(
+            currentBlock, value, trial.insertionEnergy, selectedSystem.weight());
 
       std::size_t N = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];
       double V = selectedSystem.simulationBox.volume;
@@ -3594,6 +3641,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
       selectedSecondSystem.mc_moves_statistics.addAllCounts(moveType);
     }
   }
+  if (joint) selectedSystem.tmmc.recordMove(jointWeights, jointRow, selectedComponent);
   settleCellLists(moveType, selectedSystem, selectedSecondSystem);
   return moveType;
 }

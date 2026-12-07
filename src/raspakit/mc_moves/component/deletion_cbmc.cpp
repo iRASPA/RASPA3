@@ -55,9 +55,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     const CBMC::GrowContext retraceContext = system.makeGrowContext();
 
     // Retrace the molecule for the swap deletion using CBMC algorithm
-    CBMC::RetraceResult retraceData =
-        timed(system, component, move, Move::Timing::NonEwald,
-              [&] { return CBMC::retraceMolecule(random, retraceContext, component, molecule); });
+    const auto retraceData = timed(system, component, move, Move::Timing::NonEwald, [&]
+    {
+      return CBMC::retraceForMove(random, retraceContext, component, molecule, system.usesMBX() && component.rigid);
+    });
+    if (!retraceData) return {std::nullopt, double3(0.0, 1.0, 0.0)};
 
     // Compute the energy difference in Fourier space due to the deletion
     RunningEnergy energyFourierDifference =
@@ -126,6 +128,20 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     double logCorrectionFactorEwald =
         -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
                         polarizationDifference.potentialEnergy());
+    RunningEnergy targetDifference;
+    std::array<double, 7> terms{};
+    if (system.usesMBX())
+    {
+      const RunningEnergy proposalDifference = -retraceData->energies;
+      targetDifference = timed(system, component, move, Move::Timing::MBX,
+          [&]
+          {
+            return system.mbxTrialDifference(selectedComponent, selectedMolecule, {}, proposalDifference,
+                                             system.writeEnergyLog ? &terms : nullptr);
+          });
+      logCorrectionFactorEwald =
+          -system.beta * (targetDifference.potentialEnergy() - proposalDifference.potentialEnergy());
+    }
 
     // Compute acceptance probability factors
     double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
@@ -137,17 +153,19 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     // Rosenbluth weight through its exact logarithm: the raw weight of a long chain underflows to zero,
     // which would turn this quotient into +inf and unconditionally accept every deletion.
     double Pacc = MC_Moves::boundedExp(logCorrectionFactorEwald + logPreFactor + logIdealGasRosenbluthWeight -
-                                       retraceData.logRosenbluthWeight);
+                                       retraceData->logRosenbluthWeight);
     std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
     // Check if the new macrostate is within the allowed TMMC range
-    if (system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
+    if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
     {
       return {std::nullopt, double3(Pacc, 1.0 - Pacc, 0.0)};
     }
 
     const std::size_t newN = oldN == 0 ? 0 : oldN - 1;
-    double biasTransitionMatrix = system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
+    double biasTransitionMatrix = system.tmmc.joint
+          ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
+          : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
     // Apply acceptance/rejection rule
     if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
@@ -167,7 +185,16 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
 
       system.deleteMolecule(selectedComponent, selectedMolecule, molecule);
 
-      return {retraceData.energies - energyFourierDifference - tailEnergyDifference - polarizationDifference,
+      if (system.writeEnergyLog)
+      {
+        const RunningEnergy difference = system.usesMBX() ? targetDifference : -retraceData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
+        system.writeAcceptedEnergyLog("deletion_cbmc", selectedComponent, system.runningEnergies + difference,
+                                      system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                      difference.potentialEnergy(), Pacc);
+      }
+      return {system.usesMBX()
+                  ? -targetDifference
+                  : retraceData->energies - energyFourierDifference - tailEnergyDifference - polarizationDifference,
               double3(Pacc, 1.0 - Pacc, 0.0)};
     };
     return {std::nullopt, double3(Pacc, 1.0 - Pacc, 0.0)};

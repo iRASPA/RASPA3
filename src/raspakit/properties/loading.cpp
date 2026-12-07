@@ -527,7 +527,10 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, LoadingData 
   archive >> l.numberOfMolecules;
   archive >> l.numberDensities;
   archive >> l.inverseNumberDensities;
-  archive >> l.volume;
+  if (archive.preOfficialMerge)
+    l.volume = 0.0;
+  else
+    archive >> l.volume;
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

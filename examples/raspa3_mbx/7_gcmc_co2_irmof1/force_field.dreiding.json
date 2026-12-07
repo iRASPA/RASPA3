@@ -1,0 +1,28 @@
+{
+  "PseudoAtoms": [
+    {"name": "Zn1", "framework": true, "print_to_output": true, "element": "Zn", "print_as": "Zn", "mass": 65.37, "charge": 1.275},
+    {"name": "O1", "framework": true, "print_to_output": true, "element": "O", "print_as": "O", "mass": 15.9994, "charge": -1.5},
+    {"name": "O2", "framework": true, "print_to_output": true, "element": "O", "print_as": "O", "mass": 15.9994, "charge": -0.6},
+    {"name": "C1", "framework": true, "print_to_output": true, "element": "C", "print_as": "C", "mass": 12.0107, "charge": 0.475},
+    {"name": "C2", "framework": true, "print_to_output": true, "element": "C", "print_as": "C", "mass": 12.0107, "charge": 0.125},
+    {"name": "C3", "framework": true, "print_to_output": true, "element": "C", "print_as": "C", "mass": 12.0107, "charge": -0.15},
+    {"name": "H1", "framework": true, "print_to_output": true, "element": "H", "print_as": "H", "mass": 1.00794, "charge": 0.15},
+    {"name": "C_co2", "framework": false, "print_to_output": true, "element": "C", "print_as": "C", "mass": 12.0, "charge": 0.7},
+    {"name": "O_co2", "framework": false, "print_to_output": true, "element": "O", "print_as": "O", "mass": 15.9994, "charge": -0.35}
+  ],
+  "SelfInteractions": [
+    {"name": "Zn1", "type": "lennard-jones", "parameters": [62.3992222, 2.4615532], "source": "UFF"},
+    {"name": "O1", "type": "lennard-jones", "parameters": [48.1581094, 3.0331538], "source": "DREIDING"},
+    {"name": "O2", "type": "lennard-jones", "parameters": [48.1581094, 3.0331538], "source": "DREIDING"},
+    {"name": "C1", "type": "lennard-jones", "parameters": [47.8561776, 3.4729905], "source": "DREIDING"},
+    {"name": "C2", "type": "lennard-jones", "parameters": [47.8561776, 3.4729905], "source": "DREIDING"},
+    {"name": "C3", "type": "lennard-jones", "parameters": [47.8561776, 3.4729905], "source": "DREIDING"},
+    {"name": "H1", "type": "lennard-jones", "parameters": [7.6489369, 2.8464214], "source": "DREIDING"},
+    {"name": "C_co2", "type": "lennard-jones", "parameters": [27.0, 2.8], "source": "TraPPE CO2"},
+    {"name": "O_co2", "type": "lennard-jones", "parameters": [79.0, 3.05], "source": "TraPPE CO2"}
+  ],
+  "MixingRule": "Lorentz-Berthelot",
+  "CutOffVDW": 12.0,
+  "TruncationMethod": "shifted",
+  "TailCorrections": false
+}

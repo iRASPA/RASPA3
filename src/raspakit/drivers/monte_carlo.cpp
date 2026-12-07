@@ -48,6 +48,11 @@ import interactions_intermolecular;
 import equation_of_states;
 import interpolation_energy_grid;
 import simulation_schedule;
+import atom_dynamics;
+import finite_double;
+import ewald_structure_factor;
+
+#include "mbx_grand_block.hpp"
 
 MonteCarlo::MonteCarlo() : outputToFiles(false), random(std::nullopt) {};
 
@@ -59,7 +64,7 @@ MonteCarlo::MonteCarlo(InputReader& reader) noexcept
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
       printEvery(std::max(1uz, reader.printEvery)),
-      writeRestartEvery(5000),
+      writeRestartEvery(reader.writeRestartEvery),
       writeBinaryRestartEvery(reader.writeBinaryRestartEvery),
       rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
       optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
@@ -67,6 +72,8 @@ MonteCarlo::MonteCarlo(InputReader& reader) noexcept
       outputJsons(systems.size()),
       estimation(reader.numberOfBlocks, reader.numberOfProductionCycles)
 {
+  inductionFraction.enabled = reader.trackMBXInductionFraction;
+  mbxBlockClock.wasteRecycling.enabled = reader.mbxBlockWasteRecycling.value_or(false);
 }
 
 MonteCarlo::MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
@@ -78,7 +85,7 @@ MonteCarlo::MonteCarlo(const SimulationSchedule &schedule, const std::vector<Sys
       numberOfInitializationCycles(schedule.numberOfInitializationCycles),
       numberOfEquilibrationCycles(schedule.numberOfEquilibrationCycles),
       printEvery(std::max(1uz, schedule.printEvery)),
-      writeRestartEvery(5000),
+      writeRestartEvery(schedule.writeRestartEvery),
       writeBinaryRestartEvery(schedule.writeBinaryRestartEvery),
       rescaleWangLandauEvery(std::max(1uz, schedule.rescaleWangLandauEvery)),
       optimizeMCMovesEvery(std::max(1uz, schedule.optimizeMCMovesEvery)),
@@ -116,6 +123,16 @@ System& MonteCarlo::randomSystem()
 
 void MonteCarlo::run()
 {
+  if (mbxBlockClock.wasteRecycling.enabled && (systems.empty() || !configuredGrandBlockLength(systems.front())))
+    throw std::invalid_argument("MBXBlockWasteRecycling requires a positive MBXCBMCBlockLength");
+  for (const System& system : systems)
+  {
+    if (system.mbxBlockDuringEquilibration.value_or(false) && !configuredGrandBlockLength(system))
+      throw std::invalid_argument("MBXBlockDuringEquilibration requires a positive MBXCBMCBlockLength");
+    system.validateMBXMonteCarloConfiguration();
+  }
+  if (!systems.empty() && (mbxBlockClock.candidate || configuredGrandBlockLength(systems.front())))
+    validateGrandBlock(systems);
   switch (simulationStage)
   {
     case SimulationStage::Uninitialized:
@@ -308,6 +325,7 @@ void MonteCarlo::tearDown()
   {
     requireOpenedOutput(outputToFiles, streams.size(), systems.size());
     output();
+    for (const System& system : systems) system.flushEnergyTermsLog();
   }
 }
 
@@ -330,6 +348,8 @@ void MonteCarlo::createOutputFiles()
     fileNameString =
         std::format("output/output_{}_{}.s{}.json", system.temperature, system.input_pressure, system_id);
     outputJsonFileNames.emplace_back(fileNameString);
+    system.configureEnergyTermsLog(std::format("output/energy_terms.s{}.csv", system_id),
+                                   simulationStage != SimulationStage::Uninitialized);
 
     ++system_id;
   }
@@ -337,11 +357,9 @@ void MonteCarlo::createOutputFiles()
 
 void MonteCarlo::checkpointIfDue(std::size_t currentCycle)
 {
-  // periodic binary restart file
-  // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
-  // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
-  // never at the end of a stage of exactly that many cycles.
-  if (writeBinaryRestartEvery != 0uz && (currentCycle + 1uz) % writeBinaryRestartEvery == 0uz && outputToFiles)
+  const bool finalPendingBlock = simulationStage == SimulationStage::Production &&
+                                 currentCycle + 1 == numberOfProductionCycles && mbxBlockClock.candidate.has_value();
+  if (outputToFiles && writeBinaryRestartEvery && ((currentCycle + 1uz) % writeBinaryRestartEvery == 0uz || finalPendingBlock))
   {
     writeBinaryRestartFile(*this);
   }
@@ -352,6 +370,7 @@ void MonteCarlo::checkpointIfDue(std::size_t currentCycle)
     writeBinaryRestartFile(*this);
     // std::exit skips stack unwinding: flush the text output streams explicitly
     for (std::ofstream& outputStream : streams) std::flush(outputStream);
+    for (const System& system : systems) system.flushEnergyTermsLog();
     GracefulShutdown::exitAfterCheckpoint();
   }
 }
@@ -462,7 +481,61 @@ void MonteCarlo::performCycle()
     numberOfStepsPerCycle = productionCycleLength.stepsPerCycle;
   }
 
-  for (std::size_t j = 0uz; j != numberOfStepsPerCycle; j++)
+  const bool production = simulationStage == SimulationStage::Production;
+  const bool equilibration = simulationStage == SimulationStage::Equilibration;
+  const bool equilibrationBlocks = equilibration && systems.front().mbxBlockDuringEquilibration.value_or(false);
+  const auto completedAtStart = mbxBlockClock.completed;
+  std::size_t selectedInBlocks{}, extraSelections{};
+  if (production || equilibrationBlocks || (equilibration && mbxBlockClock.candidate))
+  {
+    const auto blockLength = production || equilibrationBlocks ? configuredGrandBlockLength(systems.front()) : 0uz;
+    if (production)
+    {
+      const auto fixedSteps = readStepCount("RASPA_MBX_STEPS_PER_CYCLE");
+      if (fixedSteps) numberOfStepsPerCycle = fixedSteps;
+    }
+    // Keep the proposal parameters fixed until the block acceptance test. Complete the block
+    // before adjusting move sizes or starting production, even if it extends past the cycle.
+    const bool finishBeforeBoundary = equilibration &&
+        (currentCycle % optimizeMCMovesEvery == 0 || currentCycle + 1 == numberOfEquilibrationCycles);
+
+    if (blockLength || mbxBlockClock.candidate)
+    {
+      validateGrandBlock(systems);
+      const GrandBlockMoves moves(systems.front());
+      while (selectedInBlocks < numberOfStepsPerCycle && (mbxBlockClock.candidate || blockLength))
+      {
+        // A checkpointed proposal always finishes with its original length, including
+        // when the input selects a new length or disables subsequent blocks.
+        const auto length = mbxBlockClock.candidate ? mbxBlockClock.length : blockLength;
+        if (!mbxBlockClock.candidate && moves.chooseVolume(random, length))
+        {
+          const auto component = moves.volumeWeights.size() == 1 ? 0uz : random.categoricalDistribution(moves.volumeWeights);
+          performBlockMove(random, systems.front(), component, Move::Types::VolumeChange, estimation.currentBin,
+                           fractionalMoleculeSystem, production);
+          mbxBlockClock.retainedInduction.reset();  // The next block needs the full induction at the new cell.
+          ++mbxBlockClock.volumeAttempts;
+          ++selectedInBlocks;
+          ++numberOfSteps;
+          if (production) sampleProductionProperties(mbxBlockClock.completed + mbxBlockClock.volumeAttempts - 1);
+          continue;
+        }
+        const auto remaining = length - mbxBlockClock.attempted;
+        const auto scheduled = std::min(numberOfStepsPerCycle - selectedInBlocks, remaining);
+        const auto steps = finishBeforeBoundary ? remaining : scheduled;
+        performGrandBlockSegment(systems.front(), random, mbxBlockClock, length, steps,
+                                 estimation.currentBin, fractionalMoleculeSystem, production, moves);
+        numberOfSteps += steps;
+        selectedInBlocks += scheduled;
+        extraSelections += steps - scheduled;
+        if (production && !mbxBlockClock.candidate)
+          sampleProductionProperties(mbxBlockClock.completed + mbxBlockClock.volumeAttempts - 1);
+      }
+    }
+  }
+
+  if (selectedInBlocks < numberOfStepsPerCycle) mbxBlockClock.retainedInduction.reset();
+  for (std::size_t j = selectedInBlocks; j != numberOfStepsPerCycle; j++)
   {
     // move to 'slide' when implemented in llvm
     // [[maybe_unused]] auto s = std::ranges::views::iota(0uz, systems.size());
@@ -551,6 +624,22 @@ void MonteCarlo::performCycle()
       selectedSecondSystem.reactionLambdaSampleOccupancy();
     }
   }
+  // If the restart disables block proposals, finish the saved block and use the full
+  // potential for each remaining move in the cycle.
+  if (selectedInBlocks)
+  {
+    if (production && selectedInBlocks < numberOfStepsPerCycle) sampleProductionProperties(currentCycle);
+    if (std::getenv("RASPA_MBX_TRACE_BLOCKS"))
+    {
+      if (production)
+        std::println(std::cout, "MBX_BLOCK_CLOCK,{},{},{},{},{},{}", currentCycle, numberOfStepsPerCycle, numberOfSteps,
+                     mbxBlockClock.completed - completedAtStart, mbxBlockClock.completed, mbxBlockClock.attempted);
+      else
+        std::println(std::cout, "MBX_EQUIL_BLOCK_CLOCK,{},{},{},{},{},{},{}", currentCycle,
+                     selectedInBlocks + extraSelections, numberOfSteps, mbxBlockClock.completed - completedAtStart,
+                     mbxBlockClock.completed, mbxBlockClock.attempted, extraSelections);
+    }
+  }
 }
 
 void MonteCarlo::preInitialize(std::function<void()> call_back_function, std::size_t callBackEvery)
@@ -637,7 +726,7 @@ void MonteCarlo::preInitialize(std::function<void()> call_back_function, std::si
       ++system_id;
     }
 
-    if (currentCycle % writeRestartEvery == 0uz)
+    if (writeRestartEvery && (currentCycle + 1uz) % writeRestartEvery == 0uz)
     {
       // write restart
       if (outputToFiles)
@@ -750,7 +839,7 @@ void MonteCarlo::initialize(std::function<void()> call_back_function, std::size_
       ++system_id;
     }
 
-    if (currentCycle % writeRestartEvery == 0uz)
+    if (writeRestartEvery && (currentCycle + 1uz) % writeRestartEvery == 0uz)
     {
       // write restart
       if (outputToFiles)
@@ -915,7 +1004,7 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
 
     checkpointIfDue(currentCycle);
 
-    if (currentCycle % writeRestartEvery == 0uz)
+    if (writeRestartEvery && (currentCycle + 1uz) % writeRestartEvery == 0uz)
     {
       // write restart
       if (outputToFiles)
@@ -938,6 +1027,100 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
   }
 }
 
+void MonteCarlo::sampleProductionProperties(std::size_t sampleIndex)
+{
+  for (std::size_t system_id{0}; System& system : systems)
+  {
+    // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
+    // the pressure averages, and computed after it the first cycle sampled no virial and the others an earlier one
+    std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
+    std::chrono::steady_clock::duration freshPressureTime{};
+    if (sampleIndex % 10uz == 0uz || sampleIndex % printEvery == 0uz)
+    {
+      const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+      freshPressure = system.computeMolecularPressure();
+      system.currentEnergyStatus = freshPressure->first;
+      system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
+      freshPressureTime = std::chrono::steady_clock::now() - start;
+    }
+    // (the pressure is sampled in the cycles its tensor was computed for)
+    system.sampleProperties(system_id, estimation.currentBin, sampleIndex, false, freshPressure.has_value());
+    if (system.forceBasedRDFSampleDue(sampleIndex))
+    {
+      system.sampleForceBasedRDFWithFullGradients(sampleIndex, estimation.currentBin);
+    }
+
+    if (sampleIndex % 10uz == 0uz || sampleIndex % printEvery == 0uz)
+    {
+      const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
+
+      system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
+      system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
+
+      if (std::getenv("RASPA_PRESSURE_FD") != nullptr && sampleIndex % printEvery == 0uz)
+      {
+        double vol = system.simulationBox.volume;
+        double analyticExcess = molecularPressure.second.trace() / (3.0 * vol);
+        double deltaFD = 1e-5;
+        SimulationBox boxP = system.simulationBox.scaled(std::cbrt(1.0 + deltaFD));
+        SimulationBox boxM = system.simulationBox.scaled(std::cbrt(1.0 - deltaFD));
+        auto posP = system.scaledCenterOfMassPositions(system.simulationBox, boxP);
+        auto posM = system.scaledCenterOfMassPositions(system.simulationBox, boxM);
+        double eP = (Interactions::computeInterMolecularEnergy(system.forceField, boxP, posP.second) +
+                     Interactions::computeInterMolecularTailEnergyAggregated(
+                         system.forceField, boxP, system.effectiveNumberOfPseudoAtomsVDW,
+                         system.fractionalPseudoAtomCountsPerGroup))
+                        .potentialEnergy();
+        double eM = (Interactions::computeInterMolecularEnergy(system.forceField, boxM, posM.second) +
+                     Interactions::computeInterMolecularTailEnergyAggregated(
+                         system.forceField, boxM, system.effectiveNumberOfPseudoAtomsVDW,
+                         system.fractionalPseudoAtomCountsPerGroup))
+                        .potentialEnergy();
+        double fdExcess = -(eP - eM) / (boxP.volume - boxM.volume);
+        std::print(std::cerr,
+                   "[RASPA_PRESSURE_FD] cycle={} analytic={:.8e} FD={:.8e} delta={:.8e} relative={:.4e}\n",
+                   sampleIndex, analyticExcess, fdExcess, analyticExcess - fdExcess,
+                   std::abs(analyticExcess - fdExcess) / std::max(1.0, std::abs(fdExcess)));
+      }
+    }
+
+    ++system_id;
+  }
+}
+
+bool MonteCarlo::tracksInductionFraction(const System& system) const
+{
+  return system.usesMBX() && inductionFraction.enabled.value_or(configuredGrandBlockLength(system) > 0);
+}
+
+double MonteCarlo::sampleInductionFraction(const System& system)
+{
+  double induction{};
+  if (mbxBlockClock.candidate)
+  {
+    // Until the block acceptance test, sample the configuration at the start of the block.
+    induction = mbxBlockClock.oldInduction;
+  }
+  else if (mbxBlockClock.retainedInduction)
+  {
+    induction = *mbxBlockClock.retainedInduction;
+  }
+  else
+  {
+    // Ordinary per-move MC can request the same estimator at its reporting cycles.
+    std::array<double, 7> terms{};
+    mbxStateEnergy(system, &terms);
+    induction = terms[6] / Units::EnergyToKCalPerMol;
+  }
+  const double inductionKelvin = induction * Units::EnergyToKelvin;
+  if (inductionFraction.samples == 0) inductionFraction.firstCycle = currentCycle;
+  ++inductionFraction.samples;
+  inductionFraction.lastCycle = currentCycle;
+  inductionFraction.sumInductionKelvin += inductionKelvin;
+  inductionFraction.sumInteractionKelvin += system.runningEnergies.potentialEnergy() * Units::EnergyToKelvin;
+  return inductionKelvin;
+}
+
 void MonteCarlo::production(std::function<void()> call_back_function, std::size_t callBackEvery)
 {
   std::chrono::steady_clock::time_point t1, t2;
@@ -945,6 +1128,12 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
   requireOpenedOutput(outputToFiles, streams.size(), systems.size());
   if (simulationStage == SimulationStage::Production) goto continueProductionStage;
   simulationStage = SimulationStage::Production;
+  inductionFraction = {.enabled = inductionFraction.enabled};
+  {
+    const bool collectWasteRecycling = mbxBlockClock.wasteRecycling.enabled;
+    mbxBlockClock = {};
+    mbxBlockClock.wasteRecycling.enabled = collectWasteRecycling;
+  }
 
   for (System& system : systems)
   {
@@ -1018,66 +1207,12 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
 
     estimation.setCurrentSample(currentCycle);
 
-    performCycle();
-
-    for (std::size_t system_id{0}; System& system : systems)
     {
-      // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
-      // the pressure averages, and computed after it the first cycle sampled no virial and the others an earlier one
-      std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
-      std::chrono::steady_clock::duration freshPressureTime{};
-      if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
-      {
-        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        freshPressure = system.computeMolecularPressure();
-        system.currentEnergyStatus = freshPressure->first;
-        system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
-        freshPressureTime = std::chrono::steady_clock::now() - start;
-      }
-      // (the pressure is sampled in the cycles its tensor was computed for)
-      system.sampleProperties(system_id, estimation.currentBin, currentCycle, false, freshPressure.has_value());
-      system.samplePropertiesEvolution(absoluteCurrentCycle);
-      if (system.forceBasedRDFSampleDue(currentCycle))
-      {
-        system.sampleForceBasedRDFWithFullGradients(currentCycle, estimation.currentBin);
-      }
-
-      if (currentCycle % 10uz == 0uz || currentCycle % printEvery == 0uz)
-      {
-        const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
-
-        system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
-        system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
-
-        if (std::getenv("RASPA_PRESSURE_FD") != nullptr && currentCycle % printEvery == 0uz)
-        {
-          double vol = system.simulationBox.volume;
-          double analyticExcess = molecularPressure.second.trace() / (3.0 * vol);
-          double deltaFD = 1e-5;
-          SimulationBox boxP = system.simulationBox.scaled(std::cbrt(1.0 + deltaFD));
-          SimulationBox boxM = system.simulationBox.scaled(std::cbrt(1.0 - deltaFD));
-          auto posP = system.scaledCenterOfMassPositions(system.simulationBox, boxP);
-          auto posM = system.scaledCenterOfMassPositions(system.simulationBox, boxM);
-          double eP = (Interactions::computeInterMolecularEnergy(system.forceField, boxP, posP.second) +
-                       Interactions::computeInterMolecularTailEnergyAggregated(
-                           system.forceField, boxP, system.effectiveNumberOfPseudoAtomsVDW,
-                           system.fractionalPseudoAtomCountsPerGroup))
-                          .potentialEnergy();
-          double eM = (Interactions::computeInterMolecularEnergy(system.forceField, boxM, posM.second) +
-                       Interactions::computeInterMolecularTailEnergyAggregated(
-                           system.forceField, boxM, system.effectiveNumberOfPseudoAtomsVDW,
-                           system.fractionalPseudoAtomCountsPerGroup))
-                          .potentialEnergy();
-          double fdExcess = -(eP - eM) / (boxP.volume - boxM.volume);
-          std::print(std::cerr,
-                     "[RASPA_PRESSURE_FD] cycle={} analytic={:.8e} FD={:.8e} delta={:.8e} relative={:.4e}\n",
-                     currentCycle, analyticExcess, fdExcess, analyticExcess - fdExcess,
-                     std::abs(analyticExcess - fdExcess) / std::max(1.0, std::abs(fdExcess)));
-        }
-      }
-
-      ++system_id;
+      const bool blockCycle = mbxBlockClock.candidate || configuredGrandBlockLength(systems.front());
+      performCycle();
+      if (!blockCycle) sampleProductionProperties(currentCycle);
     }
+    for (System& system : systems) system.samplePropertiesEvolution(absoluteCurrentCycle);
 
     if (currentCycle % printEvery == 0uz)
     {
@@ -1086,6 +1221,8 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
         system.loadings =
             LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent, system.simulationBox);
 
+        std::optional<double> inductionKelvin;
+        if (tracksInductionFraction(system)) inductionKelvin = sampleInductionFraction(system);
         if (outputToFiles)
         {
           std::ostream stream(streams[system_id].rdbuf());
@@ -1099,6 +1236,13 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
           std::print(stream, "{}",
                      system.writeProductionStatusReportMC(status_line,
                                                           std::make_pair(currentCycle, numberOfProductionCycles)));
+          if (inductionKelvin)
+          {
+            const auto percent = inductionFraction.percent();
+            std::print(stream, "MBX induction [K]: {:.17g}  interaction energy [K]: {:.17g}  cumulative share [%]: {}  samples: {}\n",
+                       *inductionKelvin, system.runningEnergies.potentialEnergy() * Units::EnergyToKelvin,
+                       percent ? std::format("{:.12g}", *percent) : "undefined", inductionFraction.samples);
+          }
           std::flush(stream);
         }
 
@@ -1127,11 +1271,11 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
 
       ++system_id;
     }
-    
+
 
     checkpointIfDue(currentCycle);
 
-    if (currentCycle % writeRestartEvery == 0uz)
+    if (writeRestartEvery && (currentCycle + 1uz) % writeRestartEvery == 0uz)
     {
       // write restart
       if (outputToFiles)
@@ -1274,7 +1418,8 @@ void MonteCarlo::output()
 
     std::print(
         stream, "{}",
-        system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components));
+        system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components,
+                                                     system.usesMBX()));
 
     if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
@@ -1295,9 +1440,63 @@ void MonteCarlo::output()
     std::flush(stream);
 
     // json statistics
+    if (mbxBlockClock.completed || mbxBlockClock.candidate || configuredGrandBlockLength(system))
+      outputJsons[system_id]["output"]["MBXBlockClock"] = {
+          {"selectedMoves", numberOfSteps}, {"completedBlocks", mbxBlockClock.completed},
+          {"fullVolumeAttempts", mbxBlockClock.volumeAttempts},
+          {"pendingAttempts", mbxBlockClock.attempted}, {"activeBlockLength", mbxBlockClock.length}};
+
+    if (tracksInductionFraction(system) || inductionFraction.samples > 0)
+    {
+      const auto& stats = inductionFraction;
+      auto& report = outputJsons[system_id]["output"]["MBXInductionFraction"];
+      report = {{"samples", stats.samples}, {"sampleEveryCycles", printEvery},
+                {"firstProductionCycle", nullptr}, {"lastProductionCycle", nullptr},
+                {"sumInduction [K]", stats.sumInductionKelvin}, {"sumInteractionEnergy [K]", stats.sumInteractionKelvin},
+                {"percent", nullptr}};
+      if (stats.samples)
+      {
+        report["firstProductionCycle"] = stats.firstCycle;
+        report["lastProductionCycle"] = stats.lastCycle;
+      }
+      if (const auto percent = stats.percent()) report["percent"] = *percent;
+    }
+    const auto& wr = mbxBlockClock.wasteRecycling;
+    if (wr.enabled || wr.samples)
+    {
+      auto& report = outputJsons[system_id]["output"]["MBXBlockWasteRecycling"];
+      report = {{"enabled", wr.enabled}, {"completedBlockSamples", wr.samples},
+                {"meanLoading [molecules/simulation box]", nullptr},
+                {"meanPotentialEnergy [internal energy units]", nullptr}, {"meanPotentialEnergy [K]", nullptr}};
+      report["perComponent"] = nlohmann::json::array();
+      for (std::size_t i = 0; i < system.components.size(); ++i)
+      {
+        nlohmann::json entry{{"componentId", i}, {"name", system.components[i].name},
+                             {"meanLoading [molecules/simulation box]", nullptr}};
+        if (wr.samples) entry["meanLoading [molecules/simulation box]"] = wr.meanComponentLoadings.at(i);
+        report["perComponent"].push_back(std::move(entry));
+      }
+      if (wr.samples)
+      {
+        report["meanLoading [molecules/simulation box]"] = wr.meanLoading;
+        report["meanPotentialEnergy [internal energy units]"] = wr.meanPotentialEnergy;
+        report["meanPotentialEnergy [K]"] = wr.meanPotentialEnergy * Units::EnergyToKelvin;
+      }
+    }
     outputJsons[system_id]["output"]["runningEnergies"] = system.runningEnergies.jsonMC();
     outputJsons[system_id]["output"]["recomputedEnergies"] = recomputedEnergies.jsonMC();
     outputJsons[system_id]["output"]["drift"] = drift.jsonMC();
+    if (system.usesMBX())
+    {
+      auto& output = outputJsons[system_id]["output"];
+      output["pressureEstimator"] = "classical virial diagnostic";
+      std::array<double, 7> terms{};
+      system.mbxEnergy(0, {}, {}, &terms);
+      output["mbxRawEnergyTerms [kcal/mol]"] = {
+          {"oneBody (1B)", terms[0]},         {"twoBody (2B)", terms[1]}, {"threeBody (3B)", terms[2]},
+          {"fourBody (4B)", terms[3]},        {"dispersion", terms[4]},   {"permanentElectrostatics", terms[5]},
+          {"inducedElectrostatics", terms[6]}};
+    }
 
     outputJsons[system_id]["output"]["MCMoveStatistics"]["system"] = system.jsonMCMoveStatistics();
     // outputJsons[system.systemId]["output"]["MCMoveStatistics"]["summedOverAllSystems"] =
@@ -1391,6 +1590,30 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
   archive << mc.totalProductionSimulationTime;
   archive << mc.totalSimulationTime;
 
+  archive << mc.writeRestartEvery;
+  const auto& clock = mc.mbxBlockClock;
+  archive << clock.completed;
+  archive << clock.length;
+  archive << clock.attempted;
+  if (clock.candidate)
+  {
+    archive << clock.insertions;
+    archive << clock.deletions;
+    archive << clock.oldInduction;
+    std::apply([&](const auto&... fields) { ((archive << fields), ...); }, *clock.candidate);
+  }
+
+
+  archive << clock.wasteRecycling.enabled;
+  archive << clock.wasteRecycling.samples;
+  archive << clock.wasteRecycling.meanLoading;
+  archive << clock.wasteRecycling.meanPotentialEnergy;
+
+  const auto& fraction = mc.inductionFraction;
+  archive << fraction.enabled << fraction.samples << fraction.firstCycle << fraction.lastCycle;
+  archive << fraction.sumInductionKelvin << fraction.sumInteractionKelvin;
+  archive << clock.wasteRecycling.meanComponentLoadings << clock.volumeAttempts;
+
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
   return archive;
@@ -1400,6 +1623,9 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
+  if (versionNumber != 1 && versionNumber != 6 && versionNumber != 7 && versionNumber != 8 && versionNumber != 9)
+    throw std::runtime_error("Unsupported Monte Carlo checkpoint format (expected v1, v6, v7, v8 or v9)");
+  archive.preOfficialMerge = versionNumber == 6;
   if (versionNumber > mc.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
@@ -1448,6 +1674,56 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
   archive >> mc.totalEquilibrationSimulationTime;
   archive >> mc.totalProductionSimulationTime;
   archive >> mc.totalSimulationTime;
+
+  auto& clock = mc.mbxBlockClock;
+  clock = {};
+  if (versionNumber >= 6)
+  {
+    archive >> mc.writeRestartEvery;
+    archive >> clock.completed;
+    archive >> clock.length;
+    archive >> clock.attempted;
+    if (clock.attempted)
+    {
+      if (clock.attempted >= clock.length)
+        throw std::runtime_error("Invalid pending MBX block in restart");
+      archive >> clock.insertions;
+      archive >> clock.deletions;
+      archive >> clock.oldInduction;
+      clock.candidate.emplace();
+      std::apply([&](auto&... fields) { ((archive >> fields), ...); }, *clock.candidate);
+    }
+    else if (clock.length)
+      throw std::runtime_error("Invalid empty MBX block in restart");
+  }
+
+  if (versionNumber >= 7)
+  {
+    archive >> clock.wasteRecycling.enabled;
+    archive >> clock.wasteRecycling.samples;
+    archive >> clock.wasteRecycling.meanLoading;
+    archive >> clock.wasteRecycling.meanPotentialEnergy;
+  }
+
+  auto& fraction = mc.inductionFraction;
+  fraction = {};
+  if (versionNumber >= 8)
+  {
+    archive >> fraction.enabled >> fraction.samples >> fraction.firstCycle >> fraction.lastCycle;
+    archive >> fraction.sumInductionKelvin >> fraction.sumInteractionKelvin;
+  }
+  if (versionNumber >= 9)
+  {
+    archive >> clock.wasteRecycling.meanComponentLoadings >> clock.volumeAttempts;
+    if (clock.wasteRecycling.samples && (mc.systems.size() != 1 ||
+        clock.wasteRecycling.meanComponentLoadings.size() != mc.systems.front().components.size()))
+      throw std::runtime_error("Inconsistent MBX waste-recycling component counts in checkpoint");
+  }
+  else if (clock.wasteRecycling.samples)
+  {
+    // Earlier versions supported blocks for a single component only.
+    clock.wasteRecycling.meanComponentLoadings = {clock.wasteRecycling.meanLoading};
+  }
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

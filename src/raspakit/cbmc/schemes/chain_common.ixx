@@ -87,7 +87,8 @@ struct TetherSchedule
 [[nodiscard]] std::optional<StepTrialEnergy> evaluateStepTrial(const GrowContext &context, const Component &component,
                                                                const GrowStep &step, std::vector<Atom> &chainAtoms,
                                                                std::span<const Atom> positions,
-                                                               const StepTethers &stepTethers = StepTethers{});
+                                                               const StepTethers &stepTethers = StepTethers{},
+                                                               bool *guestOverlap = nullptr);
 
 /**
  * \brief The log factor -beta u_unsampled of a step's classically not-sampled internal terms
@@ -153,5 +154,5 @@ RetraceResult finishRetracedChain(const GrowContext &context, const Component &c
  * W_old, so the scheme fails loudly instead. 'scheme' names the scheme in the message.
  */
 [[noreturn]] void throwExistingConfigurationOverlaps(std::string_view scheme, const Component &component,
-                                                     std::size_t stepIndex, const GrowStep &step);
+                                                     std::size_t stepIndex, const GrowStep &step, bool guestOverlap);
 }  // namespace CBMC

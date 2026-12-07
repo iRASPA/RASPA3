@@ -110,19 +110,20 @@ std::array<std::string, std::to_underlying(Move::Timing::Count)> Move::timingNam
   "LambdaShuffle-Tail",
   "Energy",
   "Fugacity",
-  "Integration"
+  "Integration",
+  "MBX"
 };
 
 std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Move::timingKeys = {
     // Translation
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::MBX},
     // RandomTranslation
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
                               Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
     // Rotation
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
-                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
+                              Move::Timing::MoleculeMolecule, Move::Timing::Ewald, Move::Timing::MBX},
     // RandomRotation
     std::vector<Move::Timing>{Move::Timing::ExternalFieldMolecule, Move::Timing::FrameworkMolecule,
                               Move::Timing::MoleculeMolecule, Move::Timing::Ewald},
@@ -137,11 +138,11 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
     // TranslationRotationSmartMC
     std::vector<Move::Timing>{Move::Timing::Integration},
     // VolumeChange
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::MBX},
     // AnisotropicVolumeChange
     std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
     // ReinsertionCBMC
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald, Move::Timing::MBX},
     // PartialReinsertionCBMC
     std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald},
     // IdentityChangeCBMC
@@ -150,10 +151,10 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
     std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Ewald},
     // Swap
     std::vector<Move::Timing>{Move::Timing::InsertionTotal, Move::Timing::DeletionTotal, Move::Timing::NonEwald,
-                              Move::Timing::Tail, Move::Timing::Ewald},
+                              Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::MBX},
     // SwapCBMC
     std::vector<Move::Timing>{Move::Timing::InsertionTotal, Move::Timing::DeletionTotal, Move::Timing::NonEwald,
-                              Move::Timing::Tail, Move::Timing::Ewald},
+                              Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::MBX},
     // SwapCFCMC
     std::vector<Move::Timing>{
         Move::Timing::InsertionExternalField, Move::Timing::InsertionFramework, Move::Timing::InsertionMolecule,
@@ -192,7 +193,7 @@ std::array<std::vector<Move::Timing>, std::to_underlying(Move::Types::Count)> Mo
     // GibbsIdentityChangeCBMC
     std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
     // Widom
-    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald},
+    std::vector<Move::Timing>{Move::Timing::NonEwald, Move::Timing::Tail, Move::Timing::Ewald, Move::Timing::MBX},
     // WidomCFCMC
     std::vector<Move::Timing>{Move::Timing::ExternalField, Move::Timing::Molecule, Move::Timing::Framework,
                               Move::Timing::Ewald, Move::Timing::Tail},

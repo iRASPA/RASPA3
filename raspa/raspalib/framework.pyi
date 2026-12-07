@@ -7,15 +7,14 @@ from raspalib.force_field import *
 from raspalib.connectivity_table import *
 from raspalib.intra_molecular_potentials import *
 
-
 class FrameworkGroupType(enum.IntEnum):
     """How the atoms of a group of a flexible framework move."""
+
     FIXED: int = 0
     RIGID: int = 1
     FLEXIBLE: int = 2
 
-
-class FrameworkDefinition():
+class FrameworkDefinition:
     """
     The definition of a flexible framework, as a framework-definition file
     holds it.
@@ -27,10 +26,18 @@ class FrameworkDefinition():
     def __init__(
         self,
         flexible: bool = True,
-        bonds: collections.abc.Sequence[tuple[collections.abc.Sequence[str], BondType, collections.abc.Sequence[float]]] = [],
-        bends: collections.abc.Sequence[tuple[collections.abc.Sequence[str], BendType, collections.abc.Sequence[float]]] = [],
-        torsions: collections.abc.Sequence[tuple[collections.abc.Sequence[str], TorsionType, collections.abc.Sequence[float]]] = [],
-        improper_torsions: collections.abc.Sequence[tuple[collections.abc.Sequence[str], TorsionType, collections.abc.Sequence[float]]] = [],
+        bonds: collections.abc.Sequence[
+            tuple[collections.abc.Sequence[str], BondType, collections.abc.Sequence[float]]
+        ] = [],
+        bends: collections.abc.Sequence[
+            tuple[collections.abc.Sequence[str], BendType, collections.abc.Sequence[float]]
+        ] = [],
+        torsions: collections.abc.Sequence[
+            tuple[collections.abc.Sequence[str], TorsionType, collections.abc.Sequence[float]]
+        ] = [],
+        improper_torsions: collections.abc.Sequence[
+            tuple[collections.abc.Sequence[str], TorsionType, collections.abc.Sequence[float]]
+        ] = [],
         groups: collections.abc.Sequence[tuple[FrameworkGroupType, collections.abc.Sequence[int]]] = [],
         exclude_intra_12_interactions: bool = True,
         exclude_intra_13_interactions: bool = True,
@@ -66,8 +73,7 @@ class FrameworkDefinition():
         """
         ...
 
-
-class Framework():
+class Framework:
     """
     Represent a (typically porous) host framework in RASPA.
 
@@ -81,6 +87,7 @@ class Framework():
 
     class UseChargesFrom(enum.IntEnum):
         """Where the charges of the atoms of a CIF file come from."""
+
         PSEUDO_ATOMS: int = 0
         CIF_FILE: int = 1
         CHARGE_EQUILIBRATION: int = 2
@@ -120,11 +127,11 @@ class Framework():
         force_field: ForceField,
         file_name: str,
         number_of_unit_cells: collections.abc.Sequence[int] | None = None,
-        use_charges_from: 'Framework.UseChargesFrom' = ...,
+        use_charges_from: "Framework.UseChargesFrom" = ...,
         component_name: str | None = None,
         definition: FrameworkDefinition | None = None,
         definition_file: str | None = None,
-    ) -> 'Framework':
+    ) -> "Framework":
         """
         Make a framework from a CIF file.
 
@@ -151,38 +158,45 @@ class Framework():
         cif: str,
         component_name: str,
         number_of_unit_cells: collections.abc.Sequence[int] | None = None,
-        use_charges_from: 'Framework.UseChargesFrom' = ...,
+        use_charges_from: "Framework.UseChargesFrom" = ...,
         definition: FrameworkDefinition | None = None,
         definition_file: str | None = None,
-    ) -> 'Framework':
+    ) -> "Framework":
         """Make a framework from the content of a CIF file, as ``from_cif``
         makes it from a file."""
         ...
 
     @staticmethod
-    def make_mfi(force_field: ForceField, number_of_unit_cells: collections.abc.Sequence[int] = (1, 1, 1)) -> 'Framework':
+    def make_mfi(
+        force_field: ForceField, number_of_unit_cells: collections.abc.Sequence[int] = (1, 1, 1)
+    ) -> "Framework":
         """The all-silica zeolite MFI; the force field needs the pseudo-atoms
         ``Si`` and ``O``."""
         ...
 
     @staticmethod
-    def make_itq_29(force_field: ForceField, number_of_unit_cells: collections.abc.Sequence[int] = (1, 1, 1)) -> 'Framework':
+    def make_itq_29(
+        force_field: ForceField, number_of_unit_cells: collections.abc.Sequence[int] = (1, 1, 1)
+    ) -> "Framework":
         """The all-silica zeolite ITQ-29."""
         ...
 
     @staticmethod
-    def make_fau(force_field: ForceField, number_of_unit_cells: collections.abc.Sequence[int] = (1, 1, 1)) -> 'Framework':
+    def make_fau(
+        force_field: ForceField, number_of_unit_cells: collections.abc.Sequence[int] = (1, 1, 1)
+    ) -> "Framework":
         """The all-silica zeolite FAU."""
         ...
 
     @staticmethod
-    def make_cha(force_field: ForceField, number_of_unit_cells: collections.abc.Sequence[int] = (1, 1, 1)) -> 'Framework':
+    def make_cha(
+        force_field: ForceField, number_of_unit_cells: collections.abc.Sequence[int] = (1, 1, 1)
+    ) -> "Framework":
         """The all-silica zeolite CHA, in its rhombohedral cell."""
         ...
 
     @property
     def name(self) -> str: ...
-
     @property
     def rigid(self) -> bool:
         """Whether no atom of the framework moves."""
@@ -195,10 +209,8 @@ class Framework():
 
     @property
     def space_group_hall_number(self) -> int: ...
-
     @property
     def number_of_unit_cells(self) -> tuple[int, int, int]: ...
-
     @property
     def mass(self) -> float:
         """The mass of the framework [amu]."""
@@ -231,16 +243,12 @@ class Framework():
 
     @property
     def number_of_atoms(self) -> int: ...
-
     @property
     def number_of_fixed_atoms(self) -> int: ...
-
     @property
     def number_of_mobile_atoms(self) -> int: ...
-
     @property
     def number_of_rigid_groups(self) -> int: ...
-
     @property
     def connectivity_table(self) -> ConnectivityTable:
         """The bonds of a flexible framework."""

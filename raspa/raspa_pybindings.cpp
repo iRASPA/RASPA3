@@ -742,7 +742,7 @@ ConnectivityTable connectivityOfComponent(std::size_t numberOfAtoms, const Conne
     return body.has_value() && std::ranges::all_of(atoms, [&](std::size_t atom) { return bodyOfAtom[atom] == body; });
   };
   auto sameAtoms = [](const auto& a, const auto& b)
-  { return std::ranges::equal(a, b) || std::ranges::equal(a, b | std::views::reverse); };
+  { return std::ranges::equal(a, b) || std::equal(a.begin(), a.end(), b.rbegin(), b.rend()); };
 
   ConnectivityTable bonds(numberOfAtoms);
   for (const BondPotential& bond : potentials.bonds)

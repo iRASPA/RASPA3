@@ -260,6 +260,9 @@ export inline Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive
 export inline Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyLoading &p)
 {
   archive >> static_cast<BlockAverage<LoadingData> &>(p);
-  archive >> p.excessReferenceVolume;
+  if (archive.preOfficialMerge)
+    p.excessReferenceVolume = 0.0;
+  else
+    archive >> p.excessReferenceVolume;
   return archive;
 }

@@ -279,14 +279,36 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MCMoveCpuTim
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > t.versionNumber)
+  if (versionNumber == 1)
   {
-    const std::source_location& location = std::source_location::current();
-    throw std::runtime_error(std::format("Invalid version reading 'MCMoveCpuTime' at line {} in file {}\n",
-                                         location.line(), location.file_name()));
+    // Upstream had the same moves and no final MBX column.
+    using UpstreamRow = std::array<std::chrono::duration<double>, std::to_underlying(Move::Timing::MBX)>;
+    for (auto& row : t.timingMap)
+    {
+      UpstreamRow times{};
+      archive >> times;
+      row = {};
+      std::ranges::copy(times, row.begin());
+    }
   }
-
-  archive >> t.timingMap;
+  else if (versionNumber == 2)
+  {
+    // The old MBX fork had 44 moves. IdentitySwitchCBMC was later inserted before Swap.
+    t.timingMap = {};
+    for (std::size_t oldMove = 0; oldMove < 44; ++oldMove)
+    {
+      const auto move = oldMove < std::to_underlying(Move::Types::IdentitySwitchCBMC) ? oldMove : oldMove + 1;
+      archive >> t.timingMap[move];
+    }
+  }
+  else if (versionNumber == t.versionNumber)
+  {
+    archive >> t.timingMap;
+  }
+  else
+  {
+    throw std::runtime_error(std::format("Unsupported MCMoveCpuTime archive version {}", versionNumber));
+  }
 
   archive >> t.propertySampling;
   archive >> t.energyPressureComputation;

@@ -1,7 +1,7 @@
 import collections.abc
 import typing
 
-class PropertyLambdaProbabilityHistogram():
+class PropertyLambdaProbabilityHistogram:
     """
     Configure and access lambda-probability histogram statistics in RASPA.
 
@@ -15,11 +15,7 @@ class PropertyLambdaProbabilityHistogram():
         ...
 
     @typing.overload
-    def __init__(
-        self,
-        number_of_blocks: int,
-        number_of_sample_points: int
-    ) -> None:
+    def __init__(self, number_of_blocks: int, number_of_sample_points: int) -> None:
         """
         Initialize a :class:`PropertyLambdaProbabilityHistogram`.
 
@@ -61,4 +57,3 @@ class PropertyLambdaProbabilityHistogram():
     def occupancy_total(self) -> int:
         """Return the total occupancy accumulator for normalization."""
         ...
-

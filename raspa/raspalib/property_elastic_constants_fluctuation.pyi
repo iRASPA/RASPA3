@@ -1,15 +1,12 @@
 import typing
 
-
-class PropertyElasticConstantsFluctuation():
+class PropertyElasticConstantsFluctuation:
     """
     The elastic constants from the fluctuations of the stress, in molecular
     dynamics at constant volume and temperature.
     """
 
-    def __init__(self, number_of_blocks: int = 5) -> None:
-        ...
-
+    def __init__(self, number_of_blocks: int = 5) -> None: ...
     def result(self, eigenvalue_tolerance: float = 1.0e-8) -> dict[str, typing.Any]:
         """The averages as a dictionary: the stress, the Born, kinetic and
         fluctuation terms and the stiffness in Voigt order [GPa], with the

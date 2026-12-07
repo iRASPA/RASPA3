@@ -97,7 +97,8 @@ export struct InputReader
     MolecularDynamicsSpatialDecomposition = 12,  ///< MD with the multithreaded spatial-decomposition force engine.
     DynamicallyCorrectedTST = 13,  ///< dcTST: self/collective transmission functions (and D with an external P(q*)).
     DynamicallyCorrectedTSTFreeEnergy = 14,  ///< dcTST: free-energy profile F(q) and P(q*) by umbrella sampling + WHAM.
-    Polymerization = 15  ///< Stochastic chain-growth polymerization with the spatial-decomposition MD engine.
+    Polymerization = 15,  ///< Stochastic chain-growth polymerization with the spatial-decomposition MD engine.
+    EnergyEvaluation = 16  ///< One-shot, non-mutating potential-energy evaluation.
   };
 
   /**
@@ -116,6 +117,8 @@ export struct InputReader
   // Member Variables
 
   std::string inputString;  ///< Raw input string loaded from the input file.
+  /// Directory containing the simulation input; relative MBX settings paths are resolved here.
+  std::filesystem::path inputDirectory{};
 
   SimulationType simulationType{SimulationType::MonteCarlo};  ///< Type of simulation to be executed.
 
@@ -199,12 +202,22 @@ export struct InputReader
   std::size_t numberOfPreInitializationCycles{0};  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles{0};     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles{0};   ///< Number of equilibration cycles.
+  std::optional<bool> trackMBXInductionFraction;
+  std::optional<bool> mbxBlockWasteRecycling;  ///< Explicit setting overrides a restored Monte Carlo estimator.
   std::size_t printEvery{5000};                 ///< Interval for printing simulation progress.
+  /// Interval for writing coordinate restart JSON files (0 disables periodic writes).
+  std::size_t writeRestartEvery{5000};
   bool printMoveStatistics{true};               ///< Include the compact move-statistics table in the status reports.
   std::size_t writeBinaryRestartEvery{5000};    ///< Interval for writing binary restart files.
   std::size_t rescaleWangLandauEvery{5000};     ///< Interval for rescaling in Wang-Landau sampling.
   std::size_t optimizeMCMovesEvery{5000};       ///< Interval for optimizing Monte Carlo moves.
   std::size_t writeEvery{100};                  ///< Interval for writing simulation data.
+
+  std::size_t sampleTMMCEvery{1000};
+  std::size_t writeTMMCEvery{1000};
+  std::size_t subsampleTMMC{1};
+  bool useTMMCBias{true};
+
   bool restartFromBinary{false};  ///< Flag to indicate if the simulation should restart from a binary file.
   std::string restartFromBinaryFileName{"restart_data.bin"};  ///< Filename of the binary restart-file
 

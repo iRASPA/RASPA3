@@ -92,14 +92,14 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
   component.mc_moves_statistics.addConstructed(move);
 
   // Retrace the old molecule configuration using CBMC retracing.
-  CBMC::RetraceResult retraceData = timed(system, component, move, Move::Timing::NonEwald,
-                                          [&]
-                                          {
-                                            return CBMC::retraceMolecule(random, context, component, molecule_atoms,
-                                                                         {.firstBead = scheme,
-                                                                          .logStoredR = growData->firstBeadLogStoredR,
-                                                                          .beadsAlreadyPlaced = beadsAlreadyPlaced});
-                                          });
+  const auto retraceData = timed(system, component, move, Move::Timing::NonEwald, [&]
+  {
+    return CBMC::retraceForMove(random, context, component, molecule_atoms,
+                                system.usesMBX() && component.rigid && !linkedPlacedSet.has_value(),
+                                {.firstBead = scheme, .logStoredR = growData->firstBeadLogStoredR,
+                                 .beadsAlreadyPlaced = beadsAlreadyPlaced});
+  });
+  if (!retraceData) return std::nullopt;
 
   // Compute the energy difference in the Fourier space due to Ewald summation.
   RunningEnergy energyFourierDifference =
@@ -154,7 +154,21 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
   // is exact for any chain length.
   double logAcceptance =
       -system.beta * (energyFourierDifference.potentialEnergy() + polarizationDifference.potentialEnergy()) +
-      growData->logRosenbluthWeight - retraceData.logRosenbluthWeight;
+      growData->logRosenbluthWeight - retraceData->logRosenbluthWeight;
+  RunningEnergy targetDifference;
+  std::array<double, 7> terms{};
+  if (system.usesMBX())
+  {
+    const RunningEnergy proposalDifference = growData->energies - retraceData->energies;
+    targetDifference = timed(system, component, move, Move::Timing::MBX,
+        [&]
+        {
+          return system.mbxTrialDifference(selectedComponent, selectedMolecule, newMolecule, proposalDifference,
+                                           system.writeEnergyLog ? &terms : nullptr);
+        });
+    logAcceptance = growData->logRosenbluthWeight - retraceData->logRosenbluthWeight -
+                    system.beta * (targetDifference.potentialEnergy() - proposalDifference.potentialEnergy());
+  }
 
   // Apply Metropolis acceptance criterion.
   // the exponent held to the range of a double: a regrowth out of a high-energy state overflowed to infinity
@@ -188,7 +202,18 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
     molecule = growData->molecule;
     molecule.atomIndex = atomIndex;
 
-    return (growData->energies - retraceData.energies) + energyFourierDifference + polarizationDifference;
+    if (system.writeEnergyLog)
+    {
+      const RunningEnergy difference = system.usesMBX()
+                   ? targetDifference
+                   : (growData->energies - retraceData->energies) + energyFourierDifference + polarizationDifference;
+      system.writeAcceptedEnergyLog("reinsertion", selectedComponent, system.runningEnergies + difference,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    difference.potentialEnergy(), MC_Moves::boundedExp(logAcceptance));
+    }
+    return system.usesMBX()
+               ? targetDifference
+               : (growData->energies - retraceData->energies) + energyFourierDifference + polarizationDifference;
   };
 
   // Move is rejected.

@@ -94,7 +94,7 @@ Move::Types performRandomMoveInitialization(RandomNumber& random, System& select
  * \param fractionalMoleculeSystem Reference to the system index holding the fractional molecule (used in CFCMC moves).
  */
 Move::Types performRandomMoveEquilibration(RandomNumber& random, System& selectedSystem, System& selectedSecondSystem,
-                                           std::size_t selectedComponent, std::size_t& fractionalMoleculeSystem);
+                                           std::size_t selectedComponent, std::size_t& fractionalMoleculeSystem, std::optional<Move::Types> selectedMove = std::nullopt);
 
 /**
  * \brief Performs a random Monte Carlo move during production runs, with statistics tracking.
@@ -112,5 +112,5 @@ Move::Types performRandomMoveEquilibration(RandomNumber& random, System& selecte
  */
 Move::Types performRandomMoveProduction(RandomNumber& random, System& selectedSystem, System& selectedSecondSystem,
                                         std::size_t selectedComponent, std::size_t& fractionalMoleculeSystem,
-                                        std::size_t currentBlock);
+                                        std::size_t currentBlock, std::optional<Move::Types> selectedMove = std::nullopt);
 };  // namespace MC_Moves

@@ -44,6 +44,8 @@ std::string System::writeOutputHeader() const
 {
   std::ostringstream stream;
 
+  if (usesMBX())
+    std::print(stream, "MBX rigid-molecule potential enabled. Reported pressure tensors use the classical virial.\n");
   std::print(stream, "Compiler and run-time data\n");
   std::print(stream, "========================================================================================================================\n");
 
@@ -92,7 +94,8 @@ std::string System::writeNumberOfPseudoAtoms() const
   return stream.str();
 }
 
-std::string System::writePreInitializationStatusReport(std::size_t currentCycle, std::size_t numberOfProductionCycles) const
+std::string System::writePreInitializationStatusReport(std::size_t currentCycle,
+                                                       std::size_t numberOfProductionCycles) const
 {
   std::ostringstream stream;
 
@@ -201,13 +204,13 @@ std::string System::writeInitializationStatusReport(std::size_t currentCycle, st
 
     if (histogram.computeDUdlambda)
     {
-      std::print(stream, "component {:3d} ({}) lambda: {: g} dUdlambda: {: g} occupancy: {: g} ({:3f})\n",
-                 componentId, c.name, lambda, currentDUdlambda(lambda, histogram.dUdlambdaGroupId), occupancy, averageOccupancy);
+      std::print(stream, "component {:3d} ({}) lambda: {: g} dUdlambda: {: g} occupancy: {: g} ({:3f})\n", componentId,
+                 c.name, lambda, currentDUdlambda(lambda, histogram.dUdlambdaGroupId), occupancy, averageOccupancy);
     }
     else
     {
-      std::print(stream, "component {:3d} ({}) lambda: {: g} occupancy: {: g} ({:3f})\n", componentId, c.name,
-                 lambda, occupancy, averageOccupancy);
+      std::print(stream, "component {:3d} ({}) lambda: {: g} occupancy: {: g} ({:3f})\n", componentId, c.name, lambda,
+                 occupancy, averageOccupancy);
     }
     std::print(stream, "    net charge: {:12.8f} [e]\n", netChargePerComponent[componentId]);
     ++componentId;
@@ -231,8 +234,7 @@ std::string System::writeInitializationStatusReport(std::size_t currentCycle, st
       const PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
       const double averageOccupancy = histogram.occupancy();
       std::print(stream, "reaction {:3d} lambda: {: g} dUdlambda: {: g} occupancy: {: g} ({:3f})\n", reaction.id,
-                 lambda, reactionDUdlambda(reaction),
-                 static_cast<double>(hasReactionFractionalMolecules()),
+                 lambda, reactionDUdlambda(reaction), static_cast<double>(hasReactionFractionalMolecules()),
                  averageOccupancy);
     }
     std::print(stream, "\n");
@@ -258,7 +260,8 @@ std::string System::writeInitializationStatusReport(std::size_t currentCycle, st
   return stream.str();
 }
 
-std::string System::writeEquilibrationStatusReportMC(std::size_t currentCycle, std::size_t numberOfProductionCycles) const
+std::string System::writeEquilibrationStatusReportMC(std::size_t currentCycle,
+                                                     std::size_t numberOfProductionCycles) const
 {
   std::ostringstream stream;
 
@@ -318,8 +321,7 @@ std::string System::writeEquilibrationStatusReportMC(std::size_t currentCycle, s
       const PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
       const double averageOccupancy = histogram.occupancy();
       std::print(stream, "reaction {:3d} lambda: {: g} dUdlambda: {: g} occupancy: {: g} ({:3f})\n", reaction.id,
-                 lambda, reactionDUdlambda(reaction),
-                 static_cast<double>(hasReactionFractionalMolecules()),
+                 lambda, reactionDUdlambda(reaction), static_cast<double>(hasReactionFractionalMolecules()),
                  averageOccupancy);
     }
     std::print(stream, "\n");
@@ -510,8 +512,7 @@ std::string System::writeEquilibrationStatusReportMD(std::size_t currentCycle, s
       const PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
       const double averageOccupancy = histogram.occupancy();
       std::print(stream, "reaction {:3d} lambda: {: g} dUdlambda: {: g} occupancy: {: g} ({:3f})\n", reaction.id,
-                 lambda, reactionDUdlambda(reaction),
-                 static_cast<double>(hasReactionFractionalMolecules()),
+                 lambda, reactionDUdlambda(reaction), static_cast<double>(hasReactionFractionalMolecules()),
                  averageOccupancy);
     }
     std::print(stream, "\n");
@@ -859,8 +860,7 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
       const PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);
       const double averageOccupancy = histogram.occupancy();
       std::print(stream, "reaction {:3d} lambda: {: g} dUdlambda: {: g} occupancy: {: g} ({:3f})\n", reaction.id,
-                 lambda, reactionDUdlambda(reaction),
-                 static_cast<double>(hasReactionFractionalMolecules()),
+                 lambda, reactionDUdlambda(reaction), static_cast<double>(hasReactionFractionalMolecules()),
                  averageOccupancy);
     }
     std::print(stream, "\n");
@@ -888,6 +888,10 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
 
   if (!(framework.has_value() && framework->rigid))
   {
+    if (usesMBX())
+    {
+      std::print(stream, "Pressure below is a classical virial diagnostic, not an MBX mechanical pressure.\n");
+    }
     std::pair<PressureData, PressureData> average_pressure = averagePressure.average();
 
     switch (Units::unitSystem)
@@ -895,7 +899,8 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
       case Units::System::RASPA:
       {
         double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
-        double3x3 pressureTensorError = 1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
+        double3x3 pressureTensorError =
+            1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
         std::print(stream, "Average pressure tensor: \n");
         std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
         std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ax,
@@ -914,7 +919,7 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
                    1e-5 * Units::PressureConversionFactor * average_pressure.first.excessPressure,
                    1e-5 * Units::PressureConversionFactor * average_pressure.second.excessPressure);
         std::print(stream, "Pressure:            {: .6e} +/ {:.6e} [bar]\n\n",
-                   1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressure, 
+                   1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressure,
                    1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressure);
       }
       break;
@@ -935,10 +940,9 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
                    pressureTensorError.cz, Units::unitOfPressureString);
         std::print(stream, "Ideal-gas pressure:  {: .6e} +/ {:.6e} [{}]\n", average_pressure.first.idealGasPressure,
                    average_pressure.second.idealGasPressure, Units::unitOfPressureString);
-        std::print(stream, "Excess pressure:     {: .6e} +/ {:.6e} [{}]\n", average_pressure.first.excessPressure, 
-                   average_pressure.second.excessPressure,
-                   Units::unitOfPressureString);
-        std::print(stream, "Pressure:            {: .6e} +/ {:.6e} [{}]\n\n", average_pressure.first.totalPressure, 
+        std::print(stream, "Excess pressure:     {: .6e} +/ {:.6e} [{}]\n", average_pressure.first.excessPressure,
+                   average_pressure.second.excessPressure, Units::unitOfPressureString);
+        std::print(stream, "Pressure:            {: .6e} +/ {:.6e} [{}]\n\n", average_pressure.first.totalPressure,
                    average_pressure.second.totalPressure, Units::unitOfPressureString);
       }
       break;
@@ -1180,8 +1184,8 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
     }
     else
     {
-      std::print(stream, "component {} ({}) lambda: {: g} occupancy: {: g} ({:3f})\n", componentId, c.name,
-                 lambda, occupancy, averageOccupancy);
+      std::print(stream, "component {} ({}) lambda: {: g} occupancy: {: g} ({:3f})\n", componentId, c.name, lambda,
+                 occupancy, averageOccupancy);
     }
     std::print(stream, "    net charge: {:12.8f} [e]\n", netChargePerComponent[componentId]);
     ++componentId;
@@ -1228,7 +1232,7 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
              1e-5 * Units::PressureConversionFactor * average_pressure.first.excessPressure,
              1e-5 * Units::PressureConversionFactor * average_pressure.second.excessPressure);
   std::print(stream, "Pressure:            {: .6e} +/ {:.6e} [bar]\n\n",
-             1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressure, 
+             1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressure,
              1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressure);
 
   return stream.str();
@@ -1245,8 +1249,7 @@ std::string System::writeSystemStatus() const
   std::print(stream, "Beta:                 {} [-]\n", beta);
   std::print(stream, "Pressure:             {} [{}]\n", pressure * Units::PressureConversionFactor,
              Units::unitOfPressureString);
-  const CellMinimizationLayout cellLayout =
-      makeCellMinimizationLayout(cellMinimizationType, monoclinicAngleType);
+  const CellMinimizationLayout cellLayout = makeCellMinimizationLayout(cellMinimizationType, monoclinicAngleType);
   std::print(stream, "Cell minimization:    {}", cellLayout.name());
   if (cellLayout.isCompatibilityAlias())
   {
@@ -1263,6 +1266,8 @@ std::string System::writeSystemStatus() const
 
   stream << simulationBox.printStatus();
   std::print(stream, "\n\n\n");
+
+  stream << writeMBXStatus();
 
   std::print(stream, "Property measurement settings\n");
   std::print(stream, "========================================================================================================================\n\n");
@@ -1299,6 +1304,29 @@ nlohmann::json System::jsonSystemStatus() const
   system["pressure"] = pressure * Units::PressureConversionFactor;
   system["cellMinimizationType"] = cellMinimizationTypeName(cellMinimizationType);
   system["monoclinicAngleType"] = monoclinicAngleTypeName(monoclinicAngleType);
+  system["useMBX"] = usesMBX();
+  if (mbxBlockDuringEquilibration) system["MBXBlockDuringEquilibration"] = *mbxBlockDuringEquilibration;
+  system["printEnergyTerms"] = writeEnergyLog;
+  system["computeZeroLoadingHeatOfAdsorption"] = computeZeroLoadingHeatOfAdsorption;
+  if (writeEnergyLog && !energyTermsLogSink.filePath.empty())
+  {
+    system["energyTermsLogFile"] = energyTermsLogSink.filePath;
+  }
+  if (writeEnergyLog && !energyTermsLogSink.widomFilePath.empty())
+  {
+    system["widomEnergyTermsLogFile"] = energyTermsLogSink.widomFilePath;
+  }
+  if (usesMBX())
+  {
+    system["pressureEstimator"] = "classical virial diagnostic; MBX virial not implemented";
+    system["pressureIsImposedInput"] = true;
+    system["mbxSettingsFile"] = mbxSettingsFilePath;
+    if (mbxCacheFrameworkField) system["MBXCacheFrameworkField"] = *mbxCacheFrameworkField;
+    if (mbxReuseStateEnergy) system["MBXReuseStateEnergy"] = *mbxReuseStateEnergy;
+    if (mbxReuseFrameworkSiteFields) system["MBXReuseFrameworkSiteFields"] = *mbxReuseFrameworkSiteFields;
+    if (mbxCBMCBlockLength) system["MBXCBMCBlockLength"] = *mbxCBMCBlockLength;
+    system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
+  }
 
   system.merge_patch(simulationBox.jsonStatus());
   return system;
@@ -1430,6 +1458,11 @@ std::string System::writeMCMoveStatistics() const
       std::print(stream, "{}",
                  component.averageRosenbluthWeights.writeAveragesChemicalPotentialStatistics(
                      beta, imposedChemicalPotential, imposedFugacity));
+      if (computeZeroLoadingHeatOfAdsorption)
+      {
+        std::print(stream, "{}",
+                   component.averageRosenbluthWeights.writeAveragesZeroLoadingHeatOfAdsorptionStatistics(beta));
+      }
     }
 
     for (std::size_t i = 0; i != component.atoms.size(); ++i)
@@ -1455,10 +1488,8 @@ std::string System::writeMCMoveStatistics() const
 
         std::print(stream, "reaction {} lambda statistics (product side, occupancy {:.6f}):\n", reaction.id,
                    reaction.lambdaProductSide.occupancy());
-        std::print(stream, "{}",
-                   reaction.lambdaProductSide.writeAveragesStatistics(beta, std::nullopt, std::nullopt));
-        std::print(stream, "{}",
-                   reaction.lambdaProductSide.writeDUdLambdaStatistics(beta, std::nullopt, std::nullopt));
+        std::print(stream, "{}", reaction.lambdaProductSide.writeAveragesStatistics(beta, std::nullopt, std::nullopt));
+        std::print(stream, "{}", reaction.lambdaProductSide.writeDUdLambdaStatistics(beta, std::nullopt, std::nullopt));
         continue;
       }
       const PropertyLambdaProbabilityHistogram& histogram = activeReactionLambdaHistogram(reaction);

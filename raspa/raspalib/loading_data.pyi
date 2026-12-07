@@ -1,6 +1,6 @@
 import collections.abc
 
-class LoadingData():
+class LoadingData:
     """
     Store component-wise loading metrics produced by RASPA.
 

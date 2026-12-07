@@ -69,7 +69,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
   // reader gives such a run the (N, lambda) chain; a system put together in code without it is refused here,
   // as the CFCMC pair and group swaps are (System::cfcmcSwapFitsTMMC). The Widom form of the move (no
   // insertion, no deletion) never crosses an endpoint and records nothing: it stays.
-  if (!system.tmmc.lambdaChain() && !(insertionDisabled && deletionDisabled) &&
+  if (!system.tmmc.joint && !system.tmmc.lambdaChain() && !(insertionDisabled && deletionDisabled) &&
       !system.cfcmcSwapFitsTMMC(selectedComponent, lambda))
   {
     return {std::nullopt, double3(0.0, 0.0, 0.0)};
@@ -384,7 +384,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
     const double samplingPacc = acceptance.sampling;
 
     // Retrieve bias from transition matrix
-    if (system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
+    if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
     {
       // The trial temporarily made the fractional slot integer. The collection matrix still
       // records the physical insertion probability at a window wall, but the sampled
@@ -395,7 +395,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
     }
 
     const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
-    double biasTransitionMatrix = system.tmmcBiasFactor(selectedComponent, newN, oldN);
+    double biasTransitionMatrix = system.tmmc.joint
+          ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
+          : system.tmmcBiasFactor(selectedComponent, newN, oldN);
 
     // Apply acceptance/rejection rule
     if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, samplingPacc))
@@ -728,7 +730,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       const double samplingPacc = acceptance.sampling;
 
       // Retrieve bias from transition matrix
-      if (system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
+      if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN <= system.tmmc.minMacrostate)
       {
         // Constructing the deletion trial deactivated the fractional slot and made the
         // selected integer molecule fractional. Neither mutation may survive a window-wall
@@ -741,7 +743,9 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::swapMove_CFCMC_CBMC(R
       }
 
       const std::size_t newN = oldN == 0 ? 0 : oldN - 1;
-      double biasTransitionMatrix = system.tmmcBiasFactor(selectedComponent, newN, oldN);
+      double biasTransitionMatrix = system.tmmc.joint
+          ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
+          : system.tmmcBiasFactor(selectedComponent, newN, oldN);
 
       // Apply acceptance/rejection rule
       if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, samplingPacc))

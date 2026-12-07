@@ -2,7 +2,7 @@ import typing
 import collections.abc
 from raspalib.running_energy import *
 
-class PropertyConservedEnergyEvolution():
+class PropertyConservedEnergyEvolution:
     """
     Configure and access conserved-energy evolution sampling in RASPA.
 
@@ -11,25 +11,11 @@ class PropertyConservedEnergyEvolution():
     """
 
     @typing.overload
-    def __init__(self, sample_every: int = 1, write_every: int | None = None) -> None:
-        ...
-
+    def __init__(self, sample_every: int = 1, write_every: int | None = None) -> None: ...
     @typing.overload
-    def __init__(
-        self,
-        number_of_cycles: int,
-        sample_every: int = 1,
-        write_every: int | None = None
-    ) -> None:
-        ...
-
+    def __init__(self, number_of_cycles: int, sample_every: int = 1, write_every: int | None = None) -> None: ...
     @typing.overload
-    def __init__(
-        self,
-        number_of_production_cycles: int,
-        sample_every: int = 1,
-        write_every: int | None = None
-    ) -> None:
+    def __init__(self, number_of_production_cycles: int, sample_every: int = 1, write_every: int | None = None) -> None:
         ...
         """
         Initialize a :class:`PropertyConservedEnergyEvolution`.
@@ -51,8 +37,6 @@ class PropertyConservedEnergyEvolution():
     def sample_every(self) -> int: ...
     @property
     def write_every(self) -> int | None: ...
-
     def result(self) -> collections.abc.Sequence[RunningEnergy]:
         """Return the sampled running energies, in internal units like every :class:`RunningEnergy`."""
         ...
-

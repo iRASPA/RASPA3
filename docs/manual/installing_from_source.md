@@ -1,6 +1,9 @@
 # Installing `RASPA` from Source
 \page installing_from_source Installing from Source
 
+To install the native executable from this branch, follow the [Linux installation guide](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/mbx/INSTALLATION.md). It includes the matching CMake preset, dependency versions and an installed calculation.
+
+To add the optional MBX potential, pass `-DBUILD_MBX=ON` and set `MBX_ROOT` to the installed MBX prefix. The standard build defaults to `BUILD_MBX=OFF`. See the [MBX source-build instructions](../../INSTALLATION.md#optional-mbx-support).
 
 ## 1. Building from Source
 
@@ -94,3 +97,5 @@ Common shortcuts:
 
 ---
 
+
+For upstream release builds on other platforms, see the [upstream source guide](https://github.com/iRASPA/RASPA3/blob/main/docs/manual/installing_from_source.md).

@@ -16,6 +16,60 @@ import archive;
 import json;
 import simulation_schedule;
 
+// Restore these quantities to their pre-block values if the block proposal is rejected.
+// Move statistics and timers intentionally count all inner trials, including rejected blocks.
+// The caller samples histograms and thermodynamic observables at the retained configuration.
+inline auto grandBlockState(System& s)
+{
+  return std::tie(s.atomData, s.atomDynamics, s.atomTags, s.atomIndexOfTag, s.lowestFreeTagBound,
+                  s.moleculeData, s.groupData, s.electricPotential, s.electricField, s.electricFieldNew,
+                  s.numberOfMoleculesPerComponent, s.numberOfIntegerMoleculesPerComponent,
+                  s.numberOfPseudoAtoms, s.totalNumberOfPseudoAtoms, s.effectiveNumberOfPseudoAtomsVDW,
+                  s.fractionalPseudoAtomCountsPerGroup, s.netCharge, s.netChargeAdsorbates, s.netChargePerComponent,
+                  s.translationalDegreesOfFreedom, s.rotationalDegreesOfFreedom,
+                  s.storedEik, s.trialEik, s.eik_x, s.eik_y, s.eik_z, s.eik_xy, s.runningEnergies);
+}
+
+// Only the candidate's physical fields are kept between cycle boundaries. Force fields,
+// statistics and timers remain in the single, public System.
+struct MBXGrandBlockClock
+{
+  using PhysicalState = decltype(std::apply([](const auto&... fields) { return std::make_tuple(fields...); },
+                                             grandBlockState(std::declval<System&>())));
+  std::optional<PhysicalState> candidate;
+  std::size_t completed{}, length{}, attempted{}, insertions{}, deletions{};
+  std::size_t volumeAttempts{};  ///< Full-target one-step transitions between molecular blocks.
+  double oldInduction{};
+  // Derived from a full endpoint calculation. Rebuilt on demand after a checkpoint.
+  std::optional<double> retainedInduction;
+
+  struct WasteRecycling
+  {
+    bool enabled{};
+    std::size_t samples{};
+    double meanLoading{}, meanPotentialEnergy{};
+
+    std::vector<double> meanComponentLoadings;
+
+    void observe(double alpha, std::span<const std::size_t> oldCounts, std::span<const std::size_t> trialCounts,
+                 double oldEnergy, double trialEnergy)
+    {
+      if (meanComponentLoadings.empty()) meanComponentLoadings.resize(oldCounts.size());
+      const double weight = 1.0 / static_cast<double>(++samples);
+      double loading{};
+      for (std::size_t i = 0; i < oldCounts.size(); ++i)
+      {
+        const double n = std::lerp(static_cast<double>(oldCounts[i]), static_cast<double>(trialCounts[i]), alpha);
+        meanComponentLoadings[i] = std::lerp(meanComponentLoadings[i], n, weight);
+        loading += n;
+      }
+      meanLoading = std::lerp(meanLoading, loading, weight);
+      meanPotentialEnergy = std::lerp(meanPotentialEnergy, std::lerp(oldEnergy, trialEnergy, alpha), weight);
+    }
+  } wasteRecycling;
+};
+
+
 /**
  * \brief Performs Monte Carlo simulations for molecular systems.
  *
@@ -77,7 +131,7 @@ export struct MonteCarlo
   MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
-  std::uint64_t versionNumber{1};  ///< Version number for serialization.
+  std::uint64_t versionNumber{9};  ///< Component-resolved waste recycling and exact NPT volume-attempt counts.
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.
@@ -108,6 +162,21 @@ export struct MonteCarlo
   std::vector<std::string> outputJsonFileNames;  ///< Filenames for output JSON files.
   std::vector<nlohmann::json> outputJsons;       ///< Output data in JSON format.
 
+  MBXGrandBlockClock mbxBlockClock{};
+  struct InductionFraction
+  {
+    std::optional<bool> enabled;  ///< By default, collect when MBX block correction supplies the endpoint energies.
+    std::size_t samples{}, firstCycle{}, lastCycle{};
+    double sumInductionKelvin{}, sumInteractionKelvin{};
+    std::optional<double> percent() const
+    {
+      if (sumInteractionKelvin == 0.0) return std::nullopt;
+      return 100.0 * (sumInductionKelvin / sumInteractionKelvin);
+    }
+  } inductionFraction;
+  bool tracksInductionFraction(const System& system) const;
+  double sampleInductionFraction(const System& system);
+  void sampleProductionProperties(std::size_t sampleIndex);
   BlockErrorEstimation estimation{};  ///< Block error estimation object.
 
   std::chrono::duration<double> totalGridCreationTime{0};  ///< Total time for calculating the interpolation grid.

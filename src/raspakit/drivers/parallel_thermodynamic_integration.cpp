@@ -841,7 +841,7 @@ void ParallelThermodynamicIntegration::writeReplicaFinalReports(std::vector<Runn
 
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
-                                                              system.components));
+                                                              system.components, system.usesMBX()));
     if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
@@ -1265,7 +1265,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ParallelTher
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > pti.versionNumber)
+  archive.preOfficialMerge = versionNumber == 2;
+  if (versionNumber > pti.versionNumber && !archive.preOfficialMerge)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(

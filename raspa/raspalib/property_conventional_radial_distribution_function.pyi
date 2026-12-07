@@ -8,11 +8,7 @@ class PropertyConventionalRadialDistributionFunction:
     accumulated during simulation.
     """
 
-    def __init__(self,
-                 number_of_bins: int,
-                 range: float,
-                 sample_every: int,
-                 write_every: int | None = None) -> None:
+    def __init__(self, number_of_bins: int, range: float, sample_every: int, write_every: int | None = None) -> None:
         ...
         """
         Initialize a :class:`PropertyConventionalRadialDistributionFunction`.
@@ -24,9 +20,10 @@ class PropertyConventionalRadialDistributionFunction:
             write_every: Optional output-write interval in cycles.
         """
 
-    def result(self) -> list[list[tuple[collections.abc.Sequence[float],
-                                        collections.abc.Sequence[float],
-                                        collections.abc.Sequence[float]]]]:
+    def result(
+        self,
+    ) -> list[
+        list[tuple[collections.abc.Sequence[float], collections.abc.Sequence[float], collections.abc.Sequence[float]]]
+    ]:
         """Return sampled RDF data for all pseudo-atom pair combinations."""
         ...
-

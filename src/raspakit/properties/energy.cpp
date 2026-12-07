@@ -17,7 +17,7 @@ import units;
 import json;
 
 std::string PropertyEnergy::writeAveragesStatistics(bool externalField, std::optional<Framework> &framework,
-                                                    std::vector<Component> &components) const
+                                                    std::vector<Component> &components, bool useMBX) const
 {
   std::ostringstream stream;
 
@@ -753,6 +753,25 @@ std::string PropertyEnergy::writeAveragesStatistics(bool externalField, std::opt
   std::print(stream, "\n");
 
   double prefactor = Units::EnergyToKelvin;
+
+  // The system selects the model; accumulator metadata can remain false, including in saved restarts.
+  if (useMBX)
+  {
+    std::print(stream, "MBX:\n");
+    std::print(stream, "-------------------------------------------------------------------------------\n\n");
+    std::print(stream, "    MBX energy{}\n", Units::displayedUnitOfEnergyConversionString);
+    std::print(stream, "    ---------------------------------------------------------------------------\n");
+    for (std::size_t i = 0; i < numberOfBlocks; ++i)
+    {
+      EnergyStatus blockAverage = averaged(i);
+      std::print(stream, "        Block[ {:2d}] {: .6e}\n", i, prefactor * blockAverage.mbxEnergy.energy);
+    }
+    std::print(stream, "        -----------------------------------------------------------------------\n");
+    std::print(stream, "        Average  {: .6e} +/- {: .6e} [{}]\n",
+               prefactor * computedAverage.first.mbxEnergy.energy, prefactor * computedAverage.second.mbxEnergy.energy,
+               Units::displayedUnitOfEnergyString);
+    std::print(stream, "\n");
+  }
 
   std::print(stream, "Kinetic Energies:\n");
   std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n\n");

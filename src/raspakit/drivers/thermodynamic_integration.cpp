@@ -35,6 +35,7 @@ ThermodynamicIntegration::ThermodynamicIntegration(InputReader& reader) noexcept
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
       printEvery(std::max(1uz, reader.printEvery)),
+      writeRestartEvery(reader.writeRestartEvery),
       optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
       systems(std::move(reader.systems)),
       outputJsons(systems.size()),
@@ -247,7 +248,7 @@ void ThermodynamicIntegration::initialize()
       }
     }
 
-    if (currentCycle % writeRestartEvery == 0uz)
+    if (writeRestartEvery != 0uz && (currentCycle + 1uz) % writeRestartEvery == 0uz)
     {
       for (std::size_t system_id{0}; System& system : systems)
       {
@@ -313,7 +314,7 @@ void ThermodynamicIntegration::equilibrate()
       }
     }
 
-    if (currentCycle % writeRestartEvery == 0uz)
+    if (writeRestartEvery != 0uz && (currentCycle + 1uz) % writeRestartEvery == 0uz)
     {
       for (std::size_t system_id{0}; System& system : systems)
       {
@@ -420,7 +421,7 @@ void ThermodynamicIntegration::production()
       }
     }
 
-    if (currentCycle % writeRestartEvery == 0uz)
+    if (writeRestartEvery != 0uz && (currentCycle + 1uz) % writeRestartEvery == 0uz)
     {
       for (std::size_t system_id{0}; System& system : systems)
       {
@@ -525,9 +526,9 @@ void ThermodynamicIntegration::output()
     std::print(stream, "Total simulation time:          {:14f} [s]\n", totalSimulationTime.count());
     std::print(stream, "\n\n");
 
-    std::print(
-        stream, "{}",
-        system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components));
+    std::print(stream, "{}",
+               system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
+                                                              system.components, system.usesMBX()));
 
     if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {

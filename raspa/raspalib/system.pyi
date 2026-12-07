@@ -36,8 +36,7 @@ from raspalib.property_number_of_molecules_evolution import *
 from raspalib.property_volume_evolution import *
 from raspalib.property_conserved_energy_evolution import *
 
-
-class System():
+class System:
     """
     Represent a full simulation system configuration in RASPA.
 
@@ -60,7 +59,7 @@ class System():
         initial_number_of_molecules: collections.abc.Sequence[int] = [],
         number_of_blocks: int | None = None,
         system_probabilities: MCMoveProbabilities = MCMoveProbabilities(),
-        reactions: collections.abc.Sequence[Reaction] = []
+        reactions: collections.abc.Sequence[Reaction] = [],
     ) -> None:
         ...
         """
@@ -144,6 +143,7 @@ class System():
     def average_energies(self) -> PropertyEnergy:
         """Return the average-energy property accessor."""
         ...
+
     @property
     def average_pressure(self) -> PropertyPressure:
         """Return the average-pressure property accessor."""
@@ -197,7 +197,6 @@ class System():
     def set_thermostat(self, thermostat: Thermostat | None = None) -> None:
         """Attach thermostat settings to the system."""
         ...
-
     # The setters of the properties. The system builds its own property from the
     # settings of the one given, sized for its molecules, components and blocks.
     # The given object is brought up to date when it is set and whenever a phase
@@ -221,7 +220,9 @@ class System():
         """Attach a density-grid property configuration."""
         ...
 
-    def set_property_number_of_molecules_evolution(self, property: PropertyNumberOfMoleculesEvolution | None = None) -> None:
+    def set_property_number_of_molecules_evolution(
+        self, property: PropertyNumberOfMoleculesEvolution | None = None
+    ) -> None:
         """Attach molecule-count evolution property configuration."""
         ...
 
@@ -233,7 +234,9 @@ class System():
         """Attach conserved-energy evolution property configuration."""
         ...
 
-    def set_property_conventional_rdf(self, property: PropertyConventionalRadialDistributionFunction | None = None) -> None:
+    def set_property_conventional_rdf(
+        self, property: PropertyConventionalRadialDistributionFunction | None = None
+    ) -> None:
         """Attach conventional RDF property configuration."""
         ...
 
@@ -266,9 +269,7 @@ class System():
         ...
 
     @external_pressure_diagonal.setter
-    def external_pressure_diagonal(self, value: tuple[float, float, float]) -> None:
-        ...
-
+    def external_pressure_diagonal(self, value: tuple[float, float, float]) -> None: ...
     @property
     def molecular_dynamics_ensemble(self) -> MolecularDynamicsEnsemble:
         """The ensemble of molecular dynamics. 'set_thermobarostat' sets it
@@ -276,9 +277,7 @@ class System():
         ...
 
     @molecular_dynamics_ensemble.setter
-    def molecular_dynamics_ensemble(self, value: MolecularDynamicsEnsemble) -> None:
-        ...
-
+    def molecular_dynamics_ensemble(self, value: MolecularDynamicsEnsemble) -> None: ...
     @property
     def thermobarostat(self) -> Thermobarostat | None:
         """(self) -> raspalib._raspalib.Thermobarostat | None"""
@@ -291,9 +290,7 @@ class System():
         ...
 
     @number_of_hybrid_mc_steps.setter
-    def number_of_hybrid_mc_steps(self, value: int) -> None:
-        ...
-
+    def number_of_hybrid_mc_steps(self, value: int) -> None: ...
     @property
     def average_temperature(self) -> PropertyTemperature:
         """(self) -> raspalib._raspalib.PropertyTemperature"""
@@ -334,16 +331,12 @@ class System():
 
     @property
     def property_molecule_shape(self) -> PropertyMoleculeShape | None: ...
-
     @property
     def property_molecule_backbone(self) -> PropertyMoleculeBackbone | None: ...
-
     @property
     def property_end_to_end_acf(self) -> PropertyEndToEndAutoCorrelationFunction | None: ...
-
     @property
     def property_elastic_constants_fluctuation(self) -> PropertyElasticConstantsFluctuation | None: ...
-
     def set_property_elastic_constants_fluctuation(
         self, property: PropertyElasticConstantsFluctuation | None = None, sample_every: int = 100
     ) -> None:
@@ -354,12 +347,9 @@ class System():
 
     @property
     def property_radical_waiting_times(self) -> PropertyRadicalWaitingTimes | None: ...
-
     def set_property_radical_waiting_times(self, property: PropertyRadicalWaitingTimes | None = None) -> None: ...
-
     @property
     def property_polymer_chains(self) -> PropertyPolymerChains | None: ...
-
     def set_property_polymer_chains(self, property: PropertyPolymerChains | None = None) -> None:
         """Sample the size and shape of the chains of the polymerization
         per chain length; the given property holds the results when a driver
@@ -368,9 +358,7 @@ class System():
 
     @property
     def write_lammps_data(self) -> WriteLammpsData | None: ...
-
     def set_write_lammps_data(self, property: WriteLammpsData | None = None) -> None: ...
-
     @property
     def reactions(self) -> collections.abc.Sequence[Reaction]:
         """The reactions of the system."""
@@ -405,16 +393,12 @@ class System():
 
     @property
     def translational_degrees_of_freedom(self) -> int: ...
-
     @translational_degrees_of_freedom.setter
     def translational_degrees_of_freedom(self, value: int) -> None: ...
-
     @property
     def rotational_degrees_of_freedom(self) -> int: ...
-
     @rotational_degrees_of_freedom.setter
     def rotational_degrees_of_freedom(self, value: int) -> None: ...
-
     @property
     def time_step(self) -> float:
         """The MD time step [ps]; set, it is also that of the thermostat, the
@@ -423,7 +407,6 @@ class System():
 
     @time_step.setter
     def time_step(self, value: float) -> None: ...
-
     def write_mc_move_statistics(self) -> str:
         """The statistics of the Monte Carlo moves of the system, as text."""
         ...

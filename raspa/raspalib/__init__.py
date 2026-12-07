@@ -6,6 +6,7 @@ import ctypes
 import ctypes.util
 import warnings
 
+
 def _has_opencl():
     # 1. Standard search (Windows/macOS/Linux dev)
     if ctypes.util.find_library("OpenCL"):
@@ -14,15 +15,16 @@ def _has_opencl():
     # 2. Linux-specific deep search for runtime versions
     if platform.system() == "Linux":
         patterns = [
-            "libOpenCL.so.1", # Try loading by name via OS loader
+            "libOpenCL.so.1",  # Try loading by name via OS loader
             "/usr/lib/x86_64-linux-gnu/libOpenCL.so.1",
             "/usr/lib64/libOpenCL.so.1",
-            "/usr/lib/libOpenCL.so.1"
+            "/usr/lib/libOpenCL.so.1",
         ]
         for p in patterns:
-            if p.startswith("/"): # Absolute path check
-                if os.path.exists(p): return True
-            else: # Name-only check using OS dynamic loader
+            if p.startswith("/"):  # Absolute path check
+                if os.path.exists(p):
+                    return True
+            else:  # Name-only check using OS dynamic loader
                 try:
                     ctypes.CDLL(p)
                     return True
@@ -36,7 +38,7 @@ __has_opencl__ = _has_opencl()
 if not __has_opencl__ and os.environ.get("RASPALIB_QUIET") != "1":
     distro_cmd = "Please install OpenCL drivers."
     sys_name = platform.system()
-    
+
     if sys_name == "Windows":
         distro_cmd = "Please update your GPU drivers (NVIDIA, AMD, or Intel) to install OpenCL.dll."
     elif sys_name == "Linux":
@@ -54,20 +56,14 @@ if not __has_opencl__ and os.environ.get("RASPALIB_QUIET") != "1":
     elif sys_name == "Darwin":
         distro_cmd = "OpenCL should be included with macOS. Check your system updates."
 
-    warnings.warn(
-        f"OpenCL library not found. GPU acceleration is non-functional. {distro_cmd}",
-        RuntimeWarning
-    )
+    warnings.warn(f"OpenCL library not found. GPU acceleration is non-functional. {distro_cmd}", RuntimeWarning)
 
 from . import _raspalib as _module
 
-globals().update({
-    name: export 
-    for name, export in _module.__dict__.items() 
-    if not name.startswith('_')
-})
+globals().update({name: export for name, export in _module.__dict__.items() if not name.startswith("_")})
 __file_imported__ = _module.__file__
 del _module
+
 
 def print_debug_info():
     print(f"Raspalib Info:")
@@ -186,4 +182,3 @@ __all__ = [
     "set_number_of_threads",
     "number_of_threads",
 ]
-

@@ -1,7 +1,7 @@
 import typing
 import collections.abc
 
-class PropertyVolumeEvolution():
+class PropertyVolumeEvolution:
     """
     Configure and access volume-evolution sampling in RASPA.
 
@@ -9,25 +9,11 @@ class PropertyVolumeEvolution():
     """
 
     @typing.overload
-    def __init__(self, sample_every: int = 1, write_every: int | None = None) -> None:
-        ...
-
+    def __init__(self, sample_every: int = 1, write_every: int | None = None) -> None: ...
     @typing.overload
-    def __init__(
-        self,
-        number_of_cycles: int,
-        sample_every: int = 1,
-        write_every: int | None = None
-    ) -> None:
-        ...
-
+    def __init__(self, number_of_cycles: int, sample_every: int = 1, write_every: int | None = None) -> None: ...
     @typing.overload
-    def __init__(
-        self,
-        number_of_production_cycles: int,
-        sample_every: int = 1,
-        write_every: int | None = None
-    ) -> None:
+    def __init__(self, number_of_production_cycles: int, sample_every: int = 1, write_every: int | None = None) -> None:
         ...
         """
         Initialize a :class:`PropertyVolumeEvolution`.
@@ -49,9 +35,7 @@ class PropertyVolumeEvolution():
     def sample_every(self) -> int: ...
     @property
     def write_every(self) -> int | None: ...
-
     @property
     def result(self) -> collections.abc.Sequence[float]:
         """Return sampled volume values over the simulation trajectory."""
         ...
-

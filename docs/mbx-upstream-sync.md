@@ -1,0 +1,51 @@
+# RASPA3-MBX release synchronization
+
+The `mbx-integration` branch includes RASPA3 v3.1.0 and upstream revision `e33c4ae7`. For the integration features, see the [release notes](release-notes-mbx-integration.md). The [original synchronization report](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/fcf3d7a96044f471212f8b3191952b7d92ce362a/docs/mbx-upstream-sync.md) records the August 2026 merge, its conflict decisions and the historical test results.
+
+## MBX energy definition
+
+For rigid guests, the Monte Carlo potential is
+
+```text
+U = U_external_field + U_framework_guest_vdw + U_framework_tail
+  + E_2B + E_3B + E_4B + E_dispersion
+  + (E_permanent − E_bare_framework_permanent) + E_induction .
+```
+
+RASPA evaluates the external potential and the short-range framework–guest pair and tail terms. MBX evaluates the many-body terms and electrostatics. The bare-framework reference removes the constant contribution of the fixed framework charges. The raw one-body term is reported separately. MBX energies in kcal/mol are converted to RASPA internal units before summation. See [site order, units and energy calls](mbx-maintenance.md).
+
+<a id="supported-mbx-execution-surface"></a>
+
+## Supported MBX moves and ensembles
+
+| Calculation | Supported conditions |
+| --- | --- |
+| Rigid-molecule Monte Carlo | One system. Translation, rotation, CBMC reinsertion, conventional or CBMC insertion/deletion, and Widom test-particle insertion. |
+| Constant-pressure Monte Carlo | Isotropic volume changes for a framework-free box without an external field. |
+| Transition-matrix Monte Carlo | One fixed-volume system, fixed host, one- or multi-component particle-number windows. [Window definitions](manual/commands.md#joint-particle-number-windows-for-transition-matrix-monte-carlo) |
+| Single-point energies | `EnergyEvaluation` reads a rigid-guest coordinate snapshot and evaluates the energy. [Snapshot inputs](manual/restart.md#evaluating-the-energy-of-a-coordinate-snapshot) |
+| Nested Monte Carlo | Rigid pure fluids and mixtures in one bulk box or fixed framework. Fixed-composition bulk NPT uses separate full-energy volume trials. The [block acceptance rule](mbx-cbmc-block.md#acceptance-rule) restores the full induction energy. |
+
+The reported pressure tensor uses the classical virial. NPT volume moves use the imposed reservoir pressure and the recomputed full energy. MBX force/virial estimators, flexible-guest sampling, molecular dynamics, hybrid MC, CFCMC, Gibbs and reaction moves fall outside the rigid-molecule interface.
+
+For Mg-MOF-74 Morse comparisons, check the tail correction in both force fields. The legacy fork omitted the Morse tail even when requested. Use the direct CPU pair calculation for Morse interactions. [Historical Morse audit](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/fcf3d7a96044f471212f8b3191952b7d92ce362a/docs/mbx-upstream-sync.md#scientific-compatibility-warning)
+
+## Restart compatibility
+
+Use the [restart guide](manual/restart.md) for supported coordinate and binary restarts. The original RASPA3.0.21-MBX fork reused a binary archive version for an incompatible layout. For supported checkpoints from the specific SG executable, follow the [SG migration procedure](../tools/sg-v3-restart/README.md).
+
+## Verification performed
+
+The [October validation record](validation-current.md) identifies the tested commit, suite sizes and known exclusions. For the configuration and test commands for a new revision, see the [MBX validation workflow](../.github/workflows/mbx-validation.yml) and [regression suite](../tests/mbx-tests/README.md).
+
+<a id="published-release-synchronization-19-november-2026"></a>
+
+## Published-release synchronization
+
+The fork's [synchronization workflow](../.github/workflows/sync-upstream-release.yml) runs from downstream `main` at 04:23 UTC daily. If enabled, it processes the oldest pending [official stable release](https://github.com/iRASPA/RASPA3/releases) by its tagged commit. A manual dispatch defaults to a dry run.
+
+1. The workflow merges the tag into `sync-to-upstream/<tag>`. Resolve conflicts there and rerun the workflow.
+2. CI tests the candidate SHA with MBX enabled and disabled, including native tests, the applicable bundled examples and TMMC regressions.
+3. After validation, the workflow checks the branch tips again and fast-forwards downstream `main` and, when present, `mbx` in an atomic push. The independent `2d-tmmc` branch and official upstream PRs follow separate review processes.
+
+For permission requirements, see the [workflow configuration](../.github/workflows/sync-upstream-release.yml) and [archived operational instructions](https://github.com/Chung-Research-Group/RASPA3-MBX/blob/fcf3d7a96044f471212f8b3191952b7d92ce362a/docs/mbx-upstream-sync.md#published-release-synchronization-19-november-2026).

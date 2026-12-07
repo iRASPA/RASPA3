@@ -7,6 +7,7 @@ import std;
 import mc_moves_acceptance;
 
 import randomnumbers;
+import finite_double;
 import simd_quatd;
 import double3;
 import double3x3;
@@ -1259,14 +1260,22 @@ std::vector<Atom> System::equilibratedIdealGasConformation(RandomNumber& random,
   // reinsertion moves below turn the Rosenbluth-weighted growth into the Boltzmann distribution.
   if (fresh)
   {
+    bool seeded = false;
     for (std::size_t attempt = 0; attempt != 100; ++attempt)
     {
-      std::optional<CBMC::GrowResult> growData = CBMC::regrowMolecule(
-          random, context, component, scratchMolecule, scratchAtoms, {.firstBead = CBMC::FirstBeadScheme::Reinsertion});
-      if (!growData) continue;
+      auto growData = CBMC::regrowMolecule(random, context, component, scratchMolecule, scratchAtoms,
+                                          {.firstBead = CBMC::FirstBeadScheme::Reinsertion});
+      if (!growData || !isFiniteDouble(growData->logRosenbluthWeight) ||
+          !isFiniteDouble(growData->energies.potentialEnergy())) continue;
       std::copy(growData->atoms.begin(), growData->atoms.end(), scratchAtoms.begin());
       scratchMolecule = growData->molecule;
+      seeded = true;
       break;
+    }
+    if (!seeded)
+    {
+      scratchAtoms.clear();
+      throw std::runtime_error(std::format("Unable to grow a finite ideal-gas conformation for '{}'", component.name));
     }
   }
 

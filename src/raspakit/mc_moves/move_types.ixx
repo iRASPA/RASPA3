@@ -122,6 +122,7 @@ export struct Move
     Energy,
     Fugacity,
     Integration,
+    MBX,
     Count
   };
 
@@ -183,4 +184,3 @@ export inline std::unordered_set<Move::Types> groupMoves = {Move::Types::Reactio
                                                             Move::Types::ReactionConventionalCBCFCMC,
                                                             Move::Types::ReactionCFCMC,
                                                             Move::Types::ReactionCBCFCMC};
-

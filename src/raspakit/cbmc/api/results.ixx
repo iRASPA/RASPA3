@@ -23,6 +23,20 @@ import running_energy;
 
 export namespace CBMC
 {
+/// A pinned old configuration failed the proposal's intermolecular VDW overlap test.
+/// An MBX target can assign finite weight to such a configuration.
+class RetraceGuestOverlap : public std::runtime_error
+{
+ public:
+  using std::runtime_error::runtime_error;
+};
+
+[[noreturn]] inline void throwRetraceOverlap(bool guestOverlap, const std::string &message)
+{
+  if (guestOverlap) throw RetraceGuestOverlap(message);
+  throw std::runtime_error(message);
+}
+
 /// How the first bead of a molecule is placed (grow) or weighted (retrace).
 enum class FirstBeadScheme : std::size_t
 {

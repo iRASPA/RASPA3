@@ -4,7 +4,7 @@ import collections.abc
 from raspalib.pseudo_atom import *
 from raspalib.vdw_parameters import *
 
-class ForceField():
+class ForceField:
     """
     Define non-bonded force-field settings used by RASPA.
 
@@ -16,6 +16,7 @@ class ForceField():
         """
         Mixing rule used to combine unlike Van der Waals parameters.
         """
+
         LORENTZ_BERTHELOT: int = 0
         JORGENSEN: int = 1
         SIXTH_POWER: int = 2
@@ -24,6 +25,7 @@ class ForceField():
         """
         How the electrostatic interactions are computed.
         """
+
         EWALD: int = 0
         COULOMB: int = 1
         WOLF: int = 2
@@ -32,7 +34,7 @@ class ForceField():
         ZERO_DIPOLE: int = 5
 
     @staticmethod
-    def from_file(file_name: str) -> 'ForceField':
+    def from_file(file_name: str) -> "ForceField":
         """
         Read a force field from a file (JSON), as the command-line program
         reads ``force_field.json``. What ``simulation.json`` adds to it (the
@@ -101,7 +103,6 @@ class ForceField():
     def vdw_parameters(self) -> collections.abc.Sequence[VDWParameters]:
         """Return the configured Van der Waals interaction parameters."""
         ...
-
     # settings that are properties: a setting is made before the force field is given to a component or a system
 
     @property
@@ -110,18 +111,14 @@ class ForceField():
         ...
 
     @use_charge.setter
-    def use_charge(self, value: bool) -> None:
-        ...
-
+    def use_charge(self, value: bool) -> None: ...
     @property
-    def charge_method(self) -> 'ForceField.ChargeMethod':
+    def charge_method(self) -> "ForceField.ChargeMethod":
         """How the electrostatic interactions are computed."""
         ...
 
     @charge_method.setter
-    def charge_method(self, value: 'ForceField.ChargeMethod') -> None:
-        ...
-
+    def charge_method(self, value: "ForceField.ChargeMethod") -> None: ...
     @property
     def ewald_precision(self) -> float:
         """The relative precision the Ewald parameters are chosen for [-];
@@ -129,9 +126,7 @@ class ForceField():
         ...
 
     @ewald_precision.setter
-    def ewald_precision(self, value: float) -> None:
-        ...
-
+    def ewald_precision(self, value: float) -> None: ...
     @property
     def ewald_alpha(self) -> float:
         """The Ewald damping parameter alpha [1/Angstrom]."""
@@ -155,45 +150,35 @@ class ForceField():
         ...
 
     @modified_shifted_force_beta.setter
-    def modified_shifted_force_beta(self, value: float) -> None:
-        ...
-
+    def modified_shifted_force_beta(self, value: float) -> None: ...
     @property
     def omit_ewald_fourier(self) -> bool:
         """Leaves out the Fourier part of the Ewald sum."""
         ...
 
     @omit_ewald_fourier.setter
-    def omit_ewald_fourier(self, value: bool) -> None:
-        ...
-
+    def omit_ewald_fourier(self, value: bool) -> None: ...
     @property
     def compute_polarization(self) -> bool:
         """Whether the polarization energy is computed."""
         ...
 
     @compute_polarization.setter
-    def compute_polarization(self, value: bool) -> None:
-        ...
-
+    def compute_polarization(self, value: bool) -> None: ...
     @property
     def omit_inter_polarization(self) -> bool:
         """Leaves out the polarization between molecules."""
         ...
 
     @omit_inter_polarization.setter
-    def omit_inter_polarization(self, value: bool) -> None:
-        ...
-
+    def omit_inter_polarization(self, value: bool) -> None: ...
     @property
     def omit_inter_interactions(self) -> bool:
         """Leaves out the interactions between molecules."""
         ...
 
     @omit_inter_interactions.setter
-    def omit_inter_interactions(self, value: bool) -> None:
-        ...
-
+    def omit_inter_interactions(self, value: bool) -> None: ...
     @property
     def cutoff_framework_vdw(self) -> float:
         """The cutoff of the van der Waals interactions with the framework [Å]. Setting it makes the shifts and
@@ -202,7 +187,6 @@ class ForceField():
 
     @cutoff_framework_vdw.setter
     def cutoff_framework_vdw(self, value: float) -> None: ...
-
     @property
     def cutoff_molecule_vdw(self) -> float:
         """The cutoff of the van der Waals interactions between molecules [Å]. Setting it makes the shifts and
@@ -211,7 +195,6 @@ class ForceField():
 
     @cutoff_molecule_vdw.setter
     def cutoff_molecule_vdw(self, value: float) -> None: ...
-
     @property
     def cutoff_coulomb(self) -> float:
         """The cutoff of the real-space electrostatics [Å]. Setting it makes the shifts and
@@ -220,7 +203,6 @@ class ForceField():
 
     @cutoff_coulomb.setter
     def cutoff_coulomb(self, value: float) -> None: ...
-
     def find_pseudo_atom(self, name: str) -> int | None:
         """Return the index of the pseudo-atom of that name, or ``None`` when the force field has none."""
         ...

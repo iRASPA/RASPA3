@@ -1,6 +1,6 @@
 from raspalib.energy_dudlambda import *
 
-class EnergyStatus():
+class EnergyStatus:
     """
     Represent the current energy-state summary reported by RASPA.
 
@@ -14,5 +14,3 @@ class EnergyStatus():
     def total_energy(self) -> EnergyDuDlambda:
         """Return the total energy and corresponding ``dU/dlambda`` factor."""
         ...
-
-

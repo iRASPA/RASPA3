@@ -451,7 +451,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, BondBendPote
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > b.versionNumber)
+  if (versionNumber > b.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'BondBendPotential' at line {} in file {}\n",

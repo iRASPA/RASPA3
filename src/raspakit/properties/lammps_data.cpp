@@ -79,7 +79,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, WriteLammpsD
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > m.versionNumber)
+  if (versionNumber > m.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'WriteLammpsData' at line {} in file {}\n",

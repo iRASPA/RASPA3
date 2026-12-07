@@ -748,6 +748,7 @@ MolecularDynamics::MolecularDynamics(InputReader& reader) noexcept
       numberOfInitializationCycles(reader.numberOfInitializationCycles),
       numberOfEquilibrationCycles(reader.numberOfEquilibrationCycles),
       printEvery(std::max(1uz, reader.printEvery)),
+      writeRestartEvery(reader.writeRestartEvery),
       writeBinaryRestartEvery(reader.writeBinaryRestartEvery),
       rescaleWangLandauEvery(std::max(1uz, reader.rescaleWangLandauEvery)),
       optimizeMCMovesEvery(std::max(1uz, reader.optimizeMCMovesEvery)),
@@ -767,7 +768,7 @@ MolecularDynamics::MolecularDynamics(const SimulationSchedule& schedule, const s
       numberOfInitializationCycles(schedule.numberOfInitializationCycles),
       numberOfEquilibrationCycles(schedule.numberOfEquilibrationCycles),
       printEvery(std::max(1uz, schedule.printEvery)),
-      writeRestartEvery(5000),
+      writeRestartEvery(schedule.writeRestartEvery),
       writeBinaryRestartEvery(schedule.writeBinaryRestartEvery),
       rescaleWangLandauEvery(std::max(1uz, schedule.rescaleWangLandauEvery)),
       optimizeMCMovesEvery(std::max(1uz, schedule.optimizeMCMovesEvery)),
@@ -860,7 +861,7 @@ void MolecularDynamics::createOutputFiles()
   }
 }
 
-void MolecularDynamics::checkpointIfDue(std::size_t currentCycle)
+void MolecularDynamics::checkpointIfDue(std::size_t cycle)
 {
   // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
   // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
@@ -1779,9 +1780,9 @@ void MolecularDynamics::output()
     std::print(stream, "{}", integratorsCPUTime.writeIntegratorsCPUTimeStatistics(totalSimulationTime));
     std::print(stream, "\n\n");
 
-    std::print(
-        stream, "{}",
-        system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components));
+    std::print(stream, "{}",
+               system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
+                                                              system.components, system.usesMBX()));
 
     std::print(stream, "Temperature averages and statistics:\n");
     std::print(stream, "========================================================================================================================\n\n");

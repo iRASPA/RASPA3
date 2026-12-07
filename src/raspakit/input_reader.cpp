@@ -35,6 +35,7 @@ import bond_potential;
 import bend_potential;
 import partition_function;
 import transition_matrix;
+import transition_matrix_nd;
 import property_conventional_rdf;
 import property_rdf;
 import property_density_grid;
@@ -1171,12 +1172,22 @@ static void normalizeIntegerValues(nlohmann::basic_json<nlohmann::raspa_map>& no
 
 InputReader::InputReader(const std::string inputFile)
 {
-  if (!std::filesystem::exists(inputFile))
+  std::error_code pathError;
+  if (!std::filesystem::is_regular_file(inputFile, pathError))
   {
-    throw std::runtime_error(std::format("[Input reader]: File '{}' not found\n", inputFile));
+    throw std::runtime_error(std::format("[Input reader]: File '{}' not found or not a regular file{}\n", inputFile,
+                                         pathError ? std::format(" ({})", pathError.message()) : std::string{}));
   }
 
+  const std::filesystem::path canonicalInput = std::filesystem::canonical(inputFile, pathError);
+  inputDirectory =
+      pathError ? std::filesystem::absolute(inputFile).lexically_normal().parent_path() : canonicalInput.parent_path();
+
   std::ifstream input(inputFile);
+  if (!input)
+  {
+    throw std::runtime_error(std::format("[Input reader]: Failed to open file '{}'\n", inputFile));
+  }
 
   nlohmann::basic_json<nlohmann::raspa_map> parsed_data{};
 
@@ -1195,11 +1206,11 @@ InputReader::InputReader(const std::string inputFile)
   validateInput(parsed_data);
 
   // An interval '...Every' is the divisor of 'cycle % interval': zero, which the unsigned-integer check of every
-  // such key accepts, was a division by zero (SIGFPE) at the first cycle. Zero switches off the three intervals
+  // such key accepts, was a division by zero (SIGFPE) at the first cycle. Zero switches off the intervals
   // below; for every other one it is refused, wherever in the input it stands.
   {
     using Json = std::remove_cvref_t<decltype(parsed_data)>;
-    static const std::array<std::string, 3> zeroDisables{"WriteBinaryRestartEvery", "ParallelTemperingSwapEvery",
+    static const std::array<std::string, 4> zeroDisables{"WriteRestartEvery", "WriteBinaryRestartEvery", "ParallelTemperingSwapEvery",
                                                          "LambdaExchangeEvery"};
     const std::function<void(const Json&)> checkIntervals = [&](const Json& node)
     {
@@ -1323,6 +1334,11 @@ InputReader::InputReader(const std::string inputFile)
       simulationType = SimulationType::ParallelTMMC;
       parseMolecularSimulations(parsed_data);
     }
+    else if (caseInSensStringCompare(simulationTypeString, "EnergyEvaluation"))
+    {
+      simulationType = SimulationType::EnergyEvaluation;
+      parseMolecularSimulations(parsed_data);
+    }
     else if (caseInSensStringCompare(simulationTypeString, "NLDFT"))
     {
       simulationType = SimulationType::NLDFT;
@@ -1350,6 +1366,120 @@ void InputReader::parseMixturePrediction([[maybe_unused]] const nlohmann::basic_
 
 void InputReader::parseBreakthrough([[maybe_unused]] const nlohmann::basic_json<nlohmann::raspa_map>& parsed_data) {}
 
+namespace
+{
+using SimulationInput = nlohmann::basic_json<nlohmann::raspa_map>;
+
+std::size_t unsignedSetting(const SimulationInput& input, const char* key, std::size_t fallback)
+{
+  if (!input.contains(key)) return fallback;
+  if (!input.at(key).is_number_unsigned())
+    throw std::invalid_argument(std::format("TMMC: {} must be a nonnegative integer", key));
+  return input.at(key).get<std::size_t>();
+}
+
+bool biasSetting(const SimulationInput& input, const char* key, bool fallback)
+{
+  if (!input.contains(key)) return fallback;
+  if (!input.at(key).is_boolean()) throw std::invalid_argument(std::format("TMMC: {} must be boolean", key));
+  return input.at(key).get<bool>();
+}
+
+void configureComponentMacrostates(System& system, const SimulationInput& input, std::size_t systemIndex,
+                                   bool restartFromBinary, bool fillFromBelow = false)
+{
+  auto& matrix = system.tmmc;
+  const auto& defaults = input.at("Systems").at(systemIndex);
+  const auto& components = input.at("Components");
+  const char* systemMin = "MacroStateMinimumNumberOfMolecules";
+  const char* systemMax = "MacroStateMaximumNumberOfMolecules";
+  const auto hasLimits = [](const auto& item)
+  { return item.contains("MinMacrostate") || item.contains("MaxMacrostate"); };
+  if ((defaults.contains(systemMin) && defaults.contains("MinMacrostate")) ||
+      (defaults.contains(systemMax) && defaults.contains("MaxMacrostate")))
+    throw std::invalid_argument("TMMC: use one system keyword for each macrostate endpoint");
+  const bool allAdsorbates = defaults.contains(systemMin) || defaults.contains(systemMax) || hasLimits(defaults) ||
+                             std::none_of(components.begin(), components.end(), hasLimits);
+  const auto defaultMin =
+      unsignedSetting(defaults, "MinMacrostate", unsignedSetting(defaults, systemMin, matrix.minMacrostate));
+  const auto defaultMax =
+      unsignedSetting(defaults, "MaxMacrostate", unsignedSetting(defaults, systemMax, matrix.maxMacrostate));
+  matrix.useBias = biasSetting(defaults, "MacroStateUseBias", biasSetting(input, "UseTMMCBias", true));
+  std::vector<std::size_t> ids, lower, upper;
+  for (std::size_t id = 0; id < system.components.size(); ++id)
+  {
+    const auto& item = components.at(id);
+    if (system.components[id].type != Component::Type::Adsorbate)
+    {
+      if (hasLimits(item)) throw std::invalid_argument("TMMC: component bounds require an adsorbate");
+      // The original scalar input accepts a single cation using system-level limits.
+      if (system.components.size() != 1) continue;
+    }
+    if (!allAdsorbates && !hasLimits(item)) continue;
+    const auto lo = unsignedSetting(item, "MinMacrostate", defaultMin);
+    const auto hi = unsignedSetting(item, "MaxMacrostate", defaultMax);
+    const auto n = system.numberOfIntegerMoleculesPerComponent[id];
+    if (lo > hi || hi - lo == std::numeric_limits<std::size_t>::max() ||
+        (!restartFromBinary && ((!fillFromBelow && n < lo) || n > hi)))
+      throw std::invalid_argument(
+          std::format("TMMC: component {} initial population {} and macrostate bounds [{}, {}] are inconsistent",
+                      system.components[id].name, n, lo, hi));
+    ids.push_back(id);
+    lower.push_back(lo);
+    upper.push_back(hi);
+  }
+  if (ids.empty()) throw std::invalid_argument("TMMC requires an adsorbate macrostate");
+  const auto sampleEvery = unsignedSetting(input, "SampleTMMCEvery", 1000);
+  const auto writeEvery = unsignedSetting(input, "WriteTMMCEvery", 1000);
+  if (!sampleEvery || !writeEvery) throw std::invalid_argument("TMMC intervals must be positive");
+  if (systemIndex != 0) matrix.statisticsFileName = std::format("tmmc/tmmc_statistics.s{}.txt", systemIndex);
+  if (system.components.size() == 1 || (ids.size() == 1 && ids.front() == system.tmmcComponent() &&
+      (fillFromBelow || std::none_of(components.begin(), components.end(), hasLimits))))
+  {
+    matrix.minMacrostate = lower.front();
+    matrix.maxMacrostate = upper.front();
+    return;
+  }
+
+  // The collection row has one plus and one minus column per component.
+  // Pair/group exchanges, reactions, and transfers between systems require other directions.
+  for (const auto move : {Move::Types::IdentityChangeCBMC,
+                          Move::Types::GibbsIdentityChangeCBMC,
+                          Move::Types::SwapMultiTrialCBMC,
+                          Move::Types::GibbsSwapMultiTrialCBMC,
+                          Move::Types::GibbsVolume,
+                          Move::Types::GibbsSwapCBMC,
+                          Move::Types::GibbsSwapCFCMC,
+                          Move::Types::GibbsSwapCBCFCMC,
+                          Move::Types::GibbsConventionalCFCMC,
+                          Move::Types::GibbsConventionalCBCFCMC,
+                          Move::Types::ParallelTempering,
+                          Move::Types::ReactionCBMC,
+                          Move::Types::ReactionConventionalCFCMC,
+                          Move::Types::ReactionConventionalCBCFCMC,
+                          Move::Types::ReactionCFCMC,
+                          Move::Types::ReactionCBCFCMC,
+                          Move::Types::PairSwap,
+                          Move::Types::PairSwapCBMC,
+                          Move::Types::PairSwapCFCMC,
+                          Move::Types::PairSwapCBCFCMC,
+                          Move::Types::GroupSwap,
+                          Move::Types::GroupSwapCBMC,
+                          Move::Types::GroupSwapCFCMC,
+                          Move::Types::GroupSwapCBCFCMC,
+                          Move::Types::WidomCFCMC,
+                          Move::Types::WidomCBCFCMC})
+  {
+    if (system.mc_moves_probabilities.getProbability(move) > 0 ||
+        std::ranges::any_of(system.components, [move](const auto& component)
+                            { return component.mc_moves_probabilities.getProbability(move) > 0; }))
+      throw std::invalid_argument(
+          std::format("TMMC: incompatible joint macrostate move {}", Move::moveNames[std::to_underlying(move)]));
+  }
+  matrix.joint.emplace(lower, upper, ids, sampleEvery, writeEvery, matrix.useBias);
+}
+}  // namespace
+
 void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann::raspa_map>& parsed_data)
 {
   std::size_t jsonNumberOfBlocks{5};
@@ -1358,8 +1488,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     if (!parsed_data["NumberOfBlocks"].is_number_unsigned())
       throw std::runtime_error("[Input reader]: NumberOfBlocks must be an integer of at least three");
     jsonNumberOfBlocks = parsed_data["NumberOfBlocks"].get<std::size_t>();
-    if (jsonNumberOfBlocks < 3)
-      throw std::runtime_error("[Input reader]: NumberOfBlocks must be at least three");
+    if (jsonNumberOfBlocks < 3) throw std::runtime_error("[Input reader]: NumberOfBlocks must be at least three");
   }
   numberOfBlocks = jsonNumberOfBlocks;
 
@@ -1574,13 +1703,21 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
-  if (parsed_data.contains("RestartFromBinaryFile") && parsed_data["RestartFromBinaryFile"].is_boolean())
+  if (parsed_data.contains("RestartFromBinaryFile"))
   {
+    if (!parsed_data["RestartFromBinaryFile"].is_boolean())
+    {
+      throw std::runtime_error("[Input reader]: RestartFromBinaryFile must be a boolean");
+    }
     restartFromBinary = parsed_data["RestartFromBinaryFile"].get<bool>();
   }
 
-  if (parsed_data.contains("BinaryRestartFileName") && parsed_data["BinaryRestartFileName"].is_string())
+  if (parsed_data.contains("BinaryRestartFileName"))
   {
+    if (!parsed_data["BinaryRestartFileName"].is_string())
+    {
+      throw std::runtime_error("[Input reader]: BinaryRestartFileName must be a string");
+    }
     restartFromBinaryFileName = parsed_data["BinaryRestartFileName"].get<std::string>();
   }
 
@@ -1617,6 +1754,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     printEvery = parsed_data["PrintEvery"].get<std::size_t>();
   }
   minimizationOptions.printEvery = printEvery;
+
+  if (parsed_data.contains("WriteRestartEvery"))
+  {
+    if (!parsed_data["WriteRestartEvery"].is_number_unsigned())
+    {
+      throw std::runtime_error("[Input reader]: WriteRestartEvery must be a non-negative unsigned integer");
+    }
+    writeRestartEvery = parsed_data["WriteRestartEvery"].get<std::size_t>();
+  }
 
   if (parsed_data.contains("PrintMoveStatistics"))
   {
@@ -1708,8 +1854,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
   parseMinimizationNumber("NormalModeMovieAmplitude", minimizationOptions.normalModeMovieAmplitude);
 
   if (minimizationOptions.normalModeMovies &&
-      (minimizationOptions.normalModeMoviePeriods == 0 ||
-       minimizationOptions.normalModeMoviePointsPerPeriod == 0 || minimizationOptions.normalModeMovieAmplitude <= 0.0))
+      (minimizationOptions.normalModeMoviePeriods == 0 || minimizationOptions.normalModeMoviePointsPerPeriod == 0 ||
+       minimizationOptions.normalModeMovieAmplitude <= 0.0))
   {
     throw std::runtime_error(
         "[Input reader]: NormalModeMoviePeriods and NormalModeMoviePointsPerPeriod must be positive and "
@@ -3210,13 +3356,18 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
 
         // fixed-lambda thermodynamic integration is incompatible with lambda-changing CFCMC moves
-        const std::array<Move::Types, 12> lambdaChangingMoves{
-            Move::Types::SwapCFCMC,         Move::Types::SwapCBCFCMC,
-            Move::Types::WidomCFCMC,        Move::Types::WidomCBCFCMC,
-            Move::Types::GibbsSwapCFCMC,    Move::Types::GibbsSwapCBCFCMC,
-            Move::Types::GibbsConventionalCFCMC, Move::Types::GibbsConventionalCBCFCMC,
-            Move::Types::PairSwapCFCMC,     Move::Types::PairSwapCBCFCMC,
-            Move::Types::GroupSwapCFCMC,    Move::Types::GroupSwapCBCFCMC};
+        const std::array<Move::Types, 12> lambdaChangingMoves{Move::Types::SwapCFCMC,
+                                                              Move::Types::SwapCBCFCMC,
+                                                              Move::Types::WidomCFCMC,
+                                                              Move::Types::WidomCBCFCMC,
+                                                              Move::Types::GibbsSwapCFCMC,
+                                                              Move::Types::GibbsSwapCBCFCMC,
+                                                              Move::Types::GibbsConventionalCFCMC,
+                                                              Move::Types::GibbsConventionalCBCFCMC,
+                                                              Move::Types::PairSwapCFCMC,
+                                                              Move::Types::PairSwapCBCFCMC,
+                                                              Move::Types::GroupSwapCFCMC,
+                                                              Move::Types::GroupSwapCBCFCMC};
         for (std::size_t i = 0; i != jsonNumberOfSystems; ++i)
         {
           for (const Move::Types move : lambdaChangingMoves)
@@ -3578,6 +3729,52 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
   }
 
+  // Coordinate restart JSON stores whole-molecule positions only.  Reject every
+  // component option that would make System allocate an additional fractional
+  // molecule before EnergyEvaluation gets a chance to validate the snapshot.
+  if (simulationType == SimulationType::EnergyEvaluation)
+  {
+    const std::array fractionalComponentMoves{
+        std::pair{Move::Types::SwapCFCMC, "CFCMC_SwapProbability"},
+        std::pair{Move::Types::SwapCBCFCMC, "CFCMC_CBMC_SwapProbability"},
+        std::pair{Move::Types::WidomCFCMC, "CFCMC_WidomProbability"},
+        std::pair{Move::Types::WidomCBCFCMC, "CFCMC_CBMC_WidomProbability"},
+        std::pair{Move::Types::GibbsSwapCFCMC, "GibbsSwapCFCMCProbability"},
+        std::pair{Move::Types::GibbsSwapCBCFCMC, "GibbsSwapCBCFCMCProbability"},
+        std::pair{Move::Types::GibbsConventionalCFCMC, "GibbsConventionalCFCMCProbability"},
+        std::pair{Move::Types::GibbsConventionalCBCFCMC, "GibbsConventionalCBCFCMCProbability"},
+        std::pair{Move::Types::PairSwapCFCMC, "CFCMC_PairSwapProbability"},
+        std::pair{Move::Types::PairSwapCBCFCMC, "CFCMC_CBMC_PairSwapProbability"},
+        std::pair{Move::Types::GroupSwapCFCMC, "CFCMC_GroupSwapProbability"},
+        std::pair{Move::Types::GroupSwapCBCFCMC, "CFCMC_CBMC_GroupSwapProbability"}};
+
+    for (std::size_t systemId = 0; systemId < jsonComponents.size(); ++systemId)
+    {
+      for (std::size_t componentId = 0; componentId < jsonComponents[systemId].size(); ++componentId)
+      {
+        const Component& component = jsonComponents[systemId][componentId];
+        if (component.fixedLambdaBin.has_value())
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: system {} component '{}' EnergyEvaluation cannot use 'LambdaBinIndex'; "
+                          "coordinate restart JSON does not store fractional-molecule state",
+                          systemId, component.name));
+        }
+
+        for (const auto& [move, keyword] : fractionalComponentMoves)
+        {
+          if (component.mc_moves_probabilities.getProbability(move) > 0.0)
+          {
+            throw std::runtime_error(
+                std::format("[Input reader]: system {} component '{}' EnergyEvaluation cannot use '{}'; "
+                            "coordinate restart JSON does not store fractional-molecule state",
+                            systemId, component.name, keyword));
+          }
+        }
+      }
+    }
+  }
+
   if (parsed_data.contains("Systems"))
   {
     for (std::size_t systemId = 0; auto& [key, value] : parsed_data["Systems"].items())
@@ -3862,12 +4059,175 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
       }
 
+      if (simulationType == SimulationType::EnergyEvaluation)
+      {
+        const std::array fractionalReactionMoves{
+            std::pair{Move::Types::ReactionConventionalCFCMC, "ReactionConventionalCFCMCProbability"},
+            std::pair{Move::Types::ReactionConventionalCBCFCMC, "ReactionConventionalCBCFCMCProbability"},
+            std::pair{Move::Types::ReactionCFCMC, "ReactionCFCMCProbability"},
+            std::pair{Move::Types::ReactionCBCFCMC, "ReactionCBCFCMCProbability"}};
+        for (const auto& [move, keyword] : fractionalReactionMoves)
+        {
+          if (mc_moves_probabilities.getProbability(move) > 0.0)
+          {
+            throw std::runtime_error(
+                std::format("[Input reader]: system {} EnergyEvaluation cannot use '{}'; coordinate restart JSON "
+                            "does not store fractional-reaction state",
+                            systemId, keyword));
+          }
+        }
+      }
+
       if (!value.contains("Type"))
       {
         throw std::runtime_error(
             std::format("[Input reader]: system must have a key 'Type' with value 'Box' or 'Framework'\n"));
       }
       std::string typeString = value["Type"].get<std::string>();
+
+      bool useMBXCalculator{false};
+      std::optional<std::string> mbxFilePath;
+      bool writeEnergyLog{false};
+      bool computeZeroLoadingHeatOfAdsorption{false};
+
+      if (value.contains("UseMBX"))
+      {
+        if (!value["UseMBX"].is_boolean())
+        {
+          throw std::runtime_error("[Input reader]: 'UseMBX' must be a boolean");
+        }
+        useMBXCalculator = value["UseMBX"].get<bool>();
+      }
+      const auto cacheOption = [&](const char* key) -> std::optional<bool>
+      {
+        if (!value.contains(key)) return std::nullopt;
+        if (!value.at(key).is_boolean())
+          throw std::invalid_argument(std::format("[Input reader]: '{}' must be a boolean", key));
+        return value.at(key).get<bool>();
+      };
+      const auto cacheFrameworkField = cacheOption("MBXCacheFrameworkField");
+      const auto reuseStateEnergy = cacheOption("MBXReuseStateEnergy");
+      const auto reuseFrameworkSiteFields = cacheOption("MBXReuseFrameworkSiteFields");
+      const auto blockDuringEquilibration = cacheOption("MBXBlockDuringEquilibration");
+      std::optional<std::size_t> cbmcBlockLength;
+      if (value.contains("MBXCBMCBlockLength"))
+      {
+        if (!value.at("MBXCBMCBlockLength").is_number_unsigned())
+          throw std::invalid_argument("[Input reader]: 'MBXCBMCBlockLength' must be a nonnegative integer");
+        cbmcBlockLength = value.at("MBXCBMCBlockLength").get<std::size_t>();
+      }
+      if (!useMBXCalculator && (cacheFrameworkField.value_or(false) || reuseStateEnergy.value_or(false) ||
+                               reuseFrameworkSiteFields.value_or(false) || cbmcBlockLength.value_or(0)))
+        throw std::invalid_argument("[Input reader]: enabled MBX cache and block options require UseMBX");
+      std::size_t effectiveBlockLength = cbmcBlockLength.value_or(0);
+      if (!cbmcBlockLength)
+      {
+        if (const char* env = std::getenv("RASPA_MBX_CBMC_BLOCK"))
+        {
+          std::string_view text(env);
+          const auto [end, error] = std::from_chars(text.begin(), text.end(), effectiveBlockLength);
+          if (error != std::errc{} || end != text.end())
+            throw std::invalid_argument("RASPA_MBX_CBMC_BLOCK requires a nonnegative integer");
+        }
+      }
+      if (effectiveBlockLength && (!useMBXCalculator || jsonNumberOfSystems != 1 || simulationType != SimulationType::MonteCarlo))
+        throw std::invalid_argument("[Input reader]: MBX CBMC blocks require ordinary MonteCarlo and one MBX system");
+
+      if (blockDuringEquilibration.value_or(false) &&
+          (!useMBXCalculator || jsonNumberOfSystems != 1 || simulationType != SimulationType::MonteCarlo ||
+           (!effectiveBlockLength && (!restartFromBinary || cbmcBlockLength.has_value()))))
+        throw std::invalid_argument("MBXBlockDuringEquilibration requires a positive MBXCBMCBlockLength in one MonteCarlo MBX system");
+
+      if (const auto requested = cacheOption("TrackMBXInductionFraction"); requested.has_value())
+      {
+        if (*requested && (!useMBXCalculator || jsonNumberOfSystems != 1 || simulationType != SimulationType::MonteCarlo))
+          throw std::invalid_argument("TrackMBXInductionFraction requires one MBX MonteCarlo system");
+        if (jsonNumberOfSystems == 1) trackMBXInductionFraction = *requested;
+      }
+
+      if (const auto requested = cacheOption("MBXBlockWasteRecycling"); requested.has_value())
+      {
+        if (*requested && (!useMBXCalculator || jsonNumberOfSystems != 1 ||
+                           simulationType != SimulationType::MonteCarlo || (!effectiveBlockLength && !restartFromBinary)))
+          throw std::invalid_argument("MBXBlockWasteRecycling requires a fixed MBX CBMC block in one MonteCarlo system");
+        mbxBlockWasteRecycling = *requested;
+      }
+
+      if (value.contains("PrintEnergyTerms") && !value["PrintEnergyTerms"].is_boolean())
+      {
+        throw std::runtime_error("[Input reader]: 'PrintEnergyTerms' must be a boolean");
+      }
+      if (value.contains("WriteEnergyLog") && !value["WriteEnergyLog"].is_boolean())
+      {
+        throw std::runtime_error("[Input reader]: 'WriteEnergyLog' must be a boolean");
+      }
+      if (value.contains("PrintEnergyTerms") && value.contains("WriteEnergyLog") &&
+          value["PrintEnergyTerms"].get<bool>() != value["WriteEnergyLog"].get<bool>())
+      {
+        throw std::runtime_error(
+            "[Input reader]: 'PrintEnergyTerms' and legacy alias 'WriteEnergyLog' must not disagree");
+      }
+      if (value.contains("PrintEnergyTerms"))
+      {
+        writeEnergyLog = value["PrintEnergyTerms"].get<bool>();
+      }
+      else if (value.contains("WriteEnergyLog"))
+      {
+        writeEnergyLog = value["WriteEnergyLog"].get<bool>();
+      }
+      if (value.contains("ComputeZeroLoadingHeatOfAdsorption"))
+      {
+        if (!value["ComputeZeroLoadingHeatOfAdsorption"].is_boolean())
+        {
+          throw std::runtime_error(
+              "[Input reader]: 'ComputeZeroLoadingHeatOfAdsorption' must be a boolean");
+        }
+        computeZeroLoadingHeatOfAdsorption = value["ComputeZeroLoadingHeatOfAdsorption"].get<bool>();
+      }
+      if (value.contains("MBXSettingsFile") && !value["MBXSettingsFile"].is_string())
+      {
+        throw std::runtime_error("[Input reader]: 'MBXSettingsFile' must be a string path");
+      }
+
+      if (useMBXCalculator)
+      {
+#ifndef BUILD_MBX
+        throw std::runtime_error(
+            "[Input reader]: 'UseMBX' is true, but this RASPA binary was built without BUILD_MBX support; "
+            "reconfigure with -DBUILD_MBX=ON and provide MBX_INCLUDE_DIR, MBX_CONFIG_INCLUDE_DIR, and "
+            "MBX_LIBRARY (or make MBX discoverable through CMAKE_PREFIX_PATH)");
+#else
+        if (!value.contains("MBXSettingsFile") || !value["MBXSettingsFile"].is_string())
+        {
+          throw std::runtime_error("[Input reader]: 'UseMBX: true' requires 'MBXSettingsFile' with a string path");
+        }
+
+        std::filesystem::path settingsPath(value["MBXSettingsFile"].get<std::string>());
+        if (settingsPath.empty())
+        {
+          throw std::runtime_error("[Input reader]: 'MBXSettingsFile' must not be empty");
+        }
+        if (settingsPath.is_relative()) settingsPath = inputDirectory / settingsPath;
+
+        std::error_code settingsError;
+        if (!std::filesystem::is_regular_file(settingsPath, settingsError))
+        {
+          throw std::runtime_error(std::format(
+              "[Input reader]: MBX settings file '{}' is not a readable regular file{}", settingsPath.string(),
+              settingsError ? std::format(" ({})", settingsError.message()) : std::string{}));
+        }
+        std::ifstream settings(settingsPath, std::ios::binary);
+        if (!settings || settings.peek() == std::ifstream::traits_type::eof())
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: MBX settings file '{}' is unreadable or empty", settingsPath.string()));
+        }
+
+        const std::filesystem::path canonicalSettings = std::filesystem::canonical(settingsPath, settingsError);
+        mbxFilePath = settingsError ? std::filesystem::absolute(settingsPath).lexically_normal().string()
+                                    : canonicalSettings.string();
+#endif
+      }
 
       // Parallel tempering / hyper-parallel tempering: the temperature ladder; the single declared
       // system is replicated by the driver into one replica per temperature (each in its own thread)
@@ -4159,21 +4519,38 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       std::optional<SimulationBox> restart_simulation_box{};
       std::vector<std::vector<double3>> restart_velocities{};
-      if (value.contains("RestartFileName") && value["RestartFileName"].is_string())
+      if (value.contains("RestartFileName") && !value["RestartFileName"].is_string())
       {
-        std::string restartFileName = value["RestartFileName"].get<std::string>();
+        throw std::runtime_error(std::format("[Input reader]: system {} RestartFileName must be a string", systemId));
+      }
+      if (value.contains("RestartFileName"))
+      {
+        std::filesystem::path restartFileName = value["RestartFileName"].get<std::string>();
+        if (restartFileName.is_relative()) restartFileName = inputDirectory / restartFileName;
+        restartFileName = restartFileName.lexically_normal();
 
-        if (!std::filesystem::exists(restartFileName))
+        std::error_code restartError;
+        if (!std::filesystem::is_regular_file(restartFileName, restartError))
         {
-          restartFileName += ".json";
+          std::filesystem::path jsonRestartFileName = restartFileName;
+          jsonRestartFileName += ".json";
+          restartError.clear();
 
-          if (!std::filesystem::exists(restartFileName))
+          if (!std::filesystem::is_regular_file(jsonRestartFileName, restartError))
           {
-            throw std::runtime_error(std::format("[Input reader]: File '{}' not found\n", restartFileName));
+            throw std::runtime_error(std::format(
+                "[Input reader]: restart file '{}' not found or not a regular file{}\n", jsonRestartFileName.string(),
+                restartError ? std::format(" ({})", restartError.message()) : std::string{}));
           }
+          restartFileName = std::move(jsonRestartFileName);
         }
 
         std::ifstream input_restart_file(restartFileName);
+        if (!input_restart_file)
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: unable to open restart file '{}'", restartFileName.string()));
+        }
 
         nlohmann::basic_json<nlohmann::raspa_map> restart_data{};
 
@@ -4181,10 +4558,53 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         {
           restart_data = nlohmann::json::parse(input_restart_file);
         }
-        catch (nlohmann::json::parse_error& ex)
+        catch (const nlohmann::json::parse_error& ex)
         {
-          throw std::runtime_error(std::format("[Input reader]: parse error in restart file '{}' at byte {}\n{}\n",
-                                               restartFileName, ex.byte, ex.what()));
+          throw std::runtime_error(std::format("[Input reader]: invalid JSON in restart file '{}' at byte {}: {}",
+                                               restartFileName.string(), ex.byte, ex.what()));
+        }
+        if (!restart_data.is_object())
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: restart file '{}' must contain a JSON object", restartFileName.string()));
+        }
+
+        if (simulationType == SimulationType::EnergyEvaluation)
+        {
+          std::set<std::string, InsensitiveCompare> componentNames;
+          for (const Component& component : jsonComponents[systemId])
+          {
+            if (!componentNames.insert(component.name).second)
+            {
+              throw std::runtime_error(
+                  std::format("[Input reader]: system {} EnergyEvaluation cannot unambiguously read restart "
+                              "coordinates because component name '{}' occurs more than once",
+                              systemId, component.name));
+            }
+          }
+
+          for (const auto& [restartKey, unused] : restart_data.items())
+          {
+            static_cast<void>(unused);
+            if (!caseInSensStringCompare(restartKey, "SimulationBox") && !caseInSensStringCompare(restartKey, "Velocities") &&
+                !componentNames.contains(restartKey))
+            {
+              throw std::runtime_error(
+                  std::format("[Input reader]: system {} restart file '{}' contains unknown component key '{}'; "
+                              "expected a configured component name, 'SimulationBox' or 'Velocities'",
+                              systemId, restartFileName.string(), restartKey));
+            }
+          }
+          for (const std::string& componentName : componentNames)
+          {
+            if (!restart_data.contains(componentName))
+            {
+              throw std::runtime_error(
+                  std::format("[Input reader]: system {} restart file '{}' has no coordinate array for component "
+                              "'{}'; use an empty array when that component has zero molecules",
+                              systemId, restartFileName.string(), componentName));
+            }
+          }
         }
 
         for (std::size_t i = 0; i < jsonComponents[systemId].size(); ++i)
@@ -4193,8 +4613,33 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           if (restart_data.contains(component_name))
           {
             std::vector<double3> restart_positions = restart_data[component_name].get<std::vector<double3>>();
+            const std::size_t atomsPerMolecule = jsonComponents[systemId][i].atoms.size();
+            if (atomsPerMolecule == 0uz || restart_positions.size() % atomsPerMolecule != 0uz)
+            {
+              throw std::runtime_error(
+                  std::format("[Input reader]: restart file '{}' contains {} coordinates for component '{}' "
+                              "with {} atoms per molecule",
+                              restartFileName.string(), restart_positions.size(), component_name, atomsPerMolecule));
+            }
+            if (std::ranges::any_of(
+                    restart_positions, [](const double3& position)
+                    { return !std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z); }))
+            {
+              throw std::runtime_error(
+                  std::format("[Input reader]: restart file '{}' contains a non-finite coordinate for component '{}'",
+                              restartFileName.string(), component_name));
+            }
             jsonRestartFilePositions[systemId][i] = restart_positions;
           }
+        }
+
+        if (simulationType == SimulationType::EnergyEvaluation &&
+            std::ranges::any_of(jsonCreateNumberOfMolecules[systemId], [](std::size_t count) { return count != 0uz; }))
+        {
+          throw std::runtime_error(
+              std::format("[Input reader]: system {} EnergyEvaluation with RestartFileName requires every "
+                          "CreateNumberOfMolecules value to be zero; generated molecules would alter the snapshot",
+                          systemId));
         }
 
         // the velocities of those atoms, when the file has them: molecular dynamics starts from them
@@ -4205,7 +4650,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             throw std::runtime_error(std::format(
                 "[Input reader]: 'Velocities' in restart file '{}' must be an object with the velocities of the "
                 "atoms per component\n",
-                restartFileName));
+                restartFileName.string()));
           }
           restart_velocities.resize(jsonComponents[systemId].size());
           for (std::size_t i = 0; i < jsonComponents[systemId].size(); ++i)
@@ -4226,7 +4671,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             {
               throw std::runtime_error(std::format(
                   "[Input reader]: restart file '{}' has {} velocities for the {} positions of component '{}'\n",
-                  restartFileName, restart_velocities[i].size(), jsonRestartFilePositions[systemId][i].size(),
+                  restartFileName.string(), restart_velocities[i].size(), jsonRestartFilePositions[systemId][i].size(),
                   component_name));
             }
           }
@@ -4375,11 +4820,23 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
           std::optional<Framework> jsonFrameworkComponents{framework};
 
+          if (simulationType == SimulationType::EnergyEvaluation && restart_simulation_box.has_value())
+          {
+            throw std::runtime_error(
+                std::format("[Input reader]: system {} EnergyEvaluation cannot apply 'SimulationBox' from a "
+                            "coordinate restart to a Framework system because the JSON snapshot does not store "
+                            "framework coordinates; omit that field and use the matching CIF/unit-cell definition",
+                            systemId));
+          }
+
           // create system
           systems[systemId] =
               System(forceFields[systemId].value(), std::nullopt, hasExternalField, T, P, heliumVoidFraction,
                      jsonFrameworkComponents, jsonComponents[systemId], jsonRestartFilePositions[systemId],
-                     jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities);
+                     jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities,
+                     useMBXCalculator, mbxFilePath, writeEnergyLog, computeZeroLoadingHeatOfAdsorption,
+                     cacheFrameworkField, reuseStateEnergy, cbmcBlockLength, reuseFrameworkSiteFields,
+                     blockDuringEquilibration);
         }
         // refused like every other input error (an exit ended the Python interpreter that read the input)
         else if (cif.error() == CIFReader::ParseError::invalidInput)
@@ -4446,9 +4903,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           simulationBox = restart_simulation_box.value();
         }
 
-        systems[systemId] = System(forceFields[systemId].value(), simulationBox, hasExternalField, T, P, 1.0, {},
-                                   jsonComponents[systemId], jsonRestartFilePositions[systemId],
-                                   jsonCreateNumberOfMolecules[systemId], jsonNumberOfBlocks, mc_moves_probabilities);
+        systems[systemId] =
+            System(forceFields[systemId].value(), simulationBox, hasExternalField, T, P, 1.0, {},
+                   jsonComponents[systemId], jsonRestartFilePositions[systemId], jsonCreateNumberOfMolecules[systemId],
+                   jsonNumberOfBlocks, mc_moves_probabilities, useMBXCalculator, mbxFilePath, writeEnergyLog,
+                   computeZeroLoadingHeatOfAdsorption, cacheFrameworkField, reuseStateEnergy, cbmcBlockLength,
+                   reuseFrameworkSiteFields, blockDuringEquilibration);
       }
       else
       {
@@ -4456,6 +4916,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             std::format("[Input reader]: system key 'Type' must have value 'Box' or 'Framework'\n"));
       }
       systems[systemId].initialVelocities = std::move(restart_velocities);
+
+      if (useMBXCalculator &&
+          simulationType != SimulationType::MonteCarlo && simulationType != SimulationType::EnergyEvaluation &&
+          (simulationType != SimulationType::MonteCarloTransitionMatrix || jsonNumberOfSystems != 1))
+        throw std::runtime_error("UseMBX requires MonteCarlo, EnergyEvaluation or single-box MonteCarloTransitionMatrix");
 
       // the system renormalizes the mole fractions over its swappable components (and copies a pair driver's to
       // its partner), so the imposed fugacities survive only when every such component has a chemical potential
@@ -5793,7 +6258,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             throw std::runtime_error("[Input reader]: NPT/NPTPR/MuPT/MuPTPR requires a numeric ExternalPressure");
           if (value.contains("ExternalPressureX") || value.contains("ExternalPressureY") ||
               value.contains("ExternalPressureZ"))
-            throw std::runtime_error("[Input reader]: NPT/NPTPR/MuPT/MuPTPR supports hydrostatic ExternalPressure only");
+            throw std::runtime_error(
+                "[Input reader]: NPT/NPTPR/MuPT/MuPTPR supports hydrostatic ExternalPressure only");
           CellMinimizationType cellType = systems[systemId].cellMinimizationType;
           if (molecularDynamicsUsesIsotropicBarostat(ensemble.value())) cellType = CellMinimizationType::Isotropic;
           if (molecularDynamicsUsesFlexibleBarostat(ensemble.value()) && cellType == CellMinimizationType::Fixed)
@@ -5890,11 +6356,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     for (std::size_t i = 0uz; i < systems.size(); ++i)
     {
       systems[i].tmmc.doTMMC = true;
-      // the bias is on by default; an explicit "MacroStateUseBias": false (an unbiased TMMC run) is kept
-      const bool useBiasGiven = parsed_data.contains("Systems") && parsed_data["Systems"].is_array() &&
-                                i < parsed_data["Systems"].size() &&
-                                parsed_data["Systems"][i].contains("MacroStateUseBias");
-      if (!useBiasGiven) systems[i].tmmc.useBias = true;
+      configureComponentMacrostates(systems[i], parsed_data, i, restartFromBinary);
+      if (parsed_data.contains("TMMCUpdateEvery")) systems[i].tmmc.updateTMEvery = tmmcUpdateEvery;
       systems[i].tmmc.useTMBias = true;
       // 'TMMCUpdateEvery' reached only ParallelTMMC: here it was read and dropped, and the bias was rebuilt every
       // million steps whatever was asked (never, in a shorter run)
@@ -6406,7 +6869,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     {
       // the macrostate is the count of the one adsorbate; cations beside it are allowed (their moves are
       // neither biased by nor recorded in the matrix, see System::tmmcTracks)
-      if (!parallelTMMC && systems[i].adsorbateComponentCount() > 1)
+      if (!parallelTMMC && !systems[i].tmmc.joint && systems[i].adsorbateComponentCount() > 1)
       {
         throw std::runtime_error("Error: Multiple adsorbate components for TMMC not yet implemented.\n");
       }
@@ -6731,7 +7194,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
       // check initial number of molecules is in the range of the TMMC macrostates: of the component whose count
       // is the macrostate (every adsorbate was held against the range, a co-adsorbate of a fixed number too)
-      for (std::size_t j = 0uz; !parallelTMMC && j < systems[i].components.size(); ++j)
+      for (std::size_t j = 0uz; !restartFromBinary && !parallelTMMC && !systems[i].tmmc.joint && j < systems[i].components.size(); ++j)
       {
         if (j == systems[i].tmmcComponent())
         {
@@ -7248,7 +7711,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
     }
     System& system = systems.front();
     system.tmmc.doTMMC = true;
-    system.tmmc.useBias = true;
+    configureComponentMacrostates(system, parsed_data, 0, restartFromBinary, true);
     system.tmmc.useTMBias = true;
     system.tmmc.useWangLandau = true;
     system.tmmc.rejectOutOfBound = true;
@@ -7291,13 +7754,31 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         system.tmmcComponent() < system.numberOfIntegerMoleculesPerComponent.size()
             ? system.numberOfIntegerMoleculesPerComponent[system.tmmcComponent()]
             : 0uz;
-    if (initialNumberOfMolecules > system.tmmc.minMacrostate)
+    if (!restartFromBinary && initialNumberOfMolecules > system.tmmc.minMacrostate)
     {
       throw std::runtime_error(
           std::format("[Input reader]: 'ParallelTMMC' fills every window from below by growing molecules; the "
                       "initial number of molecules ({}, from 'CreateNumberOfMolecules' or 'RestartFileName') must "
                       "not exceed 'MacroStateMinimumNumberOfMolecules' ({})\n",
                       initialNumberOfMolecules, system.tmmc.minMacrostate));
+    }
+  }
+
+  for (std::size_t i = 0; i < systems.size(); ++i)
+  {
+    const auto& system = systems[i];
+    if (system.usesMBX() && simulationType != SimulationType::EnergyEvaluation)
+      system.validateMBXMonteCarloConfiguration(simulationType == SimulationType::MonteCarloTransitionMatrix);
+    // A classical box can initiate a Gibbs or tempering move on its MBX neighbour.
+    const bool hasMBXNeighbour = (i > 0 && systems[i - 1].usesMBX()) ||
+                                 (i + 1 < systems.size() && systems[i + 1].usesMBX());
+    if (!hasMBXNeighbour || system.usesMBX()) continue;
+    for (const auto move : crossSystemMoves)
+    {
+      if (system.mc_moves_probabilities.getProbability(move) > 0.0 ||
+          std::ranges::any_of(system.components, [move](const Component& c)
+                             { return c.mc_moves_probabilities.getProbability(move) > 0.0; }))
+        throw std::runtime_error("Cross-system moves involving an MBX system are unsupported");
     }
   }
 
@@ -7371,6 +7852,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 }
 
 const std::set<std::string, InputReader::InsensitiveCompare> InputReader::generalOptions = {
+    "SampleTMMCEvery",
+    "WriteTMMCEvery",
+    "UseTMMCBias",
     "SimulationType",
     "Units",
     "ForceField",
@@ -7384,6 +7868,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "NumberOfInitializationCycles",
     "NumberOfEquilibrationCycles",
     "PrintEvery",
+    "WriteRestartEvery",
     "PrintMoveStatistics",
     "MaximumNumberOfMinimizationSteps",
     "MaximumStepLength",
@@ -7443,6 +7928,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::genera
     "Systems"};
 
 const std::set<std::string, InputReader::InsensitiveCompare> InputReader::systemOptions = {
+    "MinMacrostate",
+    "MaxMacrostate",
     "ForceField",
     "OmitEwaldFourier",
     "ComputePolarization",
@@ -7487,6 +7974,18 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "BoxLengths",
     "BoxAngles",
     "ExternalField",
+    "UseMBX",
+    "MBXSettingsFile",
+    "MBXCacheFrameworkField",
+    "MBXReuseStateEnergy",
+    "MBXReuseFrameworkSiteFields",
+    "MBXCBMCBlockLength",
+    "TrackMBXInductionFraction",
+    "MBXBlockWasteRecycling",
+    "MBXBlockDuringEquilibration",
+    "PrintEnergyTerms",
+    "WriteEnergyLog",
+    "ComputeZeroLoadingHeatOfAdsorption",
     "ComputeEnergyHistogram",
     "SampleEnergyHistogramEvery",
     "WriteEnergyHistogramEvery",
@@ -7578,6 +8077,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "dcTST"};
 
 const std::set<std::string, InputReader::InsensitiveCompare> InputReader::componentOptions = {
+    "MinMacrostate",
+    "MaxMacrostate",
     "Name",
     "FileName",
     "Type",

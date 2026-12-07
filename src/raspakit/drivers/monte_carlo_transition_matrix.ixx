@@ -77,7 +77,7 @@ export struct MonteCarloTransitionMatrix
   std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
-  std::size_t numberOfSteps;                    ///< Total number of steps performed.
+  std::size_t numberOfSteps{0};                 ///< Total number of steps performed.
 
   std::size_t printEvery;                    ///< Frequency of printing status reports.
   std::size_t writeBinaryRestartEvery;       ///< Frequency of writing binary restart files.
@@ -113,7 +113,7 @@ export struct MonteCarloTransitionMatrix
   /**
    * \brief Creates output files for writing simulation data.
    */
-  void createOutputFiles();
+  void createOutputFiles(bool append = false);
 
   /**
    * \brief Writes the system, force field and component status to the output files.

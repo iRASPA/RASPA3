@@ -159,6 +159,15 @@ reported separately at the end of the simulation.
     deduced from the Monte Carlo moves that are switched on. A hybrid MC/MD
     scheme can be obtained by enabling the hybrid `MD`-move.
 
+-   `"SimulationType" : "EnergyEvaluation"`\
+    Loads the systems (including any per-system `"RestartFileName"` coordinate
+    snapshots), computes the potential energy exactly once, writes
+    `output/energy_evaluation.json`, prints the decomposition, and exits without
+    attempting a Monte Carlo move. This is the supported way to compare a fixed
+    configuration between force fields or between classical and MBX energy
+    models. Binary driver checkpoints are intentionally not accepted in this
+    mode.
+
 -   `"SimulationType" : "MolecularDynamics"`\
     Runs the Molecular Dynamics engine. The ensemble must be specified
     explicitly through the `"Ensemble"` key.
@@ -1332,9 +1341,21 @@ reported separately at the end of the simulation.
     How often (in cycles) the binary crash-recovery file is written. Default:
     `5000`.
 
+-   `"WriteRestartEvery" : integer`\
+    How often regular Monte Carlo and thermodynamic-integration runs overwrite
+    their lightweight coordinate restart JSON files. The count uses completed
+    cycles within each simulation stage. Default: `5000`.
+    `0` disables periodic writes; the drivers' existing initial and final
+    snapshot writes are still performed.
+
 -   `"RestartFileName" : string` *(per system)*\
-    Reads the atomic positions of each component, and the simulation box, from a
-    JSON restart file for that system. Any molecules requested with
+    Reads the atomic positions of each component from a JSON restart file for
+    that system. For a `"Box"` system, a stored `"SimulationBox"` also overrides
+    the input box. A `"Framework"` cell remains defined by its CIF and unit-cell
+    replication; `"EnergyEvaluation"` rejects a framework restart containing a
+    `"SimulationBox"`, because the lightweight JSON does not contain the
+    corresponding framework coordinates. Relative paths are resolved from the
+    directory containing `simulation.json`, and `.json` may be omitted. Any molecules requested with
     `"CreateNumberOfMolecules"` are created *in addition* to, and after, the
     positions read from this file. This is convenient for loading a fixed set of
     positions (for example cations) and then creating adsorbates on top of them.\
@@ -1346,6 +1367,12 @@ reported separately at the end of the simulation.
     momentum and angular momentum of its atomic velocities; a molecule with
     `FIXED` bonds loses the part of the velocities along its constraints; the
     drift of the centre of mass is removed as for drawn velocities.
+    When `"EnergyEvaluation"` uses a `"RestartFileName"`, every
+    `"CreateNumberOfMolecules"` value must be `0`, because generated molecules
+    would change the snapshot being compared. The restart must contain exactly
+    one coordinate-array key for every configured component (an empty array is
+    required for zero molecules), and CFCMC/fixed-lambda fractional state is
+    rejected because that state is not represented in coordinate JSON.
 
 ### Printing options <a name="printing-options"></a>
 
@@ -1793,6 +1820,30 @@ reported separately at the end of the simulation.
     (for example `"example_molecule_forcefield"`). The run stops with the paths
     it tried when the file is found in neither place. Without `"ForceField"`,
     the `force_field.json` in the working directory is used.
+
+-   `"UseMBX" : boolean`\
+    Selects the MBX guest-energy model for this system. The current MBX
+    integration supports regular Monte Carlo, single-box transition-matrix Monte Carlo and single-point energy calculations
+    (`"EnergyEvaluation"`). Default: `false`.
+
+-   `"MBXSettingsFile" : string`\
+    Path to the MBX JSON settings file. It is required when `"UseMBX"` is
+    `true`; relative paths are resolved from the directory containing
+    `simulation.json`.
+
+-   `"PrintEnergyTerms" : boolean`\
+    Writes accepted-move energies to `output/energy_terms.s<system-id>.csv` and completed conventional Widom trials to `output/widom_energy_terms.s<system-id>.csv`. Default: `false`. Legacy alias: `WriteEnergyLog`; the two keys must agree.
+    Logged moves include translation, rotation, insertion/deletion, CBMC reinsertion and volume changes in regular MC (supported classical moves also in serial TMMC). A fresh run replaces the files; binary continuation appends. Restarting from an earlier checkpoint can repeat rows written after it. Checkpoints preserve the setting; version-1 system archives default to disabled.
+
+-   `"ComputeZeroLoadingHeatOfAdsorption" : boolean`\
+    Accumulates the conventional-Widom estimator
+    `Qst^0 = kB*T - <W*DeltaU>/<W>` and prints block statistics plus the mean
+    and uncertainty in K and kJ/mol. It requires zero guest molecules, a
+    positive component `WidomProbability`, a rigid framework and test
+    component, and fixed volume. The calculation stops if the guest loading
+    becomes nonzero. Default: `false`.
+
+    [MBX cache and block options](../mbx-cbmc-block.md).
 
 ### System `MC`-moves <a name="system-mc-moves"></a>
 
@@ -3977,3 +4028,13 @@ molecules; do not combine it with insertion/deletion moves.
     The relative probability of a Widom particle-insertion move, which measures
     the chemical potential and relates directly to the Henry coefficient and the
     heat of adsorption.
+
+### Joint particle-number windows for transition-matrix Monte Carlo
+
+Use `MonteCarloTransitionMatrix`. System-wide `MacroStateMinimumNumberOfMolecules` and `MacroStateMaximumNumberOfMolecules` set the bounds for each adsorbate (default 0–100). `MinMacrostate` and `MaxMacrostate` are also accepted. A component setting overrides the corresponding bound. Use one spelling per bound. A single cation supports the legacy scalar system bounds.
+
+System bounds track all adsorbates in component order. Component bounds alone track the named adsorbates; exchanges of untracked species contribute to the diagonal. Start each tracked population within its bounds, counting both loaded and newly created molecules. A binary restart restores bounds, populations and random-number state. For fixed populations, set both bounds to the same value. [Binary-mixture example](../../examples/advanced/2d_nvt_w_calf20/README.md)
+
+`tmmc/tmmc_statistics.txt` reports component IDs, particle numbers and collection-matrix elements (`stay, axis0-, axis0+, axis1-, axis1+, ...`). Each trial contributes to the initial macrostate, including the unbiased acceptance probability of a move rejected at a window boundary. Use these elements to reconstruct macrostate probabilities. The histogram and mean energy use the retained configuration; `lnpi` is the histogram-based estimate. Production starts new statistics. Additional systems use `.s1`, `.s2`, … suffixes. Single-component runs retain the one-dimensional file format.
+
+`SampleTMMCEvery` and `WriteTMMCEvery` set the update and output intervals (each defaults to 1000 cycles). `UseTMMCBias` controls the adaptive bias; `MacroStateUseBias` overrides it per system.

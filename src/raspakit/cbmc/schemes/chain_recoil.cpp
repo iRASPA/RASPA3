@@ -83,11 +83,11 @@ struct RecoilContext
 
 // The trial energy of a step through the level's shared background (evaluateStepTrial otherwise).
 std::optional<StepTrialEnergy> evaluateRecoilTrial(const RecoilContext& ctx, std::size_t seg, std::vector<Atom>& atoms,
-                                                   std::span<const Atom> positions)
+                                                   std::span<const Atom> positions, bool *guestOverlap = nullptr)
 {
   if (seg >= ctx.levels.size())
   {
-    return evaluateStepTrial(ctx.env, ctx.component, ctx.steps[seg], atoms, positions, ctx.tethers.at(seg));
+    return evaluateStepTrial(ctx.env, ctx.component, ctx.steps[seg], atoms, positions, ctx.tethers.at(seg), guestOverlap);
   }
 
   LevelNeighbourhood& level = ctx.levels[seg];
@@ -104,7 +104,7 @@ std::optional<StepTrialEnergy> evaluateRecoilTrial(const RecoilContext& ctx, std
 
   GrowContext stepEnv = env.withNeighbourhood(&level.molecules);
   if (level.hasFramework) stepEnv.frameworkNeighbourhood = &level.framework;
-  return evaluateStepTrial(stepEnv, ctx.component, ctx.steps[seg], atoms, positions, ctx.tethers.at(seg));
+  return evaluateStepTrial(stepEnv, ctx.component, ctx.steps[seg], atoms, positions, ctx.tethers.at(seg), guestOverlap);
 }
 
 // The open/closed test of recoil growth is an absolute Boltzmann filter, and the weight divides by the
@@ -386,9 +386,10 @@ RecoilContext makeRecoilContext(const GrowContext &context, const Component &com
 
     // The old configuration must not overlap: the recoil weight divides by its openness probability,
     // which would be zero, so no weight is defined for it.
+    bool oldGuestOverlap = false;
     const std::optional<StepTrialEnergy> oldEnergy =
-        evaluateRecoilTrial(ctx, seg, oldAtoms, stepBeadPositions(oldAtoms, step));
-    if (!oldEnergy.has_value()) throwExistingConfigurationOverlaps("Recoil growth", component, seg, step);
+        evaluateRecoilTrial(ctx, seg, oldAtoms, stepBeadPositions(oldAtoms, step), &oldGuestOverlap);
+    if (!oldEnergy.has_value()) throwExistingConfigurationOverlaps("Recoil growth", component, seg, step, oldGuestOverlap);
     const double oldPotential = oldEnergy->potentialEnergy();
 
     const double logTorsionWeight = oldConfigurationLogTorsionWeight(

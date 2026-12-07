@@ -1,6 +1,6 @@
 from raspalib.move import *
 
-class MCMoveProbabilities():
+class MCMoveProbabilities:
     """
     Store Monte Carlo move-selection probabilities for a component or a system.
 
@@ -101,6 +101,6 @@ class MCMoveProbabilities():
         """Set the probability of a move."""
         ...
 
-    def join(self, other: 'MCMoveProbabilities') -> None:
+    def join(self, other: "MCMoveProbabilities") -> None:
         """Add the probabilities of another set to this one."""
         ...

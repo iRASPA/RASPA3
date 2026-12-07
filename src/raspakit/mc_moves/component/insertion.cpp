@@ -97,7 +97,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   // compute molecule-molecule energy contribution (and, for molecule-molecule polarization, the electric field on
   // the inserted molecule as well as the change of the field on every existing molecule)
   std::optional<RunningEnergy> interMolecule;
-  if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
+  if (system.usesMBX())
+  {
+    interMolecule = RunningEnergy{};
+  }
+  else if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
   {
     electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
     interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
@@ -164,12 +168,23 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   // get the total difference in energy
   RunningEnergy energyDifference = externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() +
                                    energyFourierDifference + tailEnergyDifference + polarizationDifference;
+  std::array<double, 7> terms{};
+  if (system.usesMBX())
+    energyDifference = timed(system, component, move, Move::Timing::MBX,
+        [&]
+        {
+          return system.mbxTrialDifference(selectedComponent, std::nullopt, trialMolecule.second, *externalFieldMolecule + *frameworkMolecule,
+                                           system.writeEnergyLog ? &terms : nullptr);
+        });
 
   // The intra-molecular energy of the inserted conformation enters the running energies but not the
   // acceptance rule: the conformation is drawn from the ideal-gas Boltzmann distribution
   // exp(-beta * U_intra), so its intra energy cancels against the generation probability (zero for
   // rigid molecules).
-  RunningEnergy internalEnergyNew = component.intraMolecularPotentials.computeInternalEnergies(system.forceField, system.simulationBox, trialMolecule.second);
+  RunningEnergy internalEnergyNew = system.usesMBX()
+                                        ? RunningEnergy{}
+                                        : component.intraMolecularPotentials.computeInternalEnergies(
+                                              system.forceField, system.simulationBox, trialMolecule.second);
 
   double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
   double preFactor = system.beta * fugacity * system.simulationBox.volume /
@@ -178,21 +193,24 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
   // intramolecular pairs is not part of the generation probability (see 'System::intraCoulombScalingEnergy')
   // The exponent is added to the logarithm of the prefactor and held to the range of a double: the Boltzmann
   // factor of a strongly bound ion overflowed on its own, and a prefactor of zero times that is not a number.
-  double Pacc = MC_Moves::biasedAcceptance(preFactor,
-                                           -system.beta * (energyDifference.potentialEnergy() +
-                                                           system.intraCoulombScalingEnergy(trialMolecule.second)),
-                                           0.0)
+  double Pacc = MC_Moves::biasedAcceptance(
+                    preFactor,
+                    -system.beta * (energyDifference.potentialEnergy() +
+                                    (system.usesMBX() ? 0.0 : system.intraCoulombScalingEnergy(trialMolecule.second))),
+                    0.0)
                     .physical;
   std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
   // Calculate acceptance probability and bias from the transition matrix.
-  if (system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
+  if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
   {
     return {std::nullopt, double3(0.0, 1.0 - Pacc, Pacc)};
   }
 
   const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
-  double biasTransitionMatrix = system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
+  double biasTransitionMatrix = system.tmmc.joint
+          ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
+          : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
   // apply acceptance/rejection rule
   if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
@@ -221,6 +239,13 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
       system.insertMolecule(selectedComponent, trialMolecule.first, trialMolecule.second);
     }
 
+    if (system.writeEnergyLog)
+    {
+      const RunningEnergy difference = energyDifference + internalEnergyNew;
+      system.writeAcceptedEnergyLog("insertion", selectedComponent, system.runningEnergies + difference,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    difference.potentialEnergy(), Pacc);
+    }
     return {energyDifference + internalEnergyNew, double3(0.0, 1.0 - Pacc, Pacc)};
   };
 

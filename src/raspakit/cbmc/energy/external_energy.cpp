@@ -717,8 +717,9 @@ bool CBMC::exemptPairOverlaps(const GrowContext &context, std::span<const Atom> 
 
 std::optional<RunningEnergy> CBMC::computeExternalNonOverlappingEnergy(
     const GrowContext &context, const Component &component, std::span<const Atom> trialPositionSet,
-    std::span<const OverlapExemption> overlapExempt) noexcept
+    std::span<const OverlapExemption> overlapExempt, bool *guestOverlap) noexcept
 {
+  if (guestOverlap) *guestOverlap = false;
   if (CBMC::insideBlockedPockets(context.framework, component, trialPositionSet))
   {
     return std::nullopt;
@@ -762,11 +763,17 @@ std::optional<RunningEnergy> CBMC::computeExternalNonOverlappingEnergy(
   {
     // an overlap flagged by a pair that the caller exempts (a pair a cross-link excludes): the direct loop, with
     // the exemptions, decides; a flagged set none of whose exempt pairs is above the criterion overlaps elsewhere
-    if (overlapExempt.empty() || !exemptPairOverlaps(context, trialPositionSet, overlapExempt)) return std::nullopt;
-    interEnergy = CBMC::computeInterMolecularEnergy(context.forceField, context.simulationBox, context.moleculeAtoms,
-                                                    context.cutOffMoleculeVDW, context.cutOffCoulomb, trialPositionSet,
-                                                    context.skipBackgroundMolecule, overlapExempt);
-    if (!interEnergy.has_value()) return std::nullopt;
+    if (!overlapExempt.empty() && exemptPairOverlaps(context, trialPositionSet, overlapExempt))
+    {
+      interEnergy = CBMC::computeInterMolecularEnergy(context.forceField, context.simulationBox, context.moleculeAtoms,
+                                                      context.cutOffMoleculeVDW, context.cutOffCoulomb, trialPositionSet,
+                                                      context.skipBackgroundMolecule, overlapExempt);
+    }
+    if (!interEnergy.has_value())
+    {
+      if (guestOverlap) *guestOverlap = true;
+      return std::nullopt;
+    }
   }
 
   return externalFieldEnergy.value() + interEnergy.value() + frameworkEnergy.value();
@@ -774,18 +781,19 @@ std::optional<RunningEnergy> CBMC::computeExternalNonOverlappingEnergy(
 
 std::optional<RunningEnergy> CBMC::computeDualCutOffCorrection(const GrowContext &context, const Component &component,
                                                                std::span<const Atom> trialPositionSet,
-                                                               std::span<const OverlapExemption> overlapExempt) noexcept
+                                                               std::span<const OverlapExemption> overlapExempt,
+                                                               bool *guestOverlap) noexcept
 {
   // The same configuration and background evaluated at the full and at the inner cut-offs.
   const GrowContext fullCutOffContext = context.withFullCutOffs();
   const GrowContext innerCutOffContext = context.withInnerCutOffs();
 
   std::optional<RunningEnergy> fullCutOffEnergy =
-      CBMC::computeExternalNonOverlappingEnergy(fullCutOffContext, component, trialPositionSet, overlapExempt);
+      CBMC::computeExternalNonOverlappingEnergy(fullCutOffContext, component, trialPositionSet, overlapExempt, guestOverlap);
   if (!fullCutOffEnergy.has_value()) return std::nullopt;
 
   std::optional<RunningEnergy> innerCutOffEnergy =
-      CBMC::computeExternalNonOverlappingEnergy(innerCutOffContext, component, trialPositionSet, overlapExempt);
+      CBMC::computeExternalNonOverlappingEnergy(innerCutOffContext, component, trialPositionSet, overlapExempt, guestOverlap);
   if (!innerCutOffEnergy.has_value()) return std::nullopt;
 
   return fullCutOffEnergy.value() - innerCutOffEnergy.value();

@@ -1532,6 +1532,20 @@ nlohmann::json ForceField::jsonForceFieldStatus() const
           interactions[count]["shift [K]"] = data[i * numberOfPseudoAtoms + j].shift * Units::EnergyToKelvin;
           interactions[count]["tailCorrections"] = tailCorrections[i * numberOfPseudoAtoms + j];
           break;
+        case VDWParameters::Type::Morse:
+          interactions[count]["typeA"] = pseudoAtoms[i].name;
+          interactions[count]["typeB"] = pseudoAtoms[j].name;
+          interactions[count]["potential"] = "Morse";
+          interactions[count]["D/kʙ [K]"] =
+              data[i * numberOfPseudoAtoms + j].parameters.x *
+              Units::EnergyToKelvin;
+          interactions[count]["a [Å⁻¹]"] =
+              data[i * numberOfPseudoAtoms + j].parameters.y;
+          interactions[count]["r0 [Å]"] =
+              data[i * numberOfPseudoAtoms + j].parameters.z;
+          interactions[count]["tailCorrections"] =
+              tailCorrections[i * numberOfPseudoAtoms + j];
+          break;
         default:
           break;
       }
@@ -1859,7 +1873,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, ForceField& 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > f.versionNumber)
+  if (versionNumber > f.versionNumber && !(archive.preOfficialMerge && versionNumber == 2))
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'ForceField' at line {} in file {}\n",

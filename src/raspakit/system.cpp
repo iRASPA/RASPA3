@@ -104,8 +104,19 @@ import minimization_cell_layout;
 System::System(ForceField forcefield, std::optional<SimulationBox> box, bool hasExternalField, double T,
                std::optional<double> P, double heliumVoidFraction, std::optional<Framework> f, std::vector<Component> c,
                std::vector<std::vector<double3>> initialpositions, std::vector<std::size_t> initialNumberOfMolecules,
-               std::size_t numberOfBlocks, const MCMoveProbabilities& systemProbabilities)
-    : temperature(T),
+               std::size_t numberOfBlocks, const MCMoveProbabilities& systemProbabilities, bool useMBXCalculator,
+               std::optional<std::string> mbxFilePath, bool enableEnergyLog, bool zeroLoadingHeat,
+               std::optional<bool> cacheFrameworkField, std::optional<bool> reuseStateEnergy,
+               std::optional<std::size_t> cbmcBlockLength, std::optional<bool> reuseFrameworkSiteFields,
+               std::optional<bool> blockDuringEquilibration)
+    : mbxCacheFrameworkField(cacheFrameworkField),
+      mbxReuseStateEnergy(reuseStateEnergy),
+      mbxCBMCBlockLength(cbmcBlockLength),
+      mbxReuseFrameworkSiteFields(reuseFrameworkSiteFields),
+      mbxBlockDuringEquilibration(blockDuringEquilibration),
+      writeEnergyLog(enableEnergyLog),
+      computeZeroLoadingHeatOfAdsorption(zeroLoadingHeat),
+      temperature(T),
       pressure(P.value_or(0.0) / Units::PressureConversionFactor),
       input_pressure(P.value_or(0.0)),
       beta(1.0 / (Units::KB * T)),
@@ -270,6 +281,13 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
     }
   }
 
+  if (useMBXCalculator)
+  {
+    if (!mbxFilePath || mbxFilePath->empty()) throw std::invalid_argument("UseMBX requires MBXSettingsFile");
+    configureMBX(*mbxFilePath);
+    validateMBX();
+  }
+
   // Before anything is placed: a molecule refused inside a pocket has to know where the pockets are, and the
   // initial configuration is grown through the same refusal as every move after it.
   computeAutomaticBlockingPockets();
@@ -285,6 +303,42 @@ System::System(ForceField forcefield, std::optional<SimulationBox> box, bool has
   // Build the per-component ideal-gas conformation reservoirs used to seed CBMC growth. Done after the
   // initial molecules are placed so their placement keeps using the cold-start seed (unchanged initial
   // geometry); the reservoir is only consulted by the production Monte-Carlo moves.
+  if (computeZeroLoadingHeatOfAdsorption)
+  {
+    if (numberOfMolecules() != 0)
+    {
+      throw std::runtime_error(
+          "[System]: ComputeZeroLoadingHeatOfAdsorption requires zero initial guest molecules");
+    }
+    if (framework.has_value() && framework->hasMobileAtoms())
+    {
+      throw std::runtime_error(
+          "[System]: ComputeZeroLoadingHeatOfAdsorption currently requires a rigid framework");
+    }
+    if (mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0 ||
+        mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) > 0.0)
+    {
+      throw std::runtime_error(
+          "[System]: ComputeZeroLoadingHeatOfAdsorption currently requires a fixed simulation volume");
+    }
+    bool hasWidomComponent = false;
+    for (const Component& component : components)
+    {
+      if (component.mc_moves_probabilities.getProbability(Move::Types::Widom) <= 0.0) continue;
+      hasWidomComponent = true;
+      if (!component.rigid)
+      {
+        throw std::runtime_error(
+            "[System]: ComputeZeroLoadingHeatOfAdsorption currently requires rigid Widom components");
+      }
+    }
+    if (!hasWidomComponent)
+    {
+      throw std::runtime_error(
+          "[System]: ComputeZeroLoadingHeatOfAdsorption requires a positive WidomProbability");
+    }
+  }
+
   buildConformationReservoirs();
 
   // Build the recoil-growth openness reference. After the reservoirs so the reference grows of ring or
@@ -465,6 +519,7 @@ void System::rebuildForFramework(const Framework& newFramework, const Simulation
   updateCenterOfMassConstraint();
 
   precomputeTotalRigidEnergy();
+  if (usesMBX()) refreshMBXFrameworkEnergy();
 }
 
 std::vector<bool> System::swappableFromMoves() const
@@ -1520,11 +1575,142 @@ static PairListExclusions overlapExemptPairs(const PairListExclusions& unlisted,
   return PairListExclusions::fromPairs(numberOfAtoms, pairs);
 }
 
-RunningEnergy System::computeTotalEnergies(bool* overlap) noexcept
+void System::validateMBX() const
 {
+  if (!usesMBX()) return;
+  if (!mbxAvailable()) throw std::runtime_error("This system requires RASPA built with -DBUILD_MBX=ON");
+  if (Units::unitSystem == Units::System::ReducedUnits) throw std::runtime_error("MBX requires physical RASPA units");
+  if ((framework && framework->hasMobileAtoms()) || forceField.computePolarization || !crossLinks.empty() ||
+      !polymerLinks.empty() || !reactions.list.empty() || propertyRadialDistributionFunction)
+    throw std::runtime_error(
+        "MBX requires rigid molecules and a fixed host, and supplies its own polarization. "
+        "Reactions, cross-links and force-based RDF sampling are unsupported.");
+  for (std::size_t i = 0; i < std::to_underlying(Move::Types::Count); ++i)
+  {
+    const auto move = static_cast<Move::Types>(i);
+    if (move == Move::Types::Translation || move == Move::Types::Rotation || move == Move::Types::Swap ||
+        move == Move::Types::SwapCBMC || move == Move::Types::ReinsertionCBMC || move == Move::Types::Widom ||
+        (move == Move::Types::VolumeChange && !tmmc.doTMMC && !framework && !hasExternalField))
+      continue;
+    if (mc_moves_probabilities.getProbability(move) > 0.0 ||
+        std::ranges::any_of(components,
+                            [move](const Component& c) { return c.mc_moves_probabilities.getProbability(move) > 0.0; }))
+      throw std::runtime_error(std::format("Move '{}' is unsupported with MBX", Move::moveNames[i]));
+  }
+  validateMBXComponentDefinitions();
+}
+
+void System::validateMBXComponentDefinitions() const
+{
+  if (!usesMBX()) return;
+  for (const Component& component : components)
+  {
+    if (component.hasFractionalMolecule || component.fixedLambdaBin)
+      throw std::runtime_error("MBX requires integer molecules");
+    if (!component.rigid)
+    {
+      throw std::runtime_error(
+          std::format("[System MBX validation]: component '{}' is flexible; MBX supports rigid guests only "
+                      "because the retained target excludes the one-body deformation energy",
+                      component.name));
+    }
+
+    std::array<std::size_t, 3> expectedAtomicNumbers{};
+    if (component.name == "co2")
+    {
+      expectedAtomicNumbers = {6, 8, 8};
+    }
+    else if (component.name == "h2o")
+    {
+      expectedAtomicNumbers = {8, 1, 1};
+    }
+    else
+    {
+      // Do not invent site conventions for other MBX monomers. Their supported site order
+      // remains a contract of the installed MBX database and the supplied component definition.
+      continue;
+    }
+
+    if (component.definedAtoms.size() != expectedAtomicNumbers.size())
+    {
+      throw std::runtime_error(std::format(
+          "[System MBX validation]: monomer '{}' requires three physical sites in MBX database order", component.name));
+    }
+    for (std::size_t site = 0; site < expectedAtomicNumbers.size(); ++site)
+    {
+      const std::size_t type = static_cast<std::size_t>(component.definedAtoms[site].first.type);
+      if (type >= forceField.pseudoAtoms.size() ||
+          forceField.pseudoAtoms[type].atomicNumber != expectedAtomicNumbers[site])
+      {
+        throw std::runtime_error(
+            std::format("[System MBX validation]: monomer '{}' site {} must have atomic number {}; "
+                        "use C,O,O for co2 and O,H,H for h2o, including coordinate restart files",
+                        component.name, site, expectedAtomicNumbers[site]));
+      }
+    }
+  }
+}
+
+void System::validateMBXMonteCarloConfiguration(bool transitionMatrixDriver) const
+{
+  if (!usesMBX()) return;
+  validateMBX();
+  if (tmmc.doTMMC != transitionMatrixDriver)
+    throw std::runtime_error("MBX TMMC requires the MonteCarloTransitionMatrix driver");
+}
+
+RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<std::size_t> replacedMolecule,
+                                         std::span<const Atom> trial, const RunningEnergy& shortRange,
+                                         std::array<double, 7>* terms) const
+{
+  RunningEnergy result;
+  result.externalFieldVDW = shortRange.externalFieldVDW;
+  result.externalFieldCharge = shortRange.externalFieldCharge;
+  result.frameworkMoleculeVDW = shortRange.frameworkMoleculeVDW;
+  // Translation, rotation and regrowth preserve the number and type of sites in the box.
+  if (!replacedMolecule || trial.empty())
+  {
+    auto old = replacedMolecule ? spanOfMolecule(component, *replacedMolecule) : std::span<const Atom>{};
+    result.tail = Interactions::computeFrameworkMoleculeTailEnergyDifference(forceField, simulationBox,
+                                                                             spanOfFrameworkAtoms(), trial, old)
+                      .tail;
+  }
+  // Both ends must be evaluated by the same physical model, including within a surrogate block.
+  // The old-state cache can supply this value even if an accumulated or restored total has drifted.
+  const double oldMBXEnergy = mbxEnergy();
+  result.mbxEnergy = mbxEnergy(component, replacedMolecule, trial, terms) - oldMBXEnergy;
+  return result;
+}
+
+RunningEnergy System::computeTotalEnergies(bool* overlap, std::span<double> mbxEnergyTerms)
+{
+  validateMBXComponentDefinitions();
+  if (!mbxEnergyTerms.empty() && (!usesMBX() || mbxEnergyTerms.size() != 7))
+    throw std::invalid_argument("MBX energy decomposition requires a configured MBX system and seven terms");
   if (fixedFrameworkStoredEik.empty())
   {
     precomputeTotalRigidEnergy();
+  }
+
+  if (usesMBX())
+  {
+    const auto host = spanOfFrameworkAtoms();
+    const auto guests = spanOfMoleculeAtoms();
+    RunningEnergy result;
+    Interactions::computeExternalFieldEnergy(hasExternalField, forceField, simulationBox, guests, result,
+                                             externalFieldInterpolationGrid, overlap);
+    result.frameworkMoleculeVDW = Interactions::computeFrameworkMoleculeEnergy(
+                                      forceField, simulationBox, interpolationGrids, framework, host, guests, overlap)
+                                      .frameworkMoleculeVDW;
+    result.tail = Interactions::computeFrameworkMoleculeTailEnergy(forceField, simulationBox, host, guests).tail;
+    // The classical pressure diagnostic and the next trial use these reciprocal-space caches.
+    (void)Interactions::computeEwaldFourierEnergy(eik_x, eik_y, eik_z, eik_xy, fixedFrameworkStoredEik, storedEik,
+                                                  forceField, simulationBox, components, numberOfMoleculesPerComponent,
+                                                  guests, netChargeFramework, framework, host);
+    std::array<double, 7> terms{};
+    result.mbxEnergy = mbxEnergy(0, {}, {}, mbxEnergyTerms.empty() ? nullptr : &terms);
+    if (!mbxEnergyTerms.empty()) std::ranges::copy(terms, mbxEnergyTerms.begin());
+    return result;
   }
 
   std::span<const Atom> frameworkAtomPositions = spanOfFrameworkAtoms();
@@ -2121,6 +2307,20 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
     pressureInfo.second += polarizationStrain.transpose();
   }
 
+  if (usesMBX())
+  {
+    // The classical virial remains a diagnostic. Only the retained energy terms enter averages and heats.
+    auto& status = pressureInfo.first;
+    for (auto& entry : status.interComponentEnergies) entry.zero();
+    for (auto& entry : status.intraComponentEnergies) entry.zero();
+    for (auto& entry : status.frameworkComponentEnergies)
+    {
+      entry.CoulombicReal = EnergyDuDlambda(0.0, 0.0);
+      entry.CoulombicFourier = EnergyDuDlambda(0.0, 0.0);
+    }
+    status.frameworkEnergy = EnergyDuDlambda(0.0, 0.0);
+    status.mbxEnergy = EnergyDuDlambda(mbxEnergy(), 0.0);
+  }
   pressureInfo.first.sumTotal();
 
   double pressureTailCorrection = 0.0;
@@ -2740,9 +2940,286 @@ void System::initializeMoleculeProperties(std::size_t numberOfBlocks, bool timeA
   }
 }
 
+std::string System::writeMBXStatus() const
+{
+  if (!usesMBX()) return {};
+
+  const double frameworkPermanentInternal = mbxFrameworkPermanentEnergy / Units::EnergyToKCalPerMol;
+  const std::string energyTermsDestination =
+      !writeEnergyLog ? std::string{"disabled"}
+                      : (energyTermsLogSink.filePath.empty() ? std::string{"enabled"} : energyTermsLogSink.filePath);
+  const bool hasConventionalWidom = std::ranges::any_of(components, [](const Component& component) {
+    return component.mc_moves_probabilities.getProbability(Move::Types::Widom) > 0.0;
+  });
+  const std::string widomEnergyTermsDestination =
+      !writeEnergyLog || !hasConventionalWidom
+          ? std::string{"disabled"}
+          : (energyTermsLogSink.widomFilePath.empty() ? std::string{"enabled"}
+                                                       : energyTermsLogSink.widomFilePath);
+  return std::format(
+      "MBX energy model\n"
+      "===============================================================================\n"
+      "Settings file: {}\n"
+      "Accepted-move energy terms: {}\n"
+      "Widom-trial energy terms: {}\n"
+      "Zero-loading Widom heat: {}\n"
+      "Pressure estimator: classical virial diagnostic; MBX virial is not implemented.\n"
+      "NPT acceptance uses the imposed pressure, not the reported diagnostic.\n"
+      "Current retained MBX guest energy: {: .6e} [{}]\n"
+      "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
+      mbxSettingsFilePath, energyTermsDestination, widomEnergyTermsDestination,
+      computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled", runningEnergies.mbxEnergy * Units::EnergyToKelvin,
+      Units::displayedUnitOfEnergyString, frameworkPermanentInternal * Units::EnergyToKelvin,
+      Units::displayedUnitOfEnergyString);
+}
+
+void System::configureEnergyTermsLog(std::string filePath, bool append)
+{
+  energyTermsLogSink = EnergyTermsLogSink{};
+  if (!writeEnergyLog) return;
+
+  const std::filesystem::path path = std::filesystem::path(std::move(filePath)).lexically_normal();
+  if (path.empty())
+  {
+    throw std::invalid_argument("Energy-terms log path must not be empty");
+  }
+
+  std::error_code error;
+  if (!path.parent_path().empty())
+  {
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error)
+    {
+      throw std::runtime_error(std::format("Unable to create energy-terms output directory '{}': {}",
+                                           path.parent_path().string(), error.message()));
+    }
+  }
+
+  bool existingContent = false;
+  if (append)
+  {
+    const bool exists = std::filesystem::exists(path, error);
+    if (error)
+    {
+      throw std::runtime_error(
+          std::format("Unable to inspect energy-terms log '{}': {}", path.string(), error.message()));
+    }
+    if (exists)
+    {
+      existingContent = std::filesystem::file_size(path, error) > 0;
+      if (error)
+      {
+        throw std::runtime_error(
+            std::format("Unable to inspect energy-terms log '{}': {}", path.string(), error.message()));
+      }
+    }
+  }
+
+  const std::ios::openmode mode = std::ios::out | (append ? std::ios::app : std::ios::trunc);
+  auto stream = std::make_unique<std::ofstream>(path, mode);
+  if (!*stream)
+  {
+    throw std::runtime_error(std::format("Unable to open energy-terms log '{}'", path.string()));
+  }
+
+  energyTermsLogSink.filePath = path.string();
+  energyTermsLogSink.headerWritten = existingContent;
+  energyTermsLogSink.stream = std::move(stream);
+
+  if (!energyTermsLogSink.headerWritten)
+  {
+    if (usesMBX())
+    {
+      // 1B is intentionally excluded from both the retained MBX total and the historical RASPA-MBX CSV schema.
+      *energyTermsLogSink.stream
+          << "type,component,N,total,hg_VDW,hg_tail,mbx_tot,E2b,E3b,E4b,Edisp,Eelec_perm,Eelec_ind,E_diff,Pacc\n";
+    }
+    else
+    {
+      *energyTermsLogSink.stream
+          << "type,component,N,total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,E_ewald,E_diff,Pacc\n";
+    }
+    std::flush(*energyTermsLogSink.stream);
+    energyTermsLogSink.headerWritten = true;
+  }
+
+  const bool hasConventionalWidom = std::ranges::any_of(components, [](const Component& component) {
+    return component.mc_moves_probabilities.getProbability(Move::Types::Widom) > 0.0;
+  });
+  if (!hasConventionalWidom) return;
+
+  const std::filesystem::path widomPath = path.parent_path() / std::format("widom_{}", path.filename().string());
+  bool existingWidomContent = false;
+  if (append)
+  {
+    const bool exists = std::filesystem::exists(widomPath, error);
+    if (error)
+    {
+      throw std::runtime_error(
+          std::format("Unable to inspect Widom energy-terms log '{}': {}", widomPath.string(), error.message()));
+    }
+    if (exists)
+    {
+      existingWidomContent = std::filesystem::file_size(widomPath, error) > 0;
+      if (error)
+      {
+        throw std::runtime_error(
+            std::format("Unable to inspect Widom energy-terms log '{}': {}", widomPath.string(), error.message()));
+      }
+    }
+  }
+
+  auto widomStream = std::make_unique<std::ofstream>(widomPath, mode);
+  if (!*widomStream)
+  {
+    throw std::runtime_error(std::format("Unable to open Widom energy-terms log '{}'", widomPath.string()));
+  }
+  energyTermsLogSink.widomFilePath = widomPath.string();
+  energyTermsLogSink.widomHeaderWritten = existingWidomContent;
+  energyTermsLogSink.widomStream = std::move(widomStream);
+
+  if (!energyTermsLogSink.widomHeaderWritten)
+  {
+    if (usesMBX())
+    {
+      *energyTermsLogSink.widomStream
+          << "component,N,trial_N,current_total,trial_total,hg_VDW,hg_tail,mbx_tot,E2b,E3b,E4b,Edisp,"
+             "Eelec_perm,Eelec_ind,E_insert,weight,weighted_E_insert\n";
+    }
+    else
+    {
+      *energyTermsLogSink.widomStream
+          << "component,N,trial_N,current_total,trial_total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,E_ewald,"
+             "E_insert,weight,weighted_E_insert\n";
+    }
+    std::flush(*energyTermsLogSink.widomStream);
+    energyTermsLogSink.widomHeaderWritten = true;
+  }
+}
+
+void System::flushEnergyTermsLog() const
+{
+  if (energyTermsLogSink.stream) std::flush(*energyTermsLogSink.stream);
+  if (energyTermsLogSink.widomStream) std::flush(*energyTermsLogSink.widomStream);
+}
+
+void System::writeAcceptedEnergyLog(std::string_view moveType, std::size_t componentId,
+                                    const RunningEnergy& totalEnergy, std::span<const double> mbxTerms,
+                                    double energyDifference, double acceptanceProbability) const
+{
+  if (!writeEnergyLog) return;
+  if (usesMBX() && mbxTerms.size() != 7)
+  {
+    throw std::invalid_argument(
+        std::format("Accepted MBX energy log requires 7 subterms, received {}", mbxTerms.size()));
+  }
+
+  std::ostream& target = energyTermsLogSink.stream ? static_cast<std::ostream&>(*energyTermsLogSink.stream) : std::cerr;
+  std::osyncstream output(target);
+  if (!energyTermsLogSink.headerWritten)
+  {
+    if (usesMBX())
+    {
+      // 1B is intentionally excluded from both the retained MBX total and the historical RASPA-MBX CSV schema.
+      output << "type,component,N,total,hg_VDW,hg_tail,mbx_tot,E2b,E3b,E4b,Edisp,Eelec_perm,Eelec_ind,"
+                "E_diff,Pacc\n";
+    }
+    else
+    {
+      output << "type,component,N,total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,E_ewald,E_diff,Pacc\n";
+    }
+    energyTermsLogSink.headerWritten = true;
+  }
+
+  const bool allComponents = componentId == std::numeric_limits<std::size_t>::max();
+  const std::string component = allComponents ? std::string{"all"} : std::to_string(componentId);
+  const std::size_t moleculeCount =
+      allComponents ? numberOfMolecules() : numberOfIntegerMoleculesPerComponent.at(componentId);
+  output << std::setprecision(17) << moveType << ',' << component << ',' << moleculeCount << ','
+         << totalEnergy.potentialEnergy() << ',';
+
+  if (usesMBX())
+  {
+    output << totalEnergy.frameworkMoleculeVDW << ',' << totalEnergy.tail << ',' << totalEnergy.mbxEnergy << ','
+           << mbxTerms[1] / Units::EnergyToKCalPerMol << ',' << mbxTerms[2] / Units::EnergyToKCalPerMol << ','
+           << mbxTerms[3] / Units::EnergyToKCalPerMol << ',' << mbxTerms[4] / Units::EnergyToKCalPerMol << ','
+           << mbxTerms[5] / Units::EnergyToKCalPerMol << ',' << mbxTerms[6] / Units::EnergyToKCalPerMol << ',';
+  }
+  else
+  {
+    output << totalEnergy.frameworkMoleculeVDW << ',' << totalEnergy.moleculeMoleculeVDW << ',' << totalEnergy.tail
+           << ',' << totalEnergy.frameworkMoleculeCharge << ',' << totalEnergy.moleculeMoleculeCharge << ','
+           << totalEnergy.ewald_fourier + totalEnergy.ewald_self + totalEnergy.ewald_exclusion << ',';
+  }
+  output << energyDifference << ',' << acceptanceProbability << '\n' << std::flush_emit;
+}
+
+void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& trialTotalEnergy,
+                                 std::span<const double> mbxTerms, double insertionEnergy,
+                                 double widomWeight) const
+{
+  if (!writeEnergyLog) return;
+  if (usesMBX() && mbxTerms.size() != 7)
+  {
+    throw std::invalid_argument(
+        std::format("Widom MBX energy log requires 7 subterms, received {}", mbxTerms.size()));
+  }
+
+  std::ostream& target = energyTermsLogSink.widomStream
+                             ? static_cast<std::ostream&>(*energyTermsLogSink.widomStream)
+                             : std::cerr;
+  std::osyncstream output(target);
+  if (!energyTermsLogSink.widomHeaderWritten)
+  {
+    if (usesMBX())
+    {
+      output << "component,N,trial_N,current_total,trial_total,hg_VDW,hg_tail,mbx_tot,E2b,E3b,E4b,Edisp,"
+                "Eelec_perm,Eelec_ind,E_insert,weight,weighted_E_insert\n";
+    }
+    else
+    {
+      output << "component,N,trial_N,current_total,trial_total,hg_VDW,gg_VDW,tail,hg_Charge,gg_Charge,E_ewald,"
+                "E_insert,weight,weighted_E_insert\n";
+    }
+    energyTermsLogSink.widomHeaderWritten = true;
+  }
+
+  const std::size_t moleculeCount = numberOfIntegerMoleculesPerComponent.at(componentId);
+  if (moleculeCount == std::numeric_limits<std::size_t>::max())
+  {
+    throw std::overflow_error("Widom trial molecule count cannot be represented");
+  }
+  output << std::setprecision(17) << componentId << ',' << moleculeCount << ',' << moleculeCount + 1 << ','
+         << runningEnergies.potentialEnergy() << ',' << trialTotalEnergy.potentialEnergy() << ',';
+
+  if (usesMBX())
+  {
+    output << trialTotalEnergy.frameworkMoleculeVDW << ',' << trialTotalEnergy.tail << ','
+           << trialTotalEnergy.mbxEnergy << ',' << mbxTerms[1] / Units::EnergyToKCalPerMol << ','
+           << mbxTerms[2] / Units::EnergyToKCalPerMol << ',' << mbxTerms[3] / Units::EnergyToKCalPerMol << ','
+           << mbxTerms[4] / Units::EnergyToKCalPerMol << ',' << mbxTerms[5] / Units::EnergyToKCalPerMol << ','
+           << mbxTerms[6] / Units::EnergyToKCalPerMol << ',';
+  }
+  else
+  {
+    output << trialTotalEnergy.frameworkMoleculeVDW << ',' << trialTotalEnergy.moleculeMoleculeVDW << ','
+           << trialTotalEnergy.tail << ',' << trialTotalEnergy.frameworkMoleculeCharge << ','
+           << trialTotalEnergy.moleculeMoleculeCharge << ','
+           << trialTotalEnergy.ewald_fourier + trialTotalEnergy.ewald_self + trialTotalEnergy.ewald_exclusion << ',';
+  }
+  output << insertionEnergy << ',' << widomWeight << ',' << insertionEnergy * widomWeight << '\n'
+         << std::flush_emit;
+}
+
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s)
 {
-  archive << s.versionNumber;
+  const bool extended = s.usesMBX() || s.writeEnergyLog || s.computeZeroLoadingHeatOfAdsorption ||
+                        s.mbxCacheFrameworkField || s.mbxReuseStateEnergy || s.mbxCBMCBlockLength;
+  // Use the earliest layout that represents all explicit options, including explicit false.
+  std::uint64_t version = extended ? 7 : 2;
+  if (s.mbxReuseFrameworkSiteFields.has_value()) version = 8;
+  if (s.mbxBlockDuringEquilibration.has_value()) version = s.versionNumber;
+  archive << version;
 
   archive << s.temperature;
   archive << s.pressure;
@@ -2898,6 +3375,20 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   // they are derived data that can dominate the checkpoint size and are rebuilt deterministically
   // on restart (MonteCarlo/MolecularDynamics::createInterpolationGrids).
 
+  if (version >= 6)
+  {
+    archive << s.mbxSettings;
+    archive << s.mbxFrameworkPermanentEnergy;
+    archive << s.mbxSettingsFilePath;
+    archive << s.mbxCacheFrameworkField;
+    archive << s.mbxReuseStateEnergy;
+    archive << s.mbxCBMCBlockLength;
+    archive << s.writeEnergyLog;
+    archive << s.computeZeroLoadingHeatOfAdsorption;
+  }
+  if (version >= 8) archive << s.mbxReuseFrameworkSiteFields;
+  if (version >= 9) archive << s.mbxBlockDuringEquilibration;
+
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 #endif
@@ -2909,6 +3400,11 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
+  if ((archive.preOfficialMerge && versionNumber != 4 && versionNumber != 6) ||
+      (!archive.preOfficialMerge && versionNumber != 1 && versionNumber != 2 && versionNumber != 7 &&
+       versionNumber != 8 && versionNumber != 9))
+    throw std::runtime_error("System checkpoint version does not match its enclosing driver format");
+  archive.systemLayoutKnown = true;
   if (versionNumber > s.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
@@ -3077,11 +3573,13 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   s.rebuildAtomIndexOfTag();
   s.checkAtomTags();
 
-  archive >> s.initialVelocities;
-
-  archive >> s.propertyPolymerChains;
+  if (!archive.preOfficialMerge)
+  {
+    archive >> s.initialVelocities;
+    archive >> s.propertyPolymerChains;
+  }
   // (version 2; a run continued from a restart printed the move statistics it was told to leave out)
-  if (versionNumber >= 2) archive >> s.printMoveStatistics;
+  if (!archive.preOfficialMerge && versionNumber >= 2) archive >> s.printMoveStatistics;
 
   // archive >> s.columnNumberOfGridPoints;
   // archive >> s.columnTotalPressure;
@@ -3127,8 +3625,65 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     s.polymerLinks.rebuild(s.forceField, s.components, s.numberOfMoleculesPerComponent, s.spanOfMoleculeAtoms());
   }
 
+  s.mbxSettingsFilePath.clear();
+  s.mbxCacheFrameworkField.reset();
+  s.mbxReuseStateEnergy.reset();
+  s.mbxCBMCBlockLength.reset();
+  s.mbxReuseFrameworkSiteFields.reset();
+  s.mbxBlockDuringEquilibration.reset();
+  s.mbxBlockSurrogate = false;
+  s.writeEnergyLog = false;
+  s.computeZeroLoadingHeatOfAdsorption = false;
+  s.mbxSettings.clear();
+  s.mbxFrameworkPermanentEnergy = 0.0;
+  if (versionNumber >= 5)
+  {
+    archive >> s.mbxSettings;
+    archive >> s.mbxFrameworkPermanentEnergy;
+    s.validateMBX();
+  }
+  if (versionNumber >= 6)
+  {
+    archive >> s.mbxSettingsFilePath;
+    archive >> s.mbxCacheFrameworkField;
+    archive >> s.mbxReuseStateEnergy;
+    archive >> s.mbxCBMCBlockLength;
+    archive >> s.writeEnergyLog;
+    archive >> s.computeZeroLoadingHeatOfAdsorption;
+  }
+  if (versionNumber >= 8) archive >> s.mbxReuseFrameworkSiteFields;
+  if (versionNumber >= 9) archive >> s.mbxBlockDuringEquilibration;
   // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
   // system read into one that was in use (with as many atoms in the same box) kept the list of its old positions
+  if (archive.preOfficialMerge)
+  {
+    if (s.volumeFluctuates())
+      throw std::runtime_error("A pre-merge variable-volume checkpoint lacks the volume-weighted observable history");
+    const double volume = s.simulationBox.volume;
+    s.averageLoadings.excessReferenceVolume = volume;
+    s.loadings.volume = volume;
+    for (auto& [sum, weight] : s.averageLoadings.bookKeeping) sum.volume = volume * weight;
+    for (std::size_t i = 0; i < s.components.size(); ++i)
+    {
+      auto& component = s.components[i];
+      const double isolated = -s.logIsolatedChargeWeightOfRigidComponent(i) / s.beta;
+      component.lambdaGC.isolatedMoleculeEnergy = isolated;
+      component.lambdaGibbs.isolatedMoleculeEnergy = isolated;
+      auto& widom = component.averageRosenbluthWeights;
+      // At fixed volume, the missing V*W is recoverable block by block, including weighted samples.
+      widom.volumeRosenbluthWeight = widom.rosenbluthWeight;
+      for (auto& [sum, weight] : widom.volumeRosenbluthWeight.bookKeeping) sum *= volume;
+      if (s.numberOfMoleculesIsFixed(i))
+      {
+        for (auto& [terms, weight] : widom.chemicalPotentialTerms.bookKeeping)
+        {
+          terms.total = volume * weight;
+          terms.excess *= volume;
+          terms.idealGas = volume * terms.idealGas + weight;
+        }
+      }
+    }
+  }
   s.invalidateCellList();
   s.invalidateFrameworkCellList();
 

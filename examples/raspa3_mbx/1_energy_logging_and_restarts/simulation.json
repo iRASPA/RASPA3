@@ -1,0 +1,34 @@
+{
+  "SimulationType": "MonteCarlo",
+  "NumberOfProductionCycles": 5,
+  "NumberOfInitializationCycles": 2,
+  "PrintEvery": 1,
+  "WriteRestartEvery": 5,
+  "RandomSeed": 42,
+  "ForceField": ".",
+  "Systems": [
+    {
+      "Type": "Framework",
+      "Name": "MFI_SI",
+      "NumberOfUnitCells": [
+        2,
+        2,
+        2
+      ],
+      "ExternalTemperature": 298.0,
+      "ChargeMethod": "Ewald",
+      "UseMBX": true,
+      "MBXSettingsFile": "mbx.json",
+      "PrintEnergyTerms": true
+    }
+  ],
+  "Components": [
+    {
+      "Name": "co2",
+      "MoleculeDefinition": ".",
+      "TranslationProbability": 1.0,
+      "RotationProbability": 1.0,
+      "CreateNumberOfMolecules": 1
+    }
+  ]
+}

@@ -4,6 +4,7 @@ module run_simulation;
 
 import std;
 import system;
+import energy_evaluation;
 
 import archive;
 import threadpool;
@@ -33,20 +34,69 @@ void runSimulation(InputReader& inputReader)
   // The device of the multiple-try CBMC grower is a property of the machine running the job, not of the state: it
   // is not stored in a binary restart (a resumed run may lack the device), and the systems read from one come back
   // with the default. The choice of the input the run was started with is put back after reading.
+  // Drivers take ownership of the input systems before the checkpoint is read.
+  std::vector<bool> inputUsesMBX;
+  struct InputAcceleration
+  {
+    std::optional<bool> cacheHost;
+    std::optional<bool> reuseEnergy;
+    std::optional<std::size_t> blockLength;
+    std::optional<bool> reuseSites;
+    std::optional<bool> blockDuringEquilibration;
+  };
+  std::vector<InputAcceleration> acceleration;
+  if (inputReader.restartFromBinary)
+  {
+    for (const System& system : inputReader.systems)
+    {
+      inputUsesMBX.push_back(system.usesMBX());
+      acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
+                              system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration});
+    }
+  }
   auto applyInputDevices = [&](std::vector<System>& systems)
   {
-    for (System& system : systems) system.cbmcDevice = inputReader.cbmcDevice;
+    for (std::size_t i = 0; i < systems.size(); ++i)
+    {
+      System& system = systems[i];
+      if (i < inputUsesMBX.size() && system.usesMBX() != inputUsesMBX[i])
+        throw std::runtime_error("UseMBX in the input does not match the energy model in the binary restart");
+      if (i < acceleration.size())
+      {
+        const auto& options = acceleration[i];
+        if (options.cacheHost) system.mbxCacheFrameworkField = options.cacheHost;
+        if (options.reuseEnergy) system.mbxReuseStateEnergy = options.reuseEnergy;
+        if (options.blockLength) system.mbxCBMCBlockLength = options.blockLength;
+        if (options.reuseSites) system.mbxReuseFrameworkSiteFields = options.reuseSites;
+        if (options.blockDuringEquilibration)
+          system.mbxBlockDuringEquilibration = options.blockDuringEquilibration;
+        else if (options.blockLength == 0 && system.mbxBlockDuringEquilibration.value_or(false))
+          system.mbxBlockDuringEquilibration = false;
+      }
+      system.cbmcDevice = inputReader.cbmcDevice;
+    }
   };
 
   switch (inputReader.simulationType)
   {
+    case InputReader::SimulationType::EnergyEvaluation:
+      EnergyEvaluation(inputReader).run();
+      break;
     case InputReader::SimulationType::MonteCarlo:
     {
       MonteCarlo mc(inputReader);
       if (inputReader.restartFromBinary)
       {
         readBinaryRestartFile(mc, inputReader.restartFromBinaryFileName);
+        const bool disablingEquilibrationBlocks = !acceleration.empty() && acceleration.front().blockLength == 0 &&
+            !mc.systems.empty() && mc.systems.front().mbxBlockDuringEquilibration.value_or(false);
         applyInputDevices(mc.systems);
+        if (inputReader.trackMBXInductionFraction.has_value())
+          mc.inductionFraction.enabled = *inputReader.trackMBXInductionFraction;
+        if (inputReader.mbxBlockWasteRecycling.has_value())
+          mc.mbxBlockClock.wasteRecycling.enabled = *inputReader.mbxBlockWasteRecycling;
+        else if (disablingEquilibrationBlocks)
+          mc.mbxBlockClock.wasteRecycling.enabled = false;
         // the output files are opened in append mode (the header is already in the file), and
         // the interpolation grids are not stored in the restart file and must be rebuilt
         mc.createOutputFiles();
@@ -65,7 +115,7 @@ void runSimulation(InputReader& inputReader)
         applyInputDevices(mc.systems);
         // the resumed stage jumps past setup(), so the output streams must exist, and the
         // interpolation grids are not stored in the restart file and must be rebuilt
-        mc.createOutputFiles();
+        mc.createOutputFiles(true);
         mc.createInterpolationGrids();
       }
       mc.run();

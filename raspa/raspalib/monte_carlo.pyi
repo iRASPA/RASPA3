@@ -3,7 +3,7 @@ import collections.abc
 
 from raspalib.system import *
 
-class MonteCarlo():
+class MonteCarlo:
     """
     Configure and run Monte Carlo workflows in RASPA.
 
@@ -25,10 +25,8 @@ class MonteCarlo():
         systems: collections.abc.Sequence[System] = [],
         random_seed: int | None = None,
         number_of_blocks: int | None = None,
-        output_to_files: bool = False
-    ) -> None:
-        ...
-
+        output_to_files: bool = False,
+    ) -> None: ...
     @typing.overload
     def __init__(
         self,
@@ -43,7 +41,7 @@ class MonteCarlo():
         systems: collections.abc.Sequence[System] = [],
         random_seed: int | None = None,
         number_of_blocks: int | None = None,
-        output_to_files: bool = False
+        output_to_files: bool = False,
     ) -> None:
         ...
         """
@@ -86,14 +84,18 @@ class MonteCarlo():
                 cycles, run with only translation, rotation, reinsertion and
                 partial-reinsertion moves. Defaults to ``0``.
         """
+
     def setup(self) -> None:
         """Allocate and prepare simulation resources before running."""
         ...
+
     def tear_down(self) -> None:
         """Release simulation resources after completion."""
         ...
-    def pre_initialize(self, call_back_function: collections.abc.Callable[[], None] | None = None,
-        call_back_every: int = 100) -> None:
+
+    def pre_initialize(
+        self, call_back_function: collections.abc.Callable[[], None] | None = None, call_back_every: int = 100
+    ) -> None:
         """Run the pre-initialization stage.
 
         Args:
@@ -101,8 +103,10 @@ class MonteCarlo():
             call_back_every: Number of cycles between two calls of the callback.
         """
         ...
-    def equilibrate(self, call_back_function: collections.abc.Callable[[], None] | None = None,
-        call_back_every: int = 100) -> None:
+
+    def equilibrate(
+        self, call_back_function: collections.abc.Callable[[], None] | None = None, call_back_every: int = 100
+    ) -> None:
         """Run the equilibration stage.
 
         Args:
@@ -110,8 +114,10 @@ class MonteCarlo():
             call_back_every: Number of cycles between two calls of the callback.
         """
         ...
-    def initialize(self, call_back_function: collections.abc.Callable[[], None] | None = None,
-        call_back_every: int = 100) -> None:
+
+    def initialize(
+        self, call_back_function: collections.abc.Callable[[], None] | None = None, call_back_every: int = 100
+    ) -> None:
         """Run the initialization stage.
 
         Args:
@@ -119,8 +125,10 @@ class MonteCarlo():
             call_back_every: Number of cycles between two calls of the callback.
         """
         ...
-    def production(self, call_back_function: collections.abc.Callable[[], None] | None = None,
-        call_back_every: int = 100) -> None:
+
+    def production(
+        self, call_back_function: collections.abc.Callable[[], None] | None = None, call_back_every: int = 100
+    ) -> None:
         """Run the production stage.
 
         Args:
@@ -128,6 +136,7 @@ class MonteCarlo():
             call_back_every: Number of cycles between two calls of the callback.
         """
         ...
+
     def run(self) -> None:
         """Execute the full configured Monte Carlo workflow."""
         ...

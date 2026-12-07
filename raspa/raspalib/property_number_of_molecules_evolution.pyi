@@ -1,7 +1,7 @@
 import typing
 import collections.abc
 
-class PropertyNumberOfMoleculesEvolution():
+class PropertyNumberOfMoleculesEvolution:
     """
     Configure and access molecule-count evolution sampling in RASPA.
 
@@ -9,26 +9,22 @@ class PropertyNumberOfMoleculesEvolution():
     """
 
     @typing.overload
-    def __init__(self, sample_every: int = 1, write_every: int | None = None) -> None:
-        ...
-
+    def __init__(self, sample_every: int = 1, write_every: int | None = None) -> None: ...
     @typing.overload
     def __init__(
         self,
         number_of_cycles: int,
         number_of_components: int | None = None,
         sample_every: int = 1,
-        write_every: int | None = None
-    ) -> None:
-        ...
-
+        write_every: int | None = None,
+    ) -> None: ...
     @typing.overload
     def __init__(
         self,
         number_of_production_cycles: int,
         number_of_components: int | None = None,
         sample_every: int = 1,
-        write_every: int | None = None
+        write_every: int | None = None,
     ) -> None:
         ...
         """
@@ -53,11 +49,8 @@ class PropertyNumberOfMoleculesEvolution():
     def sample_every(self) -> int: ...
     @property
     def write_every(self) -> int | None: ...
-
     @property
     def result(self) -> collections.abc.Sequence[collections.abc.Sequence[int]]:
         """Return sampled molecule counts, ``result[component][sample]``: one sequence per
         component, of its number of molecules at each sample."""
         ...
-
-

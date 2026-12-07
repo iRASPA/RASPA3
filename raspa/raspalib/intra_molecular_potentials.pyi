@@ -10,6 +10,7 @@ from raspalib.vdw_parameters import *
 
 class BondType(enum.IntEnum):
     """The forms of a bond."""
+
     NONE: int = 0
     FIXED: int = 1
     HARMONIC: int = 2
@@ -23,8 +24,7 @@ class BondType(enum.IntEnum):
     CFF_QUARTIC: int = 10
     MM3: int = 11
 
-
-class BondPotential():
+class BondPotential:
     """A bond between 2 atoms of a molecule.
 
     The types and their parameters:
@@ -42,8 +42,12 @@ class BondPotential():
       MM3: p_0/k_B [mdyne/Å molecule], p_1 [Å]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: BondType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: BondType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`BondPotential`.
 
@@ -69,9 +73,9 @@ class BondPotential():
         """The form of the potential."""
         ...
 
-
 class UreyBradleyType(enum.IntEnum):
     """The forms of a Urey-Bradley term."""
+
     FIXED: int = 0
     HARMONIC: int = 1
     CORE_SHELL_SPRING: int = 2
@@ -84,8 +88,7 @@ class UreyBradleyType(enum.IntEnum):
     CFF_QUARTIC: int = 9
     MM3: int = 10
 
-
-class UreyBradleyPotential():
+class UreyBradleyPotential:
     """A Urey-Bradley term between 2 atoms of a molecule.
 
     The types and their parameters:
@@ -102,8 +105,12 @@ class UreyBradleyPotential():
       MM3: p_0/k_B [mdyne/Å molecule], p_1 [Å]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: UreyBradleyType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: UreyBradleyType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`UreyBradleyPotential`.
 
@@ -129,9 +136,9 @@ class UreyBradleyPotential():
         """The form of the potential."""
         ...
 
-
 class BendType(enum.IntEnum):
     """The forms of a bend."""
+
     RIGID: int = 0
     FIXED: int = 1
     HARMONIC: int = 2
@@ -143,8 +150,7 @@ class BendType(enum.IntEnum):
     TAFIPOLSKY: int = 8
     MM3: int = 9
 
-
-class BendPotential():
+class BendPotential:
     """A bend between 3 atoms of a molecule.
 
     The types and their parameters:
@@ -160,8 +166,12 @@ class BendPotential():
       MM3: p_0/k_B [mdyne A/rad^2], p_1 [degrees]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: BendType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: BendType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`BendPotential`.
 
@@ -187,9 +197,9 @@ class BendPotential():
         """The form of the potential."""
         ...
 
-
 class InversionBendType(enum.IntEnum):
     """The forms of a inversion bend."""
+
     HARMONIC: int = 0
     HARMONIC_COSINE: int = 1
     PLANAR: int = 2
@@ -198,8 +208,7 @@ class InversionBendType(enum.IntEnum):
     PLANAR2: int = 5
     MM3: int = 6
 
-
-class InversionBendPotential():
+class InversionBendPotential:
     """A inversion bend between 4 atoms of a molecule.
 
     The types and their parameters:
@@ -212,8 +221,12 @@ class InversionBendPotential():
       MM3: p_0/k_B [mdyne A/rad^2], p_1 [degrees]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: InversionBendType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: InversionBendType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`InversionBendPotential`.
 
@@ -239,9 +252,9 @@ class InversionBendPotential():
         """The form of the potential."""
         ...
 
-
 class TorsionType(enum.IntEnum):
     """The forms of a torsion."""
+
     FIXED: int = 0
     HARMONIC: int = 1
     HARMONIC_COSINE: int = 2
@@ -260,8 +273,7 @@ class TorsionType(enum.IntEnum):
     CVFF_BLOCKED: int = 15
     POLYNOMIAL: int = 16
 
-
-class TorsionPotential():
+class TorsionPotential:
     """A torsion between 4 atoms of a molecule.
 
     The types and their parameters:
@@ -284,8 +296,12 @@ class TorsionPotential():
       POLYNOMIAL: p_0/k_B [K], p_1/k_B [K], p_2/k_B [K], p_3/k_B [K], p_4/k_B [K], p_5/k_B [K]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: TorsionType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: TorsionType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`TorsionPotential`.
 
@@ -311,14 +327,13 @@ class TorsionPotential():
         """The form of the potential."""
         ...
 
-
 class BondBondType(enum.IntEnum):
     """The forms of a bond-bond cross term."""
+
     CVFF: int = 0
     CFF: int = 1
 
-
-class BondBondPotential():
+class BondBondPotential:
     """A bond-bond cross term between 3 atoms of a molecule.
 
     The types and their parameters:
@@ -326,8 +341,12 @@ class BondBondPotential():
       CFF: p_0/k_B [K/Å^2], p_1 [Å], p_2 [Å]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: BondBondType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: BondBondType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`BondBondPotential`.
 
@@ -353,9 +372,9 @@ class BondBondPotential():
         """The form of the potential."""
         ...
 
-
 class BondBendType(enum.IntEnum):
     """The forms of a bond-bend cross term."""
+
     CVFF: int = 0
     CFF: int = 1
     MM3: int = 2
@@ -364,8 +383,7 @@ class BondBendType(enum.IntEnum):
     SCREENED_VESSAL: int = 5
     TRUNCATED_VESSAL: int = 6
 
-
-class BondBendPotential():
+class BondBendPotential:
     """A bond-bend cross term between 3 atoms of a molecule.
 
     The types and their parameters:
@@ -378,8 +396,12 @@ class BondBendPotential():
       TRUNCATED_VESSAL: p_0/k_B [K/rad^(4+p_2)], p_1 [degrees], p_2 [-], p_3 [A]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: BondBendType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: BondBendType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`BondBendPotential`.
 
@@ -405,21 +427,24 @@ class BondBendPotential():
         """The form of the potential."""
         ...
 
-
 class BondTorsionType(enum.IntEnum):
     """The forms of a bond-torsion cross term."""
+
     MM3: int = 0
 
-
-class BondTorsionPotential():
+class BondTorsionPotential:
     """A bond-torsion cross term between 4 atoms of a molecule.
 
     The types and their parameters:
       MM3: p_0 [kcal/A mole], p_1 [kcal/A mole], p_2 [kcal/A mole], p_3/k_B [A]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: BondTorsionType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: BondTorsionType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`BondTorsionPotential`.
 
@@ -445,15 +470,14 @@ class BondTorsionPotential():
         """The form of the potential."""
         ...
 
-
 class BendBendType(enum.IntEnum):
     """The forms of a bend-bend cross term."""
+
     CVFF: int = 0
     CFF: int = 1
     MM3: int = 2
 
-
-class BendBendPotential():
+class BendBendPotential:
     """A bend-bend cross term between 4 atoms of a molecule.
 
     The types and their parameters:
@@ -462,8 +486,12 @@ class BendBendPotential():
       MM3: p_0 [mdyne A/rad^2], p_1 [degrees], p_2 [degrees]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: BendBendType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: BendBendType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`BendBendPotential`.
 
@@ -489,9 +517,9 @@ class BendBendPotential():
         """The form of the potential."""
         ...
 
-
 class BendTorsionType(enum.IntEnum):
     """The forms of a bend-torsion cross term."""
+
     SMOOTHED: int = 0
     SMOOTHED_THREE_COSINE: int = 1
     NICHOLAS: int = 2
@@ -501,8 +529,7 @@ class BendTorsionType(enum.IntEnum):
     SMOOTHED_CFF3: int = 6
     CVFF: int = 7
 
-
-class BendTorsionPotential():
+class BendTorsionPotential:
     """A bend-torsion cross term between 4 atoms of a molecule.
 
     The types and their parameters:
@@ -516,8 +543,12 @@ class BendTorsionPotential():
       CVFF: p_0/k_B [K/rad^3], p_1 [degrees], p_2 [degrees]
     """
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], type: BendTorsionType,
-                 parameters: collections.abc.Sequence[float] = []) -> None:
+    def __init__(
+        self,
+        identifiers: collections.abc.Sequence[int],
+        type: BendTorsionType,
+        parameters: collections.abc.Sequence[float] = [],
+    ) -> None:
         """
         Initialize a :class:`BendTorsionPotential`.
 
@@ -543,34 +574,29 @@ class BendTorsionPotential():
         """The form of the potential."""
         ...
 
-
-class VanDerWaalsPotential():
+class VanDerWaalsPotential:
     """A pair of atoms inside a molecule whose Van der Waals interaction is given."""
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], parameters: VDWParameters,
-                 scaling: float = 1.0) -> None:
-        ...
-
+    def __init__(
+        self, identifiers: collections.abc.Sequence[int], parameters: VDWParameters, scaling: float = 1.0
+    ) -> None: ...
     @property
     def identifiers(self) -> collections.abc.Sequence[int]: ...
     @property
     def scaling(self) -> float: ...
 
-
-class CoulombPotential():
+class CoulombPotential:
     """A pair of atoms inside a molecule whose Coulomb interaction is given."""
 
-    def __init__(self, identifiers: collections.abc.Sequence[int], charge_a: float, charge_b: float,
-                 scaling: float = 1.0) -> None:
-        ...
-
+    def __init__(
+        self, identifiers: collections.abc.Sequence[int], charge_a: float, charge_b: float, scaling: float = 1.0
+    ) -> None: ...
     @property
     def identifiers(self) -> collections.abc.Sequence[int]: ...
     @property
     def scaling(self) -> float: ...
 
-
-class CMAPMap():
+class CMAPMap:
     """
     An energy map over two consecutive backbone dihedral angles, the CMAP
     correction of protein force fields.
@@ -593,8 +619,7 @@ class CMAPMap():
     @property
     def resolution(self) -> int: ...
 
-
-class CMAPPotential():
+class CMAPPotential:
     """A CMAP term of five atoms A, B, C, D, E with one of the maps."""
 
     def __init__(self, identifiers: collections.abc.Sequence[int], map_index: int) -> None:
@@ -612,8 +637,7 @@ class CMAPPotential():
     @property
     def map_index(self) -> int: ...
 
-
-class ChiralCenter():
+class ChiralCenter:
     """
     A chiral center of a component: an atom with three of its bonded neighbors.
 
@@ -623,6 +647,7 @@ class ChiralCenter():
 
     class Chirality(enum.IntEnum):
         """The handedness of a chiral center."""
+
         S: int = 0
         R: int = 1
 
@@ -632,12 +657,11 @@ class ChiralCenter():
         ...
 
     @property
-    def chirality(self) -> 'ChiralCenter.Chirality':
+    def chirality(self) -> "ChiralCenter.Chirality":
         """The handedness the atoms have in the positions of the component."""
         ...
 
-
-class IntraMolecularPotentials():
+class IntraMolecularPotentials:
     """
     Store intra-molecular potential definitions for a component in RASPA.
 

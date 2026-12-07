@@ -127,6 +127,20 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   double logCorrectionFactorEwald =
       -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
                       polarizationDifference.potentialEnergy());
+  RunningEnergy targetDifference;
+  std::array<double, 7> terms{};
+  if (system.usesMBX())
+  {
+    const RunningEnergy proposalDifference = growData->energies;
+    targetDifference = timed(system, component, move, Move::Timing::MBX,
+        [&]
+        {
+          return system.mbxTrialDifference(selectedComponent, std::nullopt, newMolecule, proposalDifference,
+                                           system.writeEnergyLog ? &terms : nullptr);
+        });
+    logCorrectionFactorEwald =
+        -system.beta * (targetDifference.potentialEnergy() - proposalDifference.potentialEnergy());
+  }
 
   // Compute the acceptance probability pre-factor
   double fugacity = component.molFraction * component.fugacityCoefficient.value_or(1.0) * system.pressure;
@@ -145,13 +159,15 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   std::size_t oldN = system.numberOfIntegerMoleculesPerComponent[selectedComponent];
 
   // Check if TMMC is enabled and macrostate limit is not exceeded
-  if (system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
+  if (!system.tmmc.joint && system.tmmcTracks(selectedComponent) && system.tmmc.rejectOutOfBound && oldN >= system.tmmc.maxMacrostate)
   {
     return {std::nullopt, double3(0.0, 1.0 - Pacc, Pacc)};
   }
 
   const std::size_t newN = oldN == std::numeric_limits<std::size_t>::max() ? oldN : oldN + 1;
-  double biasTransitionMatrix = system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
+  double biasTransitionMatrix = system.tmmc.joint
+          ? system.tmmc.exchangeBias(system.numberOfIntegerMoleculesPerComponent, selectedComponent, newN > oldN)
+          : system.tmmcIntegerSwapBiasFactor(selectedComponent, newN, oldN);
 
   // Apply acceptance/rejection criterion
   if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))
@@ -173,7 +189,16 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
 
     system.insertMoleculePolarization(selectedComponent, growData->molecule, growData->atoms, new_electric_field);
 
-    return {growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference,
+    if (system.writeEnergyLog)
+    {
+      const RunningEnergy difference = system.usesMBX() ? targetDifference : growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
+      system.writeAcceptedEnergyLog("insertion_cbmc", selectedComponent, system.runningEnergies + difference,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    difference.potentialEnergy(), Pacc);
+    }
+    return {system.usesMBX()
+                ? targetDifference
+                : growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference,
             double3(0.0, 1.0 - Pacc, Pacc)};
   };
 

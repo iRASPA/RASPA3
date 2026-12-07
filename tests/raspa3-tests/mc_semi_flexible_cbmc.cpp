@@ -6,6 +6,7 @@
 import std;
 
 import double3;
+import finite_double;
 import atom;
 import molecule;
 import forcefield;
@@ -501,6 +502,20 @@ TEST(MC_SEMI_FLEXIBLE_CBMC, basic_example_biphenyl_nvt_partial_reinsertion_recoi
   System system =
       System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 298.0, 1e4, 1.0, {}, {biphenyl}, {}, {4}, 5);
 
+  // Both terminal bond coordinates coincide in the topology. Every stored ideal-gas seed must
+  // describe a physical conformation before the partially regrown chains can draw from it.
+  const Component& component = system.components[0];
+  ASSERT_FALSE(component.conformationReservoir.empty());
+  for (const auto& conformation : component.conformationReservoir)
+  {
+    ASSERT_EQ(conformation.size(), 16uz);
+    ASSERT_GT((conformation[0].position - conformation[1].position).length(), 0.0);
+    ASSERT_GT((conformation[14].position - conformation[15].position).length(), 0.0);
+    const RunningEnergy energy = component.intraMolecularPotentials.computeInternalEnergies(
+        system.forceField, system.simulationBox, conformation);
+    ASSERT_TRUE(isFiniteDouble(energy.potentialEnergy()));
+  }
+
   MonteCarlo mc = makeShortMonteCarlo({system});
   mc.run();
 
@@ -846,133 +861,73 @@ void expectGroupStatesAligned(const System& system)
     atomIndex += molecule.numberOfAtoms;
   }
 }
+
+void checkPentaneExchangeDynamics(MolecularDynamicsEnsemble ensemble)
+{
+  const ForceField forceField = makeAlkaneForceField();
+  MCMoveProbabilities probabilities;
+  probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
+  Component pentane = makeSemiFlexiblePentane(forceField, 0, probabilities);
+  // Isolated 300 K Widom growth originally gave W0 = 0.0202. With the grown starting conformation,
+  // four 10,000-insertion runs (seeds 11, 37, 83, 109) gave 0.02025 +/- 0.00012 (standard error).
+  pentane.idealGasRosenbluthWeight = 0.0202;
+
+  System system =
+      System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e6, 1.0, {}, {pentane}, {}, {16}, 5);
+  system.timeStep = 5e-5;
+  system.molecularDynamicsEnsemble = ensemble;
+  system.thermostat = Thermostat(300.0, system.timeStep, system.translationalDegreesOfFreedom,
+                                 system.rotationalDegreesOfFreedom, 3, 3, 0.15);
+  if (ensemble == MolecularDynamicsEnsemble::MuPT)
+  {
+    system.thermobarostat =
+        Thermobarostat(ensemble, CellMinimizationType::Isotropic, MonoclinicAngleType::Beta, 300.0,
+                       system.pressure, system.timeStep, system.translationalDegreesOfFreedom);
+  }
+
+  // MD attempts one exchange every three cycles. One hundred production proposals exercise both directions.
+  MolecularDynamics md = MolecularDynamics({300, 0, 5, 5, 1000, 10000, 5000, 5000}, {std::move(system)}, 42uz, 5, false);
+  md.setup();
+  md.preInitialize();
+  md.initialize();
+  const System& sampled = md.systems.front();
+  const auto verifyGeometry = [&sampled]()
+  {
+    expectGroupStatesAligned(sampled);
+    expectRigidCoreGeometryPreserved(sampled);
+    EXPECT_TRUE(std::isfinite(sampled.runningEnergies.conservedEnergy()));
+    EXPECT_GT(sampled.simulationBox.volume, 0.0);
+  };
+  md.equilibrate(verifyGeometry, 1);
+
+  std::size_t minPopulation = std::numeric_limits<std::size_t>::max();
+  std::size_t maxPopulation{};
+  md.production([&]()
+  {
+    verifyGeometry();
+    const std::size_t population = sampled.moleculeData.size();
+    minPopulation = std::min(minPopulation, population);
+    maxPopulation = std::max(maxPopulation, population);
+  }, 1);
+
+  const auto& swaps =
+      std::get<MoveStatistics<double3>>(sampled.components[0].mc_moves_statistics[Move::Types::SwapCBMC]);
+  EXPECT_GT(swaps.totalAccepted.x, 0.0);
+  EXPECT_GT(swaps.totalAccepted.y, 0.0);
+  EXPECT_GT(maxPopulation, minPopulation);
+}
 }  // namespace
 
-// Grand-canonical MD (MuVT): the particle-exchange step inserts and deletes whole molecules; for
-// semi-flexible components the per-group rigid-body states (GroupState) are spliced in and out of
-// System::groupData so that the rigid-body integration stays aligned with the molecule layout. The
-// alignment is verified every cycle through the stage callbacks while exchanges are happening.
+// Verify group-state splicing and rigid-core geometry during both insertion and deletion.
 TEST(MC_SEMI_FLEXIBLE_CBMC, pentane_muvt_geometry_molecular_dynamics)
 {
-  const ForceField forceField = makeAlkaneForceField();
-
-  MCMoveProbabilities probabilities;
-  probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
-  Component pentane = makeSemiFlexiblePentane(forceField, 0, probabilities);
-  // At fugacity 1e6 Pa the equilibrium occupation of this box is essentially zero molecules
-  // (beta*f*V*<W> << 1): the box empties during initialization and insertions are then accepted at
-  // only ~0.1%, so the acceptance assertions below hinge on seed luck. Boost the fugacity
-  // coefficient so that beta*f*V*<W> ~ N at N~16: the molecule count then fluctuates around its
-  // initial value with both insertions and deletions accepted at O(10%).
-  pentane.fugacityCoefficient = 300.0;
-  // The fugacity above is tuned for the weight one: given, so that the driver does not compute the ideal-gas
-  // Rosenbluth weight of the chain and divide the fugacity by it (the box then fills and no deletion is accepted).
-  pentane.idealGasRosenbluthWeight = 1.0;
-
-  System system =
-      System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e6, 1.0, {}, {pentane}, {}, {16}, 5);
-  system.timeStep = 5e-5;
-  system.molecularDynamicsEnsemble = MolecularDynamicsEnsemble::MuVT;
-  system.thermostat = Thermostat(300.0, system.timeStep, system.translationalDegreesOfFreedom,
-                                 system.rotationalDegreesOfFreedom, 3, 3, 0.15);
-
-  // More production cycles than the other MD tests: particle exchange is only attempted every third
-  // cycle and the acceptance assertions below need accepted exchanges in both directions within the
-  // MD stages regardless of the RNG stream (~40 attempts per direction at O(10%) acceptance).
-  MolecularDynamics md =
-      MolecularDynamics({240, 0, 5, 5, 1000, 10000, 5000, 5000}, {std::move(system)}, 42uz, 5, false);
-
-  const auto verifyGroupStates = [&md]()
-  {
-    for (System& s : md.systems)
-    {
-      expectGroupStatesAligned(s);
-      expectRigidCoreGeometryPreserved(s);
-      EXPECT_TRUE(std::isfinite(s.runningEnergies.conservedEnergy()));
-    }
-  };
-
-  md.setup();
-  md.preInitialize();
-  md.initialize();
-  md.equilibrate(verifyGroupStates, 1);
-  md.production(verifyGroupStates, 1);
-
-  for (System& s : md.systems)
-  {
-    // both an insertion and a deletion must have been accepted, otherwise the group-state splicing
-    // was not exercised
-    const auto& swapStatistics =
-        std::get<MoveStatistics<double3>>(s.components[0].mc_moves_statistics[Move::Types::SwapCBMC]);
-    const double3 acceptedCounts = swapStatistics.accepted + swapStatistics.totalAccepted;
-    EXPECT_GT(acceptedCounts.x, 0.0);
-    EXPECT_GT(acceptedCounts.y, 0.0);
-
-    expectGroupStatesAligned(s);
-    expectRigidCoreGeometryPreserved(s);
-    EXPECT_TRUE(std::isfinite(s.runningEnergies.conservedEnergy()));
-  }
+  checkPentaneExchangeDynamics(MolecularDynamicsEnsemble::MuVT);
 }
 
-// Grand-canonical MD at constant pressure (MuPT): particle exchange (group-state splicing) combined
-// with the barostat propagation of the rigid-group centers of mass and the flexible atoms.
+// Also couple the cell to the rigid-group centers of mass and the flexible atoms.
 TEST(MC_SEMI_FLEXIBLE_CBMC, pentane_mupt_geometry_molecular_dynamics)
 {
-  const ForceField forceField = makeAlkaneForceField();
-
-  MCMoveProbabilities probabilities;
-  probabilities.setProbability(Move::Types::SwapCBMC, 1.0);
-  Component pentane = makeSemiFlexiblePentane(forceField, 0, probabilities);
-  // See the MuVT test above: balance the exchange so that both insertions and deletions are
-  // accepted at O(10%) instead of the box emptying out during initialization. The barostat still
-  // operates on the unmodified system pressure.
-  pentane.fugacityCoefficient = 300.0;
-  // tuned for the weight one, as above
-  pentane.idealGasRosenbluthWeight = 1.0;
-
-  System system =
-      System(forceField, SimulationBox(30.0, 30.0, 30.0), false, 300.0, 1e6, 1.0, {}, {pentane}, {}, {16}, 5);
-  system.timeStep = 5e-5;
-  system.molecularDynamicsEnsemble = MolecularDynamicsEnsemble::MuPT;
-  system.thermostat = Thermostat(300.0, system.timeStep, system.translationalDegreesOfFreedom,
-                                 system.rotationalDegreesOfFreedom, 3, 3, 0.15);
-  system.thermobarostat =
-      Thermobarostat(MolecularDynamicsEnsemble::MuPT, CellMinimizationType::Isotropic, MonoclinicAngleType::Beta, 300.0,
-                     system.pressure, system.timeStep, system.translationalDegreesOfFreedom);
-
-  // Enough exchange attempts (~40 per direction at O(10%) acceptance) to make the acceptance
-  // assertion below independent of the RNG stream.
-  MolecularDynamics md =
-      MolecularDynamics({240, 0, 5, 5, 1000, 10000, 5000, 5000}, {std::move(system)}, 42uz, 5, false);
-
-  const auto verifyGroupStates = [&md]()
-  {
-    for (System& s : md.systems)
-    {
-      expectGroupStatesAligned(s);
-      expectRigidCoreGeometryPreserved(s);
-      EXPECT_TRUE(std::isfinite(s.runningEnergies.conservedEnergy()));
-    }
-  };
-
-  md.setup();
-  md.preInitialize();
-  md.initialize();
-  md.equilibrate(verifyGroupStates, 1);
-  md.production(verifyGroupStates, 1);
-
-  for (System& s : md.systems)
-  {
-    const auto& swapStatistics =
-        std::get<MoveStatistics<double3>>(s.components[0].mc_moves_statistics[Move::Types::SwapCBMC]);
-    const double3 acceptedCounts = swapStatistics.accepted + swapStatistics.totalAccepted;
-    EXPECT_GT(acceptedCounts.x + acceptedCounts.y, 0.0);
-
-    expectGroupStatesAligned(s);
-    expectRigidCoreGeometryPreserved(s);
-    EXPECT_TRUE(std::isfinite(s.runningEnergies.conservedEnergy()));
-    EXPECT_GT(s.simulationBox.volume, 0.0);
-  }
+  checkPentaneExchangeDynamics(MolecularDynamicsEnsemble::MuPT);
 }
 
 // Under a symmetric logarithmic cell strain the rigid-group centers of mass follow the cell while

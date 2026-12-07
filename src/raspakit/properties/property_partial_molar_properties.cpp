@@ -263,6 +263,12 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
 Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyPartialMolarProperties &p)
 {
   archive >> static_cast<BlockAverage<PartialMolarPropertiesTerms> &>(p);
+  if (archive.preOfficialMerge)
+  {
+    // Written as the base BlockAverage only. The enclosing System restores the ensemble.
+    p.variableVolume = false;
+    return archive;
+  }
   archive >> p.variableVolume;
 
 #if DEBUG_ARCHIVE

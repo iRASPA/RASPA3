@@ -49,6 +49,7 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/run.cmake.in ${CMAKE_CURRENT_SOURCE_D
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/run.cmake.in ${CMAKE_CURRENT_SOURCE_DIR}/advanced/5_ti_fixed_lambda_nacl_in_water/run)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/run.cmake.in ${CMAKE_CURRENT_SOURCE_DIR}/advanced/6_reweighted_histogram_methane_in_mfi/run)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/run.cmake.in ${CMAKE_CURRENT_SOURCE_DIR}/advanced/7_reweighted_histogram_vle_methane/run)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/run.cmake.in ${CMAKE_CURRENT_SOURCE_DIR}/advanced/8_mbx_co2_in_mfi/run)
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/run.cmake.in ${CMAKE_CURRENT_SOURCE_DIR}/parallel/1_parallel_tempering_methane_in_box/run)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/run.cmake.in ${CMAKE_CURRENT_SOURCE_DIR}/parallel/2_hyper_parallel_tempering_methane_in_mfi/run)
@@ -173,3 +174,16 @@ install(DIRECTORY polymers DESTINATION share/raspa3/examples
         COMPONENT examples
         PATTERN "run" 
         PERMISSIONS  OWNER_EXECUTE OWNER_WRITE OWNER_READ GROUP_EXECUTE GROUP_READ WORLD_EXECUTE WORLD_READ)
+
+install(DIRECTORY raspa3_mbx DESTINATION share/raspa3/examples
+        COMPONENT examples
+        USE_SOURCE_PERMISSIONS
+        PATTERN "output" EXCLUDE
+        PATTERN "bias_factors" EXCLUDE
+        PATTERN "restart_data.bin*" EXCLUDE
+        PATTERN "__pycache__" EXCLUDE)
+
+configure_file(run.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/2d_nvt_w_run" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/2d_nvt_w_run"
+        DESTINATION share/raspa3/examples/advanced/2d_nvt_w_calf20
+        RENAME run COMPONENT examples)

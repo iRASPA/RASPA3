@@ -1,0 +1,62 @@
+{
+  "version": 2,
+  "configurePresets": [
+    {
+      "name": "mbx-common",
+      "hidden": true,
+      "inherits": "raspa-mbx"
+    },
+    {
+      "name": "mbx-local",
+      "displayName": "RASPA3-MBX validation build",
+      "description": "Portable release build with the focused MBX tests enabled",
+      "inherits": "mbx-common",
+      "binaryDir": "${sourceDir}/build-mbx",
+      "cacheVariables": {
+        "BUILD_CLI": true,
+        "BUILD_TESTING": true,
+        "BUILD_TESTING_MBX": true
+      }
+    },
+    {
+      "name": "mbx-release-avx2",
+      "displayName": "RASPA3-MBX workstation release (AVX2)",
+      "description": "Optimized for the current core-avx2 workstation; do not use on an unknown CPU",
+      "inherits": "mbx-common",
+      "binaryDir": "${sourceDir}/build-mbx-release-avx2",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELEASE": "-I$env{CONDA_PREFIX}/include -D_LIBCPP_DISABLE_AVAILABILITY -DNDEBUG -stdlib=libstdc++ -fexperimental-library -Xclang -fopenmp -g -O3 -march=core-avx2 -mfma -fomit-frame-pointer -ffast-math"
+      }
+    },
+    {
+      "name": "mbx-server",
+      "displayName": "RASPA3-MBX portable server release",
+      "description": "Portable x86-64 release build without workstation-specific CPU instructions",
+      "inherits": "mbx-common",
+      "binaryDir": "${sourceDir}/build-mbx-server"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "mbx-local",
+      "configurePreset": "mbx-local"
+    },
+    {
+      "name": "mbx-release-avx2",
+      "configurePreset": "mbx-release-avx2"
+    },
+    {
+      "name": "mbx-server",
+      "configurePreset": "mbx-server"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "mbx-local",
+      "configurePreset": "mbx-local",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

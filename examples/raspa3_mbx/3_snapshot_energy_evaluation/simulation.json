@@ -1,0 +1,28 @@
+{
+  "SimulationType": "EnergyEvaluation",
+  "ForceField": ".",
+  "Systems": [
+    {
+      "Type": "Framework",
+      "Name": "MFI_SI",
+      "NumberOfUnitCells": [
+        2,
+        2,
+        2
+      ],
+      "ExternalTemperature": 298.0,
+      "ChargeMethod": "Ewald",
+      "RestartFileName": "co2_snapshot.json",
+      "UseMBX": true,
+      "MBXSettingsFile": "mbx.json",
+      "PrintEnergyTerms": false
+    }
+  ],
+  "Components": [
+    {
+      "Name": "co2",
+      "MoleculeDefinition": ".",
+      "CreateNumberOfMolecules": 0
+    }
+  ]
+}

@@ -208,6 +208,27 @@ std::string PropertyWidom::writeAveragesChemicalPotentialStatistics(double beta,
   return stream.str();
 }
 
+std::string PropertyWidom::writeAveragesZeroLoadingHeatOfAdsorptionStatistics(double beta) const
+{
+  std::ostringstream stream;
+  const auto [average, error] = zeroLoadingHeatOfAdsorptionResult(beta);
+
+  std::print(stream, "    Zero-loading heat of adsorption from Widom insertion:\n");
+  std::print(stream, "    ---------------------------------------------------------------------------\n");
+  for (std::size_t blockIndex = 0; blockIndex < numberOfBlocks; ++blockIndex)
+  {
+    const double blockAverage = averagedZeroLoadingHeatOfAdsorption(blockIndex, beta);
+    std::print(stream, "        Block[ {:2d}] {: .6e} [K]  {: .6e} [kJ/mol]\n", blockIndex,
+               Units::EnergyToKelvin * blockAverage, Units::EnergyToKJPerMol * blockAverage);
+  }
+  std::print(stream, "    ---------------------------------------------------------------------------\n");
+  std::print(stream, "    Average Qst^0:                   {: .6e} +/- {: .6e} [K]\n",
+             Units::EnergyToKelvin * average, Units::EnergyToKelvin * error);
+  std::print(stream, "    Average Qst^0:                   {: .6e} +/- {: .6e} [kJ/mol]\n\n\n",
+             Units::EnergyToKJPerMol * average, Units::EnergyToKJPerMol * error);
+  return stream.str();
+}
+
 nlohmann::json PropertyWidom::jsonAveragesRosenbluthWeightStatistics(double temperature, double volume,
                                                                      std::optional<double> frameworkMass,
                                                                      std::optional<int3> number_of_unit_cells) const
@@ -330,6 +351,7 @@ Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const Proper
   archive << w.rosenbluthWeight;
   archive << w.chemicalPotentialTerms;
   archive << w.volumeRosenbluthWeight;
+  archive << w.zeroLoadingHeatTerms;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -349,10 +371,12 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyWido
                                          location.line(), location.file_name()));
   }
 
+  if (versionNumber == 2 && !archive.systemLayoutKnown && !archive.preOfficialMerge)
+    throw std::runtime_error("Ambiguous PropertyWidom v2 checkpoint: the containing System version is required");
   archive >> w.numberOfBlocks;
   archive >> w.rosenbluthWeight;
   archive >> w.chemicalPotentialTerms;
-  if (versionNumber >= 2)
+  if (versionNumber >= 2 && !archive.preOfficialMerge)
   {
     archive >> w.volumeRosenbluthWeight;
   }
@@ -360,6 +384,10 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyWido
   {
     w.volumeRosenbluthWeight = BlockAverage<double>(w.numberOfBlocks);
   }
+  if (versionNumber >= 3 || (versionNumber == 2 && archive.preOfficialMerge))
+    archive >> w.zeroLoadingHeatTerms;
+  else
+    w.zeroLoadingHeatTerms = BlockAverage<WidomData>(w.numberOfBlocks);
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

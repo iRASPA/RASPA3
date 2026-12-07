@@ -222,7 +222,7 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PropertyRadi
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > rdf.versionNumber)
+  if (versionNumber > rdf.versionNumber && !(archive.preOfficialMerge && versionNumber == 3))
   {
     const std::source_location &location = std::source_location::current();
     throw std::runtime_error(

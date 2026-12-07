@@ -9,9 +9,31 @@ import finite_value;
 import archive;
 import double3;
 
+std::size_t TransitionMatrix::collectionRow(const std::vector<std::size_t>& counts, std::size_t component) const
+{
+  return joint ? joint->collectionRow(counts) : counts[component];
+}
+
+void TransitionMatrix::recordMove(double3 weights, std::size_t oldRow, std::size_t component)
+{
+  if (joint)
+    joint->updateMatrix(weights, oldRow, component);
+  else
+    updateMatrix(weights, oldRow);
+}
+
+double TransitionMatrix::exchangeBias(const std::vector<std::size_t>& counts, std::size_t component, bool insert)
+{
+  if (!doTMMC) return 1.0;
+  if (joint) return joint->biasFactor(counts, component, insert);
+  const std::size_t oldN = counts[component];
+  if (insert ? oldN == std::numeric_limits<std::size_t>::max() : oldN == 0) return 0.0;
+  return biasFactor(insert ? oldN + 1 : oldN - 1, oldN);
+}
+
 void TransitionMatrix::initialize()
 {
-  if (!doTMMC) return;
+  if (!doTMMC || joint) return;
 
   if (maxMacrostate < minMacrostate)
   {
@@ -51,7 +73,7 @@ void TransitionMatrix::updateMatrix(double3 Pacc, std::size_t oldN)
 
 void TransitionMatrix::updateMatrix(double3 Pacc, std::size_t oldN, std::size_t oldLambdaBin)
 {
-  if (!doTMMC) return;
+  if (!doTMMC || joint) return;
 
   if (Pacc.x == 0.0 && Pacc.y == 0.0 && Pacc.z == 0.0) return;
 
@@ -85,7 +107,7 @@ void TransitionMatrix::updateMatrix(double3 Pacc, std::size_t oldN, std::size_t 
 
 void TransitionMatrix::updateHistogram(std::size_t N, std::size_t lambdaBin)
 {
-  if (!doTMMC) return;
+  if (!doTMMC || joint) return;
 
   const std::size_t index = chainIndex(N, lambdaBin);
   if (index >= histogram.size()) return;
@@ -199,7 +221,7 @@ void TransitionMatrix::adjustBias()
 // gives every macrostate comparable statistics, which is what the ln Pi increments need.
 void TransitionMatrix::switchToTMBias()
 {
-  if (!doTMMC) return;
+  if (!doTMMC || joint) return;
 
   // Without a transition-matrix bias to take over, Wang-Landau is frozen rather than retired: its bias keeps
   // flattening the walk, but its un-annealed running penalty no longer changes the sampled distribution through
@@ -321,7 +343,7 @@ void TransitionMatrix::recomputeLnPiAndBias()
 // overestimates would dominate the ln Pi readout no matter how long production runs.
 void TransitionMatrix::clearStatisticsKeepBias()
 {
-  if (!doTMMC) return;
+  if (!doTMMC || joint) return;
 
   numberOfSteps = 0;
   numberOfUpdates = 0;
@@ -337,7 +359,7 @@ void TransitionMatrix::clearStatisticsKeepBias()
 // Clear Collection matrix stats (used after initialization cycles)
 void TransitionMatrix::clearCMatrix()
 {
-  if (!doTMMC || !rezeroAfterInitialization) return;
+  if (!doTMMC || joint || !rezeroAfterInitialization) return;
 
   numberOfSteps = 0;
   numberOfUpdates = 0;
@@ -445,6 +467,11 @@ std::optional<std::pair<double, double>> TransitionMatrix::reweightedMoleculeCou
 
 void TransitionMatrix::writeStatistics()
 {
+  if (joint)
+  {
+    joint->writeStatistics(statisticsFileName);
+    return;
+  }
   // the supported runs of the chain: states joined by supported links share a number, counted from the lowest
   // visited state; -1 outside the visited range. Differences of ln Pi mean something only inside one run.
   std::vector<std::int64_t> segment(cmatrix.size(), -1);
@@ -573,6 +600,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const Transi
   archive << m.statisticsFileName;
   archive << m.numberOfLambdaBins;
   archive << m.currentLambdaBin;
+  archive << m.joint;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -611,17 +639,28 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, TransitionMa
   archive >> m.rejectOutOfBound;
   archive >> m.rezeroAfterInitialization;
 
-  archive >> m.wangLandauHistogram;
-  archive >> m.wangLandauFactor;
-  archive >> m.wangLandauFactorFloor;
-  archive >> m.wangLandauFlatness;
-  archive >> m.wangLandauCheckEvery;
-  archive >> m.wangLandauVisits;
-  archive >> m.useWangLandau;
+  m.joint.reset();
+  if (versionNumber == 2)
+  {
+    // The local multidimensional archive predates the scalar Wang-Landau and lambda-chain fields.
+    archive >> m.statisticsFileName;
+    archive >> m.joint;
+  }
+  else
+  {
+    archive >> m.wangLandauHistogram;
+    archive >> m.wangLandauFactor;
+    archive >> m.wangLandauFactorFloor;
+    archive >> m.wangLandauFlatness;
+    archive >> m.wangLandauCheckEvery;
+    archive >> m.wangLandauVisits;
+    archive >> m.useWangLandau;
 
-  archive >> m.statisticsFileName;
-  archive >> m.numberOfLambdaBins;
-  archive >> m.currentLambdaBin;
+    archive >> m.statisticsFileName;
+    archive >> m.numberOfLambdaBins;
+    archive >> m.currentLambdaBin;
+    if (versionNumber >= 3) archive >> m.joint;
+  }
 
 #if DEBUG_ARCHIVE
   std::uint64_t magicNumber;

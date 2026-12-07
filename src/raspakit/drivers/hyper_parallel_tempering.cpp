@@ -1056,7 +1056,7 @@ void HyperParallelTempering::writeReplicaFinalReports(std::vector<RunningEnergy>
 
     std::print(replicaStream, "{}",
                system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework,
-                                                              system.components));
+                                                              system.components, system.usesMBX()));
     if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(replicaStream, "{}", system.averagePressure.writeAveragesStatistics());
@@ -1201,7 +1201,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, HyperParalle
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > hpt.versionNumber)
+  archive.preOfficialMerge = versionNumber == 2;
+  if (versionNumber > hpt.versionNumber && !archive.preOfficialMerge)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'HyperParallelTempering' at line {} in file {}\n",
@@ -1263,10 +1264,13 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, HyperParalle
   archive >> hpt.totalEquilibrationSimulationTime;
   archive >> hpt.totalProductionSimulationTime;
   archive >> hpt.totalSimulationTime;
-  std::vector<std::string> jsons;
-  archive >> jsons;
-  hpt.replicaJsons.clear();
-  for (const std::string& json : jsons) hpt.replicaJsons.push_back(nlohmann::json::parse(json));
+  if (!archive.preOfficialMerge)
+  {
+    std::vector<std::string> jsons;
+    archive >> jsons;
+    hpt.replicaJsons.clear();
+    for (const std::string& json : jsons) hpt.replicaJsons.push_back(nlohmann::json::parse(json));
+  }
 
   std::uint64_t magicNumber;
   archive >> magicNumber;

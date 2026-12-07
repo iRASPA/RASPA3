@@ -76,10 +76,10 @@ CBMC::TetherSchedule CBMC::scheduleTethers(const GrowContext &context, const Com
 std::optional<CBMC::StepTrialEnergy> CBMC::evaluateStepTrial(const GrowContext &context, const Component &component,
                                                              const GrowStep &step, std::vector<Atom> &chainAtoms,
                                                              std::span<const Atom> positions,
-                                                             const StepTethers &stepTethers)
+                                                             const StepTethers &stepTethers, bool *guestOverlap)
 {
   std::optional<RunningEnergy> external =
-      computeExternalNonOverlappingEnergy(context, component, positions, stepTethers.overlapExempt);
+      computeExternalNonOverlappingEnergy(context, component, positions, stepTethers.overlapExempt, guestOverlap);
   if (!external.has_value()) return std::nullopt;
 
   // Only the external-stage share of the step's intramolecular non-bonded pairs; the short-range
@@ -186,11 +186,11 @@ CBMC::RetraceResult CBMC::finishRetracedChain(const GrowContext &context, const 
 }
 
 void CBMC::throwExistingConfigurationOverlaps(std::string_view scheme, const Component &component,
-                                              std::size_t stepIndex, const GrowStep &step)
+                                              std::size_t stepIndex, const GrowStep &step, bool guestOverlap)
 {
   std::string beads{};
   for (std::size_t bead : step.nextBeads) beads += std::format(" {}", bead);
-  throw std::runtime_error(std::format(
+  throwRetraceOverlap(guestOverlap, std::format(
       "{}: the existing configuration of component '{}' overlaps at growth step {} (bead(s){}), or its geometry "
       "there is outside what the step generates (a declared chiral centre of the other parity, a degenerate "
       "bridge). The retrace of such a molecule has no defined weight. The simulation state is "

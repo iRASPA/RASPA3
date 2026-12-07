@@ -102,7 +102,11 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
   time_begin = std::chrono::steady_clock::now();
   std::vector<double3> electricFieldNeighborDelta;
   std::optional<RunningEnergy> interMolecule;
-  if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
+  if (system.usesMBX())
+  {
+    interMolecule = RunningEnergy{};
+  }
+  else if (system.forceField.computePolarization && !system.forceField.omitInterPolarization)
   {
     electricFieldNeighborDelta.assign(system.spanOfMoleculeAtoms().size(), double3(0.0, 0.0, 0.0));
     interMolecule = Interactions::computeInterMolecularPolarizationElectricFieldDifference(
@@ -162,6 +166,14 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
       externalFieldMolecule.value() + frameworkMolecule.value() + interMolecule.value() + ewaldFourierEnergy +
       polarizationDifference +
       system.crossLinkEnergyDifference(selectedComponent, selectedMolecule, trialMolecule.second, molecule_atoms);
+  std::array<double, 7> terms{};
+  if (system.usesMBX())
+    energyDifference = timed(system, component, move, Move::Timing::MBX,
+        [&]
+        {
+          return system.mbxTrialDifference(selectedComponent, selectedMolecule, trialMolecule.second, *externalFieldMolecule + *frameworkMolecule,
+                                           system.writeEnergyLog ? &terms : nullptr);
+        });
 
   // Update move construction statistics
   component.mc_moves_statistics.addConstructed(move, selectedDirection);
@@ -197,6 +209,13 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
       std::copy(electricFieldMoleculeNew.begin(), electricFieldMoleculeNew.end(), electricFieldMolecule.begin());
     }
 
+    if (system.writeEnergyLog)
+    {
+      const RunningEnergy difference = energyDifference;
+      system.writeAcceptedEnergyLog("translation", selectedComponent, system.runningEnergies + difference,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    difference.potentialEnergy(), MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()));
+    }
     return energyDifference;
   };
   return std::nullopt;

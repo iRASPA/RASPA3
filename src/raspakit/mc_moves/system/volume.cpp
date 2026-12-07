@@ -3,6 +3,7 @@ module;
 module mc_moves_volume;
 
 import std;
+import finite_double;
 
 import mc_moves_acceptance;
 
@@ -55,8 +56,25 @@ MC_Moves::SavedVolumeState MC_Moves::saveVolumeState(const System& system)
   return saved;
 }
 
+namespace
+{
+bool mbxVolumeEndpointPassesOverlapScreen(const System& system)
+{
+  if (!system.usesMBX()) return true;
+  const auto screening = Interactions::computeInterMolecularEnergy(system.forceField, system.simulationBox,
+                                                                   system.spanOfMoleculeAtoms());
+  return isFiniteDouble(screening.moleculeMoleculeVDW) &&
+         screening.moleculeMoleculeVDW <= system.forceField.energyOverlapCriteria;
+}
+}  // namespace
+
 std::optional<RunningEnergy> MC_Moves::applyTrialVolume(System& system, const SimulationBox& newBox)
 {
+  // The conventional overlap energy is a proposal filter, not part of the MBX target.
+  // Screen both endpoints using each endpoint's own cell and cutoffs so that this
+  // volume proposal and its reverse always have the same support.
+  if (!mbxVolumeEndpointPassesOverlapScreen(system)) return std::nullopt;
+
   // Scale molecules by their centre of mass: only the centre-of-mass fractional position is kept fixed while
   // each molecule is translated rigidly. This preserves the internal geometry of both rigid and flexible
   // molecules. The framework atoms are untouched.
@@ -74,6 +92,7 @@ std::optional<RunningEnergy> MC_Moves::applyTrialVolume(System& system, const Si
   // only computes it when it is absent, so it is rebuilt here for the trial box.
   if (!system.spanOfRigidFrameworkAtoms().empty()) system.precomputeTotalRigidEnergy();
 
+  if (!mbxVolumeEndpointPassesOverlapScreen(system)) return std::nullopt;
   bool overlap = false;
   const RunningEnergy trialEnergy = system.computeTotalEnergies(&overlap);
   if (overlap) return std::nullopt;
@@ -137,6 +156,8 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
 std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& system)
 {
   Move::Types move = Move::Types::VolumeChange;
+  if (system.usesMBX() && (system.framework || system.hasExternalField))
+    throw std::runtime_error("MBX volume moves require a framework-free box without an external field");
 
   // Update volume move counts
   system.mc_moves_statistics.addTrial(move);
@@ -184,13 +205,22 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
                                           : anisotropicPressureWork(system, saved.box, newBox);
 
   // Apply acceptance/rejection rule
-  if (random.uniform() < MC_Moves::boundedExp((numberOfMolecules + 1.0) * std::log(newVolume / oldVolume) -
+  const double probability = MC_Moves::boundedExp((numberOfMolecules + 1.0) * std::log(newVolume / oldVolume) -
                                   (pressureWork +
                                    (newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy())) *
-                                      system.beta))
+                                      system.beta);
+  if (random.uniform() < probability)
   {
     // Move accepted: the system already holds the new box, positions, structure factors and electric field.
     system.mc_moves_statistics.addAccepted(move);
+    if (system.writeEnergyLog)
+    {
+      std::array<double, 7> terms{};
+      if (system.usesMBX()) (void)system.mbxEnergy(0, {}, {}, &terms);
+      system.writeAcceptedEnergyLog("volume", std::numeric_limits<std::size_t>::max(), newTotalEnergy,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy(), probability);
+    }
     return volumeEnergyDifference(newTotalEnergy, oldTotalEnergy);
   }
 

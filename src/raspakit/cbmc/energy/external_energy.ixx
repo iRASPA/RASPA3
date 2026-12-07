@@ -115,10 +115,11 @@ void gatherNeighbourhood(const GrowContext& context, Interactions::Neighbourhood
 /// containers). The pairs 'overlapExempt' (trial atom, background atom of the context) never count as an
 /// overlap: a set the fast evaluation flags is evaluated again with the exemptions, by the direct pair
 /// loop, when one of these pairs is itself above the overlap criterion (otherwise the overlap is real);
-/// the direct loop leaves such a pair out of the energy (see OverlapExemption).
+/// the direct loop leaves such a pair out of the energy (see OverlapExemption). When supplied,
+/// 'guestOverlap' reports whether the rejection came specifically from an intermolecular VDW pair.
 [[nodiscard]] std::optional<RunningEnergy> computeExternalNonOverlappingEnergy(
     const GrowContext &context, const Component &component, std::span<const Atom> trialPositionSet,
-    std::span<const OverlapExemption> overlapExempt = {}) noexcept;
+    std::span<const OverlapExemption> overlapExempt = {}, bool *guestOverlap = nullptr) noexcept;
 
 /// True when one of the pairs 'overlapExempt' has a van der Waals energy above the overlap criterion at the
 /// context's cut-offs.
@@ -135,5 +136,5 @@ void gatherNeighbourhood(const GrowContext& context, Interactions::Neighbourhood
 /// 'overlapExempt' as for 'computeExternalNonOverlappingEnergy'.
 [[nodiscard]] std::optional<RunningEnergy> computeDualCutOffCorrection(
     const GrowContext &context, const Component &component, std::span<const Atom> trialPositionSet,
-    std::span<const OverlapExemption> overlapExempt = {}) noexcept;
+    std::span<const OverlapExemption> overlapExempt = {}, bool *guestOverlap = nullptr) noexcept;
 }  // namespace CBMC

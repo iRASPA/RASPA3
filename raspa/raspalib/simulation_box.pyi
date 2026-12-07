@@ -2,7 +2,7 @@ from typing import overload
 import collections.abc
 import enum
 
-class SimulationBox():
+class SimulationBox:
     """
     Represent simulation-cell geometry used by RASPA.
 
@@ -44,8 +44,16 @@ class SimulationBox():
         """
 
     @overload
-    def __init__(self, a: float, b: float, c: float, alpha: float, beta: float, gamma: float,
-                 type: 'SimulationBox.SimulationBoxType') -> None:
+    def __init__(
+        self,
+        a: float,
+        b: float,
+        c: float,
+        alpha: float,
+        beta: float,
+        gamma: float,
+        type: "SimulationBox.SimulationBoxType",
+    ) -> None:
         ...
         """
         Initialize a simulation box from lengths, angles (degrees) and its type.
@@ -54,8 +62,9 @@ class SimulationBox():
         """
 
     @overload
-    def __init__(self, cell: collections.abc.Sequence[collections.abc.Sequence[float]],
-                 type: 'SimulationBox.SimulationBoxType') -> None:
+    def __init__(
+        self, cell: collections.abc.Sequence[collections.abc.Sequence[float]], type: "SimulationBox.SimulationBoxType"
+    ) -> None:
         ...
         """
         Initialize a simulation box from its cell, given as the three box
@@ -86,6 +95,6 @@ class SimulationBox():
         ...
 
     @property
-    def type(self) -> 'SimulationBox.SimulationBoxType':
+    def type(self) -> "SimulationBox.SimulationBoxType":
         """Whether the box is rectangular or triclinic."""
         ...

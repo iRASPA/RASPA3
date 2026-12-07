@@ -55,6 +55,13 @@ bool isTMMCCrossSystemMove(Move::Types moveType)
 
 void sampleTMMCState(System& system, std::size_t componentId, bool adjustBias)
 {
+  if (system.tmmc.joint)
+  {
+    ++system.tmmc.numberOfSteps;
+    system.tmmc.joint->updateHistogram(system.numberOfIntegerMoleculesPerComponent,
+                                       system.runningEnergies.potentialEnergy());
+    return;
+  }
   const std::size_t N = system.numberOfIntegerMoleculesPerComponent[componentId];
   const std::size_t lambdaBin =
       (system.tmmc.lambdaChain() && componentId < system.components.size())
@@ -127,7 +134,7 @@ MonteCarloTransitionMatrix::MonteCarloTransitionMatrix(const SimulationSchedule&
   for (std::size_t i = 0uz; i < this->systems.size(); ++i)
   {
     System& system = this->systems[i];
-    if (!system.tmmc.doTMMC || system.components.empty()) continue;
+    if (!system.tmmc.doTMMC || system.tmmc.joint || system.components.empty()) continue;
     const Component& component = system.components[system.tmmcComponent()];
     const bool usesCFCMCSwap = component.mc_moves_probabilities.getProbability(Move::Types::SwapCFCMC) > 0.0 ||
                                component.mc_moves_probabilities.getProbability(Move::Types::SwapCBCFCMC) > 0.0;
@@ -158,6 +165,11 @@ System& MonteCarloTransitionMatrix::randomSystem()
 
 void MonteCarloTransitionMatrix::run()
 {
+  for (const System& system : systems)
+  {
+    if (system.usesMBX() && systems.size() != 1) throw std::runtime_error("MBX TMMC requires one simulation box");
+    system.validateMBXMonteCarloConfiguration(true);
+  }
   switch (simulationStage)
   {
     case SimulationStage::PreInitialization:
@@ -375,14 +387,9 @@ void MonteCarloTransitionMatrix::createInterpolationGrids()
   }
 }
 
-void MonteCarloTransitionMatrix::createOutputFiles()
+void MonteCarloTransitionMatrix::createOutputFiles(bool append)
 {
-  // on a binary-restart resume append to the existing output files instead of truncating them,
-  // so each log continues where the interrupted run left off
-  const std::ios::openmode mode =
-      (simulationStage != SimulationStage::Uninitialized) ? std::ios::app : std::ios::out;
-
-  // a second call (a restart after setup) replaces the streams: appended ones were never indexed (as MonteCarlo)
+  const std::ios::openmode mode = append ? std::ios::app : std::ios::out;
   streams.clear();
   outputJsonFileNames.clear();
   std::filesystem::create_directories("output");
@@ -393,6 +400,7 @@ void MonteCarloTransitionMatrix::createOutputFiles()
     streams.emplace_back(fileNameString, mode);
     fileNameString = std::format("output/output_{}_{}.s{}.json", system.temperature, system.input_pressure, system_id);
     outputJsonFileNames.emplace_back(fileNameString);
+    system.configureEnergyTermsLog(std::format("output/energy_terms.s{}.csv", system_id), append);
 
     ++system_id;
   }
@@ -400,6 +408,16 @@ void MonteCarloTransitionMatrix::createOutputFiles()
 
 void MonteCarloTransitionMatrix::checkpointIfDue(std::size_t currentCycle)
 {
+  if (simulationStage == SimulationStage::Equilibration || simulationStage == SimulationStage::Production)
+  {
+    for (System& system : systems)
+    {
+      if (!system.tmmc.joint) continue;
+      const auto completedCycles = currentCycle + 1;
+      system.tmmc.joint->adjustBias(completedCycles);
+      if (completedCycles % system.tmmc.joint->writeTMMCEvery == 0) system.tmmc.writeStatistics();
+    }
+  }
   // periodic binary restart file
   // After every 'writeBinaryRestartEvery' cycles of the stage: the cycle counted here is the one that has just been
   // done, from zero, and the test on it wrote after the first cycle and then one cycle after each interval, and
@@ -415,6 +433,7 @@ void MonteCarloTransitionMatrix::checkpointIfDue(std::size_t currentCycle)
     writeBinaryRestartFile(*this);
     // std::exit skips stack unwinding: flush the text output streams explicitly
     for (std::ofstream& outputStream : streams) std::flush(outputStream);
+    for (const System& system : systems) system.flushEnergyTermsLog();
     GracefulShutdown::exitAfterCheckpoint();
   }
 }
@@ -848,7 +867,8 @@ void MonteCarloTransitionMatrix::production()
     system.tmmc.numberOfSteps = 0;
     // Wang-Landau, when it owned the bias, has explored the range during initialization and equilibration;
     // from here on the bias is -ln Pi from the collection matrix. Inert when Wang-Landau was never on.
-    system.tmmc.switchToTMBias();
+    if (system.tmmc.joint) system.tmmc.joint->startProduction();
+    else system.tmmc.switchToTMBias();
     // The bias is kept, the statistics behind it are not (as in ParallelTMMC): they were taken on configurations
     // that had not relaxed into the deep adsorption sites, whose deletion acceptances are overestimated by
     // orders of magnitude, and a row of the collection matrix is a heavy-tailed mean that such entries dominate
@@ -982,7 +1002,7 @@ void MonteCarloTransitionMatrix::production()
     // ln Pi and the bias from the collection matrix as it stands: they were last rebuilt at a multiple of
     // 'TMMCUpdateEvery' steps (a million by default), so the file held the ln Pi of that moment, or of before
     // production for a shorter run, next to the final collection matrix
-    if (system.tmmc.doTMMC) system.tmmc.recomputeLnPiAndBias();
+    if (system.tmmc.doTMMC && !system.tmmc.joint) system.tmmc.recomputeLnPiAndBias();
     system.tmmc.writeStatistics();
     // cycle 0 passes the 'writeEvery' gate of every writer: with the number of the last cycle the final state was
     // written only when the number of production cycles was a multiple of each 'writeEvery' (with the default of
@@ -1060,7 +1080,7 @@ void MonteCarloTransitionMatrix::output()
     // Under the TMMC bias the walk samples a flattened distribution of N, so the averages below are flat-histogram
     // averages over the macrostate window, not grand-canonical properties at the fugacity of the run. The
     // grand-canonical loading follows from ln Pi.
-    if (system.tmmc.doTMMC)
+    if (system.tmmc.doTMMC && !system.tmmc.joint)
     {
       const std::size_t trackedComponent = system.tmmcComponent();
       system.tmmc.recomputeLnPiAndBias();
@@ -1226,7 +1246,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarloTr
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber > mc.versionNumber)
+  archive.preOfficialMerge = versionNumber == 2;
+  if (versionNumber > mc.versionNumber && !archive.preOfficialMerge)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(std::format("Invalid version reading 'MonteCarloTransitionMatrix' at line {} in file {}\n",
@@ -1278,5 +1299,21 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarloTr
     throw std::runtime_error(std::format("MonteCarloTransitionMatrix: Error in binary restart\n"));
   }
 
+  for (const System& system : mc.systems)
+  {
+    const auto& matrix = system.tmmc;
+    if (!matrix.doTMMC) continue;
+    const auto& counts = system.numberOfIntegerMoleculesPerComponent;
+    if (matrix.joint)
+    {
+      matrix.joint->collectionRow(counts);
+    }
+    else if (system.tmmcComponent() >= counts.size() ||
+             (matrix.rejectOutOfBound && (counts[system.tmmcComponent()] < matrix.minMacrostate ||
+                                         counts[system.tmmcComponent()] > matrix.maxMacrostate)))
+    {
+      throw std::runtime_error("TMMC checkpoint population is outside the archived scalar window");
+    }
+  }
   return archive;
 }

@@ -30,7 +30,7 @@ import interactions_polarization;
 import mc_moves_move_types;
 import mc_moves_cputime;
 
-double MC_Moves::WidomMove(RandomNumber& random, System& system, std::size_t selectedComponent)
+MC_Moves::WidomTrialResult MC_Moves::WidomMove(RandomNumber& random, System& system, std::size_t selectedComponent)
 {
   // Set trial moleculeId to something that does not overlap with the current molecules
   std::size_t selectedMolecule = system.numberOfMolecules();
@@ -58,7 +58,7 @@ double MC_Moves::WidomMove(RandomNumber& random, System& system, std::size_t sel
             });
 
   // If molecule growth failed, terminate the move.
-  if (!growData) return 0.0;
+  if (!growData) return {};
 
   std::span<const Atom> newMolecule = std::span(growData->atoms.begin(), growData->atoms.end());
 
@@ -127,12 +127,33 @@ double MC_Moves::WidomMove(RandomNumber& random, System& system, std::size_t sel
   double logCorrectionFactorEwald =
       -system.beta * (energyFourierDifference.potentialEnergy() + tailEnergyDifference.potentialEnergy() +
                       polarizationDifference.potentialEnergy());
+  RunningEnergy targetDifference;
+  std::array<double, 7> terms{};
+  if (system.usesMBX())
+  {
+    const RunningEnergy proposalDifference = growData->energies;
+    targetDifference = timed(system, component, move, Move::Timing::MBX,
+        [&]
+        {
+          return system.mbxTrialDifference(selectedComponent, std::nullopt, newMolecule, proposalDifference,
+                                           system.writeEnergyLog ? &terms : nullptr);
+        });
+    logCorrectionFactorEwald =
+        -system.beta * (targetDifference.potentialEnergy() - proposalDifference.potentialEnergy());
+  }
 
   const double logIdealGasRosenbluthWeight = component.logIdealGasRosenbluthWeight();
 
   // The Rosenbluth weight enters through its exact logarithm: the raw weight of a long chain underflows
   // to zero even when the normalized sample W/W_ideal is of order one.
   // (held finite: an exponent beyond the range of a double is an infinity, which the averages do not survive)
-  return MC_Moves::boundedExp(logCorrectionFactorEwald + growData->logRosenbluthWeight -
-                              logIdealGasRosenbluthWeight);
+  const double weight = MC_Moves::boundedExp(logCorrectionFactorEwald + growData->logRosenbluthWeight -
+                                               logIdealGasRosenbluthWeight);
+  const RunningEnergy difference = system.usesMBX() ? targetDifference :
+      growData->energies + energyFourierDifference + tailEnergyDifference + polarizationDifference;
+  if (system.writeEnergyLog)
+    system.writeWidomEnergyLog(selectedComponent, system.runningEnergies + difference,
+                               system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                               difference.potentialEnergy(), weight);
+  return {weight, difference.potentialEnergy()};
 }
