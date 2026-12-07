@@ -89,23 +89,27 @@ ninja -C build install      # optional
 
 **Note**: it is often necessary to add the conda installed libraries raspa3 links against to your dynamic library path using `export LD_LIBRARY_PATH=${CONDA_PREFIX}/lib:$LD_LIBRARY_PATH`.
 
+<a id="build-public-mbx-for-the-rigid-guest-model"></a>
+
 ### Optional MBX support
 
-`BUILD_MBX` defaults to `OFF`. A standard build needs no MBX headers or library. For many-body Monte Carlo, install [MBX](https://github.com/paesanilab/MBX) with the same C++ standard library and ABI used by RASPA. The integration uses the public MBX 1.4.0 API, double-precision FFTW and OpenMP. For the Linux Conda toolchain, configure and build in a separate directory.
+The Linux x86-64 `raspa-mbx` preset uses MBX v1.4.0, double-precision FFTW and OpenMP. From the [integration checkout with its Conda environment active](README.md#building), install MBX using the same compiler and C++ ABI as RASPA3:
 
-```sh
-cmake --preset linux_conda -B build-mbx -DBUILD_APP=ON -DBUILD_MBX=ON -DMBX_ROOT=/path/to/installed/mbx
-cmake --build build-mbx --target raspa3
+```bash
+(
+  set -e
+  mbx_src=$(mktemp -d)
+  git clone --depth 1 --branch v1.4.0 https://github.com/paesanilab/MBX.git "$mbx_src"
+  cd "$mbx_src"
+  autoreconf -fi
+  FFTW_HOME="$CONDA_PREFIX" CC="$CONDA_PREFIX/bin/clang" CXX="$CONDA_PREFIX/bin/clang++" \
+    LDFLAGS="-L$CONDA_PREFIX/lib" ./configure --prefix="$CONDA_PREFIX"
+  make -j4
+  make install
+)
 ```
 
-With another RASPA toolchain, pass `-DBUILD_MBX=ON` and `-DMBX_ROOT=/path/to/installed/mbx` to its usual CMake configuration. The MBX prefix should contain `include/bblock/system.h`, `include/mbx_version.h` and `lib/libmbx` with the platform's library suffix.
-
-In `simulation.json`, set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` on the chosen system. Other systems use the standard RASPA force field by default. The [CO₂ adsorption example](examples/advanced/8_mbx_co2_in_mfi) includes both inputs.
-
-The potential energy used for Monte Carlo sampling includes MBX two-, three- and four-body terms, dispersion, permanent electrostatics relative to the bare host, and induction. RASPA supplies the short-range framework–guest potential, its tail correction and the external field. Rigid CO₂ uses C,O,O site order and water uses O,H,H. Supported moves include translation, rotation, conventional and configurational-bias Monte Carlo (CBMC) insertion/deletion, CBMC reinsertion, Widom test-particle insertion, and isotropic volume moves in a host-free box without an external field. The upstream single-box transition-matrix driver can use the same fixed-volume exchange moves. The final Monte Carlo JSON records the seven MBX terms in kcal/mol, including the one-body energy for reference. Reported pressure tensors use the classical virial. Binary restarts preserve the MBX settings from the checkpoint and require the same `UseMBX` choice.
-
-
-The `raspa-mbx` and `raspa-classical` application presets use the pinned Linux x86-64 environment in `env-mbx.yml`. Create and activate it with `conda env create -f env-mbx.yml` and `conda activate raspa3-mbx` before configuring either preset. See [the fork documentation](README.md#building) for the application build and installation commands.
+Continue with the [RASPA3 build and example](README.md#building). If MBX is already installed in another compatible prefix, pass that directory as `-DMBX_ROOT` when configuring RASPA3. Set `BUILD_MBX=OFF` for a classical build.
 
 ### 2.3 Linux examples
 

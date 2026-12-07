@@ -1,80 +1,35 @@
-# Self-contained RASPA3-MBX examples
+# MBX Monte Carlo examples
 
-Each numbered directory contains **all simulation inputs** and its own launcher.
-You may copy any one directory elsewhere and run it without its parent directory,
-other examples, an installed force-field database, or downloading a structure.
-The executable and its runtime libraries are the only external requirements.
-Use a RASPA3-MBX build with `BUILD_MBX=ON`, built against the maintained
-[MBX v1.4.0 dependency](../../INSTALLATION.md#build-public-mbx-for-the-rigid-guest-model).
+Each directory contains the full input for one calculation, including its launcher, force field, component definitions and any framework or snapshot. Use the [MBX-enabled build](../../README.md#building) with its runtime libraries.
 
-| Directory | Calculation |
+| Example | Calculation |
 | --- | --- |
-| `1_energy_logging_and_restarts` | CO2/MFI: accepted-move energy CSV and coordinate restarts |
-| `2_widom_zero_loading_qst` | CO2/MFI: conventional Widom trials and zero-loading heat of adsorption |
-| `3_snapshot_energy_evaluation` | CO2/MFI: single-point energy calculation for a specified configuration |
-| `4_gcmc_co2_adsorption` | CO2/MFI: conventional insertion/deletion GCMC |
-| `5_water_npt` | Rigid MB-pol water: NPT MC with translation, rotation, CBMC reinsertion and volume moves |
-| `6_gcmc_co2_mg_mof74` | CO2/Mg-MOF-74: GCMC with CBMC insertion/deletion and reinsertion |
+| [1. Energy logging and restarts](1_energy_logging_and_restarts/) | Accepted-move energy decomposition and coordinate restarts for CO₂ in MFI |
+| [2. Widom insertion](2_widom_zero_loading_qst/) | Isosteric heat of adsorption at zero loading |
+| [3. Single-point energy](3_snapshot_energy_evaluation/) | Energy decomposition of a saved CO₂/MFI configuration |
+| [4. CO₂ adsorption in MFI](4_gcmc_co2_adsorption/) | Grand canonical Monte Carlo with conventional insertion and deletion |
+| [5. Liquid-water model](5_water_npt/) | Rigid MB-pol water with isotropic volume moves |
+| [6. CO₂ adsorption in Mg-MOF-74](6_gcmc_co2_mg_mof74/) | GCMC with configurational-bias insertion, deletion and reinsertion |
 
 ## Run directly in an example
 
-After activating your installed RASPA3-MBX environment:
+Copy the desired example to a fresh directory and run `./run.sh`. The launcher uses `raspa3` from `PATH` unless you set `RASPA3_EXECUTABLE`:
 
-```bash
-cd 5_water_npt
-./run.sh
-```
-
-If `raspa3` is not on `PATH`, select an executable explicitly:
-
-```bash
+```sh
 RASPA3_EXECUTABLE=/absolute/path/to/raspa3 ./run.sh
 ```
 
-You may also invoke `raspa3` directly in the example directory. Every input
-path is local. The launcher fixes `RASPA_DIR` to that same directory, resolves
-the executable before changing directory, and defaults `OMP_NUM_THREADS` to 1.
-It does not download, copy or regenerate missing inputs. Each local README
-explains the files, ensemble, moves and outputs.
-
-The parent launcher remains a convenience, for example:
-
-```bash
-./run-example.sh 6_gcmc_co2_mg_mof74
-```
+The launcher sets `RASPA_DIR` to the example directory and defaults `OMP_NUM_THREADS` to 1. From this parent directory, `./run-example.sh 5_water_npt` is also supported. MBX monomer names and site order are case-sensitive: `co2` uses C,O,O and `h2o` uses O,H,H.
 
 ## Short examples and longer calculations
 
-The default inputs are **functional examples**, not converged calculations.
-Water starts with 16 molecules in a 24 Å cube to keep the execution check short.
-It is not an equilibrated liquid. The Mg-MOF-74 example uses the manuscript's
-2 × 2 × 5 framework at 298 K and 1000 Pa but only a few cycles.
-
-Directories 5 and 6 also include `simulation.production.json`: the longer
-512-water NPT and CO2/Mg-MOF-74 GCMC setups from the input files for the
-[manuscript in preparation](../../README.md#citation-and-credit).
-In a fresh copy of the desired example directory, use
-`cp simulation.production.json simulation.json` before running. All other
-required files are already present. These calculations can be expensive and
-require independent equilibration and sampling checks.
-
-MBX identifiers are case-sensitive. The included rigid component definitions
-use `h2o` in O,H,H order and `co2` in C,O,O order. MBX evaluates the guest many-body energy and the guest–framework electrostatic
-interaction. Guest induced dipoles respond to the other guests and to the fixed
-framework charges.
-RASPA evaluates the framework–guest van der Waals energy and its tail correction.
+The defaults are short functional runs. Examples 5 and 6 also include `simulation.production.json` from the [integration manuscript](../../README.md#citation-and-credit). In a fresh copy, select the longer input with `cp simulation.production.json simulation.json` before starting. Assess equilibration and statistical uncertainty for any physical estimate.
 
 ## Verify directory portability
 
-From the repository root:
+From the repository root, run each short example in a separate, self-contained directory:
 
-```bash
-python tests/run_mbx_examples.py --source . \
-  --executable /absolute/path/to/raspa3 \
+```sh
+python tests/run_mbx_examples.py --source . --executable /absolute/path/to/raspa3 \
   --output /absolute/path/to/new-example-checks
 ```
-
-The checker copies **each example directory alone**, runs its unmodified short
-input from that directory and checks native outputs and move statistics.
-The output path must be new. Passing these checks establishes functional
-execution and local input closure, not ensemble convergence.

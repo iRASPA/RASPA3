@@ -168,63 +168,17 @@ change the snapshot and are therefore rejected, as described below.
 
 ## Evaluating the energy of a coordinate snapshot
 
-Use `"SimulationType" : "EnergyEvaluation"` to load a coordinate restart,
-evaluate it once, and exit without changing atomic positions or attempting a
-Monte Carlo move:
+Use `"SimulationType": "EnergyEvaluation"` and set each system’s `RestartFileName` to a coordinate JSON file. Set `CreateNumberOfMolecules` to zero for each component and supply its coordinate array, even when empty. A box can read `SimulationBox` from the snapshot. A framework uses its CIF and replication factors and rejects a snapshot that also supplies `SimulationBox`. [Runnable input](../../examples/raspa3_mbx/3_snapshot_energy_evaluation/simulation.json)
 
-```json
-{
-  "SimulationType" : "EnergyEvaluation",
-  "ForceField" : ".",
-  "Systems" : [
-    {
-      "Type" : "Framework",
-      "Name" : "Mg_MOF74_pacman",
-      "NumberOfUnitCells" : [2, 2, 5],
-      "ExternalTemperature" : 298.0,
-      "ChargeMethod" : "Ewald",
-      "RestartFileName" : "snapshots/co2_state.json",
-      "UseMBX" : true,
-      "MBXSettingsFile" : "mbx.json"
-    }
-  ],
-  "Components" : [
-    {
-      "Name" : "co2",
-      "MoleculeDefinition" : ".",
-      "CreateNumberOfMolecules" : 0
-    }
-  ]
-}
-```
+The calculation prints the potential energy and writes `output/energy_evaluation.json` with the cell, molecule counts and RASPA energy terms in K. With MBX enabled, it also reports seven MBX terms in kcal/mol. The one-body term is excluded from the rigid-molecule interaction energy.
 
-The human-readable decomposition is printed to standard output. The stable,
-machine-readable result is written to `output/energy_evaluation.json` and
-contains the simulation box, molecule counts, the full RASPA energy
-decomposition in kelvin, and—when MBX is enabled—the seven raw MBX terms in
-kcal/mol. The MBX 1B term is reported but explicitly excluded from the retained
-RASPA3-MBX total.
-
-This mode reads the lightweight JSON coordinate format, not a binary driver
-checkpoint. The JSON format stores whole guest-molecule atom positions and, for
-a `"Box"` system, its simulation box. A `"Framework"` system obtains its cell
-from the matching CIF/unit-cell definition; a framework restart that also
-declares `"SimulationBox"` is rejected because no matching framework coordinates
-are stored. Component keys must match the configured names one-to-one, including
-empty arrays for zero-molecule components. The format does not store velocities,
-random-number state, statistics, fractional-molecule state, or flexible-framework
-coordinates, so CFCMC/fixed-lambda configurations are rejected. Use a binary
-restart for exact trajectory continuation, and use `EnergyEvaluation` for a
-fixed-coordinate potential-energy comparison.
+Coordinate JSON stores whole-molecule positions. Fractional molecules and flexible-framework coordinates require more information. Use a binary restart to resume a trajectory with its random-number state and statistics.
 
 ----------------------------------------------------------------------------------
 
 ## Using binary-restart-files
 
-Binary restart-files are usefull in case of system crashes or limits on running-times in computer clusters.
-By continuing from the binary restart-file you would get identical results are running the long job, i.e.
-it contains the entire state of the simulation. Note that therefore whatever you change in the `simulation.json` 
-is ignored since it uses the state from the binary restart-file.
+A binary restart restores the simulation state, including the random-number generator and running statistics. See the [MBX restart settings](../mbx-cbmc-block.md) for options that can be overridden on continuation.
 
 During the simulation a file named `restart_data.bin` is written out.
 The option to continue from this file is

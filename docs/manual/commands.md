@@ -1832,25 +1832,8 @@ reported separately at the end of the simulation.
     `simulation.json`.
 
 -   `"PrintEnergyTerms" : boolean`\
-    In regular Monte Carlo (and for the same classical move subset in serial
-    transition-matrix Monte Carlo), writes accepted-move rows to
-    `output/energy_terms.s<system-id>.csv` for translation, rotation,
-    conventional/CBMC insertion and deletion, CBMC reinsertion, and isotropic
-    or anisotropic volume changes. This covers every currently supported MBX
-    state-changing move; some newer classical-only random, smart, partial,
-    identity, group/Gibbs, and reaction moves do not yet emit rows. Fresh runs
-    truncate the file and binary-resumed runs append without duplicating the
-    header. Because CSV rows are flushed independently of binary checkpoints,
-    an abrupt-crash resume can repeat the rows newer than the restored
-    checkpoint. Default: `false`; set `true` to opt in to these diagnostics.
-    Normal scientific summaries, warnings, errors, and explicitly requested
-    `EnergyEvaluation` results are unaffected. Binary restarts preserve a
-    stored logging flag; version-1 system archives without that flag default
-    to disabled.
-    `"WriteEnergyLog"` is retained as a legacy alias; specifying both keys with
-    different values is an error. Completed conventional Widom ghost trials use
-    the separate `output/widom_energy_terms.s<system-id>.csv` schema and never
-    appear as accepted moves.
+    Writes accepted-move energies to `output/energy_terms.s<system-id>.csv` and completed conventional Widom trials to `output/widom_energy_terms.s<system-id>.csv`. Default: `false`. Legacy alias: `WriteEnergyLog`; the two keys must agree.
+    Logged moves include translation, rotation, insertion/deletion, CBMC reinsertion and volume changes in regular MC (supported classical moves also in serial TMMC). A fresh run replaces the files; binary continuation appends. Restarting from an earlier checkpoint can repeat rows written after it. Checkpoints preserve the setting; version-1 system archives default to disabled.
 
 -   `"ComputeZeroLoadingHeatOfAdsorption" : boolean`\
     Accumulates the conventional-Widom estimator
@@ -4048,54 +4031,10 @@ molecules; do not combine it with insertion/deletion moves.
 
 ### Joint particle-number windows for transition-matrix Monte Carlo
 
-Set `SimulationType` to `MonteCarloTransitionMatrix`. A system-wide
-`MacroStateMinimumNumberOfMolecules` or `MacroStateMaximumNumberOfMolecules`
-sets the corresponding default for each adsorbate in that system. The default
-range is 0 through 100. `MinMacrostate` and `MaxMacrostate` on a component
-override the respective endpoints independently. The short names also work at
-system level. Supply each system endpoint under one spelling only.
+Use `MonteCarloTransitionMatrix`. System-wide `MacroStateMinimumNumberOfMolecules` and `MacroStateMaximumNumberOfMolecules` set the bounds for each adsorbate (default 0–100). `MinMacrostate` and `MaxMacrostate` are also accepted. A component setting overrides the corresponding bound. Use one spelling per bound. A single cation supports the legacy scalar system bounds.
 
-For example, this fragment fixes the first component at 2 molecules and lets the
-second range from 1 through 4. Setting its maximum to 1 gives a 2D NVT + W calculation
-at the fixed particle-number macrostate (2, 1). Initialize each tracked molecule count within
-its inclusive bounds. For a fresh run with `RestartFileName`, count both the
-molecules loaded from coordinates and those added by `CreateNumberOfMolecules`.
-A binary continuation uses the populations and bounds saved in its checkpoint.
-A single cation can use legacy scalar system bounds; component-specific bounds
-apply to adsorbates.
+System bounds track all adsorbates in component order. Component bounds alone track the named adsorbates; exchanges of untracked species contribute to the diagonal. Start each tracked population within its bounds, counting both loaded and newly created molecules. A binary restart restores bounds, populations and random-number state. For fixed populations, set both bounds to the same value. [Binary-mixture example](../../examples/advanced/2d_nvt_w_calf20/README.md)
 
-```json
-{
-  "SimulationType": "MonteCarloTransitionMatrix",
-  "Systems": [{"MacroStateMinimumNumberOfMolecules": 0, "MacroStateMaximumNumberOfMolecules": 4}],
-  "Components": [
-    {"Name": "h2o", "MinMacrostate": 2, "MaxMacrostate": 2, "CreateNumberOfMolecules": 2},
-    {"Name": "co2", "MinMacrostate": 1, "CreateNumberOfMolecules": 1}
-  ]
-}
-```
+`tmmc/tmmc_statistics.txt` reports component IDs, particle numbers and collection-matrix elements (`stay, axis0-, axis0+, axis1-, axis1+, ...`). Each trial contributes to the initial macrostate, including the unbiased acceptance probability of a move rejected at a window boundary. Use these elements to reconstruct macrostate probabilities. The histogram and mean energy use the retained configuration; `lnpi` is the histogram-based estimate. Production starts new statistics. Additional systems use `.s1`, `.s2`, … suffixes. Single-component runs retain the one-dimensional file format.
 
-With system bounds, all adsorbates are tracked in component order. Component-only
-bounds select the specified adsorbates. Other species can exchange normally and
-their attempts contribute to the diagonal collection-matrix element. With no explicit bounds, all
-adsorbates use the default range. A single-component simulation retains the
-one-dimensional collection-matrix estimator and file format.
-
-The joint output `tmmc/tmmc_statistics.txt` lists the component IDs for each
-axis, the particle numbers defining each macrostate, and the collection-matrix elements in the order
-`stay, axis0-, axis0+, axis1-, axis1+, ...`. Each trial contributes one unit to
-the row corresponding to the **initial** macrostate. At a window boundary,
-an insertion or deletion that would leave the window is rejected, but its unbiased
-acceptance probability is accumulated for the corresponding transition. The
-histogram and mean potential energy use the retained configuration. Collection,
-visits, and energy averages begin afresh at production. For multiple systems,
-additional files carry a `.s1`, `.s2`, ... suffix.
-
-The joint sampler retains the development version's histogram-based adaptive
-bias. `lnpi` is its histogram estimate. Use the collection-matrix elements
-for transition-matrix analysis. At fixed (N₁, N₂), the off-diagonal elements accumulate
-the unbiased acceptance probabilities for virtual insertions and deletions. `SampleTMMCEvery` and `WriteTMMCEvery`
-control the joint update and write intervals in completed cycles (default 1000
-each). Set `UseTMMCBias` to `false` for unbiased sampling within the window.
-`MacroStateUseBias` overrides it per system. Binary checkpoints preserve the
-joint state and RNG for exact continuation.
+`SampleTMMCEvery` and `WriteTMMCEvery` set the update and output intervals (each defaults to 1000 cycles). `UseTMMCBias` controls the adaptive bias; `MacroStateUseBias` overrides it per system.
