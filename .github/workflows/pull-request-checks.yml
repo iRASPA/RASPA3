@@ -49,46 +49,11 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-
     steps:
-      - name: checkout-repository
-        uses: actions/checkout@v4
-
-      - name: install-packages
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive TZ=Europe/Amsterdam apt-get -y install tzdata
-          sudo apt-get install -y --no-install-recommends git ca-certificates cmake ninja-build
-          sudo apt-get install -y --no-install-recommends llvm lld clang clang-tools clang-tidy libc++-dev libc++abi-dev libomp-dev
-          sudo apt-get install -y --no-install-recommends python3 python3-dev
-          sudo apt-get install -y --no-install-recommends liblapack64-dev libblas64-dev
-          sudo apt-get install -y --no-install-recommends libhdf5-cpp-103-1t64 libhdf5-103-1t64 libhdf5-dev
-          sudo apt-get install -y --no-install-recommends doxygen graphviz
-
-      - name: configure-cmake-raspa3 
-        shell: bash
-        run: |
-          cmake -B ${{github.workspace}}/build --preset linux-x86_64-core-avx2-ubuntu-24 -DBUILD_TESTING=ON
-
-      - name: build-raspa3-and-tests
-        shell: bash
-        run: |
-          ninja -C ${{github.workspace}}/build
-
-      - name: run-tests
-        shell: bash
-        run: |
-          ${{github.workspace}}/build/tests/structurekit-tests/unit_tests_structurekit --gtest_output=xml:${{github.workspace}}/structureTestResults.xml
-          ${{github.workspace}}/build/tests/raspakit-tests/unit_tests_raspakit --gtest_output=xml:${{github.workspace}}/testResults.xml
-
-      - name: test-report
-        uses: dorny/test-reporter@v1
-        if: success() || failure()    
+      - uses: actions/checkout@v4
         with:
-          name: raspa3-unit-tests
-          path: ${{github.workspace}}/*Results.xml 
-          reporter: java-junit
+          persist-credentials: false
+      - uses: ./.github/actions/native-unit-tests
 
   optional-mbx:
     permissions:

@@ -1,0 +1,47 @@
+name: Native unit tests
+description: Build RASPA3 and run the structurekit and raspakit GoogleTest suites.
+runs:
+  using: composite
+  steps:
+    - uses: conda-incubator/setup-miniconda@v3
+      with:
+        miniforge-version: latest
+        environment-file: env-mbx.yml
+        activate-environment: raspa3-mbx
+        auto-activate-base: false
+
+    - name: Build RASPA3 and tests
+      id: build
+      shell: bash -el {0}
+      run: |
+        export LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+        echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+        cmake --preset raspa-classical -B build \
+          -DBUILD_PYTHON=ON -DBUILD_TESTING=ON \
+          -DBUILD_TESTING_MATHKIT=ON -DBUILD_TESTING_FOUNDATIONKIT=ON \
+          -DBUILD_TESTING_SYMMETRYKIT=ON -DBUILD_TESTING_STRUCTUREKIT=ON \
+          -DBUILD_TESTING_RASPAKIT=ON -DBUILD_TESTING_RASPA3=ON
+        cmake --build build --parallel 2
+
+    - name: Run structurekit tests
+      shell: bash -el {0}
+      run: |
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 build/tests/structurekit-tests/unit_tests_structurekit \
+          --gtest_output="xml:$RUNNER_TEMP/structureTestResults.xml"
+
+    - name: Run raspakit tests
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      shell: bash -el {0}
+      run: |
+        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 build/tests/raspakit-tests/unit_tests_raspakit \
+          --gtest_output="xml:$RUNNER_TEMP/testResults.xml"
+
+    - name: Upload GoogleTest reports
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: raspa3-unit-tests
+        path: |
+          ${{ runner.temp }}/structureTestResults.xml
+          ${{ runner.temp }}/testResults.xml
+        if-no-files-found: error
