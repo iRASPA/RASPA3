@@ -502,20 +502,34 @@ void MonteCarlo::performCycle()
     if (blockLength || mbxBlockClock.candidate)
     {
       validateGrandBlock(systems);
+      const GrandBlockMoves moves(systems.front());
       while (selectedInBlocks < numberOfStepsPerCycle && (mbxBlockClock.candidate || blockLength))
       {
         // A checkpointed proposal always finishes with its original length, including
         // when the input selects a new length or disables subsequent blocks.
         const auto length = mbxBlockClock.candidate ? mbxBlockClock.length : blockLength;
+        if (!mbxBlockClock.candidate && moves.chooseVolume(random, length))
+        {
+          const auto component = moves.volumeWeights.size() == 1 ? 0uz : random.categoricalDistribution(moves.volumeWeights);
+          performBlockMove(random, systems.front(), component, Move::Types::VolumeChange, estimation.currentBin,
+                           fractionalMoleculeSystem, production);
+          mbxBlockClock.retainedInduction.reset();  // The next block needs the full induction at the new cell.
+          ++mbxBlockClock.volumeAttempts;
+          ++selectedInBlocks;
+          ++numberOfSteps;
+          if (production) sampleProductionProperties(mbxBlockClock.completed + mbxBlockClock.volumeAttempts - 1);
+          continue;
+        }
         const auto remaining = length - mbxBlockClock.attempted;
         const auto scheduled = std::min(numberOfStepsPerCycle - selectedInBlocks, remaining);
         const auto steps = finishBeforeBoundary ? remaining : scheduled;
         performGrandBlockSegment(systems.front(), random, mbxBlockClock, length, steps,
-                                 estimation.currentBin, fractionalMoleculeSystem, production);
+                                 estimation.currentBin, fractionalMoleculeSystem, production, moves);
         numberOfSteps += steps;
         selectedInBlocks += scheduled;
         extraSelections += steps - scheduled;
-        if (production && !mbxBlockClock.candidate) sampleProductionProperties(mbxBlockClock.completed - 1);
+        if (production && !mbxBlockClock.candidate)
+          sampleProductionProperties(mbxBlockClock.completed + mbxBlockClock.volumeAttempts - 1);
       }
     }
   }
@@ -1429,6 +1443,7 @@ void MonteCarlo::output()
     if (mbxBlockClock.completed || mbxBlockClock.candidate || configuredGrandBlockLength(system))
       outputJsons[system_id]["output"]["MBXBlockClock"] = {
           {"selectedMoves", numberOfSteps}, {"completedBlocks", mbxBlockClock.completed},
+          {"fullVolumeAttempts", mbxBlockClock.volumeAttempts},
           {"pendingAttempts", mbxBlockClock.attempted}, {"activeBlockLength", mbxBlockClock.length}};
 
     if (tracksInductionFraction(system) || inductionFraction.samples > 0)
@@ -1453,6 +1468,14 @@ void MonteCarlo::output()
       report = {{"enabled", wr.enabled}, {"completedBlockSamples", wr.samples},
                 {"meanLoading [molecules/simulation box]", nullptr},
                 {"meanPotentialEnergy [internal energy units]", nullptr}, {"meanPotentialEnergy [K]", nullptr}};
+      report["perComponent"] = nlohmann::json::array();
+      for (std::size_t i = 0; i < system.components.size(); ++i)
+      {
+        nlohmann::json entry{{"componentId", i}, {"name", system.components[i].name},
+                             {"meanLoading [molecules/simulation box]", nullptr}};
+        if (wr.samples) entry["meanLoading [molecules/simulation box]"] = wr.meanComponentLoadings.at(i);
+        report["perComponent"].push_back(std::move(entry));
+      }
       if (wr.samples)
       {
         report["meanLoading [molecules/simulation box]"] = wr.meanLoading;
@@ -1589,6 +1612,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
   const auto& fraction = mc.inductionFraction;
   archive << fraction.enabled << fraction.samples << fraction.firstCycle << fraction.lastCycle;
   archive << fraction.sumInductionKelvin << fraction.sumInteractionKelvin;
+  archive << clock.wasteRecycling.meanComponentLoadings << clock.volumeAttempts;
 
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
 
@@ -1599,8 +1623,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
-  if (versionNumber != 1 && versionNumber != 6 && versionNumber != 7 && versionNumber != 8)
-    throw std::runtime_error("Unsupported Monte Carlo checkpoint format (expected v1, v6, v7 or v8)");
+  if (versionNumber != 1 && versionNumber != 6 && versionNumber != 7 && versionNumber != 8 && versionNumber != 9)
+    throw std::runtime_error("Unsupported Monte Carlo checkpoint format (expected v1, v6, v7, v8 or v9)");
   archive.preOfficialMerge = versionNumber == 6;
   if (versionNumber > mc.versionNumber)
   {
@@ -1687,6 +1711,18 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
   {
     archive >> fraction.enabled >> fraction.samples >> fraction.firstCycle >> fraction.lastCycle;
     archive >> fraction.sumInductionKelvin >> fraction.sumInteractionKelvin;
+  }
+  if (versionNumber >= 9)
+  {
+    archive >> clock.wasteRecycling.meanComponentLoadings >> clock.volumeAttempts;
+    if (clock.wasteRecycling.samples && (mc.systems.size() != 1 ||
+        clock.wasteRecycling.meanComponentLoadings.size() != mc.systems.front().components.size()))
+      throw std::runtime_error("Inconsistent MBX waste-recycling component counts in checkpoint");
+  }
+  else if (clock.wasteRecycling.samples)
+  {
+    // Earlier versions supported blocks for a single component only.
+    clock.wasteRecycling.meanComponentLoadings = {clock.wasteRecycling.meanLoading};
   }
 
   std::uint64_t magicNumber;

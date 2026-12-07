@@ -82,7 +82,7 @@ jobs:
           ctest --test-dir build-mbx --show-only=json-v1 > ctest_inventory.json
           find build-mbx -name CTestTestfile.cmake ! -path 'build-mbx/tests/*' -print0 > "$RUNNER_TEMP/testfiles"
           tar -czf "$RUNNER_TEMP/native-suite.tar.gz" --exclude='*/CMakeFiles' \
-            --exclude='*/Testing' build-mbx/tests --null -T "$RUNNER_TEMP/testfiles"
+            --exclude='*/Testing' build-mbx/app/raspa3 build-mbx/tests --null -T "$RUNNER_TEMP/testfiles"
       - uses: actions/upload-artifact@v4
         with:
           name: native-suite-MBX-${{ matrix.mbx }}

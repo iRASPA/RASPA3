@@ -38,6 +38,7 @@ struct MBXGrandBlockClock
                                              grandBlockState(std::declval<System&>())));
   std::optional<PhysicalState> candidate;
   std::size_t completed{}, length{}, attempted{}, insertions{}, deletions{};
+  std::size_t volumeAttempts{};  ///< Full-target one-step transitions between molecular blocks.
   double oldInduction{};
   // Derived from a full endpoint calculation. Rebuilt on demand after a checkpoint.
   std::optional<double> retainedInduction;
@@ -48,10 +49,20 @@ struct MBXGrandBlockClock
     std::size_t samples{};
     double meanLoading{}, meanPotentialEnergy{};
 
-    void observe(double alpha, std::size_t oldN, std::size_t trialN, double oldEnergy, double trialEnergy)
+    std::vector<double> meanComponentLoadings;
+
+    void observe(double alpha, std::span<const std::size_t> oldCounts, std::span<const std::size_t> trialCounts,
+                 double oldEnergy, double trialEnergy)
     {
+      if (meanComponentLoadings.empty()) meanComponentLoadings.resize(oldCounts.size());
       const double weight = 1.0 / static_cast<double>(++samples);
-      const double loading = std::lerp(static_cast<double>(oldN), static_cast<double>(trialN), alpha);
+      double loading{};
+      for (std::size_t i = 0; i < oldCounts.size(); ++i)
+      {
+        const double n = std::lerp(static_cast<double>(oldCounts[i]), static_cast<double>(trialCounts[i]), alpha);
+        meanComponentLoadings[i] = std::lerp(meanComponentLoadings[i], n, weight);
+        loading += n;
+      }
       meanLoading = std::lerp(meanLoading, loading, weight);
       meanPotentialEnergy = std::lerp(meanPotentialEnergy, std::lerp(oldEnergy, trialEnergy, alpha), weight);
     }
@@ -120,7 +131,7 @@ export struct MonteCarlo
   MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
-  std::uint64_t versionNumber{8};  ///< Includes the production MBX induction fraction accumulator.
+  std::uint64_t versionNumber{9};  ///< Component-resolved waste recycling and exact NPT volume-attempt counts.
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.

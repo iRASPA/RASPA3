@@ -24,7 +24,7 @@ RASPA evaluates the external potential and the short-range framework–guest pai
 | Constant-pressure Monte Carlo | Isotropic volume changes for a framework-free box without an external field. |
 | Transition-matrix Monte Carlo | One fixed-volume system, fixed host, one- or multi-component particle-number windows. [Window definitions](manual/commands.md#joint-particle-number-windows-for-transition-matrix-monte-carlo) |
 | Single-point energies | `EnergyEvaluation` reads a rigid-guest coordinate snapshot and evaluates the energy. [Snapshot inputs](manual/restart.md#evaluating-the-energy-of-a-coordinate-snapshot) |
-| Nested Monte Carlo | One rigid guest species in a fixed framework. The [block acceptance rule](mbx-cbmc-block.md#acceptance-rule) restores the full induction energy. |
+| Nested Monte Carlo | Rigid pure fluids and mixtures in one bulk box or fixed framework. Fixed-composition bulk NPT uses separate full-energy volume trials. The [block acceptance rule](mbx-cbmc-block.md#acceptance-rule) restores the full induction energy. |
 
 The reported pressure tensor uses the classical virial. NPT volume moves use the imposed reservoir pressure and the recomputed full energy. MBX force/virial estimators, flexible-guest sampling, molecular dynamics, hybrid MC, CFCMC, Gibbs and reaction moves fall outside the rigid-molecule interface.
 

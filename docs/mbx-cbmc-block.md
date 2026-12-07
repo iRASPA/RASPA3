@@ -1,6 +1,6 @@
-# MBX CBMC blocks for rigid-framework adsorption
+# MBX polarization blocks for bulk fluids and adsorption
 
-Nested Monte Carlo groups a fixed number of attempted moves under a reference potential into one proposal for the full polarizable system. The `MonteCarlo` driver supports this option for a single fixed-volume box, a rigid framework and one rigid guest species. The supported moves are translation, rotation, configurational-bias Monte Carlo (CBMC) reinsertion, and CBMC insertion/deletion. The reference CO₂/Mg-MOF-74 calculation uses relative weights 1:1:1:4, with equal probabilities of insertion and deletion. Blocks do not support volume changes, fractional molecules, Widom insertion, TMMC or multi-box moves.
+Nested Monte Carlo groups a fixed number of attempted molecular moves into one proposal. Use one box containing one or more rigid MBX species, with or without a fixed framework. Supported molecular moves are translation, rotation, CBMC reinsertion, and CBMC insertion/deletion. A fixed-composition bulk box also supports isotropic NPT volume moves. Fractional molecules, Widom insertion, TMMC, and multi-box moves are outside the block algorithm.
 
 ## Input options
 
@@ -10,8 +10,8 @@ Set the keys in the MBX-enabled `Systems` entry of `simulation.json`. Cache and 
 | --- | --- |
 | `MBXCBMCBlockLength` | Positive integer `m` gives the number of attempted moves per production block. Zero uses the full potential per move. Environment fallback: `RASPA_MBX_CBMC_BLOCK`. |
 | `MBXCacheFrameworkField` | Cache the fixed-charge framework's reciprocal-space electrostatic potential on a particle-mesh Ewald (PME) grid. Environment fallback: `RASPA_MBX_HOST_CACHE=1`. |
-| `MBXReuseFrameworkSiteFields` | With the framework cache, also reuse its potential and electric field at unchanged CO₂ sites. |
-| `MBXReuseStateEnergy` | Reuse energies of matching configurations. Full and reference energies have separate cache entries. Environment fallback: `RASPA_MBX_OLD_CACHE=1`. |
+| `MBXReuseFrameworkSiteFields` | With the framework cache, also reuse its potential and electric field at unchanged guest sites, including MBX virtual sites. |
+| `MBXReuseStateEnergy` | Reuse energies of matching configurations in bulk or in a framework. The key includes molecular species, ordered sites, coordinates, cell and model settings. Full and reference energies have separate cache entries. Environment fallback: `RASPA_MBX_OLD_CACHE=1`. |
 | `MBXBlockDuringEquilibration` | Apply the same fixed-length blocks during equilibration. Requires positive `MBXCBMCBlockLength`. |
 | `MBXBlockWasteRecycling` | Record optional waste-recycling estimates of mean loading and energy in production. |
 | `TrackMBXInductionFraction` | Record the signed induction fraction. Defaults to on for positive block length and off for per-move sampling. |
@@ -24,13 +24,13 @@ The default initialization and equilibration moves evaluate the full potential. 
 
 ### Reusing the host field at unchanged guest sites
 
-For supported three-site CO₂, the framework PME grid and real-space framework contribution give the periodic potential and field at each guest site. With site reuse enabled, exact Cartesian-coordinate matches retain those values across insertion, deletion or reordering. Moved sites are reevaluated. MBX receives the complete arrays in guest-site order. On restart the site cache is rebuilt. When framework caching is unavailable, MBX uses explicit framework charges. Guest–guest electrostatics and mutual induction in the full potential still depend on all guest positions. [Framework-cache requirements](mbx-maintenance.md)
+For built-in MBX monomers, the framework PME grid and real-space framework contribution give the periodic potential and field at each guest site. With site reuse enabled, exact Cartesian-coordinate matches retain those values across insertion, deletion or reordering. Moved sites are reevaluated. MBX receives the arrays in its input site order, including the virtual M site of MB-pol water. Bulk systems have no framework field to cache. On restart the site cache is rebuilt. When framework caching is unavailable, MBX uses explicit framework charges. Guest–guest electrostatics and mutual induction in the full potential still depend on all guest positions. [Framework-cache requirements](mbx-maintenance.md)
 
 ## Acceptance rule
 
 Write the full potential as $U=U_0+E_{\mathrm{ind}}$. The reference potential $U_0$ includes the same permanent electrostatics, dispersion, short-range guest many-body and framework–guest interactions. Inner CBMC moves retain the activity, volume, particle-number and forward/reverse Rosenbluth factors. When `UseDualCutOff` is enabled in `force_field.json`, growth and retracing use `DualCutOff` (in Å), with one correction to the full cutoff in the Rosenbluth weight.
 
-Each of the `m` attempts counts, including rejections, unsuccessful growth and moves for which no molecule is available. A CBMC growth or retracing procedure counts as one attempt regardless of the number of trial orientations. With state-independent move probabilities, the reference kernel $K_0$ is reversible under the reference grand canonical distribution; so is $K_0^m$ for fixed $m$. Both distributions have the same activity and molecular counting factors. From starting configuration $x$ and proposed configuration $y$, the full-target Metropolis test is therefore
+Each of the `m` attempts counts, including rejections, unsuccessful growth and moves for which no molecule is available. A CBMC growth or retracing procedure counts as one attempt regardless of the number of trial orientations. With state-independent move probabilities and fixed $m$, both the reference molecular kernel $K_0$ and its power $K_0^m$ are reversible at the current volume. In grand-canonical sampling the reference and full distributions use the same species activities and molecular counting factors. From starting configuration $x$ and proposed configuration $y$, the full-target Metropolis test is therefore
 
 $$
 \alpha(x,y)=\min\!\left(1,\exp\{-\beta[E_{\mathrm{ind}}(y)-E_{\mathrm{ind}}(x)]\}\right).
@@ -38,17 +38,21 @@ $$
 
 The driver reads induction from the full MBX decomposition and checks the proposed reference energy plus induction against the full MBX energy. Acceptance retains $y$ and its full energy. Rejection restores $x$, including its molecule count, energies and electrostatic state. The proof assumes fixed `m`, including when a block changes the molecule count. [Gelb, nested Monte Carlo](https://doi.org/10.1063/1.1563597)
 
+### Fixed-composition bulk NPT
+
+Set the usual `VolumeMoveProbability`. Each completed transition is either a fixed-volume molecular block or one isotropic volume trial evaluated with the full MBX potential, pressure work and the rigid-molecule volume Jacobian. The volume overlap screen is symmetric in its two endpoints. The scheduler preserves the configured mean fraction of elementary volume attempts. If that fraction is $p$, the probability of selecting a volume trial at a block boundary is $mp/[1+(m-1)p]$. A volume move requires a bulk box without an external field and is incompatible with particle exchange in block mode. [Rigid water NPT input](../examples/raspa3_mbx/5_water_npt/README.md)
+
 ## Sampling and diagnostics
 
 For one component, equilibration uses `max(20,N)` attempts per cycle. Production fixes this interval using the rounded mean loading in the second half of equilibration (or the initial production population if equilibration has no samples), with a minimum of 20 attempts. `RASPA_MBX_STEPS_PER_CYCLE` overrides the production interval independently of `m`. Blocks can cross cycle boundaries. Coordinate outputs retain the last completed block's configuration. A binary checkpoint also saves a partial block, its trial state and random generator state. Continuation finishes it at the original length before applying a changed block length and keeps the saved production-cycle limit.
 
-Thermodynamic block averages include the retained state after **every** production block, including rejections. Loading is sampled per completed block; observables on their own block interval use the completed-block index. The ordinary move table counts inner attempts and acceptances. `PrintEnergyTerms` records accepted blocks as `cbmc_induction_block`. A progress report may repeat a retained state while a new block is in progress.
+Thermodynamic averages sample retained states after completed molecular blocks and exact volume attempts, including rejections. Observables use their own sampling interval on this sequence. The ordinary move table counts inner attempts and acceptances. `PrintEnergyTerms` records accepted blocks as `cbmc_induction_block`. A progress report may repeat a retained state while a new block is in progress.
 
 | Diagnostic | Interpretation |
 | --- | --- |
 | `RASPA_MBX_CACHE_STATS=1` | `site_evaluations` counts new site-field evaluations and `site_hits` counts reused values. A complete configuration-energy hit skips all site evaluations. |
 | `RASPA_MBX_TRACE_BLOCKS=1` | Writes `MBX_BLOCK` at each production endpoint and `MBX_BLOCK_CLOCK` per cycle. Equilibration has separate `MBX_EQUIL_BLOCK` and `MBX_EQUIL_BLOCK_CLOCK` records. |
-| `output.MBXBlockClock` | Final production counts. At fixed length, cumulative attempts equal `m × completed blocks + pending attempts`. |
+| `output.MBXBlockClock` | Final production counts. At fixed length, cumulative attempts equal `m × completed blocks + fullVolumeAttempts + pending attempts`. |
 
 The `MBX_BLOCK` columns after the marker are:
 
@@ -62,9 +66,9 @@ Indices start at zero. Energies in the trace use RASPA internal units (10 J/mol 
 
 ### Waste-recycled block estimates
 
-For each completed production block, the optional estimator accumulates $(1-\alpha)A(x)+\alpha A(y)$ for the adsorbed molecule count and full potential energy. The chain still samples its retained configurations. Efficiency depends on the observable's variance and autocorrelation. [Frenkel](https://doi.org/10.1073/pnas.0407950101) · [Delmas and Jourdain](https://doi.org/10.1239/jap/1261670681)
+For each completed production block, the optional estimator accumulates $(1-\alpha)A(x)+\alpha A(y)$ for the total molecule count, the count of each component and the full potential energy. The chain still samples its retained configurations. Efficiency depends on the observable's variance and autocorrelation. [Frenkel](https://doi.org/10.1073/pnas.0407950101) · [Delmas and Jourdain](https://doi.org/10.1239/jap/1261670681)
 
-`output.MBXBlockWasteRecycling` reports the number of sampled blocks, mean molecules per box and mean energy (internal units and K). With no observations the means are null. A checkpoint preserves the option, means and count. An explicit option change on restart takes effect at the next completed block. Tracing also emits `MBX_BLOCK_WR,block_index,N_start,N_candidate,U_start,U_candidate,alpha` in internal energy units.
+`output.MBXBlockWasteRecycling` reports the number of sampled blocks, mean molecules per box, the mean for each species in `perComponent`, and mean energy (internal units and K). Standalone NPT volume trials are counted in the ordinary averages. Waste recycling uses molecular block endpoints. At fixed composition each component count is constant. With no observations the means are null. A checkpoint preserves the option, means and count. An explicit option change on restart takes effect at the next completed block. Tracing also emits `MBX_BLOCK_WR,block_index,N_start,N_candidate,U_start,U_candidate,alpha` in internal energy units. Mixtures add `MBX_BLOCK_WR_COMPONENT,block_index,component_id,N_start,N_candidate,alpha`.
 
 ## Induction fraction in production
 

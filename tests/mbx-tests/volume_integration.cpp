@@ -441,6 +441,43 @@ TEST(mbx_volume_integration, FiniteOverlapScreenRejectsBeforeConstructionAndAllo
   expectCounts(system, 2, 1, 1);
 }
 
+TEST(mbx_volume_integration, ClassicalOverlapBoundaryIsSymmetric)
+{
+  WaterBox fixture;
+  System& expanded = *fixture.system;
+  // Compress the O--O distance from 3.20 to 3.10 A, across the trial LJ zero.
+  const double3 offset(-1.8, 0.0, 0.0);
+  expanded.moleculeData[1].centerOfMassPosition += offset;
+  for (Atom& atom : expanded.spanOfMolecule(0, 1)) atom.position += offset;
+  fixture.initializeEnergy();
+  const double logRatio = 3.0 * std::log(3.1 / 3.2);
+  System compressed = expanded;
+  const auto energy = MC_Moves::applyTrialVolume(compressed, expanded.simulationBox.scaled(3.1 / 3.2));
+  ASSERT_TRUE(energy.has_value());
+  compressed.runningEnergies = *energy;
+
+  // Amplify only the trial LJ term. Both physical MBX endpoint energies remain finite.
+  expanded.forceField.data[0].parameters.x *= 1e6;
+  compressed.forceField.data[0].parameters.x *= 1e6;
+  const Proposal forward = prepareProposal(expanded, logRatio);
+  const Proposal reverse = prepareProposal(compressed, -logRatio);
+  ASSERT_GT(forward.classicalVDW, expanded.forceField.energyOverlapCriteria);
+  ASSERT_LT(reverse.classicalVDW, compressed.forceField.energyOverlapCriteria);
+  ASSERT_NEAR(forward.box.volume, compressed.simulationBox.volume, 1e-9);
+  ASSERT_NEAR(reverse.box.volume, expanded.simulationBox.volume, 1e-9);
+  ASSERT_GT(logAcceptance(compressed, reverse, expanded.runningEnergies), std::log(reverse.secondUniform));
+  for (auto [system, proposal] : {std::pair{&expanded, &forward}, std::pair{&compressed, &reverse}})
+  {
+    const RetainedState before(*system);
+    RandomNumber random(proposal->seed);
+    EXPECT_FALSE(MC_Moves::volumeMove(random, *system).has_value());
+    EXPECT_EQ(random.count, 1u);
+    expectCounts(*system, 1, 0, 0);
+    before.expectUnchanged(*system);
+    expectRetainedEnergy(*system);
+  }
+}
+
 TEST(mbx_volume_integration, NonfiniteConventionalScreenRejectsValidMBXGeometryAndAllowsNextMove)
 {
   // Check the observer before using it as a fault-injection precondition.

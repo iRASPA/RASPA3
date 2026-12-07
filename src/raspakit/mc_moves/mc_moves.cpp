@@ -1512,10 +1512,11 @@ Move::Types MC_Moves::performRandomMoveInitialization(RandomNumber& random, Syst
 
 Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, System& selectedSystem,
                                                      System& selectedSecondSystem, std::size_t selectedComponent,
-                                                     std::size_t& fractionalMoleculeSystem)
+                                                     std::size_t& fractionalMoleculeSystem, std::optional<Move::Types> selectedMove)
 {
   // pick move type from probabilities object
-  Move::Types moveType = selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
+  const Move::Types moveType = selectedMove ? *selectedMove
+                                             : selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
   // a component without any move: nothing to do
   if (moveType == Move::Types::Count) return moveType;
 
@@ -2522,10 +2523,11 @@ Move::Types MC_Moves::performRandomMoveEquilibration(RandomNumber& random, Syste
 
 Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& selectedSystem,
                                                   System& selectedSecondSystem, std::size_t selectedComponent,
-                                                  std::size_t& fractionalMoleculeSystem, std::size_t currentBlock)
+                                                  std::size_t& fractionalMoleculeSystem, std::size_t currentBlock, std::optional<Move::Types> selectedMove)
 {
   // pick move type from probabilities object
-  Move::Types moveType = selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
+  const Move::Types moveType = selectedMove ? *selectedMove
+                                             : selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
   // a component without any move: nothing to do
   if (moveType == Move::Types::Count) return moveType;
 

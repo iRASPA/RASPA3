@@ -10,10 +10,10 @@ Use the [full potential](mbx-upstream-sync.md#mbx-energy-definition) in the fina
 
 Coordinates are in ångströms. The adapter reports seven MBX energy terms in kcal/mol: `[1B, 2B, 3B, 4B, dispersion, permanent-minus-bare-host, induction]`. `RunningEnergy` uses RASPA internal units. Supply `co2` sites in C,O,O order, `h2o` in O,H,H order and other monomers in their MBX model order.
 
-## Optional CO₂ caches
+## Optional MBX caches
 
-- The fixed-charge framework PME grid supplies the reciprocal-space potential. The calculation adds the real-space Ewald term and evaluates the potential and electric field at the current CO₂ sites. Site-field reuse requires identical site coordinates. Full-target evaluations include the response of all guest induced dipoles. The framework-grid optimization requires the supported three-site CO₂ model, built-in MBX parameters, density-selected PME grids, an X-aligned cell and perpendicular cell heights greater than twice the cutoff. Other inputs use explicit framework charges.
-- Configuration-energy reuse checks the guest coordinates and host settings and stores full and induction-free reference energies separately. Set `RASPA_MBX_CACHE_STATS=1` to inspect the per-thread counters. Use explicit charges and uncached energies when comparing fixed configurations. [Cache options and restart behavior](mbx-cbmc-block.md)
+- The fixed-charge framework PME grid supplies the reciprocal-space potential. The calculation adds the real-space Ewald term and evaluates the potential and electric field at the current guest sites, including virtual sites. Site-field reuse requires identical site coordinates. Full-target evaluations include the response of all guest induced dipoles. The framework-grid optimization requires built-in MBX parameters, density-selected PME grids, an X-aligned cell and perpendicular cell heights greater than twice the cutoff. Other inputs use explicit framework charges.
+- Configuration-energy reuse checks the species, ordered site labels, coordinates, cell and host settings and stores full and induction-free reference energies separately. Configurations that load separate monomer, nonbonded or connectivity parameter files use direct MBX evaluation. Set `RASPA_MBX_CACHE_STATS=1` to inspect the per-thread counters. Use explicit charges and uncached energies when comparing fixed configurations. [Cache options and restart behavior](mbx-cbmc-block.md)
 
 ## Adapter entrypoints
 

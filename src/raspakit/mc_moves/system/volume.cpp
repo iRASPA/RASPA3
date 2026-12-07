@@ -56,8 +56,25 @@ MC_Moves::SavedVolumeState MC_Moves::saveVolumeState(const System& system)
   return saved;
 }
 
+namespace
+{
+bool mbxVolumeEndpointPassesOverlapScreen(const System& system)
+{
+  if (!system.usesMBX()) return true;
+  const auto screening = Interactions::computeInterMolecularEnergy(system.forceField, system.simulationBox,
+                                                                   system.spanOfMoleculeAtoms());
+  return isFiniteDouble(screening.moleculeMoleculeVDW) &&
+         screening.moleculeMoleculeVDW <= system.forceField.energyOverlapCriteria;
+}
+}  // namespace
+
 std::optional<RunningEnergy> MC_Moves::applyTrialVolume(System& system, const SimulationBox& newBox)
 {
+  // The conventional overlap energy is a proposal filter, not part of the MBX target.
+  // Screen both endpoints using each endpoint's own cell and cutoffs so that this
+  // volume proposal and its reverse always have the same support.
+  if (!mbxVolumeEndpointPassesOverlapScreen(system)) return std::nullopt;
+
   // Scale molecules by their centre of mass: only the centre-of-mass fractional position is kept fixed while
   // each molecule is translated rigidly. This preserves the internal geometry of both rigid and flexible
   // molecules. The framework atoms are untouched.
@@ -75,14 +92,8 @@ std::optional<RunningEnergy> MC_Moves::applyTrialVolume(System& system, const Si
   // only computes it when it is absent, so it is rebuilt here for the trial box.
   if (!system.spanOfRigidFrameworkAtoms().empty()) system.precomputeTotalRigidEnergy();
 
+  if (!mbxVolumeEndpointPassesOverlapScreen(system)) return std::nullopt;
   bool overlap = false;
-  if (system.usesMBX())
-  {
-    const auto screening = Interactions::computeInterMolecularEnergy(system.forceField, newBox,
-                                                                     system.spanOfMoleculeAtoms());
-    if (!isFiniteDouble(screening.moleculeMoleculeVDW) ||
-        screening.moleculeMoleculeVDW > system.forceField.energyOverlapCriteria) return std::nullopt;
-  }
   const RunningEnergy trialEnergy = system.computeTotalEnergies(&overlap);
   if (overlap) return std::nullopt;
   return trialEnergy;

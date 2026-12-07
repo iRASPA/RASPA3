@@ -22,18 +22,87 @@ void validateGrandBlock(const std::vector<System>& systems)
 {
   if (systems.size() != 1) throw std::invalid_argument("MBX CBMC blocks require one box");
   const auto& s = systems.front();
-  if (!s.usesMBX() || s.components.size() != 1 || !s.components[0].rigid ||
-      !s.framework || s.framework->hasMobileAtoms() ||
-      s.numberOfFractionalMoleculesPerComponent.at(0) != 0 || s.tmmc.doTMMC || s.tmmc.joint)
+  if (!s.usesMBX() || s.components.empty() || (s.framework && s.framework->hasMobileAtoms()) ||
+      std::ranges::any_of(s.components, [](const Component& c) { return !c.rigid || c.hasFractionalMolecule; }) ||
+      std::ranges::any_of(s.numberOfFractionalMoleculesPerComponent, [](std::size_t n) { return n != 0; }) ||
+      s.tmmc.doTMMC || s.tmmc.joint)
     throw std::invalid_argument(
-        "MBX CBMC blocks require one rigid guest species in a fixed framework, with no fractional molecules or transition-matrix sampling");
-  const auto& probabilities = s.components[0].mc_moves_probabilities.probabilities;
-  for (std::size_t i = 0; i < probabilities.size(); ++i)
+        "MBX blocks require rigid integer molecules in one bulk box or fixed framework without transition-matrix sampling");
+
+  bool volume{}, exchange{};
+  for (const Component& component : s.components)
   {
-    const auto move = static_cast<Move::Types>(i);
-    if (probabilities[i] != 0.0 && move != Move::Types::Translation && move != Move::Types::Rotation &&
-        move != Move::Types::SwapCBMC && move != Move::Types::ReinsertionCBMC)
-      throw std::invalid_argument("MBX CBMC blocks support translation, rotation, CBMC insertion/deletion and CBMC reinsertion");
+    const auto& probabilities = component.mc_moves_probabilities.probabilities;
+    for (std::size_t i = 0; i < probabilities.size(); ++i)
+    {
+      if (probabilities[i] == 0.0) continue;
+      switch (static_cast<Move::Types>(i))
+      {
+        case Move::Types::VolumeChange: volume = true; break;
+        case Move::Types::SwapCBMC: exchange = true; break;
+        case Move::Types::Translation:
+        case Move::Types::Rotation:
+        case Move::Types::ReinsertionCBMC: break;
+        default: throw std::invalid_argument(
+            "MBX blocks support translation, rotation, CBMC insertion/deletion and reinsertion, and bulk isotropic volume moves");
+      }
+    }
+  }
+  if (volume && (s.framework || s.hasExternalField || exchange))
+    throw std::invalid_argument("MBX block volume moves require a fixed-composition bulk box without an external field");
+}
+
+// The ordinary driver draws uniformly over movable components, then draws from the selected component's
+// own move table. Condition that joint distribution on volume or on molecular moves; weights from
+// different component tables must first be normalized separately.
+struct GrandBlockMoves
+{
+  explicit GrandBlockMoves(const System& s)
+  {
+    const auto vol = std::to_underlying(Move::Types::VolumeChange);
+    if (std::ranges::none_of(s.components, [](const Component& c) {
+          return c.mc_moves_probabilities.getProbability(Move::Types::VolumeChange) > 0.0;
+        })) return;
+
+    for (std::size_t k = 0; k < s.components.size(); ++k)
+    {
+      const auto weights = s.components[k].mc_moves_probabilities.normalizedMap();
+      volumeWeights.push_back(weights[vol]);
+      volumeMass += weights[vol];
+      for (std::size_t i = 0; i < weights.size(); ++i)
+      {
+        if (i == vol || weights[i] == 0.0) continue;
+        molecularMoves.emplace_back(k, static_cast<Move::Types>(i));
+        molecularWeights.push_back(weights[i]);
+        molecularMass += weights[i];
+      }
+    }
+  }
+
+  bool chooseVolume(RandomNumber& random, std::size_t m) const
+  {
+    if (volumeWeights.empty()) return false;
+    if (molecularMoves.empty()) return true;
+    // A volume transition costs one attempt, a molecular block m. Keep the configured fraction of
+    // elementary attempts that change the volume, independently of the physical state.
+    const double volume = static_cast<double>(m) * volumeMass;
+    return random.uniform() < volume / (volume + molecularMass);
+  }
+
+  std::vector<std::pair<std::size_t, Move::Types>> molecularMoves;
+  std::vector<double> molecularWeights, volumeWeights;
+  double volumeMass{}, molecularMass{};
+};
+
+void performBlockMove(RandomNumber& random, System& s, std::size_t component, std::optional<Move::Types> move,
+                      std::size_t currentBin, std::size_t& fractionalSystem, bool production)
+{
+  if (production)
+    MC_Moves::performRandomMoveProduction(random, s, s, component, fractionalSystem, currentBin, move);
+  else
+  {
+    MC_Moves::performRandomMoveEquilibration(random, s, s, component, fractionalSystem, move);
+    s.components[component].lambdaGC.sampleOccupancy(false);
   }
 }
 
@@ -80,16 +149,20 @@ void exchangeGrandBlockState(System& s, MBXGrandBlockClock::PhysicalState& saved
   std::apply([&](auto&... live) {
     std::apply([&](auto&... fields) { (std::swap(live, fields), ...); }, saved);
   }, grandBlockState(s));
+  // In a bulk open ensemble the COM constraint changes when the integer population crosses one.
+  s.updateCenterOfMassConstraint();
   // The cell list caches indices and positions even for moves that preserve N.
   s.invalidateCellList();
 }
 
 void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockClock& clock,
                               std::size_t length, std::size_t steps, std::size_t currentBin,
-                              std::size_t& fractionalSystem, bool production)
+                              std::size_t& fractionalSystem, bool production, const GrandBlockMoves& moves)
 {
   const bool trace = std::getenv("RASPA_MBX_TRACE_BLOCKS") != nullptr;
-  const bool collectWasteRecycling = production && clock.wasteRecycling.enabled;
+  const bool collectWasteRecycling = production && clock.wasteRecycling.enabled && clock.attempted + steps == length;
+  std::vector<std::size_t> oldCounts, trialCounts;
+  if (collectWasteRecycling) oldCounts = s.numberOfIntegerMoleculesPerComponent;
   const auto oldN = s.numberOfMolecules();
   const auto oldHash = trace ? blockPositionHash(s) : 0;
   const bool continuing = clock.candidate.has_value();
@@ -127,14 +200,16 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
       {
         const auto beforeN = s.numberOfMolecules();
         // Rejections and moves unavailable in an empty box count toward the block length.
-        if (production)
-          MC_Moves::performRandomMoveProduction(random, s, s, 0, fractionalSystem, currentBin);
+        if (moves.volumeWeights.empty())
+        {
+          // Preserve the single-component production sequence; mixtures use the ordinary component draw.
+          const auto component = production && s.components.size() == 1 ? 0uz : s.randomComponent(random);
+          performBlockMove(random, s, component, std::nullopt, currentBin, fractionalSystem, production);
+        }
         else
         {
-          // The ordinary one-box equilibration dispatcher also draws the active component.
-          const auto component = s.randomComponent(random);
-          MC_Moves::performRandomMoveEquilibration(random, s, s, component, fractionalSystem);
-          s.components[component].lambdaGC.sampleOccupancy(false);  // The supported guest has only integer molecules.
+          const auto [component, move] = moves.molecularMoves[random.categoricalDistribution(moves.molecularWeights)];
+          performBlockMove(random, s, component, move, currentBin, fractionalSystem, production);
         }
         const auto afterN = s.numberOfMolecules();
         clock.insertions += afterN > beforeN;
@@ -162,7 +237,11 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     uniform = random.uniform();
     accepted = std::log(uniform) < std::min(0.0, logRatio);
     s.runningEnergies.mbxEnergy = candidateMBX;
-    if (collectWasteRecycling) trialPotentialEnergy = s.runningEnergies.potentialEnergy();
+    if (collectWasteRecycling)
+    {
+      trialPotentialEnergy = s.runningEnergies.potentialEnergy();
+      trialCounts = s.numberOfIntegerMoleculesPerComponent;
+    }
     if (!accepted) exchangeGrandBlockState(s, *clock.candidate);
   }
   catch (...)
@@ -177,15 +256,22 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     // Average the observables of the two configurations using the block acceptance probability.
     const double alpha = std::exp(std::min(0.0, logRatio));
     const double oldPotentialEnergy = oldEnergy.potentialEnergy();
-    clock.wasteRecycling.observe(alpha, oldN, candidateN, oldPotentialEnergy, trialPotentialEnergy);
+    clock.wasteRecycling.observe(alpha, oldCounts, trialCounts, oldPotentialEnergy, trialPotentialEnergy);
+    if (trace && oldCounts.size() > 1)
+      for (std::size_t i = 0; i < oldCounts.size(); ++i)
+        std::println(std::cout, "MBX_BLOCK_WR_COMPONENT,{},{},{},{},{:.17g}", clock.completed, i, oldCounts[i],
+                     trialCounts[i], alpha);
     if (trace)
       std::println(std::cout, "MBX_BLOCK_WR,{},{},{},{:.17g},{:.17g},{:.17g}", clock.completed, oldN, candidateN,
                    oldPotentialEnergy, trialPotentialEnergy, alpha);
   }
   if (production && accepted)
-    s.writeAcceptedEnergyLog("cbmc_induction_block", 0, s.runningEnergies, exactTerms,
+  {
+    const auto component = s.components.size() == 1 ? 0uz : std::numeric_limits<std::size_t>::max();
+    s.writeAcceptedEnergyLog("cbmc_induction_block", component, s.runningEnergies, exactTerms,
                              s.runningEnergies.potentialEnergy() - oldEnergy.potentialEnergy(),
                              std::exp(std::min(0.0, logRatio)));
+  }
   if (trace)
     std::println(std::cout,
                  "{},{},{},{},{},{},{},{},{:.17g},{:.17g},{:.17g},{:.17g},{},{},{},{},{:.17g}",

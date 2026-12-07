@@ -40,9 +40,15 @@ bool enabled(const char* name)
   return value && std::string_view(value) == "1";
 }
 
-// MBX constructs monomers in trial-dependent order. CO2 molecules are indistinguishable,
-// but the order of sites within each monomer must be preserved.
-using MonomerKey = std::array<double, 9>;
+// A proposal may append the replaced molecule last. Preserve species, site labels and
+// intramolecular order, while treating permutations of identical monomers as the same state.
+struct MonomerKey
+{
+  std::string id;
+  std::vector<std::string> siteNames;
+  std::vector<double> xyz;
+  auto operator<=>(const MonomerKey&) const = default;
+};
 using Coordinates = std::vector<MonomerKey>;
 struct CachedEnergy
 {
@@ -115,10 +121,21 @@ struct Cache
 };
 thread_local Cache cache;
 
-Coordinates makeKey(const std::vector<double>& xyz)
+Coordinates makeKey(bblock::System& mbx, const std::vector<double>& xyz)
 {
-  Coordinates key(xyz.size()/9);
-  for (std::size_t m=0; m<key.size(); ++m) std::copy_n(xyz.begin() + 9*m, 9, key[m].begin());
+  auto ids = mbx.GetMonId();
+  const auto counts = mbx.GetSitesVector();
+  const auto siteNames = mbx.GetAtomNames();
+  Coordinates key;
+  key.reserve(ids.size());
+  std::size_t first = 0;
+  for (std::size_t i = 0; i < ids.size(); ++i)
+  {
+    const std::size_t end = first + counts[i];
+    key.push_back({std::move(ids[i]), {siteNames.begin() + first, siteNames.begin() + end},
+                                      {xyz.begin() + 3 * first, xyz.begin() + 3 * end}});
+    first = end;
+  }
   std::sort(key.begin(), key.end());
   return key;
 }
@@ -267,7 +284,7 @@ void addFrameworkCharges(bblock::System& mbx, const std::optional<Framework>& fr
   return terms;
 }
 
-MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system, const std::vector<Component>& components,
+MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system,
                                 const SimulationBox& simulationBox, const std::optional<Framework>& framework,
                                 std::span<const Atom> frameworkAtoms, int& nextTag)
 {
@@ -276,12 +293,10 @@ MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system, const
   mbx.SetUpFromJson(settings);
   const bool useHost = system.mbxCacheFrameworkField.value_or(cache.hostRequested);
   const bool useOld = system.mbxReuseStateEnergy.value_or(cache.oldRequested);
-  const bool requested = (useHost || useOld) && components.size() == 1 &&
-                        components.front().name == "co2" && components.front().atoms.size() == 3;
   // Custom external parameter files can change independently of the main configuration.
   bool eligible = false;
   bool automaticGrid = false;
-  if (requested)
+  if (useOld || (useHost && !frameworkAtoms.empty()))
   {
     const auto config = mbx.GetJsonConfig().at("MBX");
     eligible = config.at("monomers_file") == "" && config.at("nonbonded_file") == "" && config.at("connectivity_file") == "";
@@ -298,12 +313,13 @@ MBXEnergyTerms finishEvaluation(bblock::System& mbx, const System& system, const
     setPeriodicCell(mbx, simulationBox);
     const auto box = mbx.GetBox();
     cache.synchronize(system, settings, box, frameworkAtoms, system.mbxFrameworkPermanentEnergy, useHost);
+    // SetPBC rebuilt the virtual sites (including the MB-pol M site). GetXyz returns every
+    // electrostatic site in the same input order expected by the external-field setter.
     xyz = mbx.GetXyz();
-    if (xyz.size() != 9*mbx.GetNumMon()) throw std::logic_error("CO2 cache requires three sites per monomer");
     useMemo = useOld && std::ranges::all_of(xyz, isFiniteDouble);
     if (useMemo)
     {
-      key = makeKey(xyz);
+      key = makeKey(mbx, xyz);
       if (entries[1] && entries[1]->coordinates == key) std::swap(entries[0], entries[1]);
       if (entries[0] && entries[0]->coordinates == key)
       {
@@ -392,7 +408,7 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
   if (replacedMolecule) excluded.emplace(component, *replacedMolecule);
   addSystemMonomers(mbx, *this, components, spanOfMoleculeAtoms(), nextTag, excluded);
   if (!trial.empty()) addMonomer(mbx, components.at(component), trial, nextTag);
-  const auto energy = finishEvaluation(mbx, *this, components, simulationBox, framework, spanOfFrameworkAtoms(), nextTag);
+  const auto energy = finishEvaluation(mbx, *this, simulationBox, framework, spanOfFrameworkAtoms(), nextTag);
   if (terms)
     *terms = {energy.oneBody,
               energy.twoBody,
