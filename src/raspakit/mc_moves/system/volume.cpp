@@ -61,10 +61,12 @@ namespace
 bool mbxVolumeEndpointPassesOverlapScreen(const System& system)
 {
   if (!system.usesMBX()) return true;
-  const auto screening = Interactions::computeInterMolecularEnergy(system.forceField, system.simulationBox,
-                                                                   system.spanOfMoleculeAtoms());
-  return isFiniteDouble(screening.moleculeMoleculeVDW) &&
-         screening.moleculeMoleculeVDW <= system.forceField.energyOverlapCriteria;
+  // The overlap criterion is the energy of one pair. Compare each pair with it, not the sum of all pairs.
+  // The sum increases with the number of molecules. For a water model with a positive mean VDW energy, the sum
+  // exceeds the criterion in a large box and then each volume trial is rejected.
+  const auto screening = Interactions::computeInterMolecularEnergyWithOverlapCheck(
+      system.forceField, system.simulationBox, system.spanOfMoleculeAtoms());
+  return screening.has_value() && isFiniteDouble(screening->moleculeMoleculeVDW);
 }
 }  // namespace
 
