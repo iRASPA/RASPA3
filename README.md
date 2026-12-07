@@ -4,14 +4,15 @@
 [![Upstream: iRASPA/RASPA3](https://img.shields.io/badge/upstream-iRASPA%2FRASPA3-2f80ed.svg)](https://github.com/iRASPA/RASPA3)
 [![MBX: optional](https://img.shields.io/badge/MBX-optional-6f42c1.svg)](#building)
 
-RASPA3-MBX is the Chung Research Group integration of
-[RASPA3](https://github.com/iRASPA/RASPA3) with the MBX many-body
-energy model. It retains the normal classical RASPA3 build while adding an
+The Molecular Thermodynamics and Advanced Processes Lab (MTAP Lab, Chung Research Group) at Pusan National University
+contributed this integration of the Paesani Lab's [MBX v1.4.0](https://github.com/paesanilab/MBX/releases/tag/v1.4.0)
+into [RASPA3](https://github.com/iRASPA/RASPA3). The integration uses the MBX release commit [`0e01b75b`](https://github.com/paesanilab/MBX/commit/0e01b75b47611d7d51f27a34b112bdc5e2090a50).
+It retains the normal classical RASPA3 build while adding an
 optional MBX path for supported Monte Carlo calculations, Morse-potential
 inputs, accepted-move and Widom-trial energy diagnostics, configurable coordinate restarts,
 and one-shot evaluation of coordinate snapshots.
 
-The local `feature/mbx-cbmc-cache-block` branch combines official RASPA3 with the fork’s rigid-MBX, corrected induction blocks and two-component TMMC implementation.
+The `mbx-integration` branch combines official RASPA3 with the fork’s rigid-MBX, corrected induction blocks and two-component TMMC implementation.
 The [standalone 2d-tmmc branch](https://github.com/Chung-Research-Group/RASPA3-MBX/tree/2d-tmmc)
 provides the force-field implementation on the v3.0.30 release base. For the Linux
 executable, start with the [branch installation guide](INSTALLATION.md). The version printed in simulation output identifies the upstream release. Record the fork commit (`git rev-parse HEAD`) alongside it to identify the MBX and TMMC code used.

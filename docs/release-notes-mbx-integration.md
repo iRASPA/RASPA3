@@ -1,6 +1,8 @@
 # RASPA3 MBX integration
 
-The `mbx-integration` branch brings the optional MBX energy model and binary-mixture NVT+W windows to the RASPA3 code line that includes [v3.1.0](https://github.com/iRASPA/RASPA3/releases/tag/v3.1.0).
+The Molecular Thermodynamics and Advanced Processes Lab (MTAP Lab, Chung Research Group) at Pusan National University contributed the RASPA3 Monte Carlo adapter for MBX and the block polarization corrections in this branch. The adapter was built and tested with the Paesani Lab's [MBX v1.4.0](https://github.com/paesanilab/MBX/releases/tag/v1.4.0), commit [`0e01b75b`](https://github.com/paesanilab/MBX/commit/0e01b75b47611d7d51f27a34b112bdc5e2090a50).
+
+The integration includes [RASPA3 v3.1.0](https://github.com/iRASPA/RASPA3/releases/tag/v3.1.0) and also provides the classical binary-mixture NVT+W workflow.
 
 ## Features
 
