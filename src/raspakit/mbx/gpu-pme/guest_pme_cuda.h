@@ -64,6 +64,11 @@ extern "C" int mbx_gpu_pme_hook_version();
 // electrostatic energy of the bblock::System without gradients. With MBX_GPU_ELECTROSTATICS=1 and the device
 // on, a supported system uses the full GPU electrostatics. Other systems use System::Electrostatics(false).
 #define MBX_HAS_RASPA_MC_ELECTROSTATICS 1
+#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
+#include "framework_field_cuda.h"
+// A false result requires the caller to install physical host fields before ordinary evaluation.
+extern "C" bool raspa_mbx_try_cuda_framework_electrostatics(void* system, mbx_gpu_framework_field* field);
+#endif
 extern "C" double raspa_mbx_mc_electrostatics(void* system);
 
 #ifdef MBX_GPU_PME_COMPANION

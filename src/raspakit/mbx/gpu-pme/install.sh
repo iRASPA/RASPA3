@@ -15,7 +15,7 @@ host_flags=()
 if [[ -n ${CUDAHOSTCXX:-} ]]; then host_flags=(-ccbin "$CUDAHOSTCXX"); fi
 arch_flags=()
 if [[ -n ${CUDAARCH:-} ]]; then arch_flags=(-arch "$CUDAARCH"); fi
-python3 "$tools_dir/prepare.py" "$source_dir"
+python3 "$tools_dir/prepare.py" "$source_dir" --with-cuda-framework-field
 objects=$(mktemp -d)
 trap 'rm -rf -- "$objects"' EXIT
 for unit in guest_pme_cuda full-electrostatics/full_water full-electrostatics/full_co2; do

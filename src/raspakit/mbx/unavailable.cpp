@@ -29,6 +29,10 @@ std::array<double, 2> MBXEngine::guestEwaldEndpoint(const Configuration&)
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }
 
+struct MBXEngine::DeviceField
+{
+};
+
 bool MBXEngine::available() noexcept { return false; }
 
 bool MBXEngine::gradientsWithoutMutualInduction() noexcept { return false; }

@@ -37,6 +37,21 @@ private:
     bool previous;
 };
 
+// A declined device-framework probe must stop before native MBX evaluates an empty host field.
+struct FrameworkNeedsSiteFields {};
+
+#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
+class FrameworkScope {
+public:
+    explicit FrameworkScope(mbx_gpu_framework_field* handle) : previous(mbx_gpu_framework_field_set_active(handle)) {}
+    ~FrameworkScope() { mbx_gpu_framework_field_set_active(previous); }
+    FrameworkScope(const FrameworkScope&) = delete;
+    FrameworkScope& operator=(const FrameworkScope&) = delete;
+private:
+    mbx_gpu_framework_field* previous;
+};
+#endif
+
 struct Stats {
     unsigned long long waterExact = 0, waterReference = 0, co2Exact = 0, co2Reference = 0;
     unsigned long long iterations = 0, fallback = 0;
@@ -166,3 +181,17 @@ extern "C" double raspa_mbx_mc_electrostatics(void* system) {
     mbx_full_electrostatics::ScalarScope scope(full);
     return static_cast<bblock::System*>(system)->Electrostatics(false);
 }
+
+#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
+extern "C" bool raspa_mbx_try_cuda_framework_electrostatics(void* system, mbx_gpu_framework_field* field) {
+    if (!field || !mbx_gpu_pme_is_enabled() || !mbx_full_electrostatics::requested()) return false;
+    mbx_full_electrostatics::FrameworkScope framework(field);
+    mbx_full_electrostatics::ScalarScope scalar(true);
+    try {
+        static_cast<bblock::System*>(system)->Electrostatics(false);
+        return true;
+    } catch (const mbx_full_electrostatics::FrameworkNeedsSiteFields&) {
+        return false;
+    }
+}
+#endif

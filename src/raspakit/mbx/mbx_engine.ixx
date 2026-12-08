@@ -19,9 +19,8 @@ import std;
  *    the molecules instead of carrying every host charge through the evaluation.
  *
  * All of it follows from the arguments of an evaluation, so the result never depends on what an engine holds.
- * The MBX systems themselves are the one part that can not be a member by value of an exported type (MBX is
- * C++17 library code that does not enter a module interface): they live in a std::list of a type that only the
- * implementation defines, and a copied engine starts without them.
+ * The MBX systems and the optional device allocation for the host field have implementation-only types. A copied
+ * engine has its own host data and starts without these resources.
  *
  * Energies are in kcal/mol, lengths in Angstrom and charges in units of e, as in MBX. Without BUILD_MBX every
  * evaluation throws.
@@ -108,6 +107,8 @@ export struct MBXEngine
     std::size_t rebuilds{};         ///< MBX systems built.
     std::size_t reuses{};           ///< Evaluations in an MBX system that was there already.
     std::size_t gpuPMECalls{};      ///< Particle-mesh Ewald evaluations of the CUDA extension.
+    std::size_t gpuFrameworkCalls{};      ///< Scalar evaluations that sampled the rigid host on the CUDA device.
+    std::size_t gpuFrameworkFallbacks{};  ///< Requested GPU host fields supplied by CPU sampling instead.
     /// Seconds in the two-, three- and four-body terms, the dispersion and the electrostatics.
     std::array<double, 5> seconds{};
 
@@ -191,6 +192,10 @@ export struct MBXEngine
   };
   HostField hostField{};
 
+  // One device copy of this host mesh and its charges. A copy of the engine starts without a device allocation.
+  struct DeviceField;
+  std::unique_ptr<DeviceField> deviceField{};
+
   /// The potential and field of the host at a site, keyed on the bits of its position.
   struct SiteField
   {
@@ -206,6 +211,7 @@ export struct MBXEngine
     bool hostField{false};       ///< 'Options::hostField' of the evaluation.
     double hostGuestPermanent{};  ///< Host contribution to the full permanent electrostatics.
     double bareHostEnergy{0.0};  ///< The host energy that was taken out of it.
+    bool gpuFramework{false};    ///< Whether CUDA framework sampling was requested for this evaluation.
   };
   /// The last configurations of each energy model (full, direct polarization, incremental Ewald), the latest first.
   std::array<std::vector<Memo>, 3> memo{};

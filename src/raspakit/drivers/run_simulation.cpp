@@ -110,12 +110,14 @@ void runSimulation(InputReader& inputReader)
     for (const System& system : systems) total += system.mbx.statistics;
     std::println(std::cerr,
                  "MBX_CACHE_STATS exact_calls={} surrogate_calls={} exact_hits={} surrogate_hits={} host_builds={} "
-                 "host_calls={} site_evaluations={} site_hits={} gpu_pme_calls={} "
+                 "host_calls={} site_evaluations={} site_hits={} gpu_pme_calls={} gpu_framework_calls={} "
+                 "gpu_framework_fallbacks={} "
                  "guest_ewald_reference_calls={} electrostatics_skipped={} guest_ewald_rebuilds={} "
                  "guest_ewald_commits={} guest_ewald_trials={}",
                  total.exactCalls, total.surrogateCalls, total.exactHits, total.surrogateHits, total.fieldBuilds,
-                 total.fieldCalls, total.siteEvaluations, total.siteHits, total.gpuPMECalls, total.guestEwaldCalls,
-                 total.guestEwaldSkipped, total.guestEwaldRebuilds, total.guestEwaldCommits, total.guestEwaldTrials);
+                 total.fieldCalls, total.siteEvaluations, total.siteHits, total.gpuPMECalls, total.gpuFrameworkCalls,
+                 total.gpuFrameworkFallbacks, total.guestEwaldCalls, total.guestEwaldSkipped,
+                 total.guestEwaldRebuilds, total.guestEwaldCommits, total.guestEwaldTrials);
   };
 
   switch (inputReader.simulationType)

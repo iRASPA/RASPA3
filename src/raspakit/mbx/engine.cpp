@@ -69,6 +69,14 @@ struct MBXEngine::GuestReference
   double currentHost{}, pendingHost{};
 };
 
+struct MBXEngine::DeviceField
+{
+#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
+  std::unique_ptr<mbx_gpu_framework_field, decltype(&mbx_gpu_framework_field_destroy)> handle{
+      nullptr, mbx_gpu_framework_field_destroy};
+#endif
+};
+
 extern "C" void raspa_mbx_fftw_cleanup(void) {}
 
 namespace
@@ -137,6 +145,7 @@ void synchronize(MBXEngine& engine, const std::string& settings, const MBXEngine
   engine.host.cell = cell;
   ++engine.environment;
   engine.guestReference.reset();
+  engine.deviceField.reset();
   engine.hostField = {};
   engine.siteFields.clear();
   engine.memo = {};
@@ -302,15 +311,20 @@ std::array<double, 4> sampleHostField(const MBXEngine::HostField& field, const M
   return value;
 }
 
-/// Gives the electrostatic sites of 'mbx' (the virtual ones included) the potential and field of the host.
-void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields, bool& systemAtFault)
+void ensureHostField(MBXEngine& engine)
 {
-  systemAtFault = false;  // the mesh and its samples are made without changing 'mbx'
   if (!engine.hostField.built)
   {
     buildHostField(engine);
     ++engine.statistics.fieldBuilds;
   }
+}
+
+/// Gives the electrostatic sites of 'mbx' (the virtual ones included) the potential and field of the host.
+void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields, bool& systemAtFault)
+{
+  systemAtFault = false;  // the mesh and its samples are made without changing 'mbx'
+  ensureHostField(engine);
   // SetPBC placed the virtual sites (the M site of MB-pol among them); GetXyz returns every electrostatic site in
   // the order the setter of the external field expects.
   const std::vector<double> xyz = mbx.GetXyz();
@@ -348,6 +362,51 @@ void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields
   engine.siteFields = std::move(nextSites);
   ++engine.statistics.fieldCalls;
 }
+
+bool gpuFrameworkRequested([[maybe_unused]] const MBXEngine::Options& options)
+{
+#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
+  if (options.hostField && options.gpuPME)
+  {
+    const char* host = std::getenv("MBX_GPU_FRAMEWORK_FIELD");
+    const char* guest = std::getenv("MBX_GPU_ELECTROSTATICS");
+    return host && std::string_view(host) == "1" && guest && std::string_view(guest) == "1";
+  }
+#endif
+  return false;
+}
+
+#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
+bool evaluateWithGPUFramework(MBXEngine& engine, Slot& slot, bool reuseSites, bool& systemAtFault)
+{
+  if (engine.facts.splineOrder != 6 ||
+      !std::ranges::all_of(slot.runs, [](const MBXEngine::Run& run) { return run.monomer == "co2"; }))
+    return false;
+
+  systemAtFault = false;
+  ensureHostField(engine);
+  if (!engine.deviceField)
+  {
+    const auto& field = engine.hostField;
+    constexpr auto limit = static_cast<std::size_t>(std::numeric_limits<int>::max() - 128);
+    if (field.mesh.size() > limit || engine.host.charges.size() > limit ||
+        std::ranges::min(field.dimensions) < field.splineOrder)
+      return false;
+    std::array<double, 9> dual{};
+    for (std::size_t d = 0; d < 3; ++d) std::copy_n(field.dual[d].begin(), 3, dual.begin() + 3 * d);
+    auto device = std::make_unique<MBXEngine::DeviceField>();
+    device->handle.reset(mbx_gpu_framework_field_create(
+        field.dimensions.data(), engine.host.cell.data(), dual.data(), field.mesh.data(), engine.host.charges.size(),
+        engine.host.xyz.data(), engine.host.charges.data(), field.alpha, field.splineOrder, field.cutOffSquared));
+    if (!device->handle) return false;
+    engine.deviceField = std::move(device);
+  }
+  systemAtFault = true;
+  auto* handle = engine.deviceField->handle.get();
+  mbx_gpu_framework_field_set_site_reuse(handle, reuseSites);
+  return raspa_mbx_try_cuda_framework_electrostatics(&slot.system, handle);
+}
+#endif
 
 /// The MBX system for 'configuration', at its positions and in the cell of the engine: the kept one of the same
 /// molecules, or a new one in the place of the one unused the longest.
@@ -436,10 +495,17 @@ Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, 
   return *slot;
 }
 
+struct FrameworkRequest
+{
+  bool reuseSites;
+  bool& systemAtFault;
+};
+
 /// The terms of the system of 'slot'; MBX starts every term from zeroed gradients and virial, so these are added
 /// up here term by term.
 MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, std::span<double> gradients,
-                          std::array<double, 9>* virial, std::optional<double> referencePermanent = {})
+                          std::array<double, 9>* virial, std::optional<double> referencePermanent = {},
+                          [[maybe_unused]] const FrameworkRequest* framework = nullptr)
 {
   bblock::System& mbx = slot.system;
   // a kept system answers as a new one: no dipoles of an earlier configuration enter the induction
@@ -540,6 +606,20 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
     term(4,
          [&]
          {
+#ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
+           if (framework)
+           {
+             if (evaluateWithGPUFramework(engine, slot, framework->reuseSites, framework->systemAtFault))
+             {
+               ++engine.statistics.gpuFrameworkCalls;
+               ++engine.statistics.fieldCalls;
+               return mbx.GetPermanentElectrostaticEnergy() + mbx.GetInducedElectrostaticEnergy();
+             }
+             // The scoped probe stopped before MBX could use a missing or out-of-date CPU field.
+             ++engine.statistics.gpuFrameworkFallbacks;
+             applyHostField(engine, mbx, framework->reuseSites, framework->systemAtFault);
+           }
+#endif
 #if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_MC_ELECTROSTATICS)
            if (!withGradients) return raspa_mbx_mc_electrostatics(&mbx);
 #endif
@@ -776,6 +856,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   synchronize(*this, settings, host, options.gpuPME);
   if (options.reuseEnergies || (options.hostField && !host.charges.empty())) readFacts(*this);
 
+  const bool gpuFramework = gpuFrameworkRequested(options) && !host.charges.empty();
   std::vector<Memo>& remembered = memo[options.guestEwaldPermanent ? 2 : (options.withoutInduction ? 1 : 0)];
   const bool useMemo =
       options.reuseEnergies && facts.builtInDatabase && std::ranges::all_of(configuration.xyz, isFiniteDouble);
@@ -783,13 +864,13 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   {
     // (an energy is that of the way the host was taken as well: the mesh and the explicit charges agree to the
     // accuracy of the particle-mesh sum, not to the bit, and the explicit charges hold 'bareHostEnergy')
-    const auto known = std::ranges::find_if(remembered,
-                                            [&](const Memo& entry)
-                                            {
-                                              return entry.hostField == options.hostField &&
-                                                     entry.bareHostEnergy == bareHostEnergy &&
-                                                     entry.configuration == configuration;
-                                            });
+    const auto known =
+        std::ranges::find_if(remembered,
+                             [&](const Memo& entry)
+                             {
+                               return entry.hostField == options.hostField && entry.gpuFramework == gpuFramework &&
+                                      entry.bareHostEnergy == bareHostEnergy && entry.configuration == configuration;
+                             });
     if (known != remembered.end())
     {
       std::rotate(remembered.begin(), known, known + 1);
@@ -813,13 +894,16 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   try
   {
     Slot& slot = acquire(*this, configuration, hostMode, options.withoutInduction);
-    if (hostMode == Slot::HostMode::Field) applyHostField(*this, slot.system, options.reuseSiteFields, systemAtFault);
+    if (hostMode == Slot::HostMode::Field && !gpuFramework)
+      applyHostField(*this, slot.system, options.reuseSiteFields, systemAtFault);
     ++(options.withoutInduction ? statistics.surrogateCalls : statistics.exactCalls);
 #ifdef BUILD_MBX_GPU_PME
     const GuestPMEScope device(options.gpuPME);
     const unsigned long long callsBefore = mbx_gpu_pme_call_count();
 #endif
-    terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr, options.guestEwaldPermanent);
+    const FrameworkRequest request{options.reuseSiteFields, systemAtFault};
+    terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr, options.guestEwaldPermanent,
+                     hostMode == Slot::HostMode::Field && gpuFramework ? &request : nullptr);
     if (options.guestEwaldPermanent) ++statistics.guestEwaldSkipped;
     if (hostMode == Slot::HostMode::Field)
       hostContribution = 2.0 * slot.system.GetPermanentElectrostaticEnergyExternalFieldContribution();
@@ -837,7 +921,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   {
     if (remembered.size() >= maximumNumberOfMemos) remembered.pop_back();
     remembered.insert(remembered.begin(),
-                      Memo{configuration, terms, options.hostField, hostContribution, bareHostEnergy});
+                      Memo{configuration, terms, options.hostField, hostContribution, bareHostEnergy, gpuFramework});
   }
   if (hostGuestPermanent) *hostGuestPermanent = hostContribution;
   return terms;
@@ -922,6 +1006,8 @@ MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other
   rebuilds += other.rebuilds;
   reuses += other.reuses;
   gpuPMECalls += other.gpuPMECalls;
+  gpuFrameworkCalls += other.gpuFrameworkCalls;
+  gpuFrameworkFallbacks += other.gpuFrameworkFallbacks;
   for (std::size_t i = 0; i < seconds.size(); ++i) seconds[i] += other.seconds[i];
   return *this;
 }
@@ -949,6 +1035,7 @@ MBXEngine::MBXEngine(const MBXEngine& other)
 MBXEngine& MBXEngine::operator=(const MBXEngine& other)
 {
   if (this == &other) return *this;
+  deviceField.reset();
   settings = other.settings;
   host = other.host;
   environment = other.environment;
