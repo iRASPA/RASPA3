@@ -21,8 +21,25 @@ import spatial_decomposition_cuda_context;
 // at the end of this file have the names and the meaning of those of mbx/gpu-pme (guest_pme_cuda.cu, full_water.cu,
 // full_co2.cu), whose comments name the MBX routines they follow.
 
+// A rigid framework for the device (framework_field_cuda.h of mbx/gpu-pme, whose entry points are at the end of this
+// file): the reciprocal potential of its charges on the mesh, and the charges for the real-space sum. The copies
+// here are of the host; a thread puts them on its device when it first evaluates with the framework. The type
+// belongs to the global module, as its declaration in the MBX sources does.
+extern "C++"
+{
+  struct mbx_gpu_framework_field
+  {
+    unsigned long long id{};
+    std::array<int, 3> dimensions{};
+    std::array<double, 9> lattice{};
+    double alpha{}, cutoffSquared{};
+    std::vector<double> mesh, positions, charges;
+  };
+}
+
 namespace
 {
+thread_local mbx_gpu_framework_field* activeFramework = nullptr;
 constexpr std::size_t groupSize = 64;
 constexpr int splineOrder = 6;  // of the full electrostatics (MBX_ORDER of the kernels)
 // the dipole tensors of the full electrostatics are a dense matrix of the sites
@@ -166,6 +183,9 @@ struct Workspace
   Buffer position, charge, factor, cell, hostPhi, hostField, phi, field, tensors, dipoles, reciprocalField, applied,
       axisIndices, axisValue, axisGradient;
   std::vector<double> savedCharges, savedFactors;
+  // the rigid framework this thread has on its device ('mbx_gpu_framework_field::id', none: 0)
+  Buffer frameworkMesh, frameworkPosition, frameworkCharge;
+  unsigned long long framework{0};
   struct Table
   {
     unsigned long long id{};
@@ -621,6 +641,7 @@ struct Model
   const double* hostPhi;    ///< Potential of the framework at the sites, or null.
   const double* hostField;
   const char* name;
+  const mbx_gpu_framework_field* framework{nullptr};  ///< The framework the device samples at the sites, or null.
 };
 
 /// The energies of the permanent charges and of the induced dipoles (mbx_full_water, mbx_full_co2).
@@ -663,6 +684,13 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   const std::array<std::uint32_t, 3> dimensions = meshDimensions(mesh[0], mesh[1], mesh[2], order);
   const std::uint32_t total = dimensions[0] * dimensions[1] * dimensions[2];
   if (exact) narrow(5 * n * n, "dipole tensors");
+  // The mesh of the framework is interpolated with the splines of the sites: it has to be the mesh of the
+  // molecules, for the same cell and Ewald sum.
+  if (model.framework &&
+      (!std::equal(mesh, mesh + 3, model.framework->dimensions.begin()) ||
+       !std::equal(box, box + 9, model.framework->lattice.begin()) || alpha != model.framework->alpha ||
+       cutoff * cutoff != model.framework->cutoffSquared))
+    throw std::invalid_argument("the mesh of the framework is not that of the device electrostatics of the molecules");
 
   // The lattice vectors are the rows of `box`; fractional coordinates are r * inverse (co2_reciprocal.cuh).
   std::array<double, 18> cell{};
@@ -769,8 +797,37 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   ws.uploadSiteParameter(ws.charge, ws.savedCharges, std::span<const double>(charges, n), reuse);
   ws.uploadSiteParameter(ws.factor, ws.savedFactors, std::span<const double>(polfac, n), reuse);
   ws.uploadReals(ws.cell, cell);
-  const bool useHost = model.hostPhi != nullptr;
-  if (useHost)
+  const bool useHost = model.hostPhi != nullptr || model.framework != nullptr;
+  const std::uint32_t sites = static_cast<std::uint32_t>(n);
+  // the potential of the framework at the sites, for the energy of the charges in it
+  std::vector<double> sampledPhi;
+  if (model.framework)
+  {
+    const mbx_gpu_framework_field& framework = *model.framework;
+    if (ws.framework != framework.id)
+    {
+      ws.framework = 0;
+      ws.uploadReals(ws.frameworkMesh, framework.mesh);
+      ws.uploadReals(ws.frameworkPosition, framework.positions);
+      ws.uploadReals(ws.frameworkCharge, framework.charges);
+      ws.framework = framework.id;
+    }
+    ws.reserveReals(ws.hostPhi, n);
+    ws.reserveReals(ws.hostField, dims);
+    const Workspace::Real cutoffSquared(cutoff * cutoff), alphaValue(alpha);
+    const std::uint32_t hosts = static_cast<std::uint32_t>(framework.charges.size());
+    const DeviceArg arguments[] = {
+        DeviceArg::of(ws.axisIndices.owner.get()),       DeviceArg::of(ws.axisValue.owner.get()),
+        DeviceArg::of(ws.axisGradient.owner.get()),      DeviceArg::of(ws.cell.owner.get()),
+        DeviceArg::of(ws.frameworkMesh.owner.get()),     DeviceArg::of(ws.position.owner.get()),
+        DeviceArg::of(ws.frameworkPosition.owner.get()), DeviceArg::of(ws.frameworkCharge.owner.get()),
+        DeviceArg::of(ws.hostPhi.owner.get()),           DeviceArg::of(ws.hostField.owner.get()),
+        DeviceArg::value(dimensions[0]),                 DeviceArg::value(dimensions[1]),
+        DeviceArg::value(hosts),                         ws.real(cutoffSquared),
+        ws.real(alphaValue),                             DeviceArg::value(sites)};
+    ws.launch("mbxFrameworkField", arguments, n);
+  }
+  else if (useHost)
   {
     ws.uploadReals(ws.hostPhi, std::span<const double>(model.hostPhi, n));
     ws.uploadReals(ws.hostField, std::span<const double>(model.hostField, dims));
@@ -787,7 +844,6 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   ws.reserveReals(ws.applied, dims);
   ws.reserveReals(ws.tensors, exact ? 5 * n * n : 1);
 
-  const std::uint32_t sites = static_cast<std::uint32_t>(n);
   const std::uint32_t one = 1, zero = 0;
   // The mesh part of the potential and field of the charges (with `withDipoles`: of the field of the dipoles).
   const auto reciprocal = [&](bool withDipoles)
@@ -844,6 +900,14 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   std::vector<double> phi(n), field(dims);
   ws.readReals(ws.phi, phi);
   ws.readReals(ws.field, field);
+  if (model.framework)
+  {
+    // (read with the others: the device is waited for once)
+    sampledPhi.resize(n);
+    ws.readReals(ws.hostPhi, sampledPhi);
+    if (!std::ranges::all_of(sampledPhi, isFiniteDouble))
+      throw std::domain_error("MBX host-field probe coincides with a framework charge");
+  }
   // (two sites of different molecules at one point have no energy: the kernel answers with no number for them,
   // and there is nothing to solve the dipoles for)
   if (!std::ranges::all_of(phi, isFiniteDouble) || !std::ranges::all_of(field, isFiniteDouble))
@@ -921,7 +985,8 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   for (std::size_t i = 0; i < n; ++i) sumPermanent += charges[i] * phi[i];
   if (useHost)
   {
-    for (std::size_t i = 0; i < n; ++i) sumExternal += charges[i] * model.hostPhi[i];
+    const double* hostPhi = model.framework ? sampledPhi.data() : model.hostPhi;
+    for (std::size_t i = 0; i < n; ++i) sumExternal += charges[i] * hostPhi[i];
   }
   for (std::size_t i = 0; i < dims; ++i) sumInduced += dipoles[i] * field[i];
   *permanent = 0.5 * coulomb * sumPermanent;
@@ -1062,10 +1127,62 @@ extern "C"
                     double damping, double gamma34, double coulomb, double tolerance, int maxiter, int exact,
                     double* permanent, double* external, double* induced, int* iterations, double* residual)
   {
-    if (!hostPhi || !hostField)
+    // (without the potential and field of the framework at the sites: the framework of this thread, on the device)
+    const mbx_gpu_framework_field* framework = (!hostPhi && !hostField) ? activeFramework : nullptr;
+    if (!framework && (!hostPhi || !hostField))
       throw std::invalid_argument("invalid CO2 electrostatic parameters or missing framework fields");
-    const Model model{3, 0.3, 0.3, hostPhi, hostField, "CO2"};
+    const Model model{3, 0.3, 0.3, hostPhi, hostField, "CO2", framework};
     solve(model, nmol, xyz, charge, pol, polfac, box, grid, influence, order, cutoff, alpha, damping, gamma34,
           coulomb, tolerance, maxiter, exact != 0, permanent, external, induced, iterations, residual);
   }
+
+  // The rigid framework on the device (framework_field_cuda.h). `grid` is the reciprocal potential of helPME on the
+  // mesh, [c][b][a]; the rows of `lattice` are the cell vectors. The inverse of the cell is that of the molecules.
+  mbx_gpu_framework_field* mbx_gpu_framework_field_create(const int* dims, const double* lattice,
+                                                          const double* /*dual*/, const double* grid,
+                                                          std::size_t nhost, const double* hostXyz,
+                                                          const double* hostCharge, double alpha, int order,
+                                                          double cutoffSquared)
+  {
+    if (!dims || !lattice || !grid || !hostXyz || !hostCharge || !nhost || order != splineOrder ||
+        !isFiniteDouble(alpha) || !isFiniteDouble(cutoffSquared) || !(alpha > 0.0) || !(cutoffSquared > 0.0))
+      throw std::invalid_argument("invalid rigid-framework device field");
+    const std::array<std::uint32_t, 3> n = meshDimensions(dims[0], dims[1], dims[2], order);
+    const std::size_t points = static_cast<std::size_t>(n[0]) * n[1] * n[2];
+    narrow(3 * nhost, "framework charges");
+    if (!std::ranges::all_of(std::span<const double>(grid, points), isFiniteDouble) ||
+        !std::ranges::all_of(std::span<const double>(hostXyz, 3 * nhost), isFiniteDouble) ||
+        !std::ranges::all_of(std::span<const double>(hostCharge, nhost), isFiniteDouble) ||
+        !std::ranges::all_of(std::span<const double>(lattice, 9), isFiniteDouble))
+      throw std::invalid_argument("nonfinite rigid-framework device field");
+    static std::atomic<unsigned long long> last{0};
+    auto framework = std::make_unique<mbx_gpu_framework_field>();
+    framework->id = last.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::copy_n(dims, 3, framework->dimensions.begin());
+    std::copy_n(lattice, 9, framework->lattice.begin());
+    framework->alpha = alpha;
+    framework->cutoffSquared = cutoffSquared;
+    framework->mesh.assign(grid, grid + points);
+    framework->positions.assign(hostXyz, hostXyz + 3 * nhost);
+    framework->charges.assign(hostCharge, hostCharge + nhost);
+    return framework.release();
+  }
+
+  void mbx_gpu_framework_field_destroy(mbx_gpu_framework_field* framework) noexcept
+  {
+    if (!framework) return;
+    if (activeFramework == framework) activeFramework = nullptr;
+    // (an identifier is not given twice: what a thread still has of this framework on its device is not used again)
+    delete framework;
+  }
+
+  // Every site is sampled on the device at every evaluation: there is nothing to keep of the last one.
+  void mbx_gpu_framework_field_set_site_reuse(mbx_gpu_framework_field*, bool) noexcept {}
+
+  mbx_gpu_framework_field* mbx_gpu_framework_field_set_active(mbx_gpu_framework_field* framework) noexcept
+  {
+    return std::exchange(activeFramework, framework);
+  }
+
+  mbx_gpu_framework_field* mbx_gpu_framework_field_active() noexcept { return activeFramework; }
 }

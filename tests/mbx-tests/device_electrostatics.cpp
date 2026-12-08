@@ -471,3 +471,33 @@ TEST(mbx_device_electrostatics, full_electrostatics_of_carbon_dioxide_in_a_frame
   }
   MBXDevice::select(MBXDevice::Backend::Automatic);
 }
+
+// The same with the potential and field of the framework at the sites sampled on the device
+// (MBX_GPU_FRAMEWORK_FIELD=1), not on the CPU.
+TEST(mbx_device_electrostatics, framework_field_on_the_device_agrees_with_the_cpu)
+{
+  System system = carbonDioxideInMFI(4);
+  const Evaluation cpu = evaluate(system, false);
+  const FullElectrostatics full(true);
+  for (const MBXDevice::Backend backend : backends())
+  {
+    MBXDevice::select(backend);
+    const Evaluation sampledOnHost = evaluate(system, true);
+    EXPECT_EQ(system.mbx.statistics.gpuFrameworkCalls, 0uz) << nameOf(backend);
+    setenv("MBX_GPU_FRAMEWORK_FIELD", "1", 1);
+    const std::size_t samplesOfHost = system.mbx.statistics.siteEvaluations;
+    const Evaluation device = evaluate(system, true);
+    unsetenv("MBX_GPU_FRAMEWORK_FIELD");
+    EXPECT_EQ(system.mbx.statistics.gpuFrameworkCalls, 1uz) << nameOf(backend);
+    EXPECT_EQ(system.mbx.statistics.gpuFrameworkFallbacks, 0uz) << nameOf(backend);
+    EXPECT_EQ(system.mbx.statistics.siteEvaluations, samplesOfHost) << nameOf(backend);
+    EXPECT_EQ(device.meshCalls, 0uz) << nameOf(backend);
+    expectElectrostaticsNear(device, cpu);
+    std::println("    {}: permanent {:.9f} (field of the host: {:.9f}, cpu: {:.9f}) kcal/mol", nameOf(backend),
+                 device.terms[MBXEngine::PermanentElectrostatics],
+                 sampledOnHost.terms[MBXEngine::PermanentElectrostatics],
+                 cpu.terms[MBXEngine::PermanentElectrostatics]);
+    system.mbx.statistics = {};
+  }
+  MBXDevice::select(MBXDevice::Backend::Automatic);
+}

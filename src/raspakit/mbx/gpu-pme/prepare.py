@@ -225,7 +225,8 @@ if __name__ == "__main__":
     parser.add_argument("working_source", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--with-cuda-framework-field", action="store_true",
-                      help="Enable the rigid-framework field in the external CUDA companion.")
+                      help="Enable the rigid-framework field on the device (the CUDA companion, or the device\n"
+                           "electrostatics of RASPA).")
     mode.add_argument("--without-device-hooks", action="store_true",
                         help="Leave out the hooks of the electrostatics on a device.")
     parser.add_argument("--fetched", type=Path,

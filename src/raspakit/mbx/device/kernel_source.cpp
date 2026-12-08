@@ -24,6 +24,8 @@ module mbx_device_electrostatics;
 //    sixth-order splines of the full electrostatics.
 //  - mbxRealPermanent: the real-space potential and field of the permanent charges with the Thole damping of MBX,
 //    and the dipole tensors of the pairs within the cut-off (one row per site).
+//  - mbxFrameworkField: the potential and field of a rigid framework at the sites (framework_field.cuh): its mesh
+//    interpolated with the splines of the sites, and the real-space sum over its charges within the cut-off.
 //  - mbxApplyField: the field of the dipoles: the tensors, the mesh part and the self term.
 const char* const mbxDeviceKernelSource = R"CLC(
 #define MBX_ORDER 6u
@@ -601,6 +603,88 @@ KERNEL void mbxRealPermanent(GLOBAL const REAL* RESTRICT position, GLOBAL const 
   field[3 * i] += ex;
   field[3 * i + 1] += ey;
   field[3 * i + 2] += ez;
+}
+
+// The potential and field of the charges of a rigid framework at the sites (MBXEngine: sampleHostField). `mesh` is
+// the reciprocal potential of the framework on the mesh of the molecules (real, the first index fastest), `cell` the
+// lattice vectors and their inverse as in mbxRealPermanent. A site on a framework charge has no potential.
+KERNEL void mbxFrameworkField(GLOBAL const int* RESTRICT indices, GLOBAL const REAL* RESTRICT value,
+                              GLOBAL const REAL* RESTRICT gradient, GLOBAL const REAL* RESTRICT cell,
+                              GLOBAL const REAL* RESTRICT mesh, GLOBAL const REAL* RESTRICT position,
+                              GLOBAL const REAL* RESTRICT hostPosition, GLOBAL const REAL* RESTRICT hostCharge,
+                              GLOBAL REAL* RESTRICT phi, GLOBAL REAL* RESTRICT field, VALUE_ARG(uint, na),
+                              VALUE_ARG(uint, nb), VALUE_ARG(uint, hosts), VALUE_ARG(REAL, cutoff2),
+                              VALUE_ARG(REAL, alpha), VALUE_ARG(uint, sites) KERNEL_INDEX_ARGS)
+{
+  const uint site = GLOBAL_ID();
+  if (site >= sites) return;
+  const REAL invsqrtpi = RL(0.56418958354775628695);
+  const uint axis = 3u * site * MBX_ORDER;
+  REAL v = RL(0.0);
+  REAL ea = RL(0.0);
+  REAL eb = RL(0.0);
+  REAL ec = RL(0.0);
+  for (uint dz = 0; dz < MBX_ORDER; ++dz)
+  {
+    const REAL c = value[axis + 2u * MBX_ORDER + dz];
+    const REAL gc = gradient[axis + 2u * MBX_ORDER + dz];
+    const uint z = (uint)indices[axis + 2u * MBX_ORDER + dz];
+    for (uint dy = 0; dy < MBX_ORDER; ++dy)
+    {
+      const REAL b = value[axis + MBX_ORDER + dy];
+      const REAL gb = gradient[axis + MBX_ORDER + dy];
+      const uint line = (z * nb + (uint)indices[axis + MBX_ORDER + dy]) * na;
+      for (uint dx = 0; dx < MBX_ORDER; ++dx)
+      {
+        const REAL u = mesh[line + (uint)indices[axis + dx]];
+        const REAL a = value[axis + dx];
+        v += u * a * b * c;
+        ea -= u * gradient[axis + dx] * b * c;
+        eb -= u * a * gb * c;
+        ec -= u * a * b * gc;
+      }
+    }
+  }
+  REAL ex = cell[9] * ea + cell[10] * eb + cell[11] * ec;
+  REAL ey = cell[12] * ea + cell[13] * eb + cell[14] * ec;
+  REAL ez = cell[15] * ea + cell[16] * eb + cell[17] * ec;
+  const REAL rix = position[3 * site];
+  const REAL riy = position[3 * site + 1];
+  const REAL riz = position[3 * site + 2];
+  uint coincident = 0u;
+  for (uint j = 0; j < hosts; ++j)
+  {
+    const REAL dx = rix - hostPosition[3 * j];
+    const REAL dy = riy - hostPosition[3 * j + 1];
+    const REAL dz = riz - hostPosition[3 * j + 2];
+    REAL u = cell[9] * dx + cell[12] * dy + cell[15] * dz;
+    REAL w = cell[10] * dx + cell[13] * dy + cell[16] * dz;
+    REAL t = cell[11] * dx + cell[14] * dy + cell[17] * dz;
+    u -= floor(u + RL(0.5));
+    w -= floor(w + RL(0.5));
+    t -= floor(t + RL(0.5));
+    const REAL rx = cell[0] * u + cell[3] * w + cell[6] * t;
+    const REAL ry = cell[1] * u + cell[4] * w + cell[7] * t;
+    const REAL rz = cell[2] * u + cell[5] * w + cell[8] * t;
+    const REAL r2 = rx * rx + ry * ry + rz * rz;
+    if (r2 == RL(0.0)) coincident = 1u;
+    if (r2 > RL(0.0) && r2 < cutoff2)
+    {
+      const REAL dist = sqrt(r2);
+      const REAL arg = alpha * dist;
+      const REAL screened = erfc(arg) / dist;
+      const REAL e = hostCharge[j] * (screened + RL(2.0) * invsqrtpi * alpha * exp(-arg * arg)) / r2;
+      v += hostCharge[j] * screened;
+      ex += rx * e;
+      ey += ry * e;
+      ez += rz * e;
+    }
+  }
+  if (coincident != 0u) v = REAL_NOT_A_NUMBER;
+  phi[site] = v;
+  field[3 * site] = ex;
+  field[3 * site + 1] = ey;
+  field[3 * site + 2] = ez;
 }
 
 // result = T u: the tensors of the pairs, the mesh part and the self term of the dipoles u.

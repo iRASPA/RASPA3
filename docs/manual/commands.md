@@ -1832,7 +1832,7 @@ reported separately at the end of the simulation.
     device and the [CUDA-enabled MBX build](../../src/raspakit/mbx/gpu-pme). Set
     `RASPA_MBX_CACHE_STATS=1` to report reciprocal-only GPU PME calls in `gpu_pme_calls`.
     Set `MBX_GPU_ELECTROSTATICS=1` to include GPU real space and induction for eligible
-    water and CO₂ systems. With the installed CUDA companion and `MBXCacheFrameworkField` enabled,
+    water and CO₂ systems. With `MBXCacheFrameworkField` enabled (OpenCL, Metal, or CUDA with the installed companion),
     set `MBX_GPU_FRAMEWORK_FIELD=1` to evaluate the framework potential and field at CO₂ sites on the GPU
     (default: CPU). See the [supported paths and examples](../../src/raspakit/mbx/gpu-pme/).
 

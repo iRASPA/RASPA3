@@ -34,7 +34,7 @@ With `MBXUseGPUPME` enabled, `MBX_GPU_ELECTROSTATICS=1` selects the real- and re
 | Process option | Effect when set to `1` |
 | --- | --- |
 | `MBX_GPU_ELECTROSTATICS` | GPU guest real space, reciprocal space and induction on supported systems with `MBXUseGPUPME` |
-| `MBX_GPU_FRAMEWORK_FIELD` | Evaluate the rigid framework potential and electric field at CO₂ sites on the CUDA device. Requires the CUDA companion installed with `MBX_ROOT`, full GPU electrostatics and `MBXCacheFrameworkField`. Default: `0` (CPU). |
+| `MBX_GPU_FRAMEWORK_FIELD` | Evaluate the rigid framework potential and electric field at CO₂ sites on the device. Requires full GPU electrostatics and `MBXCacheFrameworkField`, and either the CUDA companion installed with `MBX_ROOT` or the device electrostatics of RASPA (OpenCL, Metal, CUDA). Default: `0` (CPU). |
 | `MBX_DISPERSION_ENERGY_ONLY` | CPU energy-only reciprocal dispersion with FFT plan reuse for scalar MC evaluations. Gradient and virial evaluations use the native MBX routine |
 
 Full GPU electrostatics reuses the PME mesh setup for matching cell and grid parameters. Site charges, polarizabilities and damping factors on the device are reused only when their values and site count match. The solver always uploads current coordinates and recomputes the fields. Set `MBX_GPU_FULL_SETUP_REUSE=0` to rebuild the full-solver mesh and upload all site parameters on every call. With the standalone CUDA companion, `MBX_GPU_PME_REUSE_STATS=1` reports mesh hits, builds and site-parameter transfers.
@@ -42,6 +42,8 @@ Full GPU electrostatics reuses the PME mesh setup for matching cell and grid par
 Set `RASPA_MBX_CACHE_STATS=1` to inspect full and reference electrostatic evaluations, fallbacks and memo hits. Set `MBX_DISPERSION_STATS=1` for dispersion plan builds and hits.
 
 The CPU builds the fixed reciprocal potential grid once per framework and cell. The CUDA companion interpolates that grid at each new CO₂ site and adds the screened real-space contribution from the framework charges. With `MBXReuseFrameworkSiteFields` enabled, sites with identical coordinates reuse their potential and field. The Mg-MOF-74 launcher enables this mode. Use `MBX_GPU_FRAMEWORK_FIELD=0 ./run.sh` there to select CPU framework fields.
+
+The device electrostatics of RASPA (`src/raspakit/mbx/device`: OpenCL, Metal and CUDA) has the same switch. It samples every site at every evaluation and keeps no sites of the last one. In single precision (Metal, OpenCL on Apple GPUs) the framework potential at the sites then has about seven digits, where the CPU supplies it in double precision. On an Apple M4 Max it gave no gain over the CPU fields (60 CO₂ in Mg-MOF-74).
 
 Full GPU electrostatics and energy-only dispersion default to off. A remembered energy is looked up before an MBX system is touched; set `"MBXReuseStateEnergy": false` to disable energy reuse. The [water input](../../../../examples/raspa3_mbx/8_gpu_water512/) and [CO₂/Mg-MOF-74 input](../../../../examples/raspa3_mbx/9_gpu_co2_mg_mof74/) enable them in their launchers. At 298 K these inputs use a 9 Å real-space cutoff, sixth-order interpolation, electrostatic Ewald coefficient 0.385 Å⁻¹ and dispersion Ewald coefficient 0.4 Å⁻¹. Requested mesh densities are approximately 1.135 Å⁻¹ for electrostatics and 1.67 Å⁻¹ for dispersion. For another system, check representative MC energy differences against a refined mesh.
 
