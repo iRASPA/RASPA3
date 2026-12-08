@@ -1967,18 +1967,18 @@ bool reuseMBXEnergies(const System& system)
   }();
   return system.mbxReuseStateEnergy.value_or(fromEnvironment);
 }
-}  // namespace
 
-std::string System::mbxGuestEwaldIneligibility() const
+std::string guestEwaldIneligibility(const System& system, const MBXEngine::Host& host)
 {
-  if (!usesMBX()) return "MBX is not configured";
-  if (!mbxMutualInduction) return "the target has no mutual induction";
-  if (components.size() != 1) return "the system does not have exactly one component";
-  const Component& c = components.front();
-  if (!c.rigid || c.atoms.size() != 3 || (c.name != "co2" && (framework || c.name != "h2o")))
+  if (!system.usesMBX()) return "MBX is not configured";
+  if (!system.mbxMutualInduction) return "the target has no mutual induction";
+  if (system.components.size() != 1) return "the system does not have exactly one component";
+  const Component& c = system.components.front();
+  if (!c.rigid || c.atoms.size() != 3 || (c.name != "co2" && (system.framework || c.name != "h2o")))
     return "the guest is not rigid MBX CO2 or bulk MB-pol water";
-  if (!framework && hasExternalField) return "the bulk box has an external field";
-  if (framework && (framework->hasMobileAtoms() || spanOfFrameworkAtoms().empty() || !blockUsesHostField(*this)))
+  if (!system.framework && system.hasExternalField) return "the bulk box has an external field";
+  if (system.framework &&
+      (system.framework->hasMobileAtoms() || system.spanOfFrameworkAtoms().empty() || !blockUsesHostField(system)))
     return "the framework field cache is off or the framework is not fixed";
   MBXEngine::Configuration molecule;
   MBXEngine::Run run{c.name, {}, 1};
@@ -1988,12 +1988,16 @@ std::string System::mbxGuestEwaldIneligibility() const
     molecule.xyz.insert(molecule.xyz.end(), {atom.position.x, atom.position.y, atom.position.z});
   }
   molecule.runs.push_back(std::move(run));
-  return mbx.prepareGuestEwald(mbxSettings, mbxHost(), molecule, mbxUseGPUPME);
+  return system.mbx.prepareGuestEwald(system.mbxSettings, host, molecule, system.mbxUseGPUPME);
 }
+}  // namespace
+
+std::string System::mbxGuestEwaldIneligibility() const { return guestEwaldIneligibility(*this, mbxHost()); }
 
 System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
 {
-  if (const auto reason = mbxGuestEwaldIneligibility(); !reason.empty()) throw std::runtime_error(reason);
+  const auto host = mbxHost();
+  if (const auto reason = guestEwaldIneligibility(*this, host); !reason.empty()) throw std::runtime_error(reason);
   const auto configuration = mbxConfiguration(spanOfMoleculeAtoms());
   const MBXEngine::Options options{.hostField = blockUsesHostField(*this),
                                    .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
@@ -2001,14 +2005,14 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .gpuPME = mbxUseGPUPME};
   MBXGuestEwaldGap result;
   const auto full =
-      mbx.energy(mbxSettings, mbxHost(), mbxFrameworkPermanentEnergy, configuration, options, &result.hostGuestMBX);
-  const auto [guest, host] = mbx.guestEwaldEndpoint(configuration);
+      mbx.energy(mbxSettings, host, mbxFrameworkPermanentEnergy, configuration, options, &result.hostGuestMBX);
+  const auto [guest, hostEnergy] = mbx.guestEwaldEndpoint(configuration);
   result.induction = full[MBXEngine::InducedElectrostatics];
   result.permanent = full[MBXEngine::PermanentElectrostatics];
   result.guestGuestDirect = guest;
-  result.hostGuestReference = host;
+  result.hostGuestReference = hostEnergy;
   result.guestGuestPME = result.permanent - result.hostGuestMBX;
-  result.gap = result.permanent + result.induction - host - guest;
+  result.gap = result.permanent + result.induction - hostEnergy - guest;
   return result;
 }
 
@@ -2020,14 +2024,12 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                              .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
                              .reuseEnergies = reuseMBXEnergies(*this),
                              .gpuPME = mbxUseGPUPME};
+  const auto host = mbxHost();
   const auto next = mbxConfiguration(spanOfMoleculeAtoms(), component, replacedMolecule, trial);
   if (mbxBlockGuestEwaldActive && !directPolarizationOnly)
   {
-    // A molecular block keeps the cell, template and framework fixed. A freshly copied engine has no reference yet.
-    if (!mbx.guestReference)
-    {
-      if (const auto reason = mbxGuestEwaldIneligibility(); !reason.empty()) throw std::runtime_error(reason);
-    }
+    // The rigid template determines the MB-pol charges, including when the live molecule coordinates have not changed.
+    if (const auto reason = guestEwaldIneligibility(*this, host); !reason.empty()) throw std::runtime_error(reason);
     if (!replacedMolecule && trial.empty())
       options.guestEwaldPermanent = mbx.guestEwaldTrial(next, next, {}, {});
     else
@@ -2038,7 +2040,7 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
           mbx.guestEwaldTrial(mbxConfiguration(spanOfMoleculeAtoms()), next, replacedMolecule, added);
     }
   }
-  const auto result = mbx.energy(mbxSettings, mbxHost(), mbxFrameworkPermanentEnergy, next, options);
+  const auto result = mbx.energy(mbxSettings, host, mbxFrameworkPermanentEnergy, next, options);
   if (terms) *terms = result;
   return MBXEngine::retainedEnergy(result) / Units::EnergyToKCalPerMol;
 }
