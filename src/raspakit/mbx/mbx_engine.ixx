@@ -161,6 +161,11 @@ export struct MBXEngine
   /// Forget everything but the statistics.
   void clear();
 
+  /// Forget the energies that depend on the evaluations before them in their last bits: the remembered energies,
+  /// and the configuration that the reciprocal dispersion takes its energies from. Called where a restart file
+  /// is written and where one is read: the run that continues from the file then repeats the run that wrote it.
+  void forgetEnergies();
+
   // The settings and the host the remembered state below belongs to; anything else starts it over.
   std::string settings{};
   Host host{};

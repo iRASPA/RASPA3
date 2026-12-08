@@ -1,10 +1,16 @@
 // Optional RASPA energy-only entry point for MBX reciprocal dispersion.
 #include "bblock/system.h"
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -25,12 +31,29 @@ bool statistics_enabled() {
     return enabled;
 }
 
+// MBX_DISPERSION_INCREMENTAL: 0 computes every energy on the whole mesh; "check" computes it both ways and
+// reports the largest difference at the end of the run.
+int incremental_mode() {
+    static const int mode = [] {
+        const char* setting = std::getenv("MBX_DISPERSION_INCREMENTAL");
+        if (!setting) return 1;
+        if (std::strcmp(setting, "0") == 0) return 0;
+        return std::strcmp(setting, "check") == 0 ? 2 : 1;
+    }();
+    return mode;
+}
+
 struct Counters {
-    unsigned long long energy_only = 0, legacy = 0, builds = 0, hits = 0;
+    unsigned long long energy_only = 0, legacy = 0, builds = 0, hits = 0, incremental = 0, rebases = 0, whole = 0;
+    double difference = 0.0;
     ~Counters() {
-        if (statistics_enabled())
-            std::fprintf(stderr, "MBX_DISPERSION_STATS energy_only=%llu legacy=%llu plan_builds=%llu plan_hits=%llu\n",
-                         energy_only, legacy, builds, hits);
+        if (statistics_enabled() || (incremental_mode() == 2 && energy_only))
+            std::fprintf(stderr,
+                         "MBX_DISPERSION_STATS energy_only=%llu legacy=%llu plan_builds=%llu plan_hits=%llu "
+                         "incremental=%llu rebases=%llu whole_mesh=%llu",
+                         energy_only, legacy, builds, hits, incremental, rebases, whole);
+        if (incremental_mode() == 2 && energy_only) std::fprintf(stderr, " max_difference=%.3e", difference);
+        if (statistics_enabled() || (incremental_mode() == 2 && energy_only)) std::fprintf(stderr, "\n");
     }
 };
 thread_local Counters counts;
@@ -49,26 +72,384 @@ struct Geometry {
     }
 };
 
+// The reciprocal energy of a configuration from that of an earlier one, the 'base', and the sites in which the two
+// differ. With Q the parameters that the sites of the base spread on the mesh and D those of the sites that were
+// added (+) and taken away (-), the energy of helPME (mesh_delta.inc) is
+//     E(Q + D) = E(Q) + D . (K * Q) + 1/2 D . (K * D) + z ((S + sum D)^2 - S^2),         S = sum Q.
+// K * Q is kept on the mesh: the second term is an interpolation at the sites of D. The third is a sum over the
+// pairs of sites of D, each a sum over the mesh points of K that the splines of the two reach: for splines that are
+// products over the axes, the points between the first points of the two sites, weighted by the correlation of
+// their weights along each axis. Nothing is approximated: the result is that of the whole mesh to rounding, and it
+// does not drift, since every energy is taken from the base and not from the energy before it.
+//
+// An energy then depends, in its last bits, on the base it was taken from. A run that continues from a restart
+// file starts without a base: for it to repeat the run that wrote the file to the bit, that run forgets its bases
+// where it writes the file (raspa_mbx_mc_dispersion_forget), and the two make the same bases from there on.
+//
+// A Monte Carlo move changes one molecule, and an accepted move stays in D. The pairs of a new site with the sites
+// that are in D already are the work that a new base would save: the base is renewed (one evaluation on the whole
+// mesh and one inverse transform more) when that work has added up to the cost of renewing it.
+std::atomic<unsigned long long> forgotten{0};
+
+struct MeshDelta {
+    unsigned long long remembered_since = 0;
+    using Solver = helpme::PMEInstance<double>;
+    using Matrix = helpme::Matrix<double>;
+
+    struct Key {
+        std::array<std::uint64_t, 4> bits;  // x, y, z and the parameter
+        bool operator==(const Key& other) const { return bits == other.bits; }
+    };
+    struct Hash {
+        size_t operator()(const Key& key) const {
+            std::uint64_t h = 0x9e3779b97f4a7c15ull;
+            for (std::uint64_t value : key.bits) {
+                h ^= value + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+                h *= 0xff51afd7ed558ccdull;
+                h ^= h >> 33;
+            }
+            return static_cast<size_t>(h);
+        }
+    };
+    static Key key(const double* xyz, double parameter) {
+        Key result;
+        std::memcpy(result.bits.data(), xyz, 3 * sizeof(double));
+        std::memcpy(result.bits.data() + 3, &parameter, sizeof(double));
+        return result;
+    }
+
+    struct Site {
+        std::array<int, 3> start;
+        double potential;  // of the base, at this site
+        unsigned long long call = 0;  // the difference that has this site, and its place in it
+        size_t place = 0;
+    };
+    struct Rows {
+        int count = 0, used = 0;
+        unsigned long long stamp = 0;
+    };
+
+    bool refused = false, verified = false, valid = false, used_since_base = false;
+    int dimensions[3] = {0, 0, 0}, order = 0;
+    double zero = 0.0;
+    std::vector<double> kernel, potential;
+
+    // the base
+    std::vector<double> base_xyz, base_parameters;
+    double base_energy = 0.0, base_sum = 0.0;
+    std::unordered_map<Key, Rows, Hash> base_rows;
+    bool base_rows_built = false;
+    unsigned long long stamp = 0, call = 0;
+
+    // the sites of D that were met since the base, and their pairs
+    std::unordered_map<Key, int, Hash> identifiers;
+    std::vector<Site> sites;
+    std::vector<double> weights;  // [site][axis][order]
+    std::unordered_map<std::uint64_t, double> pairs;
+    double avoidable = 0.0;
+    unsigned backoff = 0, whole_mesh_calls = 0;
+
+    std::vector<std::pair<int, double>> delta;  // (site, signed parameter)
+    std::vector<size_t> changed;
+    static constexpr size_t aligned_rows = 32;
+    std::vector<int> index[3];
+    std::vector<double> correlation[3];
+
+    // (mesh points of one whole-mesh evaluation, in the units of the pair and site sums below: measured)
+    static constexpr double renewal_cost_per_point = 32.0;
+
+    double renewal_cost() const {
+        return renewal_cost_per_point * double(dimensions[0]) * dimensions[1] * dimensions[2];
+    }
+    double site_cost() const { return double(order) * order * order; }
+    double pair_cost() const { return double(2 * order - 1) * (2 * order - 1) * (2 * order - 1); }
+
+    int site(Solver& solver, const double* xyz, double parameter) {
+        const auto found = identifiers.find(key(xyz, parameter));
+        if (found != identifiers.end()) return found->second;
+        const int identifier = static_cast<int>(sites.size());
+        sites.emplace_back();
+        weights.resize(weights.size() + 3 * size_t(order));
+        double* w = weights.data() + size_t(identifier) * 3 * order;
+        solver.raspaSiteSplines(xyz, sites.back().start.data(), w);
+        sites.back().potential = interpolate(sites.back().start.data(), w);
+        identifiers.emplace(key(xyz, parameter), identifier);
+        return identifier;
+    }
+
+    double interpolate(const int* start, const double* w) const {
+        const int A = dimensions[0], B = dimensions[1], C = dimensions[2];
+        int ia[16];
+        for (int i = 0; i < order; ++i) ia[i] = (start[0] + i) % A;
+        double result = 0.0;
+        for (int k = 0; k < order; ++k) {
+            const size_t c = size_t((start[2] + k) % C);
+            double plane = 0.0;
+            for (int j = 0; j < order; ++j) {
+                const double* row = potential.data() + (c * B + size_t((start[1] + j) % B)) * A;
+                double line = 0.0;
+                for (int i = 0; i < order; ++i) line += w[i] * row[ia[i]];
+                plane += w[order + j] * line;
+            }
+            result += w[2 * order + k] * plane;
+        }
+        return result;
+    }
+
+    // sum_gh w_x(g) K(g - h) w_y(h) of two sites
+    double pair(int x, int y) {
+        const int low = std::min(x, y), high = std::max(x, y);
+        const std::uint64_t name = (std::uint64_t(std::uint32_t(low)) << 32) | std::uint32_t(high);
+        const auto found = pairs.find(name);
+        if (found != pairs.end()) return found->second;
+        const int n = 2 * order - 1;
+        const double* wx = weights.data() + size_t(x) * 3 * order;
+        const double* wy = weights.data() + size_t(y) * 3 * order;
+        for (int axis = 0; axis < 3; ++axis) {
+            const int N = dimensions[axis];
+            const int offset = sites[x].start[axis] - sites[y].start[axis];
+            for (int d = 1 - order; d < order; ++d) {
+                double sum = 0.0;
+                for (int j = std::max(0, -d); j < std::min(order, order - d); ++j)
+                    sum += wx[axis * order + j + d] * wy[axis * order + j];
+                correlation[axis][d + order - 1] = sum;
+                index[axis][d + order - 1] = ((offset + d) % N + N) % N;
+            }
+        }
+        const size_t A = size_t(dimensions[0]), B = size_t(dimensions[1]);
+        const int* ia = index[0].data();
+        const double* ca = correlation[0].data();
+        double result = 0.0;
+        for (int k = 0; k < n; ++k) {
+            double plane = 0.0;
+            for (int j = 0; j < n; ++j) {
+                const double* row = kernel.data() + (size_t(index[2][k]) * B + size_t(index[1][j])) * A;
+                double line = 0.0;
+                for (int i = 0; i < n; ++i) line += ca[i] * row[ia[i]];
+                plane += correlation[1][j] * line;
+            }
+            result += correlation[2][k] * plane;
+        }
+        if (pairs.size() > (1u << 20)) pairs.clear();
+        pairs.emplace(name, result);
+        return result;
+    }
+
+    double renew(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
+        const size_t count = parameters.nRows();
+        const std::array<int, 4> shape = solver.raspaMeshShape();
+        std::copy_n(shape.begin(), 3, dimensions);
+        order = shape[3];
+        base_energy = solver.raspaMeshPotential(parameters, coordinates, potential);
+        solver.raspaInfluenceFunctionIsCurrent();
+        if (kernel.empty()) {
+            solver.raspaMeshKernel(kernel);
+            zero = solver.raspaZeroTerm();
+            for (int axis = 0; axis < 3; ++axis) {
+                index[axis].resize(size_t(2 * order - 1));
+                correlation[axis].resize(size_t(2 * order - 1));
+            }
+        }
+        base_xyz.assign(coordinates[0], coordinates[0] + 3 * count);
+        base_parameters.assign(parameters[0], parameters[0] + count);
+        base_sum = 0.0;
+        for (double parameter : base_parameters) base_sum += parameter;
+        base_rows.clear();
+        base_rows_built = false;
+        identifiers.clear();
+        sites.clear();
+        weights.clear();
+        pairs.clear();
+        avoidable = 0.0;
+        valid = true;
+        ++counts.rebases;
+        if (!verified) {
+            // The quadratic form above, for the base itself: the energy from its own potential.
+            double sum = 0.0;
+            int start[3];
+            std::vector<double> w(3 * size_t(order));
+            for (size_t i = 0; i < count; ++i) {
+                solver.raspaSiteSplines(base_xyz.data() + 3 * i, start, w.data());
+                sum += base_parameters[i] * interpolate(start, w.data());
+            }
+            const double energy = 0.5 * sum + zero * base_sum * base_sum;
+            verified = true;
+            if (!(std::abs(energy - base_energy) <= 1.0e-9 * std::max(1.0, std::abs(base_energy)))) {
+                refused = true;
+                std::fprintf(stderr,
+                             "[MBX dispersion] the energy of moved sites is not used: the mesh potential gives %.12g "
+                             "for a reciprocal energy of %.12g\n", energy, base_energy);
+            }
+        }
+        return base_energy;
+    }
+
+    // The sites in which the configuration and the base differ. False when the difference costs more than a new base.
+    bool difference(Solver& solver, const Matrix& parameters, const Matrix& coordinates, double& work) {
+        const size_t count = parameters.nRows(), base_count = base_parameters.size();
+        const double* xyz = coordinates[0];
+        const double* c6 = parameters[0];
+        delta.clear();
+        ++call;
+        const size_t known = sites.size();
+        const double limit = renewal_cost();
+        const auto add = [&](const double* position, double parameter, double sign) {
+            if (parameter == 0.0) return true;
+            Site& entry = sites[size_t(site(solver, position, parameter))];
+            if (entry.call == call) {
+                // (a site that left one row and came in another: the two cancel)
+                delta[entry.place].second += sign * parameter;
+                return true;
+            }
+            entry.call = call;
+            entry.place = delta.size();
+            delta.emplace_back(int(&entry - sites.data()), sign * parameter);
+            // (the sites and the pairs of the sites that are new, before any pair is summed)
+            return double(sites.size() - known) * (site_cost() + 0.5 * double(delta.size()) * pair_cost()) <= limit;
+        };
+        // The rows that differ where the two have the same rows in the same places: a molecule that moved.
+        changed.clear();
+        if (count == base_count) {
+            for (size_t i = 0; i < count && changed.size() <= aligned_rows; ++i) {
+                if (std::memcmp(xyz + 3 * i, base_xyz.data() + 3 * i, 3 * sizeof(double)) != 0 ||
+                    std::memcmp(c6 + i, base_parameters.data() + i, sizeof(double)) != 0)
+                    changed.push_back(i);
+            }
+        }
+        if (count == base_count && changed.size() <= aligned_rows) {
+            for (size_t i : changed) {
+                if (!add(base_xyz.data() + 3 * i, base_parameters[i], -1.0) || !add(xyz + 3 * i, c6[i], 1.0))
+                    return false;
+            }
+        } else {
+            // Another population, or one of the same size after a molecule left and another came (the rows behind
+            // it have moved up): the rows of the base that this configuration does not have, and the reverse.
+            if (!base_rows_built) {
+                for (size_t i = 0; i < base_count; ++i) ++base_rows[key(base_xyz.data() + 3 * i, base_parameters[i])].count;
+                base_rows_built = true;
+            }
+            ++stamp;
+            size_t matched = 0;
+            for (size_t i = 0; i < count; ++i) {
+                const auto found = base_rows.find(key(xyz + 3 * i, c6[i]));
+                if (found != base_rows.end()) {
+                    Rows& rows = found->second;
+                    if (rows.stamp != stamp) rows.stamp = stamp, rows.used = 0;
+                    if (rows.used < rows.count) {
+                        ++rows.used;
+                        ++matched;
+                        continue;
+                    }
+                }
+                if (!add(xyz + 3 * i, c6[i], 1.0)) return false;
+            }
+            for (size_t i = 0; i < base_count && matched < base_count; ++i) {
+                Rows& rows = base_rows.find(key(base_xyz.data() + 3 * i, base_parameters[i]))->second;
+                if (rows.stamp != stamp) rows.stamp = stamp, rows.used = 0;
+                if (rows.used >= rows.count) continue;
+                ++rows.used;
+                ++matched;
+                if (!add(base_xyz.data() + 3 * i, base_parameters[i], -1.0)) return false;
+            }
+        }
+        delta.erase(std::remove_if(delta.begin(), delta.end(), [](const auto& entry) { return entry.second == 0.0; }),
+                    delta.end());
+        // the pairs of the new sites with the sites that were there: the work that a new base saves
+        const size_t fresh = size_t(std::count_if(delta.begin(), delta.end(),
+                                                  [&](const auto& entry) { return size_t(entry.first) >= known; }));
+        work = double(fresh) * double(delta.size() - fresh) * pair_cost();
+        return true;
+    }
+
+    double energy(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
+        if (refused || incremental_mode() == 0 || !solver.raspaMeshAvailable() || parameters.nRows() == 0 ||
+            solver.raspaMeshShape()[3] > 16)
+            return whole(solver, parameters, coordinates);
+        if (const unsigned long long now = forgotten.load(std::memory_order_relaxed); now != remembered_since) {
+            remembered_since = now;
+            valid = used_since_base = false;
+            backoff = whole_mesh_calls = 0;
+        }
+        if (whole_mesh_calls) {
+            --whole_mesh_calls;
+            return whole(solver, parameters, coordinates);
+        }
+        double work = 0.0;
+        if (!valid || !difference(solver, parameters, coordinates, work) || avoidable + work > renewal_cost()) {
+            // Configurations that share nothing with each other (every molecule moved) are left to the whole mesh
+            // for a growing number of calls.
+            if (valid && !used_since_base) {
+                backoff = std::min(2 * backoff + 1, 255u);
+                whole_mesh_calls = backoff;
+            } else {
+                backoff = 0;
+            }
+            used_since_base = false;
+            return renew(solver, parameters, coordinates);
+        }
+        avoidable += work;
+        used_since_base = true;
+        double first = 0.0, second = 0.0, sum = 0.0;
+        for (size_t i = 0; i < delta.size(); ++i) {
+            const double wi = delta[i].second;
+            first += wi * sites[size_t(delta[i].first)].potential;
+            sum += wi;
+            double row = 0.5 * wi * pair(delta[i].first, delta[i].first);
+            for (size_t j = 0; j < i; ++j) row += delta[j].second * pair(delta[i].first, delta[j].first);
+            second += wi * row;
+        }
+        const double result = base_energy + first + second + zero * sum * (2.0 * base_sum + sum);
+        ++counts.incremental;
+        if (incremental_mode() == 2) {
+            const double reference = solver.computeERec(0, parameters, coordinates);
+            counts.difference = std::max(counts.difference, std::abs(result - reference));
+        }
+        return result;
+    }
+
+    double whole(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
+        ++counts.whole;
+        const double result = solver.computeERec(0, parameters, coordinates);
+        solver.raspaInfluenceFunctionIsCurrent();
+        return result;
+    }
+};
+
+// The transforms and the base of the two cells that were used last: a volume move that is rejected, and the two
+// boxes of a Gibbs ensemble, come back to a cell that is still here.
 struct SolverCache {
     using Solver = helpme::PMEInstance<double>;
-    std::unique_ptr<Solver> plan;
-    Geometry geometry{};
+    struct Entry {
+        Geometry geometry{};
+        std::unique_ptr<Solver> plan;
+        MeshDelta delta;
 
-    Solver& acquire(Geometry current) {
-        if (plan && current == geometry) {
-            if (statistics_enabled()) ++counts.hits;
-            return *plan;
+        double computeERec(int, const helpme::Matrix<double>& parameters, const helpme::Matrix<double>& coordinates) {
+            return delta.energy(*plan, parameters, coordinates);
         }
-        std::unique_ptr<Solver> fresh(new Solver);
-        if (!current.explicit_grid.empty()) fresh->SetFFTDimension(current.explicit_grid);
+    };
+    std::array<std::unique_ptr<Entry>, 2> entries;
+
+    Entry& acquire(Geometry current) {
+        for (size_t i = 0; i < entries.size(); ++i) {
+            if (!entries[i] || !(current == entries[i]->geometry)) continue;
+            if (i) std::swap(entries[0], entries[i]);
+            if (statistics_enabled()) ++counts.hits;
+            return *entries[0];
+        }
+        std::unique_ptr<Entry> fresh(new Entry);
+        fresh->plan.reset(new Solver);
+        if (!current.explicit_grid.empty()) fresh->plan->SetFFTDimension(current.explicit_grid);
         const auto& grid = current.requested_grid;
-        fresh->setup(6, current.alpha, current.order, grid[0], grid[1], grid[2], -1, 0);
+        fresh->plan->setup(6, current.alpha, current.order, grid[0], grid[1], grid[2], -1, 0);
         const auto& cell = current.cell;
-        fresh->setLatticeVectors(cell[0], cell[1], cell[2], cell[3], cell[4], cell[5], Solver::LatticeType::XAligned);
-        geometry = std::move(current);
-        plan = std::move(fresh);
+        fresh->plan->setLatticeVectors(cell[0], cell[1], cell[2], cell[3], cell[4], cell[5],
+                                       Solver::LatticeType::XAligned);
+        fresh->geometry = std::move(current);
+        entries[1] = std::move(entries[0]);
+        entries[0] = std::move(fresh);
         if (statistics_enabled()) ++counts.builds;
-        return *plan;
+        return *entries[0];
     }
 };
 thread_local SolverCache cache;
@@ -81,3 +462,14 @@ extern "C" double raspa_mbx_mc_dispersion(void* raw_system) {
     mc_dispersion::EnergyScope scope;
     return system.Dispersion(false);
 }
+
+// The energies of the calling thread that came from moved sites, the bases that were made for them, and the
+// energies of the whole mesh.
+extern "C" void raspa_mbx_mc_dispersion_counts(unsigned long long* values) {
+    values[0] = mc_dispersion::counts.incremental;
+    values[1] = mc_dispersion::counts.rebases;
+    values[2] = mc_dispersion::counts.whole;
+}
+
+// The energies after this call are those of a process that starts here: no base of any thread is kept.
+extern "C" void raspa_mbx_mc_dispersion_forget() { ++mc_dispersion::forgotten; }

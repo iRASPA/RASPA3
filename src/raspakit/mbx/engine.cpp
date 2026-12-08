@@ -83,6 +83,11 @@ struct MBXEngine::DeviceField
 
 extern "C" void raspa_mbx_fftw_cleanup(void) {}
 
+#if defined(MBX_HAS_RASPA_MC_DISPERSION) && defined(RASPA_MBX_DIPOLE_SCALE)
+// (gpu-pme/dispersion/mc_dispersion.inc)
+extern "C" void raspa_mbx_mc_dispersion_forget();
+#endif
+
 namespace
 {
 using Vec = std::array<double, 3>;
@@ -544,7 +549,7 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
   terms[MBXEngine::ThreeBody] = term(1, [&] { return mbx.ThreeBodyEnergy(withGradients); });
   terms[MBXEngine::FourBody] = term(2, [&] { return mbx.FourBodyEnergy(withGradients); });
   // An MBX that mbx/gpu-pme prepared has entry points for the energy alone: the reciprocal dispersion that
-  // keeps its transforms (MBX_DISPERSION_ENERGY_ONLY=1) and the electrostatics of the CUDA extension
+  // keeps its transforms (the default; MBX_DISPERSION_ENERGY_ONLY=0 for the one of MBX) and the electrostatics of the CUDA extension
   // (MBX_GPU_ELECTROSTATICS=1). Both fall back to the calculation of MBX itself, which the gradients always use.
   terms[MBXEngine::Dispersion] = term(3,
                                       [&]
@@ -994,6 +999,15 @@ double MBXEngine::bareHostEnergy(const std::string& settings, const Host& host)
   Host cleaned = host;
   cleaned.cell = cleanedCell(host.cell);
   return evaluateBareHost(settings, cleaned, false)[0];
+}
+
+void MBXEngine::forgetEnergies()
+{
+  for (std::vector<Memo>& remembered : memo) remembered.clear();
+#if defined(MBX_HAS_RASPA_MC_DISPERSION) && defined(RASPA_MBX_DIPOLE_SCALE)
+  // (of the MBX sources that RASPA prepared for this build: an installation may be of an earlier preparation)
+  raspa_mbx_mc_dispersion_forget();
+#endif
 }
 
 void MBXEngine::clear()

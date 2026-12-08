@@ -1,4 +1,4 @@
-// Run twice with MBX_DISPERSION_ENERGY_ONLY=0 and =1 in separate processes.
+// Run twice in separate processes: with MBX_DISPERSION_ENERGY_ONLY=0 and without it (the energy-only default).
 #include "bblock/system.h"
 
 #include <algorithm>
@@ -68,7 +68,7 @@ void check_configuration(const std::string& species, int trial) {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--concurrent") {
-        if (!helpme::raspaDispersionEnergyOnly()) throw std::runtime_error("set MBX_DISPERSION_ENERGY_ONLY=1");
+        if (!helpme::raspaDispersionEnergyOnly()) throw std::runtime_error("unset MBX_DISPERSION_ENERGY_ONLY");
         auto second = std::async(std::launch::async, [] {
             for (int trial = 0; trial < 8; ++trial) check_configuration("co2", trial);
         });

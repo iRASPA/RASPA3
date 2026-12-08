@@ -1,10 +1,10 @@
 add_executable(unit_tests_mbx energy.cpp engine.cpp mbx.cpp reporting.cpp component_validation.cpp
-  volume_integration.cpp guest_ewald_mbx.cpp)
+  volume_integration.cpp guest_ewald_mbx.cpp dispersion_mesh.cpp)
 raspa_target_link_libraries(unit_tests_mbx)
 target_link_libraries(unit_tests_mbx PRIVATE raspakit GTest::gtest_main)
 target_compile_definitions(unit_tests_mbx PRIVATE
   MBX_SETTINGS_FILE="${CMAKE_SOURCE_DIR}/examples/advanced/8_mbx_co2_in_mfi/mbx.json")
-set_source_files_properties(guest_ewald_mbx.cpp PROPERTIES
+set_source_files_properties(guest_ewald_mbx.cpp dispersion_mesh.cpp PROPERTIES
   INCLUDE_DIRECTORIES "${RASPA_MBX_INCLUDE_DIRS};${FFTW3_INCLUDE_DIR}")
 target_link_libraries(unit_tests_mbx PRIVATE ${RASPA_MBX_LIBRARIES})
 gtest_add_tests(TARGET unit_tests_mbx)

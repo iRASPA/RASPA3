@@ -9,6 +9,7 @@ MAKEFILE = Path("src/Makefile.am")
 SYSTEM = Path("src/bblock/system.h")
 DISPERSION = Path("src/potential/dispersion/dispersion.cpp")
 PRIVATE_HEADER = DISPERSION.parent / "mc_dispersion.inc"
+MESH_HEADER = HELPME.parent / "raspa_mesh_delta.inc"  # included in the class body of helPME's PMEInstance
 
 HELPME_SHA = "ca4e005435bb8c1d5b9946f142ff68a4dc5f6ad28dae98b96a1fff1663638c54"
 MAKEFILE_SHA = "329b19ac7cc52d2b42d4c106aba34fd17696b7cdcf60814fff63773d197ce47f"
@@ -30,10 +31,18 @@ _PREVIOUS_PLANNER_LOCK = ("    std::unique_lock<std::mutex> lock(planner, std::d
                           "    if (raspaDispersionEnergyOnly()) lock.lock();\n")
 
 
+# The energy-only reciprocal dispersion is the default; MBX_DISPERSION_ENERGY_ONLY=0 asks for the routine of MBX.
+# (An earlier overlay used it only for MBX_DISPERSION_ENERGY_ONLY=1.)
+_ENERGY_ONLY = '        return !value || std::strcmp(value, "0") != 0;\n'
+_PREVIOUS_ENERGY_ONLY = '        return value && std::strcmp(value, "1") == 0;\n'
+
+
 def undo_previous_cleanup(text):
-    """Accept the earlier overlays: live plans protected, and planning locked, only for energy-only dispersion."""
+    """Accept the earlier overlays: live plans protected, and planning locked, only for energy-only dispersion,
+    which was used only on request."""
     return (text.replace(_PREVIOUS_CLEANUP + _CLEANUP_CALL, _CLEANUP_CALL, 1)
-                .replace(_PREVIOUS_PLANNER_LOCK, _PLANNER_LOCK, 1))
+                .replace(_PREVIOUS_PLANNER_LOCK, _PLANNER_LOCK, 1)
+                .replace(_PREVIOUS_ENERGY_ONLY, _ENERGY_ONLY, 1))
 
 
 HELPME_EDITS = [
@@ -41,7 +50,7 @@ HELPME_EDITS = [
     ("/*!\n * \\brief The FFTWTypes class is a placeholder", """inline bool raspaDispersionEnergyOnly() {
     static const bool enabled = [] {
         const char* value = std::getenv("MBX_DISPERSION_ENERGY_ONLY");
-        return value && std::strcmp(value, "1") == 0;
+        return !value || std::strcmp(value, "0") != 0;
     }();
     return enabled;
 }
@@ -57,6 +66,9 @@ inline std::unique_lock<std::mutex> raspaFFTWPlannerLock() {
      "        auto raspaPlannerLock = raspaFFTWPlannerLock();\n"),
     ("        typeinfo::DestroyPlan(forwardPlan_);", "        auto raspaPlannerLock = raspaFFTWPlannerLock();\n"),
     (_CLEANUP_CALL, _CLEANUP_COMMENT + "        if (std::is_same<Real, double>::value) return;\n"),
+    # the mesh potential, kernel and site splines for the energy of moved sites (dispersion/mesh_delta.inc)
+    ("    /*!\n     * \\brief Runs a PME reciprocal space calculation, computing energies.\n",
+     '#include "raspa_mesh_delta.inc"\n\n'),
 ]
 MAKEFILE_EDITS = [
     ("# Buckingham sources and headers", "disp_headers += potential/dispersion/mc_dispersion.inc\n\n")
@@ -128,11 +140,11 @@ def changes(source):
         updated = reciprocal_source(current)
         require_digest(dispersion, updated, PREPARED_DISPERSION_SHA)
         updates[dispersion] = updated.encode()
-    private = source / PRIVATE_HEADER
-    code = contents(HERE / "dispersion" / PRIVATE_HEADER.name)
-    # (the header is ours: a copy of an earlier version is replaced)
-    if not private.exists() or contents(private) != code:
-        updates[private] = code.encode()
+    # (the headers are ours: a copy of an earlier version is replaced)
+    for private, name in ((source / PRIVATE_HEADER, PRIVATE_HEADER.name), (source / MESH_HEADER, "mesh_delta.inc")):
+        code = contents(HERE / "dispersion" / name)
+        if not private.exists() or contents(private) != code:
+            updates[private] = code.encode()
     return updates
 
 def standalone(source):

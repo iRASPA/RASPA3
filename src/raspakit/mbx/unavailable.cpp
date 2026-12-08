@@ -65,6 +65,7 @@ double MBXEngine::largestCutOff(const std::string&)
 }
 
 void MBXEngine::clear() {}
+void MBXEngine::forgetEnergies() {}
 
 MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics&) noexcept { return *this; }
 

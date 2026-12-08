@@ -3767,6 +3767,8 @@ void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& t
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s)
 {
+  // (a run that continues from this file has no energies of the evaluations before it)
+  if (s.usesMBX()) s.mbx.forgetEnergies();
   archive << s.versionNumber;
 
   archive << s.temperature;
@@ -4198,6 +4200,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     archive >> s.mbxDelayedAcceptance;
     // (after the options it tests are read)
     s.validateMBX();
+    s.mbx.forgetEnergies();
   }
   // the kept MBX systems and energies belong to the state that was replaced
   s.mbx.clear();
