@@ -180,7 +180,7 @@ if(BUILD_MBX)
     FetchContent_MakeAvailable(mbx)  # MBX has no CMakeLists.txt: this only fetches the sources
     # MBX is built from a copy of the fetched sources that mbx/gpu-pme/prepare.py has put the hooks of RASPA into
     # (the script accepts the pinned sources only; the fetched ones stay as they are). Every build has the hooks
-    # that need MBX alone: the scale of the induced dipoles, for the gradients without mutual induction, and the
+    # that need MBX alone: the gradients without mutual induction (the DIRECT_ONLY of MBX at run time) and the
     # reciprocal dispersion that keeps its transforms. BUILD_MBX_GPU_PME adds those of the electrostatics on a
     # device (src/raspakit/mbx/device: OpenCL, Metal and CUDA through the device contexts of the spatial
     # decomposition). (With MBX_ROOT nothing is prepared here, and the option selects the CUDA companion library
@@ -198,7 +198,7 @@ if(BUILD_MBX)
     endif()
     execute_process(
       COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/prepare.py
-              ${RASPA_MBX_SOURCE_DIR} ${RASPA_MBX_PREPARE_OPTIONS}
+              ${RASPA_MBX_SOURCE_DIR} --fetched ${mbx_SOURCE_DIR} ${RASPA_MBX_PREPARE_OPTIONS}
       RESULT_VARIABLE RASPA_MBX_PREPARE_RESULT)
     if(NOT RASPA_MBX_PREPARE_RESULT EQUAL 0)
       message(FATAL_ERROR "BUILD_MBX: could not put the hooks of RASPA into the MBX sources")

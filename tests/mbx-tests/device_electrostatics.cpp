@@ -186,8 +186,10 @@ void expectElectrostaticsNear(const Evaluation& device, const Evaluation& cpu)
     EXPECT_NEAR(device.terms[term], cpu.terms[term], relative * scale) << "term " << term;
   }
   // the terms the device has no part in are those of the CPU
+  // (to the rounding of sums that the threads of MBX take in an order of their own)
   for (const std::size_t term : {MBXEngine::TwoBody, MBXEngine::ThreeBody, MBXEngine::Dispersion})
-    EXPECT_DOUBLE_EQ(device.terms[term], cpu.terms[term]) << "term " << term;
+    EXPECT_NEAR(device.terms[term], cpu.terms[term], 1.0e-12 * std::max(1.0, std::abs(cpu.terms[term])))
+        << "term " << term;
 }
 }  // namespace
 
@@ -403,7 +405,7 @@ TEST(mbx_device_electrostatics, direct_polarization_and_mutual_induction)
     EXPECT_EQ(system.mbx.statistics.exactCalls, solved);
     EXPECT_NEAR(cpu.terms[MBXEngine::InducedElectrostatics], entry.direct, 2.0e-5);
     EXPECT_NEAR(cpu.terms[MBXEngine::PermanentElectrostatics], full.terms[MBXEngine::PermanentElectrostatics], 1e-10);
-    EXPECT_DOUBLE_EQ(cpu.terms[MBXEngine::InducedElectrostatics], system.mbxDirectPolarization());
+    EXPECT_NEAR(cpu.terms[MBXEngine::InducedElectrostatics], system.mbxDirectPolarization(), 1.0e-12);
     // the gradients are those of this energy (water has the larger dipoles), without solving for dipoles
     {
       const auto reuse = std::exchange(system.mbxReuseStateEnergy, false);

@@ -2062,7 +2062,8 @@ RunningEnergy System::mbxGradients(std::span<const Atom> moleculeAtoms, std::spa
   std::vector<double> gradients(configuration.xyz.size());
   std::array<double, 9> virial{};
   const MBXEngine::Terms terms = mbx.energyAndGradients(mbxSettings, mbxHost(), mbxFrameworkPermanentEnergy,
-                                                        configuration, gradients, virial, !mbxMutualInduction);
+                                                        configuration, gradients, virial, !mbxMutualInduction,
+                                                        strainDerivative != nullptr);
   for (std::size_t i = 0; i < moleculeDynamics.size(); ++i)
   {
     moleculeDynamics[i].gradient +=

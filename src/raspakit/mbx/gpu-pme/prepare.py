@@ -1,7 +1,7 @@
 """Apply the hooks of RASPA to a working copy of paesanilab/MBX 0e01b75 (1.4.0).
 
-Every build of RASPA with MBX gets the hooks that need nothing but MBX itself: the scale of the induced dipoles
-(the gradients without mutual induction) and the reciprocal dispersion that keeps its transforms. The hooks of
+Every build of RASPA with MBX gets the hooks that need nothing but MBX itself: the gradients without mutual
+induction (the DIRECT_ONLY of MBX at run time) and the reciprocal dispersion that keeps its transforms. The hooks of
 the electrostatics on a device are left out with --without-device-hooks.
 """
 
@@ -57,25 +57,93 @@ FILES = {
           "elec_headers += potential/electrostatics/guest_pme_cuda.h potential/electrostatics/guest_pme_bridge.inc\n\n")],
     ),
 }
-# The induced dipoles of MBX times a factor of the calling thread, between their solution and the gradients. The
-# gradient of MBX is a polynomial in the dipoles (charge-charge, charge-dipole, dipole-dipole), so that the terms
-# are separated by evaluating it for scaled dipoles: mbx/engine.cpp takes the charge-dipole term of the dipoles in
-# the field of the permanent charges this way, which is the gradient of the direct polarization.
+# The gradients of the energy without mutual induction, -1/2 sum a E^2 of the dipoles a E in the field of the
+# permanent charges: those of the charges on each other and on the dipoles, without those of the dipoles on each
+# other. MBX has them behind its compile-time DIRECT_ONLY (tools/definitions.h, "for debugging"), which leaves the
+# dipole-dipole terms out of the real-space kernels and of the reciprocal gradients. The edits make that a choice
+# of the calling thread at run time (mbx/engine.cpp), and add what DIRECT_ONLY does not have: the reciprocal
+# virial, which helPME computes for charges and dipoles together as a quadratic form. It takes two more
+# reciprocal sums, which are left out when the caller has no use for the virial.
+#  - the induced dipoles times a factor of the calling thread, between their solution and the gradients (the
+#    first-step dipoles of MBX are 0.8 a E);
+#  - a flag of the calling thread, kept by the Electrostatics object for its OpenMP threads and handed to the
+#    kernels through their ElectricFieldHolder;
+#  - a factor zero on the dipole-dipole terms where the flag is set.
+# An edit ("all", old, new) replaces every occurrence (the MPI variants of the routines included).
 DIPOLE_EDITS = [
     ("//#define DEBUG",
      'extern "C" double* raspa_mbx_dipole_scale() {\n'
      "    static thread_local double scale = 1.0;\n"
      "    return &scale;\n"
+     "}\n\n"
+     'extern "C" int* raspa_mbx_direct_only() {\n'
+     "    static thread_local int directOnly = 0;  // 1: direct only; 2: and no reciprocal virial is asked for\n"
+     "    return &directOnly;\n"
      "}\n\n"),
     ("    CalculateDipoles(precomputedInformation, pme_solver_);\n",
      "    if (const double raspaDipoleScale = *raspa_mbx_dipole_scale(); raspaDipoleScale != 1.0)\n"
      "        for (double& dipole : mu_) dipole *= raspaDipoleScale;\n", "after"),
+    ("double Electrostatics::GetElectrostatics(std::vector<double> &grad, std::vector<double> *virial, bool use_ghost) {",
+     "\n    raspaDirectOnly_ = *raspa_mbx_direct_only();", "after"),
+    ("all", "std::make_shared<ElectricFieldHolder>(maxnmon)",
+     "std::make_shared<ElectricFieldHolder>(maxnmon, raspaDirectOnly_)"),
+    ("all", "Grad_x += Erec_xx * mu[0] + Erec_xy * mu[1] + Erec_xz * mu[2];",
+     "Grad_x += (raspaDirectOnly_ ? 0.0 : 1.0) * (Erec_xx * mu[0] + Erec_xy * mu[1] + Erec_xz * mu[2]);"),
+    ("all", "Grad_y += Erec_xy * mu[0] + Erec_yy * mu[1] + Erec_yz * mu[2];",
+     "Grad_y += (raspaDirectOnly_ ? 0.0 : 1.0) * (Erec_xy * mu[0] + Erec_yy * mu[1] + Erec_yz * mu[2]);"),
+    ("all", "Grad_z += Erec_xz * mu[0] + Erec_yz * mu[1] + Erec_zz * mu[2];",
+     "Grad_z += (raspaDirectOnly_ ? 0.0 : 1.0) * (Erec_xz * mu[0] + Erec_yz * mu[1] + Erec_zz * mu[2]);"),
+    # V(dipoles) = V(q, q) + V(q, mu) + V(mu, mu): without the last, V(0) + (V(mu) - V(-mu)) / 2
+    ("all",
+     "                0, charges, dipoles, PMEInstanceD::PolarizationType::Mutual, coords, tmpforces2, drecvirial);\n",
+     "                0, charges, dipoles, PMEInstanceD::PolarizationType::Mutual, coords, tmpforces2, drecvirial);\n"
+     "            if (raspaDirectOnly_ == 1) {\n"
+     "                std::vector<double> raspaDipoles(sys_mu_all_.size(), 0.0);\n"
+     "                std::vector<double> raspaWithout(6, 0.0), raspaReversed(6, 0.0);\n"
+     "                auto raspaMu = helpme::Matrix<double>(raspaDipoles.data(), nsites_all_, 3);\n"
+     "                auto raspaVirialWithout = helpme::Matrix<double>(raspaWithout.data(), 6, 1);\n"
+     "                auto raspaVirialReversed = helpme::Matrix<double>(raspaReversed.data(), 6, 1);\n"
+     "                pme_solver_.computeEFVRecIsotropicInducedDipoles(\n"
+     "                    0, charges, raspaMu, PMEInstanceD::PolarizationType::Mutual, coords, tmpforces2,\n"
+     "                    raspaVirialWithout);\n"
+     "                for (size_t i = 0; i < raspaDipoles.size(); i++) raspaDipoles[i] = -sys_mu_all_[i];\n"
+     "                pme_solver_.computeEFVRecIsotropicInducedDipoles(\n"
+     "                    0, charges, raspaMu, PMEInstanceD::PolarizationType::Mutual, coords, tmpforces2,\n"
+     "                    raspaVirialReversed);\n"
+     "                for (size_t i = 0; i < 6; i++)\n"
+     "                    trecvir[i] = raspaWithout[i] + 0.5 * (trecvir[i] - raspaReversed[i]);\n"
+     "            }\n"),
 ]
 FILES[ELEC / "electrostatics.cpp"][1].extend(DIPOLE_EDITS)
+FILES[ELEC / "electrostatics.h"] = (
+    "edf33f4dd207c0a6ea61bffb360143b127dda1756b76f53f014583b1b6bf2f95",
+    [("    bool do_grads_;\n", "    int raspaDirectOnly_ = 0;\n", "after")],
+)
+FILES[ELEC / "fields.h"] = (
+    "7f8624a72eb021e005503b9c20ad7176f3add98d6845143bacb276d278a63d9e",
+    [("    ElectricFieldHolder(size_t n);\n",
+      "    ElectricFieldHolder(size_t n, int directOnly) : ElectricFieldHolder(n) { raspaDirectOnly = directOnly != 0; }\n"
+      "    bool raspaDirectOnly = false;\n", "after")],
+)
+FILES[ELEC / "fields.cpp"] = (
+    "2050cfab5ab6ddf07906c3150c3a7c19d15eded58e878157620dc5ccfccc1ccf",
+    # (the two gradient kernels are where DIRECT_ONLY is asked for)
+    [("all", "#if DIRECT_ONLY\n",
+      "const double raspaDipoleDipole = raspaDirectOnly ? 0.0 : 1.0;\n#if DIRECT_ONLY\n"),
+     ("all", "const double gx = mu1xmu2x * t3_0", "const double gx = raspaDipoleDipole * (mu1xmu2x * t3_0"),
+     ("all", "mu1zmu2z * t3_5;", "mu1zmu2z * t3_5);"),
+     ("all", "const double gy = mu1xmu2x * t3_1", "const double gy = raspaDipoleDipole * (mu1xmu2x * t3_1"),
+     ("all", "mu1zmu2z * t3_8;", "mu1zmu2z * t3_8);"),
+     ("all", "const double gz = mu1xmu2x * t3_2", "const double gz = raspaDipoleDipole * (mu1xmu2x * t3_2"),
+     ("all", "mu1zmu2z * t3_9;", "mu1zmu2z * t3_9);")],
+)
 # The edits that do not need the device: applied to every working copy.
 PORTABLE = {
     ELEC / "helpme.h": HELPME_EDITS,
     ELEC / "electrostatics.cpp": DIPOLE_EDITS,
+    ELEC / "electrostatics.h": FILES[ELEC / "electrostatics.h"][1],
+    ELEC / "fields.h": FILES[ELEC / "fields.h"][1],
+    ELEC / "fields.cpp": FILES[ELEC / "fields.cpp"][1],
     Path("src/Makefile.am"): MAKEFILE_EDITS,
 }
 FILES[ELEC / "helpme.h"][1].extend(HELPME_EDITS)
@@ -92,7 +160,23 @@ def inserted(anchor, addition, side="before"):
     return anchor + addition if side == "after" else addition + anchor
 
 
-def apply(source, device=True, cuda_framework=False):
+def done(text, edit):
+    if edit[0] == "all":
+        if edit[1] not in text:
+            raise SystemExit(f"missing source anchor {edit[1]!r}")
+        return text.replace(edit[1], edit[2])
+    if edit[0] not in text:
+        raise SystemExit(f"missing source anchor {edit[0]!r}")
+    return text.replace(edit[0], inserted(*edit), 1)
+
+
+def undone(text, edit):
+    if edit[0] == "all":
+        return text.replace(edit[2], edit[1])
+    return text.replace(inserted(*edit), edit[0], 1)
+
+
+def apply(source, device=True, cuda_framework=False, fetched=None):
     changes = {}
     for relative, (expected, edits) in FILES.items():
         path = source / relative
@@ -100,20 +184,20 @@ def apply(source, device=True, cuda_framework=False):
         # Support a previously prepared copy. Only remove the exact insertions we own.
         pristine = undo_previous_cleanup(original) if relative == ELEC / "helpme.h" else original
         for edit in reversed(edits):
-            pristine = pristine.replace(inserted(*edit), edit[0], 1)
+            pristine = undone(pristine, edit)
         if relative == ELEC / "electrostatics.cpp":
             old = 'extern "C" int mbx_gpu_pme_hook_version() { return 1; }\n\n'
             pristine = pristine.replace(old + "//#define DEBUG", "//#define DEBUG", 1)
+        if hashlib.sha256(pristine.encode()).hexdigest() != expected and fetched:
+            # a copy that an earlier version of this script prepared: start again from the fetched file
+            pristine = (fetched / relative).read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
         if hashlib.sha256(pristine.encode()).hexdigest() != expected:
             raise SystemExit(f"{path}: unexpected source. Use a checkout of MBX 0e01b75.")
         patched = pristine
         for edit in edits:
             if (not device and edit not in PORTABLE[relative]) or (not cuda_framework and edit == FRAMEWORK_HEADER_EDIT):
                 continue
-            anchor = edit[0]
-            if anchor not in patched:
-                raise SystemExit(f"{path}: missing source anchor {anchor!r}")
-            patched = patched.replace(anchor, inserted(*edit), 1)
+            patched = done(patched, edit)
         if patched != original:
             changes[path] = patched.encode()
     changes.update(dispersion_changes(source))
@@ -144,5 +228,8 @@ if __name__ == "__main__":
                       help="Enable the rigid-framework field in the external CUDA companion.")
     mode.add_argument("--without-device-hooks", action="store_true",
                         help="Leave out the hooks of the electrostatics on a device.")
+    parser.add_argument("--fetched", type=Path,
+                        help="The unchanged sources, for the files of a working copy that are not recognized.")
     arguments = parser.parse_args()
-    apply(arguments.working_source, not arguments.without_device_hooks, arguments.with_cuda_framework_field)
+    apply(arguments.working_source, not arguments.without_device_hooks, arguments.with_cuda_framework_field,
+          arguments.fetched)

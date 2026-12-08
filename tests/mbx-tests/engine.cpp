@@ -428,10 +428,10 @@ TEST(mbx_engine, virial_in_a_framework_is_the_strain_derivative_of_the_energy)
 }
 
 // Without mutual induction ('MBXMutualInduction' false) the induced energy is the direct polarization, the energy
-// -1/2 sum a E^2 of dipoles in the field of the permanent charges. Its derivatives are not those MBX has, which
-// are of dipoles that solve the dipole equations: they are put together from the derivatives of MBX for scaled
-// dipoles (mbx/engine.cpp), and are those of the energy that is sampled, for the molecules among themselves and
-// in the field of a framework.
+// -1/2 sum a E^2 of dipoles in the field of the permanent charges. Its derivatives are not those MBX gives, which
+// are of dipoles that solve the dipole equations: the prepared MBX leaves out what the dipoles exert on each
+// other (mbx/gpu-pme/prepare.py), and what remains are the derivatives of the energy that is sampled, for the
+// molecules among themselves and in the field of a framework.
 TEST(mbx_without_mutual_induction, gradient_is_the_derivative_of_the_energy)
 {
   ASSERT_TRUE(MBXEngine::gradientsWithoutMutualInduction());

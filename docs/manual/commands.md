@@ -1860,10 +1860,10 @@ reported separately at the end of the simulation.
     MBX potential: use it to screen systems, and include the mutual induction
     for the ones of interest. The pressure and hybrid Monte Carlo use the
     gradients of this energy (the forces of the permanent field on the
-    dipoles, without iterations). These gradients take three gradient
-    evaluations of MBX, which is more than the one with converged dipoles
-    costs: the mode saves time in Monte Carlo moves on energies, not in hybrid
-    Monte Carlo. With an installed MBX (`MBX_ROOT`) these
+    dipoles, without iterations). A gradient evaluation of MBX is dominated
+    by other work than the dipole equations, so the mode saves most in Monte
+    Carlo moves on energies and little in hybrid Monte Carlo. With an
+    installed MBX (`MBX_ROOT`) these
     are not available, the pressure then has no MBX contribution and hybrid
     Monte Carlo is refused. `MBXCBMCBlockLength` is not available in this mode.
     A binary restart continues with the model it was written with. The output

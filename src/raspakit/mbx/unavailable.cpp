@@ -49,7 +49,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string&, const Host&, double, cons
 }
 
 MBXEngine::Terms MBXEngine::energyAndGradients(const std::string&, const Host&, double, const Configuration&,
-                                               std::span<double>, std::array<double, 9>&, bool)
+                                               std::span<double>, std::array<double, 9>&, bool, bool)
 {
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }

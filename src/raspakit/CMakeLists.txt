@@ -168,7 +168,7 @@ if(BUILD_MBX)
   target_link_libraries(${PROJECT_NAME} PRIVATE "${RASPA_MBX_LIBRARIES}" "${FFTW3_LIBRARY}"
                         "$<LINK_ONLY:OpenMP::OpenMP_CXX>")
   if(RASPA_MBX_DIPOLE_SCALE)
-    # the MBX sources of this tree scale their induced dipoles on request (see the root CMakeLists.txt)
+    # the MBX sources of this tree have the gradients without mutual induction (see the root CMakeLists.txt)
     set_property(SOURCE mbx/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASPA_MBX_DIPOLE_SCALE)
   endif()
   if(BUILD_MBX_GPU_PME)

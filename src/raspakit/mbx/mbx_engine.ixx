@@ -119,7 +119,7 @@ export struct MBXEngine
   [[nodiscard]] static bool available() noexcept;
 
   /// Whether this build has the gradients of the energy without mutual induction (it has with the MBX sources
-  /// of this tree, which scale their induced dipoles on request; not with an installed MBX).
+  /// of this tree, which leave out the forces of the dipoles on each other on request; not with an installed MBX).
   [[nodiscard]] static bool gradientsWithoutMutualInduction() noexcept;
 
   /// Throws unless this build has the CUDA extension of MBX and a device to run it on.
@@ -144,10 +144,12 @@ export struct MBXEngine
   /// here, and what its charges contribute among themselves is taken out of the virial as well.
   /// 'withoutMutualInduction' gives the energy and derivatives of the model of 'Options::withoutInduction': the
   /// derivatives of the direct polarization, -1/2 sum_i a_i E_i^2, are the forces of the field of the permanent
-  /// charges on the dipoles a E, without the forces of the dipoles on each other.
+  /// charges on the dipoles a E, without the forces of the dipoles on each other. Without 'withVirial' the
+  /// virial is left as it is (a trajectory has no use for it, and it costs more of this model).
   Terms energyAndGradients(const std::string& settings, const Host& host, double bareHostEnergy,
                            const Configuration& configuration, std::span<double> gradients,
-                           std::array<double, 9>& virial, bool withoutMutualInduction = false);
+                           std::array<double, 9>& virial, bool withoutMutualInduction = false,
+                           bool withVirial = true);
 
   /// The permanent electrostatic energy of the host charges without any molecule.
   [[nodiscard]] double bareHostEnergy(const std::string& settings, const Host& host);

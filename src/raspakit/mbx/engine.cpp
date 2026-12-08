@@ -27,8 +27,10 @@ module;
 #include "potential/electrostatics/guest_pme_cuda.h"
 #endif
 #ifdef RASPA_MBX_DIPOLE_SCALE
-// (of the MBX sources that mbx/gpu-pme/prepare.py prepared: the factor of the induced dipoles of this thread)
+// (of the MBX sources that mbx/gpu-pme/prepare.py prepared: the factor of the induced dipoles of this thread, and
+// whether its gradients leave out what the dipoles exert on each other)
 extern "C" double* raspa_mbx_dipole_scale();
+extern "C" int* raspa_mbx_direct_only();
 #endif
 #if defined(__clang__)
 #pragma float_control(pop)
@@ -564,37 +566,27 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
   double firstStep = slot.withoutInduction ? firstStepOfTheDipoles : 1.0;
   if (withGradients && slot.withoutInduction)
   {
-    // The derivatives of the direct polarization. Those of MBX are G(mu) = G0 + C(mu) + D(mu, mu) for dipoles mu
-    // that solve the dipole equations: of the charges on each other, of the charges on the dipoles (linear in
-    // them) and of the dipoles on each other (quadratic). The direct polarization -1/2 sum a E^2 has
-    // G0 + C(a E) and no more, which is G(0) + (G(a E) - G(-a E)) / 2: three evaluations of MBX with its
-    // first-step dipoles scaled, and no iterations.
+    // The derivatives of the direct polarization, -1/2 sum a E^2: those of the charges on each other and on the
+    // dipoles a E, without those of the dipoles on each other, which belong to dipoles that solve the dipole
+    // equations. The prepared MBX leaves these out on request (its DIRECT_ONLY), for the first-step dipoles
+    // scaled to a E: one evaluation, and no iterations.
 #ifdef RASPA_MBX_DIPOLE_SCALE
-    struct DipoleScale
+    struct DirectOnly
     {
-      ~DipoleScale() { *raspa_mbx_dipole_scale() = 1.0; }
-    } restore;
-    const std::span<double> sum = gradients;
-    std::vector<double> combined(sum.size());
-    std::array<double, 9> combinedVirial{};
-    std::array<double, 9> termVirial{};
-    for (const auto [dipoles, weight] : {std::pair{0.0, 1.0}, std::pair{-1.0, -0.5}, std::pair{1.0, 0.5}})
-    {
-      *raspa_mbx_dipole_scale() = dipoles / firstStepOfTheDipoles;
-      std::vector<double> scaled(sum.size());
-      termVirial = {};
-      gradients = scaled;
-      std::array<double, 9>* const total = std::exchange(virial, virial ? &termVirial : nullptr);
-      term(4, [&] { return mbx.Electrostatics(true); });
-      virial = total;
-      gradients = sum;
-      for (std::size_t k = 0; k < sum.size(); ++k) combined[k] += weight * scaled[k];
-      for (std::size_t k = 0; k < 9; ++k) combinedVirial[k] += weight * termVirial[k];
-    }
-    for (std::size_t k = 0; k < sum.size(); ++k) gradients[k] += combined[k];
-    if (virial)
-      for (std::size_t k = 0; k < 9; ++k) (*virial)[k] += combinedVirial[k];
-    // (the last evaluation had the dipoles a E themselves: its induced energy is the direct polarization)
+      // (the reciprocal virial of this energy takes MBX two more reciprocal sums: only when it is asked for)
+      explicit DirectOnly(bool withVirial)
+      {
+        *raspa_mbx_dipole_scale() = 1.0 / firstStepOfTheDipoles;
+        *raspa_mbx_direct_only() = withVirial ? 1 : 2;
+      }
+      ~DirectOnly()
+      {
+        *raspa_mbx_dipole_scale() = 1.0;
+        *raspa_mbx_direct_only() = 0;
+      }
+    } directOnly(virial != nullptr);
+    term(4, [&] { return mbx.Electrostatics(true); });
+    // (the dipoles were a E themselves: the induced energy is the direct polarization)
     firstStep = 1.0;
 #else
     throw std::runtime_error("[MBX]: the gradients without mutual induction need the MBX sources that RASPA "
@@ -929,7 +921,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
 
 MBXEngine::Terms MBXEngine::energyAndGradients(const std::string& settings, const Host& host, double bareHostEnergy,
                                                const Configuration& configuration, std::span<double> gradients,
-                                               std::array<double, 9>& virial, bool withoutMutualInduction)
+                                               std::array<double, 9>& virial, bool withoutMutualInduction,
+                                               bool withVirial)
 {
   if (gradients.size() != configuration.xyz.size())
   {
@@ -947,14 +940,14 @@ MBXEngine::Terms MBXEngine::energyAndGradients(const std::string& settings, cons
   {
     Slot& slot = acquire(*this, configuration, hostMode, withoutMutualInduction);
     ++statistics.gradientCalls;
-    terms = evaluate(*this, slot, bareHostEnergy, gradients, &virial);
+    terms = evaluate(*this, slot, bareHostEnergy, gradients, withVirial ? &virial : nullptr);
   }
   catch (...)
   {
     if (!slots.empty()) slots.pop_front();
     throw;
   }
-  if (bareHost)
+  if (bareHost && withVirial)
   {
     for (std::size_t k = 0; k < 9; ++k) virial[k] -= (*bareHost)[k + 1];
   }
