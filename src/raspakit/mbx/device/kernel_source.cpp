@@ -415,12 +415,14 @@ DEVICE_FUNCTION REAL mbxGammaQ34(REAL x, REAL gamma34)
 //   mbxEwaldFirst(a)  = (erf(a) / a - 2 exp(-a^2) / sqrt(pi)) / a^2
 //   mbxEwaldSecond(a) = (3 mbxEwaldFirst(a) - 4 exp(-a^2) / sqrt(pi)) / a^2
 // Both are finite at a = 0 (4 / (3 sqrt(pi)) and 8 / (5 sqrt(pi))); the differences lose every digit there, and the
-// series take over.
+// series take over below REAL_SERIES_LIMIT. In double precision that is 0.5, where the eleven terms are exact to
+// rounding and the differences have lost two digits of sixteen. In single precision it is 1: the terms are exact
+// to its rounding up to there, and the differences would lose two of its seven digits just above 0.5.
 DEVICE_FUNCTION REAL mbxEwaldFirst(REAL a)
 {
   const REAL twoInvSqrtPi = RL(1.12837916709551257390);
   const REAL a2 = a * a;
-  if (a < RL(0.5))
+  if (a < REAL_SERIES_LIMIT)
   {
     return twoInvSqrtPi *
            (RL(2.0) / RL(3.0) +
@@ -442,7 +444,7 @@ DEVICE_FUNCTION REAL mbxEwaldSecond(REAL a)
 {
   const REAL twoInvSqrtPi = RL(1.12837916709551257390);
   const REAL a2 = a * a;
-  if (a < RL(0.5))
+  if (a < REAL_SERIES_LIMIT)
   {
     return twoInvSqrtPi *
            (RL(4.0) / RL(5.0) +
@@ -691,7 +693,9 @@ KERNEL void mbxFrameworkField(GLOBAL const int* RESTRICT indices, GLOBAL const R
     const REAL ry = cell[1] * u + cell[4] * w + cell[7] * t;
     const REAL rz = cell[2] * u + cell[5] * w + cell[8] * t;
     const REAL r2 = rx * rx + ry * ry + rz * rz;
-    if (r2 == RL(0.0)) coincident = 1u;
+    // (a site on a charge, to any distance of meaning: the field of a closer one is past the range of the numbers
+    // in single precision while its potential is not, and the site would be reported as a failure of the device)
+    if (r2 < RL(1.0e-20)) coincident = 1u;
     if (r2 > RL(0.0) && r2 < cutoff2)
     {
       const REAL dist = sqrt(r2);

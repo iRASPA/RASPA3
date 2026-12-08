@@ -206,6 +206,7 @@ struct Workspace
       if (backend == MBXDevice::Backend::OpenCL) source += "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n";
       source += "#define REAL double\n#define RL(x) x\n#define REAL_EPSILON 2.220446049250313e-16\n"
                 "#define REAL_HUGE 1.0e300\n#define REAL_TINY 1.0e-300\n#define REAL_EXP_RANGE 700.0\n"
+                "#define REAL_SERIES_LIMIT 0.5\n"
                 "#define REAL_NOT_A_NUMBER (sqrt(-1.0))\n";
       program = "mbx_electrostatics_double";
     }
@@ -213,6 +214,7 @@ struct Workspace
     {
       source += "#define REAL float\n#define RL(x) x##f\n#define REAL_EPSILON 1.1920929e-7f\n"
                 "#define REAL_HUGE 1.0e30f\n#define REAL_TINY 1.0e-30f\n#define REAL_EXP_RANGE 80.0f\n"
+                "#define REAL_SERIES_LIMIT 1.0f\n"
                 "#define REAL_NOT_A_NUMBER (sqrt(-1.0f))\n";
       program = "mbx_electrostatics_single";
     }
@@ -1214,6 +1216,30 @@ extern "C"
     framework->cutoffSquared = cutoffSquared;
     framework->mesh.assign(grid, grid + points);
     framework->positions.assign(hostXyz, hostXyz + 3 * nhost);
+    // The charges in the cell at the origin, as the molecules are: a device in single precision has seven digits
+    // for a position, and loses those of the cells that a charge lies away on its distance to a site.
+    {
+      const double* a = lattice;
+      const double determinant = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) +
+                                 a[2] * (a[3] * a[7] - a[4] * a[6]);
+      if (!isFiniteDouble(determinant) || determinant == 0.0)
+        throw std::invalid_argument("invalid rigid-framework device field");
+      // (the lattice vectors are the rows: the fractional coordinate d of r is sum_c r_c inverse[3 c + d])
+      const std::array<double, 9> inverse{
+          (a[4] * a[8] - a[5] * a[7]) / determinant, (a[2] * a[7] - a[1] * a[8]) / determinant,
+          (a[1] * a[5] - a[2] * a[4]) / determinant, (a[5] * a[6] - a[3] * a[8]) / determinant,
+          (a[0] * a[8] - a[2] * a[6]) / determinant, (a[2] * a[3] - a[0] * a[5]) / determinant,
+          (a[3] * a[7] - a[4] * a[6]) / determinant, (a[1] * a[6] - a[0] * a[7]) / determinant,
+          (a[0] * a[4] - a[1] * a[3]) / determinant};
+      for (std::size_t host = 0; host < nhost; ++host)
+      {
+        double* r = framework->positions.data() + 3 * host;
+        double shift[3];
+        for (std::size_t d = 0; d < 3; ++d)
+          shift[d] = std::floor(r[0] * inverse[d] + r[1] * inverse[3 + d] + r[2] * inverse[6 + d]);
+        for (std::size_t c = 0; c < 3; ++c) r[c] -= shift[0] * a[c] + shift[1] * a[3 + c] + shift[2] * a[6 + c];
+      }
+    }
     framework->charges.assign(hostCharge, hostCharge + nhost);
     // A framework that the device of this thread can not hold is not made (framework_field_cuda.h): the caller
     // then samples it on the CPU. Found at the first evaluation, it would end the run.
