@@ -434,8 +434,10 @@ struct Workspace
     entry.key.reset();
     entry.saved.clear();
     uploadReals(entry.buffer, std::span<const double>(host, count));
-    if (key) entry.key = *key;
-    else entry.saved.assign(host, host + count);
+    if (key)
+      entry.key = *key;
+    else
+      entry.saved.assign(host, host + count);
     return entry.buffer.owner.get();
   }
 
