@@ -87,8 +87,11 @@ Thermodynamic averages sample retained states after completed molecular blocks a
 | Diagnostic | Interpretation |
 | --- | --- |
 | `RASPA_MBX_CACHE_STATS=1` | `site_evaluations` counts new site-field evaluations and `site_hits` counts reused values. A complete configuration-energy hit skips all site evaluations. |
+| `RASPA_MBX_TERM_TIMING=1` | At the end of energy evaluation, MC or TMMC, writes scalar MBX call counts, memo hits and wall times in seconds to standard error for each model used (`full`, direct polarization `reference`, or `guest_ewald`). |
 | `RASPA_MBX_TRACE_BLOCKS=1` | Writes `MBX_BLOCK` at each production endpoint and `MBX_BLOCK_CLOCK` per cycle. Equilibration has separate `MBX_EQUIL_BLOCK` and `MBX_EQUIL_BLOCK_CLOCK` records. |
 | `output.MBXBlockClock` | Final production counts. At fixed length, cumulative attempts equal `m × completed blocks + fullVolumeAttempts + pending attempts`. |
+
+In `MBX_TERM_TIMING`, `total_s` includes memo hits and overhead. `slot_s` covers creating or updating an MBX system. `host_s` measures the separate CPU framework-field application; a framework evaluation fused with electrostatics is timed in `electrostatics_s`. The many-body, dispersion and electrostatic term times are wall times in the scalar engine. `MBX_GUEST_EWALD_TIMING` gives the time in the guest Ewald trial and endpoint routines, which run outside that scalar call. The profiles cover the current process, including initialization, and exclude gradients.
 
 The `MBX_BLOCK` columns after the marker are:
 

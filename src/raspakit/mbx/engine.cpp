@@ -106,6 +106,34 @@ constexpr std::size_t maximumNumberOfSlots = 8;
 // The current configuration, the trial and the one before it.
 constexpr std::size_t maximumNumberOfMemos = 3;
 
+bool termTimingEnabled()
+{
+  static const bool enabled = []
+  {
+    const char* value = std::getenv("RASPA_MBX_TERM_TIMING");
+    return value && std::string_view(value) == "1";
+  }();
+  return enabled;
+}
+
+// Read the clock only for an enabled profile. Also records partial work if an evaluation throws.
+struct OptionalTimer
+{
+  using Clock = std::chrono::steady_clock;
+  explicit OptionalTimer(double* seconds) : seconds(seconds), start(seconds ? Clock::now() : Clock::time_point{}) {}
+  ~OptionalTimer() { finish(); }
+  void finish()
+  {
+    if (seconds)
+    {
+      *seconds += std::chrono::duration<double>(Clock::now() - start).count();
+      seconds = nullptr;
+    }
+  }
+  double* seconds;
+  Clock::time_point start;
+};
+
 double dot(const Vec& a, const Vec& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 Vec cross(const Vec& a, const Vec& b)
 {
@@ -509,7 +537,8 @@ struct FrameworkRequest
 /// up here term by term.
 MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, std::span<double> gradients,
                           std::array<double, 9>* virial, std::optional<double> referencePermanent = {},
-                          [[maybe_unused]] const FrameworkRequest* framework = nullptr)
+                          [[maybe_unused]] const FrameworkRequest* framework = nullptr,
+                          MBXEngine::Statistics::ModelTiming* timing = nullptr)
 {
   bblock::System& mbx = slot.system;
   // a kept system answers as a new one: no dipoles of an earlier configuration enter the induction
@@ -519,7 +548,9 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
   {
     const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
     const double energy = function();
-    engine.statistics.seconds[timer] += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    engine.statistics.seconds[timer] += seconds;
+    if (timing) timing->terms[timer] += seconds;
     if (withGradients)
     {
       const std::vector<double> termGradients = mbx.GetRealGrads();
@@ -539,7 +570,10 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
 
   MBXEngine::Terms terms{};
   // the one-body energy is reported and not sampled; of a rigid molecule it has no force to give
-  terms[MBXEngine::OneBody] = mbx.OneBodyEnergy(false);
+  {
+    OptionalTimer timer(timing ? &timing->oneBody : nullptr);
+    terms[MBXEngine::OneBody] = mbx.OneBodyEnergy(false);
+  }
   terms[MBXEngine::TwoBody] = term(0, [&] { return mbx.TwoBodyEnergy(withGradients); });
   terms[MBXEngine::ThreeBody] = term(1, [&] { return mbx.ThreeBodyEnergy(withGradients); });
   terms[MBXEngine::FourBody] = term(2, [&] { return mbx.FourBodyEnergy(withGradients); });
@@ -787,6 +821,7 @@ double MBXEngine::guestEwaldTrial(const Configuration& retained, const Configura
                                   std::optional<std::size_t> removed, std::span<const double> added)
 {
   if (!guestReference) throw std::logic_error("Guest Ewald reference has not been prepared");
+  OptionalTimer timer(termTimingEnabled() ? &statistics.guestEwaldTrialSeconds : nullptr);
   auto& state = *guestReference;
   auto& sum = *state.sum;
   const bool water = state.sites.size() == 4;
@@ -851,6 +886,7 @@ double MBXEngine::guestEwaldTrial(const Configuration& retained, const Configura
 std::array<double, 2> MBXEngine::guestEwaldEndpoint(const Configuration& configuration)
 {
   if (!guestReference) throw std::logic_error("Guest Ewald reference has not been prepared");
+  OptionalTimer timer(termTimingEnabled() ? &statistics.guestEwaldEndpointSeconds : nullptr);
   requireCoordinates(configuration);
   const auto xyz = electrostaticSites(configuration.xyz, guestReference->sites.size() == 4);
   return {guestReference->sum->evaluate(xyz), guestHostEnergy(*this, xyz)};
@@ -860,6 +896,10 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
                                    const Configuration& configuration, const Options& options,
                                    double* hostGuestPermanent)
 {
+  const std::size_t model = options.guestEwaldPermanent ? 2 : (options.withoutInduction ? 1 : 0);
+  auto* timing = termTimingEnabled() ? &statistics.models[model] : nullptr;
+  OptionalTimer totalTimer(timing ? &timing->total : nullptr);
+  if (timing) ++timing->calls;
   if (hostGuestPermanent) *hostGuestPermanent = 0.0;
   if (options.guestEwaldPermanent) ++statistics.guestEwaldCalls;
   // (before the answer for no molecules: runs without coordinates are not that)
@@ -869,7 +909,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   if (options.reuseEnergies || (options.hostField && !host.charges.empty())) readFacts(*this);
 
   const bool gpuFramework = gpuFrameworkRequested(options) && !host.charges.empty();
-  std::vector<Memo>& remembered = memo[options.guestEwaldPermanent ? 2 : (options.withoutInduction ? 1 : 0)];
+  std::vector<Memo>& remembered = memo[model];
   const bool useMemo =
       options.reuseEnergies && facts.builtInDatabase && std::ranges::all_of(configuration.xyz, isFiniteDouble);
   if (useMemo)
@@ -886,6 +926,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     if (known != remembered.end())
     {
       std::rotate(remembered.begin(), known, known + 1);
+      if (timing) ++timing->hits;
       ++(options.withoutInduction ? statistics.surrogateHits : statistics.exactHits);
       if (hostGuestPermanent) *hostGuestPermanent = remembered.front().hostGuestPermanent;
       Terms known_terms = remembered.front().terms;
@@ -908,9 +949,14 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   bool systemAtFault = true;
   try
   {
+    OptionalTimer slotTimer(timing ? &timing->slot : nullptr);
     Slot& slot = acquire(*this, configuration, hostMode, options.withoutInduction);
+    slotTimer.finish();
     if (hostMode == Slot::HostMode::Field && !gpuFramework)
+    {
+      OptionalTimer hostTimer(timing ? &timing->host : nullptr);
       applyHostField(*this, slot.system, options.reuseSiteFields, systemAtFault);
+    }
     ++(options.withoutInduction ? statistics.surrogateCalls : statistics.exactCalls);
 #ifdef BUILD_MBX_GPU_PME
     const GuestPMEScope device(options.gpuPME);
@@ -918,7 +964,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
 #endif
     const FrameworkRequest request{options.reuseSiteFields, systemAtFault};
     terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr, options.guestEwaldPermanent,
-                     hostMode == Slot::HostMode::Field && gpuFramework ? &request : nullptr);
+                     hostMode == Slot::HostMode::Field && gpuFramework ? &request : nullptr, timing);
     if (options.guestEwaldPermanent) ++statistics.guestEwaldSkipped;
     if (hostMode == Slot::HostMode::Field)
       hostContribution = 2.0 * slot.system.GetPermanentElectrostaticEnergyExternalFieldContribution();
@@ -1025,6 +1071,20 @@ MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other
   gpuFrameworkCalls += other.gpuFrameworkCalls;
   gpuFrameworkFallbacks += other.gpuFrameworkFallbacks;
   for (std::size_t i = 0; i < seconds.size(); ++i) seconds[i] += other.seconds[i];
+  for (std::size_t i = 0; i < models.size(); ++i)
+  {
+    auto& model = models[i];
+    const auto& source = other.models[i];
+    model.calls += source.calls;
+    model.hits += source.hits;
+    model.total += source.total;
+    model.slot += source.slot;
+    model.host += source.host;
+    model.oneBody += source.oneBody;
+    for (std::size_t j = 0; j < model.terms.size(); ++j) model.terms[j] += source.terms[j];
+  }
+  guestEwaldTrialSeconds += other.guestEwaldTrialSeconds;
+  guestEwaldEndpointSeconds += other.guestEwaldEndpointSeconds;
   return *this;
 }
 

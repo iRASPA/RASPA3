@@ -112,6 +112,17 @@ export struct MBXEngine
     /// Seconds in the two-, three- and four-body terms, the dispersion and the electrostatics.
     std::array<double, 5> seconds{};
 
+    // Optional scalar-energy profiles in memo order: full, direct polarization, guest Ewald.
+    struct ModelTiming
+    {
+      std::size_t calls{}, hits{};
+      double total{}, slot{}, host{}, oneBody{};
+      std::array<double, 5> terms{};  ///< The same term intervals as 'seconds'.
+    };
+    std::array<ModelTiming, 3> models{};
+    // Outside the scalar energy call: incremental reference and independent endpoint sum.
+    double guestEwaldTrialSeconds{}, guestEwaldEndpointSeconds{};
+
     Statistics& operator+=(const Statistics& other) noexcept;
   };
 

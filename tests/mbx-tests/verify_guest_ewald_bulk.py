@@ -1,6 +1,7 @@
 """Exercise bulk rigid MB-pol and CO2 with native MBX, including a mid-block water restart."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -15,7 +16,35 @@ from verify_guest_ewald_block import (
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples/raspa3_mbx"
 
 
-def run(binary, root, name, species, enabled=True, checkpoint=None, npt=False, gcmc=False):
+def check_profile(stderr, stats, enabled, guest_ewald):
+    def records(label):
+        return [dict(part.split("=", 1) for part in line.split()[1:])
+                for line in stderr.splitlines() if line.startswith(label + " ")]
+
+    rows = records("MBX_TERM_TIMING")
+    ewald = records("MBX_GUEST_EWALD_TIMING")
+    if not enabled:
+        assert not rows and not ewald
+        return
+    by_model = {row["model"]: row for row in rows}
+    assert len(by_model) == len(rows) and "full" in by_model
+    assert ("guest_ewald" in by_model) == guest_ewald
+    assert sum(int(row["hits"]) for row in rows) == stats["exact_hits"] + stats["surrogate_hits"]
+    for row in rows:
+        assert int(row["calls"]) >= int(row["hits"]) >= 0
+        stages = [float(value) for key, value in row.items() if key.endswith("_s") and key != "total_s"]
+        assert all(math.isfinite(value) and value >= 0 for value in stages)
+        assert 0 < float(row["total_s"]) and sum(stages) <= float(row["total_s"]) * (1 + 1e-7)
+    if guest_ewald:
+        row = by_model["guest_ewald"]
+        assert int(row["calls"]) == stats["guest_ewald_reference_calls"]
+        assert float(row["electrostatics_s"]) == 0
+        assert len(ewald) == 1 and all(float(ewald[0][k]) > 0 for k in ("trial_s", "endpoint_s"))
+    else:
+        assert "reference" in by_model and not ewald
+
+
+def run(binary, root, name, species, enabled=True, checkpoint=None, npt=False, gcmc=False, profile=False):
     path = root / name
     path.mkdir()
     water = EXAMPLES / "8_gpu_water512"
@@ -49,7 +78,7 @@ def run(binary, root, name, species, enabled=True, checkpoint=None, npt=False, g
         deck.update(RestartFromBinaryFile=True, BinaryRestartFileName="input.bin")
     write(path / "simulation.json", deck)
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", RASPA_MBX_STEPS_PER_CYCLE="4",
-               RASPA_MBX_TRACE_BLOCKS="1", RASPA_MBX_CACHE_STATS="1")
+               RASPA_MBX_TRACE_BLOCKS="1", RASPA_MBX_CACHE_STATS="1", RASPA_MBX_TERM_TIMING=str(int(profile)))
     with (path / "stdout.log").open("w") as out, (path / "stderr.log").open("w") as err:
         code = subprocess.run([str(binary)], cwd=path, env=env, stdout=out, stderr=err, timeout=180).returncode
     stderr = (path / "stderr.log").read_text()
@@ -81,6 +110,7 @@ def run(binary, root, name, species, enabled=True, checkpoint=None, npt=False, g
             assert count > 0, key
             summary[key] = count
     stats = cache_stats(stderr)
+    check_profile(stderr, stats, profile, enabled)
     assert stats["host_builds"] == stats["host_calls"] == 0
     assert (stats["guest_ewald_trials"] > 0) == enabled
     if enabled:
@@ -91,13 +121,13 @@ def run(binary, root, name, species, enabled=True, checkpoint=None, npt=False, g
 
 
 def check(binary, root):
-    main, complete, water = run(binary, root, "water", "h2o")
+    main, complete, water = run(binary, root, "water", "h2o", profile=True)
     resumed, restarted, _ = run(binary, root, "water-resumed", "h2o", checkpoint=root / "water/restart_data.bin")
     compare_blocks(resumed, main[6 * 4 // 5:], "water mid-block restart")
     compare_json(restarted, complete)
     _, _, co2 = run(binary, root, "co2", "co2", gcmc=True)
     _, _, npt = run(binary, root, "water-npt", "h2o", npt=True)
-    run(binary, root, "water-legacy", "h2o", enabled=False)
+    run(binary, root, "water-legacy", "h2o", enabled=False, profile=True)
     return {"rigid_water": water, "rigid_co2": co2, "resumed_water_blocks": len(resumed), "water_npt": npt}
 
 

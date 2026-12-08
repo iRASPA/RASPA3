@@ -105,9 +105,31 @@ void runSimulation(InputReader& inputReader)
   auto reportMBXStatistics = [](const std::vector<System>& systems)
   {
     const char* requested = std::getenv("RASPA_MBX_CACHE_STATS");
-    if (!requested || std::string_view(requested) != "1") return;
+    const bool cache = requested && std::string_view(requested) == "1";
+    const char* timing = std::getenv("RASPA_MBX_TERM_TIMING");
+    const bool profile = timing && std::string_view(timing) == "1";
+    if (!cache && !profile) return;
     MBXEngine::Statistics total{};
     for (const System& system : systems) total += system.mbx.statistics;
+    if (profile)
+    {
+      constexpr std::array<std::string_view, 3> names{"full", "reference", "guest_ewald"};
+      for (std::size_t i = 0; i < names.size(); ++i)
+      {
+        const auto& model = total.models[i];
+        if (!model.calls) continue;
+        std::println(std::cerr,
+                     "MBX_TERM_TIMING model={} calls={} hits={} total_s={:.9g} slot_s={:.9g} host_s={:.9g} "
+                     "onebody_s={:.9g} twobody_s={:.9g} threebody_s={:.9g} fourbody_s={:.9g} dispersion_s={:.9g} "
+                     "electrostatics_s={:.9g}",
+                     names[i], model.calls, model.hits, model.total, model.slot, model.host, model.oneBody,
+                     model.terms[0], model.terms[1], model.terms[2], model.terms[3], model.terms[4]);
+      }
+      if (total.guestEwaldTrialSeconds || total.guestEwaldEndpointSeconds)
+        std::println(std::cerr, "MBX_GUEST_EWALD_TIMING trial_s={:.9g} endpoint_s={:.9g}", total.guestEwaldTrialSeconds,
+                     total.guestEwaldEndpointSeconds);
+    }
+    if (!cache) return;
     std::println(std::cerr,
                  "MBX_CACHE_STATS exact_calls={} surrogate_calls={} exact_hits={} surrogate_hits={} host_builds={} "
                  "host_calls={} site_evaluations={} site_hits={} gpu_pme_calls={} gpu_framework_calls={} "
