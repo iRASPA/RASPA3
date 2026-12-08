@@ -2195,6 +2195,9 @@ RunningEnergy System::computeMBXEnergies(bool* overlap, std::span<double> mbxEne
         Interactions::computeInterMolecularEnergyWithOverlapCheck(forceField, simulationBox, guests);
     if (!screening.has_value() || !isFiniteDouble(screening->moleculeMoleculeVDW)) *overlap = true;
   }
+  // A configuration with an overlap is refused by the move that asked: MBX is not given it (it can refuse sites
+  // that are this close with an exception, which ended the run where the move only had to be rejected).
+  if (overlap && *overlap) return result;
   // The classical force field proposes the next trial with these reciprocal-space structure factors.
   (void)Interactions::computeEwaldFourierEnergy(eik_x, eik_y, eik_z, eik_xy, fixedFrameworkStoredEik, storedEik,
                                                 forceField, simulationBox, components, numberOfMoleculesPerComponent,
@@ -4177,7 +4180,6 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   {
     archive >> s.mbxSettings;
     archive >> s.mbxFrameworkPermanentEnergy;
-    s.validateMBX();
     archive >> s.mbxSettingsFilePath;
     archive >> s.mbxCacheFrameworkField;
     archive >> s.mbxReuseStateEnergy;
@@ -4188,6 +4190,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     archive >> s.mbxMutualInduction;
     archive >> s.mbxBlockDuringEquilibration;
     archive >> s.mbxDelayedAcceptance;
+    // (after the options it tests are read)
+    s.validateMBX();
   }
   // the kept MBX systems and energies belong to the state that was replaced
   s.mbx.clear();

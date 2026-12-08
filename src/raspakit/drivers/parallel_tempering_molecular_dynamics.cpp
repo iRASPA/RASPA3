@@ -216,6 +216,8 @@ void ParallelTemperingMolecularDynamics::run()
 
 void ParallelTemperingMolecularDynamics::setup()
 {
+  // (the forces of these systems are those of the classical force field)
+  System::requireWithoutMBX(systems, "ParallelTemperingMolecularDynamics");
   for (System& system : systems)
   {
     if (const std::optional<std::string> reason = system.timeCorrelationReplicaExchangeReason(systems.size() > 1))

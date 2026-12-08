@@ -158,7 +158,8 @@ if(BUILD_MBX)
   find_package(OpenMP REQUIRED COMPONENTS CXX)  # MBX 1.4.0 calls the OpenMP API unguarded
   find_path(FFTW3_INCLUDE_DIR fftw3.h PATHS /opt/homebrew/include /usr/local/include REQUIRED)
   find_library(FFTW3_LIBRARY fftw3 PATHS /opt/homebrew/lib /usr/local/lib REQUIRED)
-  if(RASPA_USE_SYSTEM_MBX OR DEFINED MBX_ROOT OR DEFINED ENV{MBX_ROOT})
+  # (an MBX_ROOT that is set to nothing names no installation)
+  if(RASPA_USE_SYSTEM_MBX OR NOT "${MBX_ROOT}" STREQUAL "" OR NOT "$ENV{MBX_ROOT}" STREQUAL "")
     find_path(MBX_INCLUDE_DIR bblock/system.h HINTS "${MBX_ROOT}" ENV MBX_ROOT PATH_SUFFIXES include REQUIRED)
     find_path(MBX_CONFIG_INCLUDE_DIR mbx_version.h HINTS "${MBX_INCLUDE_DIR}" REQUIRED)
     find_library(MBX_LIBRARY mbx HINTS "${MBX_ROOT}" ENV MBX_ROOT PATH_SUFFIXES lib lib64 REQUIRED)
@@ -198,6 +199,15 @@ if(BUILD_MBX)
     else()
       set(RASPA_MBX_PREPARE_OPTIONS --without-device-hooks)
     endif()
+    # (what the preparation reads: a change of it prepares the sources again)
+    file(GLOB RASPA_MBX_PREPARE_INPUTS
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.py
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.inc
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.h
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/full-electrostatics/solver.hpp
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/full-electrostatics/dispatch.inc
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/dispersion/*.inc)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${RASPA_MBX_PREPARE_INPUTS})
     execute_process(
       COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/prepare.py
               ${RASPA_MBX_SOURCE_DIR} --fetched ${mbx_SOURCE_DIR} ${RASPA_MBX_PREPARE_OPTIONS}

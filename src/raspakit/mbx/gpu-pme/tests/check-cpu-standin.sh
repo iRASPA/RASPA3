@@ -38,7 +38,8 @@ link_flags=(${ldflags[@]+"${ldflags[@]}"} ${fftw_lib[@]+"${fftw_lib[@]}"})
 # Prepare the copy twice and verify that toggling the device hooks reproduces the same GPU sources.
 mkdir "$work/mbx"
 (cd "$source_dir" &&
-    printf '%s\n' src/Makefile.am src/potential/electrostatics/electrostatics.cpp src/potential/dispersion/dispersion.cpp &&
+    printf '%s\n' src/Makefile.am src/potential/electrostatics/electrostatics.cpp \
+        src/potential/electrostatics/fields.cpp src/potential/dispersion/dispersion.cpp &&
     find src \( -name '*.h' -o -name '*.hpp' -o -name '*.inc' \) -print) |
     tar -C "$source_dir" -cf - -T - | tar -C "$work/mbx" -xf -
 list() { (cd "$1" && find . -type f -exec sha256sum {} + | sort -k2); }
@@ -61,7 +62,13 @@ for unit in potential/electrostatics/electrostatics potential/dispersion/dispers
     "$cxx" -std=c++17 -O0 -fopenmp -DHAVE_FFTWD=1 -I"$work/mbx/src" -I"$work/generated" \
         ${compile_flags[@]+"${compile_flags[@]}"} -c "$work/mbx/src/$unit.cpp" -o "$work/${unit##*/}.o"
     if command -v nm > /dev/null; then
-        strong=$(nm "$work/${unit##*/}.o" | awk '$1 == "U" && $2 ~ /^(mbx_gpu_pme_|mbx_gpu_mbx_full_|_ZN7mbx_gpu)/')
+        if [[ $(uname) == Darwin ]]; then
+            # (nm of Mach-O marks a weak import in its long form only)
+            strong=$(nm -m "$work/${unit##*/}.o" |
+                awk '/\(undefined\)/ && !/weak/ && $NF ~ /^_?(mbx_gpu_|mbx_full_|_ZN7mbx_gpu)/ { print $NF }')
+        else
+            strong=$(nm "$work/${unit##*/}.o" | awk '$1 == "U" && $2 ~ /^(mbx_gpu_|mbx_full_|_ZN7mbx_gpu)/')
+        fi
         if [[ -n $strong ]]; then
             echo "check-cpu-standin.sh: strong references to the companion in $unit.cpp: $strong" >&2
             exit 1

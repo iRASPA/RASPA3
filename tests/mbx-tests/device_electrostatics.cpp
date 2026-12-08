@@ -163,7 +163,7 @@ System waterBox(std::size_t numberOfMolecules, double boxLength)
 struct Evaluation
 {
   MBXEngine::Terms terms;
-  std::size_t meshCalls;  ///< Particle-mesh Ewald evaluations on the device (none with the full electrostatics).
+  std::size_t meshCalls;  ///< Evaluations on the device: meshes, or the one of the full electrostatics.
 };
 
 Evaluation evaluate(System& system, bool onDevice)
@@ -334,7 +334,7 @@ TEST(mbx_device_electrostatics, full_electrostatics_of_water_agrees_with_the_cpu
     MBXDevice::select(backend);
     const Evaluation device = evaluate(system, true);
     // the mesh of MBX was not asked: the solver of the device answered
-    EXPECT_EQ(device.meshCalls, 0uz) << nameOf(backend);
+    EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
     expectElectrostaticsNear(device, cpu);
   }
   MBXDevice::select(MBXDevice::Backend::Automatic);
@@ -471,7 +471,7 @@ TEST(mbx_device_electrostatics, full_electrostatics_of_carbon_dioxide_in_a_frame
   {
     MBXDevice::select(backend);
     const Evaluation device = evaluate(system, true);
-    EXPECT_EQ(device.meshCalls, 0uz) << nameOf(backend);
+    EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
     expectElectrostaticsNear(device, cpu);
   }
   MBXDevice::select(MBXDevice::Backend::Automatic);
@@ -496,7 +496,7 @@ TEST(mbx_device_electrostatics, framework_field_on_the_device_agrees_with_the_cp
     EXPECT_EQ(system.mbx.statistics.gpuFrameworkCalls, 1uz) << nameOf(backend);
     EXPECT_EQ(system.mbx.statistics.gpuFrameworkFallbacks, 0uz) << nameOf(backend);
     EXPECT_EQ(system.mbx.statistics.siteEvaluations, samplesOfHost) << nameOf(backend);
-    EXPECT_EQ(device.meshCalls, 0uz) << nameOf(backend);
+    EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
     expectElectrostaticsNear(device, cpu);
     std::println("    {}: permanent {:.9f} (field of the host: {:.9f}, cpu: {:.9f}) kcal/mol", nameOf(backend),
                  device.terms[MBXEngine::PermanentElectrostatics],
@@ -526,7 +526,7 @@ TEST(mbx_device_electrostatics, sites_of_two_molecules_that_are_close_agree_with
       MBXDevice::select(backend);
       std::println("    {} at {} A", nameOf(backend), separation);
       const Evaluation device = evaluate(system, true);
-      EXPECT_EQ(device.meshCalls, 0uz) << nameOf(backend);
+      EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
       expectElectrostaticsNear(device, cpu);
     }
     MBXDevice::select(MBXDevice::Backend::Automatic);

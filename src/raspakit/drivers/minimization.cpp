@@ -378,6 +378,8 @@ Minimization::Minimization(const MinimizationOptions& options, std::vector<Syste
 
 void Minimization::setup()
 {
+  // (the forces of these systems are those of the classical force field)
+  System::requireWithoutMBX(systems, "Minimization");
   // on a binary restart the deserialized results (of the already-minimized systems) are kept
   if (results.size() != systems.size())
   {

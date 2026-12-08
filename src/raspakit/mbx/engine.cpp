@@ -862,6 +862,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
 {
   if (hostGuestPermanent) *hostGuestPermanent = 0.0;
   if (options.guestEwaldPermanent) ++statistics.guestEwaldCalls;
+  // (before the answer for no molecules: runs without coordinates are not that)
+  requireCoordinates(configuration);
   if (configuration.xyz.empty()) return {};
   synchronize(*this, settings, host, options.gpuPME);
   if (options.reuseEnergies || (options.hostField && !host.charges.empty())) readFacts(*this);
@@ -886,7 +888,10 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
       std::rotate(remembered.begin(), known, known + 1);
       ++(options.withoutInduction ? statistics.surrogateHits : statistics.exactHits);
       if (hostGuestPermanent) *hostGuestPermanent = remembered.front().hostGuestPermanent;
-      return remembered.front().terms;
+      Terms known_terms = remembered.front().terms;
+      // the reference of the caller, which is not part of what the configuration is remembered by
+      if (options.guestEwaldPermanent) known_terms[PermanentElectrostatics] = *options.guestEwaldPermanent;
+      return known_terms;
     }
   }
 

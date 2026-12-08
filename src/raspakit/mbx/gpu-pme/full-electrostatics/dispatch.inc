@@ -6,7 +6,7 @@
         const bool oneType = mon_type_count_.size() == 1 && nmon_total_ > 0 &&
                              mon_type_count_.front().second == nmon_total_ && nmon_total_ < (INT_MAX - 128)/12;
 #ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
-        const bool deviceFramework = mbx_gpu_framework_field_active() != nullptr;
+        const bool deviceFramework = &mbx_gpu_framework_field_active && mbx_gpu_framework_field_active() != nullptr;
 #else
         constexpr bool deviceFramework = false;
 #endif

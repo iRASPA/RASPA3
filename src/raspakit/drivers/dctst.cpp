@@ -646,6 +646,8 @@ void DynamicallyCorrectedTST::run()
 
 void DynamicallyCorrectedTST::setup()
 {
+  // (the forces of these systems are those of the classical force field)
+  System::requireWithoutMBX(systems, "DynamicallyCorrectedTST");
   for (System& system : systems)
   {
     // FIXED terms are held with SHAKE/RATTLE: refuse what cannot be held before the first step

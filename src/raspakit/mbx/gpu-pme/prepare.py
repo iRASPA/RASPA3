@@ -85,6 +85,10 @@ DIPOLE_EDITS = [
      "        for (double& dipole : mu_) dipole *= raspaDipoleScale;\n", "after"),
     ("double Electrostatics::GetElectrostatics(std::vector<double> &grad, std::vector<double> *virial, bool use_ghost) {",
      "\n    raspaDirectOnly_ = *raspa_mbx_direct_only();", "after"),
+    # (the switch is of the serial function: the one of MPI does not keep what the last serial call was given)
+    ("double Electrostatics::GetElectrostaticsMPIlocal(std::vector<double> &grad, std::vector<double> *virial,\n"
+     "                                                 bool use_ghost) {",
+     "\n    raspaDirectOnly_ = 0;", "after"),
     ("all", "std::make_shared<ElectricFieldHolder>(maxnmon)",
      "std::make_shared<ElectricFieldHolder>(maxnmon, raspaDirectOnly_)"),
     ("all", "Grad_x += Erec_xx * mu[0] + Erec_xy * mu[1] + Erec_xz * mu[2];",
@@ -207,10 +211,12 @@ def apply(source, device=True, cuda_framework=False, fetched=None):
         ("framework_field_cuda.h", "framework_field_cuda.h"),
         ("full-electrostatics/solver.hpp", "mbx_full_solver.hpp"),
         ("full-electrostatics/dispatch.inc", "mbx_full_dispatch.inc"),
-    ] if device else []:
-        if name == "framework_field_cuda.h" and not cuda_framework:
-            continue
+    ]:
         path = source / ELEC / name
+        if not device or (name == "framework_field_cuda.h" and not cuda_framework):
+            # a copy of a preparation with the hooks of the device is not left behind
+            path.unlink(missing_ok=True)
+            continue
         contents = (HERE / local).read_bytes()
         if name == "guest_pme_cuda.h" and cuda_framework:
             contents = b"#define MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD 1\n" + contents

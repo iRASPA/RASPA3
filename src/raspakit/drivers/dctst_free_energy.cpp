@@ -573,6 +573,8 @@ void DynamicallyCorrectedTSTFreeEnergy::run()
 
 void DynamicallyCorrectedTSTFreeEnergy::setup()
 {
+  // (the forces of these systems are those of the classical force field)
+  System::requireWithoutMBX(systems, "DynamicallyCorrectedTSTFreeEnergy");
   for (System& system : systems)
   {
     system.forceField.initializeAutomaticCutOff(system.simulationBox);

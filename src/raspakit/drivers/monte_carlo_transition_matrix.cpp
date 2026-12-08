@@ -865,6 +865,7 @@ void MonteCarloTransitionMatrix::production()
     system.runningEnergies = system.computeTotalEnergies();
 
     system.tmmc.numberOfSteps = 0;
+    system.mbxAcceptance = {};
     // Wang-Landau, when it owned the bias, has explored the range during initialization and equilibration;
     // from here on the bias is -ln Pi from the collection matrix. Inert when Wang-Landau was never on.
     if (system.tmmc.joint) system.tmmc.joint->startProduction();
@@ -1137,7 +1138,8 @@ void MonteCarloTransitionMatrix::output()
 
     std::print(
         stream, "{}",
-        system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components));
+        system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components,
+                                                       system.usesMBX()));
     if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());

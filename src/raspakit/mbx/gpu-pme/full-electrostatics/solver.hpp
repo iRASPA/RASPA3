@@ -184,7 +184,12 @@ extern "C" double raspa_mbx_mc_electrostatics(void* system) {
 
 #ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
 extern "C" bool raspa_mbx_try_cuda_framework_electrostatics(void* system, mbx_gpu_framework_field* field) {
-    if (!field || !mbx_gpu_pme_is_enabled() || !mbx_full_electrostatics::requested()) return false;
+    // (the companion may be absent or of another version: as raspa_mbx_mc_electrostatics)
+    if (!field || !&mbx_gpu_framework_field_set_active || !&mbx_gpu_framework_field_active ||
+        !&mbx_gpu_pme_is_enabled || !mbx_gpu_pme_is_enabled() || !mbx_full_electrostatics::requested() ||
+        !&mbx_gpu_pme_library_version || mbx_gpu_pme_library_version() != MBX_GPU_PME_ABI_VERSION ||
+        !&mbx_full_co2 || !&mbx_full_co2_reserve_pairs)
+        return false;
     mbx_full_electrostatics::FrameworkScope framework(field);
     mbx_full_electrostatics::ScalarScope scalar(true);
     try {

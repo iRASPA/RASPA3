@@ -28,6 +28,10 @@ void validateGrandBlock(const std::vector<System>& systems)
       s.tmmc.doTMMC || s.tmmc.joint)
     throw std::invalid_argument(
         "MBX blocks require rigid integer molecules in one bulk box or fixed framework without transition-matrix sampling");
+  // (a block length of RASPA_MBX_CBMC_BLOCK is not the option that 'System::validateMBX' tests)
+  if (!s.mbxMutualInduction)
+    throw std::invalid_argument("MBX blocks need the mutual induction: they are unsupported with "
+                                "'MBXMutualInduction' false");
 
   bool volume{}, exchange{};
   for (const Component& component : s.components)
@@ -255,6 +259,8 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
         }
         else
         {
+          if (moves.molecularMoves.empty())
+            throw std::runtime_error("A pending MBX block can not continue: the moves of the molecules are gone");
           const auto [component, move] = moves.molecularMoves[random.categoricalDistribution(moves.molecularWeights)];
           performBlockMove(random, s, component, move, currentBin, fractionalSystem, production);
         }

@@ -23,9 +23,17 @@ _CLEANUP_COMMENT = "        // fftw_cleanup invalidates other owners' live plans
 _PREVIOUS_CLEANUP = _CLEANUP_COMMENT + "        if (std::is_same<Real, double>::value && raspaDispersionEnergyOnly()) return;\n"
 
 
+# The planner of FFTW is not thread safe, and the plans of every PMEInstance<double> now stay alive: planning is
+# serialized for every caller. (An earlier overlay locked only for energy-only dispersion.)
+_PLANNER_LOCK = "    std::unique_lock<std::mutex> lock(planner);\n"
+_PREVIOUS_PLANNER_LOCK = ("    std::unique_lock<std::mutex> lock(planner, std::defer_lock);\n"
+                          "    if (raspaDispersionEnergyOnly()) lock.lock();\n")
+
+
 def undo_previous_cleanup(text):
-    """Accept the earlier overlay which protected live plans only for energy-only dispersion."""
-    return text.replace(_PREVIOUS_CLEANUP + _CLEANUP_CALL, _CLEANUP_CALL, 1)
+    """Accept the earlier overlays: live plans protected, and planning locked, only for energy-only dispersion."""
+    return (text.replace(_PREVIOUS_CLEANUP + _CLEANUP_CALL, _CLEANUP_CALL, 1)
+                .replace(_PREVIOUS_PLANNER_LOCK, _PLANNER_LOCK, 1))
 
 
 HELPME_EDITS = [
@@ -40,8 +48,7 @@ HELPME_EDITS = [
 
 inline std::unique_lock<std::mutex> raspaFFTWPlannerLock() {
     static std::mutex planner;
-    std::unique_lock<std::mutex> lock(planner, std::defer_lock);
-    if (raspaDispersionEnergyOnly()) lock.lock();
+    std::unique_lock<std::mutex> lock(planner);
     return lock;
 }
 
@@ -123,10 +130,9 @@ def changes(source):
         updates[dispersion] = updated.encode()
     private = source / PRIVATE_HEADER
     code = contents(HERE / "dispersion" / PRIVATE_HEADER.name)
-    if not private.exists():
+    # (the header is ours: a copy of an earlier version is replaced)
+    if not private.exists() or contents(private) != code:
         updates[private] = code.encode()
-    elif contents(private) != code:
-        raise ValueError(f"{private}: existing private header differs from the optional dispersion implementation")
     return updates
 
 def standalone(source):

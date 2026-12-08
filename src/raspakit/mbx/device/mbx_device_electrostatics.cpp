@@ -184,12 +184,14 @@ struct Workspace
       axisIndices, axisValue, axisGradient;
   std::vector<double> savedCharges, savedFactors;
   // the rigid framework this thread has on its device ('mbx_gpu_framework_field::id', none: 0)
-  Buffer frameworkMesh, frameworkPosition, frameworkCharge;
+  Buffer frameworkMesh, frameworkPosition, frameworkCharge, frameworkAxisIndices, frameworkAxisValue,
+      frameworkAxisGradient;
   unsigned long long framework{0};
   struct Table
   {
     unsigned long long id{};
     int count{};
+    int degree{}, order{};  ///< What the device copy was made for: a table is not used for another.
   };
   Table sourceTable, probeTable;
   std::vector<float> narrowed;
@@ -444,13 +446,20 @@ struct Workspace
 
   DeviceBuffer influence(const double* host, std::size_t count, const mbx_gpu::InfluenceKey* key = nullptr)
   {
-    for (Influence& entry : influences)
+    for (unsigned i = 0; i < 2; ++i)
     {
-      if (key && entry.key && mbx_gpu::same_key(*key, *entry.key)) return entry.buffer.owner.get();
-      if (!key && entry.saved.size() == count && std::memcmp(entry.saved.data(), host, count * sizeof(double)) == 0)
+      Influence& entry = influences[i];
+      if ((key && entry.key && mbx_gpu::same_key(*key, *entry.key)) ||
+          (!key && entry.saved.size() == count && std::memcmp(entry.saved.data(), host, count * sizeof(double)) == 0))
+      {
+        // the other one is replaced next: the cell of a rejected volume trial, not the one in use
+        replaceInfluence = 1 - i;
         return entry.buffer.owner.get();
+      }
     }
-    Influence& entry = influences[replaceInfluence++ % 2];
+    const unsigned replaced = replaceInfluence;
+    replaceInfluence = 1 - replaced;
+    Influence& entry = influences[replaced];
     entry.key.reset();
     entry.saved.clear();
     uploadReals(entry.buffer, std::span<const double>(host, count));
@@ -531,13 +540,15 @@ void validate(const mbx_gpu::Mesh& mesh, const mbx_gpu::Sites& sites)
 void uploadSites(Workspace& ws, const mbx_gpu::Mesh& mesh, const mbx_gpu::Sites& sites, Workspace::Buffer& starts,
                  Workspace::Buffer& splines, Workspace::Table& saved)
 {
-  if (sites.table && saved.id == sites.table && saved.count >= sites.count) return;
+  if (sites.table && saved.id == sites.table && saved.count >= sites.count && saved.degree == sites.degree &&
+      saved.order == mesh.order)
+    return;
   saved = {};
   const std::size_t axes = static_cast<std::size_t>(sites.count) * 3;
   ws.upload<int>(starts, std::span<const int>(sites.starts, axes));
   ws.uploadReals(splines, std::span<const double>(sites.splines, axes * (static_cast<std::size_t>(sites.degree) + 1) *
                                                                       static_cast<std::size_t>(mesh.order)));
-  saved = {sites.table, sites.count};
+  saved = {sites.table, sites.count, sites.degree, mesh.order};
 }
 
 /// The particle-mesh Ewald potential of the sources at the probes (mbx_gpu::potential).
@@ -549,6 +560,10 @@ void potential(const mbx_gpu::Mesh& mesh, const mbx_gpu::Influence& influence, c
   validate(mesh, probes);
   if (!influence.values_yxz || (sources.count && !fractionalParameters) || (probes.count && !fractionalPotential))
     throw std::invalid_argument("MBX device PME: missing data");
+  // (the influence function on the device is found by its key: one of another mesh has another size)
+  if (influence.key.a != mesh.a || influence.key.b != mesh.b || influence.key.c != mesh.c ||
+      influence.key.order != mesh.order || influence.key.power != 1)
+    throw std::invalid_argument("MBX device PME: the influence function is not that of the mesh");
   const std::size_t outputCount = static_cast<std::size_t>(probes.count) * static_cast<std::size_t>(probes.components);
   if (!outputCount) return;
   if (!sources.count)
@@ -684,13 +699,13 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   const std::array<std::uint32_t, 3> dimensions = meshDimensions(mesh[0], mesh[1], mesh[2], order);
   const std::uint32_t total = dimensions[0] * dimensions[1] * dimensions[2];
   if (exact) narrow(5 * n * n, "dipole tensors");
-  // The mesh of the framework is interpolated with the splines of the sites: it has to be the mesh of the
-  // molecules, for the same cell and Ewald sum.
+  // The framework is that of this cell and Ewald sum. (Its mesh need not be the mesh of the molecules: the two
+  // are made from the same density by different code, and a length next to a whole number of points can give
+  // one more to one of them.)
   if (model.framework &&
-      (!std::equal(mesh, mesh + 3, model.framework->dimensions.begin()) ||
-       !std::equal(box, box + 9, model.framework->lattice.begin()) || alpha != model.framework->alpha ||
+      (!std::equal(box, box + 9, model.framework->lattice.begin()) || alpha != model.framework->alpha ||
        cutoff * cutoff != model.framework->cutoffSquared))
-    throw std::invalid_argument("the mesh of the framework is not that of the device electrostatics of the molecules");
+    throw std::invalid_argument("the framework on the device is not that of the cell and Ewald sum of the molecules");
 
   // The lattice vectors are the rows of `box`; fractional coordinates are r * inverse (co2_reciprocal.cuh).
   std::array<double, 18> cell{};
@@ -737,10 +752,13 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   // The B-splines of the sites: the recurrence and the fractional origin of helPME (BSpline, makeBSplines).
   std::vector<int> indices(dims * splineOrder);
   std::vector<double> value(dims * splineOrder), gradient(dims * splineOrder);
+  const auto splines = [&](const std::array<std::uint32_t, 3>& points, std::vector<int>& indices,
+                           std::vector<double>& value, std::vector<double>& gradient)
+  {
   for (std::size_t k = 0; k < dims; ++k)
   {
     const std::size_t d = k % 3;
-    const int dimension = static_cast<int>(dimensions[d]);
+    const int dimension = static_cast<int>(points[d]);
     const double* r = xyz + (k / 3) * 3;
     double s = r[0] * inverse[d] + r[1] * inverse[3 + d] + r[2] * inverse[6 + d] - static_cast<double>(1.e-6f);
     s = (s - std::floor(s)) * dimension;
@@ -770,6 +788,8 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
       gradient[k * splineOrder + static_cast<std::size_t>(t)] = g[t] * dimension;
     }
   }
+  };
+  splines(dimensions, indices, value, gradient);
 
   Workspace& ws = workspace();
   ws.reserveReals(ws.meshA, 2 * static_cast<std::size_t>(total));
@@ -814,15 +834,30 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
     }
     ws.reserveReals(ws.hostPhi, n);
     ws.reserveReals(ws.hostField, dims);
+    // the splines of the sites on the mesh of the framework: those of the molecules, where the two meshes agree
+    const std::array<std::uint32_t, 3> points = meshDimensions(framework.dimensions[0], framework.dimensions[1],
+                                                               framework.dimensions[2], splineOrder);
+    const bool ownSplines = points != dimensions;
+    if (ownSplines)
+    {
+      std::vector<int> frameworkIndices(dims * splineOrder);
+      std::vector<double> frameworkValue(dims * splineOrder), frameworkGradient(dims * splineOrder);
+      splines(points, frameworkIndices, frameworkValue, frameworkGradient);
+      ws.upload<int>(ws.frameworkAxisIndices, frameworkIndices);
+      ws.uploadReals(ws.frameworkAxisValue, frameworkValue);
+      ws.uploadReals(ws.frameworkAxisGradient, frameworkGradient);
+    }
     const Workspace::Real cutoffSquared(cutoff * cutoff), alphaValue(alpha);
     const std::uint32_t hosts = static_cast<std::uint32_t>(framework.charges.size());
     const DeviceArg arguments[] = {
-        DeviceArg::of(ws.axisIndices.owner.get()),       DeviceArg::of(ws.axisValue.owner.get()),
-        DeviceArg::of(ws.axisGradient.owner.get()),      DeviceArg::of(ws.cell.owner.get()),
+        DeviceArg::of((ownSplines ? ws.frameworkAxisIndices : ws.axisIndices).owner.get()),
+        DeviceArg::of((ownSplines ? ws.frameworkAxisValue : ws.axisValue).owner.get()),
+        DeviceArg::of((ownSplines ? ws.frameworkAxisGradient : ws.axisGradient).owner.get()),
+        DeviceArg::of(ws.cell.owner.get()),
         DeviceArg::of(ws.frameworkMesh.owner.get()),     DeviceArg::of(ws.position.owner.get()),
         DeviceArg::of(ws.frameworkPosition.owner.get()), DeviceArg::of(ws.frameworkCharge.owner.get()),
         DeviceArg::of(ws.hostPhi.owner.get()),           DeviceArg::of(ws.hostField.owner.get()),
-        DeviceArg::value(dimensions[0]),                 DeviceArg::value(dimensions[1]),
+        DeviceArg::value(points[0]),                     DeviceArg::value(points[1]),
         DeviceArg::value(hosts),                         ws.real(cutoffSquared),
         ws.real(alphaValue),                             DeviceArg::value(sites)};
     ws.launch("mbxFrameworkField", arguments, n);
@@ -994,6 +1029,8 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   *induced = -0.5 * coulomb * sumInduced;
   if (!isFiniteDouble(*permanent) || !isFiniteDouble(sumExternal) || !isFiniteDouble(*induced))
     throw std::runtime_error(std::format("nonfinite MBX device {} energy", model.name));
+  // (as the full electrostatics of mbx/gpu-pme: an evaluation on the device, mbx_gpu_pme_call_count)
+  ++completedCalls;
 }
 
 bool reservePairs(int sites)

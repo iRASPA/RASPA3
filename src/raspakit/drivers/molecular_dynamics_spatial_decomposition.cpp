@@ -703,6 +703,8 @@ void MolecularDynamicsSpatialDecomposition::checkpointIfDue(std::size_t cycle)
 
 void MolecularDynamicsSpatialDecomposition::setup()
 {
+  // (the forces of these systems are those of the classical force field)
+  System::requireWithoutMBX(systems, "MolecularDynamicsSpatialDecomposition");
   // as MolecularDynamics::setup: the Monte Carlo steps of the (pre-)initialization pair two systems and address the
   // component of both by one index
   if (std::ranges::any_of(
