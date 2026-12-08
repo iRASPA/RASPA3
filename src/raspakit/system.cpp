@@ -2047,6 +2047,8 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
 
 std::string System::mbxPressureEstimator() const
 {
+  if (framework.has_value() && framework->rigid)
+    return "not computed: no pressure is reported with a rigid framework";
   return mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction()
              ? "molecular virial of the sampled energy (MBX gradients and virial)"
              : "NOT AVAILABLE for MBX without mutual induction: the reported pressure has no contribution of MBX";
@@ -2841,8 +2843,12 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetr
     // (the gradients take part in the atomic-to-molecular correction of the rigid molecules below)
     // (an installed MBX has no gradients of the energy without mutual induction: the energy is reported then, and
     // the pressure has no part of MBX)
+    // With a rigid framework no pressure is reported: the gradients and virial of MBX (an evaluation of all its
+    // terms with the framework as explicit charges, on the CPU) would be made for nothing at every sample. The
+    // energy is then the one the moves sample, which the engine remembers.
+    const bool pressureIsReported = !(framework.has_value() && framework->rigid);
     status.mbxEnergy =
-        mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction()
+        pressureIsReported && (mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction())
             ? EnergyDuDlambda(mbxGradients(moleculeAtoms, pressureDynamics, &pressureInfo.second).mbxEnergy, 0.0)
             : EnergyDuDlambda(mbxEnergy(), 0.0);
   }
