@@ -31,6 +31,7 @@ class ReleaseSyncTest(unittest.TestCase):
         }
         self.git(self.root, "init", "-b", "main", str(self.source))
         self.commit(self.source, "shared", "original")
+        self.commit(self.source, "README.md", "original readme")
         self.git(self.source, "tag", "v3.0.30")
         self.git(self.root, "clone", "--bare", str(self.source), str(self.downstream))
         self.git(self.root, "clone", str(self.downstream), str(self.worker))
@@ -93,6 +94,50 @@ class ReleaseSyncTest(unittest.TestCase):
         tree = self.git(self.downstream, "ls-tree", "--name-only", "main").splitlines()
         self.assertNotIn("unreleased", tree)
 
+    def test_upstream_readme_edits_and_deletions_preserve_the_fork_readme(self):
+        readme = self.git(self.downstream, "ls-tree", "main", "--", "README.md")
+        self.release("v3.0.31", "README.md", "official release notes")
+        self.promote(self.prepare())
+        self.assertEqual(self.git(self.downstream, "ls-tree", "main", "--", "README.md"), readme)
+
+        self.git(self.source, "rm", "README.md")
+        self.git(self.source, "commit", "-m", "Remove official README")
+        (self.source / "examples").mkdir()
+        self.release("v3.0.32", "examples/README.md", "updated example instructions")
+        self.promote(self.prepare())
+        self.assertEqual(self.git(self.downstream, "ls-tree", "main", "--", "README.md"), readme)
+        self.assertEqual(self.git(self.downstream, "show", "main:examples/README.md"), "updated example instructions")
+
+    def test_conflicting_readmes_keep_the_destination_version_in_each_direction(self):
+        self.commit(self.worker, "README.md", "lab description")
+        lab = self.commit(self.worker, "lab-feature", "feature for the official repository")
+        self.git(self.worker, "push", "origin", "HEAD:main")
+        self.commit(self.source, "README.md", "official description")
+        official = self.release("v3.0.31", "official-feature", "feature for the fork")
+        candidate = self.prepare()
+        self.promote(candidate)
+        self.assertEqual(self.git(self.downstream, "show", "main:README.md"), "lab description")
+        self.assertEqual(self.git(self.downstream, "show", "main:official-feature"), "feature for the fork")
+
+        branch = "pr/official-main"
+        self.run_sync("merge-branch", official, lab, branch)
+        self.assertEqual(self.git(self.worker, "show", "-s", "--format=%P", branch), f"{official} {lab}")
+        self.assertEqual(self.git(self.worker, "show", branch + ":README.md"), "official description")
+        self.assertEqual(self.git(self.worker, "diff", "--name-only", official + "..." + branch), "lab-feature")
+        self.assertEqual(self.git(self.downstream, "branch", "--list", branch), "")
+
+    def test_manually_changed_candidate_readme_cannot_be_promoted(self):
+        self.release("v3.0.31", "feature", "upstream feature")
+        original = self.prepare()
+        self.git(self.worker, "switch", "--detach", original["sha"])
+        edited = self.commit(self.worker, "README.md", "accidental edit during conflict resolution")
+        self.git(self.worker, "push", "origin", "HEAD:refs/heads/" + original["branch"])
+        self.promote({**original, "sha": edited}, success=False)
+        self.assertEqual(self.tip("main"), original["base"])
+        corrected = self.prepare()
+        self.promote(corrected)
+        self.assertEqual(self.git(self.downstream, "show", "main:README.md"), "original readme")
+
     def test_dry_run_leaves_all_remote_refs_untouched(self):
         self.release("v3.0.31", "new", "new release")
         refs = self.git(self.downstream, "show-ref")
@@ -115,13 +160,14 @@ class ReleaseSyncTest(unittest.TestCase):
     def test_head_change_requires_fresh_validation(self):
         self.release("v3.0.31", "new", "release")
         original = self.prepare()
-        advanced = self.commit(self.worker, "fork", "downstream work")
+        advanced = self.commit(self.worker, "README.md", "updated downstream readme")
         self.git(self.worker, "push", "origin", "HEAD:main")
         self.promote(original, success=False)
         self.assertEqual(self.tip("main"), advanced)
         updated = self.prepare()
         self.assertNotEqual(original["sha"], updated["sha"])
         self.promote(updated)
+        self.assertEqual(self.git(self.downstream, "show", "main:README.md"), "updated downstream readme")
         self.assertEqual(self.tip("main"), self.tip("mbx"))
 
     def test_diverged_mbx_is_preserved(self):
