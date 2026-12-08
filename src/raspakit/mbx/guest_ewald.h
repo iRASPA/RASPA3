@@ -519,6 +519,15 @@ class Sum
     std::vector<double> part;      // four sums per |l|
   };
 
+  // The energy of a state is one sum of its three parts, in one order: the energy that a trial returns is the one
+  // that energy() gives after its commit, to the bit. Inlined into trial(), a compiler that may reassociate (RASPA
+  // is built with -ffast-math) adds the changes and the parts in another order, and a trial that changes nothing
+  // then differs from the energy of the state in its last bit.
+#if defined(_MSC_VER) && !defined(__clang__)
+  __declspec(noinline)
+#else
+  __attribute__((noinline))
+#endif
   static double total(const Parts& p) { return (p.reciprocal + p.real) + p.constant; }
 
   std::size_t moleculeCount(std::span<const double> xyz) const

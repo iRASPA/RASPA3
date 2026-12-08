@@ -1204,7 +1204,10 @@ TEST(hybrid_mc, flexible_framework_only_does_not_throw_and_restores_on_reject)
   system.spanOfFrameworkAtoms()[0].position = {5.0, 5.0, 5.0};
   system.spanOfFrameworkAtoms()[1].position = {6.1, 5.0, 5.0};
   system.numberOfHybridMCSteps = 5;
-  // This timestep produces a finite energy drift, not certain rejection.
+  // The bond (2000 K/A^2 between masses 2 and 5) has an angular frequency of 34 per ps: with a time step of 0.05 ps
+  // their product is 1.7, close to the limit of 2 of velocity Verlet. The energy of the trajectory then changes by
+  // hundreds to thousands of K, depending on the velocities that the standard library draws for the seed. It is the
+  // proposal of the rejected branch alone.
   system.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 0.05);
 
   const double3 initial0 = system.spanOfFrameworkAtoms()[0].position;
@@ -1213,9 +1216,12 @@ TEST(hybrid_mc, flexible_framework_only_does_not_throw_and_restores_on_reject)
                                                   system.spanOfFrameworkDynamics().end());
   const double initialTimeStep = system.timeStep;
 
-  // Exercise both branches with the same Gaussian velocities and proposal. Only the
-  // final uniform acceptance draw is conditioned; do not rely on a lucky rejecting seed.
+  // Exercise both branches with the same Gaussian velocities. The acceptance draw is conditioned, and so is the
+  // time step, so that neither branch relies on the drift of one seed: a step that resolves the bond conserves the
+  // energy to a few K and is accepted for a draw below 0.01, and the coarse step above is rejected for one above
+  // 0.99.
   System acceptedSystem = system;
+  acceptedSystem.mc_moves_statistics.setMaxChange(Move::Types::HybridMC, 0.002);
   RandomNumber acceptanceRandom(12);
   acceptanceRandom.uniformDistribution = std::uniform_real_distribution<double>(0.0, 0.01);
   ASSERT_TRUE(MC_Moves::hybridMCMove(acceptanceRandom, acceptedSystem).has_value());
