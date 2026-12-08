@@ -1,1 +1,3 @@
 install.sh text eol=lf
+/tests/*.sh text eol=lf
+/tests/cpu-standin/*.h text eol=lf

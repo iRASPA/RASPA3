@@ -123,17 +123,33 @@ std::uint64_t blockPositionHash(const System& s)
   return h;
 }
 
+bool useGuestEwaldReference(const System& s)
+{
+  if (!s.mbxBlockGuestEwald.value_or(false)) return false;
+  const std::string reason = s.mbxGuestEwaldIneligibility();
+  if (reason.empty()) return true;
+  static std::atomic_flag reported;
+  if (!reported.test_and_set()) std::println(std::cerr, "MBX block guest Ewald reference is not used: {}", reason);
+  return false;
+}
+
 class BlockSurrogateScope
 {
  public:
-  BlockSurrogateScope(System& s) : system(s), logEnabled(s.writeEnergyLog)
+  BlockSurrogateScope(System& s, bool guestEwald = false)
+      : system(s),
+        logEnabled(s.writeEnergyLog),
+        surrogate(s.mbxBlockSurrogate),
+        guestEwaldActive(s.mbxBlockGuestEwaldActive)
   {
-    system.writeEnergyLog = false;  // Inner moves use the reference potential without mutual induction.
+    system.writeEnergyLog = false;  // Inner moves use the reference potential of the block.
     system.mbxBlockSurrogate = true;
+    system.mbxBlockGuestEwaldActive = guestEwald;
   }
   ~BlockSurrogateScope()
   {
-    system.mbxBlockSurrogate = false;
+    system.mbxBlockGuestEwaldActive = guestEwaldActive;
+    system.mbxBlockSurrogate = surrogate;
     system.writeEnergyLog = logEnabled;
   }
   BlockSurrogateScope(const BlockSurrogateScope&) = delete;
@@ -141,6 +157,8 @@ class BlockSurrogateScope
  private:
   System& system;
   bool logEnabled;
+  bool surrogate;
+  bool guestEwaldActive;
 };
 
 // Save the original configuration while generating the block proposal.
@@ -159,7 +177,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
                               std::size_t length, std::size_t steps, std::size_t currentBin,
                               std::size_t& fractionalSystem, bool production, const GrandBlockMoves& moves)
 {
-  // (the block proposes on the energy without mutual induction and decides on the one with it)
+  // Propose with the block reference and correct to the mutually polarizable target at its endpoint.
   if (!s.mbxMutualInduction)
     throw std::runtime_error("An MBX polarization block needs the mutual induction ('MBXMutualInduction')");
   const bool trace = std::getenv("RASPA_MBX_TRACE_BLOCKS") != nullptr;
@@ -169,12 +187,23 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   const auto oldN = s.numberOfMolecules();
   const auto oldHash = trace ? blockPositionHash(s) : 0;
   const bool continuing = clock.candidate.has_value();
+  if (!continuing)
+    clock.guestEwaldReference = useGuestEwaldReference(s);
+  else if (clock.guestEwaldReference)
+  {
+    if (const auto reason = s.mbxGuestEwaldIneligibility(); !reason.empty())
+      throw std::runtime_error(std::format(
+          "The pending MBX block uses the guest Ewald reference, but the system is not eligible now: {}", reason));
+  }
+  const bool guestEwald = clock.guestEwaldReference;
   if (!continuing && !clock.retainedInduction)
   {
     std::array<double, 7> retainedTerms{};
     s.runningEnergies.mbxEnergy = mbxStateEnergy(s, &retainedTerms);
     clock.retainedInduction = retainedTerms[6] / Units::EnergyToKCalPerMol;
   }
+  if (!continuing && guestEwald && !clock.retainedGap)
+    clock.retainedGap = s.mbxGuestEwaldGap().gap / Units::EnergyToKCalPerMol;
   const auto oldEnergy = s.runningEnergies;
   if (continuing)
     exchangeGrandBlockState(s, *clock.candidate);
@@ -185,10 +214,11 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     clock.attempted = clock.insertions = clock.deletions = 0;
   }
 
-  // The reference potential of the inner moves has the direct polarization (the dipoles in the field of the
-  // permanent charges, which costs no iterations). The block is decided on what the full potential adds to it: the
-  // mutual induction, the induced energy minus the direct polarization.
+  // The ordinary reference includes direct polarization. The incremental Ewald reference uses permanent charges.
+  // Their endpoint corrections are the mutual induction and the full target-minus-reference gap, respectively.
   double candidateInduction{}, candidateMutual{}, logRatio{}, uniform{}, trialPotentialEnergy{};
+  System::MBXGuestEwaldGap gap{};
+  double candidateGap{}, gapError{};
   std::size_t candidateN{};
   std::uint64_t candidateHash{};
   bool accepted{};
@@ -196,13 +226,22 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   try
   {
     {
-      BlockSurrogateScope surrogate(s);
+      BlockSurrogateScope surrogate(s, guestEwald);
       if (!continuing)
       {
         std::array<double, 7> referenceTerms{};
         s.runningEnergies.mbxEnergy = mbxStateEnergy(s, &referenceTerms);
         clock.oldInduction = *clock.retainedInduction;
         clock.oldDirect = referenceTerms[6] / Units::EnergyToKCalPerMol;
+        if (guestEwald) clock.oldGap = *clock.retainedGap;
+      }
+      else if (std::exchange(clock.restoredGuestEwaldCandidate, false))
+      {
+        const double fresh = mbxStateEnergy(s);
+        clock.restoredCorrection = fresh - s.runningEnergies.mbxEnergy;
+        const double scale = std::max({1.0, std::abs(fresh), std::abs(s.runningEnergies.mbxEnergy)});
+        if (!isFiniteDouble(clock.restoredCorrection) || std::abs(clock.restoredCorrection) > 1e-8 * scale)
+          throw std::runtime_error("Guest Ewald reference energy in the checkpoint disagrees with a fresh evaluation");
       }
       for (std::size_t j = 0; j < steps; ++j)
       {
@@ -232,23 +271,49 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
     }
     candidateN = s.numberOfMolecules();
     if (trace) candidateHash = blockPositionHash(s);
-    const double candidateSurrogate = s.runningEnergies.mbxEnergy;
+    const double candidateSurrogate = s.runningEnergies.mbxEnergy + clock.restoredCorrection;
     const double candidateMBX = mbxStateEnergy(s, &exactTerms);
     candidateInduction = exactTerms[6] / Units::EnergyToKCalPerMol;
-    std::array<double, 7> referenceTerms{};
+    if (guestEwald)
     {
-      // (the reference energy of the proposed configuration is that of its last accepted inner move: remembered)
-      BlockSurrogateScope surrogate(s);
-      (void)mbxStateEnergy(s, &referenceTerms);
+      // The memo gives the full terms of the evaluation above. The reference terms are recalculated from the
+      // coordinates, independently of the incremental state of the inner moves.
+      gap = s.mbxGuestEwaldGap();
+      candidateGap = gap.gap / Units::EnergyToKCalPerMol;
+      gapError = (candidateMBX - candidateSurrogate) - candidateGap;
+      const double scale = std::max({1.0, std::abs(candidateSurrogate), std::abs(candidateMBX)});
+      if (!isFiniteDouble(gapError) || std::abs(gapError) > 1e-8 * scale)
+        throw std::runtime_error(std::format(
+            "MBX energy mismatch at the proposed configuration (full minus guest Ewald reference minus gap): {}",
+            gapError));
+      // Both host-guest values come from the framework field cache, thus they agree to round-off (kcal/mol).
+      const double hostError = gap.hostGuestMBX - gap.hostGuestReference;
+      if (!isFiniteDouble(hostError) || std::abs(hostError) > 1e-8 * std::max(1.0, std::abs(gap.hostGuestMBX)))
+        throw std::runtime_error(std::format(
+            "MBX host-guest permanent energy mismatch at the proposed configuration (MBX minus field cache): {} "
+            "kcal/mol",
+            hostError));
+      // candidateGap and clock.oldGap come from direct evaluations, not from the running reference energy. Thus
+      // restoredCorrection applies only to the check above, and not to the ratio.
+      logRatio = -s.beta * (candidateGap - clock.oldGap);
     }
-    candidateMutual = candidateInduction - referenceTerms[6] / Units::EnergyToKCalPerMol;
-    const double error = (candidateMBX - candidateSurrogate) - candidateMutual;
-    const double scale = std::max({1.0, std::abs(candidateSurrogate), std::abs(candidateMBX)});
-    if (!isFiniteDouble(error) || std::abs(error) > 1e-8 * scale)
-      throw std::runtime_error(std::format(
-          "MBX energy mismatch at the proposed configuration (full minus reference minus mutual induction): {}",
-          error));
-    logRatio = -s.beta * (candidateMutual - (clock.oldInduction - clock.oldDirect));
+    else
+    {
+      std::array<double, 7> referenceTerms{};
+      {
+        // (the reference energy of the proposed configuration is that of its last accepted inner move: remembered)
+        BlockSurrogateScope surrogate(s);
+        (void)mbxStateEnergy(s, &referenceTerms);
+      }
+      candidateMutual = candidateInduction - referenceTerms[6] / Units::EnergyToKCalPerMol;
+      const double error = (candidateMBX - candidateSurrogate) - candidateMutual;
+      const double scale = std::max({1.0, std::abs(candidateSurrogate), std::abs(candidateMBX)});
+      if (!isFiniteDouble(error) || std::abs(error) > 1e-8 * scale)
+        throw std::runtime_error(std::format(
+            "MBX energy mismatch at the proposed configuration (full minus reference minus mutual induction): {}",
+            error));
+      logRatio = -s.beta * (candidateMutual - (clock.oldInduction - clock.oldDirect));
+    }
     if (!isFiniteDouble(logRatio)) throw std::runtime_error("Nonfinite log Metropolis ratio for the MBX block proposal");
     uniform = random.uniform();
     // (not log(uniform): the uniform number can be zero, and the infinity of its logarithm is not defined under
@@ -266,6 +331,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   {
     exchangeGrandBlockState(s, *clock.candidate);
     clock.candidate.reset();
+    clock.restoredCorrection = 0.0;
     clock.length = clock.attempted = 0;
     throw;
   }
@@ -286,7 +352,7 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   if (production && accepted)
   {
     const auto component = s.components.size() == 1 ? 0uz : std::numeric_limits<std::size_t>::max();
-    s.writeAcceptedEnergyLog("cbmc_induction_block", component, s.runningEnergies, exactTerms,
+    s.writeAcceptedEnergyLog(guestEwald ? "cbmc_guest_ewald_block" : "cbmc_induction_block", component, s.runningEnergies, exactTerms,
                              s.runningEnergies.potentialEnergy() - oldEnergy.potentialEnergy(),
                              std::exp(std::min(0.0, logRatio)));
   }
@@ -296,8 +362,22 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
                  production ? "MBX_BLOCK" : "MBX_EQUIL_BLOCK", clock.completed, clock.length, oldN, candidateN, s.numberOfMolecules(), clock.insertions, clock.deletions,
                  clock.oldInduction, candidateInduction, logRatio, uniform, accepted ? 1 : 0,
                  oldHash, candidateHash, blockPositionHash(s), s.runningEnergies.potentialEnergy(),
-                 clock.oldInduction - clock.oldDirect, candidateMutual);
+                 guestEwald ? clock.oldGap : clock.oldInduction - clock.oldDirect,
+                 guestEwald ? candidateGap : candidateMutual);
+  // Gaps, beta and the error in internal units; the energy terms in kcal/mol.
+  if (trace && guestEwald)
+    std::println(std::cout,
+                 "MBX_GE_BLOCK,{},{},{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{},{:.17g},{:.17g},{:.17g},{:.17g},"
+                 "{:.17g},{:.17g}",
+                 clock.completed, production ? 1 : 0, clock.oldGap, candidateGap, s.beta, logRatio, uniform,
+                 accepted ? 1 : 0, gap.induction, gap.hostGuestMBX, gap.hostGuestReference, gap.guestGuestPME,
+                 gap.guestGuestDirect, gapError);
   clock.retainedInduction = accepted ? candidateInduction : clock.oldInduction;
+  if (guestEwald)
+    clock.retainedGap = accepted ? candidateGap : clock.oldGap;
+  else
+    clock.retainedGap.reset();
+  clock.restoredCorrection = 0.0;
   ++clock.completed;
   clock.candidate.reset();
   clock.length = clock.attempted = 0;

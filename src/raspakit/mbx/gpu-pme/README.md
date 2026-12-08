@@ -36,6 +36,8 @@ With `MBXUseGPUPME` enabled, `MBX_GPU_ELECTROSTATICS=1` selects the real- and re
 | `MBX_GPU_ELECTROSTATICS` | GPU guest real space, reciprocal space and induction on supported systems with `MBXUseGPUPME` |
 | `MBX_DISPERSION_ENERGY_ONLY` | CPU energy-only reciprocal dispersion with FFT plan reuse for scalar MC evaluations. Gradient and virial evaluations use the native MBX routine |
 
+Full GPU electrostatics reuses the PME mesh setup for matching cell and grid parameters. Site charges, polarizabilities and damping factors on the device are reused only when their values and site count match. The solver always uploads current coordinates and recomputes the fields. Set `MBX_GPU_FULL_SETUP_REUSE=0` to rebuild the full-solver mesh and upload all site parameters on every call. With the standalone CUDA companion, `MBX_GPU_PME_REUSE_STATS=1` reports mesh hits, builds and site-parameter transfers.
+
 Set `RASPA_MBX_CACHE_STATS=1` to inspect full and reference electrostatic evaluations, fallbacks and memo hits. Set `MBX_DISPERSION_STATS=1` for dispersion plan builds and hits.
 
 Full GPU electrostatics and energy-only dispersion default to off. A remembered energy is looked up before an MBX system is touched; set `"MBXReuseStateEnergy": false` to disable energy reuse. The [water input](../../examples/raspa3_mbx/8_gpu_water512/) and [CO₂/Mg-MOF-74 input](../../examples/raspa3_mbx/9_gpu_co2_mg_mof74/) enable them in their launchers. At 298 K these inputs use a 9 Å real-space cutoff, sixth-order interpolation, electrostatic Ewald coefficient 0.385 Å⁻¹ and dispersion Ewald coefficient 0.4 Å⁻¹. Requested mesh densities are approximately 1.135 Å⁻¹ for electrostatics and 1.67 Å⁻¹ for dispersion. For another system, check representative MC energy differences against a refined mesh.
@@ -45,6 +47,8 @@ Full GPU electrostatics and energy-only dispersion default to off. A remembered 
 For a CPU-only build with the energy-only dispersion option, run `python3 src/raspakit/mbx/gpu-pme/prepare_dispersion.py /path/to/MBX-working-copy` before building the pinned MBX normally. Configure RASPA with `BUILD_MBX=ON` and `BUILD_MBX_GPU_PME=OFF`. When RASPA builds MBX itself (no `MBX_ROOT`) nothing has to be prepared: every such build applies `prepare.py` to a copy of the fetched sources, with `--without-device-hooks` unless `BUILD_MBX_GPU_PME` is on, and so has the energy-only dispersion and the gradients without mutual induction (`MBXMutualInduction` false). A stock MBX installation uses its native dispersion evaluator.
 
 ## Numerical check
+
+For a CPU-only check of PME preparation, reciprocal numerics, invalidation and failed uploads, run `bash "$gpu_tools/tests/check-cpu-standin.sh" /path/to/MBX /path/to/new-test-directory` with FFTW installed.
 
 Run the comparison on a visible GPU. It checks CPU and CUDA site potentials, gradients and second derivatives for two cell shapes, changes in the mesh and guest configuration, repeated identical inputs, and CPU virial evaluations.
 

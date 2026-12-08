@@ -9,7 +9,7 @@ import argparse
 import hashlib
 from pathlib import Path
 
-from prepare_dispersion import HELPME_EDITS, MAKEFILE_EDITS, changes as dispersion_changes
+from prepare_dispersion import HELPME_EDITS, MAKEFILE_EDITS, changes as dispersion_changes, undo_previous_cleanup
 
 HERE = Path(__file__).resolve().parent
 ELEC = Path("src/potential/electrostatics")
@@ -26,6 +26,21 @@ FILES = {
             ("        // Note: we're calling the version of spread parameters that computes its own splines here.",
              "        if (tryCudaPotential(parameterAngMom, onlyOneShellForInput, parameters, coordinates, gridPoints,\n"
              "                             derivativeLevel, onlyOneShellForOutput, potential, virial)) return;\n"),
+            # setupCalculationMetadata, conventional PME: do not build the FFTW plans and workspaces for the device.
+            ("                fftHelperA_ = FFTWWrapper<Real>(gridDimensionA_);\n",
+             "                if (cudaDeferCpuBackend()) {\n"
+             "                    scratchSize = 0;\n"
+             "                } else {\n"),
+            ("            }\n\n            // std::cout << \"  myNodeRankABC= \" <<",
+             "                }\n"),
+            # spreadParameters: a CPU entry point (computeERec, computeEFRec, computeEFVRec, user code).
+            ("        Real *realGrid = reinterpret_cast<Real *>(workSpace1_.data());\n        updateAngMomIterator(parameterAngMom);\n",
+             "        cudaRestoreCpuBackend();\n"),
+            # forwardTransform and inverseTransform: public calls that can take a grid that the caller owns.
+            ("        Real *__restrict__ realCBA;\n        Complex *__restrict__ buffer1, *__restrict__ buffer2;\n",
+             "        cudaRestoreCpuBackend();\n"),
+            ("        Complex *__restrict__ buffer1, *__restrict__ buffer2;\n        // Setup scratch, taking care not to overwrite the convolved grid.\n",
+             "        cudaRestoreCpuBackend();\n"),
         ],
     ),
     ELEC / "electrostatics.cpp": (
@@ -34,7 +49,7 @@ FILES = {
             ('#include "potential/electrostatics/electrostatics.h"', '\n#include "mbx_full_solver.hpp"', "after"),
             ("double Electrostatics::GetElectrostatics(std::vector<double> &grad, std::vector<double> *virial, bool use_ghost) {",
              '\n#include "mbx_full_dispatch.inc"', "after"),
-            ("//#define DEBUG", 'extern "C" int mbx_gpu_pme_hook_version() { return 1; }\n\n')],
+            ("//#define DEBUG", 'extern "C" int mbx_gpu_pme_hook_version() { return MBX_GPU_PME_ABI_VERSION; }\n\n')],
     ),
     Path("src/Makefile.am"): (
         "329b19ac7cc52d2b42d4c106aba34fd17696b7cdcf60814fff63773d197ce47f",
@@ -81,9 +96,12 @@ def apply(source, device=True):
         path = source / relative
         original = path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
         # Support a previously prepared copy. Only remove the exact insertions we own.
-        pristine = original
+        pristine = undo_previous_cleanup(original) if relative == ELEC / "helpme.h" else original
         for edit in reversed(edits):
             pristine = pristine.replace(inserted(*edit), edit[0], 1)
+        if relative == ELEC / "electrostatics.cpp":
+            old = 'extern "C" int mbx_gpu_pme_hook_version() { return 1; }\n\n'
+            pristine = pristine.replace(old + "//#define DEBUG", "//#define DEBUG", 1)
         if hashlib.sha256(pristine.encode()).hexdigest() != expected:
             raise SystemExit(f"{path}: unexpected source. Use a checkout of MBX 0e01b75.")
         patched = pristine

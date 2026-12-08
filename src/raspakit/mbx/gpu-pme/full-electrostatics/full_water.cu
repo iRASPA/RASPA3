@@ -1,5 +1,7 @@
 // Energy-only, periodic MB-pol water. Model and units follow the
 // pinned MBX fields.cpp and electrostatics.cpp. Lengths in Angstrom.
+#define MBX_GPU_PME_COMPANION
+#include "../guest_pme_cuda.h"
 #include <cuda_runtime.h>
 #include <math_constants.h>
 #include <algorithm>
@@ -26,6 +28,7 @@ struct Steps { double r2, next_r2, pap, ep, ei; };
 
 struct Work {
     Buffer<double> xyz, charge, pol, factor, phi, field, physical, rec_field, mu, residual, p, ap, partial;
+    full_electrostatics::SiteParameters parameters;
     Buffer<TensorPair> pairs;
     Buffer<int> neighbor_count;
     Buffer<Steps> steps;
@@ -268,8 +271,8 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
     const double lengths[]={box[0],box[4],box[8]};
     Work& w = full_electrostatics::workspace<Work>();
     w.reserve(n,exact!=0);
-    w.xyz.upload(xyz,dims); w.charge.upload(q,n);
-    w.pol.upload(pol,n); w.factor.upload(polfac,n);
+    w.xyz.upload(xyz,dims);
+    w.parameters.update(w.charge,w.pol,w.factor,q,pol,polfac,n);
     w.reciprocal.prepare(n,w.xyz.p,lengths,mesh,order,alpha,influence);
     w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
     real_permanent<<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
@@ -307,4 +310,5 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
     *eperm=result[0]; *eind=result[1];
     if(!std::isfinite(*eperm) || !std::isfinite(*eind))
         throw std::runtime_error("nonfinite MBX CUDA water energy");
+    mbx_gpu::add_completed_call();
 }

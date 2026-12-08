@@ -14,20 +14,6 @@
 #include <utility>
 #include <vector>
 
-extern "C" bool mbx_full_water_reserve_pairs(int sites);
-extern "C" bool mbx_full_co2_reserve_pairs(int sites);
-
-// Both entry points receive current native MBX coordinates, site parameters and PME influence.
-extern "C" void mbx_full_water(int nmol, const double* xyz, const double* charge, const double* pol,
-    const double* polfac, const double* box, const int* grid, const double* influence, int order, double cutoff,
-    double alpha, double damping, double gamma34, double coulomb, double tolerance, int maxiter, int exact,
-    double* permanent, double* induced, int* iterations, double* residual);
-extern "C" void mbx_full_co2(int nmol, const double* xyz, const double* charge, const double* pol,
-    const double* polfac, const double* box, const double* inverse, const double* hostPhi, const double* hostField,
-    const int* grid, const double* influence, int order, double cutoff, double alpha, double damping, double gamma34,
-    double coulomb, double tolerance, int maxiter, int exact, double* permanent, double* external,
-    double* induced, int* iterations, double* residual);
-
 namespace mbx_full_electrostatics {
 
 inline bool requested() {
@@ -112,29 +98,41 @@ public:
         updateInfluenceFunction();
         return true;
     }
+    using Factors = decltype(cachedInfluenceFunction_);
+    Factors takeFactors() { return std::move(cachedInfluenceFunction_); }
     const double* influence() const { return cachedInfluenceFunction_.data(); }
     std::vector<int> grid;
 };
 
-// The FFT plans and the influence function of a mesh follow from the cell and the PME settings alone. The two
-// last ones are kept: the cell of an MC run changes only in a volume move, whose rejected trial returns to the
-// cell before it. (One was made, and its influence function computed, for every energy.)
+// Keep the FFT dimensions and influence coefficients for the two most recent setups,
+// so a rejected volume move can recover the mesh of the original cell.
 class MeshCache {
 public:
     // The mesh of these settings, or null when they are not supported.
-    Mesh* acquire(const std::vector<double>& abc, double alpha, double density, int order,
+    struct Prepared {
+        std::vector<int> grid;
+        Mesh::Factors factors;
+        const double* influence() const { return factors.data(); }
+    };
+
+    Prepared* acquire(const std::vector<double>& abc, double alpha, double density, int order,
                   const std::vector<int>& requested) {
-        for (int i = 0; i < 2; ++i) {
+        const bool reuse = mbx_gpu::fullSetupReuse();
+        for (int i = 0; reuse && i < 2; ++i) {
             const Entry& entry = entries[i];
             if (entry.mesh && entry.abc == abc && entry.alpha == alpha && entry.density == density &&
                 entry.order == order && entry.requested == requested) {
+                ++hits;
                 if (i == 1) std::swap(entries[0], entries[1]);
                 return entries[0].mesh.get();
             }
         }
-        std::unique_ptr<Mesh> fresh(new Mesh);
-        if (!fresh->prepare(abc, alpha, density, order, requested)) return nullptr;
-        entries[1] = std::move(entries[0]);
+        Mesh native;
+        if (!native.prepare(abc, alpha, density, order, requested)) return nullptr;
+        std::unique_ptr<Prepared> fresh(new Prepared{std::move(native.grid), native.takeFactors()});
+        ++builds;
+        if (reuse) entries[1] = std::move(entries[0]);
+        else entries[1] = Entry{};
         entries[0] = Entry{abc, alpha, density, order, requested, std::move(fresh)};
         return entries[0].mesh.get();
     }
@@ -144,16 +142,27 @@ private:
         double alpha = 0, density = 0;
         int order = 0;
         std::vector<int> requested;
-        std::unique_ptr<Mesh> mesh;
+        std::unique_ptr<Prepared> mesh;
     };
     Entry entries[2];
+    unsigned long long hits{}, builds{};
+public:
+    ~MeshCache() {
+        const char* flag = std::getenv("MBX_GPU_PME_REUSE_STATS");
+        if (flag && std::strcmp(flag,"1") == 0)
+            std::fprintf(stderr,"MBX_GPU_FULL_SETUP_STATS mesh_hits=%llu mesh_builds=%llu\n", hits, builds);
+    }
 };
 }  // namespace mbx_full_electrostatics
 
 // Only RASPA's scalar-energy evaluation calls this entry point. General MBX calls
 // retain their native fields, dipoles, gradients and virial for downstream getters.
 extern "C" double raspa_mbx_mc_electrostatics(void* system) {
-    const bool full = mbx_gpu_pme_is_enabled() && mbx_full_electrostatics::requested();
+    const bool full = &mbx_gpu_pme_is_enabled && mbx_gpu_pme_is_enabled() &&
+                      mbx_full_electrostatics::requested() && &mbx_gpu_pme_library_version &&
+                      mbx_gpu_pme_library_version() == MBX_GPU_PME_ABI_VERSION &&
+                      &mbx_full_water && &mbx_full_co2 && &mbx_full_water_reserve_pairs &&
+                      &mbx_full_co2_reserve_pairs;
     mbx_full_electrostatics::ScalarScope scope(full);
     return static_cast<bblock::System*>(system)->Electrostatics(false);
 }

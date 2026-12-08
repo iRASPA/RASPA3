@@ -14,11 +14,12 @@ Set the keys in the MBX-enabled `Systems` entry of `simulation.json`. On a fresh
 | `MBXReuseStateEnergy` | Reuse the energy of a configuration that MBX evaluated before, in bulk or in a framework. Default: on. Set `false` to get one MBX evaluation for each energy request. The key of a configuration contains the molecular species, the atom types in intramolecular order and the exact coordinates. The engine also checks the cell, the MBX settings and the framework. Full and reference energies have separate entries. Environment variable: `RASPA_MBX_OLD_CACHE=0` sets the reuse to off when no other value applies. [Reuse rules](#reusing-the-energy-of-a-known-configuration) |
 | `MBXDelayedAcceptance` | Test a move with the classical force field first and with MBX only when it passes. Default: on. The moves inside a block and the swaps recorded by TMMC are tested once. [Delayed acceptance](mbx-upstream-sync.md#delayed-acceptance) |
 | `MBXMutualInduction` | With `false`, sample the energy without mutual induction (direct polarization only, no dipole iterations): a cheaper model for screening, not the MBX potential. Blocks are not available then. Default: on. [Commands](manual/commands.md) |
+| `MBXBlockGuestEwald` | Use incremental Ewald sums for permanent electrostatics inside molecular blocks. Supports rigid CO₂ in a single-component bulk box or a rigid framework with cached fields, and single-component bulk rigid MB-pol water. Default: off. |
 | `MBXBlockDuringEquilibration` | Apply the same fixed-length blocks during equilibration. Requires positive `MBXCBMCBlockLength`. |
 | `MBXBlockWasteRecycling` | Record optional waste-recycling estimates of mean loading and energy in production. |
 | `TrackMBXInductionFraction` | Record the signed induction fraction. Defaults to on for positive block length and off for per-move sampling. |
 
-An explicit JSON value overrides the corresponding environment variable or checkpoint setting, including `false` and `0`. On binary restart, an omitted option restores its saved value when available. Older upstream system archives through version 5 have no saved acceleration settings. Restore environment-only settings in the continuation process.
+An explicit JSON value overrides the corresponding environment variable or checkpoint setting, including `false` and `0`. On binary restart, an omitted option restores its saved value when available. A pending guest Ewald block finishes with its original reference. Subsequent blocks use the input value of `MBXBlockGuestEwald`, which defaults to false. Older upstream system archives through version 5 have no saved acceleration settings. Restore environment-only settings in the continuation process.
 
 ### Using the polarization block during equilibration
 
@@ -55,7 +56,7 @@ A recalculation of a known configuration at the start of a stage also returns th
 
 ## Acceptance rule
 
-Write the full potential as $U=U_0+E_{\mathrm{mut}}$. The induced energy of MBX has two parts, $E_{\mathrm{ind}}=E_{\mathrm{dir}}+E_{\mathrm{mut}}$: the direct polarization $E_{\mathrm{dir}}=-\tfrac12\sum_i\alpha_i E_i^2$ of the dipoles in the field of the permanent charges, which needs no iterations, and the mutual induction $E_{\mathrm{mut}}$ of the dipoles on each other, which is the iterative and expensive part. The reference potential $U_0$ includes the direct polarization and the same permanent electrostatics, dispersion, short-range guest many-body and framework–guest interactions. Inner CBMC moves retain the activity, volume, particle-number and forward/reverse Rosenbluth factors. Inner moves are tested once, on $U_0$: the block itself is the delayed acceptance, and `MBXDelayedAcceptance` does not apply to them. When `UseDualCutOff` is enabled in `force_field.json`, growth and retracing use `DualCutOff` (in Å), with one correction to the full cutoff in the Rosenbluth weight.
+For the default block reference, write the full potential as $U=U_0+E_{\mathrm{mut}}$. The induced energy of MBX has two parts, $E_{\mathrm{ind}}=E_{\mathrm{dir}}+E_{\mathrm{mut}}$: the direct polarization $E_{\mathrm{dir}}=-\tfrac12\sum_i\alpha_i E_i^2$ of the dipoles in the field of the permanent charges, which needs no iterations, and the mutual induction $E_{\mathrm{mut}}$ of the dipoles on each other, which is the iterative and expensive part. The reference potential $U_0$ includes the direct polarization and the same permanent electrostatics, dispersion, short-range guest many-body and framework–guest interactions. Inner CBMC moves retain the activity, volume, particle-number and forward/reverse Rosenbluth factors. Inner moves are tested once, on $U_0$: the block itself is the delayed acceptance, and `MBXDelayedAcceptance` does not apply to them. When `UseDualCutOff` is enabled in `force_field.json`, growth and retracing use `DualCutOff` (in Å), with one correction to the full cutoff in the Rosenbluth weight.
 
 Each of the `m` attempts counts, including rejections, unsuccessful growth and moves for which no molecule is available. A CBMC growth or retracing procedure counts as one attempt regardless of the number of trial orientations. With state-independent move probabilities and fixed $m$, both the reference molecular kernel $K_0$ and its power $K_0^m$ are reversible at the current volume. In grand-canonical sampling the reference and full distributions use the same species activities and molecular counting factors. From starting configuration $x$ and proposed configuration $y$, the full-target Metropolis test is therefore
 
@@ -65,6 +66,14 @@ $$
 
 The driver takes the mutual induction as the induced energy of the full MBX decomposition minus the direct polarization of the reference, and checks the proposed reference energy plus mutual induction against the full MBX energy. In the systems tested the mutual induction is the smaller part of the induction (about a tenth for CO₂ in Mg-MOF-74), so most blocks are accepted. `MBXMutualInduction: false` samples $U_0$ itself; blocks are not available then. Acceptance retains $y$ and its full energy. Rejection restores $x$, including its molecule count, energies and electrostatic state. The proof assumes fixed `m`, including when a block changes the molecule count. [Gelb, nested Monte Carlo](https://doi.org/10.1063/1.1563597)
 
+### Incremental Ewald reference
+
+With `MBXBlockGuestEwald` enabled, a single-molecule trial updates the real-space pairs involving that molecule and its contribution to each reciprocal structure factor. For rigid MB-pol water, the charge sites include the virtual M site. Other MBX energy terms, including the short-range many-body and dispersion terms, still enter the inner moves.
+
+Let $U_{\mathrm{ref}}$ denote this reference, which omits induced polarization, and $D=U_{\mathrm{MBX}}-U_{\mathrm{ref}}$. The block acceptance probability is $\min(1,\exp[-\beta(D(y)-D(x))])$. This accounts for the complete induction energy and the difference between the PME and direct Ewald permanent energies. The endpoint calculation uses the current coordinates of every molecule.
+
+Other rigid guests and mixtures with supported MBX potentials use the ordinary polarization block when this option is requested. For example, MBX 1.4.0 provides methane and methane/water potentials. These can use the state-energy cache, fixed-framework field cache and block estimator under their usual prerequisites. The incremental Ewald reference and full GPU electrostatics kernels have separate species restrictions. See the [MBX 1.4.0 model list](https://github.com/paesanilab/MBX/blob/0e01b75b47611d7d51f27a34b112bdc5e2090a50/README.md#associated-publications-and-how-to-cite) for monomers and fitted interactions.
+
 ### Fixed-composition bulk NPT
 
 Set the usual `VolumeMoveProbability`. Each completed transition is either a fixed-volume molecular block or one isotropic volume trial evaluated with the full MBX potential, pressure work and the rigid-molecule volume Jacobian. The volume overlap screen is symmetric in its two endpoints. The scheduler preserves the configured mean fraction of elementary volume attempts. If that fraction is $p$, the probability of selecting a volume trial at a block boundary is $mp/[1+(m-1)p]$. A volume move requires a bulk box without an external field and is incompatible with particle exchange in block mode. [Rigid water NPT input](../examples/raspa3_mbx/5_water_npt/README.md)
@@ -73,7 +82,7 @@ Set the usual `VolumeMoveProbability`. Each completed transition is either a fix
 
 For one component, equilibration uses `max(20,N)` attempts per cycle. Production fixes this interval using the rounded mean loading in the second half of equilibration (or the initial production population if equilibration has no samples), with a minimum of 20 attempts. `RASPA_MBX_STEPS_PER_CYCLE` overrides the production interval independently of `m`. Blocks can cross cycle boundaries. Coordinate outputs retain the last completed block's configuration. A binary checkpoint also saves a partial block, its trial state and random generator state. Continuation finishes it at the original length before applying a changed block length and keeps the saved production-cycle limit.
 
-Thermodynamic averages sample retained states after completed molecular blocks and exact volume attempts, including rejections. Observables use their own sampling interval on this sequence. The ordinary move table counts inner attempts and acceptances. `PrintEnergyTerms` records accepted blocks as `cbmc_induction_block`. A progress report may repeat a retained state while a new block is in progress.
+Thermodynamic averages sample retained states after completed molecular blocks and exact volume attempts, including rejections. Observables use their own sampling interval on this sequence. The ordinary move table counts inner attempts and acceptances. `PrintEnergyTerms` records accepted blocks as `cbmc_induction_block` or `cbmc_guest_ewald_block`, according to the reference. A progress report may repeat a retained state while a new block is in progress.
 
 | Diagnostic | Interpretation |
 | --- | --- |
@@ -87,10 +96,10 @@ The `MBX_BLOCK` columns after the marker are:
 block_index,inner_attempts,N_start,N_candidate,N_retained,inner_accepted_insertions,
 inner_accepted_deletions,Eind_start,Eind_candidate,log_outer_ratio,uniform,
 outer_accepted,position_hash_start,position_hash_candidate,position_hash_retained,U_retained,
-Emut_start,Emut_candidate
+correction_start,correction_candidate
 ```
 
-Indices start at zero. Energies in the trace use RASPA internal units (10 J/mol per unit). The retained position hash and molecule count match the candidate on acceptance and the initial state on rejection. `MBX_BLOCK_CLOCK` reports the cycle index, attempted moves this cycle and cumulatively, completed blocks this cycle and cumulatively, and attempts in the partial block.
+The last two columns give the mutual-induction correction for ordinary blocks or $D$ for incremental Ewald blocks. Indices start at zero. Energies in the trace use RASPA internal units (10 J/mol per unit). The retained position hash and molecule count match the candidate on acceptance and the initial state on rejection. `MBX_BLOCK_CLOCK` reports the cycle index, attempted moves this cycle and cumulatively, completed blocks this cycle and cumulatively, and attempts in the partial block.
 
 ### Waste-recycled block estimates
 

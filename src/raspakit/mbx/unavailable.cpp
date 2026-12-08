@@ -9,6 +9,26 @@ struct MBXEngine::Slot
 {
 };
 
+struct MBXEngine::GuestReference
+{
+};
+
+std::string MBXEngine::prepareGuestEwald(const std::string&, const Host&, const Configuration&, bool)
+{
+  return "MBX is not configured";
+}
+
+double MBXEngine::guestEwaldTrial(const Configuration&, const Configuration&, std::optional<std::size_t>,
+                                  std::span<const double>)
+{
+  throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
+}
+
+std::array<double, 2> MBXEngine::guestEwaldEndpoint(const Configuration&)
+{
+  throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
+}
+
 bool MBXEngine::available() noexcept { return false; }
 
 bool MBXEngine::gradientsWithoutMutualInduction() noexcept { return false; }
@@ -18,7 +38,8 @@ void MBXEngine::requireGPUPME()
   throw std::runtime_error("MBXUseGPUPME requires RASPA built with -DBUILD_MBX_GPU_PME=ON");
 }
 
-MBXEngine::Terms MBXEngine::energy(const std::string&, const Host&, double, const Configuration&, const Options&)
+MBXEngine::Terms MBXEngine::energy(const std::string&, const Host&, double, const Configuration&, const Options&,
+                                   double*)
 {
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }

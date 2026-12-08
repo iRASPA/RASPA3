@@ -18,6 +18,16 @@ PREPARED_DISPERSION_SHA = "edfe29d140a3a3ba82b6a8b8c5e359d02149c77fe6f1d9ada56a5
 
 # All helpme.h users must preserve other live double-precision FFTW plans.
 # Individual plan destruction is unchanged. Other precisions retain FFTW cleanup.
+_CLEANUP_CALL = "        typeinfo::CleanupFFTW();"
+_CLEANUP_COMMENT = "        // fftw_cleanup invalidates other owners' live plans process-wide.\n"
+_PREVIOUS_CLEANUP = _CLEANUP_COMMENT + "        if (std::is_same<Real, double>::value && raspaDispersionEnergyOnly()) return;\n"
+
+
+def undo_previous_cleanup(text):
+    """Accept the earlier overlay which protected live plans only for energy-only dispersion."""
+    return text.replace(_PREVIOUS_CLEANUP + _CLEANUP_CALL, _CLEANUP_CALL, 1)
+
+
 HELPME_EDITS = [
     ('#include <fftw3.h>\n// #include "memory.h"', "#include <cstdlib>\n#include <cstring>\n#include <mutex>\n"),
     ("/*!\n * \\brief The FFTWTypes class is a placeholder", """inline bool raspaDispersionEnergyOnly() {
@@ -39,9 +49,7 @@ inline std::unique_lock<std::mutex> raspaFFTWPlannerLock() {
     ("        forwardPlan_ =\n            typeinfo::MakeComplexToComplexPlan(",
      "        auto raspaPlannerLock = raspaFFTWPlannerLock();\n"),
     ("        typeinfo::DestroyPlan(forwardPlan_);", "        auto raspaPlannerLock = raspaFFTWPlannerLock();\n"),
-    ("        typeinfo::CleanupFFTW();",
-     "        // fftw_cleanup invalidates other owners' live plans process-wide.\n"
-     "        if (std::is_same<Real, double>::value && raspaDispersionEnergyOnly()) return;\n"),
+    (_CLEANUP_CALL, _CLEANUP_COMMENT + "        if (std::is_same<Real, double>::value) return;\n"),
 ]
 MAKEFILE_EDITS = [
     ("# Buckingham sources and headers", "disp_headers += potential/dispersion/mc_dispersion.inc\n\n")
@@ -126,7 +134,8 @@ def standalone(source):
     for relative, expected, edits in ((HELPME, HELPME_SHA, HELPME_EDITS), (MAKEFILE, MAKEFILE_SHA, MAKEFILE_EDITS)):
         path = source / relative
         current = contents(path)
-        without_dispersion = undo_prefixes(current, edits)
+        preimage = undo_previous_cleanup(current) if relative == HELPME else current
+        without_dispersion = undo_prefixes(preimage, edits)
         if digest(without_dispersion) != expected:
             # A previously prepared GPU tree also receives the two portable hooks.
             # Retain its own insertions, verifying the pinned preimage before applying ours.

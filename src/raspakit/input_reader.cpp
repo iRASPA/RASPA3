@@ -4150,6 +4150,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       const auto reuseStateEnergy = cacheOption("MBXReuseStateEnergy");
       const auto reuseFrameworkSiteFields = cacheOption("MBXReuseFrameworkSiteFields");
       const auto blockDuringEquilibration = cacheOption("MBXBlockDuringEquilibration");
+      const auto blockGuestEwald = cacheOption("MBXBlockGuestEwald");
+      if (blockGuestEwald.value_or(false) && !useMBXCalculator)
+        throw std::invalid_argument("MBXBlockGuestEwald requires UseMBX");
       const auto delayedAcceptance = cacheOption("MBXDelayedAcceptance");
       if (delayedAcceptance.has_value() && !useMBXCalculator)
         throw std::invalid_argument("[Input reader]: 'MBXDelayedAcceptance' requires UseMBX");
@@ -4963,6 +4966,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             std::format("[Input reader]: system key 'Type' must have value 'Box' or 'Framework'\n"));
       }
       systems[systemId].initialVelocities = std::move(restart_velocities);
+      systems[systemId].mbxBlockGuestEwald = blockGuestEwald;
       systems[systemId].mbxDelayedAcceptance = delayedAcceptance.value_or(true);
       systems[systemId].mbxDelayedAcceptanceInput = delayedAcceptance;
       systems[systemId].mbxMutualInduction = mutualInduction.value_or(true);
@@ -8041,6 +8045,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXCBMCBlockLength",
     "TrackMBXInductionFraction",
     "MBXBlockWasteRecycling",
+    "MBXBlockGuestEwald",
     "MBXBlockDuringEquilibration",
     "MBXDelayedAcceptance",
     "MBXMutualInduction",

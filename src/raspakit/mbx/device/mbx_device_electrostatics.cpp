@@ -1,5 +1,6 @@
 module;
 
+#define MBX_GPU_PME_COMPANION
 #include "potential/electrostatics/guest_pme_cuda.h"
 
 module mbx_device_electrostatics;
@@ -150,9 +151,10 @@ struct Workspace
   };
   std::map<std::uint32_t, Twiddle> twiddles;
   Buffer meshA, meshB;
-  // the two last influence functions (alternating cells), by value as the CUDA extension keeps them
+  // The reciprocal-only bridge supplies the mesh key. Other callers supply the coefficient values.
   struct Influence
   {
+    std::optional<mbx_gpu::InfluenceKey> key;
     std::vector<double> saved;
     Buffer buffer;
   };
@@ -163,6 +165,13 @@ struct Workspace
   // full electrostatics
   Buffer position, charge, factor, cell, hostPhi, hostField, phi, field, tensors, dipoles, reciprocalField, applied,
       axisIndices, axisValue, axisGradient;
+  std::vector<double> savedCharges, savedFactors;
+  struct Table
+  {
+    unsigned long long id{};
+    int count{};
+  };
+  Table sourceTable, probeTable;
   std::vector<float> narrowed;
   std::vector<float> readFloats;
 
@@ -226,6 +235,15 @@ struct Workspace
     narrowed.resize(values.size());
     std::ranges::transform(values, narrowed.begin(), [](double v) { return static_cast<float>(v); });
     upload<float>(buffer, narrowed);
+  }
+
+  void uploadSiteParameter(Buffer& buffer, std::vector<double>& saved, std::span<const double> values, bool reuse)
+  {
+    if (reuse && saved.size() == values.size() && std::memcmp(saved.data(), values.data(), values.size_bytes()) == 0)
+      return;
+    saved.clear();
+    uploadReals(buffer, values);
+    if (reuse) saved.assign(values.begin(), values.end());
   }
 
   void readReals(const Buffer& buffer, std::span<double> values)
@@ -404,17 +422,20 @@ struct Workspace
     }
   }
 
-  DeviceBuffer influence(const double* host, std::size_t count)
+  DeviceBuffer influence(const double* host, std::size_t count, const mbx_gpu::InfluenceKey* key = nullptr)
   {
     for (Influence& entry : influences)
     {
-      if (entry.saved.size() == count && std::memcmp(entry.saved.data(), host, count * sizeof(double)) == 0)
+      if (key && entry.key && mbx_gpu::same_key(*key, *entry.key)) return entry.buffer.owner.get();
+      if (!key && entry.saved.size() == count && std::memcmp(entry.saved.data(), host, count * sizeof(double)) == 0)
         return entry.buffer.owner.get();
     }
     Influence& entry = influences[replaceInfluence++ % 2];
+    entry.key.reset();
     entry.saved.clear();
     uploadReals(entry.buffer, std::span<const double>(host, count));
-    entry.saved.assign(host, host + count);
+    if (key) entry.key = *key;
+    else entry.saved.assign(host, host + count);
     return entry.buffer.owner.get();
   }
 
@@ -486,22 +507,25 @@ void validate(const mbx_gpu::Mesh& mesh, const mbx_gpu::Sites& sites)
 }
 
 void uploadSites(Workspace& ws, const mbx_gpu::Mesh& mesh, const mbx_gpu::Sites& sites, Workspace::Buffer& starts,
-                 Workspace::Buffer& splines)
+                 Workspace::Buffer& splines, Workspace::Table& saved)
 {
+  if (sites.table && saved.id == sites.table && saved.count >= sites.count) return;
+  saved = {};
   const std::size_t axes = static_cast<std::size_t>(sites.count) * 3;
   ws.upload<int>(starts, std::span<const int>(sites.starts, axes));
   ws.uploadReals(splines, std::span<const double>(sites.splines, axes * (static_cast<std::size_t>(sites.degree) + 1) *
                                                                       static_cast<std::size_t>(mesh.order)));
+  saved = {sites.table, sites.count};
 }
 
 /// The particle-mesh Ewald potential of the sources at the probes (mbx_gpu::potential).
-void potential(const mbx_gpu::Mesh& mesh, const double* influence, const mbx_gpu::Sites& sources,
+void potential(const mbx_gpu::Mesh& mesh, const mbx_gpu::Influence& influence, const mbx_gpu::Sites& sources,
                const double* fractionalParameters, const mbx_gpu::Sites& probes, double* fractionalPotential)
 {
   const std::array<std::uint32_t, 3> dimensions = meshDimensions(mesh.a, mesh.b, mesh.c, mesh.order);
   validate(mesh, sources);
   validate(mesh, probes);
-  if (!influence || (sources.count && !fractionalParameters) || (probes.count && !fractionalPotential))
+  if (!influence.values_yxz || (sources.count && !fractionalParameters) || (probes.count && !fractionalPotential))
     throw std::invalid_argument("MBX device PME: missing data");
   const std::size_t outputCount = static_cast<std::size_t>(probes.count) * static_cast<std::size_t>(probes.components);
   if (!outputCount) return;
@@ -523,7 +547,7 @@ void potential(const mbx_gpu::Mesh& mesh, const double* influence, const mbx_gpu
   const std::size_t halfCount = (static_cast<std::size_t>(mesh.a) / 2 + 1) * dimensions[1] * dimensions[2];
   ws.reserveReals(ws.meshA, 2 * static_cast<std::size_t>(total));
   ws.reserveReals(ws.meshB, 2 * static_cast<std::size_t>(total));
-  const DeviceBuffer influenceBuffer = ws.influence(influence, halfCount);
+  const DeviceBuffer influenceBuffer = ws.influence(influence.values_yxz, halfCount, &influence.key);
 
   const std::size_t order = static_cast<std::size_t>(mesh.order);
   uploadRows(ws, dimensions, static_cast<std::size_t>(sources.count), order * order,
@@ -537,11 +561,11 @@ void potential(const mbx_gpu::Mesh& mesh, const double* influence, const mbx_gpu
                    append(z * dimensions[1] + (static_cast<std::size_t>(start[1]) + dy) % dimensions[1]);
                }
              });
-  uploadSites(ws, mesh, sources, ws.starts, ws.splines);
+  uploadSites(ws, mesh, sources, ws.starts, ws.splines, ws.sourceTable);
   ws.upload<int>(ws.quanta, std::span<const int>(sources.quanta, static_cast<std::size_t>(sources.components) * 3));
   const bool sharedTable = sources.starts == probes.starts && sources.splines == probes.splines &&
                            sources.count == probes.count && sources.degree == probes.degree;
-  if (!sharedTable) uploadSites(ws, mesh, probes, ws.probeStarts, ws.probeSplines);
+  if (!sharedTable) uploadSites(ws, mesh, probes, ws.probeStarts, ws.probeSplines, ws.probeTable);
   ws.upload<int>(ws.probeQuanta,
                  std::span<const int>(probes.quanta, static_cast<std::size_t>(probes.components) * 3));
   ws.uploadReals(ws.parameters,
@@ -739,8 +763,9 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
                }
              });
   ws.uploadReals(ws.position, std::span<const double>(xyz, dims));
-  ws.uploadReals(ws.charge, std::span<const double>(charges, n));
-  ws.uploadReals(ws.factor, std::span<const double>(polfac, n));
+  const bool reuse = mbx_gpu::fullSetupReuse();
+  ws.uploadSiteParameter(ws.charge, ws.savedCharges, std::span<const double>(charges, n), reuse);
+  ws.uploadSiteParameter(ws.factor, ws.savedFactors, std::span<const double>(polfac, n), reuse);
   ws.uploadReals(ws.cell, cell);
   const bool useHost = model.hostPhi != nullptr;
   if (useHost)
@@ -976,18 +1001,26 @@ void MBXDevice::convolve(std::array<int, 3> dimensions, std::span<double> mesh, 
 // They belong to the global module: MBX is no part of a module.
 extern "C++"
 {
-  namespace mbx_gpu
+  namespace mbx_gpu::inline v2
   {
-  void potential(const Mesh& mesh, const double* influence_yxz, const Sites& sources,
+  unsigned long long new_table_id() noexcept
+  {
+    static std::atomic<unsigned long long> last{0};
+    return last.fetch_add(1, std::memory_order_relaxed) + 1;
+  }
+
+  void potential(const Mesh& mesh, const Influence& influence, const Sites& sources,
                  const double* fractional_parameters, const Sites& probes, double* fractional_potential)
   {
-    ::potential(mesh, influence_yxz, sources, fractional_parameters, probes, fractional_potential);
+    ::potential(mesh, influence, sources, fractional_parameters, probes, fractional_potential);
   }
-  }  // namespace mbx_gpu
+  }  // namespace mbx_gpu::inline v2
 }
 
 extern "C"
 {
+  int mbx_gpu_pme_library_version() noexcept { return MBX_GPU_PME_ABI_VERSION; }
+
   void mbx_gpu_pme_require_device() { (void)workspace(); }
 
   int mbx_gpu_pme_set_enabled(int value) noexcept

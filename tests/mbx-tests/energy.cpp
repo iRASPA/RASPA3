@@ -486,3 +486,32 @@ TEST(MBX, CachedWaterAndIonMixturesMatchExplicitEnergies)
     }
   }
 }
+
+TEST(MBX, BulkWaterReferenceInvalidatesChangedTemplate)
+{
+  ForceField ff = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  const std::vector<Atom> waterAtoms{Atom({0.0, 0.0, 0.0}, -0.672, 1.0, 0, 9, 0, false, false),
+                                     Atom({0.0, 0.757, 0.586}, 0.336, 1.0, 0, 10, 0, false, false),
+                                     Atom({0.0, -0.757, 0.586}, 0.336, 1.0, 0, 10, 0, false, false)};
+  Component water(ff, "h2o", 647.1, 2.2e7, 0.344, waterAtoms, {}, {}, 5, 21);
+  System system(ff, SimulationBox(26.0, 26.0, 26.0), false, 298.0, 1.e5, 1.0, std::nullopt, {water}, {}, {2}, 5);
+  system.configureMBX(MBX_SETTINGS_FILE);
+  for (std::size_t m = 0; m < 2; ++m)
+  {
+    auto sites = system.spanOfMolecule(0, m);
+    for (std::size_t i = 0; i < 3; ++i)
+      sites[i].position = waterAtoms[i].position + double3(5.0 + 3.0 * static_cast<double>(m), 5.0, 5.0);
+  }
+  ASSERT_EQ(system.mbxGuestEwaldIneligibility(), "");
+  system.mbxBlockSurrogate = true;
+  system.mbxBlockGuestEwaldActive = true;
+  const double original = system.mbxEnergy();
+  const auto position = system.components[0].atoms[1].position;
+  system.components[0].atoms[1].position.y += 0.08;
+  const double changed = system.mbxEnergy();
+  System fresh = system;
+  EXPECT_NEAR(changed, fresh.mbxEnergy(), 1.e-8);
+  EXPECT_GT(std::abs(original - changed), 1.e-3);
+  system.components[0].atoms[1].position = position;
+  EXPECT_NEAR(original, system.mbxEnergy(), 1.e-8);
+}
