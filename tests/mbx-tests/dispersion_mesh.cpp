@@ -329,7 +329,8 @@ TEST(MBXDispersionMesh, rejected_trials_keep_the_base_and_not_their_sites)
   }
   const Counts after = counts();
   EXPECT_EQ(after.incremental - before.incremental, 2400uz);
-  EXPECT_EQ(after.renewals, before.renewals);
+  // (the one base: made at the second energy of the cell, for the configuration of the first)
+  EXPECT_EQ(after.renewals - before.renewals, 1uz);
   EXPECT_EQ(after.whole, before.whole);
 }
 
@@ -379,7 +380,8 @@ TEST(MBXDispersionMesh, repeated_rejected_insertions_agree_with_mbx)
   expectEqual(settings, molecules);
   const Counts after = counts();
   EXPECT_EQ(after.incremental - before.incremental, 3001uz);
-  EXPECT_EQ(after.renewals, before.renewals);
+  // (the one base: made at the second energy of the cell, for the configuration of the first)
+  EXPECT_EQ(after.renewals - before.renewals, 1uz);
   EXPECT_EQ(after.whole, before.whole);
 }
 
