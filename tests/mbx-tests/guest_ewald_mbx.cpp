@@ -302,6 +302,134 @@ TEST(mbx_guest_ewald, Guest_guest_energy_matches_MBX_PME)
   EXPECT_GT(std::fabs(damping), 0.05);
 }
 
+// MB-pol water has four electrostatic sites: O, H, H and the M site, which carries the charge of the oxygen (the
+// oxygen itself has none). MBX places the M site and takes the charges from the geometry of the molecule; with
+// rigid molecules of one geometry they are the same for all of them, as the adapter requires. The test makes the
+// probe of the adapter for the site values and compares E_gg and the change of a move with the PME of MBX, as the
+// test of co2 above does. The pairs within a molecule are excluded; the nearest molecules have O-O at 2.8 A.
+TEST(mbx_guest_ewald, Water_with_its_M_site_matches_MBX_PME)
+{
+  struct Mesh
+  {
+    double gridDensity;  // 1/A
+    int splineOrder;
+    double energyTolerance;      // kcal/mol
+    double differenceTolerance;  // kcal/mol
+  };
+  const std::array<Mesh, 2> meshes{{{2.5, 6, 5.0e-3, 5.0e-4}, {5.0, 8, 2.0e-6, 2.0e-7}}};
+  constexpr double precision = 1.0e-14;
+  constexpr double bond = 0.9572;                               // O-H in A
+  const double angle = 104.52 * std::acos(-1.0) / 180.0;        // H-O-H
+
+  // O, H, H of a molecule with the oxygen at 'center', turned by the angles a (about z) and b (about x).
+  const auto water = [&](const Vec3& center, double a, double b)
+  {
+    const std::array<Vec3, 2> hydrogens{
+        {{bond, 0.0, 0.0}, {bond * std::cos(angle), bond * std::sin(angle), 0.0}}};
+    std::array<double, 9> sites{};
+    std::copy(center.begin(), center.end(), sites.begin());
+    for (std::size_t h = 0; h < 2; ++h)
+    {
+      const Vec3& r = hydrogens[h];
+      const Vec3 z{std::cos(a) * r[0] - std::sin(a) * r[1], std::sin(a) * r[0] + std::cos(a) * r[1], r[2]};
+      const Vec3 x{z[0], std::cos(b) * z[1] - std::sin(b) * z[2], std::sin(b) * z[1] + std::cos(b) * z[2]};
+      for (std::size_t k = 0; k < 3; ++k) sites[3 * (h + 1) + k] = center[k] + x[k];
+    }
+    return sites;
+  };
+  // Eight molecules. Two pairs are at the distance of a hydrogen bond (O-O 2.8 A); molecule 6 is outside the cell.
+  std::vector<std::array<double, 9>> list{
+      water({3.0, 4.0, 5.0}, 0.3, 1.1),     water({5.8, 4.0, 5.0}, 2.0, 0.4),    water({14.0, 9.0, 4.0}, 4.1, 2.2),
+      water({14.0, 11.8, 4.0}, 1.2, 5.0),   water({-1.2, 17.0, 15.0}, 0.7, 3.3), water({8.0, 16.0, 12.0}, 5.5, 0.9),
+      water({29.5, 18.0, -8.5}, 2.9, 1.7),  water({1.5, 10.0, 17.5}, 3.6, 4.4)};
+  constexpr std::size_t moved = 7;
+  const std::array<double, 9> movedWater = water({11.6, 10.2, 6.1}, 0.9, 2.6);
+
+  const auto setUpWater = [&](bblock::System& mbx, const std::string& settings,
+                              const std::vector<std::array<double, 9>>& molecules)
+  {
+    int tag = 1;
+    for (const std::array<double, 9>& sites : molecules)
+    {
+      mbx.AddMonomer(std::vector<double>(sites.begin(), sites.end()), {"O", "H", "H"}, "h2o", 1, tag);
+      tag += 3;
+    }
+    mbx.SetUpFromJson(settings);
+    mbx.SetPBC(std::vector<double>(cell.begin(), cell.end()));
+  };
+  const std::string base = readSettings();
+
+  // the probe of the adapter: one molecule
+  bblock::System probe;
+  probe.AddMonomer(std::vector<double>(list[0].begin(), list[0].end()), {"O", "H", "H"}, "h2o", 1, 1);
+  probe.SetUpFromJson(base);
+  const std::vector<double> charges = probe.GetCharges();
+  const std::vector<double> factors = probe.GetPolarizabilityFactors();
+  ASSERT_EQ(charges.size(), 4uz);
+  ASSERT_EQ(factors.size(), 4uz);
+  EXPECT_EQ(charges[0], 0.0);
+  EXPECT_LT(charges[3], -0.5);
+  EXPECT_NEAR(charges[0] + charges[1] + charges[2] + charges[3], 0.0, siteTolerance);
+  std::vector<MBXGuestEwald::SiteParameters> sites;
+  for (std::size_t i = 0; i < 4; ++i) sites.push_back({charges[i], factors[i]});
+  std::printf("[ guest Ewald ] learned h2o charges %.9g %.9g %.9g %.9g e, polarizability factors %.9g %.9g %.9g "
+              "%.9g A^3\n",
+              charges[0], charges[1], charges[2], charges[3], factors[0], factors[1], factors[2], factors[3]);
+
+  std::vector<std::array<double, 9>> movedList = list;
+  movedList[moved] = movedWater;
+  for (const Mesh& mesh : meshes)
+  {
+    const std::string settings = withMesh(base, mesh.gridDensity, mesh.splineOrder);
+    bblock::System first;
+    setUpWater(first, settings, list);
+    bblock::System second;
+    setUpWater(second, settings, movedList);
+    // the four sites of every molecule, in the order they were given, with the charges of the probe
+    const std::vector<double> before = first.GetXyz();
+    const std::vector<double> after = second.GetXyz();
+    ASSERT_EQ(before.size(), 12 * list.size());
+    ASSERT_EQ(after.size(), 12 * list.size());
+    const std::vector<double> allCharges = first.GetCharges();
+    ASSERT_EQ(allCharges.size(), 4 * list.size());
+    for (std::size_t m = 0; m < list.size(); ++m)
+    {
+      // MBX gives the molecules in the order they came in, each in the cell: O, H, H as they were (the bond
+      // lengths), and the molecules that did not move at the same place in the two systems.
+      for (std::size_t h = 1; h < 3; ++h)
+      {
+        double r2 = 0.0;
+        for (std::size_t k = 0; k < 3; ++k)
+          r2 += (before[12 * m + 3 * h + k] - before[12 * m + k]) * (before[12 * m + 3 * h + k] - before[12 * m + k]);
+        ASSERT_NEAR(std::sqrt(r2), bond, 1.0e-10) << "molecule " << m;
+      }
+      for (std::size_t k = 0; k < 12; ++k)
+      {
+        if (m != moved) ASSERT_EQ(before[12 * m + k], after[12 * m + k]) << "molecule " << m;
+      }
+      for (std::size_t i = 0; i < 4; ++i)
+        EXPECT_NEAR(allCharges[4 * m + i], charges[i], 1.0e-10) << "molecule " << m << " site " << i;
+    }
+    const double pmeBefore = permanentEnergy(first).total;
+    const double pmeAfter = permanentEnergy(second).total;
+
+    MBXGuestEwald::Sum sum(sumSettings(first, precision), sites);
+    ASSERT_EQ(sum.sitesPerMolecule(), 4uz);
+    const double directBefore = sum.rebuild(before);
+    const double directAfter = sum.trial(before, moved, std::span<const double>(after).subspan(12 * moved, 12));
+    EXPECT_NEAR(sum.evaluate(after), directAfter, 1.0e-10);
+    std::printf("[ guest Ewald ] h2o, mesh %.1f 1/A, order %d: E_gg PME %.12f direct %.12f (difference %.3e); "
+                "change PME %.12f direct %.12f (difference %.3e) kcal/mol\n",
+                mesh.gridDensity, mesh.splineOrder, pmeBefore, directBefore, directBefore - pmeBefore,
+                pmeAfter - pmeBefore, directAfter - directBefore,
+                (directAfter - directBefore) - (pmeAfter - pmeBefore));
+    EXPECT_NEAR(directBefore, pmeBefore, mesh.energyTolerance);
+    EXPECT_NEAR(directAfter, pmeAfter, mesh.energyTolerance);
+    EXPECT_NEAR(directAfter - directBefore, pmeAfter - pmeBefore, mesh.differenceTolerance);
+    EXPECT_GT(std::fabs(directAfter - directBefore), 0.05);
+  }
+}
+
 // In host-field mode the adapter gives MBX the framework potential and field at each guest site. MBX adds the
 // potential to the site potentials. Thus GetPermanentElectrostaticEnergy() = E_gg + Eperm_ext with
 // Eperm_ext = 0.5 C sum_i q_i phi_ext,i, and the host-guest energy is 2 Eperm_ext. The guest Ewald reference

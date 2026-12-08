@@ -51,22 +51,56 @@ std::string_view nameOf(MBXDevice::Backend backend)
   }
 }
 
-/// Sets MBX_GPU_ELECTROSTATICS for the scope: 1 takes the full electrostatics to the device, 0 the mesh only.
-struct FullElectrostatics
+/// An environment variable for the scope. A test that ends early (a fatal assertion, an exception) leaves the
+/// variable as it found it for the tests after it.
+class Environment
 {
-  explicit FullElectrostatics(bool on) { setenv("MBX_GPU_ELECTROSTATICS", on ? "1" : "0", 1); }
-  ~FullElectrostatics() { unsetenv("MBX_GPU_ELECTROSTATICS"); }
+ public:
+  Environment(const char* name, const char* value) : name(name)
+  {
+    if (const char* current = std::getenv(name)) previous = current;
+    setenv(name, value, 1);
+  }
+  ~Environment()
+  {
+    if (previous)
+      setenv(name, previous->c_str(), 1);
+    else
+      unsetenv(name);
+  }
+  Environment(const Environment&) = delete;
+  Environment& operator=(const Environment&) = delete;
+
+ private:
+  const char* name;
+  std::optional<std::string> previous;
+};
+
+/// Sets MBX_GPU_ELECTROSTATICS for the scope: 1 takes the full electrostatics to the device, 0 the mesh only.
+struct FullElectrostatics : Environment
+{
+  explicit FullElectrostatics(bool on) : Environment("MBX_GPU_ELECTROSTATICS", on ? "1" : "0") {}
+};
+
+/// The device of a backend for the scope; the automatic choice after it, however the scope is left.
+struct SelectedBackend
+{
+  explicit SelectedBackend(MBXDevice::Backend backend) { MBXDevice::select(backend); }
+  ~SelectedBackend() { MBXDevice::select(MBXDevice::Backend::Automatic); }
+  SelectedBackend(const SelectedBackend&) = delete;
+  SelectedBackend& operator=(const SelectedBackend&) = delete;
 };
 
 // The induced dipoles are converged far enough that the CPU and the device are compared, not their last iterations.
-std::string settings(double tolerance = 1e-14)
+// (with `mesh`: the mesh of the electrostatics, where MBX would take one from the density)
+std::string settings(double tolerance = 1e-14, std::string_view mesh = {})
 {
   return std::format(
-      R"({{"MBX": {{"box": [], "twobody_cutoff": 9.0, "threebody_cutoff": 5.0, "dipole_tolerance": {}, )"
+      R"({{"MBX": {{"box": [], {}"twobody_cutoff": 9.0, "threebody_cutoff": 5.0, "dipole_tolerance": {}, )"
       R"("dipole_method": "cg", "alpha_ewald_elec": 0.6, "grid_density_elec": 2.5, "spline_order_elec": 6, )"
       R"("alpha_ewald_disp": 0.6, "grid_density_disp": 2.5, "spline_order_disp": 6, "ignore_2b_poly": [], )"
       R"("ignore_3b_poly": []}}}})",
-      tolerance);
+      mesh.empty() ? std::string() : std::format(R"("grid_fftdim_elec": {}, )", mesh), tolerance);
 }
 
 void configure(System& system, const std::string& mbxSettings)
@@ -203,12 +237,11 @@ TEST(mbx_device_electrostatics, a_device_is_available)
   ASSERT_FALSE(backends().empty());
   for (const MBXDevice::Backend backend : backends())
   {
-    MBXDevice::select(backend);
+    const SelectedBackend selected(backend);
     EXPECT_FALSE(MBXDevice::deviceName().empty()) << nameOf(backend);
     std::println("    {}: {} ({} precision)", nameOf(backend), MBXDevice::deviceName(),
                  MBXDevice::doublePrecision() ? "double" : "single");
   }
-  MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
 // The transform of the device, for a mesh whose dimensions have the prime factors 2, 3, 5 and 13, against the sum
@@ -224,7 +257,7 @@ TEST(mbx_device_electrostatics, transform_is_the_discrete_fourier_transform)
 
   for (const MBXDevice::Backend backend : backends())
   {
-    MBXDevice::select(backend);
+    const SelectedBackend selected(backend);
     const double tolerance = (MBXDevice::doublePrecision() ? 1.0e-10 : 2.0e-4) * std::sqrt(static_cast<double>(total));
     for (const bool inverse : {false, true})
     {
@@ -251,7 +284,6 @@ TEST(mbx_device_electrostatics, transform_is_the_discrete_fourier_transform)
       }
     }
   }
-  MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
 // The convolution of a real mesh on half of its spectrum (what the particle-mesh Ewald runs) against the transform
@@ -285,7 +317,7 @@ TEST(mbx_device_electrostatics, convolution_on_the_half_spectrum_is_that_of_the_
 
     for (const MBXDevice::Backend backend : backends())
     {
-      MBXDevice::select(backend);
+      const SelectedBackend selected(backend);
       std::vector<std::complex<double>> reference(input.begin(), input.end());
       MBXDevice::transform(n, reference, false);
       for (std::size_t i = 0; i < total; ++i) reference[i] *= factor(i % na, (i / na) % nb, i / (na * nb));
@@ -301,7 +333,6 @@ TEST(mbx_device_electrostatics, convolution_on_the_half_spectrum_is_that_of_the_
       EXPECT_GT(std::abs(reference[1].real()), 1.0);
     }
   }
-  MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
 // The particle-mesh Ewald of the molecules on the device; the real-space sums and the dipole solver stay in MBX.
@@ -314,12 +345,11 @@ TEST(mbx_device_electrostatics, mesh_of_carbon_dioxide_agrees_with_the_cpu)
   ASSERT_NE(cpu.terms[MBXEngine::InducedElectrostatics], 0.0);
   for (const MBXDevice::Backend backend : backends())
   {
-    MBXDevice::select(backend);
+    const SelectedBackend selected(backend);
     const Evaluation device = evaluate(system, true);
     EXPECT_GT(device.meshCalls, 0uz) << nameOf(backend);
     expectElectrostaticsNear(device, cpu);
   }
-  MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
 // The full electrostatics of water on the device: real space, mesh and the induced dipoles.
@@ -331,13 +361,12 @@ TEST(mbx_device_electrostatics, full_electrostatics_of_water_agrees_with_the_cpu
   const FullElectrostatics full(true);
   for (const MBXDevice::Backend backend : backends())
   {
-    MBXDevice::select(backend);
+    const SelectedBackend selected(backend);
     const Evaluation device = evaluate(system, true);
     // the mesh of MBX was not asked: the solver of the device answered
     EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
     expectElectrostaticsNear(device, cpu);
   }
-  MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
 // Molecules that have drifted many cells away are the same configuration. A device in single precision would lose
@@ -359,10 +388,9 @@ TEST(mbx_device_electrostatics, molecules_far_outside_the_cell_give_the_energy_o
   const FullElectrostatics full(true);
   for (const MBXDevice::Backend backend : backends())
   {
-    MBXDevice::select(backend);
+    const SelectedBackend selected(backend);
     expectElectrostaticsNear(evaluate(system, true), cpu);
   }
-  MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
 // The cut-offs of MBX are part of the minimum-image check of a system: a cell that is narrower than twice the
@@ -442,10 +470,9 @@ TEST(mbx_device_electrostatics, direct_polarization_and_mutual_induction)
     const FullElectrostatics onDevice(true);
     for (const MBXDevice::Backend backend : backends())
     {
-      MBXDevice::select(backend);
+      const SelectedBackend selected(backend);
       expectElectrostaticsNear(evaluate(system, true), cpu);
     }
-    MBXDevice::select(MBXDevice::Backend::Automatic);
   }
 }
 
@@ -469,12 +496,11 @@ TEST(mbx_device_electrostatics, full_electrostatics_of_carbon_dioxide_in_a_frame
   const FullElectrostatics full(true);
   for (const MBXDevice::Backend backend : backends())
   {
-    MBXDevice::select(backend);
+    const SelectedBackend selected(backend);
     const Evaluation device = evaluate(system, true);
     EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
     expectElectrostaticsNear(device, cpu);
   }
-  MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
 // The same with the potential and field of the framework at the sites sampled on the device
@@ -486,13 +512,15 @@ TEST(mbx_device_electrostatics, framework_field_on_the_device_agrees_with_the_cp
   const FullElectrostatics full(true);
   for (const MBXDevice::Backend backend : backends())
   {
-    MBXDevice::select(backend);
+    const SelectedBackend selected(backend);
     const Evaluation sampledOnHost = evaluate(system, true);
     EXPECT_EQ(system.mbx.statistics.gpuFrameworkCalls, 0uz) << nameOf(backend);
-    setenv("MBX_GPU_FRAMEWORK_FIELD", "1", 1);
     const std::size_t samplesOfHost = system.mbx.statistics.siteEvaluations;
-    const Evaluation device = evaluate(system, true);
-    unsetenv("MBX_GPU_FRAMEWORK_FIELD");
+    const Evaluation device = [&]
+    {
+      const Environment frameworkOnDevice("MBX_GPU_FRAMEWORK_FIELD", "1");
+      return evaluate(system, true);
+    }();
     EXPECT_EQ(system.mbx.statistics.gpuFrameworkCalls, 1uz) << nameOf(backend);
     EXPECT_EQ(system.mbx.statistics.gpuFrameworkFallbacks, 0uz) << nameOf(backend);
     EXPECT_EQ(system.mbx.statistics.siteEvaluations, samplesOfHost) << nameOf(backend);
@@ -504,7 +532,6 @@ TEST(mbx_device_electrostatics, framework_field_on_the_device_agrees_with_the_cp
                  cpu.terms[MBXEngine::PermanentElectrostatics]);
     system.mbx.statistics = {};
   }
-  MBXDevice::select(MBXDevice::Backend::Automatic);
 }
 
 // Two molecules in a framework with an oxygen of each close to one of the other: the damped potential and field
@@ -523,12 +550,111 @@ TEST(mbx_device_electrostatics, sites_of_two_molecules_that_are_close_agree_with
     const Evaluation cpu = evaluate(system, false);
     for (const MBXDevice::Backend backend : backends())
     {
-      MBXDevice::select(backend);
+      const SelectedBackend selected(backend);
       std::println("    {} at {} A", nameOf(backend), separation);
       const Evaluation device = evaluate(system, true);
       EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
       expectElectrostaticsNear(device, cpu);
     }
-    MBXDevice::select(MBXDevice::Backend::Automatic);
+  }
+}
+
+// Cells that are not orthorhombic, for the mesh of the device: the splines of the sites and the influence function
+// are those of a triclinic cell (helPME takes it with the first lattice vector along x).
+TEST(mbx_device_electrostatics, mesh_in_a_triclinic_cell_agrees_with_the_cpu)
+{
+  const double degrees = std::numbers::pi / 180.0;
+  const FullElectrostatics meshOnly(false);
+  System carbonDioxide = carbonDioxideBox(12, 24.0);
+  carbonDioxide.simulationBox = SimulationBox(24.0, 25.0, 26.0, 80.0 * degrees, 95.0 * degrees, 75.0 * degrees);
+  System water = waterBox(18, 20.0);
+  water.simulationBox = SimulationBox(22.0, 23.0, 24.0, 80.0 * degrees, 95.0 * degrees, 75.0 * degrees);
+  for (System* system : {&carbonDioxide, &water})
+  {
+    const Evaluation cpu = evaluate(*system, false);
+    EXPECT_EQ(cpu.meshCalls, 0uz);
+    ASSERT_NE(cpu.terms[MBXEngine::InducedElectrostatics], 0.0);
+    for (const MBXDevice::Backend backend : backends())
+    {
+      const SelectedBackend selected(backend);
+      const Evaluation device = evaluate(*system, true);
+      EXPECT_GT(device.meshCalls, 0uz) << nameOf(backend);
+      expectElectrostaticsNear(device, cpu);
+    }
+  }
+}
+
+// The full electrostatics in a triclinic framework (chabazite: a rhombohedral cell of 94 degrees), with the field
+// of the framework sampled on the host and on the device.
+TEST(mbx_device_electrostatics, full_electrostatics_in_a_triclinic_framework_agrees_with_the_cpu)
+{
+  const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
+  std::vector<double3> positions;
+  positions.append_range(carbonDioxideAt(double3(4.7, 4.7, 4.7), 2));
+  positions.append_range(carbonDioxideAt(double3(14.0, 13.0, 12.0), 0));
+  System system(forceField, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeCHA(forceField, int3(3, 3, 3)),
+                {carbonDioxide(forceField)}, {positions}, {0}, 5);
+  configure(system, settings());
+  system.mbxCacheFrameworkField = true;
+  ASSERT_GT(std::abs(system.simulationBox.cell.bx), 1.0);  // (the cell is not orthorhombic)
+  const Evaluation cpu = evaluate(system, false);
+  ASSERT_NE(cpu.terms[MBXEngine::InducedElectrostatics], 0.0);
+  const FullElectrostatics full(true);
+  for (const MBXDevice::Backend backend : backends())
+  {
+    const SelectedBackend selected(backend);
+    for (const bool frameworkOnDevice : {false, true})
+    {
+      const Environment field("MBX_GPU_FRAMEWORK_FIELD", frameworkOnDevice ? "1" : "0");
+      system.mbx.statistics = {};
+      const Evaluation device = evaluate(system, true);
+      EXPECT_EQ(device.meshCalls, 1uz) << nameOf(backend);
+      EXPECT_EQ(system.mbx.statistics.gpuFrameworkCalls, frameworkOnDevice ? 1uz : 0uz) << nameOf(backend);
+      EXPECT_EQ(system.mbx.statistics.gpuFrameworkFallbacks, 0uz) << nameOf(backend);
+      expectElectrostaticsNear(device, cpu);
+    }
+  }
+}
+
+// Sites of two molecules on the same point have no energy. The device says so with an exception, where a value
+// that is not a number would have gone on into the acceptance of a move; the evaluation after it is not affected.
+// (No comparison with the CPU here: the dipole solver of MBX ends the process on such a configuration.)
+TEST(mbx_device_electrostatics, coincident_sites_are_refused_with_an_exception)
+{
+  const FullElectrostatics full(true);
+  std::vector<double3> positions;
+  positions.append_range(carbonDioxideAt(double3(10.011, 2.97475, 0.0), 2));
+  // (an oxygen of the second molecule on one of the first)
+  positions.append_range(carbonDioxideAt(double3(10.011 + 1.149, 2.97475, 1.149), 0));
+  System coincident = carbonDioxideInMFI(positions);
+  System apart = carbonDioxideInMFI(2);
+  const Evaluation cpu = evaluate(apart, false);
+  for (const MBXDevice::Backend backend : backends())
+  {
+    const SelectedBackend selected(backend);
+    for (const bool frameworkOnDevice : {false, true})
+    {
+      const Environment field("MBX_GPU_FRAMEWORK_FIELD", frameworkOnDevice ? "1" : "0");
+      EXPECT_THROW((void)evaluate(coincident, true), std::exception) << nameOf(backend);
+      expectElectrostaticsNear(evaluate(apart, true), cpu);
+    }
+  }
+}
+
+// The same for a site on a charge of the framework, with the field of the framework sampled on the device.
+TEST(mbx_device_electrostatics, a_site_on_a_framework_charge_is_refused_with_an_exception)
+{
+  const FullElectrostatics full(true);
+  System system = carbonDioxideInMFI(2);
+  const Evaluation cpu = evaluate(system, false);
+  System onCharge = carbonDioxideInMFI(2);
+  const double3 shift = onCharge.spanOfFrameworkAtoms()[5].position - onCharge.spanOfMolecule(0, 1)[1].position;
+  for (Atom& atom : onCharge.spanOfMolecule(0, 1)) atom.position += shift;
+  const Environment field("MBX_GPU_FRAMEWORK_FIELD", "1");
+  for (const MBXDevice::Backend backend : backends())
+  {
+    const SelectedBackend selected(backend);
+    EXPECT_THROW((void)evaluate(onCharge, true), std::exception) << nameOf(backend);
+    expectElectrostaticsNear(evaluate(system, true), cpu);
   }
 }

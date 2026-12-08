@@ -17,8 +17,15 @@
 
 #include "bblock/system.h"
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #ifdef MBX_HAS_RASPA_MC_DISPERSION
 extern "C" void raspa_mbx_mc_dispersion_counts(unsigned long long* values);
+#ifndef MBX_HAS_RASPA_MC_DISPERSION_FORGET
+#error "the prepared MBX has the energy of the moved sites without raspa_mbx_mc_dispersion_forget"
+#endif
 
 namespace
 {
@@ -33,6 +40,17 @@ Counts counts()
   raspa_mbx_mc_dispersion_counts(values);
   return {values[0], values[1], values[2]};
 }
+
+/// One thread for the scope. The sums of MBX over the pairs in real space are taken by its threads in an order of
+/// their own: with more than one, the last bits of an energy are not the same from one call to the next.
+struct OneThread
+{
+#ifdef _OPENMP
+  OneThread() : before(omp_get_max_threads()) { omp_set_num_threads(1); }
+  ~OneThread() { omp_set_num_threads(before); }
+  int before;
+#endif
+};
 
 struct Settings
 {
@@ -292,5 +310,89 @@ TEST(MBXDispersionMesh, two_cells_in_turn_keep_their_bases)
   // (each cell meets the moves of two steps; a cell that lost its base would renew it at every step)
   EXPECT_GT(after.incremental - before.incremental, 20uz);
   EXPECT_EQ(after.whole, before.whole);
+}
+
+// Insertions that are all rejected, and nothing else: more of them than the sites that are kept.
+TEST(MBXDispersionMesh, repeated_rejected_insertions_agree_with_mbx)
+{
+  Settings settings;
+  settings.grid = {16, 16, 16};
+  settings.cell = {14.0, 0.0, 0.0, 0.0, 14.0, 0.0, 0.0, 0.0, 14.0};
+  std::mt19937_64 random(18);
+  std::vector<Molecule> molecules;
+  for (std::size_t i = 0; i < 20; ++i) molecules.push_back(randomMolecule(settings, random));
+  expectEqual(settings, molecules);
+  const Counts before = counts();
+  for (std::size_t step = 0; step < 3000; ++step)
+  {
+    std::vector<Molecule> trial = molecules;
+    trial.push_back(randomMolecule(settings, random));
+    if (step % 500 == 499) expectEqual(settings, trial);
+    else energies(settings, trial, false);
+  }
+  // (the configuration that all of them were refused for)
+  expectEqual(settings, molecules);
+  const Counts after = counts();
+  EXPECT_EQ(after.incremental - before.incremental, 3001uz);
+  EXPECT_EQ(after.renewals, before.renewals);
+  EXPECT_EQ(after.whole, before.whole);
+}
+
+// After raspa_mbx_mc_dispersion_forget the energies are those of a process that starts there: the energy of a
+// configuration does not depend, to the last bit, on the moves before the call. A run that continues from a restart
+// file repeats the run that wrote it with this.
+TEST(MBXDispersionMesh, forgetting_the_bases_gives_the_energies_of_a_new_process)
+{
+  const OneThread oneThread;
+  const Settings settings;
+  std::mt19937_64 random(19);
+  std::vector<Molecule> molecules;
+  for (std::size_t i = 0; i < 20; ++i) molecules.push_back(randomMolecule(settings, random));
+  std::vector<Molecule> moved = molecules;
+  moved[3] = randomMolecule(settings, random);
+
+  raspa_mbx_mc_dispersion_forget();
+  const Counts start = counts();
+  const double first = energies(settings, molecules, false).moved;
+  const double firstMoved = energies(settings, moved, false).moved;
+  // (the first energy made a base, the second came from the sites that moved)
+  EXPECT_EQ(counts().renewals - start.renewals, 1uz);
+  EXPECT_EQ(counts().incremental - start.incremental, 1uz);
+
+  // another history: moves that stay, and with them a base that is not that of 'molecules'
+  std::vector<Molecule> other = molecules;
+  for (std::size_t step = 0; step < 40; ++step)
+  {
+    other[step % other.size()] = randomMolecule(settings, random);
+    energies(settings, other, false);
+  }
+  // (from the sites that moved back: the energy of MBX, and not to the last bit that of the base)
+  const double withHistory = energies(settings, molecules, false).moved;
+  EXPECT_NEAR(withHistory, first, 1.0e-10 * std::abs(first));
+
+  raspa_mbx_mc_dispersion_forget();
+  const Counts again = counts();
+  EXPECT_EQ(energies(settings, molecules, false).moved, first);
+  EXPECT_EQ(energies(settings, moved, false).moved, firstMoved);
+  EXPECT_EQ(counts().renewals - again.renewals, 1uz);
+  expectEqual(settings, molecules);
+}
+
+// The last molecule leaves and a first one comes: the configurations with no site at all.
+TEST(MBXDispersionMesh, an_empty_configuration_has_no_energy)
+{
+  const Settings settings;
+  std::mt19937_64 random(20);
+  const std::vector<Molecule> one{randomMolecule(settings, random)};
+  const std::vector<Molecule> two{one.front(), randomMolecule(settings, random)};
+  for (std::size_t round = 0; round < 3; ++round)
+  {
+    expectEqual(settings, two);
+    expectEqual(settings, one);
+    const Energies empty = energies(settings, {});
+    EXPECT_EQ(empty.moved, 0.0);
+    EXPECT_EQ(empty.whole, 0.0);
+    expectEqual(settings, one);
+  }
 }
 #endif

@@ -31,6 +31,14 @@ endif()
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+  if(RASPA_MBX_SOURCE_DIR)
+    # MBX is prepared here: an installation of this tree (MBX_ROOT) has every header that RASPA includes.
+    add_test(NAME MBX.InstalledHeadersAreComplete COMMAND "${Python3_EXECUTABLE}" -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/verify_mbx_headers.py ${RASPA_MBX_SOURCE_DIR}
+      bblock/system.h tools/constants.h potential/electrostatics/gammq.h potential/electrostatics/helpme.h
+      potential/electrostatics/guest_pme_cuda.h potential/electrostatics/mbx_full_solver.hpp
+      potential/electrostatics/framework_field_cuda.h potential/dispersion/dispersion.h)
+  endif()
   add_test(NAME MBX.GrandBlockDetailedBalance
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/grand_block_balance.py")
   if(BUILD_APP)
