@@ -48,6 +48,7 @@ void runSimulation(InputReader& inputReader)
     std::optional<bool> delayedAcceptance;
     std::optional<bool> mutualInduction;
     System::MBXSettingOverrides settingOverrides;
+    std::optional<bool> blockGuestEwald;
   };
   std::vector<InputAcceleration> acceleration;
   if (inputReader.restartFromBinary)
@@ -58,7 +59,7 @@ void runSimulation(InputReader& inputReader)
       acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
                               system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration,
                               system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxMutualInductionInput,
-                              system.mbxSettingOverrides});
+                              system.mbxSettingOverrides, system.mbxBlockGuestEwald});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -72,6 +73,7 @@ void runSimulation(InputReader& inputReader)
       {
         const auto& options = acceleration[i];
         system.mbxUseGPUPME = options.useGPUPME;
+        system.mbxBlockGuestEwald = options.blockGuestEwald;
         if (system.usesMBX())
         {
           // The binary restart contains the MBX settings of the first run. A different PME setting changes the
@@ -108,9 +110,12 @@ void runSimulation(InputReader& inputReader)
     for (const System& system : systems) total += system.mbx.statistics;
     std::println(std::cerr,
                  "MBX_CACHE_STATS exact_calls={} surrogate_calls={} exact_hits={} surrogate_hits={} host_builds={} "
-                 "host_calls={} site_evaluations={} site_hits={} gpu_pme_calls={}",
+                 "host_calls={} site_evaluations={} site_hits={} gpu_pme_calls={} "
+                 "guest_ewald_reference_calls={} electrostatics_skipped={} guest_ewald_rebuilds={} "
+                 "guest_ewald_commits={} guest_ewald_trials={}",
                  total.exactCalls, total.surrogateCalls, total.exactHits, total.surrogateHits, total.fieldBuilds,
-                 total.fieldCalls, total.siteEvaluations, total.siteHits, total.gpuPMECalls);
+                 total.fieldCalls, total.siteEvaluations, total.siteHits, total.gpuPMECalls, total.guestEwaldCalls,
+                 total.guestEwaldSkipped, total.guestEwaldRebuilds, total.guestEwaldCommits, total.guestEwaldTrials);
   };
 
   switch (inputReader.simulationType)

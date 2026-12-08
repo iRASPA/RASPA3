@@ -88,6 +88,8 @@ export struct MBXEngine
     /// Evaluate the particle-mesh Ewald of the electrostatics of the molecules on the GPU. This needs an MBX with
     /// the CUDA extension of mbx/gpu-pme (BUILD_MBX_GPU_PME); an evaluation with gradients stays on the CPU.
     bool gpuPME{false};
+    /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
+    std::optional<double> guestEwaldPermanent{};
   };
 
   /// Counters of what the engine did; they add up over the systems of a run.
@@ -101,6 +103,7 @@ export struct MBXEngine
     std::size_t fieldCalls{};       ///< Evaluations that took the host from its mesh.
     std::size_t siteEvaluations{};  ///< Sites the host field was sampled at.
     std::size_t siteHits{};         ///< Sites that had their host field from the evaluation before.
+    std::size_t guestEwaldCalls{}, guestEwaldSkipped{}, guestEwaldRebuilds{}, guestEwaldCommits{}, guestEwaldTrials{};
     std::size_t gradientCalls{};    ///< Evaluations with gradients.
     std::size_t rebuilds{};         ///< MBX systems built.
     std::size_t reuses{};           ///< Evaluations in an MBX system that was there already.
@@ -124,7 +127,16 @@ export struct MBXEngine
   /// The energy terms of 'configuration' in 'host'. 'bareHostEnergy' is the electrostatic energy of the host
   /// charges among themselves ('bareHostEnergy' below), which every evaluation with those charges contains.
   Terms energy(const std::string& settings, const Host& host, double bareHostEnergy, const Configuration& configuration,
-               const Options& options);
+               const Options& options, double* hostGuestPermanent = nullptr);
+
+  /// Prepare the reference for one rigid CO2 or water template. Returns the reason when it cannot be used.
+  std::string prepareGuestEwald(const std::string& settings, const Host& host, const Configuration& molecule,
+                                bool gpuPME);
+  /// Permanent guest and framework terms of the new state, using the retained state and one molecule change.
+  double guestEwaldTrial(const Configuration& current, const Configuration& next, std::optional<std::size_t> removed,
+                         std::span<const double> added);
+  /// Guest and framework terms rebuilt from all sites, independently of incremental updates (kcal/mol).
+  std::array<double, 2> guestEwaldEndpoint(const Configuration& configuration);
 
   /// The same with the derivatives: 'gradients' (three per atom, in the order of the coordinates) and 'virial'
   /// (as MBX defines it; 'bblock::System::GetVirial') are added to. The host always enters as explicit charges
@@ -192,10 +204,11 @@ export struct MBXEngine
     Configuration configuration;
     Terms terms;
     bool hostField{false};       ///< 'Options::hostField' of the evaluation.
+    double hostGuestPermanent{};  ///< Host contribution to the full permanent electrostatics.
     double bareHostEnergy{0.0};  ///< The host energy that was taken out of it.
   };
-  /// The last configurations with (0) and without (1) induction, the latest first.
-  std::array<std::vector<Memo>, 2> memo{};
+  /// The last configurations of each energy model (full, direct polarization, incremental Ewald), the latest first.
+  std::array<std::vector<Memo>, 3> memo{};
 
   /// The energy and the virial of the host charges alone, for the evaluations with gradients.
   std::optional<std::array<double, 10>> bareHost{};
@@ -208,6 +221,8 @@ export struct MBXEngine
   /// A kept MBX system; defined by the implementation.
   struct Slot;
   std::list<Slot> slots;
+  struct GuestReference;
+  std::unique_ptr<GuestReference> guestReference;  ///< Derived from this engine's environment and rigid template.
 
   MBXEngine();
   ~MBXEngine();

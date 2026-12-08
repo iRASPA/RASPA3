@@ -158,6 +158,24 @@ export struct System
   // The MBX PME settings of the input. The binary archive does not store them, because mbxSettings contains
   // their values.
   MBXSettingOverrides mbxSettingOverrides;
+  std::optional<bool> mbxBlockGuestEwald{};  ///< Use the incremental permanent reference only when requested.
+  bool mbxBlockGuestEwaldActive{false};      ///< True only in the reversible inner proposal.
+  /// Electrostatic terms at the current configuration for the guest Ewald block reference, in kcal/mol.
+  struct MBXGuestEwaldGap
+  {
+    double gap{};           // U_target - U_reference = permanent + induction - hostGuestReference - guestGuestDirect
+    double induction{};     // MBX induced electrostatics
+    double permanent{};     // MBX permanent electrostatics as included in U_target
+    double hostGuestMBX{};  // MBX host-guest permanent energy, 2 * Eperm_ext
+    double hostGuestReference{};  // C * sum_i q_i phi_host(r_i), recalculated from the framework field cache
+    double guestGuestPME{};       // MBX guest-guest permanent energy, Eperm - Eperm_ext
+    double guestGuestDirect{};    // Guest-guest direct Ewald sum, recalculated from the coordinates
+  };
+  /// Returns an empty text when the guest Ewald block reference is available for this system, else the reason.
+  std::string mbxGuestEwaldIneligibility() const;
+  /// Evaluates the full MBX energy (from the state-energy memo when possible) and recalculates the reference
+  /// electrostatics from the coordinates, without the incremental state.
+  MBXGuestEwaldGap mbxGuestEwaldGap() const;
   bool mbxBlockSurrogate{false};  // Only active inside an unobservable trial block.
   /// Whether the induced dipoles of MBX polarize each other (the dipole equations, solved iteratively: the
   /// expensive part of MBX). Without it the sampled energy has the direct polarization only, -1/2 sum a E^2 for

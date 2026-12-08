@@ -1846,6 +1846,9 @@ reported separately at the end of the simulation.
     sampled distribution that of the MBX potential. With `false` every move
     is tested once, on the MBX potential. Default: `true`.
 
+-   `"MBXBlockGuestEwald" : boolean`\
+    With a positive block length, use incremental Ewald sums for the permanent electrostatics of rigid CO₂ or bulk rigid MB-pol water. The full MBX energy corrects the proposal at the block boundary. Default: `false`. [Eligibility and restart behavior](../mbx-cbmc-block.md).
+
 -   `"MBXMutualInduction" : boolean`\
     With `false` the induced dipoles of MBX follow the field of the permanent
     charges only (direct polarization, $-\tfrac12\sum_i \alpha_i E_i^2$, as the

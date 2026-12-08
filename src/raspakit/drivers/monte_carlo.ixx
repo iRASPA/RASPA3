@@ -45,6 +45,12 @@ struct MBXGrandBlockClock
   double oldDirect{};
   // Derived from a full endpoint calculation. Rebuilt on demand after a checkpoint.
   std::optional<double> retainedInduction;
+  // A pending proposal must finish with the reference potential used for its first move.
+  bool guestEwaldReference{};
+  double oldGap{};                    // Full minus guest Ewald reference at the block start, in internal energy units.
+  std::optional<double> retainedGap;  // Derived again after a restart or a volume move.
+  bool restoredGuestEwaldCandidate{};
+  double restoredCorrection{};
 
   struct WasteRecycling
   {
@@ -134,7 +140,8 @@ export struct MonteCarlo
   MonteCarlo(const SimulationSchedule &schedule, const std::vector<System> &systems,
              std::optional<std::size_t> randomSeed, std::size_t numberOfBlocks, bool outputToFiles);
 
-  std::uint64_t versionNumber{2};  ///< (2: the MBX block clock, waste recycling and induction fraction)
+  std::uint64_t versionNumber{
+      3};  ///< Version 3 records the reference and starting energy gap of an unfinished MBX block.
 
   bool outputToFiles{true};
   RandomNumber random;  ///< Random number generator.

@@ -1,5 +1,7 @@
 // Energy-only MB-nrg CO2 with supplied rigid-framework potential and field. Units follow
 // pinned MBX fields.cpp and electrostatics.cpp. Lengths in Angstrom.
+#define MBX_GPU_PME_COMPANION
+#include "../guest_pme_cuda.h"
 #include <cuda_runtime.h>
 #include <math_constants.h>
 #include <algorithm>
@@ -27,6 +29,7 @@ struct Steps { double r2, next_r2, pap, ep, ext, ei; };
 
 struct Work {
     Buffer<double> xyz, charge, pol, factor, host_phi, host_field, phi, field, physical, rec_field, mu, residual, p, ap, partial;
+    full_electrostatics::SiteParameters parameters;
     Buffer<TensorPair> pairs;
     Buffer<int> neighbor_count;
     Buffer<Steps> steps;
@@ -287,8 +290,8 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     const int n=3*nmol, dims=3*n, blocks=(dims+threads-1)/threads;
     Work& w = full_electrostatics::workspace<Work>();
     w.reserve(n,exact!=0);
-    w.xyz.upload(xyz,dims); w.charge.upload(q,n);
-    w.pol.upload(pol,n); w.factor.upload(polfac,n);
+    w.xyz.upload(xyz,dims);
+    w.parameters.update(w.charge,w.pol,w.factor,q,pol,polfac,n);
     w.host_phi.upload(host_phi,n); w.host_field.upload(host_field,dims);
     w.reciprocal.prepare(n,w.xyz.p,box,mesh,order,alpha,influence);
     w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
@@ -328,4 +331,5 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     *eperm=result[0]; *eperm_ext=result[1]; *eind=result[2];
     if(!std::isfinite(*eperm) || !std::isfinite(*eperm_ext) || !std::isfinite(*eind))
         throw std::runtime_error("nonfinite MBX CUDA CO2 energy");
+    mbx_gpu::add_completed_call();
 }

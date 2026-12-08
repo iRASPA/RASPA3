@@ -1,7 +1,11 @@
 #pragma once
 
+#include "../guest_pme_cuda.h"
 #include <cuda_runtime.h>
 #include <limits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -59,6 +63,45 @@ template<class T> struct Buffer {
     void upload(const T* data, size_t count) {
         reserve(count);
         checkCuda(cudaMemcpy(p, data, count * sizeof(T), cudaMemcpyHostToDevice), "upload electrostatics inputs");
+    }
+};
+
+// One exact host mirror per device workspace. It contains only arrays the solver treats as inputs.
+// Reset validity before copying so a failed transfer cannot leave a reusable entry.
+struct SiteParameters {
+    struct Mirror {
+        std::vector<double> host;
+        bool valid = false;
+    };
+    Mirror charges, polarizabilities, damping;
+    unsigned long long hits{}, uploads{}, skipped{};
+    void upload(Buffer<double>& buffer, Mirror& mirror, const double* data, size_t size, bool reuse) {
+        if (reuse && mirror.valid && mirror.host.size() == size &&
+            std::memcmp(mirror.host.data(), data, size * sizeof(double)) == 0) {
+            ++hits;
+            skipped += size * sizeof(double);
+            return;
+        }
+        mirror.valid = false;
+        buffer.upload(data, size);
+        if (reuse) {
+            mirror.host.assign(data, data + size);
+            mirror.valid = true;
+        }
+        ++uploads;
+    }
+    void update(Buffer<double>& q, Buffer<double>& pol, Buffer<double>& factor, const double* nextQ,
+                const double* nextPol, const double* nextFactor, size_t size) {
+        const bool reuse = mbx_gpu::fullSetupReuse();
+        upload(q, charges, nextQ, size, reuse);
+        upload(pol, polarizabilities, nextPol, size, reuse);
+        upload(factor, damping, nextFactor, size, reuse);
+    }
+    ~SiteParameters() {
+        const char* flag = std::getenv("MBX_GPU_PME_REUSE_STATS");
+        if (flag && std::strcmp(flag, "1") == 0)
+            std::fprintf(stderr, "MBX_GPU_FULL_TRANSFER_STATS parameter_hits=%llu parameter_uploads=%llu bytes_skipped=%llu\n",
+                         hits, uploads, skipped);
     }
 };
 

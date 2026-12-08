@@ -1330,6 +1330,7 @@ nlohmann::json System::jsonSystemStatus() const
     system["pressureIsImposedInput"] = true;
     system["mbxSettingsFile"] = mbxSettingsFilePath;
     system["MBXUseGPUPME"] = mbxUseGPUPME;
+    if (mbxBlockGuestEwald) system["MBXBlockGuestEwald"] = *mbxBlockGuestEwald;
     // The MBX PME settings of simulation.json. Only the values that are set are reported.
     if (mbxSettingOverrides.ewaldAlphaElectrostatics)
       system["MBXEwaldAlphaElectrostatics"] = *mbxSettingOverrides.ewaldAlphaElectrostatics;

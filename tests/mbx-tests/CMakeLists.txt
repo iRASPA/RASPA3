@@ -1,10 +1,18 @@
 add_executable(unit_tests_mbx energy.cpp engine.cpp mbx.cpp reporting.cpp component_validation.cpp
-  volume_integration.cpp)
+  volume_integration.cpp guest_ewald_mbx.cpp)
 raspa_target_link_libraries(unit_tests_mbx)
 target_link_libraries(unit_tests_mbx PRIVATE raspakit GTest::gtest_main)
 target_compile_definitions(unit_tests_mbx PRIVATE
   MBX_SETTINGS_FILE="${CMAKE_SOURCE_DIR}/examples/advanced/8_mbx_co2_in_mfi/mbx.json")
+set_source_files_properties(guest_ewald_mbx.cpp PROPERTIES
+  INCLUDE_DIRECTORIES "${RASPA_MBX_INCLUDE_DIRS};${FFTW3_INCLUDE_DIR}")
+target_link_libraries(unit_tests_mbx PRIVATE ${RASPA_MBX_LIBRARIES})
 gtest_add_tests(TARGET unit_tests_mbx)
+
+add_executable(guest_ewald_standalone guest_ewald_standalone.cpp)
+raspa_target_link_libraries(guest_ewald_standalone)
+add_dependencies(unit_tests_mbx guest_ewald_standalone)
+add_test(NAME MBX.GuestEwaldStandalone COMMAND guest_ewald_standalone)
 
 if(RASPA_MBX_DEVICE_ELECTROSTATICS)
   # The electrostatics of MBX on the device contexts (OpenCL, Metal, CUDA): each available device against the CPU.
@@ -59,6 +67,10 @@ if(Python3_Interpreter_FOUND)
       add_test(NAME MBX.GPUPMEUnavailable COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/verify_gpu_pme.py" $<TARGET_FILE:raspa3> --cpu-build)
     endif()
+    add_test(NAME MBX.GuestEwaldBlock
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_guest_ewald_block.py" $<TARGET_FILE:raspa3>)
+    add_test(NAME MBX.GuestEwaldBulk
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_guest_ewald_bulk.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.FrameworkSiteCache
       COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/verify_framework_site_cache.py" $<TARGET_FILE:raspa3>)
     add_test(NAME MBX.BlockWasteRecycling

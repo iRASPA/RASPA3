@@ -21,6 +21,7 @@ module;
 #pragma GCC optimize("no-fast-math")
 #endif
 #include "bblock/system.h"
+#include "guest_ewald.h"
 #include "potential/electrostatics/helpme.h"
 #ifdef BUILD_MBX_GPU_PME
 #include "potential/electrostatics/guest_pme_cuda.h"
@@ -57,6 +58,15 @@ struct MBXEngine::Slot
   bool withoutInduction{false};
   /// 'MBXEngine::environment' when the system last got the cell and the host charges.
   std::size_t environment{std::numeric_limits<std::size_t>::max()};
+};
+
+struct MBXEngine::GuestReference
+{
+  Configuration molecule;
+  std::vector<MBXGuestEwald::SiteParameters> sites;
+  std::optional<MBXGuestEwald::Sum> sum;
+  std::optional<std::vector<double>> current, pending;
+  double currentHost{}, pendingHost{};
 };
 
 extern "C" void raspa_mbx_fftw_cleanup(void) {}
@@ -126,6 +136,7 @@ void synchronize(MBXEngine& engine, const std::string& settings, const MBXEngine
   engine.host = host;
   engine.host.cell = cell;
   ++engine.environment;
+  engine.guestReference.reset();
   engine.hostField = {};
   engine.siteFields.clear();
   engine.memo = {};
@@ -428,7 +439,7 @@ Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, 
 /// The terms of the system of 'slot'; MBX starts every term from zeroed gradients and virial, so these are added
 /// up here term by term.
 MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, std::span<double> gradients,
-                          std::array<double, 9>* virial)
+                          std::array<double, 9>* virial, std::optional<double> referencePermanent = {})
 {
   bblock::System& mbx = slot.system;
   // a kept system answers as a new one: no dipoles of an earlier configuration enter the induction
@@ -473,6 +484,14 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
 #endif
                                         return mbx.Dispersion(withGradients);
                                       });
+  if (referencePermanent)
+  {
+    if (withGradients) throw std::logic_error("The guest Ewald block reference is energy only");
+    terms[MBXEngine::PermanentElectrostatics] = *referencePermanent;
+    if (!std::ranges::all_of(terms, isFiniteDouble))
+      throw std::runtime_error("[MBX]: nonfinite guest Ewald block reference");
+    return terms;
+  }
   // Buckingham and Lennard-Jones are neither evaluated nor included: RASPA supplies the van der Waals energy
   // with the framework, MBX the many-body energy of the molecules.
   // (MBX reports -1/2 mu E for its first-step dipoles mu = 0.8 a E without mutual induction)
@@ -585,21 +604,179 @@ bool MBXEngine::gradientsWithoutMutualInduction() noexcept
 void MBXEngine::requireGPUPME()
 {
 #ifdef BUILD_MBX_GPU_PME
-  if (mbx_gpu_pme_hook_version() != 1) throw std::runtime_error("Incompatible MBX CUDA PME extension");
+#ifdef MBX_GPU_PME_ABI_VERSION
+  constexpr int expectedVersion = MBX_GPU_PME_ABI_VERSION;
+#else
+  constexpr int expectedVersion = 1;
+#endif
+  if (mbx_gpu_pme_hook_version() != expectedVersion) throw std::runtime_error("Incompatible MBX CUDA PME extension");
   mbx_gpu_pme_require_device();
 #else
   throw std::runtime_error("MBXUseGPUPME requires RASPA built with -DBUILD_MBX_GPU_PME=ON");
 #endif
 }
 
-MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host, double bareHostEnergy,
-                                   const Configuration& configuration, const Options& options)
+namespace
 {
+// MB-pol's fourth site lies on the HOH bisector. MBX verifies this construction for the configured rigid template.
+std::vector<double> electrostaticSites(std::span<const double> real, bool water)
+{
+  if (real.size() % 9 != 0) throw std::logic_error("Incomplete rigid guest molecule");
+  if (!water) return {real.begin(), real.end()};
+  constexpr double gamma = 0.426706882;
+  std::vector<double> sites;
+  sites.reserve(real.size() / 9 * 12);
+  for (std::size_t i = 0; i < real.size(); i += 9)
+  {
+    sites.insert(sites.end(), real.begin() + i, real.begin() + i + 9);
+    for (std::size_t j = i; j < i + 3; ++j)
+      sites.push_back((1.0 - gamma) * real[j] + (0.5 * gamma) * (real[j + 3] + real[j + 6]));
+  }
+  return sites;
+}
+
+double guestHostEnergy(const MBXEngine& engine, std::span<const double> sites)
+{
+  if (engine.host.charges.empty()) return 0.0;
+  const auto& parameters = engine.guestReference->sites;
+  double potential{};
+  for (std::size_t i = 0; i < sites.size(); i += 3)
+  {
+    const Vec r{sites[i], sites[i + 1], sites[i + 2]};
+    potential += parameters[(i / 3) % parameters.size()].charge * sampleHostField(engine.hostField, engine.host, r)[0];
+  }
+  return MBXGuestEwald::coulomb * potential;
+}
+}  // namespace
+
+std::string MBXEngine::prepareGuestEwald(const std::string& settings, const Host& host, const Configuration& molecule,
+                                         bool gpu)
+{
+  synchronize(*this, settings, host, gpu);
+  readFacts(*this);
+  if (!facts.builtInDatabase) return "MBX uses an external parameter file";
+  if (!facts.automaticMesh) return "the MBX electrostatic grid is fixed";
+  if (!(facts.alpha > 0.0 && facts.meshDensity > 0.0 && facts.splineOrder >= 2))
+    return "the MBX electrostatics is not a periodic Ewald sum";
+  if (!hostFieldSupports(this->host.cell, facts.cutOff))
+    return "the cell is not x-aligned or a cell height is not more than twice the real-space cutoff";
+  if (guestReference && guestReference->molecule == molecule) return {};
+  memo[2].clear();
+  guestReference.reset();
+  if (molecule.runs.size() != 1 || molecule.runs[0].numberOfMolecules != 1 || molecule.xyz.size() != 9)
+    return "the reference requires one three-atom rigid template";
+  const Run& run = molecule.runs.front();
+  const bool water = run.monomer == "h2o";
+  if (!water && run.monomer != "co2") return "unsupported guest monomer";
+  auto candidate = std::make_unique<GuestReference>();
+  candidate->molecule = molecule;
+  try
+  {
+    bblock::System probe;
+    probe.AddMonomer(molecule.xyz, run.siteNames, run.monomer, 1, 1);
+    probe.SetUpFromJson(settings);
+    const auto charges = probe.GetCharges();
+    const auto factors = probe.GetPolarizabilityFactors();
+    const auto expected = electrostaticSites(molecule.xyz, water);
+    const auto sites = probe.GetXyz();
+    if (sites.size() != expected.size() || charges.size() * 3 != sites.size() || factors.size() != charges.size())
+      return "unexpected number of MBX electrostatic sites";
+    for (std::size_t i = 0; i < sites.size(); ++i)
+      if (!(std::abs(sites[i] - expected[i]) <= 1e-12)) return "unexpected MBX site order or virtual-site geometry";
+    if (water && !(std::abs(charges[0]) <= 1e-12)) return "expected MB-pol O/H/H/M electrostatic sites";
+    // This short-range Ewald reference is implemented for the built-in MBX CO2 site parameters.
+    constexpr std::array<MBXGuestEwald::SiteParameters, 3> co2Sites{
+        {{0.502742, 1.2046}, {-0.251371, 0.6722}, {-0.251371, 0.6722}}};
+    for (std::size_t i = 0; i < charges.size(); ++i)
+    {
+      if (!water && (!(std::abs(charges[i] - co2Sites[i].charge) <= 1e-12) ||
+                     !(std::abs(factors[i] - co2Sites[i].polfac) <= 1e-12)))
+        return "the MBX CO2 site parameters are not the expected values";
+      candidate->sites.push_back({charges[i], factors[i]});
+    }
+    candidate->sum.emplace(MBXGuestEwald::Settings{this->host.cell, facts.alpha, facts.cutOff}, candidate->sites);
+  }
+  catch (const std::exception& error)
+  {
+    return std::string("MBX cannot prepare the rigid guest Ewald reference: ") + error.what();
+  }
+  if (!host.charges.empty() && !hostField.built)
+  {
+    buildHostField(*this);
+    ++statistics.fieldBuilds;
+  }
+  guestReference = std::move(candidate);
+  return {};
+}
+
+double MBXEngine::guestEwaldTrial(const Configuration& retained, const Configuration& next,
+                                  std::optional<std::size_t> removed, std::span<const double> added)
+{
+  if (!guestReference) throw std::logic_error("Guest Ewald reference has not been prepared");
+  auto& state = *guestReference;
+  auto& sum = *state.sum;
+  const bool water = state.sites.size() == 4;
+  requireCoordinates(retained);
+  requireCoordinates(next);
+  try
+  {
+    const auto xyz = electrostaticSites(retained.xyz, water);
+    if (!state.current || *state.current != retained.xyz)
+    {
+      if (state.pending && *state.pending == retained.xyz && sum.hasTrial())
+      {
+        sum.commit();
+        state.currentHost = state.pendingHost;
+        ++statistics.guestEwaldCommits;
+      }
+      else
+      {
+        sum.rebuild(xyz);
+        state.currentHost = guestHostEnergy(*this, xyz);
+        ++statistics.guestEwaldRebuilds;
+      }
+      state.pending.reset();
+      state.current = retained.xyz;
+    }
+    if (!removed && added.empty()) return sum.energy() + state.currentHost;
+    state.pending.reset();
+    const auto trialSites = electrostaticSites(added, water);
+    const std::size_t width = 3 * state.sites.size();
+    const double guest = sum.trial(xyz, removed, trialSites);
+    const double oldHost =
+        removed ? guestHostEnergy(*this, std::span<const double>(xyz).subspan(*removed * width, width)) : 0.0;
+    state.pendingHost = state.currentHost - oldHost + guestHostEnergy(*this, trialSites);
+    state.pending = next.xyz;
+    ++statistics.guestEwaldTrials;
+    return guest + state.pendingHost;
+  }
+  catch (...)
+  {
+    state.pending.reset();
+    state.current.reset();
+    throw;
+  }
+}
+
+std::array<double, 2> MBXEngine::guestEwaldEndpoint(const Configuration& configuration)
+{
+  if (!guestReference) throw std::logic_error("Guest Ewald reference has not been prepared");
+  requireCoordinates(configuration);
+  const auto xyz = electrostaticSites(configuration.xyz, guestReference->sites.size() == 4);
+  return {guestReference->sum->evaluate(xyz), guestHostEnergy(*this, xyz)};
+}
+
+MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host, double bareHostEnergy,
+                                   const Configuration& configuration, const Options& options,
+                                   double* hostGuestPermanent)
+{
+  if (hostGuestPermanent) *hostGuestPermanent = 0.0;
+  if (options.guestEwaldPermanent) ++statistics.guestEwaldCalls;
   if (configuration.xyz.empty()) return {};
   synchronize(*this, settings, host, options.gpuPME);
   if (options.reuseEnergies || (options.hostField && !host.charges.empty())) readFacts(*this);
 
-  std::vector<Memo>& remembered = memo[options.withoutInduction ? 1 : 0];
+  std::vector<Memo>& remembered = memo[options.guestEwaldPermanent ? 2 : (options.withoutInduction ? 1 : 0)];
   const bool useMemo =
       options.reuseEnergies && facts.builtInDatabase && std::ranges::all_of(configuration.xyz, isFiniteDouble);
   if (useMemo)
@@ -617,6 +794,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     {
       std::rotate(remembered.begin(), known, known + 1);
       ++(options.withoutInduction ? statistics.surrogateHits : statistics.exactHits);
+      if (hostGuestPermanent) *hostGuestPermanent = remembered.front().hostGuestPermanent;
       return remembered.front().terms;
     }
   }
@@ -624,8 +802,10 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   const bool useField = options.hostField && !host.charges.empty() && facts.builtInDatabase && facts.automaticMesh &&
                         facts.alpha > 0.0 && facts.meshDensity > 0.0 && facts.splineOrder >= 2 &&
                         hostFieldSupports(this->host.cell, facts.cutOff);
-  const Slot::HostMode hostMode =
-      host.charges.empty() ? Slot::HostMode::None : (useField ? Slot::HostMode::Field : Slot::HostMode::Charges);
+  const Slot::HostMode hostMode = (host.charges.empty() || options.guestEwaldPermanent)
+                                      ? Slot::HostMode::None
+                                      : (useField ? Slot::HostMode::Field : Slot::HostMode::Charges);
+  double hostContribution{};
   requireCoordinates(configuration);
   Terms terms{};
   // a failure of the host field (a site on a host charge) is not one of the MBX system: that one is kept
@@ -633,13 +813,16 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   try
   {
     Slot& slot = acquire(*this, configuration, hostMode, options.withoutInduction);
-    if (useField) applyHostField(*this, slot.system, options.reuseSiteFields, systemAtFault);
+    if (hostMode == Slot::HostMode::Field) applyHostField(*this, slot.system, options.reuseSiteFields, systemAtFault);
     ++(options.withoutInduction ? statistics.surrogateCalls : statistics.exactCalls);
 #ifdef BUILD_MBX_GPU_PME
     const GuestPMEScope device(options.gpuPME);
     const unsigned long long callsBefore = mbx_gpu_pme_call_count();
 #endif
-    terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr);
+    terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr, options.guestEwaldPermanent);
+    if (options.guestEwaldPermanent) ++statistics.guestEwaldSkipped;
+    if (hostMode == Slot::HostMode::Field)
+      hostContribution = 2.0 * slot.system.GetPermanentElectrostaticEnergyExternalFieldContribution();
 #ifdef BUILD_MBX_GPU_PME
     statistics.gpuPMECalls += mbx_gpu_pme_call_count() - callsBefore;
 #endif
@@ -653,8 +836,10 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   if (useMemo)
   {
     if (remembered.size() >= maximumNumberOfMemos) remembered.pop_back();
-    remembered.insert(remembered.begin(), Memo{configuration, terms, options.hostField, bareHostEnergy});
+    remembered.insert(remembered.begin(),
+                      Memo{configuration, terms, options.hostField, hostContribution, bareHostEnergy});
   }
+  if (hostGuestPermanent) *hostGuestPermanent = hostContribution;
   return terms;
 }
 
@@ -728,6 +913,11 @@ MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other
   fieldCalls += other.fieldCalls;
   siteEvaluations += other.siteEvaluations;
   siteHits += other.siteHits;
+  guestEwaldCalls += other.guestEwaldCalls;
+  guestEwaldSkipped += other.guestEwaldSkipped;
+  guestEwaldRebuilds += other.guestEwaldRebuilds;
+  guestEwaldCommits += other.guestEwaldCommits;
+  guestEwaldTrials += other.guestEwaldTrials;
   gradientCalls += other.gradientCalls;
   rebuilds += other.rebuilds;
   reuses += other.reuses;
@@ -770,5 +960,6 @@ MBXEngine& MBXEngine::operator=(const MBXEngine& other)
   bareHost = other.bareHost;
   statistics = other.statistics;
   slots.clear();
+  guestReference.reset();
   return *this;
 }

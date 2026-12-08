@@ -533,6 +533,7 @@ void MonteCarlo::performCycle()
           performBlockMove(random, systems.front(), component, Move::Types::VolumeChange, estimation.currentBin,
                            fractionalMoleculeSystem, production);
           mbxBlockClock.retainedInduction.reset();  // The next block needs the full induction at the new cell.
+          mbxBlockClock.retainedGap.reset();
           ++mbxBlockClock.volumeAttempts;
           ++selectedInBlocks;
           ++numberOfSteps;
@@ -553,7 +554,11 @@ void MonteCarlo::performCycle()
     }
   }
 
-  if (selectedInBlocks < numberOfStepsPerCycle) mbxBlockClock.retainedInduction.reset();
+  if (selectedInBlocks < numberOfStepsPerCycle)
+  {
+    mbxBlockClock.retainedInduction.reset();
+    mbxBlockClock.retainedGap.reset();
+  }
   for (std::size_t j = selectedInBlocks; j != numberOfStepsPerCycle; j++)
   {
     // move to 'slide' when implemented in llvm
@@ -1630,6 +1635,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const MonteC
     archive << clock.deletions;
     archive << clock.oldInduction;
     archive << clock.oldDirect;
+    archive << clock.guestEwaldReference;
+    if (clock.guestEwaldReference) archive << clock.oldGap;
     std::apply([&](const auto&... fields) { ((archive << fields), ...); }, *clock.candidate);
   }
 
@@ -1718,6 +1725,15 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
       archive >> clock.deletions;
       archive >> clock.oldInduction;
       archive >> clock.oldDirect;
+      if (versionNumber >= 3)
+      {
+        archive >> clock.guestEwaldReference;
+        if (clock.guestEwaldReference)
+        {
+          archive >> clock.oldGap;
+          clock.restoredGuestEwaldCandidate = true;
+        }
+      }
       clock.candidate.emplace();
       std::apply([&](auto&... fields) { ((archive >> fields), ...); }, *clock.candidate);
     }
