@@ -735,7 +735,8 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   const double determinant = box[0] * (box[4] * box[8] - box[5] * box[7]) -
                              box[1] * (box[3] * box[8] - box[5] * box[6]) +
                              box[2] * (box[3] * box[7] - box[4] * box[6]);
-  if (!(determinant > 0)) throw std::invalid_argument("Invalid PME lattice determinant");
+  if (!isFiniteDouble(determinant) || !(determinant > 0))
+    throw std::invalid_argument("Invalid PME lattice determinant");
   double* inverse = cell.data() + 9;
   for (std::size_t i = 0; i < 3; ++i)
   {
@@ -749,7 +750,7 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   {
     const double inverseHeight =
         std::sqrt(inverse[k] * inverse[k] + inverse[k + 3] * inverse[k + 3] + inverse[k + 6] * inverse[k + 6]);
-    if (!(inverseHeight > 0 && 2 * cutoff * inverseHeight < 1))
+    if (!isFiniteDouble(inverseHeight) || !(inverseHeight > 0 && 2 * cutoff * inverseHeight < 1))
       throw std::invalid_argument(
           std::format("{} real-space cutoff reaches half a cell face separation", model.name));
   }

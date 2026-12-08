@@ -204,7 +204,7 @@ def apply(source, device=True, cuda_framework=False, fetched=None):
             patched = done(patched, edit)
         if patched != original:
             changes[path] = patched.encode()
-    changes.update(dispersion_changes(source))
+    changes.update(dispersion_changes(source, fetched))
     for local, name in [
         ("guest_pme_bridge.inc", "guest_pme_bridge.inc"),
         ("guest_pme_cuda.h", "guest_pme_cuda.h"),

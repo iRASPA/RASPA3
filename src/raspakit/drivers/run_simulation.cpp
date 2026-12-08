@@ -139,7 +139,34 @@ void runSimulation(InputReader& inputReader)
         // unless the input asks for it (it was kept when the restart had no blocks during equilibration, and the
         // run then refused to start).
         const bool disablingBlocks = !acceleration.empty() && acceleration.front().blockLength == 0;
+        // How MBX gets the framework (its charges, or their field at the sites) and where its mesh is evaluated
+        // (CPU or device) change the energies in their last digits. A block that is pending in the restart took
+        // its first energies one way: it has to end the same way, or its acceptance compares two energy functions
+        // (and its own check of the energies at the endpoint fails).
+        std::vector<std::pair<bool, decltype(System::mbxCacheFrameworkField)>> storedModes;
+        for (const System& system : mc.systems)
+          storedModes.emplace_back(system.mbxUseGPUPME, system.mbxCacheFrameworkField);
         applyInputDevices(mc.systems);
+        for (std::size_t i = 0; i < mc.systems.size(); ++i)
+        {
+          System& system = mc.systems[i];
+          if (!system.usesMBX()) continue;
+          const bool device = system.mbxUseGPUPME != storedModes[i].first;
+          const bool field = system.mbxCacheFrameworkField != storedModes[i].second;
+          if (!device && !field) continue;
+          // (a pending block of the guest Ewald reference that loses the field of the framework says so itself, with
+          // the reason, when it continues)
+          const bool reported = mc.mbxBlockClock.guestEwaldReference && field && !device;
+          if (mc.mbxBlockClock.candidate && !reported)
+            throw std::runtime_error(std::format(
+                "The binary restart holds a pending MBX block, and the input changes '{}' for it. Continue with the "
+                "value of the run that wrote the restart until a block has ended: a restart that is written when "
+                "the steps of the run are a whole number of blocks holds none.",
+                device ? "MBXUseGPUPME" : "MBXCacheFrameworkField"));
+          // (between blocks: the next one takes its reference energies anew)
+          mc.mbxBlockClock.retainedInduction.reset();
+          mc.mbxBlockClock.retainedGap.reset();
+        }
         if (inputReader.trackMBXInductionFraction.has_value())
           mc.inductionFraction.enabled = *inputReader.trackMBXInductionFraction;
         if (inputReader.mbxBlockWasteRecycling.has_value())

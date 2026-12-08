@@ -153,7 +153,9 @@ bool MC_Moves::volumeTrialBoxFitsCutOffs(const System& system, const SimulationB
   }
   // MBX has cut-offs of its own (the real-space sums and the many-body polynomials), fixed by its settings: its
   // minimum image needs them inside the trial box as well
-  if (system.usesMBX() && system.mbx.largestCutOff(system.mbxSettings) > halfSmallestWidth) return false;
+  // (MBX asks for a cell that is wider than twice its cut-offs, not as wide: a cell at the limit is refused here,
+  // where the energy would end the run on it)
+  if (system.usesMBX() && system.mbx.largestCutOff(system.mbxSettings) >= halfSmallestWidth) return false;
   // The pair and group moves need their partner sphere inside the minimum image (see System::pairSphereFitsBox) and
   // are not performed in a smaller box: a trial box below that width is refused like one below a cut-off (it was
   // accepted, after which every pair or group swap of the run returned without a trial).

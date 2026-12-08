@@ -244,6 +244,15 @@ std::optional<RunningEnergy> hybridMCMoveWithEngine(RandomNumber& random, System
     system.timeStep = savedTimeStep;
     finalEnergy.translationalKineticEnergy = trajectoryEnergy.translationalKineticEnergy;
     finalEnergy.rotationalKineticEnergy = trajectoryEnergy.rotationalKineticEnergy;
+    if (system.writeEnergyLog)
+    {
+      std::array<double, 7> terms{};
+      if (system.usesMBX()) (void)system.mbxEnergy(0, {}, {}, &terms);
+      system.writeAcceptedEnergyLog("hybrid_mc", std::numeric_limits<std::size_t>::max(), finalEnergy,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    finalEnergy.potentialEnergy() - oldEnergy.potentialEnergy(),
+                                    std::min(1.0, MC_Moves::boundedExp(-system.beta * deltaH)));
+    }
     return finalEnergy;
   }
 
@@ -546,6 +555,15 @@ std::optional<RunningEnergy> MC_Moves::hybridMCMove(RandomNumber& random, System
     // overwrites system.runningEnergies with it.
     newEnergy.translationalKineticEnergy = currentEnergy.translationalKineticEnergy;
     newEnergy.rotationalKineticEnergy = currentEnergy.rotationalKineticEnergy;
+    if (system.writeEnergyLog)
+    {
+      std::array<double, 7> terms{};
+      if (system.usesMBX()) (void)system.mbxEnergy(0, {}, {}, &terms);
+      system.writeAcceptedEnergyLog("hybrid_mc", std::numeric_limits<std::size_t>::max(), newEnergy,
+                                    system.usesMBX() ? std::span<const double>(terms) : std::span<const double>{},
+                                    newEnergy.potentialEnergy() - oldEnergy.potentialEnergy(),
+                                    std::min(1.0, MC_Moves::boundedExp(-system.beta * deltaH)));
+    }
     return newEnergy;
   }
 

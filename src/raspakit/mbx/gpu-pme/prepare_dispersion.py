@@ -134,12 +134,18 @@ def reciprocal_source(original):
 """
     return original[:first] + original[geometry:setup] + original[matrices:forces] + branch + legacy + "        }\n" + original[end:]
 
-def changes(source):
-    """Return pending private/header/source edits. The caller applies shared header/Automake edges separately."""
+def changes(source, fetched=None):
+    """Return pending private/header/source edits. The caller applies shared header/Automake edges separately.
+
+    With `fetched` (the sources as they were fetched), a file that an earlier version of this script prepared and
+    that this version can not take back to the pinned text starts again from the fetched one.
+    """
     updates = {}
     system = source / SYSTEM
     current = contents(system)
     pristine = undo_prefixes(current, SYSTEM_EDITS)
+    if digest(pristine) != SYSTEM_SHA and fetched:
+        pristine = contents(fetched / SYSTEM)
     require_digest(system, pristine, SYSTEM_SHA)
     updated = insert_prefixes(pristine, SYSTEM_EDITS)
     if updated != current:
@@ -147,6 +153,8 @@ def changes(source):
     dispersion = source / DISPERSION
     current = contents(dispersion)
     if digest(current) != PREPARED_DISPERSION_SHA:
+        if digest(current) != DISPERSION_SHA and fetched:
+            current = contents(fetched / DISPERSION)
         require_digest(dispersion, current, DISPERSION_SHA)
         updated = reciprocal_source(current)
         require_digest(dispersion, updated, PREPARED_DISPERSION_SHA)

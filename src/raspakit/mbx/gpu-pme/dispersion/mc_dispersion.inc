@@ -48,12 +48,14 @@ struct Counters {
     double difference = 0.0;
     ~Counters() {
         // (the comparison of the check is reported without MBX_DISPERSION_STATS as well)
+        // (the first four are counted with MBX_DISPERSION_STATS only: they are not printed as zeros without it)
         const bool checked = incremental_mode() == 2 && (incremental || rebases || whole);
+        if (statistics_enabled() || checked) std::fprintf(stderr, "MBX_DISPERSION_STATS");
+        if (statistics_enabled())
+            std::fprintf(stderr, " energy_only=%llu legacy=%llu plan_builds=%llu plan_hits=%llu", energy_only, legacy,
+                         builds, hits);
         if (statistics_enabled() || checked)
-            std::fprintf(stderr,
-                         "MBX_DISPERSION_STATS energy_only=%llu legacy=%llu plan_builds=%llu plan_hits=%llu "
-                         "incremental=%llu rebases=%llu whole_mesh=%llu",
-                         energy_only, legacy, builds, hits, incremental, rebases, whole);
+            std::fprintf(stderr, " incremental=%llu rebases=%llu whole_mesh=%llu", incremental, rebases, whole);
         if (checked) std::fprintf(stderr, " max_difference=%.3e", difference);
         if (statistics_enabled() || checked) std::fprintf(stderr, "\n");
     }
@@ -280,6 +282,7 @@ struct MeshDelta {
         const size_t count = parameters.nRows();
         // (a failure below leaves no base, and not the parts of two)
         valid = false;
+        delta.clear();
         const std::array<int, 4> shape = solver.raspaMeshShape();
         std::copy_n(shape.begin(), 3, dimensions);
         order = shape[3];
@@ -429,13 +432,18 @@ struct MeshDelta {
         double work = 0.0;
         if (!valid || !difference(solver, parameters, coordinates, work) || avoidable + work > renewal_cost()) {
             // Configurations that share nothing with each other (every molecule moved) are left to the whole mesh
-            // for a growing number of calls.
+            // for a growing number of calls. The base is made after them, not before: the configuration that
+            // follows a new base is then one move away from it, where a base from before those calls is as many
+            // accepted moves away as there were calls, and was found useless again (for good, once the number
+            // of calls had grown past the moves that still leave a site in common).
             if (valid && !used_since_base) {
                 backoff = std::min(2 * backoff + 1, 255u);
-                whole_mesh_calls = backoff;
-            } else {
-                backoff = 0;
+                whole_mesh_calls = backoff - 1;
+                valid = false;
+                return whole(solver, parameters, coordinates);
             }
+            // (a base that was used: the configurations have sites in common again)
+            if (valid) backoff = 0;
             used_since_base = false;
             return renew(solver, parameters, coordinates);
         }

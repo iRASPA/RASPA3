@@ -67,7 +67,7 @@
         for (int axis = 0; axis < 3; ++axis) {
             // (aCoord - floor(aCoord) can round up to exactly 1: the start is then the grid dimension)
             const int first = axes[axis]->startingGridPoint();
-            start[axis] = first >= dimensions[axis] ? first - dimensions[axis] : first;
+            start[axis] = ((first % dimensions[axis]) + dimensions[axis]) % dimensions[axis];
             std::copy_n((*axes[axis])[0], splineOrder_, weights + axis * splineOrder_);
         }
     }

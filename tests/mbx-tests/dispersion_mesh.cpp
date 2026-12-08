@@ -52,6 +52,13 @@ struct OneThread
 #endif
 };
 
+/// A test starts without the bases of the tests before it. The thread keeps a base per cell, and what a base costs
+/// afterwards depends on the configuration it was made at: the counts of a test were those of its place in the file.
+struct NewBases
+{
+  NewBases() { raspa_mbx_mc_dispersion_forget(); }
+};
+
 struct Settings
 {
   std::string species{"co2"};
@@ -192,11 +199,13 @@ void walk(const Settings& settings, std::size_t numberOfMolecules, std::size_t s
 
 TEST(MBXDispersionMesh, moves_and_population_changes_of_carbon_dioxide_agree_with_mbx)
 {
+  const NewBases newBases;
   walk(Settings{}, 24, 120, 11);
 }
 
 TEST(MBXDispersionMesh, moves_and_population_changes_of_water_agree_with_mbx)
 {
+  const NewBases newBases;
   Settings settings;
   settings.species = "h2o";
   settings.alpha = 0.6;
@@ -206,6 +215,7 @@ TEST(MBXDispersionMesh, moves_and_population_changes_of_water_agree_with_mbx)
 
 TEST(MBXDispersionMesh, a_mesh_that_is_given_and_splines_of_another_order_agree_with_mbx)
 {
+  const NewBases newBases;
   Settings settings;
   settings.grid = {40, 36, 44};
   settings.splineOrder = 5;
@@ -215,6 +225,7 @@ TEST(MBXDispersionMesh, a_mesh_that_is_given_and_splines_of_another_order_agree_
 // The base is renewed when the moves that stayed have added up: every energy before and after it is that of MBX.
 TEST(MBXDispersionMesh, many_accepted_moves_renew_the_base)
 {
+  const NewBases newBases;
   Settings settings;
   // (a small mesh: little work pays for a new base)
   settings.grid = {16, 16, 16};
@@ -239,6 +250,7 @@ TEST(MBXDispersionMesh, many_accepted_moves_renew_the_base)
 // single moves after them come from the moved sites again.
 TEST(MBXDispersionMesh, configurations_without_common_sites_use_the_whole_mesh)
 {
+  const NewBases newBases;
   Settings settings;
   settings.grid = {16, 16, 16};
   settings.cell = {14.0, 0.0, 0.0, 0.0, 14.0, 0.0, 0.0, 0.0, 14.0};
@@ -263,10 +275,41 @@ TEST(MBXDispersionMesh, configurations_without_common_sites_use_the_whole_mesh)
   EXPECT_GT(counts().incremental - between.incremental, 300uz);
 }
 
+// Moves of every molecule for a long time (hybrid Monte Carlo), and moves of one molecule that all stay after them.
+// The whole mesh was used for a growing number of energies in the first part; the second part gets a base that is
+// made after such a number of energies, one move away from the next configuration. (A base from before them was
+// as many accepted moves away, shared no site, and the moved sites were never used again.)
+TEST(MBXDispersionMesh, accepted_moves_after_moves_of_every_molecule_use_the_moved_sites_again)
+{
+  const NewBases newBases;
+  Settings settings;
+  settings.grid = {16, 16, 16};
+  settings.cell = {14.0, 0.0, 0.0, 0.0, 14.0, 0.0, 0.0, 0.0, 14.0};
+  std::mt19937_64 random(21);
+  std::vector<Molecule> molecules(20);
+  for (std::size_t step = 0; step < 700; ++step)
+  {
+    for (Molecule& sites : molecules) sites = randomMolecule(settings, random);
+    if (step % 100 == 0) expectEqual(settings, molecules);
+    else energies(settings, molecules, false);
+  }
+  const Counts before = counts();
+  for (std::size_t step = 0; step < 700; ++step)
+  {
+    molecules[step % molecules.size()] = randomMolecule(settings, random);
+    if (step % 100 == 99) expectEqual(settings, molecules);
+    else energies(settings, molecules, false);
+  }
+  const Counts after = counts();
+  // (at most 255 energies on the whole mesh before the base is made)
+  EXPECT_GT(after.incremental - before.incremental, 400uz);
+}
+
 // Trials that are all rejected (insertions in a dense fluid) leave no work for a new base to save: the base stays,
 // and the sites of the trials are let go when they have added up. The energies before and after are those of MBX.
 TEST(MBXDispersionMesh, rejected_trials_keep_the_base_and_not_their_sites)
 {
+  const NewBases newBases;
   Settings settings;
   settings.grid = {16, 16, 16};
   settings.cell = {14.0, 0.0, 0.0, 0.0, 14.0, 0.0, 0.0, 0.0, 14.0};
@@ -293,6 +336,7 @@ TEST(MBXDispersionMesh, rejected_trials_keep_the_base_and_not_their_sites)
 // A cell that changes and comes back (a volume move that is rejected) finds its mesh and base again.
 TEST(MBXDispersionMesh, two_cells_in_turn_keep_their_bases)
 {
+  const NewBases newBases;
   Settings first, second;
   second.cell = {22.0, 0.0, 0.0, -3.2, 20.1, 0.0, 1.8, 2.3, 23.4};
   std::mt19937_64 random(16);
@@ -315,6 +359,7 @@ TEST(MBXDispersionMesh, two_cells_in_turn_keep_their_bases)
 // Insertions that are all rejected, and nothing else: more of them than the sites that are kept.
 TEST(MBXDispersionMesh, repeated_rejected_insertions_agree_with_mbx)
 {
+  const NewBases newBases;
   Settings settings;
   settings.grid = {16, 16, 16};
   settings.cell = {14.0, 0.0, 0.0, 0.0, 14.0, 0.0, 0.0, 0.0, 14.0};
@@ -343,6 +388,7 @@ TEST(MBXDispersionMesh, repeated_rejected_insertions_agree_with_mbx)
 // file repeats the run that wrote it with this.
 TEST(MBXDispersionMesh, forgetting_the_bases_gives_the_energies_of_a_new_process)
 {
+  const NewBases newBases;
   const OneThread oneThread;
   const Settings settings;
   std::mt19937_64 random(19);
@@ -381,6 +427,7 @@ TEST(MBXDispersionMesh, forgetting_the_bases_gives_the_energies_of_a_new_process
 // The last molecule leaves and a first one comes: the configurations with no site at all.
 TEST(MBXDispersionMesh, an_empty_configuration_has_no_energy)
 {
+  const NewBases newBases;
   const Settings settings;
   std::mt19937_64 random(20);
   const std::vector<Molecule> one{randomMolecule(settings, random)};

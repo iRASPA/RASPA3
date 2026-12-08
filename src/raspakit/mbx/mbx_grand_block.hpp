@@ -293,8 +293,13 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
             "MBX energy mismatch at the proposed configuration (full minus guest Ewald reference minus gap): {}",
             gapError));
       // Both host-guest values come from the framework field cache, thus they agree to round-off (kcal/mol).
+      // With MBX_GPU_FRAMEWORK_FIELD the device samples that field for MBX, and a device in single precision
+      // (Metal, OpenCL without doubles) has it to some 1e-5 of the energy: the two then agree to its rounding.
+      // The acceptance does not use this difference: the gap has the term of MBX in both of its energies.
+      const double hostTolerance = s.mbx.statistics.gpuFrameworkCalls > 0 ? 1e-4 : 1e-8;
       const double hostError = gap.hostGuestMBX - gap.hostGuestReference;
-      if (!isFiniteDouble(hostError) || std::abs(hostError) > 1e-8 * std::max(1.0, std::abs(gap.hostGuestMBX)))
+      if (!isFiniteDouble(hostError) ||
+          std::abs(hostError) > hostTolerance * std::max(1.0, std::abs(gap.hostGuestMBX)))
         throw std::runtime_error(std::format(
             "MBX host-guest permanent energy mismatch at the proposed configuration (MBX minus field cache): {} "
             "kcal/mol",

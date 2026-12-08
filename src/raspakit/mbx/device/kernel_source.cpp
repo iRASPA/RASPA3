@@ -46,10 +46,14 @@ KERNEL void mbxFftStage(GLOBAL const REAL* RESTRICT inMesh, GLOBAL REAL* RESTRIC
   const uint rootStep = N / r;
   REAL sumRe = RL(0.0);
   REAL sumIm = RL(0.0);
+  uint jk = 0u;
   for (uint k = 0; k < r; ++k)
   {
     const uint from = base + axisStride * (q + s * (p + k * m));
-    const uint e = rootStep * ((j * k) % r);
+    // (j k mod r by addition: the product is past 32 bits for a radix above 65535)
+    const uint e = rootStep * jk;
+    jk += j;
+    if (jk >= r) jk -= r;
     const REAL wr = twiddle[2 * e];
     const REAL wi = direction * twiddle[2 * e + 1];
     const REAL ar = inMesh[2 * from];
@@ -85,10 +89,14 @@ KERNEL void mbxFftNarrow(GLOBAL const REAL* RESTRICT inMesh, GLOBAL REAL* RESTRI
   const uint rootStep = N / r;
   REAL sumRe = RL(0.0);
   REAL sumIm = RL(0.0);
+  uint jk = 0u;
   for (uint k = 0; k < r; ++k)
   {
     const uint from = base + q + s * (p + k * m);
-    const uint e = rootStep * ((j * k) % r);
+    // (j k mod r by addition: the product is past 32 bits for a radix above 65535)
+    const uint e = rootStep * jk;
+    jk += j;
+    if (jk >= r) jk -= r;
     const REAL wr = twiddle[2 * e];
     const REAL wi = direction * twiddle[2 * e + 1];
     const REAL ar = inMesh[2 * from];
@@ -120,10 +128,14 @@ KERNEL void mbxFftWiden(GLOBAL const REAL* RESTRICT inMesh, GLOBAL REAL* RESTRIC
   const uint rootStep = N / r;
   REAL sumRe = RL(0.0);
   REAL sumIm = RL(0.0);
+  uint jk = 0u;
   for (uint k = 0; k < r; ++k)
   {
     const uint column = q + s * (p + k * m);
-    const uint e = rootStep * ((j * k) % r);
+    // (j k mod r by addition: the product is past 32 bits for a radix above 65535)
+    const uint e = rootStep * jk;
+    jk += j;
+    if (jk >= r) jk -= r;
     const REAL wr = twiddle[2 * e];
     const REAL wi = direction * twiddle[2 * e + 1];
     REAL ar;
