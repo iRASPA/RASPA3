@@ -164,7 +164,9 @@ public:
                 real_count=g.n[0]*g.n[1]*g.n[2];
                 freq_count=(g.n[0]/2+1)*g.n[1]*g.n[2];
                 fft_ok(cufftPlan3d(&forward,g.n[2],g.n[1],g.n[0],CUFFT_D2Z),"CO2 PME forward plan");
+                hasForward=true;
                 fft_ok(cufftPlan3d(&backward,g.n[2],g.n[1],g.n[0],CUFFT_Z2D),"CO2 PME inverse plan");
+                hasBackward=true;
                 cuda_ok(cudaMalloc(&real,real_count*sizeof(double)),"CO2 PME grid");
                 cuda_ok(cudaMalloc(&freq,freq_count*sizeof(cufftDoubleComplex)),"CO2 PME complex grid");
                 cuda_ok(cudaMalloc(&influence,freq_count*sizeof(double)),"CO2 PME influence");
@@ -196,9 +198,11 @@ public:
     }
 private:
     void releaseGrid() {
-        if(forward) cufftDestroy(forward);
-        if(backward) cufftDestroy(backward);
+        // (0 is a handle of cuFFT like any other, the first of a process: whether a plan was made is kept apart)
+        if(hasForward) cufftDestroy(forward);
+        if(hasBackward) cufftDestroy(backward);
         forward=backward=0;
+        hasForward=hasBackward=false;
         if(real) cudaFree(real);
         if(freq) cudaFree(freq);
         if(influence) cudaFree(influence);
@@ -214,6 +218,7 @@ private:
     int sites=0,real_count=0,freq_count=0;
     double kappa=0, lattice[9]{};
     cufftHandle forward=0,backward=0;
+    bool hasForward=false,hasBackward=false;
     Axis* axes=nullptr;
     double* real=nullptr; double* influence=nullptr;
     cufftDoubleComplex* freq=nullptr;

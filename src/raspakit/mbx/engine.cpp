@@ -83,10 +83,7 @@ struct MBXEngine::DeviceField
 
 extern "C" void raspa_mbx_fftw_cleanup(void) {}
 
-#if defined(MBX_HAS_RASPA_MC_DISPERSION) && defined(RASPA_MBX_DIPOLE_SCALE)
-// (gpu-pme/dispersion/mc_dispersion.inc)
-extern "C" void raspa_mbx_mc_dispersion_forget();
-#endif
+
 
 namespace
 {
@@ -840,7 +837,9 @@ double MBXEngine::guestEwaldTrial(const Configuration& retained, const Configura
     const double guest = sum.trial(xyz, removed, trialSites);
     const double oldHost =
         removed ? guestHostEnergy(*this, std::span<const double>(xyz).subspan(*removed * width, width)) : 0.0;
-    state.pendingHost = state.currentHost - oldHost + guestHostEnergy(*this, trialSites);
+    // (no molecule is left: the energy with the host is zero, and not what is left of the sums)
+    state.pendingHost =
+        next.xyz.empty() ? 0.0 : state.currentHost - oldHost + guestHostEnergy(*this, trialSites);
     state.pending = next.xyz;
     ++statistics.guestEwaldTrials;
     return guest + state.pendingHost;
@@ -1004,8 +1003,8 @@ double MBXEngine::bareHostEnergy(const std::string& settings, const Host& host)
 void MBXEngine::forgetEnergies()
 {
   for (std::vector<Memo>& remembered : memo) remembered.clear();
-#if defined(MBX_HAS_RASPA_MC_DISPERSION) && defined(RASPA_MBX_DIPOLE_SCALE)
-  // (of the MBX sources that RASPA prepared for this build: an installation may be of an earlier preparation)
+#ifdef MBX_HAS_RASPA_MC_DISPERSION_FORGET
+  // (gpu-pme/dispersion/mc_dispersion.inc; an installation of an earlier preparation does not have it)
   raspa_mbx_mc_dispersion_forget();
 #endif
 }

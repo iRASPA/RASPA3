@@ -83,9 +83,8 @@ inline bool supportedCell(const std::vector<double>& box, const std::vector<doub
         const double norm = std::sqrt(u*u + v*v + w*w);
         if (!(norm > 0 && 2*cutoff*norm < 1)) return false;
     }
-    if (water)
-        for (int i : {3, 6, 7})
-            if (!(std::abs(box[i]) <= 1.e-10)) return false;
+    for (int i : {3, 6, 7})
+        if (!std::isfinite(box[i]) || (water && !(std::abs(box[i]) <= 1.e-10))) return false;
     return true;
 }
 
@@ -96,10 +95,11 @@ public:
         if (abc.size() != 6 || order != 6 || (!requested.empty() && requested.size() != 3)) return false;
         int dimensions[3];
         for (int i = 0; i < 3; ++i) {
-            const double estimate = abc[i]*density;
+            if (!requested.empty() && requested[i] < order) return false;
+            // (a mesh that is given is the mesh: the density is then not asked for one)
+            const double estimate = requested.empty() ? abc[i]*density : requested[i];
             if (!(estimate >= 1 && estimate < INT_MAX)) return false;
             dimensions[i] = static_cast<int>(estimate);
-            if (!requested.empty() && requested[i] < order) return false;
         }
         // The two device FFT grids and the native influence interpolation use integer indices.
         const int* input = requested.empty() ? dimensions : requested.data();

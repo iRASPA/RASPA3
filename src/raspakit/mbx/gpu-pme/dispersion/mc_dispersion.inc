@@ -47,13 +47,15 @@ struct Counters {
     unsigned long long energy_only = 0, legacy = 0, builds = 0, hits = 0, incremental = 0, rebases = 0, whole = 0;
     double difference = 0.0;
     ~Counters() {
-        if (statistics_enabled() || (incremental_mode() == 2 && energy_only))
+        // (the comparison of the check is reported without MBX_DISPERSION_STATS as well)
+        const bool checked = incremental_mode() == 2 && (incremental || rebases || whole);
+        if (statistics_enabled() || checked)
             std::fprintf(stderr,
                          "MBX_DISPERSION_STATS energy_only=%llu legacy=%llu plan_builds=%llu plan_hits=%llu "
                          "incremental=%llu rebases=%llu whole_mesh=%llu",
                          energy_only, legacy, builds, hits, incremental, rebases, whole);
-        if (incremental_mode() == 2 && energy_only) std::fprintf(stderr, " max_difference=%.3e", difference);
-        if (statistics_enabled() || (incremental_mode() == 2 && energy_only)) std::fprintf(stderr, "\n");
+        if (checked) std::fprintf(stderr, " max_difference=%.3e", difference);
+        if (statistics_enabled() || checked) std::fprintf(stderr, "\n");
     }
 };
 thread_local Counters counts;
@@ -123,6 +125,7 @@ struct MeshDelta {
         double potential;  // of the base, at this site
         unsigned long long call = 0;  // the difference that has this site, and its place in it
         size_t place = 0;
+        bool stays = false;  // it was in the difference before this one as well
     };
     struct Rows {
         int count = 0, used = 0;
@@ -152,6 +155,8 @@ struct MeshDelta {
     std::vector<std::pair<int, double>> delta;  // (site, signed parameter)
     std::vector<size_t> changed;
     static constexpr size_t aligned_rows = 32;
+    // (more than a difference has before its cost is that of a new base on any mesh of use)
+    static constexpr size_t kept_sites = 8192;
     std::vector<int> index[3];
     std::vector<double> correlation[3];
 
@@ -167,13 +172,17 @@ struct MeshDelta {
     int site(Solver& solver, const double* xyz, double parameter) {
         const auto found = identifiers.find(key(xyz, parameter));
         if (found != identifiers.end()) return found->second;
+        // (nothing is kept of a site whose splines or name could not be made)
         const int identifier = static_cast<int>(sites.size());
-        sites.emplace_back();
-        weights.resize(weights.size() + 3 * size_t(order));
-        double* w = weights.data() + size_t(identifier) * 3 * order;
-        solver.raspaSiteSplines(xyz, sites.back().start.data(), w);
-        sites.back().potential = interpolate(sites.back().start.data(), w);
+        Site fresh;
+        double w[3 * 16];
+        solver.raspaSiteSplines(xyz, fresh.start.data(), w);
+        fresh.potential = interpolate(fresh.start.data(), w);
+        weights.reserve(weights.size() + 3 * size_t(order));
+        sites.reserve(sites.size() + 1);
         identifiers.emplace(key(xyz, parameter), identifier);
+        weights.insert(weights.end(), w, w + 3 * size_t(order));
+        sites.push_back(fresh);
         return identifier;
     }
 
@@ -235,15 +244,51 @@ struct MeshDelta {
         return result;
     }
 
+    // A trial that is rejected leaves its sites behind, and a base that is not renewed (trials that are all
+    // rejected add no work for it to save) would keep them for the length of the run. The sites of the last
+    // difference are the ones in use: they stay, with their pairs.
+    void forget_unused_sites() {
+        std::vector<Site> used_sites;
+        std::vector<double> used_weights;
+        std::vector<int> name(sites.size(), -1);
+        for (const auto& entry : delta) {
+            const size_t old = size_t(entry.first);
+            if (name[old] >= 0) continue;
+            name[old] = int(used_sites.size());
+            used_sites.push_back(sites[old]);
+            used_weights.insert(used_weights.end(), weights.begin() + std::ptrdiff_t(old * 3 * size_t(order)),
+                                weights.begin() + std::ptrdiff_t((old + 1) * 3 * size_t(order)));
+        }
+        std::unordered_map<Key, int, Hash> used_identifiers;
+        for (const auto& entry : identifiers)
+            if (name[size_t(entry.second)] >= 0) used_identifiers.emplace(entry.first, name[size_t(entry.second)]);
+        std::unordered_map<std::uint64_t, double> used_pairs;
+        for (const auto& entry : pairs) {
+            const int low = name[size_t(entry.first >> 32)], high = name[size_t(entry.first & 0xffffffffu)];
+            if (low < 0 || high < 0) continue;
+            used_pairs.emplace((std::uint64_t(std::uint32_t(std::min(low, high))) << 32) |
+                                   std::uint32_t(std::max(low, high)), entry.second);
+        }
+        sites = std::move(used_sites);
+        weights = std::move(used_weights);
+        identifiers = std::move(used_identifiers);
+        pairs = std::move(used_pairs);
+        delta.clear();
+    }
+
     double renew(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
         const size_t count = parameters.nRows();
+        // (a failure below leaves no base, and not the parts of two)
+        valid = false;
         const std::array<int, 4> shape = solver.raspaMeshShape();
         std::copy_n(shape.begin(), 3, dimensions);
         order = shape[3];
         base_energy = solver.raspaMeshPotential(parameters, coordinates, potential);
         solver.raspaInfluenceFunctionIsCurrent();
         if (kernel.empty()) {
-            solver.raspaMeshKernel(kernel);
+            std::vector<double> made;
+            solver.raspaMeshKernel(made);
+            kernel = std::move(made);
             zero = solver.raspaZeroTerm();
             for (int axis = 0; axis < 3; ++axis) {
                 index[axis].resize(size_t(2 * order - 1));
@@ -289,6 +334,7 @@ struct MeshDelta {
         const size_t count = parameters.nRows(), base_count = base_parameters.size();
         const double* xyz = coordinates[0];
         const double* c6 = parameters[0];
+        if (sites.size() > kept_sites) forget_unused_sites();
         delta.clear();
         ++call;
         const size_t known = sites.size();
@@ -301,6 +347,7 @@ struct MeshDelta {
                 delta[entry.place].second += sign * parameter;
                 return true;
             }
+            entry.stays = entry.call + 1 == call;
             entry.call = call;
             entry.place = delta.size();
             delta.emplace_back(int(&entry - sites.data()), sign * parameter);
@@ -354,10 +401,15 @@ struct MeshDelta {
         }
         delta.erase(std::remove_if(delta.begin(), delta.end(), [](const auto& entry) { return entry.second == 0.0; }),
                     delta.end());
-        // the pairs of the new sites with the sites that were there: the work that a new base saves
-        const size_t fresh = size_t(std::count_if(delta.begin(), delta.end(),
-                                                  [&](const auto& entry) { return size_t(entry.first) >= known; }));
-        work = double(fresh) * double(delta.size() - fresh) * pair_cost();
+        // The work that a new base saves: the pairs of the new sites with the sites of the moves that stayed, which
+        // are in one difference after the other. (The sites that a trial takes away from the base and the ones it
+        // puts there are with it for that trial alone: their pairs are the cost of the trial with any base.)
+        size_t fresh = 0, staying = 0;
+        for (const auto& entry : delta) {
+            if (size_t(entry.first) >= known) ++fresh;
+            else if (sites[size_t(entry.first)].stays) ++staying;
+        }
+        work = double(fresh) * double(staying) * pair_cost();
         return true;
     }
 
@@ -402,7 +454,9 @@ struct MeshDelta {
         ++counts.incremental;
         if (incremental_mode() == 2) {
             const double reference = solver.computeERec(0, parameters, coordinates);
-            counts.difference = std::max(counts.difference, std::abs(result - reference));
+            // (a difference that is not a number is kept: it is not smaller than any other)
+            const double difference = std::abs(result - reference);
+            if (!(difference <= counts.difference)) counts.difference = difference;
         }
         return result;
     }

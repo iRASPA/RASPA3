@@ -94,7 +94,7 @@ struct Energies
 };
 
 // The energy that the Monte Carlo moves get, and the one of MBX itself with a mesh of its own.
-Energies energies(const Settings& settings, const std::vector<Molecule>& molecules)
+Energies energies(const Settings& settings, const std::vector<Molecule>& molecules, bool withWhole = true)
 {
   bblock::System system;
   int tag = 1;
@@ -116,7 +116,7 @@ Energies energies(const Settings& settings, const std::vector<Molecule>& molecul
   system.SetUpFromJson(parameters.dump());
   system.SetPBC(settings.cell);
   const double moved = raspa_mbx_mc_dispersion(&system);
-  return {moved, system.Dispersion(false)};
+  return {moved, withWhole ? system.Dispersion(false) : moved};
 }
 
 void expectEqual(const Settings& settings, const std::vector<Molecule>& molecules)
@@ -243,6 +243,33 @@ TEST(MBXDispersionMesh, configurations_without_common_sites_use_the_whole_mesh)
     else energies(settings, trial);
   }
   EXPECT_GT(counts().incremental - between.incremental, 300uz);
+}
+
+// Trials that are all rejected (insertions in a dense fluid) leave no work for a new base to save: the base stays,
+// and the sites of the trials are let go when they have added up. The energies before and after are those of MBX.
+TEST(MBXDispersionMesh, rejected_trials_keep_the_base_and_not_their_sites)
+{
+  Settings settings;
+  settings.grid = {16, 16, 16};
+  settings.cell = {14.0, 0.0, 0.0, 0.0, 14.0, 0.0, 0.0, 0.0, 14.0};
+  std::mt19937_64 random(17);
+  std::vector<Molecule> molecules;
+  for (std::size_t i = 0; i < 20; ++i) molecules.push_back(randomMolecule(settings, random));
+  expectEqual(settings, molecules);
+  const Counts before = counts();
+  // (three sites for an insertion, six for a move: more than the 8192 sites that are kept)
+  for (std::size_t step = 0; step < 2400; ++step)
+  {
+    std::vector<Molecule> trial = molecules;
+    if (step % 2) trial.push_back(randomMolecule(settings, random));
+    else trial[step % trial.size()] = randomMolecule(settings, random);
+    if (step % 300 == 299) expectEqual(settings, trial);
+    else energies(settings, trial, false);
+  }
+  const Counts after = counts();
+  EXPECT_EQ(after.incremental - before.incremental, 2400uz);
+  EXPECT_EQ(after.renewals, before.renewals);
+  EXPECT_EQ(after.whole, before.whole);
 }
 
 // A cell that changes and comes back (a volume move that is rejected) finds its mesh and base again.

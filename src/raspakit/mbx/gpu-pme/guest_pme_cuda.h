@@ -27,7 +27,8 @@ inline bool fullSetupReuse() {
 // them, their addresses are null and MBX uses its CPU path. Thus a CPU-only use of the patched MBX does not
 // need the companion or the CUDA runtime. The companion defines MBX_GPU_PME_COMPANION before it includes
 // this file, so that its definitions are strong.
-#if !defined(MBX_GPU_PME_COMPANION) && (defined(__GNUC__) || defined(__clang__))
+// (not for COFF: clang-cl defines __clang__, and a weak declaration there is not a weak import)
+#if !defined(MBX_GPU_PME_COMPANION) && (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
 #define MBX_GPU_PME_IMPORT __attribute__((weak))
 #else
 #define MBX_GPU_PME_IMPORT

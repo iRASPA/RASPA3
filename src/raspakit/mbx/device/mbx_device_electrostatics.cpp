@@ -298,8 +298,9 @@ struct Workspace
   void launch(std::string_view name, std::span<const DeviceArg> arguments, std::size_t items)
   {
     const DeviceKernel k = kernel(name);
-    // (a context that can not tell the limit of a kernel answers 0)
-    const std::size_t group = std::max<std::size_t>(std::min(groupSize, context->maxGroupSize(k)), 1);
+    // (a context that can not tell the limit of a kernel answers 0: the size that was asked for is used then)
+    const std::size_t limit = context->maxGroupSize(k);
+    const std::size_t group = std::max<std::size_t>(limit ? std::min(groupSize, limit) : groupSize, 1);
     context->launch(k, arguments, (std::max<std::size_t>(items, 1) + group - 1) / group, group);
   }
 
@@ -486,6 +487,25 @@ Workspace& workspace()
 {
   if (!workspaceOfThread) workspaceOfThread = std::make_unique<Workspace>(resolveBackend());
   return *workspaceOfThread;
+}
+
+void releaseFramework(Workspace& ws)
+{
+  ws.framework = 0;
+  ws.frameworkMesh = {};
+  ws.frameworkPosition = {};
+  ws.frameworkCharge = {};
+}
+
+// The mesh and the charges of a framework on the device of this thread.
+void uploadFramework(Workspace& ws, const mbx_gpu_framework_field& framework)
+{
+  if (ws.framework == framework.id) return;
+  ws.framework = 0;
+  ws.uploadReals(ws.frameworkMesh, framework.mesh);
+  ws.uploadReals(ws.frameworkPosition, framework.positions);
+  ws.uploadReals(ws.frameworkCharge, framework.charges);
+  ws.framework = framework.id;
 }
 
 std::array<std::uint32_t, 3> meshDimensions(int a, int b, int c, int order)
@@ -677,7 +697,7 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
       throw std::invalid_argument(std::format("invalid {} electrostatic parameters", model.name));
   }
   // (the pairs of a molecule are taken from the cut-off sphere of the others: it has to hold a molecule)
-  if (numberOfMolecules <= 0 || !(alpha > 0) || !(cutoff > 3.0) || !(acc > 0) || !(tolerance > 0) || maxiter <= 0 ||
+  if (numberOfMolecules <= 0 || !(alpha > 0) || !(cutoff > 3.0) || !(acc > 0) || !(gamma34 > 0) || !(tolerance > 0) || maxiter <= 0 ||
       order != splineOrder)
     throw std::invalid_argument(std::format("invalid {} electrostatic parameters", model.name));
   const std::size_t n = static_cast<std::size_t>(numberOfMolecules) * model.sitesPerMolecule;
@@ -824,14 +844,7 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   if (model.framework)
   {
     const mbx_gpu_framework_field& framework = *model.framework;
-    if (ws.framework != framework.id)
-    {
-      ws.framework = 0;
-      ws.uploadReals(ws.frameworkMesh, framework.mesh);
-      ws.uploadReals(ws.frameworkPosition, framework.positions);
-      ws.uploadReals(ws.frameworkCharge, framework.charges);
-      ws.framework = framework.id;
-    }
+    uploadFramework(ws, framework);
     ws.reserveReals(ws.hostPhi, n);
     ws.reserveReals(ws.hostField, dims);
     // the splines of the sites on the mesh of the framework: those of the molecules, where the two meshes agree
@@ -1202,6 +1215,17 @@ extern "C"
     framework->mesh.assign(grid, grid + points);
     framework->positions.assign(hostXyz, hostXyz + 3 * nhost);
     framework->charges.assign(hostCharge, hostCharge + nhost);
+    // A framework that the device of this thread can not hold is not made (framework_field_cuda.h): the caller
+    // then samples it on the CPU. Found at the first evaluation, it would end the run.
+    try
+    {
+      uploadFramework(workspace(), *framework);
+    }
+    catch (const std::exception&)
+    {
+      if (workspaceOfThread) releaseFramework(*workspaceOfThread);
+      return nullptr;
+    }
     return framework.release();
   }
 
@@ -1209,7 +1233,9 @@ extern "C"
   {
     if (!framework) return;
     if (activeFramework == framework) activeFramework = nullptr;
-    // (an identifier is not given twice: what a thread still has of this framework on its device is not used again)
+    // (an identifier is not given twice: what another thread still has of this framework on its device is not used
+    // again, and goes with its workspace)
+    if (workspaceOfThread && workspaceOfThread->framework == framework->id) releaseFramework(*workspaceOfThread);
     delete framework;
   }
 

@@ -475,6 +475,12 @@ class Sum
     pendingParts_.real = currentParts_.real + coulomb * (realAdded - realRemoved);
     pendingParts_.constant = currentParts_.constant + constantChange;
     pendingMolecules_ = molecules - (removed ? 1 : 0) + (addedSites ? 1 : 0);
+    if (pendingMolecules_ == 0)
+    {
+      // the empty cell: zero, and not what rounding left of the last molecule
+      pendingParts_ = Parts{};
+      std::fill(pending_.begin(), pending_.end(), std::complex<double>{});
+    }
     hasTrial_ = true;
     return total(pendingParts_);
   }

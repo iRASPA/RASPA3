@@ -37,12 +37,18 @@ _ENERGY_ONLY = '        return !value || std::strcmp(value, "0") != 0;\n'
 _PREVIOUS_ENERGY_ONLY = '        return value && std::strcmp(value, "1") == 0;\n'
 
 
+_PLANNER = ("    // (never destroyed: a thread that ends after the statics of the process still destroys its plans)\n"
+            "    static std::mutex& planner = *new std::mutex;\n")
+_PREVIOUS_PLANNER = "    static std::mutex planner;\n"
+
+
 def undo_previous_cleanup(text):
     """Accept the earlier overlays: live plans protected, and planning locked, only for energy-only dispersion,
     which was used only on request."""
     return (text.replace(_PREVIOUS_CLEANUP + _CLEANUP_CALL, _CLEANUP_CALL, 1)
                 .replace(_PREVIOUS_PLANNER_LOCK, _PLANNER_LOCK, 1)
-                .replace(_PREVIOUS_ENERGY_ONLY, _ENERGY_ONLY, 1))
+                .replace(_PREVIOUS_ENERGY_ONLY, _ENERGY_ONLY, 1)
+                .replace(_PREVIOUS_PLANNER, _PLANNER, 1))
 
 
 HELPME_EDITS = [
@@ -56,7 +62,8 @@ HELPME_EDITS = [
 }
 
 inline std::unique_lock<std::mutex> raspaFFTWPlannerLock() {
-    static std::mutex planner;
+    // (never destroyed: a thread that ends after the statics of the process still destroys its plans)
+    static std::mutex& planner = *new std::mutex;
     std::unique_lock<std::mutex> lock(planner);
     return lock;
 }
@@ -70,11 +77,15 @@ inline std::unique_lock<std::mutex> raspaFFTWPlannerLock() {
     ("    /*!\n     * \\brief Runs a PME reciprocal space calculation, computing energies.\n",
      '#include "raspa_mesh_delta.inc"\n\n'),
 ]
+# (helpme.h is installed, and includes raspa_mesh_delta.inc: an installation needs it next to it)
 MAKEFILE_EDITS = [
-    ("# Buckingham sources and headers", "disp_headers += potential/dispersion/mc_dispersion.inc\n\n")
+    ("# Buckingham sources and headers", "disp_headers += potential/dispersion/mc_dispersion.inc\n\n"),
+    ("# Buckingham sources and headers", "elec_headers += potential/electrostatics/raspa_mesh_delta.inc\n\n"),
 ]
 SYSTEM_EDITS = [
-    ("#include <vector>", '#define MBX_HAS_RASPA_MC_DISPERSION 1\nextern "C" double raspa_mbx_mc_dispersion(void* system);\n\n')
+    ("#include <vector>", '#define MBX_HAS_RASPA_MC_DISPERSION 1\nextern "C" double raspa_mbx_mc_dispersion(void* system);\n\n'),
+    # (its own name: an installation of an earlier preparation has the energy and not this)
+    ("#include <vector>", '#define MBX_HAS_RASPA_MC_DISPERSION_FORGET 1\nextern "C" void raspa_mbx_mc_dispersion_forget();\n\n'),
 ]
 
 def contents(path):
