@@ -550,10 +550,25 @@ KERNEL void mbxRealPermanent(GLOBAL const REAL* RESTRICT position, GLOBAL const 
       const REAL alpha3 = alpha * alpha * alpha;
       const REAL v = (intra != 0u ? -erf(arg) : erfcArg) * ri1;
       const REAL damp = (intra != 0u || damped == 0u) ? RL(0.0) : exp(-acc * arg4);
-      const REAL basis = v - damp * ri1;
+      REAL basis = v - damp * ri1;
+      REAL radialField = (basis + h) * ri2;
+      if (intra != 0u)
+      {
+        radialField = -alpha3 * mbxEwaldFirst(arg);
+      }
+      else if (damped != 0u && arg < RL(1.0))
+      {
+        // Two damped sites that are close: erfc(a) - exp(-u) is 1 - 1 there, over r and r^3, while the potential
+        // stays bounded and the field goes to zero. With (1 - exp(-u)) / u and the Ewald part without its
+        // singularity nothing cancels. (Not further out: there these two are 1/r^3 each and the sum exp(-a^2).)
+        const REAL scaleCharges = acc * inverseWidth2 * inverseWidth2;
+        const REAL decayCharges = mbxDecay(acc * arg4);
+        basis = scaleCharges * r2 * dist * decayCharges - erf(arg) * ri1;
+        radialField = scaleCharges * dist * decayCharges - alpha3 * mbxEwaldFirst(arg);
+      }
       REAL s0 = basis;
       if (intra == 0u && damped != 0u) s0 += accRoot * inverseWidth * gamma34 * mbxGammaQ34(acc * arg4, gamma34);
-      const REAL e = charge[j] * (intra != 0u ? -alpha3 * mbxEwaldFirst(arg) : (basis + h) * ri2);
+      const REAL e = charge[j] * radialField;
       sumphi += charge[j] * s0;
       ex += rx * e;
       ey += ry * e;
@@ -567,11 +582,20 @@ KERNEL void mbxRealPermanent(GLOBAL const REAL* RESTRICT position, GLOBAL const 
         const REAL b2 = (RL(3.0) * b1 + RL(2.0) * alpha * alpha * h) * ri2;
         iso = b1;
         radial = b2;
-        if (damped != 0u)
+        if (damped != 0u && arg >= RL(1.0))
         {
-          // iso = b1 - exp(-u) / r^3 and radial = b2 - (3 + 4 u) exp(-u) / r^5 with u = add r^4 / width^4, written
-          // without the 1/r^3 and 1/r^5 that cancel: the damped tensor stays bounded where two sites meet, and a
-          // device in single precision keeps its digits (and does not find infinity minus infinity).
+          // iso = b1 - exp(-u) / r^3 and radial = b2 - (3 + 4 u) exp(-u) / r^5 with u = add r^4 / width^4
+          const REAL u = add * inverseWidth2 * inverseWidth2 * r2 * r2;
+          const REAL decayed = exp(-u) * ri1 * ri2;
+          iso = b1 - decayed;
+          radial = b2 - (RL(3.0) + RL(4.0) * u) * decayed * ri2;
+        }
+        else if (damped != 0u)
+        {
+          // The same for two sites that are close, written without the 1/r^3 and 1/r^5 that cancel: the damped
+          // tensor stays bounded where two sites meet, and a device in single precision keeps its digits (and does
+          // not find infinity minus infinity). (Not further out: there the two terms below are 1/r^3 each and
+          // their difference exp(-a^2), which the form above has without a difference.)
           const REAL scale = add * inverseWidth2 * inverseWidth2;
           const REAL u = scale * r2 * r2;
           const REAL decay = mbxDecay(u);

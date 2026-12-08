@@ -1517,7 +1517,7 @@ void MonteCarlo::output()
     if (system.usesMBX())
     {
       auto& output = outputJsons[system_id]["output"];
-      output["pressureEstimator"] = "molecular virial of the sampled energy (MBX gradients and virial)";
+      output["pressureEstimator"] = system.mbxPressureEstimator();
       std::array<double, 7> terms{};
       // Report the terms of a new MBX calculation, not the stored terms.
       withoutMBXStateReuse(system, [&] { return system.mbxEnergy(0, {}, {}, &terms); });

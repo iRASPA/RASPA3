@@ -227,6 +227,9 @@ export struct System
   /// The direct polarization of the configuration in kcal/mol: the induced energy of dipoles that follow the field
   /// of the permanent charges alone. The induced energy of MBX minus this is the mutual induction.
   [[nodiscard]] double mbxDirectPolarization() const;
+  /// What the reported pressure has of MBX: its gradients and virial, or (the energy without mutual induction of
+  /// an installed MBX, which has no gradients of it) nothing.
+  [[nodiscard]] std::string mbxPressureEstimator() const;
   /// The MBX energy of the molecules at 'moleculeAtoms'; its gradients are added to 'moleculeDynamics' and its
   /// strain derivative to '*strainDerivative'.
   RunningEnergy mbxGradients(std::span<const Atom> moleculeAtoms, std::span<AtomDynamics> moleculeDynamics,

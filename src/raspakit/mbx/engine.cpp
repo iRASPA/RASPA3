@@ -69,6 +69,8 @@ struct MBXEngine::GuestReference
   std::optional<MBXGuestEwald::Sum> sum;
   std::optional<std::vector<double>> current, pending;
   double currentHost{}, pendingHost{};
+  /// Accepted single-molecule changes since the sums were last made from all sites.
+  std::size_t commits{};
 };
 
 struct MBXEngine::DeviceField
@@ -799,18 +801,34 @@ double MBXEngine::guestEwaldTrial(const Configuration& retained, const Configura
       {
         sum.commit();
         state.currentHost = state.pendingHost;
+        ++state.commits;
         ++statistics.guestEwaldCommits;
       }
       else
       {
         sum.rebuild(xyz);
         state.currentHost = guestHostEnergy(*this, xyz);
+        state.commits = 0;
         ++statistics.guestEwaldRebuilds;
       }
       state.pending.reset();
       state.current = retained.xyz;
     }
-    if (!removed && added.empty()) return sum.energy() + state.currentHost;
+    if (!removed && added.empty())
+    {
+      // Every accepted change adds its rounding to the sums, and the block compares them with sums made from all
+      // sites: where the energy of a state is asked for (the start of a block), they are made anew now and then.
+      constexpr std::size_t commitsBetweenRebuilds = 65536;
+      if (state.commits >= commitsBetweenRebuilds)
+      {
+        sum.rebuild(xyz);
+        state.currentHost = guestHostEnergy(*this, xyz);
+        state.commits = 0;
+        state.pending.reset();
+        ++statistics.guestEwaldRebuilds;
+      }
+      return sum.energy() + state.currentHost;
+    }
     state.pending.reset();
     const auto trialSites = electrostaticSites(added, water);
     const std::size_t width = 3 * state.sites.size();

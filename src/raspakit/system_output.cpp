@@ -890,7 +890,7 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
   {
     if (usesMBX())
     {
-      std::print(stream, "Pressure below is the molecular virial of the sampled energy (MBX gradients and virial).\n");
+      std::print(stream, "Pressure estimator: {}.\n", mbxPressureEstimator());
     }
     std::pair<PressureData, PressureData> average_pressure = averagePressure.average();
 
@@ -1326,7 +1326,7 @@ nlohmann::json System::jsonSystemStatus() const
   }
   if (usesMBX())
   {
-    system["pressureEstimator"] = "molecular virial of the sampled energy (MBX gradients and virial)";
+    system["pressureEstimator"] = mbxPressureEstimator();
     system["pressureIsImposedInput"] = true;
     system["mbxSettingsFile"] = mbxSettingsFilePath;
     system["MBXUseGPUPME"] = mbxUseGPUPME;

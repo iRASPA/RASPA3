@@ -111,20 +111,25 @@ System carbonDioxideBox(std::size_t numberOfMolecules, double boxLength)
   return system;
 }
 
-System carbonDioxideInMFI(std::size_t numberOfMolecules)
+System carbonDioxideInMFI(const std::vector<double3>& positions)
 {
   const ForceField forceField = ForceField::makeZeoliteForceField(12.0, true, false, true);
-  std::vector<double3> positions;
-  for (std::size_t i = 0; i < numberOfMolecules; ++i)
-  {
-    positions.append_range(carbonDioxideAt(double3(10.011, 2.97475 + 4.0 * static_cast<double>(i), 0.0), 2 - i % 2));
-  }
   System system(forceField, std::nullopt, false, 300.0, 1e4, 1.0, Framework::makeMFI(forceField, int3(2, 2, 2)),
                 {carbonDioxide(forceField)}, {positions}, {0}, 5);
   configure(system, settings());
   // the full electrostatics of CO2 takes the framework from its potential and field at the sites
   system.mbxCacheFrameworkField = true;
   return system;
+}
+
+System carbonDioxideInMFI(std::size_t numberOfMolecules)
+{
+  std::vector<double3> positions;
+  for (std::size_t i = 0; i < numberOfMolecules; ++i)
+  {
+    positions.append_range(carbonDioxideAt(double3(10.011, 2.97475 + 4.0 * static_cast<double>(i), 0.0), 2 - i % 2));
+  }
+  return carbonDioxideInMFI(positions);
 }
 
 System waterBox(std::size_t numberOfMolecules, double boxLength)
@@ -500,4 +505,30 @@ TEST(mbx_device_electrostatics, framework_field_on_the_device_agrees_with_the_cp
     system.mbx.statistics = {};
   }
   MBXDevice::select(MBXDevice::Backend::Automatic);
+}
+
+// Two molecules in a framework with an oxygen of each close to one of the other: the damped potential and field
+// of such a pair are differences of terms that grow as 1/r and 1/r^3, which a device in single precision has to
+// take without that difference.
+TEST(mbx_device_electrostatics, sites_of_two_molecules_that_are_close_agree_with_the_cpu)
+{
+  const FullElectrostatics full(true);
+  for (const double separation : {0.5, 0.05, 0.002})
+  {
+    std::vector<double3> positions;
+    positions.append_range(carbonDioxideAt(double3(10.011, 2.97475, 0.0), 2));
+    positions.append_range(carbonDioxideAt(double3(10.011 + separation + 1.149, 2.97475, 1.149), 0));
+    positions.append_range(carbonDioxideAt(double3(10.011, 10.97475, 0.0), 1));
+    System system = carbonDioxideInMFI(positions);
+    const Evaluation cpu = evaluate(system, false);
+    for (const MBXDevice::Backend backend : backends())
+    {
+      MBXDevice::select(backend);
+      std::println("    {} at {} A", nameOf(backend), separation);
+      const Evaluation device = evaluate(system, true);
+      EXPECT_EQ(device.meshCalls, 0uz) << nameOf(backend);
+      expectElectrostaticsNear(device, cpu);
+    }
+    MBXDevice::select(MBXDevice::Backend::Automatic);
+  }
 }

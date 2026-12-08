@@ -2045,6 +2045,13 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
   return MBXEngine::retainedEnergy(result) / Units::EnergyToKCalPerMol;
 }
 
+std::string System::mbxPressureEstimator() const
+{
+  return mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction()
+             ? "molecular virial of the sampled energy (MBX gradients and virial)"
+             : "NOT AVAILABLE for MBX without mutual induction: the reported pressure has no contribution of MBX";
+}
+
 double System::mbxDirectPolarization() const
 {
   std::array<double, 7> terms{};
@@ -3502,10 +3509,7 @@ std::string System::writeMBXStatus() const
       mbxMutualInduction ? "full (the induced dipoles polarize each other; solved iteratively)"
                          : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
                            "the permanent charges, without mutual induction. NOT the full MBX potential",
-      mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction()
-          ? "molecular virial of the sampled energy (MBX gradients and virial)."
-                         : "NOT AVAILABLE for MBX without mutual induction: the reported pressure has no "
-                           "contribution of MBX.",
+      mbxPressureEstimator() + ".",
       runningEnergies.mbxEnergy * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString,
       frameworkPermanentInternal * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString);
 }

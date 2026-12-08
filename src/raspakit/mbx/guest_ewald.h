@@ -538,7 +538,14 @@ class Sum
 
   void buildWaveVectors()
   {
-    const double tol = std::sqrt(std::fabs(std::log(precision_ * cutoff_)));
+    // (the rule is for a precision times cutoff below one: above it the logarithm changes sign and the absolute
+    // value gave a wave-vector range without meaning)
+    if (!(precision_ * cutoff_ < 1.0))
+    {
+      throw std::invalid_argument("MBXGuestEwald::Sum: the precision gives no wave-vector cutoff for this alpha and "
+                                  "cutoff");
+    }
+    const double tol = std::sqrt(-std::log(precision_ * cutoff_));
     const double argument = precision_ * cutoff_ * (2.0 * tol * alpha_) * (2.0 * tol * alpha_);
     if (!(argument < 1.0))
     {
