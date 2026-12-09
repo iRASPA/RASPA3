@@ -21,12 +21,12 @@ module;
 #pragma GCC optimize("no-fast-math")
 #endif
 #include "bblock/system.h"
-#include "local_water_clusters.hpp"
 #include "guest_ewald.h"
+#include "local_water_clusters.hpp"
 #include "potential/electrostatics/helpme.h"
 #ifdef BUILD_MBX_GPU_PME
-#include "potential/electrostatics/guest_pme_cuda.h"
 #include "gpu-pme/co2_spline_reuse.h"
+#include "potential/electrostatics/guest_pme_cuda.h"
 #endif
 #ifdef RASPA_MBX_DIPOLE_SCALE
 // (of the MBX sources that mbx/gpu-pme/prepare.py prepared: the factor of the induced dipoles of this thread, and

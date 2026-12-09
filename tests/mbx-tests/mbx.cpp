@@ -672,7 +672,8 @@ TEST(mbx_input, ExecutionOptionsReportExplicitFalseAndRejectGPUWithoutPME)
   workspace.write("simulation.json", input.dump());
   InputReader reader("simulation.json");
   const auto settings = reader.systems.front().jsonMBXMCExecution();
-  for (const char* key : {"MBXLocalWaterClusters", "MBXParallelCO2CBMC", "MBXGPUCBMCTrialEnergies", "MBXGPUCO2SplineReuse"})
+  for (const char* key :
+       {"MBXLocalWaterClusters", "MBXParallelCO2CBMC", "MBXGPUCBMCTrialEnergies", "MBXGPUCO2SplineReuse"})
   {
     EXPECT_EQ(settings.at(key), false);
     EXPECT_EQ(settings.at("MBXMCInputOverrides").at(key), false);

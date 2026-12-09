@@ -1,8 +1,8 @@
 module;
 
 #define MBX_GPU_PME_COMPANION
-#include "potential/electrostatics/guest_pme_cuda.h"
 #include "../gpu-pme/co2_spline_reuse.h"
+#include "potential/electrostatics/guest_pme_cuda.h"
 
 module mbx_device_electrostatics;
 

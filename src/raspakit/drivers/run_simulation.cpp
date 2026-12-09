@@ -124,9 +124,9 @@ void runSimulation(InputReader& inputReader)
                  "guest_ewald_commits={} guest_ewald_trials={} water_cluster_updates={} water_cluster_rebuilds={}",
                  total.exactCalls, total.surrogateCalls, total.exactHits, total.surrogateHits, total.fieldBuilds,
                  total.fieldCalls, total.siteEvaluations, total.siteHits, total.gpuPMECalls, total.gpuFrameworkCalls,
-                 total.gpuFrameworkFallbacks, total.guestEwaldCalls, total.guestEwaldSkipped,
-                 total.guestEwaldRebuilds, total.guestEwaldCommits, total.guestEwaldTrials,
-                 total.waterClusterUpdates, total.waterClusterRebuilds);
+                 total.gpuFrameworkFallbacks, total.guestEwaldCalls, total.guestEwaldSkipped, total.guestEwaldRebuilds,
+                 total.guestEwaldCommits, total.guestEwaldTrials, total.waterClusterUpdates,
+                 total.waterClusterRebuilds);
   };
 
   switch (inputReader.simulationType)

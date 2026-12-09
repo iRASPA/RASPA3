@@ -194,9 +194,9 @@ CBMC::StepTrial guidedFlexibleSeedTrial(RandomNumber &random, const CBMC::Growth
 //  - ring seed: one internal conformation (sampled, or the old one), rigidly rotated for the others;
 //  - flexible seed: a Boltzmann bond length in a uniformly random direction per direction.
 std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::GrowthSettings &settings, double beta,
-                                        const ForceField &forceField, const Component &component, std::vector<Atom> &chainAtoms,
-                                        const CBMC::GrowStep &step, std::size_t numberOfTrialDirections,
-                                        std::optional<std::vector<Atom>> pinnedOld)
+                                        const ForceField &forceField, const Component &component,
+                                        std::vector<Atom> &chainAtoms, const CBMC::GrowStep &step,
+                                        std::size_t numberOfTrialDirections, std::optional<std::vector<Atom>> pinnedOld)
 {
   std::vector<CBMC::StepTrial> trials(numberOfTrialDirections);
   const std::size_t first = pinnedOld.has_value() ? 1 : 0;
@@ -216,7 +216,7 @@ std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::Growth
     for (std::size_t i = first; i < numberOfTrialDirections; ++i)
     {
       const double3x3 rotation = random.randomRotationMatrix();
-      auto& positions = trials[i].positions;
+      auto &positions = trials[i].positions;
       positions = {chainAtoms[a], chainAtoms[b]};
       positions[0].position = anchor + rotation * da;
       positions[1].position = anchor + rotation * db;
@@ -401,7 +401,8 @@ std::vector<CBMC::StepTrial> CBMC::generateGrowTrials(RandomNumber &random, cons
   }
   if (!step.previousBead.has_value())
   {
-    return seedTrials(random, settings, beta, forceField, component, chainAtoms, step, numberOfTrialDirections, std::nullopt);
+    return seedTrials(random, settings, beta, forceField, component, chainAtoms, step, numberOfTrialDirections,
+                      std::nullopt);
   }
   const FlexibleBase base = sampleBase(random, settings, beta, component, chainAtoms, step);
   return spinTrials(random, settings, beta, forceField, simulationBox, chainAtoms, step, base, numberOfTrialDirections,

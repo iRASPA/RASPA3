@@ -4970,8 +4970,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       const bool ordinaryMC = useMBXCalculator && simulationType == SimulationType::MonteCarlo;
       const bool rigidGuest = ordinaryMC && current.components.size() == 1 && current.components.front().rigid;
       const bool bulkWater = rigidGuest && !current.framework && current.components.front().name == "h2o";
-      const bool frameworkCO2 = rigidGuest && current.framework && current.framework->rigid &&
-                                current.components.front().name == "co2";
+      const bool frameworkCO2 =
+          rigidGuest && current.framework && current.framework->rigid && current.components.front().name == "co2";
       const auto executionOption = [&](const char* key, const char* environment, bool defaultValue, bool needsGPU)
       {
         if (const auto selected = cacheOption(key))
@@ -4990,8 +4990,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           executionOption("MBXParallelCO2CBMC", "RASPA_MBX_CBMC_TRIAL_BATCH", frameworkCO2, false);
       execution.localWaterClusters =
           executionOption("MBXLocalWaterClusters", "MBX_LOCAL_WATER_CLUSTERS", bulkWater, false);
-      execution.gpuCO2SplineReuse =
-          executionOption("MBXGPUCO2SplineReuse", "MBX_GPU_CO2_SPLINE_REUSE", false, true);
+      execution.gpuCO2SplineReuse = executionOption("MBXGPUCO2SplineReuse", "MBX_GPU_CO2_SPLINE_REUSE", false, true);
       systems[systemId].initialVelocities = std::move(restart_velocities);
       systems[systemId].mbxBlockGuestEwald = blockGuestEwald;
       systems[systemId].mbxDelayedAcceptance = delayedAcceptance.value_or(true);

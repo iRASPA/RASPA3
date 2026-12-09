@@ -6,7 +6,7 @@ module;
 
 #ifdef BUILD_MBX
 #include <cstddef>
-extern "C" int raspa_cbmc_trial_workers(std::size_t, void*, void (*)(void*, std::size_t));
+extern "C" int raspa_cbmc_trial_workers(std::size_t, void *, void (*)(void *, std::size_t));
 #endif
 
 module cbmc_external_energy;
@@ -651,11 +651,11 @@ void CBMC::gatherNeighbourhood(const GrowContext& context, Interactions::Neighbo
 
 namespace
 {
-bool isRigidCO2(const ForceField& forceField, const Component& component) noexcept
+bool isRigidCO2(const ForceField &forceField, const Component &component) noexcept
 {
   if (!component.rigid || component.atoms.size() != 3) return false;
   unsigned carbon = 0, oxygen = 0;
-  for (const Atom& atom : component.atoms)
+  for (const Atom &atom : component.atoms)
   {
     if (atom.type >= forceField.pseudoAtoms.size()) return false;
     const auto element = forceField.pseudoAtoms[atom.type].atomicNumber;
@@ -664,32 +664,34 @@ bool isRigidCO2(const ForceField& forceField, const Component& component) noexce
   }
   return carbon == 1 && oxygen == 2;
 }
-}
+}  // namespace
 
-bool CBMC::rigidCO2TrialBatchEnabled(const ForceField& forceField, const Component& component) noexcept
+bool CBMC::rigidCO2TrialBatchEnabled(const ForceField &forceField, const Component &component) noexcept
 {
-  static const bool legacyDefault = [] {
-    const char* value = std::getenv("RASPA_MBX_CBMC_TRIAL_BATCH");
+  static const bool legacyDefault = []
+  {
+    const char *value = std::getenv("RASPA_MBX_CBMC_TRIAL_BATCH");
     return value && std::string_view(value) == "1";
   }();
-  return forceField.mbxParallelCO2CBMC.value_or(legacyDefault) && isRigidCO2(forceField,component);
+  return forceField.mbxParallelCO2CBMC.value_or(legacyDefault) && isRigidCO2(forceField, component);
 }
 
-bool CBMC::rigidCO2TrialEnergyBatchEnabled(const ForceField& forceField, const Component& component) noexcept
+bool CBMC::rigidCO2TrialEnergyBatchEnabled(const ForceField &forceField, const Component &component) noexcept
 {
 #ifdef RASPA_MBX_GPU_CBMC
-  if (forceField.mbxGPUCBMCTrialEnergies && isRigidCO2(forceField,component)) return true;
+  if (forceField.mbxGPUCBMCTrialEnergies && isRigidCO2(forceField, component)) return true;
 #endif
-  return rigidCO2TrialBatchEnabled(forceField,component);
+  return rigidCO2TrialBatchEnabled(forceField, component);
 }
 
 #ifdef RASPA_MBX_GPU_CBMC
 #include "gpu_trial_pairs.inc"
 #endif
 
-std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(
-    const GrowContext& context, const Component& component, std::span<const std::span<const Atom>> sets,
-    bool firstBeads, bool* oldGuestOverlap) noexcept
+std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(const GrowContext &context,
+                                                                      const Component &component,
+                                                                      std::span<const std::span<const Atom>> sets,
+                                                                      bool firstBeads, bool *oldGuestOverlap) noexcept
 {
   std::vector<std::optional<RunningEnergy>> energies(sets.size());
   if (sets.empty()) return energies;
@@ -697,12 +699,12 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(
   if (context.forceField.mbxGPUCBMCTrialEnergies)
   {
     thread_local GPUTrialCounts counts;
-    if (gpuTrialPairs(context,component,sets,energies,oldGuestOverlap))
+    if (gpuTrialPairs(context, component, sets, energies, oldGuestOverlap))
     {
       ++counts.batches;
       counts.trials += sets.size();
       if (cbmcFlag("RASPA_MBX_VERIFY_GPU_CBMC"))
-        verifyGPUTrialPairs(context,component,sets,energies,oldGuestOverlap,counts);
+        verifyGPUTrialPairs(context, component, sets, energies, oldGuestOverlap, counts);
       return energies;
     }
     ++counts.fallbacks;
@@ -710,21 +712,22 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(
 #endif
   struct Work
   {
-    const GrowContext& context;
-    const Component& component;
+    const GrowContext &context;
+    const Component &component;
     std::span<const std::span<const Atom>> sets;
     std::span<std::optional<RunningEnergy>> energies;
-    bool* oldGuestOverlap;
+    bool *oldGuestOverlap;
   } work{context, component, sets, energies, oldGuestOverlap};
-  auto evaluate = [](void* data, std::size_t i) {
-    auto& w = *static_cast<Work*>(data);
+  auto evaluate = [](void *data, std::size_t i)
+  {
+    auto &w = *static_cast<Work *>(data);
     w.energies[i] = computeExternalNonOverlappingEnergy(w.context, w.component, w.sets[i], {},
-                                                       i == 0 ? w.oldGuestOverlap : nullptr);
+                                                        i == 0 ? w.oldGuestOverlap : nullptr);
   };
   int workers = 1;
 #ifdef BUILD_MBX
   // The thread-pool framework path already distributes a single trial across its workers.
-  auto& pool = ThreadPool::ThreadPool<ThreadPool::details::default_function_type, std::jthread>::instance();
+  auto &pool = ThreadPool::ThreadPool<ThreadPool::details::default_function_type, std::jthread>::instance();
   const bool nestedFramework = !context.frameworkCellList && !context.frameworkAtoms.empty() &&
                                pool.getThreadingType() == ThreadPool::ThreadingType::ThreadPool;
   if (sets.size() >= 2 && !nestedFramework && rigidCO2TrialBatchEnabled(context.forceField, component) &&
@@ -732,10 +735,10 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(
   {
     // lennardJonesRow lazily populates a shared cache. All placements have the same species
     // and scaling. Materialise the possible rows before the workers read the neighbourhoods.
-    for (const auto* neighbours : {context.neighbourhood, context.frameworkNeighbourhood})
+    for (const auto *neighbours : {context.neighbourhood, context.frameworkNeighbourhood})
     {
       if (!neighbours) continue;
-      for (const Atom& atom : sets.front())
+      for (const Atom &atom : sets.front())
       {
         if (Interactions::neighbourhoodFastKernelApplies(context.forceField, *neighbours, {&atom, 1}))
           (void)neighbours->lennardJonesRow(context.forceField, atom.type);
@@ -749,8 +752,9 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(
     for (std::size_t i = 0; i < sets.size(); ++i) evaluate(&work, i);
   }
 
-  static const bool report = [] {
-    const char* value = std::getenv("RASPA_MBX_CACHE_STATS");
+  static const bool report = []
+  {
+    const char *value = std::getenv("RASPA_MBX_CACHE_STATS");
     return value && std::string_view(value) == "1";
   }();
   if (report)
@@ -760,8 +764,8 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(
       std::size_t first{}, grow{}, retrace{}, trials{}, parallel{};
       ~Counts()
       {
-        ::fprintf(stderr, "RASPA_CO2_CBMC_BATCH first=%zu grow=%zu retrace=%zu trials=%zu parallel=%zu\n",
-                     first, grow, retrace, trials, parallel);
+        ::fprintf(stderr, "RASPA_CO2_CBMC_BATCH first=%zu grow=%zu retrace=%zu trials=%zu parallel=%zu\n", first, grow,
+                  retrace, trials, parallel);
       }
     };
     thread_local Counts counts;
@@ -828,7 +832,7 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(
   {
     std::vector<std::span<const Atom>> sets;
     sets.reserve(trialPositions.size());
-    for (const Atom& trial : trialPositions) sets.emplace_back(&trial, 1);
+    for (const Atom &trial : trialPositions) sets.emplace_back(&trial, 1);
     const auto batch = rigidCO2TrialEnergies(shared, component, sets, true);
     for (std::size_t i = 0; i < batch.size(); ++i)
       if (batch[i]) energies.push_back({trialPositions[i], *batch[i]});

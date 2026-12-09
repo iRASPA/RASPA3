@@ -104,14 +104,14 @@ void gatherNeighbourhood(const GrowContext& context, Interactions::Neighbourhood
 // with the trial atoms' own molecule id and minus 'context.skipBackgroundMolecule' (see GrowContext).
 
 /// Process-wide opt-in for ordinary rigid carbon dioxide, identified by the three atomic numbers.
-[[nodiscard]] bool rigidCO2TrialBatchEnabled(const ForceField& forceField, const Component& component) noexcept;
-[[nodiscard]] bool rigidCO2TrialEnergyBatchEnabled(const ForceField& forceField, const Component& component) noexcept;
+[[nodiscard]] bool rigidCO2TrialBatchEnabled(const ForceField &forceField, const Component &component) noexcept;
+[[nodiscard]] bool rigidCO2TrialEnergyBatchEnabled(const ForceField &forceField, const Component &component) noexcept;
 
 /// Independent external energies of several placements of the same rigid sites. Every set has
 /// the same atom types and coupling attributes in the same order. A retrace pins set zero.
 [[nodiscard]] std::vector<std::optional<RunningEnergy>> rigidCO2TrialEnergies(
-    const GrowContext& context, const Component& component, std::span<const std::span<const Atom>> sets,
-    bool firstBeads, bool* oldGuestOverlap = nullptr) noexcept;
+    const GrowContext &context, const Component &component, std::span<const std::span<const Atom>> sets,
+    bool firstBeads, bool *oldGuestOverlap = nullptr) noexcept;
 
 /// External energies of single first-bead trial positions; positions in a blocked pocket or with an
 /// overlap are dropped from the result.
