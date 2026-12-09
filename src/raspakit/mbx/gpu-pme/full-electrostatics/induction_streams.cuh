@@ -47,6 +47,11 @@ public:
     }
     Workspace(const Workspace&)=delete;
     Workspace& operator=(const Workspace&)=delete;
+    bool detailedProfiling() const { return profile_; }
+    void countGraphReplay(bool split) {
+        if(split){++concurrent_;++mbx_gpu::inductionStreamOverlapCalls;}
+        else ++serial_;
+    }
     void prepare(int n,bool split) {
         if(split){
             parts.reserve(n);
@@ -59,7 +64,19 @@ public:
     // The scaled input, real-space tensor rows, and PME splines are produced on the default stream.
     // The child only reads them and writes parts. Only the joining kernel reads parts and recip.
     template<class Reciprocal,class Real,class Combine,class Fused>
-    void apply(bool split,Reciprocal reciprocal,Real real,Combine combine,Fused fused) {
+    void apply(bool split,Reciprocal reciprocal,Real real,Combine combine,Fused fused,cudaStream_t capture=nullptr) {
+        if(capture) {
+            // One DAG fork after scaling and one join before combining; the existing
+            // nonblocking real stream and events were initialized by the first matvec.
+            if(!split){reciprocal();fused();return;}
+            checkCuda(cudaEventRecord(scaled_,capture),"capture induction fork");
+            checkCuda(cudaStreamWaitEvent(real_,scaled_,0),"capture real dependency");
+            real(real_);
+            checkCuda(cudaEventRecord(realDone_,real_),"capture real completion");
+            reciprocal();
+            checkCuda(cudaStreamWaitEvent(capture,realDone_,0),"capture induction join");
+            combine(); return;
+        }
         if(!split && !profile_){++serial_;reciprocal();fused();return;}
         stamp(0);
         if(split){

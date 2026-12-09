@@ -8,6 +8,7 @@
 #include "batched_induction_checks.h"
 #include "induction_stream_overlap.h"
 #include "molecular_pcg.h"
+#include "full-electrostatics/pcg_iteration_graph.cuh"
 #include "water_pair_reuse.h"
 
 #include <cuda_runtime.h>
@@ -547,6 +548,17 @@ extern "C" int mbx_gpu_pme_set_molecular_pcg(int enabled) noexcept {
 
 extern "C" unsigned long long mbx_gpu_pme_induction_stream_overlap_calls() noexcept {
     return mbx_gpu::inductionStreamOverlapCalls;
+}
+
+extern "C" int mbx_gpu_pme_set_pcg_graph(int enabled) noexcept {
+    const int previous=pcg_graph::graphOverride;
+    pcg_graph::graphOverride=enabled;
+    return previous;
+}
+extern "C" int mbx_gpu_pme_set_pcg_poll_interval(int interval) noexcept {
+    const int previous=pcg_graph::pollOverride;
+    pcg_graph::pollOverride=interval;
+    return previous;
 }
 
 extern "C" int mbx_gpu_pme_set_induction_stream_overlap(int enabled) noexcept {

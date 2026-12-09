@@ -134,6 +134,7 @@ public:
         if (mesh[0] > (INT_MAX - 127) / mesh[1] / mesh[2])
             throw std::overflow_error("GPU electrostatics mesh exceeds 32-bit kernel indexing");
         if (changed) {
+            ++graphGeneration;
             // The plans and the grids follow from the mesh dimensions alone: a new cell on the same mesh (a volume
             // move) only needs its influence function. (They were all made again. 'influence' is the last
             // allocation: without it an earlier attempt failed part way.)
@@ -157,6 +158,7 @@ public:
             influenceReady = true;
         }
         if (nsites!=sites) {
+            ++graphGeneration;
             if (axes) cuda_ok(cudaFree(axes),"release water splines");
             // (no sites until the allocation holds: a failed one left the old count with no splines, and the next
             // evaluation of that count ran the kernels on a null pointer)
@@ -167,15 +169,20 @@ public:
         make_axes<<<(3*sites+127)/128,128>>>(sites,g,d_xyz_aos,axes);
         cuda_ok(cudaGetLastError(),"water PME site geometry");
     }
-    void apply(const double* d_charge,const double* d_mu,double* d_phi,double* d_field) {
-        cuda_ok(cudaMemsetAsync(real,0,real_count*sizeof(double)),"water PME zero");
-        assign<<<sites,Threads>>>(g,axes,d_charge,d_mu,real);
+    unsigned long long graphGeneration{};
+    void setPlanStream(cudaStream_t stream) {
+        fft_ok(cufftSetStream(forward,stream),"set PCG forward plan stream");
+        fft_ok(cufftSetStream(backward,stream),"set PCG inverse plan stream");
+    }
+    void apply(const double* d_charge,const double* d_mu,double* d_phi,double* d_field,cudaStream_t stream=nullptr) {
+        cuda_ok(cudaMemsetAsync(real,0,real_count*sizeof(double),stream),"water PME zero");
+        assign<<<sites,Threads,0,stream>>>(g,axes,d_charge,d_mu,real);
         cuda_ok(cudaGetLastError(),"water PME spread");
         fft_ok(cufftExecD2Z(forward,real,freq),"water PME forward FFT");
-        multiply<<<(freq_count+127)/128,128>>>(g,influence,freq,freq_count);
+        multiply<<<(freq_count+127)/128,128,0,stream>>>(g,influence,freq,freq_count);
         cuda_ok(cudaGetLastError(),"water PME influence");
         fft_ok(cufftExecZ2D(backward,freq,real),"water PME inverse FFT");
-        interpolate<<<sites,Threads>>>(g,axes,real,d_phi,d_field);
+        interpolate<<<sites,Threads,0,stream>>>(g,axes,real,d_phi,d_field);
         cuda_ok(cudaGetLastError(),"water PME interpolate");
     }
 private:

@@ -46,6 +46,7 @@ struct Work {
     Buffer<int> neighbor_count;
     Buffer<Steps> steps;
     water_reciprocal::Operator reciprocal;
+    pcg_graph::Iteration iterationGraph{"water"};
     void reserve(int n, bool exact) {
         phi.reserve(n); field.reserve(3*n); mu.reserve(3*n); partial.reserve((3*n+threads-1)/threads);
         if (exact) {
@@ -295,34 +296,34 @@ __global__ void finish_dot(int n,const double* partial,double* out) {
     v=block_sum(v,scratch);
     if(!threadIdx.x) *out=v;
 }
-void dot(Work& w,int n,const double* a,const double* b,double* out) {
+void dot(Work& w,int n,const double* a,const double* b,double* out,cudaStream_t stream=nullptr) {
     int blocks=(n+threads-1)/threads;
-    dot_partial<<<blocks,threads>>>(n,a,b,w.partial.p);
-    finish_dot<<<1,threads>>>(blocks,w.partial.p,out);
+    dot_partial<<<blocks,threads,0,stream>>>(n,a,b,w.partial.p);
+    finish_dot<<<1,threads,0,stream>>>(blocks,w.partial.p,out);
 }
 __global__ void finish_energy(Steps* s,double coulomb) {
     s->ep*=0.5*coulomb;
     s->ei*=-0.5*coulomb;
 }
-void matvec(Work& w,int n,double self,const double* v) {
-    scale<<<(3*n+threads-1)/threads,threads>>>(3*n,w.pol.p,v,w.physical.p);
+void matvec(Work& w,int n,double self,const double* v,cudaStream_t mainStream=nullptr) {
+    scale<<<(3*n+threads-1)/threads,threads,0,mainStream>>>(3*n,w.pol.p,v,w.physical.p);
     const bool split=mbx_gpu::inductionStreamOverlap;
     auto& streams=w.inductionStreams;
-    streams.prepare(n,split);
+    if(!mainStream) streams.prepare(n,split);
     streams.apply(split,
-        [&]{w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p);},
+        [&]{w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p,mainStream);},
         [&](cudaStream_t stream){
             apply_field<true><<<n,threads,0,stream>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
                                        nullptr,0.,nullptr,nullptr,streams.parts.p);
         },
         [&]{
-            combine_field<<<(n+threads-1)/threads,threads>>>(n,streams.parts.p,(double3*)w.rec_field.p,
+            combine_field<<<(n+threads-1)/threads,threads,0,mainStream>>>(n,streams.parts.p,(double3*)w.rec_field.p,
                        (double3*)w.physical.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
         },
         [&]{
-            apply_field<false><<<n,threads>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
+            apply_field<false><<<n,threads,0,mainStream>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
                                      (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
-        });
+        },mainStream);
 }
 }  // namespace water_full
 
@@ -378,9 +379,9 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
         matvec(w,n,self,w.mu.p);
         init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p);
         if (mbx_gpu::molecularPCG) {
-            molecular_pcg::solve<4>(w,n,tolerance,maxiter,
-                [&](const double* v) { matvec(w,n,self,v); },
-                [&](const double* a,const double* b,double* result) { dot(w,dims,a,b,result); },
+            molecular_pcg::solve<4>(w,n,tolerance,self,maxiter,
+                [&](const double* v,cudaStream_t stream=nullptr) { matvec(w,n,self,v,stream); },
+                [&](const double* a,const double* b,double* result,cudaStream_t stream=nullptr) { dot(w,dims,a,b,result,stream); },
                 [&] { init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p); },
                 mbx_gpu::batchInductionChecks,iterations,residual,geometryGuess);
         } else if (mbx_gpu::batchInductionChecks) {
