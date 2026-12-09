@@ -5,6 +5,14 @@ module mbx_engine;
 import std;
 
 // The engine of a build without MBX: it holds nothing and refuses every evaluation.
+struct MBXEngine::AcceptedPairCache
+{
+};
+
+struct MBXEngine::CO2Clusters
+{
+};
+
 struct MBXEngine::Slot
 {
 };
@@ -34,6 +42,8 @@ struct MBXEngine::DeviceField
 };
 
 bool MBXEngine::available() noexcept { return false; }
+
+bool MBXEngine::supportsClusterDefault(const std::string&, const Host&, bool) { return false; }
 
 bool MBXEngine::gradientsWithoutMutualInduction() noexcept { return false; }
 

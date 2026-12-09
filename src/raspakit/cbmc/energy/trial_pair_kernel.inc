@@ -92,4 +92,20 @@ KERNEL_GROUP_SIZE(128) void trialPairs(CONSTANT const Settings* s, GLOBAL const 
     }
     if(!lid) partial[group]=sum[0];
 }
+
+// Each candidate owns its own lane. Accumulate tiles in exactly the original CPU order.
+KERNEL void reduceTrialTiles(GLOBAL const Result* partial, GLOBAL Result* candidates,
+                             VALUE_ARG(int,tiles), VALUE_ARG(int,count) KERNEL_INDEX_ARGS)
+{
+    const uint i=GLOBAL_ID();
+    if(i>=count) return;
+    Result a={0.0,0.0,0.0,0.0,0u,0u};
+    for(int j=0;j<tiles;++j) {
+        const Result b=partial[i*tiles+j];
+        a.frameworkVdw+=b.frameworkVdw; a.frameworkCharge+=b.frameworkCharge;
+        a.guestVdw+=b.guestVdw; a.guestCharge+=b.guestCharge;
+        a.hostClash|=b.hostClash; a.guestClash|=b.guestClash;
+    }
+    candidates[i]=a;
+}
 )CLC"

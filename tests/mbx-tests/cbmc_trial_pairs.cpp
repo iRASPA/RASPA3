@@ -89,5 +89,54 @@ int main()
   p[3] = lj;
   call();
   if (!r[0].hostClash || r[0].guestClash) throw std::runtime_error("updated host overlap");
+  // Mutate the authoritative state between moves. Alternate rejected trial backgrounds and
+  // stable states, reindex a swap-deletion, and reconstruct the state at another address.
+  std::vector<Site> current(321);
+  for (std::size_t i = 0; i < current.size(); ++i)
+    current[i] = {
+        4.1 + 0.08 * (i % 11), 2.0 + 0.1 * (i % 5), 0.5, (i % 2 ? 0.5 : -0.25), 2, static_cast<unsigned>(11 + i / 3)};
+  std::array<Site, 3> candidates = trials;
+  std::array<Result, 3> reference{}, resident{};
+  int systemA = 0, systemB = 0;
+  auto checkBackground = [&](const std::vector<Site>& background, const void* owner)
+  {
+    for (bool useResident : {false, true})
+    {
+      auto& out = useResident ? resident : reference;
+      if (!raspa_device_cbmc_pairs(&s, host.data(), static_cast<int>(host.size()), background.data(),
+                                   static_cast<int>(background.size()), candidates.data(),
+                                   static_cast<int>(candidates.size()), 1, p.data(), coef.data(),
+                                   static_cast<int>(coef.size()), out.data(), useResident, owner))
+        throw std::runtime_error("resident test did not run the FP64 kernel");
+    }
+    for (std::size_t i = 0; i < resident.size(); ++i)
+    {
+      close(resident[i].frameworkVdw, reference[i].frameworkVdw);
+      close(resident[i].frameworkCharge, reference[i].frameworkCharge);
+      close(resident[i].guestVdw, reference[i].guestVdw);
+      close(resident[i].guestCharge, reference[i].guestCharge);
+      if (resident[i].hostClash != reference[i].hostClash || resident[i].guestClash != reference[i].guestClash)
+        throw std::runtime_error("resident overlap mismatch");
+    }
+  };
+  checkBackground(current, &systemA);
+  candidates[0].x += 0.1;  // a new trial leaves the accepted background unchanged
+  checkBackground(current, &systemA);
+  auto provisional = current;
+  provisional[17].x += 1.1;
+  checkBackground(provisional, nullptr);  // scratch only
+  checkBackground(current, &systemA);     // rollback
+  current[83].y += 0.8;                   // one accepted displacement
+  checkBackground(current, &systemA);
+  current.push_back({4.6, 3.0, 0.1, -0.5, 2, 300});
+  checkBackground(current, &systemA);
+  current[27] = current.back();
+  current[27].molecule = 19;
+  current.pop_back();
+  checkBackground(current, &systemA);
+  checkBackground(provisional, &systemB);
+  checkBackground(current, &systemA);
+  current.clear();
+  checkBackground(current, &systemA);
   std::puts("PASS skew and periodic CO2 candidate energies, old-id and skipped guest, clashes and cache refresh");
 }

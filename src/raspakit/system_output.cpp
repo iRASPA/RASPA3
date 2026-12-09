@@ -1307,10 +1307,25 @@ std::string System::writeSystemStatus() const
 nlohmann::json System::jsonMBXMCExecution() const
 {
   return {{"MBXMCInputOverrides", mbxMCAcceleration.requested},
-          {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
+          {"MBXGPUWaterPairTensorReuse", mbxMCAcceleration.gpuWaterPairTensorReuse},
+          {"MBXGPUWaterTwoBody", mbxMCAcceleration.gpuWaterTwoBody},
+          {"MBXGPUWaterTwoBodyRebuilds", mbxMCAcceleration.gpuWaterTwoBodyRebuilds},
+          {"MBXWaterTrimerCache", mbxMCAcceleration.waterTrimerCache},
+          {"MBXLocalCO2Clusters", mbxMCAcceleration.localCO2Clusters},
+          {"MBXAcceptedDimerCache", mbxMCAcceleration.acceptedDimerCache},
+          {"MBXGPUAcceptedDimerCache", mbxMCAcceleration.gpuAcceptedDimerCache},
+          {"MBXLocalRealSpaceDispersion", mbxMCAcceleration.localRealDispersion},
+          {"MBXGPULocalRealSpaceDispersion", mbxMCAcceleration.gpuLocalRealDispersion},
+          {"MBXProfileRealSpaceDispersion", mbxMCAcceleration.profileRealDispersion},
+          {"MBXVerifyLocalRealSpaceDispersion", mbxMCAcceleration.verifyLocalRealDispersion},
+          {"MBXGPUReciprocalDispersion", mbxMCAcceleration.gpuReciprocalDispersion},
+          {"MBXGPUCO2Trimers", mbxMCAcceleration.gpuCO2Trimers},
           {"MBXGPUInductionMolecularPCG", mbxMCAcceleration.gpuInductionMolecularPCG},
+          {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
+          {"MBXGPUInductionBatchedChecks", mbxMCAcceleration.gpuInductionBatchedChecks},
           {"MBXGPUCO2SplineReuse", mbxMCAcceleration.gpuCO2SplineReuse},
           {"MBXGPUCBMCTrialEnergies", forceField.mbxGPUCBMCTrialEnergies},
+          {"MBXGPUCBMCResidentGuests", forceField.mbxGPUCBMCResidentGuests},
           {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};
 }
 

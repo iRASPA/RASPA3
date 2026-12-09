@@ -125,3 +125,30 @@ Set these booleans per system in `Systems[]`. The input takes precedence over a 
 | `MBXGPUCO2SplineReuse` | Retain CO₂ PME spline storage across occupancy changes and recompute coefficients at the current positions. | Off |
 
 The two GPU options require `MBXUseGPUPME`. The legacy switches for the first, second and fourth rows are `MBX_LOCAL_WATER_CLUSTERS`, `RASPA_MBX_CBMC_TRIAL_BATCH` and `MBX_GPU_CO2_SPLINE_REUSE`, respectively.
+
+## Local energy updates in Monte Carlo
+
+These settings apply to rigid, single-component bulk water or CO₂ in a rigid framework. Build the external CUDA companion with `src/raspakit/mbx/gpu-pme/install.sh` and enable `MBXUseGPUPME` for CUDA options. The GPU dimer and real-space dispersion switches each include the corresponding cache. Force and virial requests use native MBX.
+
+| New `Systems[]` key | Default on a fresh run | System and effect |
+|---|---|---|
+| `MBXGPUCBMCResidentGuests` | `false` | Framework CO₂. Keep accepted guest coordinates on the device for GPU CBMC trial energies. |
+| `MBXGPUInductionBatchedChecks` | `false` | Water or framework CO₂. Batch CUDA convergence checks for mutual induction. |
+| `MBXGPUWaterPairTensorReuse` | `false` | Bulk water. Reuse unchanged real-space polarization tensors on CUDA. |
+| `MBXGPUWaterTwoBody` | `false` | Bulk water. Evaluate dimers incident on the moved molecule on CUDA. Requires local water clusters. |
+| `MBXGPUWaterTwoBodyRebuilds` | `false` | Bulk water. Rebuild the full dimer cache on CUDA. Requires local water clusters. |
+| `MBXWaterTrimerCache` | Conditional¹ | Bulk water. Reuse unchanged MB-pol trimers. |
+| `MBXLocalCO2Clusters` | Conditional² | Framework CO₂. Update MB-nrg dimers and trimers affected by a trial move. |
+| `MBXAcceptedDimerCache` | `false` | Either system. Reuse dimer energies and evaluate changed dimers on the CPU. |
+| `MBXGPUAcceptedDimerCache` | `false` | Either system. Reuse dimer energies and evaluate changed dimers on CUDA. |
+| `MBXGPUCO2Trimers` | `false` | Framework CO₂. Evaluate batches of native MB-nrg trimers on CUDA. |
+| `MBXLocalRealSpaceDispersion` | `false` | Either system. Update the real-space dispersion contribution of moved sites on the CPU. |
+| `MBXGPULocalRealSpaceDispersion` | `false` | Either system. Evaluate the local real-space dispersion update on CUDA. |
+| `MBXGPUReciprocalDispersion` | `false` | Either system. Evaluate reciprocal dispersion and its Ewald self contribution on CUDA. |
+| `MBXVerifyLocalRealSpaceDispersion` | `false` | Local dispersion. Compare each eligible update against native MBX. |
+| `MBXProfileRealSpaceDispersion` | `false` | MBX energy-only dispersion. Time the real-space and reciprocal/self contributions. |
+
+¹ Enabled for the supported single-system rigid-water protocol with translation and rotation, local water clusters and `m=0`.  
+² Enabled for the supported single-system rigid-framework CO₂ protocol with translation, rotation, CBMC exchange and CBMC reinsertion, cached framework fields and `m=0` or `20`.
+
+Both conditional defaults require the full external CUDA electrostatics path, mutual induction, delayed acceptance, no external field, guest block Ewald off, and compatible native model, cell and PME settings. They default to `false` otherwise. Binary continuations retain the saved cluster switches when omitted.

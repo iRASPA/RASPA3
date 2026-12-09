@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+from prepare_local_dispersion import add_local_dispersion
 
 HERE = Path(__file__).resolve().parent
 HELPME = Path("src/potential/electrostatics/helpme.h")
@@ -15,7 +16,9 @@ HELPME_SHA = "ca4e005435bb8c1d5b9946f142ff68a4dc5f6ad28dae98b96a1fff1663638c54"
 MAKEFILE_SHA = "329b19ac7cc52d2b42d4c106aba34fd17696b7cdcf60814fff63773d197ce47f"
 SYSTEM_SHA = "9700898f91bd6e33923e1d931155a9974ef8bc18d1dcc58a4ac620e1ba586024"
 DISPERSION_SHA = "a140b56ce1cec0ebc55d4d0e9607ea8578029fa43b96927144a04d6a1842f6e8"
-PREPARED_DISPERSION_SHA = "edfe29d140a3a3ba82b6a8b8c5e359d02149c77fe6f1d9ada56a5b7a12a1cd40"
+PREVIOUS_DISPERSION_SHA = "edfe29d140a3a3ba82b6a8b8c5e359d02149c77fe6f1d9ada56a5b7a12a1cd40"
+
+PREPARED_DISPERSION_SHA = "6ca9a4926ce63c4c8731483e865a8ffa61a96f3cd3b776dc5ec8e9cfd53b06ee"
 
 # All helpme.h users must preserve other live double-precision FFTW plans.
 # Individual plan destruction is unchanged. Other precisions retain FFTW cleanup.
@@ -79,10 +82,12 @@ inline std::unique_lock<std::mutex> raspaFFTWPlannerLock() {
 ]
 # (helpme.h is installed, and includes raspa_mesh_delta.inc: an installation needs it next to it)
 MAKEFILE_EDITS = [
+    ("# Buckingham sources and headers", "disp_headers += potential/dispersion/local_real_dispersion.inc potential/dispersion/reciprocal_dispersion_api.hpp\n\n"),
     ("# Buckingham sources and headers", "disp_headers += potential/dispersion/mc_dispersion.inc\n\n"),
     ("# Buckingham sources and headers", "elec_headers += potential/electrostatics/raspa_mesh_delta.inc\n\n"),
 ]
 SYSTEM_EDITS = [
+    ("#include <vector>", '#define MBX_HAS_RASPA_LOCAL_DISPERSION 1\nextern "C" int raspa_mbx_set_local_real_dispersion(int);\nextern "C" int raspa_mbx_set_dispersion_profile(int);\nextern "C" int raspa_mbx_set_gpu_reciprocal_dispersion(int);\n\n'),
     ("#include <vector>", '#define MBX_HAS_RASPA_MC_DISPERSION 1\nextern "C" double raspa_mbx_mc_dispersion(void* system);\n\n'),
     # (its own name: an installation of an earlier preparation has the energy and not this)
     ("#include <vector>", '#define MBX_HAS_RASPA_MC_DISPERSION_FORGET 1\nextern "C" void raspa_mbx_mc_dispersion_forget();\n\n'),
@@ -153,14 +158,19 @@ def changes(source, fetched=None):
     dispersion = source / DISPERSION
     current = contents(dispersion)
     if digest(current) != PREPARED_DISPERSION_SHA:
-        if digest(current) != DISPERSION_SHA and fetched:
-            current = contents(fetched / DISPERSION)
-        require_digest(dispersion, current, DISPERSION_SHA)
-        updated = reciprocal_source(current)
+        if digest(current) == PREVIOUS_DISPERSION_SHA:
+            updated = add_local_dispersion(current)
+        else:
+            if digest(current) != DISPERSION_SHA and fetched:
+                current = contents(fetched / DISPERSION)
+            require_digest(dispersion, current, DISPERSION_SHA)
+            updated = add_local_dispersion(reciprocal_source(current))
         require_digest(dispersion, updated, PREPARED_DISPERSION_SHA)
         updates[dispersion] = updated.encode()
     # (the headers are ours: a copy of an earlier version is replaced)
-    for private, name in ((source / PRIVATE_HEADER, PRIVATE_HEADER.name), (source / MESH_HEADER, "mesh_delta.inc")):
+    for private, name in ((source / PRIVATE_HEADER, PRIVATE_HEADER.name), (source / MESH_HEADER, "mesh_delta.inc"),
+                          (dispersion.parent / "local_real_dispersion.inc", "local_real_dispersion.inc"),
+                          (dispersion.parent / "reciprocal_dispersion_api.hpp", "reciprocal_dispersion_api.hpp")):
         code = contents(HERE / "dispersion" / name)
         if not private.exists() or contents(private) != code:
             updates[private] = code.encode()

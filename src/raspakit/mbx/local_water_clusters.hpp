@@ -3,6 +3,8 @@
 #pragma once
 
 #include "bblock/system.h"
+#include "potential/3b/x3b-v2x.h"
+#include <memory>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -10,9 +12,44 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <vector>
 
 namespace raspa_water_clusters {
+
+// Optional symbol of the CUDA companion. Other engines continue to use native MBX.
+#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
+extern "C" void mbx_gpu_water_dimer_energies(int, const double*, const double*, double*) __attribute__((weak));
+inline constexpr auto gpuDimerEnergies = &mbx_gpu_water_dimer_energies;
+#else
+inline constexpr auto gpuDimerEnergies = static_cast<void (*)(int, const double*, const double*, double*)>(nullptr);
+#endif
+
+inline double dimerBatch(const std::vector<double>& first, const std::vector<double>& second) {
+    const std::size_t n = first.size()/9;
+    std::vector<double> energy(n);
+    if (!gpuDimerEnergies) throw std::runtime_error("MBXGPUWaterTwoBody needs the water-dimer CUDA companion");
+    gpuDimerEnergies(static_cast<int>(n), first.data(), second.data(), energy.data());
+    const char* verify = std::getenv("MBX_GPU_WATER_2B_VERIFY");
+    if (verify && std::strcmp(verify,"1")==0) {
+        for (std::size_t i=0; i<n; ++i) {
+            const std::vector<double> a(first.begin()+9*i, first.begin()+9*(i+1));
+            const std::vector<double> b(second.begin()+9*i, second.begin()+9*(i+1));
+            const double ref = e2b::get_2b_energy("h2o","h2o",1,a,b);
+            if (!std::isfinite(energy[i]) || !std::isfinite(ref) ||
+                std::abs(energy[i]-ref)>1e-9+1e-11*std::abs(ref))
+                throw std::runtime_error("GPU water dimer differs from the native MB-pol energy");
+        }
+    }
+    // Retain the native group-of-eight summation order.
+    double sum=0;
+    for (std::size_t at=0; at<n; at+=8) {
+        double batch=0;
+        for(std::size_t i=at; i<std::min(n,at+8); ++i) batch+=energy[i];
+        sum+=batch;
+    }
+    return sum;
+}
 
 inline bool requested() {
     const char* flag = std::getenv("MBX_LOCAL_WATER_CLUSTERS");
@@ -36,8 +73,9 @@ inline bool supported(bblock::System& system) {
 // cluster's center, unless the center is the moved monomer itself. A conservative O(N) scan
 // selects centers only. Native AddClusters still decides membership using its literal cutoff
 // and picks the tagged anchor of a triangle and the central monomer of an open wedge.
-inline double incidentEnergy(const std::vector<double>& xyz, std::size_t moved, std::size_t order,
-                             double cutoff, const std::vector<double>& box, const std::vector<double>& inverse) {
+inline std::vector<std::size_t> localClusters(const std::vector<double>& xyz, std::size_t moved,
+                                               std::size_t order, double cutoff,
+                                               const std::vector<double>& box, const std::vector<double>& inverse) {
     const std::size_t n = xyz.size() / 9;
     std::vector<std::size_t> centers, first(n), local(n, 1);
     std::vector<int> tags(3 * n);
@@ -58,6 +96,13 @@ inline double incidentEnergy(const std::vector<double>& xyz, std::size_t moved, 
 
     std::vector<std::size_t> clusters;
     systools::AddClusters(order, cutoff, centers, n, true, box, inverse, xyz, first, local, tags, clusters, false);
+    return clusters;
+}
+
+inline double incidentEnergy(const std::vector<double>& xyz, std::size_t moved, std::size_t order,
+                             double cutoff, const std::vector<double>& box, const std::vector<double>& inverse,
+                             bool gpuTwoBody = false) {
+    const auto clusters = localClusters(xyz, moved, order, cutoff, box, inverse);
     std::array<std::vector<double>, 3> coords;
     double sum = 0;
     // Match Get2B/Get3B's eight-cluster scalar batches; both use these same PIP dispatchers.
@@ -66,7 +111,7 @@ inline double incidentEnergy(const std::vector<double>& xyz, std::size_t moved, 
         if (count == 0) return;
         if (order == 2) {
             systools::GetCloseDimerImage(box, inverse, 3, 3, count, coords[0].data(), coords[1].data());
-            sum += e2b::get_2b_energy("h2o", "h2o", count, coords[0], coords[1]);
+            sum += gpuTwoBody ? dimerBatch(coords[0], coords[1]) : e2b::get_2b_energy("h2o", "h2o", count, coords[0], coords[1]);
         } else {
             systools::GetCloseTrimerImage(box, inverse, 3, 3, 3, count, coords[0], coords[1], coords[2]);
             sum += e3b::get_3b_energy("h2o", "h2o", "h2o", count, coords[0], coords[1], coords[2]);
@@ -80,9 +125,42 @@ inline double incidentEnergy(const std::vector<double>& xyz, std::size_t moved, 
             auto atom = xyz.begin() + 9 * clusters[i + m];
             coords[m].insert(coords[m].end(), atom, atom + 9);
         }
-        if (coords[0].size() == 8 * 9) flush();
+        if (coords[0].size() == (order == 2 && gpuTwoBody ? 4096 : 8) * 9) flush();
     }
     flush();
+    return sum;
+}
+
+struct GPURebuildCounters {
+    std::size_t& calls;
+    std::size_t& dimers;
+};
+
+inline double fullDimerEnergy(bblock::System& system, const std::vector<double>& xyz,
+                              const std::vector<double>& box, const std::vector<double>& inverse,
+                              GPURebuildCounters& counters) {
+    // GetPairList calls the same AddClustersParallel as native Get2B and returns original
+    // monomer indices, matching GetRealXyz. SetPBC also refreshes MBX virtual sites.
+    system.SetPBC(box);
+    const auto pairs = system.GetPairList(2, system.Get2bCutoff(), 0, xyz.size() / 9, false);
+    const std::size_t dimers = pairs.size() / 2;
+    constexpr std::size_t batchLimit = 4096;
+    std::vector<double> first, second;
+    double sum = 0;
+    for (std::size_t start = 0; start < dimers; start += batchLimit) {
+        const std::size_t count = std::min(batchLimit, dimers - start);
+        first.resize(9 * count);
+        second.resize(9 * count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::size_t at = 2 * (start + i);
+            std::copy_n(xyz.data() + 9 * pairs[at], 9, first.data() + 9 * i);
+            std::copy_n(xyz.data() + 9 * pairs[at + 1], 9, second.data() + 9 * i);
+        }
+        systools::GetCloseDimerImage(box, inverse, 3, 3, count, first.data(), second.data());
+        sum += dimerBatch(first, second);
+    }
+    ++counters.calls;
+    counters.dimers += dimers;
     return sum;
 }
 
@@ -97,7 +175,8 @@ struct Cache {
     // are separate because native MBX reimages coordinates at the start of each term.
     std::vector<Snapshot> states;
 
-    double evaluate(bblock::System& system, std::size_t order, std::size_t& updates, std::size_t& rebuilds) {
+    double evaluate(bblock::System& system, std::size_t order, std::size_t& updates, std::size_t& rebuilds,
+                    bool gpuTwoBody = false, GPURebuildCounters* gpuRebuild = nullptr) {
         const auto box = system.GetBox(), inverse = InvertUnitCell(box);
         auto xyz = system.GetRealXyz();
         const std::size_t n = xyz.size() / 9;
@@ -120,8 +199,8 @@ struct Cache {
             const std::size_t moved = static_cast<std::size_t>(difference - xyz.begin()) / 9;
             const std::size_t end = 9 * (moved + 1);
             if (!std::equal(xyz.begin() + end, xyz.end(), it->xyz.begin() + end)) continue;
-            const double before = incidentEnergy(it->xyz, moved, order, cutoff, box, inverse);
-            const double after = incidentEnergy(xyz, moved, order, cutoff, box, inverse);
+            const double before = incidentEnergy(it->xyz, moved, order, cutoff, box, inverse, gpuTwoBody);
+            const double after = incidentEnergy(xyz, moved, order, cutoff, box, inverse, gpuTwoBody);
             // Rebase when the estimated rounding of the outer subtraction and summation,
             // amplified by the depth, exceeds 1e-8 kcal/mol (e.g. an overlap).
             const double roundoff = 16 * std::numeric_limits<double>::epsilon() * (it->depth + 1) *
@@ -135,7 +214,11 @@ struct Cache {
             ++updates;
             return energy;
         }
-        const double energy = order == 2 ? system.TwoBodyEnergy(false) : system.ThreeBodyEnergy(false);
+        double energy;
+        if (order == 2 && gpuRebuild)
+            energy = fullDimerEnergy(system, xyz, box, inverse, *gpuRebuild);
+        else
+            energy = order == 2 ? system.TwoBodyEnergy(false) : system.ThreeBodyEnergy(false);
         remember(std::move(xyz), energy, 0);
         ++rebuilds;
         return energy;
@@ -144,6 +227,203 @@ struct Cache {
     void remember(std::vector<double> xyz, double energy, std::size_t depth) {
         if (states.size() == 3) states.pop_back();
         states.insert(states.begin(), Snapshot{std::move(xyz), energy, depth});
+    }
+};
+
+// Each row holds the trimers centered on one water. The first key member is MBX's
+// center: it determines the periodic images of both neighbors in an open wedge.
+class TrimerCache {
+    struct Term {
+        std::array<std::size_t, 3> key;
+        double value;
+        bool touches(const std::vector<bool>& changed) const {
+            return changed[key[0]] || changed[key[1]] || changed[key[2]];
+        }
+        bool operator<(const Term& other) const { return key < other.key; }
+    };
+    using Row = std::vector<Term>;
+    struct State {
+        std::vector<double> xyz;
+        std::vector<std::shared_ptr<const Row>> byCenter;
+        std::vector<double> centerEnergy;
+        double total{};
+    };
+
+    std::vector<State> states_;
+    std::vector<double> box_;
+    double cutoff_{};
+
+    static Row values(const std::vector<double>& xyz, const std::vector<std::size_t>& clusters,
+                      const std::vector<double>& box, const std::vector<double>& inverse,
+                      const std::vector<bool>& changed) {
+        Row terms;
+        std::array<std::vector<double>, 3> batch;
+        // Batch native minimum imaging. The native scalar dispatch for h2o/h2o/h2o
+        // is x3b_v2x; its one-triple return value is the unit of reuse.
+        constexpr std::size_t capacity = 64;
+        for (auto& coord : batch) coord.reserve(9 * capacity);
+        std::size_t offset = 0;
+        const auto flush = [&] {
+            const std::size_t count = terms.size() - offset;
+            if (!count) return;
+            systools::GetCloseTrimerImage(box, inverse, 3, 3, 3, count, batch[0], batch[1], batch[2]);
+            for (std::size_t i = 0; i < count; ++i)
+                terms[offset + i].value = x2o::x3b_v2x::eval(batch[0].data()+9*i, batch[1].data()+9*i,
+                                                            batch[2].data()+9*i, 1);
+            offset += count;
+            for (auto& coord : batch) coord.clear();
+        };
+        for (std::size_t i = 0; i < clusters.size(); i += 3) {
+            // Retain the native center. Order equivalent neighbors by ID so that
+            // an unchanged triple has the same FP operation order in every state.
+            Term term{{clusters[i], std::min(clusters[i+1], clusters[i+2]),
+                                    std::max(clusters[i+1], clusters[i+2])}, 0};
+            if (!changed.empty() && !term.touches(changed)) continue;
+            terms.push_back(term);
+            for (std::size_t j = 0; j < 3; ++j) {
+                const double* atom = xyz.data() + 9 * term.key[j];
+                batch[j].insert(batch[j].end(), atom, atom + 9);
+            }
+            if (terms.size() - offset == capacity) flush();
+        }
+        flush();
+        std::sort(terms.begin(), terms.end());
+        return terms;
+    }
+
+    static void replaceRow(State& next, std::size_t center, Row row) {
+        double energy = 0;
+        for (const auto& term : row)
+            energy += term.value;
+        next.centerEnergy[center] = energy;
+        next.byCenter[center] = std::make_shared<const Row>(std::move(row));
+    }
+
+public:
+    std::size_t oldTermsReused{}, newTermsEvaluated{}, fullRebuildTerms{};
+
+    double evaluate(bblock::System& system, std::size_t& updates, std::size_t& rebuilds) {
+        const auto box = system.GetBox(), inverse = InvertUnitCell(box);
+        const double cutoff = system.Get3bCutoff();
+        if (box_ != box || cutoff_ != cutoff) {
+            states_.clear();
+            box_ = box;
+            cutoff_ = cutoff;
+        }
+        auto xyz = system.GetRealXyz();
+        const std::size_t n = xyz.size()/9;
+        std::vector<std::size_t> first(n);
+        for (std::size_t i = 0; i < n; ++i) first[i] = i*3;
+        systools::FixMonomerCoordinates(xyz, box, inverse, std::vector<std::size_t>(n, 3), first);
+        system.SetPBC(box);
+
+        // Keep the accepted parent available across a string of rejected sibling
+        // trials. A state from a different phase can differ at several waters.
+        constexpr std::size_t maxChanges = 4;
+        auto source = states_.end();
+        std::vector<std::size_t> moved;
+        for (auto it = states_.begin(); it != states_.end(); ++it) {
+            if (it->xyz.size() != xyz.size()) continue;
+            std::vector<std::size_t> differences;
+            auto cursor = xyz.begin();
+            while (cursor != xyz.end() && differences.size() <= maxChanges) {
+                const auto diff = std::mismatch(cursor, xyz.end(), it->xyz.begin()+(cursor-xyz.begin())).first;
+                if (diff == xyz.end()) break;
+                const std::size_t id = static_cast<std::size_t>(diff-xyz.begin())/9;
+                differences.push_back(id);
+                cursor = xyz.begin()+9*(id+1);
+            }
+            if (differences.empty()) {
+                std::rotate(states_.begin(), it, it+1);
+                return states_.front().total;
+            }
+            if (differences.size() <= maxChanges && (source == states_.end() || differences.size() < moved.size())) {
+                source = it;
+                moved = std::move(differences);
+            }
+        }
+
+        const bool local = source != states_.end();
+        std::vector<bool> changed, affected(n, !local);
+        std::vector<std::size_t> clusters;
+        State next;
+        if (local) {
+            std::rotate(states_.begin(), source, source+1);
+            const auto& parent = states_.front();
+            next.byCenter = parent.byCenter;
+            next.centerEnergy = parent.centerEnergy;
+            changed.resize(n, false);
+            for (const auto id : moved) changed[id] = true;
+            // A native trimer touches a moved water only if its center is itself
+            // moved or within cutoff of the moved O in the corresponding state.
+            const double padding = 64 * std::numeric_limits<double>::epsilon() * std::max({box[0],box[4],box[8]});
+            const double r2 = (cutoff+padding)*(cutoff+padding);
+            const auto within = [&](const auto& pos, std::size_t a, std::size_t b) {
+                double d2 = 0;
+                for (std::size_t axis=0; axis<3; ++axis) {
+                    const double length = box[4*axis];
+                    double d = pos[9*a+axis] - pos[9*b+axis];
+                    d -= length * std::nearbyint(d/length);
+                    d2 += d*d;
+                }
+                return d2 <= r2;
+            };
+            std::vector<std::size_t> centers;
+            for (std::size_t i=0; i<n; ++i) {
+                bool trial = false;
+                for (auto id : moved) {
+                    if (within(parent.xyz, i, id)) affected[i] = true;
+                    if (within(xyz, i, id)) trial = true;
+                }
+                if (trial) {
+                    affected[i] = true;
+                    centers.push_back(i);
+                }
+            }
+            std::vector<int> tags(3*n);
+            std::iota(tags.begin(), tags.end(), 1);
+            systools::AddClusters(3, cutoff, centers, n, true, box, inverse, xyz, first,
+                                  std::vector<std::size_t>(n,1), tags, clusters, false);
+            ++updates;
+        } else {
+            clusters = system.GetPairList(3, cutoff, 0, n, false);
+            next.byCenter.resize(n);
+            next.centerEnergy.resize(n);
+            ++rebuilds;
+        }
+
+        const Row newTerms = values(xyz, clusters, box, inverse, changed);
+        if (local) newTermsEvaluated += newTerms.size();
+        else fullRebuildTerms += newTerms.size();
+        next.xyz = std::move(xyz);
+        // Sorted by center first. A trimer is stored once, and untouched centers
+        // share their entire row with the parent including after trial rollback.
+        auto firstNew = newTerms.begin();
+        for (std::size_t i=0; i<n; ++i) {
+            if (!affected[i]) continue;
+            auto endNew = firstNew;
+            while (endNew != newTerms.end() && endNew->key[0] == i) ++endNew;
+            Row row;
+            if (local) {
+                const auto& old = *next.byCenter[i];
+                row.reserve(old.size() + static_cast<std::size_t>(endNew-firstNew));
+                for (const auto& term : old) {
+                    if (term.touches(changed)) ++oldTermsReused;
+                    else row.push_back(term);
+                }
+            }
+            const auto keep = row.size();
+            row.insert(row.end(), firstNew, endNew);
+            std::inplace_merge(row.begin(),row.begin()+keep,row.end());
+            replaceRow(next,i,std::move(row));
+            firstNew = endNew;
+        }
+        // Fixed-order sums over the current ledger, independent of the route by
+        // which MC reached this configuration. No accumulated energy differences.
+        next.total = std::accumulate(next.centerEnergy.begin(), next.centerEnergy.end(), 0.0);
+        if (states_.size() == 3) states_.pop_back();
+        states_.insert(states_.begin(), std::move(next));
+        return states_.front().total;
     }
 };
 }  // namespace raspa_water_clusters

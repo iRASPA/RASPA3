@@ -93,7 +93,8 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   if (!raspa_device_cbmc_pairs(&settings,framework.data(),static_cast<int>(framework.size()),
                             guests.data(),static_cast<int>(guests.size()),candidates.data(),static_cast<int>(sets.size()),
                             static_cast<int>(sets.front().size()),potentials.data(),t.coefficients.data(),
-                            table ? static_cast<int>(t.coefficients.size()) : 0,results.data())) return false;
+                            table ? static_cast<int>(t.coefficients.size()) : 0,results.data(),ff.mbxGPUCBMCResidentGuests,
+                            context.acceptedGuestOwner)) return false;
   if (oldGuestOverlap) *oldGuestOverlap=false;
   for (std::size_t i=0;i<sets.size();++i)
   {

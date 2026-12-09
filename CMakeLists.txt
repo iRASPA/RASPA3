@@ -215,7 +215,8 @@ if(BUILD_MBX)
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.h
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/full-electrostatics/solver.hpp
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/full-electrostatics/dispatch.inc
-      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/dispersion/*.inc)
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/dispersion/*.inc
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/dispersion/*.hpp)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${RASPA_MBX_PREPARE_INPUTS})
     execute_process(
       COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/prepare.py

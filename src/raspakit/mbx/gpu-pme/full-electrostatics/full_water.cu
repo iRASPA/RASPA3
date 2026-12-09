@@ -11,7 +11,11 @@
 #include <string>
 #include "water_reciprocal.cuh"
 #include "device_workspace.cuh"
+#include "../batched_induction_checks.h"
+#include "batched_induction_checks.cuh"
 #include "molecular_pcg.cuh"
+#include "../water_pair_reuse.h"
+#include "water_pair_cache.cuh"
 
 namespace water_full {
 constexpr int threads = 128;
@@ -25,13 +29,14 @@ void check(cudaError_t status, const char* context) {
 using full_electrostatics::Buffer;
 
 struct TensorPair { double3 r; double radial, iso; int source; };
-struct Steps { double r2, next_r2, pap, ep, ei; };
+struct Steps { double r2, next_r2, pap, ep, ei; induction_checks::State convergence; };
 
 struct Work {
     molecular_pcg::Workspace pcg;
     Buffer<double> xyz, charge, pol, factor, phi, field, physical, rec_field, mu, residual, p, ap, partial;
     full_electrostatics::SiteParameters parameters;
     Buffer<TensorPair> pairs;
+    PairCache tensorMemo;
     Buffer<int> neighbor_count;
     Buffer<Steps> steps;
     water_reciprocal::Operator reciprocal;
@@ -95,10 +100,11 @@ __device__ double block_sum(double val, double* shared) {
 
 // One block per receiving site. Ordered tiles compact the dipole tensors on the
 // GPU so all later SCF matvecs visit the same neighboring sites in the same order.
+template<bool reuseTensors>
 __global__ void real_permanent(int n, const double3* xyz, const double* q,
                   const double* factor, double3 lengths, double cutoff2, double alpha,
                   double acc, double gamma34, bool exact, double* phi, double3* field,
-                  TensorPair* tensors, int* nrows) {
+                  TensorPair* tensors, int* nrows, double2* memo, const unsigned char* same) {
     int i=blockIdx.x, tid=threadIdx.x;
     const double3 ri=xyz[i];
     double sumphi=0, x=0,y=0,z=0;
@@ -138,13 +144,21 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
             sumphi+=q[j]*s0;
             x+=r.x*e; y+=r.y*e; z+=r.z*e;
             if(exact) {
-                const double add=intra && ((i%4)==0 || (j%4)==0) ? 0.626 : 0.055;
-                const double u=add*arg4;
-                const double ex=damped?exp(-u):0.0;
-                const double b1=(erfc(arg)*ri1+h)*ri2;
-                const double b2=(3*b1+2*alpha*alpha*h)*ri2;
-                iso=b1-ex*ri1*ri2;
-                radial=b2-(3+4*u)*ex*ri1*ri2*ri2;
+                const size_t key = size_t(i)*n+j;
+                if (reuseTensors && same[i] && same[j]) {
+                    const double2 saved = memo[key];
+                    radial=saved.x;
+                    iso=saved.y;
+                } else {
+                    const double add=intra && ((i%4)==0 || (j%4)==0) ? 0.626 : 0.055;
+                    const double u=add*arg4;
+                    const double ex=damped?exp(-u):0.0;
+                    const double b1=(erfc(arg)*ri1+h)*ri2;
+                    const double b2=(3*b1+2*alpha*alpha*h)*ri2;
+                    iso=b1-ex*ri1*ri2;
+                    radial=b2-(3+4*u)*ex*ri1*ri2*ri2;
+                    if (reuseTensors) memo[key]=make_double2(radial,iso);
+                }
             }
         }
         if(exact) {
@@ -206,9 +220,10 @@ __global__ void init_residual(int dims,const double* pol,const double* ef,const 
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims) r[i]=p[i]=sqrt(pol[i/3])*ef[i]-ap[i];
 }
+template<bool batched>
 __global__ void update_solution(int dims,Steps* s,const double* p,const double* ap,double* mu,double* r) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
-    if(i<dims) {
+    if(i<dims && (!batched || !s->convergence.stopped)) {
         const double alpha=s->r2/s->pap;
         mu[i]+=alpha*p[i];
         r[i]-=alpha*ap[i];
@@ -277,9 +292,17 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
     w.parameters.update(w.charge,w.pol,w.factor,q,pol,polfac,n);
     w.reciprocal.prepare(n,w.xyz.p,lengths,mesh,order,alpha,influence);
     w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
-    real_permanent<<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
-        make_double3(lengths[0],lengths[1],lengths[2]),cutoff*cutoff,alpha,acc,gamma34,
-        exact!=0,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p);
+    const bool reuseTensors = exact && mbx_gpu::reuseWaterPairTensors &&
+        w.tensorMemo.prepare(n,xyz,polfac,lengths,cutoff,alpha);
+    if (reuseTensors) {
+        real_permanent<true><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
+            make_double3(lengths[0],lengths[1],lengths[2]),cutoff*cutoff,alpha,acc,gamma34,
+            true,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,w.tensorMemo.coefficients.p,w.tensorMemo.reuse.p);
+    } else {
+        real_permanent<false><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
+            make_double3(lengths[0],lengths[1],lengths[2]),cutoff*cutoff,alpha,acc,gamma34,
+            exact!=0,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,nullptr,nullptr);
+    }
     initial_mu<<<blocks,threads>>>(dims,w.pol.p,w.field.p,exact!=0,w.mu.p);
     Steps* s=w.steps.p;
     *iterations=0; *residual=0;
@@ -292,14 +315,24 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
                 [&](const double* v) { matvec(w,n,self,v); },
                 [&](const double* a,const double* b,double* result) { dot(w,dims,a,b,result); },
                 [&] { init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p); },
-                true,iterations,residual);
+                mbx_gpu::batchInductionChecks,iterations,residual);
+        } else if (mbx_gpu::batchInductionChecks) {
+            dot(w,dims,w.residual.p,w.residual.p,&s->r2);
+            induction_checks::solve(s,tolerance,maxiter,[&] {
+                matvec(w,n,self,w.p.p);
+                dot(w,dims,w.p.p,w.ap.p,&s->pap);
+                update_solution<true><<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
+                dot(w,dims,w.residual.p,w.residual.p,&s->next_r2);
+                induction_checks::finish<<<1,1>>>(s,tolerance);
+                induction_checks::update_direction<<<blocks,threads>>>(dims,&s->convergence,w.residual.p,w.p.p);
+            },iterations,residual);
         } else {
             dot(w,dims,w.residual.p,w.residual.p,&s->r2);
             check(cudaMemcpy(residual,&s->r2,sizeof(double),cudaMemcpyDeviceToHost),"initial SCF residual");
             while(*residual>=tolerance && *iterations<=maxiter) {
                 matvec(w,n,self,w.p.p);
                 dot(w,dims,w.p.p,w.ap.p,&s->pap);
-                update_solution<<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
+                update_solution<false><<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
                 dot(w,dims,w.residual.p,w.residual.p,&s->next_r2);
                 check(cudaMemcpy(residual,&s->next_r2,sizeof(double),cudaMemcpyDeviceToHost),"SCF convergence readback");
                 ++*iterations;
@@ -320,6 +353,7 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
     *eperm=result[0]; *eind=result[1];
     if(!std::isfinite(*eperm) || !std::isfinite(*eind))
         throw std::runtime_error("nonfinite MBX CUDA water energy");
+    if (reuseTensors) w.tensorMemo.valid=true;
     if (exact && mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
     mbx_gpu::add_completed_call();
 }

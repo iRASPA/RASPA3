@@ -1,6 +1,8 @@
 module;
 #include "trial_pairs.h"
 
+#include <cstdio>
+
 module cbmc_external_energy;
 
 #ifdef RASPA_MBX_GPU_CBMC
@@ -56,19 +58,84 @@ struct Retained
   }
 };
 
+// A system's last observable guest state is synchronized lazily at the next ordinary
+// CBMC move. Never write a tentative trial or an edited grow/retrace background here.
+struct AcceptedGuestBuffer
+{
+  Buffer storage;
+  std::vector<Site> saved;
+  const void* owner{};
+  std::size_t rebuilds{}, updates{}, unchanged{}, sitesSent{};
+
+  DeviceBuffer sync(DeviceContext& ctx, const Site* sites, std::size_t n, const void* system)
+  {
+    const bool rebuild = !storage.owner || n * sizeof(Site) > storage.capacity || system != owner;
+    if (rebuild)
+    {
+      // Spare capacity allows insertion of a few molecules without a full device reallocation.
+      owner = nullptr;
+      if (!storage.owner || n * sizeof(Site) > storage.capacity) storage.ensure(ctx, (n + n / 4 + 8) * sizeof(Site));
+      if (n) ctx.write(storage.owner.get(), 0, n * sizeof(Site), sites, true);
+      saved.resize(n);
+      if (n) std::copy_n(sites, n, saved.begin());
+      owner = system;
+      ++rebuilds;
+      sitesSent += n;
+      return storage.owner.get();
+    }
+
+    const std::size_t common = std::min(n, saved.size());
+    std::size_t first = 0;
+    while (first < common && std::memcmp(&sites[first], &saved[first], sizeof(Site)) == 0) ++first;
+    std::size_t end = n;
+    while (end > first && end <= common && std::memcmp(&sites[end - 1], &saved[end - 1], sizeof(Site)) == 0) --end;
+    // A deletion can shorten the unchanged prefix with no GPU write: n is supplied to every kernel.
+    // If slots were renumbered or swapped, the comparison includes atom type, charge and molecule id.
+    owner = nullptr;
+    saved.resize(n);
+    if (end > first)
+    {
+      const std::size_t count = end - first;
+      ctx.write(storage.owner.get(), first * sizeof(Site), count * sizeof(Site), sites + first, true);
+      std::copy_n(sites + first, count, saved.begin() + static_cast<std::ptrdiff_t>(first));
+      ++updates;
+      sitesSent += count;
+    }
+    else
+    {
+      ++unchanged;
+    }
+    owner = system;
+    return storage.owner.get();
+  }
+};
+
 struct Workspace
 {
   std::unique_ptr<DeviceContext> context;
-  DeviceKernel kernel;
+  DeviceKernel kernel, reduceTiles;
+  std::string program;
+  AcceptedGuestBuffer accepted;
+  Buffer reduced;
+  std::size_t temporaryUploads{}, candidateResults{}, tileResults{};
   Buffer settings, guests, trials, partial;
   Retained<Site> framework;
   Retained<Potential> potentials;
   Retained<double> table;
   std::vector<Result> host;
+  ~Workspace()
+  {
+    const char* stats = std::getenv("RASPA_MBX_CACHE_STATS");
+    if (candidateResults && stats && std::string_view(stats) == "1")
+      std::fprintf(stderr,
+                   "RASPA_GPU_CBMC_RESIDENT full=%zu updates=%zu unchanged=%zu sites_sent=%zu scratch=%zu "
+                   "candidate_results=%zu tile_results_before_reduction=%zu\n",
+                   accepted.rebuilds, accepted.updates, accepted.unchanged, accepted.sitesSent, temporaryUploads,
+                   candidateResults, tileResults);
+  }
   explicit Workspace(PairDevice device) : context(createDeviceContext(device))
   {
     if (!context->supportsDouble()) return;
-    std::string program;
     if (device == PairDevice::OpenCL) program = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n";
     program += source;
     kernel = context->compileKernel("mbx_cbmc_trial_pairs_fp64", program.c_str(), DeviceMath::Strict, "trialPairs");
@@ -92,7 +159,8 @@ std::unique_ptr<Workspace> makeWorkspace()
 
 extern "C" int raspa_device_cbmc_pairs(const Settings* s, const Site* framework, int nFramework, const Site* guests,
                                        int nGuests, const Site* trials, int candidates, int perTrial,
-                                       const Potential* pot, const double* coeff, int nCoeff, Result* result) noexcept
+                                       const Potential* pot, const double* coeff, int nCoeff, Result* result,
+                                       bool residentGuests, const void* acceptedOwner) noexcept
 {
   if (!s || !result || candidates < 1 || candidates > 65535 || perTrial < 1 || perTrial > 3 || nFramework < 0 ||
       nGuests < 0 || nCoeff < 0 || s->types < 1 || s->types > 256 ||
@@ -110,11 +178,14 @@ extern "C" int raspa_device_cbmc_pairs(const Settings* s, const Site* framework,
     // The native device APIs use 32-bit launch indices.
     const std::size_t pieces = std::size_t(tiles) * candidates;
     if (pieces > std::numeric_limits<int>::max() / 128u) return 0;
-    w.host.resize(pieces);
+    const std::size_t returned = residentGuests ? static_cast<std::size_t>(candidates) : pieces;
+    w.host.resize(returned);
+    const auto background = residentGuests && acceptedOwner ? w.accepted.sync(ctx, guests, nGuests, acceptedOwner)
+                                                            : w.guests.upload(ctx, guests, nGuests);
     const int useTable = nCoeff > 0;
     const DeviceArg args[] = {DeviceArg::of(w.settings.upload(ctx, s, 1)),
                               DeviceArg::of(w.framework.upload(ctx, framework, nFramework)),
-                              DeviceArg::of(w.guests.upload(ctx, guests, nGuests)),
+                              DeviceArg::of(background),
                               DeviceArg::of(w.trials.upload(ctx, trials, candidates * perTrial)),
                               DeviceArg::of(w.potentials.upload(ctx, pot, s->types * s->types)),
                               DeviceArg::of(w.table.upload(ctx, coeff, nCoeff)),
@@ -125,6 +196,24 @@ extern "C" int raspa_device_cbmc_pairs(const Settings* s, const Site* framework,
                               DeviceArg::value(tiles),
                               DeviceArg::value(useTable)};
     ctx.launch(w.kernel, args, pieces, 128);
+    if (residentGuests)
+    {
+      if (!w.reduceTiles)
+        w.reduceTiles =
+            ctx.compileKernel("mbx_cbmc_trial_pairs_fp64", w.program.c_str(), DeviceMath::Strict, "reduceTrialTiles");
+      const auto output = w.reduced.ensure(ctx, returned * sizeof(Result));
+      const DeviceArg reduceArgs[] = {DeviceArg::of(w.partial.owner.get()), DeviceArg::of(output),
+                                      DeviceArg::value(tiles), DeviceArg::value(candidates)};
+      const std::size_t group = std::min<std::size_t>(32, ctx.maxGroupSize(w.reduceTiles));
+      ctx.launch(w.reduceTiles, reduceArgs, (returned + group - 1) / group, group);
+      ctx.read(output, 0, returned * sizeof(Result), w.host.data());
+      ctx.finish();
+      std::copy(w.host.begin(), w.host.end(), result);
+      if (!acceptedOwner) ++w.temporaryUploads;
+      w.candidateResults += returned;
+      w.tileResults += pieces;
+      return 1;
+    }
     ctx.read(w.partial.owner.get(), 0, pieces * sizeof(Result), w.host.data());
     ctx.finish();
     for (int i = 0; i < candidates; ++i)

@@ -357,6 +357,17 @@ TEST(mbx_engine, remembered_energies_follow_the_configuration_and_the_cell)
   EXPECT_EQ(system.mbx.statistics.exactCalls, 3uz);
 }
 
+TEST(mbx_engine, remembered_energy_does_not_hide_an_unsupported_trimer_model)
+{
+  // These settings explicitly disable the native CO2 trimer polynomial.
+  System system = carbonDioxideBox(8, 22.0, settings(true));
+  system.mbxReuseStateEnergy = true;
+  ASSERT_NO_THROW(system.mbxEnergy());
+  system.mbxMCAcceleration.gpuCO2Trimers = true;
+  EXPECT_THROW(system.mbxEnergy(), std::invalid_argument);
+  EXPECT_EQ(system.mbx.statistics.exactHits, 0uz);
+}
+
 TEST(mbx_engine, exact_memo_requires_matching_dipole_solver)
 {
   System system = carbonDioxideBox(8, 22.0);

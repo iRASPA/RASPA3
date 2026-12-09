@@ -5,7 +5,9 @@
 #define MBX_GPU_PME_COMPANION
 #include "guest_pme_cuda.h"
 #include "co2_spline_reuse.h"
+#include "batched_induction_checks.h"
 #include "molecular_pcg.h"
+#include "water_pair_reuse.h"
 
 #include <cuda_runtime.h>
 #include <cufft.h>
@@ -531,14 +533,21 @@ extern "C" int mbx_gpu_pme_set_enabled(int value) noexcept {
     return previous;
 }
 
+extern "C" int mbx_gpu_set_water_pair_reuse(int value) noexcept {
+    const bool previous = mbx_gpu::reuseWaterPairTensors;
+    mbx_gpu::reuseWaterPairTensors = value != 0;
+    return previous;
+}
 extern "C" int mbx_gpu_pme_set_molecular_pcg(int enabled) noexcept {
     const bool saved = mbx_gpu::molecularPCG;
     mbx_gpu::molecularPCG = enabled != 0;
     return saved;
 }
 
-extern "C" unsigned long long mbx_gpu_pme_molecular_pcg_calls() noexcept {
-    return mbx_gpu::completedMolecularPCGCalls;
+extern "C" int mbx_gpu_pme_set_batched_induction_checks(int enabled) noexcept {
+    const bool saved = mbx_gpu::batchInductionChecks;
+    mbx_gpu::batchInductionChecks = enabled != 0;
+    return saved;
 }
 
 extern "C" int mbx_gpu_pme_set_co2_spline_reuse(int requested) noexcept {
@@ -548,3 +557,7 @@ extern "C" int mbx_gpu_pme_set_co2_spline_reuse(int requested) noexcept {
 extern "C" int mbx_gpu_pme_is_enabled() noexcept { return mbx_gpu::enabled; }
 extern "C" unsigned long long mbx_gpu_pme_call_count() noexcept { return mbx_gpu::completed_calls; }
 extern "C" int mbx_gpu_pme_library_version() noexcept { return MBX_GPU_PME_ABI_VERSION; }
+
+extern "C" unsigned long long mbx_gpu_pme_molecular_pcg_calls() noexcept {
+    return mbx_gpu::completedMolecularPCGCalls;
+}

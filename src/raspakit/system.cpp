@@ -2004,7 +2004,21 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .reuseEnergies = reuseMBXEnergies(*this),
                                    .gpuPME = mbxUseGPUPME,
                                    .localWaterClusters = mbxMCAcceleration.localWaterClusters,
+                                   .gpuWaterTwoBody = mbxMCAcceleration.gpuWaterTwoBody,
+                                   .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
+                                   .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
+                                   .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
+                                   .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
+                                   .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
+                                   .localRealDispersion = mbxMCAcceleration.localRealDispersion,
+                                   .gpuLocalRealDispersion = mbxMCAcceleration.gpuLocalRealDispersion,
+                                   .profileRealDispersion = mbxMCAcceleration.profileRealDispersion,
+                                   .verifyLocalRealDispersion = mbxMCAcceleration.verifyLocalRealDispersion,
+                                   .gpuReciprocalDispersion = mbxMCAcceleration.gpuReciprocalDispersion,
+                                   .gpuCO2Trimers = mbxMCAcceleration.gpuCO2Trimers,
                                    .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
+                                   .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
+                                   .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                                    .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   MBXGuestEwaldGap result;
   const auto full =
@@ -2028,7 +2042,21 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                              .reuseEnergies = reuseMBXEnergies(*this),
                              .gpuPME = mbxUseGPUPME,
                              .localWaterClusters = mbxMCAcceleration.localWaterClusters,
+                             .gpuWaterTwoBody = mbxMCAcceleration.gpuWaterTwoBody,
+                             .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
+                             .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
+                             .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
+                             .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
+                             .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
+                             .localRealDispersion = mbxMCAcceleration.localRealDispersion,
+                             .gpuLocalRealDispersion = mbxMCAcceleration.gpuLocalRealDispersion,
+                             .profileRealDispersion = mbxMCAcceleration.profileRealDispersion,
+                             .verifyLocalRealDispersion = mbxMCAcceleration.verifyLocalRealDispersion,
+                             .gpuReciprocalDispersion = mbxMCAcceleration.gpuReciprocalDispersion,
+                             .gpuCO2Trimers = mbxMCAcceleration.gpuCO2Trimers,
                              .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
+                             .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
+                             .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                              .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   const auto host = mbxHost();
   const auto next = mbxConfiguration(spanOfMoleculeAtoms(), component, replacedMolecule, trial);
@@ -3944,9 +3972,19 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMutualInduction;
   archive << s.mbxBlockDuringEquilibration;
   archive << s.mbxDelayedAcceptance;
-  // Retained energies and pending block endpoints depend on the chosen dipole solver.
+  // Version 4 records the numerical energy model used for retained and pending states.
   archive << s.mbxMCAcceleration.gpuInductionMolecularPCG;
   archive << s.mbxUseGPUPME;
+  archive << s.mbxMCAcceleration.waterTrimerCache;
+  archive << s.mbxMCAcceleration.localCO2Clusters;
+  archive << s.mbxMCAcceleration.acceptedDimerCache;
+  archive << s.mbxMCAcceleration.gpuAcceptedDimerCache;
+  archive << s.mbxMCAcceleration.localRealDispersion;
+  archive << s.mbxMCAcceleration.gpuLocalRealDispersion;
+  archive << s.mbxMCAcceleration.profileRealDispersion;
+  archive << s.mbxMCAcceleration.verifyLocalRealDispersion;
+  archive << s.mbxMCAcceleration.gpuReciprocalDispersion;
+  archive << s.mbxMCAcceleration.gpuCO2Trimers;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4217,6 +4255,36 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   {
     archive >> s.mbxMCAcceleration.gpuInductionMolecularPCG;
     archive >> s.mbxUseGPUPME;
+  }
+  // Versions before 5 did not record which short-range caches the run selected.
+  s.mbxMCAcceleration.waterTrimerCache = false;
+  s.mbxMCAcceleration.localCO2Clusters = false;
+  if (versionNumber >= 5)
+  {
+    archive >> s.mbxMCAcceleration.waterTrimerCache;
+    archive >> s.mbxMCAcceleration.localCO2Clusters;
+  }
+  s.mbxMCAcceleration.acceptedDimerCache = false;
+  s.mbxMCAcceleration.gpuAcceptedDimerCache = false;
+  s.mbxMCAcceleration.localRealDispersion = false;
+  s.mbxMCAcceleration.gpuLocalRealDispersion = false;
+  s.mbxMCAcceleration.profileRealDispersion = false;
+  s.mbxMCAcceleration.verifyLocalRealDispersion = false;
+  if (versionNumber >= 6)
+  {
+    archive >> s.mbxMCAcceleration.acceptedDimerCache;
+    archive >> s.mbxMCAcceleration.gpuAcceptedDimerCache;
+    archive >> s.mbxMCAcceleration.localRealDispersion;
+    archive >> s.mbxMCAcceleration.gpuLocalRealDispersion;
+    archive >> s.mbxMCAcceleration.profileRealDispersion;
+    archive >> s.mbxMCAcceleration.verifyLocalRealDispersion;
+  }
+  s.mbxMCAcceleration.gpuReciprocalDispersion = false;
+  s.mbxMCAcceleration.gpuCO2Trimers = false;
+  if (versionNumber >= 7)
+  {
+    archive >> s.mbxMCAcceleration.gpuReciprocalDispersion;
+    archive >> s.mbxMCAcceleration.gpuCO2Trimers;
   }
   // the kept MBX systems and energies belong to the state that was replaced
   s.mbx.clear();

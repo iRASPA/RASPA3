@@ -52,7 +52,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
     // Get a reference to the molecule being deleted
     std::span<Atom> molecule = system.spanOfMolecule(selectedComponent, selectedMolecule);
 
-    const CBMC::GrowContext retraceContext = system.makeGrowContext();
+    const CBMC::GrowContext retraceContext = system.makeAcceptedGuestGrowContext();
 
     // Retrace the molecule for the swap deletion using CBMC algorithm
     const auto retraceData = timed(system, component, move, Move::Timing::NonEwald, [&]

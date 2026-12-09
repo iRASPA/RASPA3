@@ -178,6 +178,9 @@ struct GrowContext
   const std::optional<Framework> &framework;
   std::span<const Atom> frameworkAtoms;
   std::span<const Atom> moleculeAtoms;
+  // Only ordinary insertion, deletion and reinsertion mark their accepted background. A copied trial
+  // environment never owns a committed guest buffer. The host coordinates remain authoritative.
+  const void *acceptedGuestOwner{};
   /// Cell list built over exactly 'moleculeAtoms' (the system's, see 'System::cellList'), or nullptr for the
   /// brute-force background loop. Reset by 'withMoleculeAtoms' since the list no longer describes the
   /// background; set with 'withCellList'.
@@ -224,6 +227,7 @@ struct GrowContext
   {
     GrowContext copy(*this);
     copy.moleculeAtoms = background;
+    copy.acceptedGuestOwner = nullptr;
     copy.cellList = nullptr;
     copy.neighbourhood = nullptr;
     return copy;

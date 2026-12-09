@@ -53,6 +53,7 @@ void runSimulation(InputReader& inputReader)
     System::MBXMCAcceleration mc;
     std::optional<bool> parallelCO2CBMC;
     bool gpuCBMCTrialEnergies;
+    bool gpuCBMCResidentGuests;
   };
   std::vector<InputAcceleration> acceleration;
   if (inputReader.restartFromBinary)
@@ -64,7 +65,8 @@ void runSimulation(InputReader& inputReader)
                               system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration,
                               system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxMutualInductionInput,
                               system.mbxSettingOverrides, system.mbxBlockGuestEwald, system.mbxMCAcceleration,
-                              system.forceField.mbxParallelCO2CBMC, system.forceField.mbxGPUCBMCTrialEnergies});
+                              system.forceField.mbxParallelCO2CBMC, system.forceField.mbxGPUCBMCTrialEnergies,
+                              system.forceField.mbxGPUCBMCResidentGuests});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -78,19 +80,46 @@ void runSimulation(InputReader& inputReader)
       {
         const auto& options = acceleration[i];
         const bool storedPCG = system.mbxMCAcceleration.gpuInductionMolecularPCG;
+        const bool storedWaterCache = system.mbxMCAcceleration.waterTrimerCache;
+        const bool storedCO2Cache = system.mbxMCAcceleration.localCO2Clusters;
+        const auto savedPairOptions = system.mbxMCAcceleration;
         if (system.usesMBX() && options.mc.requested.contains("MBXGPUInductionMolecularPCG") &&
             options.mc.gpuInductionMolecularPCG != storedPCG)
           throw std::runtime_error(
               "MBXGPUInductionMolecularPCG differs from the binary restart. "
               "To change the dipole solver, start from the coordinate restart.");
-        if (!storedPCG || options.mc.requested.contains("MBXUseGPUPME")) system.mbxUseGPUPME = options.useGPUPME;
+        // Retained energies, pending block endpoints and accumulated statistics all use the archived solver.
+        // Continue on the archived device when the solver or cluster options were active and the input omits it.
+        if (options.mc.requested.contains("MBXUseGPUPME") || !(storedPCG || storedWaterCache || storedCO2Cache))
+          system.mbxUseGPUPME = options.useGPUPME;
         if (storedPCG && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
         system.mbxBlockGuestEwald = options.blockGuestEwald;
         system.mbxMCAcceleration = options.mc;
+        if (!options.mc.requested.contains("MBXAcceptedDimerCache"))
+          system.mbxMCAcceleration.acceptedDimerCache = savedPairOptions.acceptedDimerCache;
+        if (!options.mc.requested.contains("MBXGPUAcceptedDimerCache"))
+          system.mbxMCAcceleration.gpuAcceptedDimerCache = savedPairOptions.gpuAcceptedDimerCache;
+        if (!options.mc.requested.contains("MBXLocalRealSpaceDispersion"))
+          system.mbxMCAcceleration.localRealDispersion = savedPairOptions.localRealDispersion;
+        if (!options.mc.requested.contains("MBXGPULocalRealSpaceDispersion"))
+          system.mbxMCAcceleration.gpuLocalRealDispersion = savedPairOptions.gpuLocalRealDispersion;
+        if (!options.mc.requested.contains("MBXProfileRealSpaceDispersion"))
+          system.mbxMCAcceleration.profileRealDispersion = savedPairOptions.profileRealDispersion;
+        if (!options.mc.requested.contains("MBXVerifyLocalRealSpaceDispersion"))
+          system.mbxMCAcceleration.verifyLocalRealDispersion = savedPairOptions.verifyLocalRealDispersion;
+        if (!options.mc.requested.contains("MBXGPUReciprocalDispersion"))
+          system.mbxMCAcceleration.gpuReciprocalDispersion = savedPairOptions.gpuReciprocalDispersion;
+        if (!options.mc.requested.contains("MBXGPUCO2Trimers"))
+          system.mbxMCAcceleration.gpuCO2Trimers = savedPairOptions.gpuCO2Trimers;
         system.mbxMCAcceleration.gpuInductionMolecularPCG = storedPCG;
+        if (!options.mc.requested.contains("MBXWaterTrimerCache"))
+          system.mbxMCAcceleration.waterTrimerCache = storedWaterCache;
+        if (!options.mc.requested.contains("MBXLocalCO2Clusters"))
+          system.mbxMCAcceleration.localCO2Clusters = storedCO2Cache;
         system.forceField.mbxParallelCO2CBMC = options.parallelCO2CBMC;
         system.forceField.mbxGPUCBMCTrialEnergies = options.gpuCBMCTrialEnergies;
+        system.forceField.mbxGPUCBMCResidentGuests = options.gpuCBMCResidentGuests;
         if (system.usesMBX())
         {
           // The binary restart contains the MBX settings of the first run. A different PME setting changes the
@@ -130,12 +159,21 @@ void runSimulation(InputReader& inputReader)
                  "host_calls={} site_evaluations={} site_hits={} gpu_pme_calls={} gpu_framework_calls={} "
                  "gpu_framework_fallbacks={} "
                  "guest_ewald_reference_calls={} electrostatics_skipped={} guest_ewald_rebuilds={} "
-                 "guest_ewald_commits={} guest_ewald_trials={} water_cluster_updates={} water_cluster_rebuilds={}",
+                 "guest_ewald_commits={} guest_ewald_trials={} water_cluster_updates={} water_cluster_rebuilds={} "
+                 "water_gpu_2b_rebuilds={} water_gpu_2b_rebuild_dimers={} "
+                 "water_trimer_updates={} water_trimer_rebuilds={} water_trimer_old_terms={} water_trimer_new_terms={} "
+                 "co2_cluster_updates={} co2_cluster_rebuilds={} "
+                 "pair_updates={} pair_rebuilds={} pair_old_reused={} pair_new_evaluated={} pair_gpu_updates={} "
+                 "pair_gpu_rebuilds={} pair_fallbacks={}",
                  total.exactCalls, total.surrogateCalls, total.exactHits, total.surrogateHits, total.fieldBuilds,
                  total.fieldCalls, total.siteEvaluations, total.siteHits, total.gpuPMECalls, total.gpuFrameworkCalls,
                  total.gpuFrameworkFallbacks, total.guestEwaldCalls, total.guestEwaldSkipped, total.guestEwaldRebuilds,
-                 total.guestEwaldCommits, total.guestEwaldTrials, total.waterClusterUpdates,
-                 total.waterClusterRebuilds);
+                 total.guestEwaldCommits, total.guestEwaldTrials, total.waterClusterUpdates, total.waterClusterRebuilds,
+                 total.waterGPURebuilds, total.waterGPURebuildDimers, total.waterTrimerUpdates,
+                 total.waterTrimerRebuilds, total.waterTrimerOldTerms, total.waterTrimerNewTerms,
+                 total.co2ClusterUpdates, total.co2ClusterRebuilds, total.pairUpdates, total.pairRebuilds,
+                 total.pairOldPairsReused, total.pairNewPairsEvaluated, total.pairGpuUpdates, total.pairGpuRebuilds,
+                 total.pairFallbacks);
   };
 
   switch (inputReader.simulationType)

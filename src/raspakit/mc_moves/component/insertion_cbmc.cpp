@@ -44,7 +44,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   // Update move counts statistics for swap insertion move
   component.mc_moves_statistics.addTrial(move, 0);
 
-  const CBMC::GrowContext growContext = system.makeGrowContext();
+  const CBMC::GrowContext growContext = system.makeAcceptedGuestGrowContext();
 
   // Attempt to grow a new molecule using CBMC
   std::optional<CBMC::GrowResult> growData =
