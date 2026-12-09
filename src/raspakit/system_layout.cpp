@@ -110,6 +110,13 @@ CBMC::GrowContext System::makeGrowContext(CBMC::CutOffMode mode) const
       .withFrameworkCellList(&frameworkCellList());
 }
 
+CBMC::GrowContext System::makeAcceptedGuestGrowContext() const
+{
+  auto context = makeGrowContext();
+  if (forceField.mbxGPUCBMCResidentGuests && !mbxBlockSurrogate) context.acceptedGuestOwner = this;
+  return context;
+}
+
 CBMC::GrowContext System::makeGrowContext(std::span<const Atom> background, CBMC::CutOffMode mode) const
 {
   return CBMC::GrowContext(hasExternalField, forceField, simulationBox, interpolationGrids,

@@ -1,5 +1,8 @@
 // Optional RASPA energy-only entry point for MBX reciprocal dispersion.
 #include "bblock/system.h"
+#include "reciprocal_dispersion_api.hpp"
+#include <stdexcept>
+#include <string>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -15,6 +18,25 @@
 
 namespace {
 namespace mc_dispersion {
+
+thread_local int gpu_mode=0;
+thread_local bool gpu_self_valid=false;
+thread_local double gpu_self_energy=0;
+bool verify_gpu_reciprocal(){
+    static const bool yes=[](){const char* x=std::getenv("MBX_VERIFY_GPU_RECIPROCAL_DISPERSION");return x&&std::strcmp(x,"1")==0;}();
+    return yes;
+}
+struct GPUReciprocalStats{
+    unsigned long long deltas=0,bases=0,self=0,checks=0,self_checks=0,fallbacks=0,whole=0;
+    double max_error=0,max_self=0;
+    ~GPUReciprocalStats(){
+        if(deltas||bases||fallbacks)
+            std::fprintf(stderr,"MBX_GPU_RECIPROCAL_DISPERSION deltas=%llu bases=%llu self=%llu checks=%llu self_checks=%llu fallbacks=%llu whole=%llu max_abs_error=%.15g max_self_error=%.15g\n",
+                deltas,bases,self,checks,self_checks,fallbacks,whole,max_error,max_self);
+    }
+};
+thread_local GPUReciprocalStats gpu_stats;
+
 thread_local bool energy_requested = false;
 
 struct EnergyScope {
@@ -124,6 +146,7 @@ struct MeshDelta {
 
     struct Site {
         std::array<int, 3> start;
+        double parameter = 0.0;
         double potential;  // of the base, at this site
         unsigned long long call = 0;  // the difference that has this site, and its place in it
         size_t place = 0;
@@ -168,6 +191,50 @@ struct MeshDelta {
     // (mesh points of one whole-mesh evaluation, in the units of the pair and site sums below: measured)
     static constexpr double renewal_cost_per_point = 32.0;
 
+
+    struct GPUDelete {void operator()(void* p)const{if(p && raspa_reciprocal_destroy)raspa_reciprocal_destroy(p);}};
+    std::unique_ptr<void,GPUDelete> gpu;
+    bool use_gpu=false;
+    double self_prefac=0;
+    std::vector<RaspaReciprocalSite> gpu_rows;
+    void checked_status(int result)const{
+        if(result!=0)throw std::runtime_error("GPU dispersion failed, status "+std::to_string(result));
+    }
+    void populate_gpu(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
+        if (!gpu) {
+            if(!raspa_reciprocal_create || !raspa_reciprocal_base || !raspa_reciprocal_delta ||
+               !raspa_reciprocal_destroy || !raspa_reciprocal_invalidate_pairs)
+                throw std::runtime_error("GPU dispersion companion unavailable");
+            void* ptr=nullptr;checked_status(raspa_reciprocal_create(&ptr,dimensions,order,kernel.data()));
+            gpu.reset(ptr);
+        }
+        const size_t count=parameters.nRows();
+        gpu_rows.resize(count);
+        for(size_t i=0;i<count;++i){
+            auto& dst=gpu_rows[i];
+            solver.raspaSiteSplines(coordinates[i],dst.start,dst.weight);
+            dst.charge=dst.original=parameters[i][0];dst.identifier=-1;
+        }
+        double values[2]={};checked_status(raspa_reciprocal_base(gpu.get(),int(count),gpu_rows.data(),zero,self_prefac,values));
+        if(!std::isfinite(values[0]) || !std::isfinite(values[1])) throw std::runtime_error("Nonfinite GPU dispersion reference");
+        base_energy=values[0];gpu_self_energy=values[1];gpu_self_valid=true;
+        ++gpu_stats.bases;
+    }
+    double evaluate_gpu_delta(){
+        gpu_rows.resize(delta.size());
+        for(size_t i=0;i<delta.size();++i){
+            const int id=delta[i].first;
+            auto& dst=gpu_rows[i];
+            std::copy_n(sites[id].start.data(),3,dst.start);
+            std::copy_n(weights.data()+size_t(id)*3*order,3*order,dst.weight);
+            dst.identifier=id;dst.charge=delta[i].second;dst.original=sites[id].parameter;
+        }
+        double values[2]={};checked_status(raspa_reciprocal_delta(gpu.get(),int(delta.size()),gpu_rows.data(),zero,self_prefac,values));
+        if(!std::isfinite(values[0]) || !std::isfinite(values[1])) throw std::runtime_error("Nonfinite GPU incremental dispersion");
+        gpu_self_energy=values[1];gpu_self_valid=true;++gpu_stats.deltas;++counts.incremental;
+        return values[0];
+    }
+
     double renewal_cost() const {
         return renewal_cost_per_point * double(dimensions[0]) * dimensions[1] * dimensions[2];
     }
@@ -182,7 +249,8 @@ struct MeshDelta {
         Site fresh;
         double w[3 * 16];
         solver.raspaSiteSplines(xyz, fresh.start.data(), w);
-        fresh.potential = interpolate(fresh.start.data(), w);
+        fresh.parameter=parameter;
+        fresh.potential = use_gpu ? 0.0 : interpolate(fresh.start.data(), w);
         // (room for both before either is added to; doubled when it runs out: a reserve of the size that is needed
         // gives that size, and copied every site at every new one)
         if (weights.capacity() < weights.size() + 3 * size_t(order))
@@ -256,6 +324,7 @@ struct MeshDelta {
     // rejected add no work for it to save) would keep them for the length of the run. The sites of the last
     // difference are the ones in use: they stay, with their pairs.
     void forget_unused_sites() {
+        if(use_gpu && gpu) checked_status(raspa_reciprocal_invalidate_pairs(gpu.get()));
         std::vector<Site> used_sites;
         std::vector<double> used_weights;
         std::vector<int> name(sites.size(), -1);
@@ -292,8 +361,7 @@ struct MeshDelta {
         const std::array<int, 4> shape = solver.raspaMeshShape();
         std::copy_n(shape.begin(), 3, dimensions);
         order = shape[3];
-        base_energy = solver.raspaMeshPotential(parameters, coordinates, potential);
-        solver.raspaInfluenceFunctionIsCurrent();
+        if(!use_gpu){base_energy = solver.raspaMeshPotential(parameters, coordinates, potential);solver.raspaInfluenceFunctionIsCurrent();}
         if (kernel.empty()) {
             std::vector<double> made;
             solver.raspaMeshKernel(made);
@@ -304,6 +372,8 @@ struct MeshDelta {
                 correlation[axis].resize(size_t(2 * order - 1));
             }
         }
+        if(use_gpu) solver.raspaInfluenceFunctionIsCurrent();
+        if(use_gpu) populate_gpu(solver,parameters,coordinates);
         base_xyz.assign(coordinates[0], coordinates[0] + 3 * count);
         base_parameters.assign(parameters[0], parameters[0] + count);
         base_sum = 0.0;
@@ -317,7 +387,7 @@ struct MeshDelta {
         avoidable = 0.0;
         valid = true;
         ++counts.rebases;
-        if (!verified) {
+        if (!verified && !use_gpu) {
             // The quadratic form above, for the base itself: the energy from its own potential.
             double sum = 0.0;
             int start[3];
@@ -436,7 +506,7 @@ struct MeshDelta {
         // trial that is rejected is not seen again, and a base (a potential mesh, the kernel of the pairs, and
         // once the check of the two) costs three transforms more than that energy. A second energy in the cell
         // makes the base, at the first configuration: the one that was there before the trial that asks now.
-        if (!seen) {
+        if (!use_gpu && !seen) {
             seen = first_kept = true;
             const size_t count = parameters.nRows();
             first_xyz.assign(coordinates[0], coordinates[0] + 3 * count);
@@ -478,6 +548,7 @@ struct MeshDelta {
         }
         avoidable += work;
         used_since_base = true;
+        if(use_gpu)return evaluate_gpu_delta();
         double first = 0.0, second = 0.0, sum = 0.0;
         for (size_t i = 0; i < delta.size(); ++i) {
             const double wi = delta[i].second;
@@ -500,6 +571,14 @@ struct MeshDelta {
 
     double whole(Solver& solver, const Matrix& parameters, const Matrix& coordinates) {
         ++counts.whole;
+        if(use_gpu && !refused && solver.raspaMeshAvailable() && parameters.nRows() && solver.raspaMeshShape()[3]<=16){
+            ++gpu_stats.whole;
+            const double value=renew(solver,parameters,coordinates);
+            valid=false;
+            return value;
+        }
+        gpu_self_valid = false;
+        if(use_gpu)++gpu_stats.fallbacks;
         const double result = solver.computeERec(0, parameters, coordinates);
         solver.raspaInfluenceFunctionIsCurrent();
         return result;
@@ -516,7 +595,25 @@ struct SolverCache {
         MeshDelta delta;
 
         double computeERec(int, const helpme::Matrix<double>& parameters, const helpme::Matrix<double>& coordinates) {
-            return delta.energy(*plan, parameters, coordinates);
+            gpu_self_valid=false;
+            const bool requested = gpu_mode != 0 && plan->raspaMeshAvailable() && plan->raspaMeshShape()[3] <= 16;
+            if(delta.use_gpu!=requested){
+                delta.use_gpu = requested;
+                delta.valid = delta.used_since_base = delta.seen = delta.first_kept = false;
+                delta.first_xyz.clear();
+                delta.first_parameters.clear();
+                delta.refused=delta.verified=false;delta.backoff=delta.whole_mesh_calls=0;
+            }
+            // This self contribution uses the native site parameters and sign.
+            if(requested)delta.self_prefac=std::pow(geometry.alpha,6)/12.0;
+            const double result=delta.energy(*plan, parameters, coordinates);
+            if(gpu_self_valid && verify_gpu_reciprocal()){
+                const double cpu=plan->computeERec(0,parameters,coordinates);
+                const double err=std::abs(cpu-result);
+                gpu_stats.max_error=std::max(gpu_stats.max_error,err);++gpu_stats.checks;
+                if(!std::isfinite(err) || err>1e-8) throw std::runtime_error("GPU reciprocal dispersion disagrees with native helPME: "+std::to_string(err));
+            }
+            return result;
         }
     };
     std::array<std::unique_ptr<Entry>, 4> entries;
@@ -565,3 +662,7 @@ extern "C" void raspa_mbx_mc_dispersion_counts(unsigned long long* values) {
 
 // The energies after this call are those of a process that starts here: no base of any thread is kept.
 extern "C" void raspa_mbx_mc_dispersion_forget() { ++mc_dispersion::forgotten; }
+
+extern "C" int raspa_mbx_set_gpu_reciprocal_dispersion(int mode) {
+    const int old=mc_dispersion::gpu_mode;mc_dispersion::gpu_mode=mode;return old;
+}

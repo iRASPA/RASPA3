@@ -147,6 +147,7 @@ export struct ForceField
   // Execution policies from the current input, including when resuming from a binary restart.
   std::optional<bool> mbxParallelCO2CBMC;
   bool mbxGPUCBMCTrialEnergies{false};
+  bool mbxGPUCBMCResidentGuests{false};
 
   bool useCharge{true};          ///< Indicates if charges are used in calculations.
   bool omitEwaldFourier{false};  ///< If true, omits the Fourier component in Ewald summation.

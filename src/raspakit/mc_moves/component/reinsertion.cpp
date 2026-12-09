@@ -63,7 +63,7 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
     if (!linkedPlacedSet.has_value()) return std::nullopt;
     tethers = system.crossLinkTethers(selectedComponent, selectedMolecule);
   }
-  const CBMC::GrowContext context = system.makeGrowContext().withCrossLinkTethers(tethers);
+  const CBMC::GrowContext context = system.makeAcceptedGuestGrowContext().withCrossLinkTethers(tethers);
   const CBMC::FirstBeadScheme scheme =
       linkedPlacedSet.has_value() ? CBMC::FirstBeadScheme::AlreadyPlaced : CBMC::FirstBeadScheme::Reinsertion;
   const std::vector<std::size_t> &beadsAlreadyPlaced =

@@ -26,7 +26,7 @@ void check(bool value, const char* message)
   if (!value) throw std::runtime_error(message);
 }
 
-void run(XYZ base, const std::vector<double>& box, bool large)
+void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds, bool trimerCache)
 {
   std::array<bblock::System, 2> systems;
   for (auto& system : systems)
@@ -39,7 +39,10 @@ void run(XYZ base, const std::vector<double>& box, bool large)
     check(raspa_water_clusters::supported(system), "supported water geometry refused");
   }
   std::array<raspa_water_clusters::Cache, 2> caches;
+  raspa_water_clusters::TrimerCache trimers;
   std::size_t updates = 0, rebuilds = 0, comparisons = 0;
+  std::size_t gpuRebuildCalls = 0, gpuRebuildDimers = 0;
+  raspa_water_clusters::GPURebuildCounters gpuCounters{gpuRebuildCalls, gpuRebuildDimers};
   std::array<double, 2> largest{}, nativeTime{}, clusterTime{};
   using Clock = std::chrono::steady_clock;
   auto compare = [&](const XYZ& xyz)
@@ -56,10 +59,21 @@ void run(XYZ base, const std::vector<double>& box, bool large)
       const auto start = Clock::now();
       const double ref = order == 2 ? systems[0].TwoBodyEnergy(false) : systems[0].ThreeBodyEnergy(false);
       const auto middle = Clock::now();
-      const double local = caches[k].evaluate(systems[1], order, updates, rebuilds);
+      const double local = trimerCache && order == 3 ? trimers.evaluate(systems[1], updates, rebuilds)
+                                                     : caches[k].evaluate(systems[1], order, updates, rebuilds, false,
+                                                                          gpuRebuilds ? &gpuCounters : nullptr);
       const auto end = Clock::now();
       nativeTime[k] += std::chrono::duration<double>(middle - start).count();
       clusterTime[k] += std::chrono::duration<double>(end - middle).count();
+      if (trimerCache && order == 3)
+      {
+        // Starting with an empty ledger must give the same scalar as arriving at
+        // these coordinates by incremental updates and trial rollback.
+        raspa_water_clusters::TrimerCache fresh;
+        std::size_t freshUpdates = 0, freshRebuilds = 0;
+        const double rebuilt = fresh.evaluate(systems[1], freshUpdates, freshRebuilds);
+        check(rebuilt == local, "path-dependent trimer ledger total");
+      }
       const double error = std::abs(ref - local);
       largest[k] = std::max(error, largest[k]);
       if (!(error <= 1.e-8))
@@ -96,7 +110,9 @@ void run(XYZ base, const std::vector<double>& box, bool large)
   shift(multiple, 1, 2, 0.09);
   const auto previous = rebuilds;
   compare(multiple);
-  check(rebuilds == previous + 2, "multiple changed waters did not trigger native terms");
+  check(rebuilds == previous + (trimerCache ? 1u : 2u), "unexpected number of multi-water term rebuilds");
+  compare(rotated);  // roll back the multi-water trial after its full rebuild
+  check(!gpuRebuilds || (gpuRebuildCalls == 2 && gpuRebuildDimers > 0), "missing full GPU dimer evaluation");
   if (!large)
   {
     for (std::size_t i = 0; i < 45; ++i)
@@ -104,27 +120,54 @@ void run(XYZ base, const std::vector<double>& box, bool large)
       shift(multiple, i % (base.size() / 9), i % 3, (i % 2 ? 1 : -1) * 0.017);
       compare(multiple);
     }
-    check(rebuilds >= 6, "native rebase missing");
+    check(rebuilds >= (trimerCache ? 4u : 6u), "native rebase missing");
+    if (trimerCache)
+    {
+      auto changed = box;
+      changed[0] += 0.3;
+      const auto oldRebuilds = rebuilds;
+      for (auto& system : systems) system.SetPBC(changed);
+      auto checkThree = [&]
+      {
+        const double native = systems[0].ThreeBodyEnergy(false);
+        const double cached = trimers.evaluate(systems[1], updates, rebuilds);
+        check(std::abs(native - cached) < 1e-8, "cache invalidation changed trimer energy");
+      };
+      checkThree();
+      for (auto& system : systems) system.Set3bCutoff(3.9);
+      checkThree();
+      check(rebuilds == oldRebuilds + 2, "cell or cutoff change reused trimer energies");
+    }
     auto unsupported = box;
     unsupported[3] = 0.2;
     systems[0].SetPBC(unsupported);
     check(!raspa_water_clusters::supported(systems[0]), "unexpected triclinic support");
   }
   check(updates >= 8, "local updates unused");
+  if (trimerCache)
+    check(trimers.oldTermsReused && trimers.newTermsEvaluated && trimers.fullRebuildTerms, "unused trimer ledger");
   std::cout << std::setprecision(12) << "waters=" << base.size() / 9 << " configurations=" << comparisons
             << " local_term_updates=" << updates << " native_term_rebuilds=" << rebuilds
-            << " max_abs_2b_kcal_mol=" << largest[0] << " max_abs_3b_kcal_mol=" << largest[1]
-            << " native_2b_s=" << nativeTime[0] << " local_2b_s=" << clusterTime[0] << " native_3b_s=" << nativeTime[1]
-            << " local_3b_s=" << clusterTime[1] << "\n";
+            << " fresh_trimer_replays=" << (trimerCache ? comparisons : 0)
+            << " old_trimers_reused=" << trimers.oldTermsReused
+            << " new_trimers_evaluated=" << trimers.newTermsEvaluated
+            << " full_rebuild_trimers=" << trimers.fullRebuildTerms << " gpu_2b_rebuilds=" << gpuRebuildCalls
+            << " gpu_rebuild_dimers=" << gpuRebuildDimers << " max_abs_2b_kcal_mol=" << largest[0]
+            << " max_abs_3b_kcal_mol=" << largest[1] << " native_2b_s=" << nativeTime[0]
+            << " local_2b_s=" << clusterTime[0] << " native_3b_s=" << nativeTime[1] << " local_3b_s=" << clusterTime[1]
+            << "\n";
 }
 }  // namespace
 
 int main(int argc, char** argv)
 {
-  if (argc == 2)
+  const bool gpuRebuilds = argc > 1 && std::string(argv[1]) == "--gpu-rebuilds";
+  const bool trimerCache = argc > 1 && std::string(argv[1]) == "--trimer-cache";
+  const int source = (gpuRebuilds || trimerCache) ? 2 : 1;
+  if (argc == source + 1)
   {
     // Optional native-energy comparison for an existing RASPA orthorhombic water restart.
-    std::ifstream file(argv[1]);
+    std::ifstream file(argv[source]);
     nlohmann::json restart;
     file >> restart;
     XYZ xyz;
@@ -133,7 +176,8 @@ int main(int argc, char** argv)
     const auto& cell = restart.at("SimulationBox");
     check(cell.at("angle-alpha") == 90. && cell.at("angle-beta") == 90. && cell.at("angle-gamma") == 90.,
           "expected an orthogonal cell");
-    run(std::move(xyz), {cell.at("length-a"), 0, 0, 0, cell.at("length-b"), 0, 0, 0, cell.at("length-c")}, true);
+    run(std::move(xyz), {cell.at("length-a"), 0, 0, 0, cell.at("length-b"), 0, 0, 0, cell.at("length-c")}, true,
+        gpuRebuilds, trimerCache);
   }
   else
   {
@@ -144,6 +188,6 @@ int main(int argc, char** argv)
     appendWater(xyz, 6.95, 2.0, 2.1);
     appendWater(xyz, 0.7, 4.9, 2.1);
     appendWater(xyz, 13.96, 2.0, 2.1);
-    run(std::move(xyz), {24, 0, 0, 0, 24, 0, 0, 0, 24}, false);
+    run(std::move(xyz), {24, 0, 0, 0, 24, 0, 0, 0, 24}, false, gpuRebuilds, trimerCache);
   }
 }

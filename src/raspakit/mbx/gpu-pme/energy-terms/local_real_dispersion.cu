@@ -1,0 +1,262 @@
+// Exact energy-only local real dispersion. CPU pins the model/cell epoch and supplies
+// immutable coordinate IDs. Device entries are valid for that epoch and either trial outcome.
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+#include "dispersion_koide.cuh"
+
+namespace
+{
+constexpr unsigned geometryLimit = 16384;
+constexpr unsigned pairSlots = 1u << 19;
+constexpr int threads = 128;
+struct Params
+{
+  double box[9], inverse[9], p[53];
+};
+struct Entry
+{
+  unsigned long long key;
+  double energy;
+  int lock;
+};
+struct Buffers
+{
+  double* xyz = nullptr;
+  unsigned* ids = nullptr;
+  Entry* pairs = nullptr;
+  double *partial = nullptr, *result = nullptr;
+  std::vector<unsigned char> seen;
+  unsigned long long epoch = 0;
+  int device = -1;
+  bool init(int d)
+  {
+    if (device >= 0) return device == d && xyz && ids && pairs && partial && result;
+    device = d;
+    seen.resize(geometryLimit);
+    return cudaMalloc(&xyz, geometryLimit * 9 * sizeof(double)) == cudaSuccess &&
+           cudaMalloc(&ids, 2 * geometryLimit * sizeof(unsigned)) == cudaSuccess &&
+           cudaMalloc(&pairs, pairSlots * sizeof(Entry)) == cudaSuccess &&
+           cudaMalloc(&partial, 2 * (2 * geometryLimit / threads + 2) * sizeof(double)) == cudaSuccess &&
+           cudaMalloc(&result, sizeof(double)) == cudaSuccess;
+  }
+  ~Buffers()
+  {
+    cudaFree(xyz);
+    cudaFree(ids);
+    cudaFree(pairs);
+    cudaFree(partial);
+    cudaFree(result);
+  }
+};
+thread_local Buffers buffers;
+
+__device__ double tt6(double x)
+{
+  double p = 1.0 + x * (1.0 / 6.0);
+  p = 1.0 + p * x * .2;
+  p = 1.0 + p * x * .25;
+  p = 1.0 + p * x * ((1.0 / 6.0) * 2.0);
+  p = 1.0 + p * x * .5;
+  return 1.0 - (1.0 + p * x) * exp(-x);
+}
+__device__ double moleculeEnergy(const double* a, const double* b, bool intra, const Params& m)
+{
+  double sum = 0.0;
+  const double cutoff = m.p[49], alpha = m.p[50];
+  for (int i = 0; i < 3; ++i)
+  {
+    double fa[3];
+    for (int k = 0; k < 3; ++k)
+      fa[k] = m.inverse[k] * a[3 * i] + m.inverse[k + 3] * a[3 * i + 1] + m.inverse[k + 6] * a[3 * i + 2];
+    for (int j = intra ? i + 1 : 0; j < 3; ++j)
+    {
+      const int ij = 3 * i + j;
+      double f[3], r2 = 0.0;
+      for (int k = 0; k < 3; ++k)
+      {
+        f[k] = m.inverse[k] * b[3 * j] + m.inverse[k + 3] * b[3 * j + 1] + m.inverse[k + 6] * b[3 * j + 2];
+        f[k] -= round(f[k] - fa[k]);
+      }
+      for (int k = 0; k < 3; ++k)
+      {
+        const double dr = a[3 * i + k] - (m.box[k] * f[0] + m.box[k + 3] * f[1] + m.box[k + 6] * f[2]);
+        r2 += dr * dr;
+      }
+      if (!isfinite(r2) || r2 < 1.e-20 || fabs(r2 - cutoff * cutoff) < 1.e-8) return nan("");
+      if (r2 > cutoff * cutoff) continue;
+      const double rr = sqrt(r2), inv2 = 1.0 / r2, inv6 = inv2 * inv2 * inv2;
+      double sw = 1.0;
+      if (alpha > 0 && rr > cutoff - 1.0) sw = (1.0 + cos((rr - (cutoff - 1.0)) * 3.14159265358979323846)) * .5;
+      const double scale = intra ? m.p[39 + ij] : m.p[48];
+      double shortEnergy;
+      if (m.p[intra ? 51 : 52])
+      {
+        const double bohr = rr * (1.0 / 0.52917721067);
+        shortEnergy = m.p[ij] * koideC6(bohr) * inv6 + m.p[18 + ij] * koideC8(bohr) * (inv6 * inv2);
+      }
+      else
+        shortEnergy = m.p[ij] * tt6(m.p[9 + ij] * rr) * inv6;
+      sum -= scale * sw * shortEnergy;
+      if (alpha > 0.0)
+      {
+        const double ar2 = alpha * alpha * r2;
+        const double c = m.p[36 + i] * m.p[36 + j];
+        const double pme = c * (1.0 - (1.0 + ar2 + ar2 * ar2 * .5) * exp(-ar2)) * inv6;
+        sum -= scale * (1.0 - sw) * (c * inv6) - pme;
+      }
+    }
+  }
+  return sum;
+}
+
+__device__ double pairEnergy(unsigned a, unsigned b, bool intra, const double* xyz, Entry* cache, const Params& m)
+{
+  // Low bit distinguishes a self term from two geometrically coincident molecules.
+  const unsigned long long key = 1ull + ((static_cast<unsigned long long>(a) << 32 | b) << 1) + unsigned(intra);
+  unsigned long long hash = key ^ (key >> 30);
+  hash *= 0xbf58476d1ce4e5b9ull;
+  hash ^= hash >> 27;
+  hash *= 0x94d049bb133111ebull;
+  hash ^= hash >> 31;
+  Entry& slot = cache[hash & (pairSlots - 1)];
+  // Never spin in a warp. Colliding threads can compute an uncached exact value.
+  if (atomicCAS(&slot.lock, 0, 1) != 0) return moleculeEnergy(xyz + 9 * a, xyz + 9 * b, intra, m);
+  double energy;
+  if (slot.key == key)
+    energy = slot.energy;
+  else
+  {
+    energy = moleculeEnergy(xyz + 9 * a, xyz + 9 * b, intra, m);
+    if (isfinite(energy))
+    {
+      slot.energy = energy;
+      slot.key = key;
+    }
+  }
+  __threadfence();
+  atomicExch(&slot.lock, 0);
+  return energy;
+}
+
+__global__ void incident(const unsigned* ids, const double* xyz, Entry* cache, Params params, int n0, int n1,
+                         int removed, int added, double* partial)
+{
+  __shared__ double tmp[threads], absTerms[threads];
+  const int idx = blockIdx.x * threads + threadIdx.x;
+  const bool old = idx < n0;
+  const int i = old ? idx : idx - n0, count = old ? n0 : n1, moved = old ? removed : added;
+  const unsigned* state = ids + (old ? 0 : n0);
+  double e = 0.0;
+  if (i < count && moved >= 0)
+  {
+    const int a = i < moved ? i : moved, b = i < moved ? moved : i;
+    e = pairEnergy(state[a], state[b], i == moved, xyz, cache, params);
+    if (old) e = -e;
+  }
+  tmp[threadIdx.x] = e;
+  absTerms[threadIdx.x] = fabs(e);
+  __syncthreads();
+  for (int stride = threads / 2; stride; stride /= 2)
+  {
+    if (threadIdx.x < stride)
+    {
+      tmp[threadIdx.x] += tmp[threadIdx.x + stride];
+      absTerms[threadIdx.x] += absTerms[threadIdx.x + stride];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0)
+  {
+    partial[blockIdx.x] = tmp[0];
+    partial[gridDim.x + blockIdx.x] = absTerms[0];
+  }
+}
+__global__ void reduce(const double* p, int n, double* result)
+{
+  if (threadIdx.x == 0)
+  {
+    double sum = 0, magnitude = 0;
+    for (int i = 0; i < n; ++i)
+    {
+      sum += p[i];
+      magnitude += p[n + i];
+    }
+    *result = magnitude < 1.e6 ? sum : nan("");
+  }
+}
+bool uploadCoordinates(Buffers& b, const unsigned* ids, const double* xyz, int count)
+{
+  for (int i = 0; i < count;)
+  {
+    if (b.seen[ids[i]])
+    {
+      ++i;
+      continue;
+    }
+    int end = i + 1;
+    while (end < count && ids[end] == ids[end - 1] + 1 && !b.seen[ids[end]]) ++end;
+    if (cudaMemcpy(b.xyz + 9 * ids[i], xyz + 9 * i, (end - i) * 9 * sizeof(double), cudaMemcpyHostToDevice) !=
+        cudaSuccess)
+      return false;
+    for (int j = i; j < end; ++j) b.seen[ids[j]] = 1;
+    i = end;
+  }
+  return true;
+}
+}  // namespace
+
+extern "C" int raspa_gpu_local_dispersion_delta(int n0, const unsigned* id0, const double* x0, int removed, int n1,
+                                                const unsigned* id1, const double* x1, int added, const double* box,
+                                                const double* inverse, const double* params, unsigned long long epoch,
+                                                double* answer)
+{
+  if (n0 < 0 || n1 < 0 || n0 >= int(geometryLimit) || n1 >= int(geometryLimit) || removed >= n0 || added >= n1 ||
+      removed < -1 || added < -1 || epoch == 0)
+    return 0;
+  for (int i = 0; i < n0; ++i)
+    if (id0[i] >= geometryLimit) return 0;
+  for (int i = 0; i < n1; ++i)
+    if (id1[i] >= geometryLimit) return 0;
+  const int n = n0 + n1;
+  if (!n)
+  {
+    *answer = 0;
+    return 1;
+  }
+  int d = -1;
+  if (cudaGetDevice(&d) != cudaSuccess || !buffers.init(d)) return -1;
+  auto& b = buffers;
+  if (b.epoch != epoch)
+  {
+    if (cudaMemset(b.pairs, 0, pairSlots * sizeof(Entry)) != cudaSuccess) return -1;
+    std::fill(b.seen.begin(), b.seen.end(), 0);
+    b.epoch = epoch;
+  }
+  if (!uploadCoordinates(b, id0, x0, n0) || !uploadCoordinates(b, id1, x1, n1)) return -1;
+  if (n0 && cudaMemcpy(b.ids, id0, n0 * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) return -1;
+  if (n1 && cudaMemcpy(b.ids + n0, id1, n1 * sizeof(unsigned), cudaMemcpyHostToDevice) != cudaSuccess) return -1;
+  Params m{};
+  std::copy_n(box, 9, m.box);
+  std::copy_n(inverse, 9, m.inverse);
+  std::copy_n(params, 53, m.p);
+  const int blocks = (n + threads - 1) / threads;
+  incident<<<blocks, threads>>>(b.ids, b.xyz, b.pairs, m, n0, n1, removed, added, b.partial);
+  if (cudaGetLastError() != cudaSuccess) return -1;
+  reduce<<<1, 1>>>(b.partial, blocks, b.result);
+  if (cudaGetLastError() != cudaSuccess ||
+      cudaMemcpy(answer, b.result, sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess)
+    return -1;
+  if (!std::isfinite(*answer) || std::abs(*answer) > 1.e6)
+  {
+    b.epoch = 0;
+    return -2;
+  }
+  return 1;
+}

@@ -88,7 +88,21 @@ export struct MBXEngine
     /// the CUDA extension of mbx/gpu-pme (BUILD_MBX_GPU_PME); an evaluation with gradients stays on the CPU.
     bool gpuPME{false};
     std::optional<bool> localWaterClusters;
+    bool gpuWaterTwoBody{};
+    bool gpuWaterTwoBodyRebuilds{};
+    bool waterTrimerCache{};
+    bool localCO2Clusters{};
+    bool acceptedDimerCache{};
+    bool gpuAcceptedDimerCache{};
+    bool localRealDispersion{};
+    bool gpuLocalRealDispersion{};
+    bool profileRealDispersion{};
+    bool verifyLocalRealDispersion{};
+    bool gpuReciprocalDispersion{};
+    bool gpuCO2Trimers{};
     bool gpuInductionMolecularPCG{};
+    bool gpuWaterPairTensorReuse{};
+    bool gpuInductionBatchedChecks{};
     std::optional<bool> gpuCO2SplineReuse;
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
@@ -102,6 +116,11 @@ export struct MBXEngine
     std::size_t exactHits{};       ///< Evaluations with induction answered from 'memo'.
     std::size_t surrogateHits{};
     std::size_t waterClusterUpdates{}, waterClusterRebuilds{};  ///< Scalar 2B/3B terms updated locally or rebased.
+    std::size_t waterGPURebuilds{}, waterGPURebuildDimers{};
+    std::size_t waterTrimerUpdates{}, waterTrimerRebuilds{}, waterTrimerOldTerms{}, waterTrimerNewTerms{};
+    std::size_t co2ClusterUpdates{}, co2ClusterRebuilds{};
+    std::size_t pairUpdates{}, pairRebuilds{}, pairOldPairsReused{}, pairNewPairsEvaluated{}, pairGpuUpdates{},
+        pairGpuRebuilds{}, pairFallbacks{};
     std::size_t fieldBuilds{};      ///< Host meshes made.
     std::size_t fieldCalls{};       ///< Evaluations that took the host from its mesh.
     std::size_t siteEvaluations{};  ///< Sites the host field was sampled at.
@@ -128,6 +147,9 @@ export struct MBXEngine
 
   /// Throws unless this build has the CUDA extension of MBX and a device to run it on.
   static void requireGPUPME();
+
+  /// Check the full CUDA electrostatics route, built-in force field, and periodic cell for the MC cache defaults.
+  static bool supportsClusterDefault(const std::string& settings, const Host& host, bool framework);
 
   /// The energy terms of 'configuration' in 'host'. 'bareHostEnergy' is the electrostatic energy of the host
   /// charges among themselves ('bareHostEnergy' below), which every evaluation with those charges contains.
@@ -204,6 +226,10 @@ export struct MBXEngine
   HostField hostField{};
 
   // One device copy of this host mesh and its charges. A copy of the engine starts without a device allocation.
+  struct AcceptedPairCache;
+  std::unique_ptr<AcceptedPairCache> acceptedPairs;
+  struct CO2Clusters;
+  std::unique_ptr<CO2Clusters> co2Clusters;  ///< Shared between slots with different guest counts.
   struct DeviceField;
   std::unique_ptr<DeviceField> deviceField{};
 
@@ -223,7 +249,7 @@ export struct MBXEngine
     double hostGuestPermanent{};  ///< Host contribution to the full permanent electrostatics.
     double bareHostEnergy{0.0};  ///< The host energy that was taken out of it.
     bool gpuFramework{false};    ///< Whether CUDA framework sampling was requested for this evaluation.
-    bool molecularPCG{false};    ///< Finite SCF tolerance makes the energy depend on the solver.
+    bool molecularPCG{false};    ///< Finite solver tolerance makes the SCF energy depend on the Krylov method.
   };
   /// The last configurations of each energy model (full, direct polarization, incremental Ewald), the latest first.
   std::array<std::vector<Memo>, 3> memo{};

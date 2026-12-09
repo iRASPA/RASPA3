@@ -192,8 +192,13 @@ if(BUILD_MBX)
     else()
       # The CUDA extension is part of an installed MBX that mbx/gpu-pme prepared (see the root CMakeLists.txt).
       if(WIN32)
-        # Older installed CUDA companions lack the optional spline setter. COFF has no ELF weak imports.
+        # Older installed CUDA companions can lack individual optional setters. COFF has no ELF weak imports.
         include(CheckLibraryExists)
+        unset(RASPA_MBX_HAS_BATCHED_CHECK_SETTER CACHE)
+        check_library_exists("${MBX_GPU_PME_LIBRARY}" mbx_gpu_pme_set_batched_induction_checks "" RASPA_MBX_HAS_BATCHED_CHECK_SETTER)
+        if(NOT RASPA_MBX_HAS_BATCHED_CHECK_SETTER)
+          set_property(SOURCE mbx/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASPA_MBX_NO_BATCHED_CHECK_SETTER)
+        endif()
         unset(RASPA_MBX_HAS_MOLECULAR_PCG_SETTER CACHE)
         unset(RASPA_MBX_HAS_MOLECULAR_PCG_COUNTER CACHE)
         check_library_exists("${MBX_GPU_PME_LIBRARY}" mbx_gpu_pme_set_molecular_pcg "" RASPA_MBX_HAS_MOLECULAR_PCG_SETTER)

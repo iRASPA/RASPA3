@@ -125,3 +125,20 @@ Set these booleans per system in `Systems[]`. The input takes precedence over a 
 | `MBXGPUCO2SplineReuse` | Retain CO₂ PME spline storage across occupancy changes and recompute coefficients at the current positions. | Off |
 
 The two GPU options require `MBXUseGPUPME`. The legacy switches for the first, second and fourth rows are `MBX_LOCAL_WATER_CLUSTERS`, `RASPA_MBX_CBMC_TRIAL_BATCH` and `MBX_GPU_CO2_SPLINE_REUSE`, respectively.
+
+## Local energy updates in Monte Carlo
+
+These per-system settings apply to energy-only Monte Carlo evaluations with rigid, single-component bulk water or CO₂ in a rigid framework. The CUDA energy kernels are included in the external MBX companion built by `src/raspakit/mbx/gpu-pme/install.sh`. Set `MBXUseGPUPME` for a GPU option. Each option below defaults to `false`.
+
+| Systems[] key | Energy term or diagnostic |
+|---|---|
+| `MBXAcceptedDimerCache` | Retain MB-pol or MB-nrg dimer energies for identical molecular geometries. Evaluate changed dimers on the CPU. |
+| `MBXGPUAcceptedDimerCache` | Evaluate the changed dimers on CUDA and retain the other dimer energies. |
+| `MBXGPUCO2Trimers` | Evaluate batches of CO₂ trimers on CUDA using native MBX cluster membership, periodic images and switching functions. |
+| `MBXLocalRealSpaceDispersion` | Reuse unchanged real-space dispersion pairs and update the contribution from moved sites. |
+| `MBXGPULocalRealSpaceDispersion` | Evaluate the local real-space dispersion update on CUDA. |
+| `MBXGPUReciprocalDispersion` | Evaluate reciprocal dispersion and its Ewald self contribution on CUDA for supported meshes. |
+| `MBXVerifyLocalRealSpaceDispersion` | Compare the local real-space update with native MBX when either local dispersion option is active. |
+| `MBXProfileRealSpaceDispersion` | Record real-space and reciprocal/self dispersion timings. |
+
+The GPU dimer and real-space dispersion switches include the corresponding cache. Set the CPU switch alone for its CPU implementation. A whole-system evaluation supplies the reference when a trial cannot be matched to a retained configuration. Force and virial requests use the native MBX paths.
