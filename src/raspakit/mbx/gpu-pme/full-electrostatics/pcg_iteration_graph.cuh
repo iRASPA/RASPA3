@@ -4,14 +4,14 @@
 #include <algorithm>
 
 namespace pcg_graph {
-inline thread_local int graphOverride=-1, pollOverride=0;
+inline thread_local int graphOverride=-1, pollOverride=-1;
 inline bool requested() {
     if (graphOverride>=0) return graphOverride!=0;
     const char* v=std::getenv("RASPA_MBX_PCG_GRAPH");
     return v && std::strcmp(v,"1")==0;
 }
 inline int pollInterval() {
-    if (pollOverride) return pollOverride;
+    if (pollOverride>=0) return pollOverride;
     const char* v=std::getenv("RASPA_MBX_PCG_POLL_INTERVAL");
     if (!v || !*v || std::strcmp(v,"0")==0) return 0;
     if (std::strcmp(v,"1")==0) return 1;

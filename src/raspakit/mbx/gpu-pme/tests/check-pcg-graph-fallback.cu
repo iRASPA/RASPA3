@@ -8,6 +8,15 @@ struct Plan {
     void setPlanStream(cudaStream_t s) {selected=s;}
 };
 int main() {
+    setenv("RASPA_MBX_PCG_POLL_INTERVAL","2",1);
+    if(pcg_graph::pollInterval()!=2)throw std::runtime_error("unset override did not inherit environment");
+    pcg_graph::pollOverride=0;
+    if(pcg_graph::pollInterval()!=0)throw std::runtime_error("explicit legacy polling did not override environment");
+    pcg_graph::pollOverride=1;
+    if(pcg_graph::pollInterval()!=1)throw std::runtime_error("explicit every-step polling did not override environment");
+    pcg_graph::pollOverride=-1;
+    if(pcg_graph::pollInterval()!=2)throw std::runtime_error("restoring scope did not restore environment");
+    std::puts("POLL_PRECEDENCE_PASS env=2 explicit=0,1 restored=2");
     using full_electrostatics::checkCuda;
     int* counter=nullptr;
     checkCuda(cudaMalloc(&counter,sizeof(int)),"allocate test counter");
