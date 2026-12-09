@@ -3,8 +3,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <string_view>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "../../src/raspakit/cbmc/energy/trial_pairs.h"
