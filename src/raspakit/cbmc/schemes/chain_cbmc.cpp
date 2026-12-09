@@ -63,6 +63,23 @@ EvaluatedTrials evaluateTrials(const CBMC::GrowContext &context, const Component
     batchContext.frameworkNeighbourhood = &frameworkNeighbourhood;
   }
 
+  // A rigid CO2 seed has no trial-dependent intramolecular energy. The external energies
+  // can be evaluated together without placing and restoring the trial in the mutable chain.
+  if (stepTrials.size() >= 2 && CBMC::rigidCO2TrialEnergyBatchEnabled(context.forceField, component) &&
+      step.kind == CBMC::GrowStep::Kind::PlaceSeedFragment && step.rigidBody && step.nextBeads.size() == 2 &&
+      step.rigidTilt.chiralCenters.empty() && context.crossLinkTethers.empty() &&
+      !step.nonBonded.external.hasNonBondedPairs())
+  {
+    const auto batch = CBMC::rigidCO2TrialEnergies(batchContext, component, trialSets, false, oldGuestOverlap);
+    for (std::size_t i = 0; i < batch.size(); ++i)
+    {
+      if (stepTrials[i].dead || !batch[i]) continue;
+      if (i == 0) evaluated.firstSurvived = true;
+      evaluated.trials.push_back({std::move(stepTrials[i].positions), {*batch[i], {}}, stepTrials[i].logTorsionWeight});
+    }
+    return evaluated;
+  }
+
   for (std::size_t i = 0; i != stepTrials.size(); ++i)
   {
     // a dead direction (every spin behind a chiral wall, see the torsion selection) is no trial at all

@@ -1530,6 +1530,7 @@ void MonteCarlo::output()
           {"inducedElectrostatics", terms[6]}, {"directPolarization", direct},
           {"mutualInduction", terms[6] - direct}};
       output["mbxMutualInduction"] = system.mbxMutualInduction;
+      output["MBXMCExecution"] = system.jsonMBXMCExecution();
     }
 
     outputJsons[system_id]["output"]["MCMoveStatistics"]["system"] = system.jsonMCMoveStatistics();

@@ -4,6 +4,10 @@
 #include <cmath>
 #include <cstddef>
 #include <climits>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <cstdio>
 #include <stdexcept>
 #include <string>
 
@@ -125,11 +129,20 @@ public:
     Operator()=default;
     Operator(const Operator&)=delete;
     Operator& operator=(const Operator&)=delete;
-    ~Operator(){ release(); }
+    ~Operator(){
+        if (reportStats && preparations)
+            std::fprintf(stderr, "MBX_GPU_CO2_SPLINE_STATS prepares=%llu allocations=%llu size_change_reuses=%llu capacity_sites=%d\n",
+                         preparations, allocations, sizeChangeReuses, capacity);
+        release();
+    }
     void prepare(int nsites,const double* d_xyz_aos,const double cell[9],const int mesh[3],
-                 int order,double alpha,const double* host_influence_yxz) {
-        if (order!=Order || !nsites || !host_influence_yxz)
+                 int order,double alpha,const double* host_influence_yxz,int reuseOverride=-1) {
+        const bool reuseSplines = reuseOverride >= 0 ? reuseOverride != 0 : environmentReuse;
+        if (order!=Order || nsites<=0 || !host_influence_yxz)
             throw std::invalid_argument("Full GPU electrostatics requires a six-point PME spline and native influence");
+        // make_axes uses 3 * sites + 127 for its rounded launch grid.
+        constexpr int maxSites = (INT_MAX - 127) / 3;
+        if (nsites > maxSites) throw std::overflow_error("CO2 PME site count exceeds kernel indexing");
         bool changed = !influenceReady || alpha!=kappa;
         for (int d=0;d<3;++d) {
             if (mesh[d]<order) throw std::invalid_argument("Invalid PME dimensions");
@@ -174,14 +187,28 @@ public:
             cuda_ok(cudaMemcpy(influence,host_influence_yxz,freq_count*sizeof(double),cudaMemcpyHostToDevice),"CO2 PME native influence upload");
             influenceReady = true;
         }
-        if (nsites!=sites) {
+        if (reuseSplines ? nsites > capacity : nsites != sites) {
+            const int grown = capacity + capacity / 2;
+            int requested = reuseSplines ? std::max(nsites, std::min(maxSites, grown)) : nsites;
             if (axes) cuda_ok(cudaFree(axes),"release CO2 splines");
-            // (no sites until the allocation holds: a failed one left the old count with no splines, and the next
-            // evaluation of that count ran the kernels on a null pointer)
-            axes=nullptr; sites=0;
-            cuda_ok(cudaMalloc(&axes,nsites*3*sizeof(Axis)),"CO2 PME spline allocation");
-            sites=nsites;
+            axes=nullptr; capacity=sites=0;
+            auto allocate = [&](int count) {
+                return cudaMalloc(&axes, static_cast<std::size_t>(count) * 3 * sizeof(Axis));
+            };
+            cudaError_t status = allocate(requested);
+            if (status == cudaErrorMemoryAllocation && requested > nsites) {
+                cudaGetLastError();
+                requested = nsites;
+                status = allocate(requested);
+            }
+            cuda_ok(status,"CO2 PME spline allocation");
+            capacity=requested;
+            if (reportStats) ++allocations;
+        } else if (reportStats && nsites != sites) {
+            ++sizeChangeReuses;
         }
+        sites=nsites;
+        if (reportStats) ++preparations;
         make_axes<<<(3*sites+127)/128,128>>>(sites,g,d_xyz_aos,axes);
         cuda_ok(cudaGetLastError(),"CO2 PME site geometry");
     }
@@ -211,8 +238,16 @@ private:
     void release() {
         releaseGrid();
         if(axes) cudaFree(axes);
-        axes=nullptr; sites=0;
+        axes=nullptr; capacity=sites=0;
     }
+    static bool enabled(const char* name) {
+        const char* value = std::getenv(name);
+        return value && std::strcmp(value, "1") == 0;
+    }
+    const bool environmentReuse = enabled("MBX_GPU_CO2_SPLINE_REUSE");
+    const bool reportStats = enabled("MBX_GPU_PME_REUSE_STATS");
+    unsigned long long preparations=0, allocations=0, sizeChangeReuses=0;
+    int capacity=0;
     bool influenceReady = false;
     Grid g{};
     int sites=0,real_count=0,freq_count=0;

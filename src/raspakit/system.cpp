@@ -2002,7 +2002,9 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
   const MBXEngine::Options options{.hostField = blockUsesHostField(*this),
                                    .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
                                    .reuseEnergies = reuseMBXEnergies(*this),
-                                   .gpuPME = mbxUseGPUPME};
+                                   .gpuPME = mbxUseGPUPME,
+                                   .localWaterClusters = mbxMCAcceleration.localWaterClusters,
+                                   .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   MBXGuestEwaldGap result;
   const auto full =
       mbx.energy(mbxSettings, host, mbxFrameworkPermanentEnergy, configuration, options, &result.hostGuestMBX);
@@ -2023,7 +2025,9 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                              .hostField = blockUsesHostField(*this),
                              .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
                              .reuseEnergies = reuseMBXEnergies(*this),
-                             .gpuPME = mbxUseGPUPME};
+                             .gpuPME = mbxUseGPUPME,
+                             .localWaterClusters = mbxMCAcceleration.localWaterClusters,
+                             .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   const auto host = mbxHost();
   const auto next = mbxConfiguration(spanOfMoleculeAtoms(), component, replacedMolecule, trial);
   if (mbxBlockGuestEwaldActive && !directPolarizationOnly)

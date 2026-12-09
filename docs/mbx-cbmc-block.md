@@ -112,3 +112,16 @@ For each completed production block, the optional estimator accumulates $(1-\alp
 At production cycles 0, `PrintEvery`, `2 × PrintEvery`, etc., sample $E_{\mathrm{ind}}$ and total interaction energy $U_{\mathrm{int}}$ from the same retained configuration. This includes repeated states after rejection and the last retained state during a partial block. Per-move runs obtain a full MBX decomposition on the same reporting interval when enabled.
 
 The percentage is $100\sum E_{\mathrm{ind}}/\sum U_{\mathrm{int}}$, using signed energies. The text reports both energies as $U/k_{\mathrm B}$ in K per box. The final `output.MBXInductionFraction` record contains `sumInduction [K]`, `sumInteractionEnergy [K]`, `percent`, `samples`, `sampleEveryCycles` and the first and last sampled cycles. Empty-box observations count; a zero denominator gives JSON `null`. Binary checkpoints retain the sums, and checkpoints predating the estimator start with zero observations. Estimate uncertainty from paired energies in contiguous production blocks. [Regression tests](../tests/mbx-tests/README.md)
+
+## MBX Monte Carlo execution options
+
+Set these booleans per system in `Systems[]`. The input takes precedence over a legacy environment setting. The simulation reports the settings in `MBXMCExecution` and reapplies the current input on binary restart.
+
+| Key | Operation | Default |
+|---|---|---|
+| `MBXLocalWaterClusters` | For a single moved water in supported orthorhombic bulk MB-pol, update the affected two- and three-body terms. Mutual induction still uses the full system. | On for single-component rigid bulk water in ordinary MBX MC |
+| `MBXParallelCO2CBMC` | Evaluate independent rigid CO₂ trial energies on CPU threads, preserving the forward and reverse Rosenbluth construction. | On for single-component rigid CO₂ in a rigid framework in ordinary MBX MC |
+| `MBXGPUCBMCTrialEnergies` | Evaluate supported CO₂ CBMC trial-pair energies on the GPU. The host handles unsupported trial sets. | Off |
+| `MBXGPUCO2SplineReuse` | Retain CO₂ PME spline storage across occupancy changes and recompute coefficients at the current positions. | Off |
+
+The two GPU options require `MBXUseGPUPME`. The legacy switches for the first, second and fourth rows are `MBX_LOCAL_WATER_CLUSTERS`, `RASPA_MBX_CBMC_TRIAL_BATCH` and `MBX_GPU_CO2_SPLINE_REUSE`, respectively.

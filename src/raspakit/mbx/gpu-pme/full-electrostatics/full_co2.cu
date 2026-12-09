@@ -2,6 +2,7 @@
 // pinned MBX fields.cpp and electrostatics.cpp. Lengths in Angstrom.
 #define MBX_GPU_PME_COMPANION
 #include "../guest_pme_cuda.h"
+#include "../co2_spline_reuse.h"
 #include <cuda_runtime.h>
 #include <math_constants.h>
 #include <algorithm>
@@ -303,7 +304,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         w.host_phi.upload(host_phi,n); w.host_field.upload(host_field,dims);
         device_phi=w.host_phi.p; device_field=w.host_field.p;
     }
-    w.reciprocal.prepare(n,w.xyz.p,box,mesh,order,alpha,influence);
+    w.reciprocal.prepare(n,w.xyz.p,box,mesh,order,alpha,influence,mbx_gpu::co2SplineReuseEnabled());
     w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
     real_permanent<<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
         cell,device_phi,reinterpret_cast<const double3*>(device_field),cutoff*cutoff,alpha,acc,gamma34,
