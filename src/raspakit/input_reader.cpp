@@ -4992,6 +4992,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       };
       current.forceField.mbxGPUCBMCTrialEnergies = executionOption("MBXGPUCBMCTrialEnergies", nullptr, false, true);
       current.forceField.mbxGPUCBMCResidentGuests = executionOption("MBXGPUCBMCResidentGuests", nullptr, false, true);
+      current.forceField.mbxGPUCBMCBufferedTransfers = executionOption("MBXGPUCBMCBufferedTransfers", nullptr, false, true);
+      if (current.forceField.mbxGPUCBMCBufferedTransfers && !current.forceField.mbxGPUCBMCTrialEnergies)
+        throw std::invalid_argument("MBXGPUCBMCBufferedTransfers requires MBXGPUCBMCTrialEnergies");
       if (current.forceField.mbxGPUCBMCResidentGuests && !current.forceField.mbxGPUCBMCTrialEnergies)
         throw std::invalid_argument("MBXGPUCBMCResidentGuests requires MBXGPUCBMCTrialEnergies");
       current.forceField.mbxParallelCO2CBMC =
@@ -8169,6 +8172,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXBlockGuestEwald",
     "MBXGPUCBMCTrialEnergies",
     "MBXGPUCBMCResidentGuests",
+    "MBXGPUCBMCBufferedTransfers",
     "MBXParallelCO2CBMC",
     "MBXLocalWaterClusters",
     "MBXGPUWaterTwoBody",

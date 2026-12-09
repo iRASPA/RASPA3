@@ -1334,6 +1334,7 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXGPUInductionBatchedChecks", mbxMCAcceleration.gpuInductionBatchedChecks},
           {"MBXGPUCO2SplineReuse", mbxMCAcceleration.gpuCO2SplineReuse},
           {"MBXGPUCBMCTrialEnergies", forceField.mbxGPUCBMCTrialEnergies},
+          {"MBXGPUCBMCBufferedTransfers", forceField.mbxGPUCBMCBufferedTransfers},
           {"MBXGPUCBMCResidentGuests", forceField.mbxGPUCBMCResidentGuests},
           {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};
 }

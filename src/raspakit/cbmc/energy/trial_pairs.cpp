@@ -34,10 +34,10 @@ struct Buffer
     return owner.get();
   }
   template <typename T>
-  DeviceBuffer upload(DeviceContext& ctx, const T* data, std::size_t n)
+  DeviceBuffer upload(DeviceContext& ctx, const T* data, std::size_t n, bool blocking = true)
   {
     DeviceBuffer b = ensure(ctx, n * sizeof(T));
-    if (n) ctx.write(b, 0, n * sizeof(T), data, true);
+    if (n) ctx.write(b, 0, n * sizeof(T), data, blocking);
     return b;
   }
 };
@@ -47,12 +47,12 @@ struct Retained
 {
   Buffer buffer;
   std::vector<T> saved;
-  DeviceBuffer upload(DeviceContext& ctx, const T* data, std::size_t n)
+  DeviceBuffer upload(DeviceContext& ctx, const T* data, std::size_t n, bool blocking = true)
   {
     if (buffer.owner && saved.size() == n && (!n || !std::memcmp(saved.data(), data, n * sizeof(T))))
       return buffer.owner.get();
     saved.clear();
-    DeviceBuffer b = buffer.upload(ctx, data, n);
+    DeviceBuffer b = buffer.upload(ctx, data, n, blocking);
     if (n) saved.assign(data, data + n);
     return b;
   }
@@ -67,7 +67,7 @@ struct AcceptedGuestBuffer
   const void* owner{};
   std::size_t rebuilds{}, updates{}, unchanged{}, sitesSent{};
 
-  DeviceBuffer sync(DeviceContext& ctx, const Site* sites, std::size_t n, const void* system)
+  DeviceBuffer sync(DeviceContext& ctx, const Site* sites, std::size_t n, const void* system, bool blocking = true)
   {
     const bool rebuild = !storage.owner || n * sizeof(Site) > storage.capacity || system != owner;
     if (rebuild)
@@ -75,7 +75,7 @@ struct AcceptedGuestBuffer
       // Spare capacity allows insertion of a few molecules without a full device reallocation.
       owner = nullptr;
       if (!storage.owner || n * sizeof(Site) > storage.capacity) storage.ensure(ctx, (n + n / 4 + 8) * sizeof(Site));
-      if (n) ctx.write(storage.owner.get(), 0, n * sizeof(Site), sites, true);
+      if (n) ctx.write(storage.owner.get(), 0, n * sizeof(Site), sites, blocking);
       saved.resize(n);
       if (n) std::copy_n(sites, n, saved.begin());
       owner = system;
@@ -96,7 +96,7 @@ struct AcceptedGuestBuffer
     if (end > first)
     {
       const std::size_t count = end - first;
-      ctx.write(storage.owner.get(), first * sizeof(Site), count * sizeof(Site), sites + first, true);
+      ctx.write(storage.owner.get(), first * sizeof(Site), count * sizeof(Site), sites + first, blocking);
       std::copy_n(sites + first, count, saved.begin() + static_cast<std::ptrdiff_t>(first));
       ++updates;
       sitesSent += count;
@@ -116,6 +116,10 @@ struct Workspace
   DeviceKernel kernel, reduceTiles;
   std::string program;
   AcceptedGuestBuffer accepted;
+  // An exact device mirror of the last trial background. May also hold an unaccepted
+  // grow/retrace background. Always revalidate every Site before reading it again.
+  AcceptedGuestBuffer trialBackground;
+  Retained<Settings> retainedSettings;
   Buffer reduced;
   std::size_t temporaryUploads{}, candidateResults{}, tileResults{};
   Buffer settings, guests, trials, partial;
@@ -180,6 +184,16 @@ extern "C" int raspa_device_cbmc_pairs_profiled(const Settings* s, const Site* f
                                                 Result* result, bool residentGuests, const void* acceptedOwner,
                                                 double* phaseSeconds) noexcept
 {
+  return raspa_device_cbmc_pairs_buffered(s, framework, nFramework, guests, nGuests, trials, candidates, perTrial,
+                                           pot, coeff, nCoeff, result, residentGuests, acceptedOwner, phaseSeconds, false);
+}
+
+extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* framework, int nFramework,
+                                               const Site* guests, int nGuests, const Site* trials, int candidates,
+                                               int perTrial, const Potential* pot, const double* coeff, int nCoeff,
+                                               Result* result, bool residentGuests, const void* acceptedOwner,
+                                               double* phaseSeconds, bool buffered) noexcept
+{
   if (!s || !result || candidates < 1 || candidates > 65535 || perTrial < 1 || perTrial > 3 || nFramework < 0 ||
       nGuests < 0 || nCoeff < 0 || s->types < 1 || s->types > 256 ||
       static_cast<long long>(nFramework) + nGuests > std::numeric_limits<int>::max() - 128)
@@ -216,15 +230,23 @@ extern "C" int raspa_device_cbmc_pairs_profiled(const Settings* s, const Site* f
     if (pieces > std::numeric_limits<int>::max() / 128u) return 0;
     const std::size_t returned = residentGuests ? static_cast<std::size_t>(candidates) : pieces;
     w.host.resize(returned);
-    const auto background = residentGuests && acceptedOwner ? w.accepted.sync(ctx, guests, nGuests, acceptedOwner)
-                                                            : w.guests.upload(ctx, guests, nGuests);
+    DeviceBuffer background;
+    if (buffered)
+      background = w.trialBackground.sync(ctx, guests, nGuests, &w.trialBackground, false);
+    else if (residentGuests && acceptedOwner)
+      background = w.accepted.sync(ctx, guests, nGuests, acceptedOwner);
+    else
+      background = w.guests.upload(ctx, guests, nGuests);
+    // Nonblocking writes use the device context's persistent pinned staging pool on CUDA.
+    // The result read below completes these copies before this batch returns.
+    const auto batchSettings = buffered ? w.retainedSettings.upload(ctx, s, 1, false) : w.settings.upload(ctx, s, 1);
     const int useTable = nCoeff > 0;
-    const DeviceArg args[] = {DeviceArg::of(w.settings.upload(ctx, s, 1)),
-                              DeviceArg::of(w.framework.upload(ctx, framework, nFramework)),
+    const DeviceArg args[] = {DeviceArg::of(batchSettings),
+                              DeviceArg::of(w.framework.upload(ctx, framework, nFramework, !buffered)),
                               DeviceArg::of(background),
-                              DeviceArg::of(w.trials.upload(ctx, trials, candidates * perTrial)),
-                              DeviceArg::of(w.potentials.upload(ctx, pot, s->types * s->types)),
-                              DeviceArg::of(w.table.upload(ctx, coeff, nCoeff)),
+                              DeviceArg::of(w.trials.upload(ctx, trials, candidates * perTrial, !buffered)),
+                              DeviceArg::of(w.potentials.upload(ctx, pot, s->types * s->types, !buffered)),
+                              DeviceArg::of(w.table.upload(ctx, coeff, nCoeff, !buffered)),
                               DeviceArg::of(w.partial.ensure(ctx, pieces * sizeof(Result))),
                               DeviceArg::value(nFramework),
                               DeviceArg::value(nGuests),

@@ -54,6 +54,7 @@ void runSimulation(InputReader& inputReader)
     std::optional<bool> parallelCO2CBMC;
     bool gpuCBMCTrialEnergies;
     bool gpuCBMCResidentGuests;
+    bool gpuCBMCBufferedTransfers;
   };
   std::vector<InputAcceleration> acceleration;
   if (inputReader.restartFromBinary)
@@ -66,7 +67,7 @@ void runSimulation(InputReader& inputReader)
                               system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxMutualInductionInput,
                               system.mbxSettingOverrides, system.mbxBlockGuestEwald, system.mbxMCAcceleration,
                               system.forceField.mbxParallelCO2CBMC, system.forceField.mbxGPUCBMCTrialEnergies,
-                              system.forceField.mbxGPUCBMCResidentGuests});
+                              system.forceField.mbxGPUCBMCResidentGuests, system.forceField.mbxGPUCBMCBufferedTransfers});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -148,6 +149,7 @@ void runSimulation(InputReader& inputReader)
         system.forceField.mbxParallelCO2CBMC = options.parallelCO2CBMC;
         system.forceField.mbxGPUCBMCTrialEnergies = options.gpuCBMCTrialEnergies;
         system.forceField.mbxGPUCBMCResidentGuests = options.gpuCBMCResidentGuests;
+        system.forceField.mbxGPUCBMCBufferedTransfers = options.gpuCBMCBufferedTransfers;
         if (system.usesMBX())
         {
           // The binary restart contains the MBX settings of the first run. A different PME setting changes the

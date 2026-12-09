@@ -47,3 +47,10 @@ extern "C" int raspa_device_cbmc_pairs_profiled(
     int sitesPerTrial, const raspa_cbmc_device::Potential* potentials, const double* coefficients,
     int nCoefficients, raspa_cbmc_device::Result* result,
     bool residentGuests, const void* acceptedOwner, double* phaseSeconds) noexcept;
+
+extern "C" int raspa_device_cbmc_pairs_buffered(
+    const raspa_cbmc_device::Settings* settings, const raspa_cbmc_device::Site* framework, int nFramework,
+    const raspa_cbmc_device::Site* guests, int nGuests, const raspa_cbmc_device::Site* trials, int candidates,
+    int sitesPerTrial, const raspa_cbmc_device::Potential* potentials, const double* coefficients,
+    int nCoefficients, raspa_cbmc_device::Result* result,
+    bool residentGuests, const void* acceptedOwner, double* phaseSeconds, bool buffered) noexcept;
