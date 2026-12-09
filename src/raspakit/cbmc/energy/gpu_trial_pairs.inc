@@ -107,11 +107,11 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   results.resize(sets.size());
   const auto packed = timed ? CBMCProfile::Clock::now() : CBMCProfile::Clock::time_point{};
   double phaseSeconds[3]{};
-  if (!raspa_device_cbmc_pairs_profiled(&settings,framework.data(),static_cast<int>(framework.size()),
+  if (!raspa_device_cbmc_pairs_buffered(&settings,framework.data(),static_cast<int>(framework.size()),
                             guests.data(),static_cast<int>(guests.size()),candidates.data(),static_cast<int>(sets.size()),
                             static_cast<int>(sets.front().size()),potentials.data(),t.coefficients.data(),
                             table ? static_cast<int>(t.coefficients.size()) : 0,results.data(),ff.mbxGPUCBMCResidentGuests,
-                            context.acceptedGuestOwner, timed ? phaseSeconds : nullptr)) return false;
+                            context.acceptedGuestOwner, timed ? phaseSeconds : nullptr, ff.mbxGPUCBMCBufferedTransfers)) return false;
   if (timed)
   {
     profile.pack += std::chrono::duration<double>(packed - tick).count();

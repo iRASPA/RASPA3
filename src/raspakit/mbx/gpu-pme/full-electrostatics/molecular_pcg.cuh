@@ -4,6 +4,8 @@
 #pragma once
 #include "../molecular_pcg.h"
 #include "device_workspace.cuh"
+#include "pcg_iteration_graph.cuh"
+#include "../induction_stream_overlap.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -204,17 +206,35 @@ void molecularGuess(Work& w,int n) {
 }
 
 template<int Sites,class Work,class Matvec,class Dot,class Residual>
-void solve(Work& w,int n,double tolerance,int maxiter,Matvec matvec,Dot dot,Residual buildResidual,
+void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,Dot dot,Residual buildResidual,
            bool batch,int* iterations,double* residual,bool factorReady=false) {
     const int dims=3*n, nmol=n/Sites, blocks=(dims+threads-1)/threads;
     Workspace& ws=w.pcg;
     if (!factorReady) factorMolecules<Sites>(w,n);
     const int applyBlocks=(nmol+threads/32-1)/(threads/32);
-    auto products=[&] {
-        apply<Sites><<<applyBlocks,threads>>>(nmol,ws.inverse.p,w.residual.p,ws.z.p);
-        innerProducts<<<blocks,threads>>>(dims,w.residual.p,ws.z.p,ws.partial.p);
+    auto products=[&](cudaStream_t stream=nullptr) {
+        apply<Sites><<<applyBlocks,threads,0,stream>>>(nmol,ws.inverse.p,w.residual.p,ws.z.p);
+        innerProducts<<<blocks,threads,0,stream>>>(dims,w.residual.p,ws.z.p,ws.partial.p);
     };
     Scalars* s=ws.scalars.p;
+    const bool split=mbx_gpu::inductionStreamOverlap;
+    const int polling=pcg_graph::pollInterval();
+    auto queue=[&](cudaStream_t stream) {
+        matvec(w.p.p,stream);
+        dot(w.p.p,w.ap.p,&s->pap,stream);
+        update<<<blocks,threads,0,stream>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
+        products(stream);
+        finish<false><<<1,threads,0,stream>>>(blocks,ws.partial.p,s,tolerance);
+        direction<<<blocks,threads,0,stream>>>(dims,s,ws.z.p,w.p.p);
+    };
+    bool graphReady=false;
+    if(pcg_graph::requested() && !w.inductionStreams.detailedProfiling()){
+        const pcg_graph::Key key{n,split,self,tolerance,w.reciprocal.graphGeneration,
+            {w.pol.p,w.physical.p,w.rec_field.p,w.pairs.p,w.neighbor_count.p,
+             split ? w.inductionStreams.parts.p : nullptr,w.p.p,w.ap.p,w.mu.p,w.residual.p,w.partial.p,
+             ws.scalars.p,ws.z.p,ws.inverse.p,ws.partial.p}};
+        graphReady=w.iterationGraph.prepare(key,w.reciprocal,queue);
+    }
     const long long limit=static_cast<long long>(maxiter)+1; // The native solver permits steps numbered 0 through maxiter.
     *iterations=0;
     bool replacing=false;
@@ -229,18 +249,18 @@ void solve(Work& w,int n,double tolerance,int maxiter,Matvec matvec,Dot dot,Resi
         long long scheduled=0;
         Progress state{};
         while(scheduled<remaining) {
-            const int count=(batch && scheduled && remaining-scheduled>=2) ? 2 : 1;
+            const bool pair=polling ? polling==2 : (batch && scheduled);
+            const int count=(pair && remaining-scheduled>=2) ? 2 : 1;
             for(int i=0;i<count;++i) {
-                matvec(w.p.p);
-                dot(w.p.p,w.ap.p,&s->pap);
-                update<<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
-                products();
-                finish<false><<<1,threads>>>(blocks,ws.partial.p,s,tolerance);
-                direction<<<blocks,threads>>>(dims,s,ws.z.p,w.p.p);
+                if(graphReady){
+                    w.iterationGraph.launch(split);
+                    w.inductionStreams.countGraphReplay(split);
+                } else queue(nullptr);
             }
             scheduled+=count;
             full_electrostatics::checkCuda(cudaMemcpy(&state,&s->progress,sizeof(state),cudaMemcpyDeviceToHost),
                                            "read molecular PCG convergence");
+            w.iterationGraph.poll();
             if(state.stopped) break;
         }
         *iterations+=state.iterations;

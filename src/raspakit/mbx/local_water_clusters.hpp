@@ -25,6 +25,22 @@ inline constexpr auto gpuDimerEnergies = &mbx_gpu_water_dimer_energies;
 inline constexpr auto gpuDimerEnergies = static_cast<void (*)(int, const double*, const double*, double*)>(nullptr);
 #endif
 
+// Optional energy-only CUDA route. Geometry and trimer membership stay under native MBX control.
+#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
+extern "C" void* raspa_water_trimer_create() __attribute__((weak));
+extern "C" void raspa_water_trimer_destroy(void*) __attribute__((weak));
+extern "C" int raspa_gpu_water_trimer_state(void*, int, const double*, const double*, const double*, int, int,
+                                             int, int, int, int, const int*, double*) __attribute__((weak));
+#else
+inline constexpr auto raspa_water_trimer_create = static_cast<void*(*)()>(nullptr);
+inline constexpr auto raspa_water_trimer_destroy = static_cast<void(*)(void*)>(nullptr);
+inline constexpr auto raspa_gpu_water_trimer_state = static_cast<int(*)(void*, int, const double*, const double*,
+    const double*, int, int, int, int, int, int, const int*, double*)>(nullptr);
+#endif
+inline bool gpuWaterTrimerAvailable() {
+    return raspa_water_trimer_create && raspa_water_trimer_destroy && raspa_gpu_water_trimer_state;
+}
+
 inline double dimerBatch(const std::vector<double>& first, const std::vector<double>& second) {
     const std::size_t n = first.size()/9;
     std::vector<double> energy(n);
@@ -258,6 +274,7 @@ class TrimerCache {
     struct Term {
         std::array<std::size_t, 3> key;
         double value;
+        int gpuIndex = -1;
         bool touches(const std::vector<bool>& changed) const {
             return changed[key[0]] || changed[key[1]] || changed[key[2]];
         }
@@ -270,11 +287,16 @@ class TrimerCache {
         std::vector<double> centerEnergy;
         double total{};
         unsigned depth{};  // Updates since the full list of trimers.
+        int gpuSlot = -1;
+        std::size_t termCount{};
     };
 
     std::vector<State> states_;
     std::vector<double> box_;
     double cutoff_{};
+    std::shared_ptr<void> gpu_;
+    std::size_t nextTerm_ = 0, arenaLimit_ = 0;
+    bool gpuMode_ = false;
 
     static Row values(const std::vector<double>& xyz, const std::vector<std::size_t>& clusters,
                       const std::vector<double>& box, const std::vector<double>& inverse,
@@ -314,6 +336,22 @@ class TrimerCache {
         return terms;
     }
 
+    static Row gpuKeys(const std::vector<std::size_t>& clusters, const std::vector<bool>& changed,
+                       std::size_t first, std::vector<int>& packed) {
+        Row terms;
+        for (std::size_t i=0; i<clusters.size(); i+=3) {
+            Term term{{clusters[i], std::min(clusters[i+1],clusters[i+2]), std::max(clusters[i+1],clusters[i+2])}, 0};
+            if (!changed.empty() && !term.touches(changed)) continue;
+            if (first+terms.size()>=static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                throw std::overflow_error("water trimer GPU ledger capacity");
+            term.gpuIndex=static_cast<int>(first+terms.size());
+            terms.push_back(term);
+            for (const auto id:term.key) packed.push_back(static_cast<int>(id));
+        }
+        std::sort(terms.begin(),terms.end());
+        return terms;
+    }
+
     static void replaceRow(State& next, std::size_t center, Row row) {
         double energy = 0;
         for (const auto& term : row)
@@ -323,18 +361,36 @@ class TrimerCache {
     }
 
 public:
-    std::size_t oldTermsReused{}, newTermsEvaluated{}, fullRebuildTerms{};
+    // oldTermsReused counts removed incident entries whose old-state energy was available.
+    // unchangedTermsRetained includes all untouched entries, including shared complete rows.
+    std::size_t oldTermsReused{}, newTermsEvaluated{}, fullRebuildTerms{}, unchangedTermsRetained{};
 
-    double evaluate(bblock::System& system, std::size_t& updates, std::size_t& rebuilds) {
+    double evaluate(bblock::System& system, std::size_t& updates, std::size_t& rebuilds, bool gpuWaterTrimers=false) {
+        if (gpuWaterTrimers && !gpuWaterTrimerAvailable())
+            throw std::runtime_error("MBXGPUWaterTrimers requires the CUDA water trimer companion");
         const auto box = system.GetBox(), inverse = InvertUnitCell(box);
         const double cutoff = system.Get3bCutoff();
-        if (box_ != box || cutoff_ != cutoff) {
+        // Device slots are private to this cache. An independent copy starts its own epoch.
+        if (box_ != box || cutoff_ != cutoff || gpuMode_!=gpuWaterTrimers || (gpu_ && !gpu_.unique())) {
             states_.clear();
+            gpu_.reset(); nextTerm_=arenaLimit_=0;
+            gpuMode_=gpuWaterTrimers;
             box_ = box;
             cutoff_ = cutoff;
         }
         auto xyz = system.GetRealXyz();
         const std::size_t n = xyz.size()/9;
+        if (gpuWaterTrimers) {
+            if (!n) return 0.;
+            if (n>static_cast<std::size_t>(std::numeric_limits<int>::max()/9)) throw std::overflow_error("water trimer molecule count");
+            if (!gpu_) {
+                gpu_=std::shared_ptr<void>(raspa_water_trimer_create(),raspa_water_trimer_destroy);
+                if (!gpu_) throw std::bad_alloc();
+            }
+            if (arenaLimit_ && nextTerm_>=arenaLimit_) {
+                states_.clear(); nextTerm_=0;
+            }
+        }
         std::vector<std::size_t> first(n);
         for (std::size_t i = 0; i < n; ++i) first[i] = i*3;
         systools::FixMonomerCoordinates(xyz, box, inverse, std::vector<std::size_t>(n, 3), first);
@@ -420,12 +476,23 @@ public:
             ++rebuilds;
         }
 
-        const Row newTerms = values(xyz, clusters, box, inverse, changed);
+        std::vector<int> packed, gpuCenters, rowOffsets, termIDs;
+        int parentSlot=-1;
+        if (gpuWaterTrimers) {
+            if (local) parentSlot=states_.front().gpuSlot;
+            std::array<bool,4> used{};
+            for (const auto& state:states_) used[state.gpuSlot]=true;
+            next.gpuSlot=static_cast<int>(std::find(used.begin(),used.end(),false)-used.begin());
+            if (next.gpuSlot==4) throw std::logic_error("water trimer candidate slots exhausted");
+            rowOffsets.push_back(0);
+        }
+        const Row newTerms = gpuWaterTrimers ? gpuKeys(clusters,changed,nextTerm_,packed) : values(xyz,clusters,box,inverse,changed);
         if (local) newTermsEvaluated += newTerms.size();
         else fullRebuildTerms += newTerms.size();
         next.xyz = std::move(xyz);
         // Sorted by center first. A trimer is stored once, and untouched centers
         // share their entire row with the parent including after trial rollback.
+        const auto beforeRemoved=oldTermsReused;
         auto firstNew = newTerms.begin();
         for (std::size_t i=0; i<n; ++i) {
             if (!affected[i]) continue;
@@ -443,12 +510,37 @@ public:
             const auto keep = row.size();
             row.insert(row.end(), firstNew, endNew);
             std::inplace_merge(row.begin(),row.begin()+keep,row.end());
-            replaceRow(next,i,std::move(row));
+            if (gpuWaterTrimers) {
+                gpuCenters.push_back(static_cast<int>(i));
+                if (row.size()>static_cast<std::size_t>(std::numeric_limits<int>::max())-termIDs.size())
+                    throw std::overflow_error("water trimer row count");
+                for (const auto& term:row) termIDs.push_back(term.gpuIndex);
+                rowOffsets.push_back(static_cast<int>(termIDs.size()));
+                next.byCenter[i]=std::make_shared<const Row>(std::move(row));
+            } else replaceRow(next,i,std::move(row));
             firstNew = endNew;
         }
+        const auto preserved=local ? states_.front().termCount-(oldTermsReused-beforeRemoved) : 0;
+        unchangedTermsRetained+=preserved;
+        next.termCount=preserved+newTerms.size();
         // Fixed-order sums over the current ledger, independent of the route by
         // which MC reached this configuration. No accumulated energy differences.
-        next.total = std::accumulate(next.centerEnergy.begin(), next.centerEnergy.end(), 0.0);
+        if (gpuWaterTrimers) {
+            packed.insert(packed.end(),gpuCenters.begin(),gpuCenters.end());
+            packed.insert(packed.end(),rowOffsets.begin(),rowOffsets.end());
+            packed.insert(packed.end(),termIDs.begin(),termIDs.end());
+            const int status=raspa_gpu_water_trimer_state(gpu_.get(),static_cast<int>(n),next.xyz.data(),box.data(),inverse.data(),
+                 next.gpuSlot,parentSlot,static_cast<int>(nextTerm_),static_cast<int>(newTerms.size()),
+                 static_cast<int>(gpuCenters.size()),static_cast<int>(termIDs.size()),packed.data(),&next.total);
+            if (status || !std::isfinite(next.total)) throw std::runtime_error("MBXGPUWaterTrimers energy evaluation failed");
+            nextTerm_+=newTerms.size();
+            if (!local) arenaLimit_=std::max<std::size_t>(1u<<20,8*newTerms.size());
+            if (const char* flag=std::getenv("MBX_VERIFY_GPU_WATER_TRIMERS"); flag && std::strcmp(flag,"1")==0) {
+                const double reference=system.ThreeBodyEnergy(false);
+                if (!std::isfinite(reference) || std::abs(next.total-reference)>1.e-8)
+                    throw std::runtime_error("GPU water trimer state disagrees with native MBX");
+            }
+        } else next.total = std::accumulate(next.centerEnergy.begin(), next.centerEnergy.end(), 0.0);
         if (states_.size() == 3) states_.pop_back();
         states_.insert(states_.begin(), std::move(next));
         return states_.front().total;

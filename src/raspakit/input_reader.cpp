@@ -4990,8 +4990,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           if (const char* setting = std::getenv(environment)) return std::string_view(setting) == "1";
         return defaultValue;
       };
-      current.forceField.mbxGPUCBMCTrialEnergies = executionOption("MBXGPUCBMCTrialEnergies", nullptr, false, true);
+      const bool requireExplicitDevice = !restartFromBinary || value.contains("MBXUseGPUPME");
+      current.forceField.mbxGPUCBMCTrialEnergies =
+          executionOption("MBXGPUCBMCTrialEnergies", nullptr, false, requireExplicitDevice);
       current.forceField.mbxGPUCBMCResidentGuests = executionOption("MBXGPUCBMCResidentGuests", nullptr, false, true);
+      current.forceField.mbxGPUCBMCBufferedTransfers =
+          executionOption("MBXGPUCBMCBufferedTransfers", nullptr, false, requireExplicitDevice);
+      if (current.forceField.mbxGPUCBMCBufferedTransfers && !current.forceField.mbxGPUCBMCTrialEnergies &&
+          (!restartFromBinary || value.contains("MBXGPUCBMCTrialEnergies")))
+        throw std::invalid_argument("MBXGPUCBMCBufferedTransfers requires MBXGPUCBMCTrialEnergies");
       if (current.forceField.mbxGPUCBMCResidentGuests && !current.forceField.mbxGPUCBMCTrialEnergies)
         throw std::invalid_argument("MBXGPUCBMCResidentGuests requires MBXGPUCBMCTrialEnergies");
       current.forceField.mbxParallelCO2CBMC =
@@ -5047,11 +5054,28 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       execution.verifyLocalRealDispersion = executionOption("MBXVerifyLocalRealSpaceDispersion", nullptr, false, false);
       execution.gpuReciprocalDispersion = executionOption("MBXGPUReciprocalDispersion", nullptr, false, true);
       execution.gpuCO2Trimers = executionOption("MBXGPUCO2Trimers", nullptr, false, true);
-      const bool requireDimerDevice = !restartFromBinary || value.contains("MBXUseGPUPME");
       execution.gpuInductionStreamOverlap =
-          executionOption("MBXGPUInductionStreamOverlap", nullptr, false, requireDimerDevice);
+          executionOption("MBXGPUInductionStreamOverlap", nullptr, false, requireExplicitDevice);
       execution.gpuInductionGeometryGuess =
-          executionOption("MBXGPUInductionGeometryGuess", nullptr, false, requireDimerDevice);
+          executionOption("MBXGPUInductionGeometryGuess", nullptr, false, requireExplicitDevice);
+      execution.gpuInductionGraph = executionOption("MBXGPUInductionGraph", nullptr, false, requireExplicitDevice);
+      execution.gpuWaterTrimers = executionOption("MBXGPUWaterTrimers", nullptr, false, requireExplicitDevice);
+      if (execution.gpuWaterTrimers && (!bulkWater || (!execution.waterTrimerCache &&
+                                                       (!restartFromBinary || value.contains("MBXWaterTrimerCache")))))
+        throw std::invalid_argument("MBXGPUWaterTrimers requires MBXWaterTrimerCache in rigid bulk water");
+      if (value.contains("MBXGPUInductionPollInterval"))
+      {
+        const auto& interval = value["MBXGPUInductionPollInterval"];
+        if (!interval.is_number_integer() || interval < 0 || interval > 2)
+          throw std::invalid_argument("MBXGPUInductionPollInterval must be 0, 1 or 2");
+        execution.gpuInductionPollInterval = interval.get<int>();
+        execution.requested.emplace("MBXGPUInductionPollInterval", true);
+      }
+      if ((execution.gpuInductionGraph || execution.gpuInductionPollInterval) && !restartFromBinary &&
+          (!(bulkWater || frameworkCO2) || !useGPUPME || !execution.gpuInductionMolecularPCG ||
+           !mutualInduction.value_or(true)))
+        throw std::invalid_argument(
+            "GPU iteration graphs and polling require CUDA molecular PCG with mutual induction");
       if (execution.gpuInductionStreamOverlap && (!(bulkWater || frameworkCO2) || !mutualInduction.value_or(true)))
         throw std::invalid_argument(
             "MBXGPUInductionStreamOverlap requires mutual induction in rigid water or framework CO2");
@@ -5061,13 +5085,13 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
             "MBXGPUInductionGeometryGuess requires bulk water with molecular PCG and mutual induction");
       execution.dimerModelCutoff = executionOption("MBXDimerModelCutoff", nullptr, false, false);
       execution.dimerLinearSearch = executionOption("MBXDimerLinearSearch", nullptr, false, false);
-      execution.gpuDimerList = executionOption("MBXGPUDimerList", nullptr, false, requireDimerDevice);
+      execution.gpuDimerList = executionOption("MBXGPUDimerList", nullptr, false, requireExplicitDevice);
       execution.gpuIncrementalDimerSum =
-          executionOption("MBXGPUIncrementalDimerSum", nullptr, false, requireDimerDevice);
+          executionOption("MBXGPUIncrementalDimerSum", nullptr, false, requireExplicitDevice);
       execution.profileCBMC = executionOption("MBXProfileCBMC", nullptr, false, false);
       execution.dimerSkipHostPairRecords =
-          executionOption("MBXDimerSkipHostPairRecords", nullptr, false, requireDimerDevice);
-      execution.gpuCompactDimerList = executionOption("MBXGPUCompactDimerList", nullptr, false, requireDimerDevice);
+          executionOption("MBXDimerSkipHostPairRecords", nullptr, false, requireExplicitDevice);
+      execution.gpuCompactDimerList = executionOption("MBXGPUCompactDimerList", nullptr, false, requireExplicitDevice);
       if (!restartFromBinary) execution.validateDimerSearch(useGPUPME);
       current.forceField.mbxProfileCBMC = execution.profileCBMC;
       if (execution.gpuCO2Trimers && !frameworkCO2)
@@ -8169,6 +8193,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXBlockGuestEwald",
     "MBXGPUCBMCTrialEnergies",
     "MBXGPUCBMCResidentGuests",
+    "MBXGPUCBMCBufferedTransfers",
     "MBXParallelCO2CBMC",
     "MBXLocalWaterClusters",
     "MBXGPUWaterTwoBody",
@@ -8193,6 +8218,9 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUInductionMolecularPCG",
     "MBXGPUInductionStreamOverlap",
     "MBXGPUInductionGeometryGuess",
+    "MBXGPUInductionGraph",
+    "MBXGPUInductionPollInterval",
+    "MBXGPUWaterTrimers",
     "MBXGPUWaterPairTensorReuse",
     "MBXGPUCO2SplineReuse",
     "MBXGPUInductionBatchedChecks",

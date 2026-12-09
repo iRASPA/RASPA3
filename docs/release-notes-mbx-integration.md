@@ -13,3 +13,18 @@ The Molecular Thermodynamics and Advanced Processes Lab (MTAP Lab, Chung Researc
 Bulk MBX volume moves apply the classical overlap check to both endpoints. Rigid MBX CBMC deletion and whole-molecule reinsertion now reject the move when the guest–guest overlap criterion gives the original configuration zero reverse proposal probability. [Regression test](../tests/mbx-tests/verify_cbmc_retrace_support.py)
 
 See [Citation and credit](../README.md#citation-and-credit) for the integration manuscript and software references.
+
+## Optional CUDA paths for Monte Carlo energy evaluations
+
+Set these options in the corresponding `Systems[]` entry of `simulation.json`.
+
+| Input | Fresh-run default | Scope |
+|---|---|---|
+| `MBXGPUWaterTrimers` | `false` | Evaluate changed MB-pol water trimers on the GPU with `MBXWaterTrimerCache`. |
+| `MBXGPUInductionGraph` | `false` | Replay a molecular PCG iteration with CUDA Graphs for supported rigid bulk water or framework CO₂. |
+| `MBXGPUInductionPollInterval` | `0` | Use the original host convergence checks (0), or check after one or two iterations (1 or 2). The final residual check still applies. |
+| `MBXGPUCBMCBufferedTransfers` | `false` | Reuse buffers for rigid CO₂ trial scoring when `MBXGPUCBMCTrialEnergies` is enabled. |
+
+Explicit electrostatic and dispersion PME meshes are set in the MBX settings file. [PME mesh settings](../src/raspakit/mbx/gpu-pme/README-grid.md)
+
+A binary continuation inherits buffered GPU trial scoring when both options are omitted. Disabling GPU trial scoring also disables inherited buffering.

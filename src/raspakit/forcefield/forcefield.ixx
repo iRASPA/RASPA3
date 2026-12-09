@@ -148,6 +148,7 @@ export struct ForceField
   std::optional<bool> mbxParallelCO2CBMC;
   bool mbxGPUCBMCTrialEnergies{false};
   bool mbxGPUCBMCResidentGuests{false};
+  bool mbxGPUCBMCBufferedTransfers{false};
   bool mbxProfileCBMC{false};
 
   bool useCharge{true};          ///< Indicates if charges are used in calculations.

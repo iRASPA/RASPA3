@@ -2025,6 +2025,9 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
                                    .gpuInductionStreamOverlap = mbxMCAcceleration.gpuInductionStreamOverlap,
                                    .gpuInductionGeometryGuess = mbxMCAcceleration.gpuInductionGeometryGuess,
+                                   .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
+                                   .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
+                                   .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
                                    .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
                                    .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                                    .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
@@ -2071,6 +2074,9 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                              .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
                              .gpuInductionStreamOverlap = mbxMCAcceleration.gpuInductionStreamOverlap,
                              .gpuInductionGeometryGuess = mbxMCAcceleration.gpuInductionGeometryGuess,
+                             .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
+                             .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
+                             .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
                              .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
                              .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                              .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
@@ -4010,6 +4016,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMCAcceleration.gpuCompactDimerList;
   archive << s.mbxMCAcceleration.gpuInductionStreamOverlap;
   archive << s.mbxMCAcceleration.gpuInductionGeometryGuess;
+  archive << s.mbxMCAcceleration.gpuInductionGraph;
+  archive << s.mbxMCAcceleration.gpuInductionPollInterval;
+  archive << s.mbxMCAcceleration.gpuWaterTrimers;
+  archive << s.forceField.mbxGPUCBMCBufferedTransfers;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4337,6 +4347,17 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   {
     archive >> s.mbxMCAcceleration.gpuInductionStreamOverlap;
     archive >> s.mbxMCAcceleration.gpuInductionGeometryGuess;
+  }
+  s.mbxMCAcceleration.gpuInductionGraph = false;
+  s.mbxMCAcceleration.gpuInductionPollInterval = 0;
+  s.mbxMCAcceleration.gpuWaterTrimers = false;
+  s.forceField.mbxGPUCBMCBufferedTransfers = false;
+  if (versionNumber >= 11)
+  {
+    archive >> s.mbxMCAcceleration.gpuInductionGraph;
+    archive >> s.mbxMCAcceleration.gpuInductionPollInterval;
+    archive >> s.mbxMCAcceleration.gpuWaterTrimers;
+    archive >> s.forceField.mbxGPUCBMCBufferedTransfers;
   }
   s.forceField.mbxProfileCBMC = s.mbxMCAcceleration.profileCBMC;
   // the kept MBX systems and energies belong to the state that was replaced

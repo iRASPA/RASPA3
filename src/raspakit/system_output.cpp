@@ -1329,11 +1329,15 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXGPUCompactDimerList", mbxMCAcceleration.gpuCompactDimerList},
           {"MBXGPUInductionMolecularPCG", mbxMCAcceleration.gpuInductionMolecularPCG},
           {"MBXGPUInductionStreamOverlap", mbxMCAcceleration.gpuInductionStreamOverlap},
+          {"MBXGPUInductionGraph", mbxMCAcceleration.gpuInductionGraph},
+          {"MBXGPUInductionPollInterval", mbxMCAcceleration.gpuInductionPollInterval},
+          {"MBXGPUWaterTrimers", mbxMCAcceleration.gpuWaterTrimers},
           {"MBXGPUInductionGeometryGuess", mbxMCAcceleration.gpuInductionGeometryGuess},
           {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
           {"MBXGPUInductionBatchedChecks", mbxMCAcceleration.gpuInductionBatchedChecks},
           {"MBXGPUCO2SplineReuse", mbxMCAcceleration.gpuCO2SplineReuse},
           {"MBXGPUCBMCTrialEnergies", forceField.mbxGPUCBMCTrialEnergies},
+          {"MBXGPUCBMCBufferedTransfers", forceField.mbxGPUCBMCBufferedTransfers},
           {"MBXGPUCBMCResidentGuests", forceField.mbxGPUCBMCResidentGuests},
           {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};
 }
