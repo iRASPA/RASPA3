@@ -40,8 +40,8 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
   }
   std::array<raspa_water_clusters::Cache, 2> caches;
   raspa_water_clusters::TrimerCache trimers, cpuTrimers;
-  std::size_t canonicalUpdates=0, canonicalRebuilds=0;
-  double maxCpuLedgerError=0.0, maxDifferenceError=0.0, lastGpu=0.0, lastCpu=0.0;
+  std::size_t canonicalUpdates = 0, canonicalRebuilds = 0;
+  double maxCpuLedgerError = 0.0, maxDifferenceError = 0.0, lastGpu = 0.0, lastCpu = 0.0;
   std::size_t updates = 0, rebuilds = 0, comparisons = 0;
   std::size_t gpuRebuildCalls = 0, gpuRebuildDimers = 0;
   raspa_water_clusters::GPURebuildCounters gpuCounters{gpuRebuildCalls, gpuRebuildDimers};
@@ -75,12 +75,15 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
         std::size_t freshUpdates = 0, freshRebuilds = 0;
         const double rebuilt = fresh.evaluate(systems[1], freshUpdates, freshRebuilds, gpuTrimers);
         check(rebuilt == local, "path-dependent trimer ledger total");
-        if (gpuTrimers) {
-          const double cpu=cpuTrimers.evaluate(systems[1],canonicalUpdates,canonicalRebuilds);
-          maxCpuLedgerError=std::max(maxCpuLedgerError,std::abs(local-cpu));
-          if(comparisons) maxDifferenceError=std::max(maxDifferenceError,std::abs((local-lastGpu)-(cpu-lastCpu)));
-          lastGpu=local;lastCpu=cpu;
-          check(maxCpuLedgerError<1.e-8 && maxDifferenceError<1.e-8, "CPU/GPU trimer ledger mismatch");
+        if (gpuTrimers)
+        {
+          const double cpu = cpuTrimers.evaluate(systems[1], canonicalUpdates, canonicalRebuilds);
+          maxCpuLedgerError = std::max(maxCpuLedgerError, std::abs(local - cpu));
+          if (comparisons)
+            maxDifferenceError = std::max(maxDifferenceError, std::abs((local - lastGpu) - (cpu - lastCpu)));
+          lastGpu = local;
+          lastCpu = cpu;
+          check(maxCpuLedgerError < 1.e-8 && maxDifferenceError < 1.e-8, "CPU/GPU trimer ledger mismatch");
         }
       }
       const double error = std::abs(ref - local);
@@ -160,7 +163,8 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
             << " fresh_trimer_replays=" << (trimerCache ? comparisons : 0)
             << " old_trimers_reused=" << trimers.oldTermsReused
             << " untouched_trimers_retained=" << trimers.unchangedTermsRetained
-            << " max_canonical_cpu_3b_error=" << maxCpuLedgerError << " max_canonical_trial_delta_error=" << maxDifferenceError
+            << " max_canonical_cpu_3b_error=" << maxCpuLedgerError
+            << " max_canonical_trial_delta_error=" << maxDifferenceError
             << " new_trimers_evaluated=" << trimers.newTermsEvaluated
             << " full_rebuild_trimers=" << trimers.fullRebuildTerms << " gpu_2b_rebuilds=" << gpuRebuildCalls
             << " gpu_rebuild_dimers=" << gpuRebuildDimers << " max_abs_2b_kcal_mol=" << largest[0]
@@ -179,9 +183,17 @@ int main(int argc, char** argv)
   const bool gpuRebuilds = argc > 1 && std::string(argv[1]) == "--gpu-rebuilds";
   const bool gpuTrimers = argc > 1 && std::string(argv[1]) == "--gpu-water-trimers";
 #if defined(RASPA_TEST_WATER_TRIMER_CUDA)
-  if (gpuTrimers) {
-    try { mbx_gpu_pme_require_device(); }
-    catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 77; }
+  if (gpuTrimers)
+  {
+    try
+    {
+      mbx_gpu_pme_require_device();
+    }
+    catch (const std::exception& e)
+    {
+      std::cerr << e.what() << "\n";
+      return 77;
+    }
   }
 #endif
   const bool trimerCache = gpuTrimers || (argc > 1 && std::string(argv[1]) == "--trimer-cache");

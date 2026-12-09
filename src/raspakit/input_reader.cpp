@@ -5060,8 +5060,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           executionOption("MBXGPUInductionGeometryGuess", nullptr, false, requireExplicitDevice);
       execution.gpuInductionGraph = executionOption("MBXGPUInductionGraph", nullptr, false, requireExplicitDevice);
       execution.gpuWaterTrimers = executionOption("MBXGPUWaterTrimers", nullptr, false, requireExplicitDevice);
-      if (execution.gpuWaterTrimers &&
-          (!bulkWater || (!execution.waterTrimerCache && (!restartFromBinary || value.contains("MBXWaterTrimerCache")))))
+      if (execution.gpuWaterTrimers && (!bulkWater || (!execution.waterTrimerCache &&
+                                                       (!restartFromBinary || value.contains("MBXWaterTrimerCache")))))
         throw std::invalid_argument("MBXGPUWaterTrimers requires MBXWaterTrimerCache in rigid bulk water");
       if (value.contains("MBXGPUInductionPollInterval"))
       {
@@ -5072,8 +5072,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         execution.requested.emplace("MBXGPUInductionPollInterval", true);
       }
       if ((execution.gpuInductionGraph || execution.gpuInductionPollInterval) && !restartFromBinary &&
-          (!(bulkWater || frameworkCO2) || !useGPUPME || !execution.gpuInductionMolecularPCG || !mutualInduction.value_or(true)))
-        throw std::invalid_argument("GPU iteration graphs and polling require CUDA molecular PCG with mutual induction");
+          (!(bulkWater || frameworkCO2) || !useGPUPME || !execution.gpuInductionMolecularPCG ||
+           !mutualInduction.value_or(true)))
+        throw std::invalid_argument(
+            "GPU iteration graphs and polling require CUDA molecular PCG with mutual induction");
       if (execution.gpuInductionStreamOverlap && (!(bulkWater || frameworkCO2) || !mutualInduction.value_or(true)))
         throw std::invalid_argument(
             "MBXGPUInductionStreamOverlap requires mutual induction in rigid water or framework CO2");

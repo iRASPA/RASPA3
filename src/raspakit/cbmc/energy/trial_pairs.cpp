@@ -184,15 +184,15 @@ extern "C" int raspa_device_cbmc_pairs_profiled(const Settings* s, const Site* f
                                                 Result* result, bool residentGuests, const void* acceptedOwner,
                                                 double* phaseSeconds) noexcept
 {
-  return raspa_device_cbmc_pairs_buffered(s, framework, nFramework, guests, nGuests, trials, candidates, perTrial,
-                                           pot, coeff, nCoeff, result, residentGuests, acceptedOwner, phaseSeconds, false);
+  return raspa_device_cbmc_pairs_buffered(s, framework, nFramework, guests, nGuests, trials, candidates, perTrial, pot,
+                                          coeff, nCoeff, result, residentGuests, acceptedOwner, phaseSeconds, false);
 }
 
 extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* framework, int nFramework,
-                                               const Site* guests, int nGuests, const Site* trials, int candidates,
-                                               int perTrial, const Potential* pot, const double* coeff, int nCoeff,
-                                               Result* result, bool residentGuests, const void* acceptedOwner,
-                                               double* phaseSeconds, bool buffered) noexcept
+                                                const Site* guests, int nGuests, const Site* trials, int candidates,
+                                                int perTrial, const Potential* pot, const double* coeff, int nCoeff,
+                                                Result* result, bool residentGuests, const void* acceptedOwner,
+                                                double* phaseSeconds, bool buffered) noexcept
 {
   if (!s || !result || candidates < 1 || candidates > 65535 || perTrial < 1 || perTrial > 3 || nFramework < 0 ||
       nGuests < 0 || nCoeff < 0 || s->types < 1 || s->types > 256 ||

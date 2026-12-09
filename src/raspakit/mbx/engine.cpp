@@ -721,8 +721,8 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
     {
       const auto oldCount = slot.waterTrimers.oldTermsReused;
       const auto newCount = slot.waterTrimers.newTermsEvaluated;
-      const auto energy =
-          slot.waterTrimers.evaluate(mbx, engine.statistics.waterTrimerUpdates, engine.statistics.waterTrimerRebuilds, slot.gpuWaterTrimers);
+      const auto energy = slot.waterTrimers.evaluate(mbx, engine.statistics.waterTrimerUpdates,
+                                                     engine.statistics.waterTrimerRebuilds, slot.gpuWaterTrimers);
       engine.statistics.waterTrimerOldTerms += slot.waterTrimers.oldTermsReused - oldCount;
       engine.statistics.waterTrimerNewTerms += slot.waterTrimers.newTermsEvaluated - newCount;
       return energy;
@@ -1192,8 +1192,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     }
   }
 
-  const bool useField = options.hostField && !host.charges.empty() && facts.builtInDatabase &&
-                        facts.alpha > 0.0 && facts.meshDensity > 0.0 && facts.splineOrder >= 2 &&
+  const bool useField = options.hostField && !host.charges.empty() && facts.builtInDatabase && facts.alpha > 0.0 &&
+                        facts.meshDensity > 0.0 && facts.splineOrder >= 2 &&
                         hostFieldSupports(this->host.cell, facts.cutOff);
   const Slot::HostMode hostMode = (host.charges.empty() || options.guestEwaldPermanent)
                                       ? Slot::HostMode::None

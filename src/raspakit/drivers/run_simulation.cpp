@@ -67,7 +67,8 @@ void runSimulation(InputReader& inputReader)
                               system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxMutualInductionInput,
                               system.mbxSettingOverrides, system.mbxBlockGuestEwald, system.mbxMCAcceleration,
                               system.forceField.mbxParallelCO2CBMC, system.forceField.mbxGPUCBMCTrialEnergies,
-                              system.forceField.mbxGPUCBMCResidentGuests, system.forceField.mbxGPUCBMCBufferedTransfers});
+                              system.forceField.mbxGPUCBMCResidentGuests,
+                              system.forceField.mbxGPUCBMCBufferedTransfers});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -162,12 +163,14 @@ void runSimulation(InputReader& inputReader)
         if (system.mbxMCAcceleration.gpuWaterTrimers &&
             !(system.mbxUseGPUPME && system.mbxMCAcceleration.waterTrimerCache))
           throw std::runtime_error("GPU water trimers require MBXUseGPUPME and MBXWaterTrimerCache on restart.");
-        system.forceField.mbxGPUCBMCTrialEnergies =
-            options.mc.requested.contains("MBXGPUCBMCTrialEnergies") ? options.gpuCBMCTrialEnergies : storedBufferedCBMC;
+        system.forceField.mbxGPUCBMCTrialEnergies = options.mc.requested.contains("MBXGPUCBMCTrialEnergies")
+                                                        ? options.gpuCBMCTrialEnergies
+                                                        : storedBufferedCBMC;
         system.forceField.mbxGPUCBMCResidentGuests = options.gpuCBMCResidentGuests;
-        system.forceField.mbxGPUCBMCBufferedTransfers = options.mc.requested.contains("MBXGPUCBMCBufferedTransfers")
-                                                            ? options.gpuCBMCBufferedTransfers
-                                                            : storedBufferedCBMC && system.forceField.mbxGPUCBMCTrialEnergies;
+        system.forceField.mbxGPUCBMCBufferedTransfers =
+            options.mc.requested.contains("MBXGPUCBMCBufferedTransfers")
+                ? options.gpuCBMCBufferedTransfers
+                : storedBufferedCBMC && system.forceField.mbxGPUCBMCTrialEnergies;
         if (system.forceField.mbxGPUCBMCTrialEnergies && !system.mbxUseGPUPME)
           throw std::runtime_error("GPU CBMC trial energies require MBXUseGPUPME on restart.");
         if (system.forceField.mbxGPUCBMCBufferedTransfers && !system.forceField.mbxGPUCBMCTrialEnergies)
