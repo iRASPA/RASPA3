@@ -49,8 +49,11 @@ __device__ inline double decay(double u) {
 }
 
 inline void checkCuda(cudaError_t status, const char* operation) {
-    if (status != cudaSuccess)
-        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(status));
+    if (status == cudaSuccess) return;
+    // (the runtime keeps the error of this thread until it is read: it is read here, or the next call, which can
+    // be a valid one after the caller caught this, finds it at its first kernel launch)
+    cudaGetLastError();
+    throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(status));
 }
 
 template<class T> struct Buffer {

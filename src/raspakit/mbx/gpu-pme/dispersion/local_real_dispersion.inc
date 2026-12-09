@@ -202,7 +202,10 @@ struct Cache
         std::rotate(history.begin(), history.begin() + i, history.begin() + i + 1);
         return static_cast<double>(history.front().real);
       }
-      if (history[i].depth < 32 && base == missing)
+      // The state of the least depth: of a trial that was refused and the state it was made from, both one
+      // molecule away (a second trial of that molecule), the state. It then stays in front of the trials, and is
+      // not the one that a third trial drops.
+      if (history[i].depth < 32 && (base == missing || history[i].depth < history[base].depth))
       {
         base = i;
         removed = r;

@@ -21,7 +21,9 @@ struct Grid {
     double length[3];
 };
 inline void cuda_ok(cudaError_t error, const char* site) {
-    if (error != cudaSuccess) throw std::runtime_error(std::string(site) + ": " + cudaGetErrorString(error));
+    if (error == cudaSuccess) return;
+    cudaGetLastError();  // (read, so that it is not found by the next call: see checkCuda)
+    throw std::runtime_error(std::string(site) + ": " + cudaGetErrorString(error));
 }
 inline void fft_ok(cufftResult error, const char* site) {
     if (error != CUFFT_SUCCESS) throw std::runtime_error(std::string(site) + ": cuFFT code " + std::to_string(int(error)));

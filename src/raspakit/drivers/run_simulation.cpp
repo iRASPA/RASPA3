@@ -95,7 +95,8 @@ void runSimulation(InputReader& inputReader)
         // Continue on the archived device when the solver or cluster options were active and the input omits it.
         if (options.mc.requested.contains("MBXUseGPUPME") ||
             !(storedPCG || storedWaterCache || storedCO2Cache || savedPairOptions.gpuAcceptedDimerCache ||
-              savedPairOptions.gpuInductionStreamOverlap))
+              savedPairOptions.gpuInductionStreamOverlap || savedPairOptions.gpuLocalRealDispersion ||
+              savedPairOptions.gpuReciprocalDispersion || savedPairOptions.gpuCO2Trimers))
           system.mbxUseGPUPME = options.useGPUPME;
         if (storedPCG && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");

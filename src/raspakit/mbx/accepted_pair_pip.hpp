@@ -208,7 +208,9 @@ class Cache
         ++hits;
         return states_.front().total;
       }
-      if (parent == states_.end())
+      // The state with the least accumulated error: of a refused trial and the state it was made from, both one
+      // molecule away (a second trial of that molecule), the state, which then is not dropped for the trials.
+      if (parent == states_.end() || it->errorBound < parent->errorBound)
       {
         parent = it;
         removed = change->removed == none ? -1 : static_cast<int>(change->removed);

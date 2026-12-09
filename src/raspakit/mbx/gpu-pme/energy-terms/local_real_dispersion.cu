@@ -20,10 +20,12 @@ struct Params
 {
   double box[9], inverse[9], p[53];
 };
+// The key and the energy are written by one thread and read by another one that takes the lock after it: they
+// are volatile, so that every read and write under the lock is one of the memory and not of a value kept before.
 struct Entry
 {
-  unsigned long long key;
-  double energy;
+  volatile unsigned long long key;
+  volatile double energy;
   int lock;
 };
 struct Buffers

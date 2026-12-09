@@ -499,6 +499,10 @@ bool evaluateWithGPUFramework(MBXEngine& engine, Slot& slot, bool reuseSites, bo
   if (engine.facts.splineOrder != 6 ||
       !std::ranges::all_of(slot.runs, [](const MBXEngine::Run& run) { return run.monomer == "co2"; }))
     return false;
+  // (the companion is imported weakly: one that is absent, or older than these functions, has no address for them)
+  if (!&mbx_gpu_framework_field_create || !&mbx_gpu_framework_field_set_site_reuse ||
+      !&mbx_gpu_framework_field_destroy)
+    return false;
 
   systemAtFault = false;
   ensureHostField(engine);
@@ -1325,6 +1329,13 @@ void MBXEngine::forgetEnergies()
     slot.waterClusters = {};
     slot.waterTrimers = {};
   }
+  // The sums of the guest Ewald reference hold the rounding of every accepted change: they are made from all sites
+  // at the next energy, as the run that reads the restart file makes them.
+  if (guestReference)
+  {
+    guestReference->current.reset();
+    guestReference->pending.reset();
+  }
 #ifdef MBX_HAS_RASPA_MC_DISPERSION_FORGET
   // (gpu-pme/dispersion/mc_dispersion.inc; an installation of an earlier preparation does not have it)
   raspa_mbx_mc_dispersion_forget();
@@ -1336,6 +1347,10 @@ void MBXEngine::clear()
   const Statistics kept = statistics;
   *this = MBXEngine();
   statistics = kept;
+#ifdef MBX_HAS_RASPA_MC_DISPERSION_FORGET
+  // (the dispersion of MBX keeps its energies with the thread, not with this engine)
+  raspa_mbx_mc_dispersion_forget();
+#endif
 }
 
 MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other) noexcept

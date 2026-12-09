@@ -24,8 +24,11 @@ constexpr int threads = 128;
 constexpr double invsqrtpi = 0.56418958354775628695;
 
 void check(cudaError_t status, const char* context) {
-    if (status != cudaSuccess)
-        throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
+    if (status == cudaSuccess) return;
+    // (the runtime keeps the error of this thread until it is read: it is read here, or the next call, which can
+    // be a valid one after the caller caught this, finds it at its first kernel launch)
+    cudaGetLastError();
+    throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
 }
 
 using full_electrostatics::Buffer;
@@ -421,6 +424,8 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
     dot(w,n,w.charge.p,w.phi.p,&s->ep);
     dot(w,dims,exact?w.physical.p:w.mu.p,w.field.p,&s->ei);
     finish_energy<<<1,1>>>(s,coulomb);
+    // (a kernel above that did not start leaves the energies of an earlier call in its buffers)
+    check(cudaGetLastError(),"launch water electrostatic kernels");
     double result[2];
     check(cudaMemcpy(result,&s->ep,sizeof(result),cudaMemcpyDeviceToHost),"water electrostatic energies");
     *eperm=result[0]; *eind=result[1];

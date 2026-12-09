@@ -62,6 +62,9 @@ inline bool supported(bblock::System& system) {
     const double r2 = system.Get2bCutoff(), r3 = system.Get3bCutoff();
     if (box.size() != 9 || !(r2 > 0 && r3 > 0) ||
         !system.Get2bIgnorePoly().empty() || !system.Get3bIgnorePoly().empty()) return false;
+    // (a water pair that the input gives to TTM-nrg has no MB-pol dimer term: as local_co2_clusters.hpp)
+    for (const auto& pair : system.GetTTMnrgPairs())
+        if (pair.first == "h2o" && pair.second == "h2o") return false;
     const double diameter = 2 * std::max(r2, r3);
     for (std::size_t i = 0; i < 9; ++i) {
         if (i % 4 == 0 ? !(box[i] > diameter) : box[i] != 0) return false;
@@ -204,7 +207,13 @@ struct Cache {
             std::rotate(states.begin(), it, it + 1);
             return states.front().energy;
         }
-        for (auto it = states.begin(); it != states.end(); ++it) {
+        // The states by depth: of a refused trial and the state it was made from, both one molecule away (a second
+        // trial of that molecule), the state. It then stays in front of the trials and is not the one dropped.
+        std::array<std::size_t, 3> byDepth{0, 1, 2};
+        std::stable_sort(byDepth.begin(), byDepth.begin() + static_cast<std::ptrdiff_t>(states.size()),
+                         [&](std::size_t a, std::size_t b) { return states[a].depth < states[b].depth; });
+        for (std::size_t candidate = 0; candidate < states.size(); ++candidate) {
+            const auto it = states.begin() + static_cast<std::ptrdiff_t>(byDepth[candidate]);
             if (it->xyz.size() != xyz.size()) continue;
             auto difference = std::mismatch(xyz.begin(), xyz.end(), it->xyz.begin()).first;
             if (it->depth >= 32) continue;
