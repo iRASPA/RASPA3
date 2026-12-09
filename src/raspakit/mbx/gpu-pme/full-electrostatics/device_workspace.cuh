@@ -13,6 +13,41 @@
 
 namespace full_electrostatics {
 
+// The Ewald parts of the pair functions without their 1/r singularities, for a = alpha r, and (1 - exp(-u)) / u:
+// the functions of the same names in device/kernel_source.cpp, in double precision. The differences they replace
+// are 1 - 1 over r^3 and r^5 where two damped sites are close.
+//   ewald_first(a)  = (erf(a) / a - 2 exp(-a^2) / sqrt(pi)) / a^2
+//   ewald_second(a) = (3 ewald_first(a) - 4 exp(-a^2) / sqrt(pi)) / a^2
+__device__ inline double ewald_first(double a) {
+    const double two_inv_sqrt_pi = 1.12837916709551257390;
+    const double a2 = a * a;
+    if (a < 0.5)
+        return two_inv_sqrt_pi *
+               (2.0 / 3.0 + a2 * (-2.0 / 5.0 + a2 * (1.0 / 7.0 + a2 * (-1.0 / 27.0 + a2 * (1.0 / 132.0 +
+                a2 * (-1.0 / 780.0 + a2 * (1.0 / 5400.0 + a2 * (-1.0 / 42840.0 + a2 * (1.0 / 383040.0 +
+                a2 * (-1.0 / 3810240.0 + a2 * (1.0 / 41731200.0)))))))))));
+    return (erf(a) / a - two_inv_sqrt_pi * exp(-a2)) / a2;
+}
+
+__device__ inline double ewald_second(double a) {
+    const double two_inv_sqrt_pi = 1.12837916709551257390;
+    const double a2 = a * a;
+    if (a < 0.5)
+        return two_inv_sqrt_pi *
+               (4.0 / 5.0 + a2 * (-4.0 / 7.0 + a2 * (2.0 / 9.0 + a2 * (-2.0 / 33.0 + a2 * (1.0 / 78.0 +
+                a2 * (-1.0 / 450.0 + a2 * (1.0 / 3060.0 + a2 * (-1.0 / 23940.0 + a2 * (1.0 / 211680.0 +
+                a2 * (-1.0 / 2086560.0 + a2 * (1.0 / 22680000.0)))))))))));
+    return (3.0 * ewald_first(a) - 2.0 * two_inv_sqrt_pi * exp(-a2)) / a2;
+}
+
+__device__ inline double decay(double u) {
+    if (u < 0.25)
+        return 1.0 + u * (-1.0 / 2.0 + u * (1.0 / 6.0 + u * (-1.0 / 24.0 + u * (1.0 / 120.0 + u * (-1.0 / 720.0 +
+               u * (1.0 / 5040.0 + u * (-1.0 / 40320.0 + u * (1.0 / 362880.0 + u * (-1.0 / 3628800.0 +
+               u * (1.0 / 39916800.0 + u * (-1.0 / 479001600.0)))))))))));
+    return (1.0 - exp(-u)) / u;
+}
+
 inline void checkCuda(cudaError_t status, const char* operation) {
     if (status != cudaSuccess)
         throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(status));

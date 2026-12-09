@@ -174,6 +174,9 @@ struct Cache {
     // The accepted state remains usable after a rejected trial. Caches for the two terms
     // are separate because native MBX reimages coordinates at the start of each term.
     std::vector<Snapshot> states;
+    // The cell and cut-offs of the states: an energy of another cell or cut-off is not one of this system.
+    std::vector<double> stateBox;
+    std::array<double, 2> stateCutoffs{};
 
     double evaluate(bblock::System& system, std::size_t order, std::size_t& updates, std::size_t& rebuilds,
                     bool gpuTwoBody = false, GPURebuildCounters* gpuRebuild = nullptr) {
@@ -187,25 +190,35 @@ struct Cache {
         // coordinate-for-coordinate, including their native periodic images.
         systools::FixMonomerCoordinates(xyz, box, inverse, std::vector<std::size_t>(n, 3), first);
         const double cutoff = order == 2 ? system.Get2bCutoff() : system.Get3bCutoff();
+        const std::array<double, 2> cutoffs{system.Get2bCutoff(), system.Get3bCutoff()};
+        if (stateBox != box || stateCutoffs != cutoffs) {
+            states.clear();
+            stateBox = box;
+            stateCutoffs = cutoffs;
+        }
+        // A state that is this configuration, before any difference: the state in front can be a refused trial
+        // (an overlap) that differs in one molecule too, and whose difference is not usable.
+        for (auto it = states.begin(); it != states.end(); ++it) {
+            if (it->xyz != xyz) continue;
+            system.SetPBC(box);
+            std::rotate(states.begin(), it, it + 1);
+            return states.front().energy;
+        }
         for (auto it = states.begin(); it != states.end(); ++it) {
             if (it->xyz.size() != xyz.size()) continue;
             auto difference = std::mismatch(xyz.begin(), xyz.end(), it->xyz.begin()).first;
-            if (difference == xyz.end()) {
-                system.SetPBC(box);
-                std::rotate(states.begin(), it, it + 1);
-                return states.front().energy;
-            }
             if (it->depth >= 32) continue;
             const std::size_t moved = static_cast<std::size_t>(difference - xyz.begin()) / 9;
             const std::size_t end = 9 * (moved + 1);
             if (!std::equal(xyz.begin() + end, xyz.end(), it->xyz.begin() + end)) continue;
             const double before = incidentEnergy(it->xyz, moved, order, cutoff, box, inverse, gpuTwoBody);
             const double after = incidentEnergy(xyz, moved, order, cutoff, box, inverse, gpuTwoBody);
-            // Rebase when the estimated rounding of the outer subtraction and summation,
-            // amplified by the depth, exceeds 1e-8 kcal/mol (e.g. an overlap).
+            // No update from this state when the estimated rounding of the outer subtraction and summation,
+            // amplified by the depth, exceeds 1e-8 kcal/mol (e.g. an overlap, in this state or in the
+            // configuration). Another state can still do: the accepted one behind a refused overlap.
             const double roundoff = 16 * std::numeric_limits<double>::epsilon() * (it->depth + 1) *
                                     (std::abs(it->energy) + std::abs(before) + std::abs(after));
-            if (!(roundoff < 1e-8)) break;
+            if (!(roundoff < 1e-8)) continue;
             const double energy = it->energy + (after - before);
             const std::size_t depth = it->depth + 1;
             system.SetPBC(box);

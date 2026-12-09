@@ -93,7 +93,7 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   const auto& a=box.cell;
   const auto& b=box.inverseCell;
   const auto& t=ff.ewaldRealSpaceTable;
-  const bool table=ff.useCharge && t.alpha==ff.EwaldAlpha && !t.coefficients.empty();
+  const bool table=ff.useCharge && ff.useEwaldRealSpaceTable && t.alpha==ff.EwaldAlpha && !t.coefficients.empty();
   if (table && t.coefficients.size()>static_cast<std::size_t>(std::numeric_limits<int>::max())) return false;
   const Settings settings{
       {a.m11,a.m12,a.m13,a.m21,a.m22,a.m23,a.m31,a.m32,a.m33},

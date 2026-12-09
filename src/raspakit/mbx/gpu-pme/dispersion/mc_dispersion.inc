@@ -400,6 +400,7 @@ struct MeshDelta {
             verified = true;
             if (!(std::abs(energy - base_energy) <= 1.0e-9 * std::max(1.0, std::abs(base_energy)))) {
                 refused = true;
+                valid = false;
                 std::fprintf(stderr,
                              "[MBX dispersion] the energy of moved sites is not used: the mesh potential gives %.12g "
                              "for a reciprocal energy of %.12g\n", energy, base_energy);
@@ -523,6 +524,8 @@ struct MeshDelta {
             }
             first_xyz.clear();
             first_parameters.clear();
+            // (a base that its check refused is not one to take a difference from)
+            if (refused) return whole(solver, parameters, coordinates);
         }
         if (whole_mesh_calls) {
             --whole_mesh_calls;
@@ -544,7 +547,8 @@ struct MeshDelta {
             // (a base that was used: the configurations have sites in common again)
             if (valid) backoff = 0;
             used_since_base = false;
-            return renew(solver, parameters, coordinates);
+            const double renewed = renew(solver, parameters, coordinates);
+            return refused ? whole(solver, parameters, coordinates) : renewed;
         }
         avoidable += work;
         used_since_base = true;
@@ -575,7 +579,8 @@ struct MeshDelta {
             ++gpu_stats.whole;
             const double value=renew(solver,parameters,coordinates);
             valid=false;
-            return value;
+            // (the check of the first base can refuse it: its energy is then left to the sum below)
+            if(!refused) return value;
         }
         gpu_self_valid = false;
         if(use_gpu)++gpu_stats.fallbacks;

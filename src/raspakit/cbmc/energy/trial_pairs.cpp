@@ -150,8 +150,16 @@ std::unique_ptr<Workspace> makeWorkspace()
   {
     const auto name = device == PairDevice::CUDA ? "cuda" : "opencl";
     if ((env && std::string_view(env) != name) || !deviceAvailable(device)) continue;
-    auto workspace = std::make_unique<Workspace>(device);
-    if (workspace->kernel) return workspace;
+    // A device that fails here (a broken driver, a kernel that does not compile) is not asked again by this
+    // thread: an exception out of the initialization of the 'thread_local' below would repeat it at every call.
+    try
+    {
+      auto workspace = std::make_unique<Workspace>(device);
+      if (workspace->kernel) return workspace;
+    }
+    catch (const std::exception&)
+    {
+    }
   }
   return {};
 }
@@ -176,6 +184,14 @@ extern "C" int raspa_device_cbmc_pairs_profiled(const Settings* s, const Site* f
       nGuests < 0 || nCoeff < 0 || s->types < 1 || s->types > 256 ||
       static_cast<long long>(nFramework) + nGuests > std::numeric_limits<int>::max() - 128)
     return 0;
+  if (nCoeff > 0)
+  {
+    // The kernel reads the interval floor((rr - rrMin) inverseSpacing) of four coefficients for rr below rrMax.
+    const double intervals = (s->rrMax - s->rrMin) * s->inverseSpacing;
+    if (!coeff || !(s->inverseSpacing > 0.0) || !(intervals >= 0.0) ||
+        !(4.0 * (std::floor(intervals) + 1.0) <= static_cast<double>(nCoeff)))
+      return 0;
+  }
   try
   {
     thread_local auto workspace = makeWorkspace();

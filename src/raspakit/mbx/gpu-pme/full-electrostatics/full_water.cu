@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cfloat>
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include "water_reciprocal.cuh"
@@ -125,8 +126,8 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
         }
         const bool hit = r2>0 && r2<cutoff2;
         if(hit) {
-            const double ri1=rsqrt(r2), ri2=ri1*ri1;
-            const double arg=alpha*sqrt(r2);
+            const double dist=sqrt(r2), ri1=rsqrt(r2), ri2=ri1*ri1;
+            const double arg=alpha*dist;
             const double h=2*invsqrtpi*alpha*exp(-arg*arg);
             const double fac=factor[i]*factor[j];
             // A pair without damping width takes the undamped limit by its own branch. (A stand-in width of
@@ -136,11 +137,28 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
             const double inv_a2=inv_a*inv_a;
             const double arg4=r2*r2*inv_a2*inv_a2;
             const bool intra=(i/4==j/4);
-            const double v=(intra?-erf(arg):erfc(arg))*ri1;
+            const double alpha3=alpha*alpha*alpha;
+            const double erfc_arg=erfc(arg);
+            const double v=(intra?-erf(arg):erfc_arg)*ri1;
             const double damp=(intra||!damped)?0.0:exp(-acc*arg4);
-            const double base=v-damp*ri1;
+            // Two damped sites that are close: erfc(a) - exp(-u) is 1 - 1 there, over r and r^3 (and r^5 in the
+            // tensor below). With (1 - exp(-u)) / u and the Ewald part without its singularity nothing cancels:
+            // the forms of mbxRealPermanent in device/kernel_source.cpp. (Not further out: there the two parts
+            // are 1/r^3 each and their sum exp(-a^2).)
+            const bool contact=damped && arg<1.0;
+            double base=v-damp*ri1;
+            double radial_field=(base+h)*ri2;
+            if(intra) {
+                // (-erf(a)/r + h) / r^2 without its difference
+                radial_field=-alpha3*full_electrostatics::ewald_first(arg);
+            } else if(contact) {
+                const double scale_charges=acc*inv_a2*inv_a2;
+                const double decay_charges=full_electrostatics::decay(acc*arg4);
+                base=scale_charges*r2*dist*decay_charges-erf(arg)*ri1;
+                radial_field=scale_charges*dist*decay_charges-alpha3*full_electrostatics::ewald_first(arg);
+            }
             const double s0=base+((intra||!damped)?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
-            const double e=q[j]*(base+h)*ri2;
+            const double e=q[j]*radial_field;
             sumphi+=q[j]*s0;
             x+=r.x*e; y+=r.y*e; z+=r.z*e;
             if(exact) {
@@ -152,11 +170,22 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
                 } else {
                     const double add=intra && ((i%4)==0 || (j%4)==0) ? 0.626 : 0.055;
                     const double u=add*arg4;
-                    const double ex=damped?exp(-u):0.0;
-                    const double b1=(erfc(arg)*ri1+h)*ri2;
+                    const double b1=(erfc_arg*ri1+h)*ri2;
                     const double b2=(3*b1+2*alpha*alpha*h)*ri2;
-                    iso=b1-ex*ri1*ri2;
-                    radial=b2-(3+4*u)*ex*ri1*ri2*ri2;
+                    iso=b1;
+                    radial=b2;
+                    if(contact) {
+                        // iso and radial of the branch below without the 1/r^3 and 1/r^5 that cancel
+                        const double scale_dipoles=add*inv_a2*inv_a2;
+                        const double decay_dipoles=full_electrostatics::decay(u);
+                        iso=scale_dipoles*dist*decay_dipoles-alpha3*full_electrostatics::ewald_first(arg);
+                        radial=scale_dipoles*ri1*(3*decay_dipoles-4*exp(-u))
+                               -alpha3*alpha*alpha*full_electrostatics::ewald_second(arg);
+                    } else if(damped) {
+                        const double decayed=exp(-u)*ri1*ri2;
+                        iso=b1-decayed;
+                        radial=b2-(3+4*u)*decayed*ri2;
+                    }
                     if (reuseTensors) memo[key]=make_double2(radial,iso);
                 }
             }
@@ -224,7 +253,9 @@ template<bool batched>
 __global__ void update_solution(int dims,Steps* s,const double* p,const double* ap,double* mu,double* r) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims && (!batched || !s->convergence.stopped)) {
-        const double alpha=s->r2/s->pap;
+        // (a direction without positive curvature gives no step: the residual is then not a number, which the
+        // batched checks stop at and the caller refuses; the loop without batches reads the curvature itself)
+        const double alpha=s->pap>0.0 ? s->r2/s->pap : CUDART_NAN;
         mu[i]+=alpha*p[i];
         r[i]-=alpha*ap[i];
     }
@@ -334,7 +365,16 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
                 dot(w,dims,w.p.p,w.ap.p,&s->pap);
                 update_solution<false><<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
                 dot(w,dims,w.residual.p,w.residual.p,&s->next_r2);
-                check(cudaMemcpy(residual,&s->next_r2,sizeof(double),cudaMemcpyDeviceToHost),"SCF convergence readback");
+                // (the residual and the curvature of the step that was taken, in one transfer)
+                double step[2];
+                static_assert(offsetof(Steps,pap)==offsetof(Steps,next_r2)+sizeof(double),"pap follows next_r2");
+                check(cudaMemcpy(step,&s->next_r2,sizeof(step),cudaMemcpyDeviceToHost),"SCF convergence readback");
+                // The matrix is positive definite as long as the dipoles are bounded. A direction without
+                // positive curvature is the polarization catastrophe of sites that are too close (or a field
+                // that is not a number): the same refusal as that of device/mbx_device_electrostatics.cpp.
+                if(!std::isfinite(step[1]) || !(step[1]>0.0))
+                    throw std::runtime_error("full-water GPU SCF broke down: the dipole matrix is not positive definite");
+                *residual=step[0];
                 ++*iterations;
                 if (*residual<tolerance) break;
                 update_direction<<<blocks,threads>>>(dims,s,w.residual.p,w.p.p);

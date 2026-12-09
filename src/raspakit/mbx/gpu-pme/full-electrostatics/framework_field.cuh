@@ -156,13 +156,15 @@ struct mbx_gpu_framework_field {
     framework_cuda::SiteSet states[2];
     unsigned long long calls=0, probed=0;
 
-    void evaluate(int n, const double3* xyz, const double* cell, const int* dims, int order,
+    // 'dims' is the mesh of the molecules. It need not be the mesh of the framework, which the sampling below
+    // reads from the geometry alone: the two are made from the same density by different code, and a length next
+    // to a whole number of points can give one more to one of them (as in device/mbx_device_electrostatics.cpp).
+    void evaluate(int n, const double3* xyz, const double* cell, const int* /*dims*/, int order,
                   double alpha, double cutoff, const double*& phi, const double*& field) {
         int currentDevice;
         framework_cuda::checkCuda(cudaGetDevice(&currentDevice), "validate framework CUDA device");
         if (currentDevice != device || order != co2_reciprocal::Order || alpha != geometry.alpha ||
-            cutoff*cutoff != geometry.cutoff2 || !std::equal(cell,cell+9,geometry.lattice) ||
-            !std::equal(dims,dims+3,geometry.dims))
+            cutoff*cutoff != geometry.cutoff2 || !std::equal(cell,cell+9,geometry.lattice))
             throw std::invalid_argument("framework grid does not match the active CUDA electrostatics context");
         auto& prev=states[last]; auto& next=states[1-last];
         next.reserve(n,reuse);
