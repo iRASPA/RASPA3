@@ -123,6 +123,12 @@ if(Python3_Interpreter_FOUND)
           add_test(NAME MBX.MolecularPCGCheckpoint COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/verify_molecular_pcg_restart.py" $<TARGET_FILE:raspa3>)
         endif()
+        if(RASPA_TEST_MBX_MOLECULAR_PCG AND RASPA_MBX_HAS_INDUCTION_STREAM_OVERLAP_SETTER
+           AND RASPA_MBX_HAS_INDUCTION_STREAM_OVERLAP_COUNTER AND RASPA_MBX_HAS_INDUCTION_GEOMETRY_GUESS_SETTER
+           AND RASPA_MBX_HAS_INDUCTION_GEOMETRY_GUESS_COUNTER)
+          add_test(NAME MBX.InductionSolverOptions COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/verify_induction_solver_options.py" $<TARGET_FILE:raspa3>)
+        endif()
         add_test(NAME MBX.FullGPUKeepsNativeOutputs COMMAND mbx_full_api)
         set_tests_properties(MBX.FullGPUKeepsNativeOutputs PROPERTIES
           ENVIRONMENT "MBX_GPU_ELECTROSTATICS=1;OMP_NUM_THREADS=1")

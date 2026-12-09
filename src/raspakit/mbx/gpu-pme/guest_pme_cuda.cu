@@ -6,6 +6,7 @@
 #include "guest_pme_cuda.h"
 #include "co2_spline_reuse.h"
 #include "batched_induction_checks.h"
+#include "induction_stream_overlap.h"
 #include "molecular_pcg.h"
 #include "water_pair_reuse.h"
 
@@ -541,6 +542,22 @@ extern "C" int mbx_gpu_set_water_pair_reuse(int value) noexcept {
 extern "C" int mbx_gpu_pme_set_molecular_pcg(int enabled) noexcept {
     const bool saved = mbx_gpu::molecularPCG;
     mbx_gpu::molecularPCG = enabled != 0;
+    return saved;
+}
+
+extern "C" unsigned long long mbx_gpu_pme_induction_stream_overlap_calls() noexcept {
+    return mbx_gpu::inductionStreamOverlapCalls;
+}
+
+extern "C" int mbx_gpu_pme_set_induction_stream_overlap(int enabled) noexcept {
+    const bool previous=mbx_gpu::inductionStreamOverlap;
+    mbx_gpu::inductionStreamOverlap=enabled!=0;
+    return previous;
+}
+
+extern "C" int mbx_gpu_pme_set_induction_geometry_guess(int enabled) noexcept {
+    const bool saved = mbx_gpu::inductionGeometryGuess;
+    mbx_gpu::inductionGeometryGuess = enabled != 0;
     return saved;
 }
 

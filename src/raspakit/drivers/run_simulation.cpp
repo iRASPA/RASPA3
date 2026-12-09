@@ -83,6 +83,9 @@ void runSimulation(InputReader& inputReader)
         const bool storedWaterCache = system.mbxMCAcceleration.waterTrimerCache;
         const bool storedCO2Cache = system.mbxMCAcceleration.localCO2Clusters;
         const auto savedPairOptions = system.mbxMCAcceleration;
+        if (options.mc.requested.contains("MBXGPUInductionGeometryGuess") &&
+            options.mc.gpuInductionGeometryGuess != savedPairOptions.gpuInductionGeometryGuess)
+          throw std::runtime_error("Change the induction initial guess using a coordinate restart.");
         if (system.usesMBX() && options.mc.requested.contains("MBXGPUInductionMolecularPCG") &&
             options.mc.gpuInductionMolecularPCG != storedPCG)
           throw std::runtime_error(
@@ -91,7 +94,8 @@ void runSimulation(InputReader& inputReader)
         // Retained energies, pending block endpoints and accumulated statistics all use the archived solver.
         // Continue on the archived device when the solver or cluster options were active and the input omits it.
         if (options.mc.requested.contains("MBXUseGPUPME") ||
-            !(storedPCG || storedWaterCache || storedCO2Cache || savedPairOptions.gpuAcceptedDimerCache))
+            !(storedPCG || storedWaterCache || storedCO2Cache || savedPairOptions.gpuAcceptedDimerCache ||
+              savedPairOptions.gpuInductionStreamOverlap))
           system.mbxUseGPUPME = options.useGPUPME;
         if (storedPCG && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
@@ -130,6 +134,12 @@ void runSimulation(InputReader& inputReader)
         system.mbxMCAcceleration.validateDimerSearch(system.mbxUseGPUPME);
         system.forceField.mbxProfileCBMC = system.mbxMCAcceleration.profileCBMC;
         system.mbxMCAcceleration.gpuInductionMolecularPCG = storedPCG;
+        if (!options.mc.requested.contains("MBXGPUInductionStreamOverlap"))
+          system.mbxMCAcceleration.gpuInductionStreamOverlap = savedPairOptions.gpuInductionStreamOverlap;
+        system.mbxMCAcceleration.gpuInductionGeometryGuess = savedPairOptions.gpuInductionGeometryGuess;
+        if ((system.mbxMCAcceleration.gpuInductionStreamOverlap || savedPairOptions.gpuInductionGeometryGuess) &&
+            (!system.mbxUseGPUPME || !system.mbxMutualInduction))
+          throw std::runtime_error("Archived induction solver requires CUDA and mutual induction.");
         if (!options.mc.requested.contains("MBXWaterTrimerCache"))
           system.mbxMCAcceleration.waterTrimerCache = storedWaterCache;
         if (!options.mc.requested.contains("MBXLocalCO2Clusters"))

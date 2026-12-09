@@ -34,13 +34,15 @@ struct Workspace {
 };
 
 struct Statistics {
-    unsigned long long calls{}, iterations{}, residualReplacements{};
+    unsigned long long calls{}, iterations{}, residualReplacements{}, geometryGuessCalls{};
     double largestResidual{};
     ~Statistics() {
         const char* flag=std::getenv("RASPA_MBX_CACHE_STATS");
         if (calls && flag && std::strcmp(flag,"1")==0)
             std::fprintf(stderr,"MBX_GPU_MOLECULAR_PCG calls=%llu iterations=%llu max_true_residual2=%.17g residual_replacements=%llu\n",
                          calls,iterations,largestResidual,residualReplacements);
+        if (geometryGuessCalls && flag && std::strcmp(flag,"1")==0)
+            std::fprintf(stderr,"MBX_GPU_INDUCTION_GEOMETRY_GUESS calls=%llu\n",geometryGuessCalls);
     }
 };
 inline thread_local Statistics statistics;
@@ -183,13 +185,30 @@ static __global__ void direction(int dims,const Scalars* s,const double* z,doubl
     if(i<dims && !s->progress.stopped) p[i]=z[i]+s->beta*p[i];
 }
 
+// M depends only on the current intramolecular geometry and polarizabilities.
+template<int Sites,class Work>
+void factorMolecules(Work& w,int n) {
+    w.pcg.reserve(3*n,3*Sites);
+    prepare<Sites><<<n/Sites,threads>>>(n,w.pairs.p,w.neighbor_count.p,w.pol.p,w.pcg.inverse.p);
+}
+
+// At entry mu contains b = sqrt(alpha) E_perm. The saved factor also supplies
+// the preconditioner for the ensuing solve at this same configuration.
+template<int Sites,class Work>
+void molecularGuess(Work& w,int n) {
+    factorMolecules<Sites>(w,n);
+    const int blocks=(n/Sites+threads/32-1)/(threads/32);
+    apply<Sites><<<blocks,threads>>>(n/Sites,w.pcg.inverse.p,w.mu.p,w.pcg.z.p);
+    full_electrostatics::checkCuda(cudaMemcpy(w.mu.p,w.pcg.z.p,3*n*sizeof(double),cudaMemcpyDeviceToDevice),
+                                   "initialize dipoles from current molecular blocks");
+}
+
 template<int Sites,class Work,class Matvec,class Dot,class Residual>
 void solve(Work& w,int n,double tolerance,int maxiter,Matvec matvec,Dot dot,Residual buildResidual,
-           bool batch,int* iterations,double* residual) {
+           bool batch,int* iterations,double* residual,bool factorReady=false) {
     const int dims=3*n, nmol=n/Sites, blocks=(dims+threads-1)/threads;
     Workspace& ws=w.pcg;
-    ws.reserve(dims,3*Sites);
-    prepare<Sites><<<nmol,threads>>>(n,w.pairs.p,w.neighbor_count.p,w.pol.p,ws.inverse.p);
+    if (!factorReady) factorMolecules<Sites>(w,n);
     const int applyBlocks=(nmol+threads/32-1)/(threads/32);
     auto products=[&] {
         apply<Sites><<<applyBlocks,threads>>>(nmol,ws.inverse.p,w.residual.p,ws.z.p);

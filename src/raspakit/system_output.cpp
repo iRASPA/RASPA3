@@ -1328,6 +1328,8 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXDimerSkipHostPairRecords", mbxMCAcceleration.dimerSkipHostPairRecords},
           {"MBXGPUCompactDimerList", mbxMCAcceleration.gpuCompactDimerList},
           {"MBXGPUInductionMolecularPCG", mbxMCAcceleration.gpuInductionMolecularPCG},
+          {"MBXGPUInductionStreamOverlap", mbxMCAcceleration.gpuInductionStreamOverlap},
+          {"MBXGPUInductionGeometryGuess", mbxMCAcceleration.gpuInductionGeometryGuess},
           {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
           {"MBXGPUInductionBatchedChecks", mbxMCAcceleration.gpuInductionBatchedChecks},
           {"MBXGPUCO2SplineReuse", mbxMCAcceleration.gpuCO2SplineReuse},

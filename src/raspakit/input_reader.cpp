@@ -5048,6 +5048,17 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       execution.gpuReciprocalDispersion = executionOption("MBXGPUReciprocalDispersion", nullptr, false, true);
       execution.gpuCO2Trimers = executionOption("MBXGPUCO2Trimers", nullptr, false, true);
       const bool requireDimerDevice = !restartFromBinary || value.contains("MBXUseGPUPME");
+      execution.gpuInductionStreamOverlap =
+          executionOption("MBXGPUInductionStreamOverlap", nullptr, false, requireDimerDevice);
+      execution.gpuInductionGeometryGuess =
+          executionOption("MBXGPUInductionGeometryGuess", nullptr, false, requireDimerDevice);
+      if (execution.gpuInductionStreamOverlap && (!(bulkWater || frameworkCO2) || !mutualInduction.value_or(true)))
+        throw std::invalid_argument(
+            "MBXGPUInductionStreamOverlap requires mutual induction in rigid water or framework CO2");
+      if (execution.gpuInductionGeometryGuess && (!bulkWater || !mutualInduction.value_or(true) ||
+                                                  (!restartFromBinary && !execution.gpuInductionMolecularPCG)))
+        throw std::invalid_argument(
+            "MBXGPUInductionGeometryGuess requires bulk water with molecular PCG and mutual induction");
       execution.dimerModelCutoff = executionOption("MBXDimerModelCutoff", nullptr, false, false);
       execution.dimerLinearSearch = executionOption("MBXDimerLinearSearch", nullptr, false, false);
       execution.gpuDimerList = executionOption("MBXGPUDimerList", nullptr, false, requireDimerDevice);
@@ -8180,6 +8191,8 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXDimerSkipHostPairRecords",
     "MBXGPUCompactDimerList",
     "MBXGPUInductionMolecularPCG",
+    "MBXGPUInductionStreamOverlap",
+    "MBXGPUInductionGeometryGuess",
     "MBXGPUWaterPairTensorReuse",
     "MBXGPUCO2SplineReuse",
     "MBXGPUInductionBatchedChecks",
