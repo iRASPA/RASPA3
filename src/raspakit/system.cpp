@@ -3513,7 +3513,7 @@ std::string System::writeMBXStatus() const
       "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
       mbxSettingsFilePath, settingOverrides, mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU",
       energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
-      mbxDelayedAcceptance ? "delayed (classical force field first, MBX for the moves it accepts)"
+      mbxDelayedAcceptance ? "delayed (classical force field first, MBX for the moves it accepts; volume moves once, on MBX)"
                            : "single test on the MBX energy",
       mbxMutualInduction ? "full (the induced dipoles polarize each other; solved iteratively)"
                          : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "

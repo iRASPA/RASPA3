@@ -18,13 +18,13 @@ Two input features do not change this definition. The reuse of state energies is
 
 ## Delayed acceptance
 
-The force field of `force_field.json` stays complete and serves as the proposal. A move is first tested with its usual classical acceptance rule, including the Rosenbluth, activity and volume factors. MBX is evaluated only for a move that passes, and a second test accepts it with probability
+The force field of `force_field.json` stays complete and serves as the proposal. A move is first tested with its usual classical acceptance rule, including the Rosenbluth and activity factors. MBX is evaluated only for a move that passes, and a second test accepts it with probability
 
 ```text
 min(1, exp(-beta [dU - dU_classical]))
 ```
 
-where `dU` is the change of the potential above and `dU_classical` the change of the classical energy. The two tests together satisfy detailed balance for `U`. The output lists, per move, how many trials reached the second test and how many passed it. `"MBXDelayedAcceptance": false` tests every move once, on `U`; the moves inside a [polarization block](mbx-cbmc-block.md) and the insertions and deletions that transition-matrix Monte Carlo records are always tested once, so that the recorded acceptance probabilities are those of `U`. A move tested once is still screened for classical overlap between molecules.
+where `dU` is the change of the potential above and `dU_classical` the change of the classical energy. The two tests together satisfy detailed balance for `U`. The output lists, per move, how many trials reached the second test and how many passed it. `"MBXDelayedAcceptance": false` tests every move once, on `U`; the moves inside a [polarization block](mbx-cbmc-block.md) and the insertions and deletions that transition-matrix Monte Carlo records are always tested once, so that the recorded acceptance probabilities are those of `U`. Volume moves are also always tested once: the classical energy change of a whole box differs from `dU` by an amount that grows with the number of molecules, and the second test would reject nearly every volume the first accepted. A move tested once is still screened for classical overlap between molecules.
 
 The MBX systems are kept between evaluations: a move updates the coordinates of a kept system instead of building a new one, and the energy of the current configuration is remembered (`MBXReuseStateEnergy`).
 

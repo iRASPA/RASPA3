@@ -70,8 +70,7 @@ bool mbxVolumeEndpointPassesOverlapScreen(const System& system)
 }
 }  // namespace
 
-std::optional<RunningEnergy> MC_Moves::applyTrialVolume(System& system, const SimulationBox& newBox,
-                                                        bool classicalEnergy)
+std::optional<RunningEnergy> MC_Moves::applyTrialVolume(System& system, const SimulationBox& newBox)
 {
   // The conventional overlap energy is a proposal filter, not part of the MBX target.
   // Screen both endpoints using each endpoint's own cell and cutoffs so that this
@@ -95,11 +94,8 @@ std::optional<RunningEnergy> MC_Moves::applyTrialVolume(System& system, const Si
   // only computes it when it is absent, so it is rebuilt here for the trial box.
   if (!system.spanOfRigidFrameworkAtoms().empty()) system.precomputeTotalRigidEnergy();
 
-  // (the MBX energy of a whole configuration screens the pairs itself, 'System::computeMBXEnergies')
-  if (classicalEnergy && !mbxVolumeEndpointPassesOverlapScreen(system)) return std::nullopt;
   bool overlap = false;
-  const RunningEnergy trialEnergy =
-      classicalEnergy ? system.computeClassicalEnergies(&overlap) : system.computeTotalEnergies(&overlap);
+  const RunningEnergy trialEnergy = system.computeTotalEnergies(&overlap);
   if (overlap) return std::nullopt;
   return trialEnergy;
 }
@@ -190,14 +186,12 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
   // a user-fixed cut-off must keep fitting the minimum-image convention of the trial box
   if (!volumeTrialBoxFitsCutOffs(system, newBox)) return std::nullopt;
 
-  // With MBX the classical force field proposes: the move is tested on its energy at the two volumes first, and
-  // MBX decides on the volume it accepts. The running energies hold the sampled energy, so the classical energy
-  // of the old volume is computed here.
-  const bool mbxDelayedAcceptance = system.usesMBX() && system.mbxDelayedAcceptance;
-  const double oldEnergy =
-      mbxDelayedAcceptance ? timed(system, move, Move::Timing::NonEwald,
-                                   [&] { return system.computeClassicalEnergies().potentialEnergy(); })
-                           : oldTotalEnergy.potentialEnergy();
+  // With MBX the move is tested once, on the sampled energy, also with the delayed acceptance of the molecular
+  // moves ('MBXDelayedAcceptance'). The change of the classical energy of a whole box differs from that of MBX
+  // by an amount that grows with the number of molecules, and the second test then rejects nearly every volume
+  // the first accepted (0.6% of the trials accepted for 512 MB-pol waters at a step of 1% in ln V, 40-50% with
+  // the single test).
+  const double oldEnergy = oldTotalEnergy.potentialEnergy();
 
   // The trial box is applied to the live system and its exact total energy computed; every non-accepting exit
   // restores the saved state.
@@ -215,7 +209,7 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
     }
   } const restoreOnException{system, saved};
   const std::optional<RunningEnergy> trialEnergy = timed(
-      system, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(system, newBox, mbxDelayedAcceptance); });
+      system, move, Move::Timing::NonEwald, [&] { return applyTrialVolume(system, newBox); });
 
   if (!trialEnergy.has_value())
   {
@@ -239,19 +233,7 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
   const double energyDifference = newTotalEnergy.potentialEnergy() - oldEnergy;
   double probability = MC_Moves::boundedExp((numberOfMolecules + 1.0) * std::log(newVolume / oldVolume) -
                                             (pressureWork + energyDifference) * system.beta);
-  bool accepted = random.uniform() < probability;
-  if (accepted && mbxDelayedAcceptance)
-  {
-    // the classical test accepted on exp(-beta dU_classical); this one makes the product exact for dU_sampled
-    newTotalEnergy = timed(system, move, Move::Timing::MBX, [&] { return system.computeMBXEnergies(); });
-    const double correction = MC_Moves::boundedExp(
-        -system.beta * ((newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy()) - energyDifference));
-    std::array<std::size_t, 2>& counts = system.mbxAcceptance[std::to_underlying(move)];
-    ++counts[0];
-    accepted = random.uniform() < correction;
-    if (accepted) ++counts[1];
-    probability = std::min(1.0, probability) * std::min(1.0, correction);
-  }
+  const bool accepted = random.uniform() < probability;
   if (accepted)
   {
     // Move accepted: the system already holds the new box, positions, structure factors and electric field.

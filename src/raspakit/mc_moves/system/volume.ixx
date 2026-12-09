@@ -81,12 +81,8 @@ SavedVolumeState saveVolumeState(const System& system);
  * geometry of an external field, the configurations a move of a single molecule can neither enter nor leave. The
  * test is on the pairs; the totals of a pair family grow with the system and pass the criterion in a dense or
  * ionic system without any overlap. The state is the trial state either way and is restored by the caller.
- *
- * With MBX and 'classicalEnergy' the energy is the one of the classical force field, which a volume move with
- * delayed acceptance proposes with ('System::computeClassicalEnergies').
  */
-std::optional<RunningEnergy> applyTrialVolume(System& system, const SimulationBox& newBox,
-                                              bool classicalEnergy = false);
+std::optional<RunningEnergy> applyTrialVolume(System& system, const SimulationBox& newBox);
 
 void restoreVolumeState(System& system, const SavedVolumeState& saved);
 

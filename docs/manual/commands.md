@@ -1846,7 +1846,9 @@ reported separately at the end of the simulation.
     and evaluates MBX only for the moves that pass. The second test, on the
     difference between the MBX and the classical energy change, makes the
     sampled distribution that of the MBX potential. With `false` every move
-    is tested once, on the MBX potential. Default: `true`.
+    is tested once, on the MBX potential. Volume moves are always tested
+    once, on the MBX potential: the classical energy change of the whole box
+    is too far from that of MBX to propose with. Default: `true`.
 
 -   `"MBXBlockGuestEwald" : boolean`\
     With a positive block length, use incremental Ewald sums for the permanent electrostatics of rigid CO₂ or bulk rigid MB-pol water. The full MBX energy corrects the proposal at the block boundary. Default: `false`. [Eligibility and restart behavior](../mbx-cbmc-block.md).
