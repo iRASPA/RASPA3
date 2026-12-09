@@ -269,6 +269,7 @@ class TrimerCache {
         std::vector<std::shared_ptr<const Row>> byCenter;
         std::vector<double> centerEnergy;
         double total{};
+        unsigned depth{};  // Updates since the full list of trimers.
     };
 
     std::vector<State> states_;
@@ -359,7 +360,11 @@ public:
                 std::rotate(states_.begin(), it, it+1);
                 return states_.front().total;
             }
-            if (differences.size() <= maxChanges && (source == states_.end() || differences.size() < moved.size())) {
+            // (of two states as near, the one of the least depth: of a refused trial and the state it was made
+            // from, the state, which then is not the one that a third trial of that molecule drops)
+            if (differences.size() <= maxChanges &&
+                (source == states_.end() || differences.size() < moved.size() ||
+                 (differences.size() == moved.size() && it->depth < source->depth))) {
                 source = it;
                 moved = std::move(differences);
             }
@@ -374,6 +379,7 @@ public:
             const auto& parent = states_.front();
             next.byCenter = parent.byCenter;
             next.centerEnergy = parent.centerEnergy;
+            next.depth = parent.depth + 1;
             changed.resize(n, false);
             for (const auto id : moved) changed[id] = true;
             // A native trimer touches a moved water only if its center is itself

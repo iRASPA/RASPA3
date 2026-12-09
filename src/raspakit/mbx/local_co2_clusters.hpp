@@ -96,6 +96,7 @@ struct Snapshot
   std::vector<Cluster> clusters;
   double energy{};
   ClusterState state{ClusterState::Native};
+  unsigned depth{};  ///< Single-molecule updates since the energy of MBX itself.
 };
 
 // The distance from a periodic neighbor projected on each reciprocal lattice vector bounds
@@ -309,7 +310,9 @@ struct Cache
         return history.front().energy;
       }
       if (it->state == ClusterState::IllConditioned) continue;
-      if (base == history.end() || it->state > base->state)
+      // (of two states alike, the one of the least depth: of a refused trial and the state it was made from,
+      // both one molecule away, the state, which then is not the one that a third trial drops)
+      if (base == history.end() || it->state > base->state || (it->state == base->state && it->depth < base->depth))
       {
         base = it;
         change = *delta;
@@ -328,6 +331,8 @@ struct Cache
       if (gpuTrimers) ++trimerFallbacks().native;
       next.energy = order == 2 ? system.TwoBodyEnergy(false) : system.ThreeBodyEnergy(false);
       ++rebuilds;
+      // (an energy that is not a number is the answer for this configuration, and no state to update from)
+      if (!std::isfinite(next.energy)) return next.energy;
       return remember();
     };
     // Consecutive block endpoints may share no single-molecule parent. MBX evaluates such a
@@ -393,6 +398,7 @@ struct Cache
     system.SetPBC(cell);
     next.energy = *sum;
     next.state = ClusterState::Ready;
+    next.depth = parent.depth + 1;
     ++updates;
     return remember();
   }

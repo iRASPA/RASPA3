@@ -170,6 +170,13 @@ if(BUILD_MBX)
   target_sources(${PROJECT_NAME} PRIVATE $<TARGET_OBJECTS:cbmc_trial_workers>)
   target_sources(${PROJECT_NAME} PRIVATE mbx/engine.cpp)
   set_source_files_properties(mbx/engine.cpp PROPERTIES INCLUDE_DIRECTORIES "${RASPA_MBX_INCLUDE_DIRS}")
+  # The energy caches that mbx/engine.cpp includes refuse an energy that is not a number with std::isfinite and
+  # with comparisons written to be false for one. Under -ffinite-math-only (part of the -ffast-math of the release
+  # flags) clang answers both as if no such value existed, also inside '#pragma float_control(precise, on)': an
+  # energy that is not a number was kept as a state of those caches. The module interfaces stay as they are.
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
+    set_property(SOURCE mbx/engine.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-finite-math-only)
+  endif()
   target_link_libraries(${PROJECT_NAME} PRIVATE "${RASPA_MBX_LIBRARIES}" "${FFTW3_LIBRARY}"
                         "$<LINK_ONLY:OpenMP::OpenMP_CXX>")
   if(RASPA_MBX_DIPOLE_SCALE)

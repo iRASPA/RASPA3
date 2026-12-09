@@ -60,7 +60,10 @@ void solve(Steps* s,double tolerance,int maxiter,Iteration queue,int* iterations
         for(int i=0;i<window;++i) queue();
         queued+=window;
         const auto status=cudaMemcpy(&state,&s->convergence,sizeof(state),cudaMemcpyDeviceToHost);
-        if(status!=cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
+        if(status!=cudaSuccess) {
+            cudaGetLastError();  // (read, so that the next call does not find it)
+            throw std::runtime_error(cudaGetErrorString(status));
+        }
         ++checks;
         if(state.stopped) break;
     }

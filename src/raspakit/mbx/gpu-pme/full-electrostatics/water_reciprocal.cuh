@@ -26,7 +26,9 @@ inline void cuda_ok(cudaError_t error, const char* site) {
     throw std::runtime_error(std::string(site) + ": " + cudaGetErrorString(error));
 }
 inline void fft_ok(cufftResult error, const char* site) {
-    if (error != CUFFT_SUCCESS) throw std::runtime_error(std::string(site) + ": cuFFT code " + std::to_string(int(error)));
+    if (error == CUFFT_SUCCESS) return;
+    cudaGetLastError();  // (cuFFT can leave an error of the runtime too: read, as in cuda_ok)
+    throw std::runtime_error(std::string(site) + ": cuFFT code " + std::to_string(int(error)));
 }
 
 __global__ void make_axes(int sites, Grid g, const double* xyz, Axis* axes) {
