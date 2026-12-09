@@ -31,7 +31,20 @@ target_include_directories(mbx_accepted_dimers PRIVATE ${RASPA_MBX_INCLUDE_DIRS}
 target_link_libraries(mbx_accepted_dimers PRIVATE raspakit ${RASPA_MBX_LIBRARIES} ${FFTW3_LIBRARY} OpenMP::OpenMP_CXX)
 add_dependencies(unit_tests_mbx mbx_accepted_dimers)
 add_test(NAME MBX.AcceptedDimers COMMAND mbx_accepted_dimers)
-set_tests_properties(MBX.AcceptedDimers PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+set_tests_properties(MBX.AcceptedDimers PROPERTIES
+  ENVIRONMENT "OMP_NUM_THREADS=1;MBX_VERIFY_GPU_DIMER_LIST=1;MBX_VERIFY_GPU_DIMER_UPDATES=1")
+
+if(BUILD_MBX_GPU_PME AND MBX_GPU_PME_LIBRARY AND UNIX AND NOT APPLE)
+  include(CheckLibraryExists)
+  check_library_exists("${MBX_GPU_PME_LIBRARY}" raspa_pair_pip_evaluate_v2 "" RASPA_TEST_MBX_DIMER_LIST)
+  if(RASPA_TEST_MBX_DIMER_LIST)
+    target_compile_definitions(mbx_accepted_dimers PRIVATE RASPA_TEST_DIMER_CUDA=1)
+    target_link_libraries(mbx_accepted_dimers PRIVATE "${MBX_GPU_PME_LIBRARY}")
+    add_test(NAME MBX.AcceptedDimersGPU COMMAND mbx_accepted_dimers gpu)
+    set_tests_properties(MBX.AcceptedDimersGPU PROPERTIES SKIP_RETURN_CODE 77
+      ENVIRONMENT "OMP_NUM_THREADS=1;MBX_VERIFY_GPU_DIMER_LIST=1;MBX_VERIFY_GPU_DIMER_UPDATES=1")
+  endif()
+endif()
 
 if(BUILD_MBX_GPU_PME)
   add_executable(mbx_cbmc_trial_pairs cbmc_trial_pairs.cpp)

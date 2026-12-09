@@ -6,7 +6,8 @@
 // Compare native MBX dimer energies and check that rejected sibling proposals,
 // box image crossings, population changes and cell invalidation leave no stale rows.
 using Vec = std::vector<double>;
-void compare(bool water, bool gpu)
+void compare(bool water, bool gpu, bool compact, bool linear, bool list, bool sparse, bool skip = false,
+             bool compactList = false)
 {
   Vec cell = water ? Vec{27, 0, 0, 0, 27, 0, 0, 0, 27} : Vec{32, 0, 0, -16, 27.7128129211, 0, 0, 0, 27};
   Vec xyz;
@@ -41,7 +42,8 @@ void compare(bool water, bool gpu)
       s.SetPBC(cell);
       s.OneBodyEnergy(false);
     }
-    const double ref = sys[0].TwoBodyEnergy(false), val = cache.evaluate(sys[1], water, gpu);
+    const double ref = sys[0].TwoBodyEnergy(false),
+                 val = cache.evaluate(sys[1], water, gpu, compact, linear, list, sparse, skip, compactList);
     const double diff = std::abs(val - ref);
     maxError = std::max(maxError, diff);
     if (!(diff <= 1e-8))
@@ -79,16 +81,74 @@ void compare(bool water, bool gpu)
   assess(image);
   cell[8] += .13;
   assess(image);
-  if (!cache.updates || !cache.hits || !cache.rebuilds || cache.fallbacks || !cache.oldPairsReused ||
-      !cache.newPairsEvaluated || (gpu && !cache.gpuUpdates))
+  if (sparse)
+  {
+    for (int i = 0; i < 110; i++)
+    {
+      for (int atom = 0; atom < 3; atom++) image[3 * atom + 1] += .00037;
+      assess(image);
+    }
+    if (!cache.rebases || !cache.incrementalUpdates) throw std::runtime_error("No geometry epoch turnover");
+  }
+  if (linear && (!gpu || !list) && !cache.linearUpdates) throw std::runtime_error("No CPU linear neighbor search");
+  if (compactList && !cache.compactUpdates) throw std::runtime_error("No GPU compact dimer evaluation");
+  if (skip && !cache.skippedHostRecords) throw std::runtime_error("Host pair records were retained");
+  if (list && gpu && !cache.deviceListUpdates) throw std::runtime_error("No GPU neighbor search");
+  if (!cache.updates || !cache.hits || !cache.rebuilds || cache.fallbacks ||
+      (!(gpu && (list || sparse || skip)) && !cache.oldPairsReused) || !cache.newPairsEvaluated ||
+      (gpu && !cache.gpuUpdates))
     throw std::runtime_error("PIP route coverage");
-  std::cout << std::setprecision(10) << (water ? "water" : "co2") << " gpu=" << gpu << " states=" << count
-            << " max_abs_kcal_mol=" << maxError << " local_updates=" << cache.updates
-            << " old_pairs=" << cache.oldPairsReused << "\n";
+  // Exercise the cutoff equality and both sides separately. The CUDA scan
+  // delegates ambiguous floating-point membership to MBX's native tree.
+  Vec threshold;
+  append(threshold, 0, 0, 0);
+  append(threshold, 3.9, .1, 0);
+  assess(threshold);
+  const double limit = water && compact ? 6.5 : 9.;
+  for (double d : {-1.e-5, 0., 1.e-5})
+  {
+    Vec other;
+    append(other, 0, 0, 0);
+    append(other, limit + d, 0, 0);
+    assess(other);
+  }
+  std::cout << std::setprecision(10) << (water ? "water" : "co2") << " gpu=" << gpu << " modes=" << compact << linear
+            << list << sparse << skip << compactList << " states=" << count << " max_abs_kcal_mol=" << maxError
+            << " local_updates=" << cache.updates << " old_pairs=" << cache.oldPairsReused << "\n";
 }
+#ifdef RASPA_TEST_DIMER_CUDA
+extern "C" void mbx_gpu_pme_require_device();
+#endif
 int main(int argc, char** argv)
 {
   const bool gpu = argc > 1 && std::string(argv[1]) == "gpu";
-  compare(true, gpu);
-  compare(false, gpu);
+#ifdef RASPA_TEST_DIMER_CUDA
+  if (gpu)
+  {
+    try
+    {
+      mbx_gpu_pme_require_device();
+    }
+    catch (const std::exception& e)
+    {
+      std::cerr << e.what() << "\n";
+      return 77;
+    }
+  }
+#endif
+  for (bool water : {true, false})
+  {
+    compare(water, gpu, false, false, false, false);
+    compare(water, gpu, true, false, false, false);
+    compare(water, gpu, true, true, false, false);
+    if (gpu)
+    {
+      compare(water, true, true, false, true, false);
+      compare(water, true, true, true, false, false, true, false);
+      compare(water, true, true, true, true, false, true, true);
+      compare(water, true, true, true, true, true);
+      compare(water, true, true, true, true, true, true, true);
+      compare(water, true, false, false, false, true);
+    }
+  }
 }

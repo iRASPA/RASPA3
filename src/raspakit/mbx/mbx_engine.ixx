@@ -75,6 +75,19 @@ export struct MBXEngine
     bool operator==(const Host&) const = default;
   };
 
+  static void validateDimerSearch(const auto& options, bool gpuPME)
+  {
+    if ((options.dimerModelCutoff || options.dimerLinearSearch) &&
+        !(options.acceptedDimerCache || options.gpuAcceptedDimerCache))
+      throw std::invalid_argument("MBXDimerModelCutoff and MBXDimerLinearSearch require an accepted-dimer cache");
+    if ((options.gpuDimerList || options.gpuIncrementalDimerSum || options.dimerSkipHostPairRecords ||
+         options.gpuCompactDimerList) &&
+        !(gpuPME && options.gpuAcceptedDimerCache))
+      throw std::invalid_argument("GPU dimer operations require MBXUseGPUPME and MBXGPUAcceptedDimerCache");
+    if (options.gpuCompactDimerList && !options.gpuDimerList)
+      throw std::invalid_argument("MBXGPUCompactDimerList requires MBXGPUDimerList");
+  }
+
   struct Options
   {
     /// Leave the mutual induction out: the dipoles follow the field of the permanent charges alone (the direct
@@ -100,13 +113,19 @@ export struct MBXEngine
     bool verifyLocalRealDispersion{};
     bool gpuReciprocalDispersion{};
     bool gpuCO2Trimers{};
+    bool dimerModelCutoff{};
+    bool dimerLinearSearch{};
+    bool gpuDimerList{};
+    bool gpuIncrementalDimerSum{};
+    bool dimerSkipHostPairRecords{};
+    bool gpuCompactDimerList{};
     bool gpuInductionMolecularPCG{};
     bool gpuWaterPairTensorReuse{};
     bool gpuInductionBatchedChecks{};
     std::optional<bool> gpuCO2SplineReuse;
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
-    using LocalEnergyModes = std::array<bool, 15>;
+    using LocalEnergyModes = std::array<bool, 21>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {
       return std::array{localWater,
@@ -122,6 +141,12 @@ export struct MBXEngine
                         verifyLocalRealDispersion,
                         gpuReciprocalDispersion,
                         gpuCO2Trimers,
+                        dimerModelCutoff,
+                        dimerLinearSearch,
+                        gpuDimerList,
+                        gpuIncrementalDimerSum,
+                        dimerSkipHostPairRecords,
+                        gpuCompactDimerList,
                         gpuWaterPairTensorReuse,
                         gpuInductionBatchedChecks};
     }

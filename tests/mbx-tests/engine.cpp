@@ -836,3 +836,28 @@ TEST(mbx_delayed_acceptance, transition_matrix_swaps_record_the_acceptance_of_th
   EXPECT_EQ(system.mbxAcceptance[std::to_underlying(Move::Types::SwapCBMC)][0], 0uz);
   EXPECT_NEAR(system.runningEnergies.potentialEnergy(), system.computeTotalEnergies().potentialEnergy(), 1e-4);
 }
+
+TEST(MBXDimerSearch, ExecutionModesAndRequirements)
+{
+  using Options = MBXEngine::Options;
+  const Options baseline{};
+  const auto modes = baseline.localEnergyModes(false);
+  for (auto member :
+       {&Options::dimerModelCutoff, &Options::dimerLinearSearch, &Options::gpuDimerList,
+        &Options::gpuIncrementalDimerSum, &Options::dimerSkipHostPairRecords, &Options::gpuCompactDimerList})
+  {
+    auto options = baseline;
+    options.*member = true;
+    EXPECT_NE(modes, options.localEnergyModes(false));
+    EXPECT_THROW(MBXEngine::validateDimerSearch(options, false), std::invalid_argument);
+  }
+  Options host{};
+  host.acceptedDimerCache = host.dimerLinearSearch = host.dimerModelCutoff = true;
+  EXPECT_NO_THROW(MBXEngine::validateDimerSearch(host, false));
+  Options device{};
+  device.gpuAcceptedDimerCache = device.gpuCompactDimerList = true;
+  EXPECT_THROW(MBXEngine::validateDimerSearch(device, true), std::invalid_argument);
+  device.gpuDimerList = device.gpuIncrementalDimerSum = true;
+  EXPECT_THROW(MBXEngine::validateDimerSearch(device, false), std::invalid_argument);
+  EXPECT_NO_THROW(MBXEngine::validateDimerSearch(device, true));
+}

@@ -2,6 +2,8 @@
 // native or memo lookups can bypass this cache without requiring an acceptance callback.
 #pragma once
 #include <climits>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 
@@ -30,6 +32,20 @@ struct DeviceDelete
     if (p && raspa_pair_pip_destroy) raspa_pair_pip_destroy(p);
   }
 };
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+extern "C" int raspa_pair_pip_evaluate_v2(void*, int, int, int, int, int, int, int, const double*, const double*,
+                                          const double*, int, const int*, double, int, int, int*, double*, int*)
+    __attribute__((weak));
+#else
+inline constexpr auto raspa_pair_pip_evaluate_v2 =
+    static_cast<int (*)(void*, int, int, int, int, int, int, int, const double*, const double*, const double*, int,
+                        const int*, double, int, int, int*, double*, int*)>(nullptr);
+#endif
+inline bool flag(const char* name)
+{
+  const char* value = std::getenv(name);
+  return value && std::strcmp(value, "1") == 0;
+}
 struct Term
 {
   int first, second;
@@ -40,6 +56,9 @@ struct State
   std::vector<double> xyz;
   std::vector<Term> terms;
   double total{};
+  // Long-double update limits cancellation when propagating individual trial totals.
+  long double precise{}, magnitude{};
+  double errorBound{};
   int slot{-1};
 };
 inline std::vector<int> pairs(bblock::System& system, const std::vector<double>& xyz, int added, bool local,
@@ -71,12 +90,51 @@ inline std::vector<int> pairs(bblock::System& system, const std::vector<double>&
   return out;
 }
 
+// A single-image sphere is guaranteed when 2*r is below all plane spacings.
+// A boundary within the arithmetic guard delegates to MBX's spatial tree.
+inline std::vector<int> linearPairs(const std::vector<double>& xyz, int moved, double cutoff,
+                                    const std::vector<double>& box, const std::vector<double>& inv, bool& boundary)
+{
+  std::vector<int> keys;
+  if (moved < 0) return keys;
+  double scale = cutoff * cutoff;
+  for (double v : box) scale += v * v;
+  const double guard = 256 * std::numeric_limits<double>::epsilon() * scale;
+  for (int j = 0; j < static_cast<int>(xyz.size() / 9); j++)
+  {
+    if (j == moved) continue;
+    double d[3], image[3];
+    for (int c = 0; c < 3; c++) d[c] = xyz[9 * j + c] - xyz[9 * moved + c];
+    for (int c = 0; c < 3; c++) image[c] = std::floor(inv[c] * d[0] + inv[c + 3] * d[1] + inv[c + 6] * d[2] + 0.5);
+    for (int c = 0; c < 3; c++) d[c] -= box[c] * image[0] + box[c + 3] * image[1] + box[c + 6] * image[2];
+    const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    boundary |= std::abs(r2 - cutoff * cutoff) <= guard;
+    if (r2 < cutoff * cutoff)
+    {
+      keys.push_back(std::min(moved, j));
+      keys.push_back(std::max(moved, j));
+    }
+  }
+  return keys;
+}
+inline std::vector<int> membership(const std::vector<int>& keys, int n, int moved)
+{
+  std::vector<int> members(n);
+  for (std::size_t k = 0; k < keys.size(); k += 2)
+  {
+    const auto j = keys[k] == moved ? keys[k + 1] : keys[k];
+    ++members[j];
+  }
+  return members;
+}
 class Cache
 {
   std::vector<State> states_;
   std::vector<double> cell_;
   double cutoff_{};
   bool water_{}, gpu_{};
+  unsigned mode_{}, epochTrials_{};
+  bool verifyLists_{flag("MBX_VERIFY_GPU_DIMER_LIST")}, verifyEnergies_{flag("MBX_VERIFY_GPU_DIMER_UPDATES")};
   std::unique_ptr<void, DeviceDelete> device_;
   static int reindex(int k, int removed, int added)
   {
@@ -88,17 +146,46 @@ class Cache
  public:
   std::size_t rebuilds{}, updates{}, hits{}, oldPairsReused{}, newPairsEvaluated{}, gpuUpdates{}, gpuRebuilds{},
       fallbacks{};
-  double evaluate(bblock::System& system, bool water, bool gpu)
+  std::size_t skippedHostRecords{}, compactUpdates{};
+  std::size_t linearUpdates{}, deviceListUpdates{}, incrementalUpdates{}, rebases{}, verifiedLists{},
+      verifiedEnergies{};
+  Cache() = default;
+  Cache(Cache&&) noexcept = default;
+  Cache& operator=(Cache&&) noexcept = default;
+  ~Cache()
+  {
+    if ((rebuilds || fallbacks) && flag("MBX_DIMER_ROUTE_COUNTS"))
+      std::fprintf(stderr,
+                   "PIP25 linear_updates=%zu device_list_updates=%zu incremental_updates=%zu rebases=%zu "
+                   "verified_lists=%zu verified_energies=%zu fallbacks=%zu host_skip_updates=%zu compact_updates=%zu\n",
+                   linearUpdates, deviceListUpdates, incrementalUpdates, rebases, verifiedLists, verifiedEnergies,
+                   fallbacks, skippedHostRecords, compactUpdates);
+  }
+  double evaluate(bblock::System& system, bool water, bool gpu, bool modelCutoff = false, bool linear = false,
+                  bool deviceList = false, bool incremental = false, bool skipHostRecords = false,
+                  bool compactDeviceList = false)
   {
     const auto cell = system.GetBox(), inverse = InvertUnitCell(cell);
-    const double cutoff = system.Get2bCutoff();
-    if (cell_ != cell || cutoff != cutoff_ || water != water_ || gpu != gpu_)
+    // MBX 1.4.0 x2o::x2b_v9x::r2f, the O--O switch outer radius.
+    // CO2 uses its configured search radius. Electrostatics/dispersion use their own settings.
+    const double cutoff = (water && modelCutoff) ? std::min(6.5, system.Get2bCutoff()) : system.Get2bCutoff();
+    deviceList &= gpu;
+    incremental &= gpu;
+    skipHostRecords &= gpu;
+    compactDeviceList &= deviceList;
+    const bool skipLedger = gpu && (skipHostRecords || deviceList || incremental);
+    const unsigned mode = unsigned(modelCutoff) | (unsigned(linear) << 1) | (unsigned(deviceList) << 2) |
+                          (unsigned(incremental) << 3) | (unsigned(skipHostRecords) << 4) |
+                          (unsigned(compactDeviceList) << 5);
+    if (cell_ != cell || cutoff != cutoff_ || water != water_ || gpu != gpu_ || mode != mode_)
     {
       states_.clear();
       cell_ = cell;
       cutoff_ = cutoff;
       water_ = water;
       gpu_ = gpu;
+      mode_ = mode;
+      epochTrials_ = 0;
     }
     State trial;
     trial.xyz = system.GetRealXyz();
@@ -128,14 +215,54 @@ class Cache
         added = change->added == none ? -1 : static_cast<int>(change->added);
       }
     }
+    // Reserve 128 fresh geometry IDs per epoch. Rebase after 96 new trials;
+    // this also bounds accumulated finite-precision error across local updates.
+    if (incremental && (parent == states_.end() || epochTrials_ >= 96))
+    {
+      if (!states_.empty()) ++rebases;
+      states_.clear();
+      parent = states_.end();
+      epochTrials_ = 0;
+    }
     const bool local = parent != states_.end();
     if (local)
     {
       std::rotate(states_.begin(), parent, parent + 1);
       parent = states_.begin();
     }
-    auto keys = pairs(system, trial.xyz, added, local, cutoff, cell, inverse);
-    if (local)
+    if ((linear || deviceList) && local)
+    {
+      for (int c = 0; c < 3; c++)
+        if (!(2 * cutoff * std::hypot(inverse[c], inverse[c + 3], inverse[c + 6]) < 1))
+        {
+          ++fallbacks;
+          states_.clear();
+          return system.TwoBodyEnergy(false);
+        }
+    }
+    bool boundary = false;
+    const bool hostScan = linear && local && !deviceList;
+    std::vector<int> keys;
+    if (hostScan)
+    {
+      keys = linearPairs(trial.xyz, added, cutoff, cell, inverse, boundary);
+      ++linearUpdates;
+      if (boundary)
+      {
+        keys = pairs(system, trial.xyz, added, local, cutoff, cell, inverse);
+        ++fallbacks;
+      }
+    }
+    else if (!deviceList || !local)
+      keys = pairs(system, trial.xyz, added, local, cutoff, cell, inverse);
+    if (verifyLists_ && hostScan && added >= 0)
+    {
+      if (membership(keys, n, added) !=
+          membership(pairs(system, trial.xyz, added, true, cutoff, cell, inverse), n, added))
+        throw std::runtime_error("CPU dimer scan disagrees with native MBX membership");
+      ++verifiedLists;
+    }
+    if (local && !skipLedger)
     {
       trial.terms.reserve(parent->terms.size() + keys.size() / 2);
       for (const auto& prior : parent->terms)
@@ -148,7 +275,7 @@ class Cache
         }
       }
     }
-    else
+    else if (!skipLedger)
       trial.terms.reserve(keys.size() / 2);
     double magnitude = 0;
     if (gpu)
@@ -162,16 +289,69 @@ class Cache
       while (active[++trial.slot])
       {
       }
-      double value[2]{};
+      double value[4]{};
       const double* incoming = (!local || added < 0) ? trial.xyz.data() : trial.xyz.data() + 9 * added;
-      const int status =
-          raspa_pair_pip_evaluate(device_.get(), water, trial.slot, local ? parent->slot : -1, static_cast<int>(n),
-                                  local ? static_cast<int>(parent->xyz.size() / 9) : 0, removed, added, incoming,
-                                  cell.data(), inverse.data(), static_cast<int>(keys.size() / 2), keys.data(), value);
-      if (status) throw std::runtime_error("Accepted-state PIP CUDA evaluation failed");
-      trial.total = value[0];
-      magnitude = value[1];
-      for (std::size_t k = 0; k < keys.size(); k += 2) trial.terms.push_back({keys[k], keys[k + 1], 0});
+      int newPairs = static_cast<int>(keys.size() / 2), status = 0;
+      if (deviceList || incremental)
+      {
+        if (!raspa_pair_pip_evaluate_v2) throw std::runtime_error("Missing local dimer CUDA companion");
+        std::vector<int> members;
+        if (verifyLists_ && deviceList && local && added >= 0) members.resize(n);
+        status = raspa_pair_pip_evaluate_v2(device_.get(), water, trial.slot, local ? parent->slot : -1,
+                                            static_cast<int>(n), local ? static_cast<int>(parent->xyz.size() / 9) : 0,
+                                            removed, added, incoming, cell.data(), inverse.data(), newPairs,
+                                            keys.data(), cutoff, compactDeviceList ? 2 : int(deviceList), incremental,
+                                            members.empty() ? nullptr : members.data(), value, &newPairs);
+        if (status == 2)
+        {
+          ++fallbacks;
+          states_.clear();
+          epochTrials_ = 0;
+          return system.TwoBodyEnergy(false);
+        }
+        if (status) throw std::runtime_error("CUDA dimer local evaluation failed");
+        if (!members.empty())
+        {
+          if (members != membership(pairs(system, trial.xyz, added, true, cutoff, cell, inverse), n, added))
+            throw std::runtime_error("GPU dimer scan disagrees with native MBX membership");
+          ++verifiedLists;
+        }
+        if (deviceList && local && added >= 0)
+        {
+          ++deviceListUpdates;
+          if (compactDeviceList) ++compactUpdates;
+        }
+      }
+      else
+      {
+        status =
+            raspa_pair_pip_evaluate(device_.get(), water, trial.slot, local ? parent->slot : -1, static_cast<int>(n),
+                                    local ? static_cast<int>(parent->xyz.size() / 9) : 0, removed, added, incoming,
+                                    cell.data(), inverse.data(), newPairs, keys.data(), value);
+        if (status) throw std::runtime_error("Accepted-state PIP CUDA evaluation failed");
+        if (!skipLedger)
+          for (std::size_t k = 0; k < keys.size(); k += 2) trial.terms.push_back({keys[k], keys[k + 1], 0});
+      }
+      if (incremental && local)
+      {
+        trial.precise = parent->precise - static_cast<long double>(value[0]) + static_cast<long double>(value[2]);
+        trial.magnitude = parent->magnitude - static_cast<long double>(value[1]) + static_cast<long double>(value[3]);
+        const double additions = std::ceil(double(n + parent->xyz.size() / 9) / 128) + 12.0;
+        trial.errorBound =
+            parent->errorBound + std::numeric_limits<double>::epsilon() *
+                                     (additions * (value[1] + value[3]) + 2 * std::abs(double(trial.precise)));
+        ++incrementalUpdates;
+        ++epochTrials_;
+      }
+      else
+      {
+        trial.precise = value[0];
+        trial.magnitude = value[1];
+      }
+      trial.total = static_cast<double>(trial.precise);
+      magnitude = std::abs(double(trial.magnitude));
+      newPairsEvaluated += newPairs;
+      if (skipLedger && local) ++skippedHostRecords;
       if (local)
         ++gpuUpdates;
       else
@@ -207,11 +387,22 @@ class Cache
       trial.total = static_cast<double>(sum);
       magnitude = static_cast<double>(absolute);
     }
-    newPairsEvaluated += keys.size() / 2;
-    if (!std::isfinite(trial.total) || !(64 * std::numeric_limits<double>::epsilon() * magnitude < 1e-8))
+    if (!gpu) newPairsEvaluated += keys.size() / 2;
+    if (!std::isfinite(trial.total) ||
+        !(trial.errorBound + 64 * std::numeric_limits<double>::epsilon() * magnitude < 1e-8))
     {
       ++fallbacks;
       return system.TwoBodyEnergy(false);
+    }
+    if (verifyEnergies_)
+    {
+      const double reference = system.TwoBodyEnergy(false);
+      if (!(std::abs(reference - trial.total) <= 1e-8))
+      {
+        std::fprintf(stderr, "PIP25 native %.17g trial %.17g\n", reference, trial.total);
+        throw std::runtime_error("Dimer update disagrees with full native MBX energy");
+      }
+      ++verifiedEnergies;
     }
     if (local)
       ++updates;

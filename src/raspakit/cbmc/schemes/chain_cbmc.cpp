@@ -1,8 +1,10 @@
 module;
+#include <cstdio>
 
 module cbmc_chain_cbmc;
 
 import std;
+import forcefield;
 
 import randomnumbers;
 import component;
@@ -20,6 +22,20 @@ import cbmc_chain_common;
 
 namespace
 {
+struct ChainPhaseTimes
+{
+  using Clock = std::chrono::steady_clock;
+  std::size_t grow{}, retrace{};
+  double proposals{}, weights{};
+  ~ChainPhaseTimes()
+  {
+    if (grow || retrace)
+      std::fprintf(stderr, "RASPA_CBMC_CHAIN_PROFILE grow_steps=%zu retrace_steps=%zu proposal_s=%.9f weights_s=%.9f\n",
+                   grow, retrace, proposals, weights);
+  }
+};
+thread_local ChainPhaseTimes chainTimes;
+
 /// A non-overlapping trial direction of a step: its positions, its energies, and the logarithm of the torsion
 /// Rosenbluth weight accumulated while generating it.
 struct EvaluatedTrial
@@ -181,16 +197,23 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
 
     // All trial directions of this step (the operator engine handles the seed / attach / ring-closure
     // cases, the rigid-body tilt, and the coupled-decoupled torsion selection).
+    const bool timed = context.forceField.mbxProfileCBMC;
+    auto tick = timed ? ChainPhaseTimes::Clock::now() : ChainPhaseTimes::Clock::time_point{};
+    auto generatedTrials = generateGrowTrials(random, settings, beta, context.forceField, context.simulationBox,
+                                              component, chainAtoms, step, settings.numberOfTrialDirections);
+    if (timed)
+    {
+      ++chainTimes.grow;
+      chainTimes.proposals += std::chrono::duration<double>(ChainPhaseTimes::Clock::now() - tick).count();
+    }
     std::vector<EvaluatedTrial> trials =
-        evaluateTrials(context, component, step, chainAtoms,
-                       generateGrowTrials(random, settings, beta, context.forceField, context.simulationBox, component, chainAtoms, step,
-                                          settings.numberOfTrialDirections),
-                       tethers.at(seg))
-            .trials;
+        evaluateTrials(context, component, step, chainAtoms, std::move(generatedTrials), tethers.at(seg)).trials;
     if (trials.empty()) return std::nullopt;
 
+    if (timed) tick = ChainPhaseTimes::Clock::now();
     const StepWeight weight =
         stepWeight(random, beta, settings.numberOfTrialDirections, step, chainAtoms, trials, false);
+    if (timed) chainTimes.weights += std::chrono::duration<double>(ChainPhaseTimes::Clock::now() - tick).count();
     if (!chain.addGrownStep(weight.logWeight, trials[weight.selected].energy.external,
                             settings.minimumRosenbluthFactor))
     {
@@ -222,18 +245,26 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
     // The old positions of this step's beads are trial direction 0 of the retrace (read from
     // 'chainAtoms', which holds the old configuration of every bead at this point).
     bool oldGuestOverlap = false;
-    EvaluatedTrials evaluated =
-        evaluateTrials(context, component, step, chainAtoms,
-                       generateRetraceTrials(random, settings, beta, context.forceField, context.simulationBox, component, chainAtoms, step,
-                                             settings.numberOfTrialDirections),
-                       tethers.at(seg), &oldGuestOverlap);
+    const bool timed = context.forceField.mbxProfileCBMC;
+    auto tick = timed ? ChainPhaseTimes::Clock::now() : ChainPhaseTimes::Clock::time_point{};
+    auto generatedTrials = generateRetraceTrials(random, settings, beta, context.forceField, context.simulationBox,
+                                                 component, chainAtoms, step, settings.numberOfTrialDirections);
+    if (timed)
+    {
+      ++chainTimes.retrace;
+      chainTimes.proposals += std::chrono::duration<double>(ChainPhaseTimes::Clock::now() - tick).count();
+    }
+    EvaluatedTrials evaluated = evaluateTrials(context, component, step, chainAtoms, std::move(generatedTrials),
+                                               tethers.at(seg), &oldGuestOverlap);
 
     // The old configuration must survive the overlap filter as trial direction 0.
     if (!evaluated.firstSurvived) throwExistingConfigurationOverlaps("CBMC", component, seg, step, oldGuestOverlap);
 
     const std::vector<EvaluatedTrial> &trials = evaluated.trials;
+    if (timed) tick = ChainPhaseTimes::Clock::now();
     const StepWeight weight =
         stepWeight(random, beta, settings.numberOfTrialDirections, step, chainAtoms, trials, true);
+    if (timed) chainTimes.weights += std::chrono::duration<double>(ChainPhaseTimes::Clock::now() - tick).count();
     chain.addRetracedStep(weight.logWeight, trials.front().energy.external);
   }
 

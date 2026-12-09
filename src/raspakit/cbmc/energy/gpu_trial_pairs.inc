@@ -23,11 +23,26 @@ struct GPUTrialCounts
   }
 };
 
+struct CBMCProfile
+{
+  using Clock = std::chrono::steady_clock;
+  std::size_t batches{}, trials{};
+  double pack{}, device[3]{}, unpack{};
+  ~CBMCProfile()
+  {
+    if (batches) std::fprintf(stderr, "RASPA_CBMC_PROFILE batches=%zu trials=%zu host_pack_s=%.9f upload_s=%.9f gpu_score_s=%.9f readback_s=%.9f host_unpack_s=%.9f\n",
+                              batches,trials,pack,device[0],device[1],device[2],unpack);
+  }
+};
+
 bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component, GPUTrialSet sets,
                    GPUTrialEnergies& energies, bool* oldGuestOverlap)
 {
   using namespace raspa_cbmc_device;
   const auto& ff = context.forceField;
+  thread_local CBMCProfile profile;
+  const bool timed = ff.mbxProfileCBMC;
+  auto tick = timed ? CBMCProfile::Clock::now() : CBMCProfile::Clock::time_point{};
   const auto& box = context.simulationBox;
   if (context.hasExternalField || sets.empty() || sets.size()>65535 ||
       sets.front().empty() || sets.front().size()>3 || ff.numberOfPseudoAtoms==0 || ff.numberOfPseudoAtoms>256 ||
@@ -90,11 +105,19 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
       static_cast<unsigned int>(context.skipBackgroundMolecule.value_or(0)),context.skipBackgroundMolecule.has_value()};
   thread_local std::vector<Result> results;
   results.resize(sets.size());
-  if (!raspa_device_cbmc_pairs(&settings,framework.data(),static_cast<int>(framework.size()),
+  const auto packed = timed ? CBMCProfile::Clock::now() : CBMCProfile::Clock::time_point{};
+  double phaseSeconds[3]{};
+  if (!raspa_device_cbmc_pairs_profiled(&settings,framework.data(),static_cast<int>(framework.size()),
                             guests.data(),static_cast<int>(guests.size()),candidates.data(),static_cast<int>(sets.size()),
                             static_cast<int>(sets.front().size()),potentials.data(),t.coefficients.data(),
                             table ? static_cast<int>(t.coefficients.size()) : 0,results.data(),ff.mbxGPUCBMCResidentGuests,
-                            context.acceptedGuestOwner)) return false;
+                            context.acceptedGuestOwner, timed ? phaseSeconds : nullptr)) return false;
+  if (timed)
+  {
+    profile.pack += std::chrono::duration<double>(packed - tick).count();
+    for (int i=0;i<3;++i) profile.device[i] += phaseSeconds[i];
+    tick = CBMCProfile::Clock::now();
+  }
   if (oldGuestOverlap) *oldGuestOverlap=false;
   for (std::size_t i=0;i<sets.size();++i)
   {
@@ -109,6 +132,12 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
     auto& e=energies[i].emplace();
     e.frameworkMoleculeVDW=v.frameworkVdw; e.frameworkMoleculeCharge=v.frameworkCharge;
     e.moleculeMoleculeVDW=v.guestVdw; e.moleculeMoleculeCharge=v.guestCharge;
+  }
+  if (timed)
+  {
+    ++profile.batches;
+    profile.trials += sets.size();
+    profile.unpack += std::chrono::duration<double>(CBMCProfile::Clock::now() - tick).count();
   }
   return true;
 }

@@ -5047,6 +5047,18 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       execution.verifyLocalRealDispersion = executionOption("MBXVerifyLocalRealSpaceDispersion", nullptr, false, false);
       execution.gpuReciprocalDispersion = executionOption("MBXGPUReciprocalDispersion", nullptr, false, true);
       execution.gpuCO2Trimers = executionOption("MBXGPUCO2Trimers", nullptr, false, true);
+      const bool requireDimerDevice = !restartFromBinary || value.contains("MBXUseGPUPME");
+      execution.dimerModelCutoff = executionOption("MBXDimerModelCutoff", nullptr, false, false);
+      execution.dimerLinearSearch = executionOption("MBXDimerLinearSearch", nullptr, false, false);
+      execution.gpuDimerList = executionOption("MBXGPUDimerList", nullptr, false, requireDimerDevice);
+      execution.gpuIncrementalDimerSum =
+          executionOption("MBXGPUIncrementalDimerSum", nullptr, false, requireDimerDevice);
+      execution.profileCBMC = executionOption("MBXProfileCBMC", nullptr, false, false);
+      execution.dimerSkipHostPairRecords =
+          executionOption("MBXDimerSkipHostPairRecords", nullptr, false, requireDimerDevice);
+      execution.gpuCompactDimerList = executionOption("MBXGPUCompactDimerList", nullptr, false, requireDimerDevice);
+      if (!restartFromBinary) execution.validateDimerSearch(useGPUPME);
+      current.forceField.mbxProfileCBMC = execution.profileCBMC;
       if (execution.gpuCO2Trimers && !frameworkCO2)
         throw std::invalid_argument("MBXGPUCO2Trimers requires CO2 in a rigid framework");
       if (execution.gpuReciprocalDispersion && !(bulkWater || frameworkCO2))
@@ -8160,6 +8172,13 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXVerifyLocalRealSpaceDispersion",
     "MBXGPUReciprocalDispersion",
     "MBXGPUCO2Trimers",
+    "MBXDimerModelCutoff",
+    "MBXDimerLinearSearch",
+    "MBXGPUDimerList",
+    "MBXGPUIncrementalDimerSum",
+    "MBXProfileCBMC",
+    "MBXDimerSkipHostPairRecords",
+    "MBXGPUCompactDimerList",
     "MBXGPUInductionMolecularPCG",
     "MBXGPUWaterPairTensorReuse",
     "MBXGPUCO2SplineReuse",
