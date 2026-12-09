@@ -1,0 +1,130 @@
+// Compare actual MBX scalar sums including trimer wedges and trial rollback, plus optional bulk fixture.
+#include "../../src/raspakit/mbx/local_water_clusters.hpp"
+#include <chrono>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using XYZ = std::vector<double>;
+
+void appendWater(XYZ& xyz, double x, double y, double z) {
+    xyz.insert(xyz.end(), {x, y, z, x + 0.9572, y, z, x - 0.239987, y + 0.926627, z});
+}
+
+void shift(XYZ& xyz, std::size_t monomer, std::size_t axis, double d) {
+    for (std::size_t atom = 0; atom < 3; ++atom) xyz[9 * monomer + 3 * atom + axis] += d;
+}
+
+void check(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+
+void run(XYZ base, const std::vector<double>& box, bool large) {
+    std::array<bblock::System, 2> systems;
+    for (auto& system : systems) {
+        for (std::size_t i = 0; i < base.size(); i += 9)
+            system.AddMonomer(XYZ(base.begin() + i, base.begin() + i + 9), {"O", "H", "H"}, "h2o", 1, 1 + i / 3);
+        system.SetUpFromJson(std::string(R"({"MBX":{"twobody_cutoff":9.0,"threebody_cutoff":5.0,"ignore_2b_poly":[],"ignore_3b_poly":[]}})"));
+        system.SetPBC(box);
+        check(raspa_water_clusters::supported(system), "supported water geometry refused");
+    }
+    std::array<raspa_water_clusters::Cache, 2> caches;
+    std::size_t updates = 0, rebuilds = 0, comparisons = 0;
+    std::array<double, 2> largest{}, nativeTime{}, clusterTime{};
+    using Clock = std::chrono::steady_clock;
+    auto compare = [&](const XYZ& xyz) {
+        for (auto& system : systems) {
+            system.SetRealXyz(xyz);
+            system.SetPBC(box);
+            system.OneBodyEnergy(false);
+        }
+        for (std::size_t order : {2u, 3u}) {
+            const std::size_t k = order - 2;
+            const auto start = Clock::now();
+            const double ref = order == 2 ? systems[0].TwoBodyEnergy(false) : systems[0].ThreeBodyEnergy(false);
+            const auto middle = Clock::now();
+            const double local = caches[k].evaluate(systems[1], order, updates, rebuilds);
+            const auto end = Clock::now();
+            nativeTime[k] += std::chrono::duration<double>(middle - start).count();
+            clusterTime[k] += std::chrono::duration<double>(end - middle).count();
+            const double error = std::abs(ref - local);
+            largest[k] = std::max(error, largest[k]);
+            if (!(error <= 1.e-8)) {
+                std::cerr << std::setprecision(17) << order << "B native=" << ref << " local=" << local << "\n";
+                throw std::runtime_error("water cluster energy mismatch (kcal/mol)");
+            }
+        }
+        ++comparisons;
+    };
+    compare(base);
+    auto moved = base;
+    // The first monomer can be the endpoint of a wedge whose other endpoint lies beyond its own cutoff.
+    shift(moved, 0, 0, 0.32);
+    compare(moved);
+    auto other = base;
+    shift(other, 2, 1, 0.24);
+    compare(other);  // reject the previous trial
+    compare(base);
+    auto crossing = base;
+    shift(crossing, 0, 0, box[0] - 0.73);
+    compare(crossing);
+    // Change orientation about O. This does not move the neighbor-list center.
+    auto rotated = crossing;
+    for (std::size_t k : {3u, 6u}) {
+        double x = crossing[k] - crossing[0], y = crossing[k + 1] - crossing[1];
+        rotated[k] = crossing[0] + 0.8 * x - 0.6 * y;
+        rotated[k + 1] = crossing[1] + 0.6 * x + 0.8 * y;
+    }
+    compare(rotated);
+    auto multiple = rotated;
+    shift(multiple, 0, 2, 0.11);
+    shift(multiple, 1, 2, 0.09);
+    const auto previous = rebuilds;
+    compare(multiple);
+    check(rebuilds == previous + 2, "multiple changed waters did not trigger native terms");
+    if (!large) {
+        for (std::size_t i = 0; i < 45; ++i) {
+            shift(multiple, i % (base.size() / 9), i % 3, (i % 2 ? 1 : -1) * 0.017);
+            compare(multiple);
+        }
+        check(rebuilds >= 6, "native rebase missing");
+        auto unsupported = box;
+        unsupported[3] = 0.2;
+        systems[0].SetPBC(unsupported);
+        check(!raspa_water_clusters::supported(systems[0]), "unexpected triclinic support");
+    }
+    check(updates >= 8, "local updates unused");
+    std::cout << std::setprecision(12) << "waters=" << base.size() / 9 << " configurations=" << comparisons
+              << " local_term_updates=" << updates << " native_term_rebuilds=" << rebuilds
+              << " max_abs_2b_kcal_mol=" << largest[0] << " max_abs_3b_kcal_mol=" << largest[1]
+              << " native_2b_s=" << nativeTime[0] << " local_2b_s=" << clusterTime[0]
+              << " native_3b_s=" << nativeTime[1] << " local_3b_s=" << clusterTime[1] << "\n";
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc == 2) {
+        // Optional native-energy comparison for an existing RASPA orthorhombic water restart.
+        std::ifstream file(argv[1]);
+        nlohmann::json restart;
+        file >> restart;
+        XYZ xyz;
+        for (const auto& atom : restart.at("h2o"))
+            for (double coordinate : atom.get<std::array<double, 3>>()) xyz.push_back(coordinate);
+        const auto& cell = restart.at("SimulationBox");
+        check(cell.at("angle-alpha") == 90. && cell.at("angle-beta") == 90. && cell.at("angle-gamma") == 90.,
+              "expected an orthogonal cell");
+        run(std::move(xyz), {cell.at("length-a"), 0, 0, 0, cell.at("length-b"), 0, 0, 0, cell.at("length-c")}, true);
+    } else {
+        XYZ xyz;
+        // Across x=0/24 the four monomers form an open wedge, a triangle, and a dimer at the cutoff.
+        appendWater(xyz, 22.9, 2.0, 2.1);
+        appendWater(xyz, 2.1, 2.0, 2.1);
+        appendWater(xyz, 6.95, 2.0, 2.1);
+        appendWater(xyz, 0.7, 4.9, 2.1);
+        appendWater(xyz, 13.96, 2.0, 2.1);
+        run(std::move(xyz), {24, 0, 0, 0, 24, 0, 0, 0, 24}, false);
+    }
+}

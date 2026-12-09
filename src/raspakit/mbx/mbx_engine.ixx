@@ -87,6 +87,8 @@ export struct MBXEngine
     /// Evaluate the particle-mesh Ewald of the electrostatics of the molecules on the GPU. This needs an MBX with
     /// the CUDA extension of mbx/gpu-pme (BUILD_MBX_GPU_PME); an evaluation with gradients stays on the CPU.
     bool gpuPME{false};
+    std::optional<bool> localWaterClusters;
+    std::optional<bool> gpuCO2SplineReuse;
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
   };
@@ -98,6 +100,7 @@ export struct MBXEngine
     std::size_t surrogateCalls{};  ///< Evaluations without mutual induction that reached MBX.
     std::size_t exactHits{};       ///< Evaluations with induction answered from 'memo'.
     std::size_t surrogateHits{};
+    std::size_t waterClusterUpdates{}, waterClusterRebuilds{};  ///< Scalar 2B/3B terms updated locally or rebased.
     std::size_t fieldBuilds{};      ///< Host meshes made.
     std::size_t fieldCalls{};       ///< Evaluations that took the host from its mesh.
     std::size_t siteEvaluations{};  ///< Sites the host field was sampled at.

@@ -4,6 +4,7 @@ module run_simulation;
 
 import std;
 import system;
+import forcefield;
 import mbx_engine;
 import energy_evaluation;
 
@@ -49,6 +50,9 @@ void runSimulation(InputReader& inputReader)
     std::optional<bool> mutualInduction;
     System::MBXSettingOverrides settingOverrides;
     std::optional<bool> blockGuestEwald;
+    System::MBXMCAcceleration mc;
+    std::optional<bool> parallelCO2CBMC;
+    bool gpuCBMCTrialEnergies;
   };
   std::vector<InputAcceleration> acceleration;
   if (inputReader.restartFromBinary)
@@ -59,7 +63,8 @@ void runSimulation(InputReader& inputReader)
       acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
                               system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration,
                               system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxMutualInductionInput,
-                              system.mbxSettingOverrides, system.mbxBlockGuestEwald});
+                              system.mbxSettingOverrides, system.mbxBlockGuestEwald, system.mbxMCAcceleration,
+                              system.forceField.mbxParallelCO2CBMC, system.forceField.mbxGPUCBMCTrialEnergies});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -74,6 +79,9 @@ void runSimulation(InputReader& inputReader)
         const auto& options = acceleration[i];
         system.mbxUseGPUPME = options.useGPUPME;
         system.mbxBlockGuestEwald = options.blockGuestEwald;
+        system.mbxMCAcceleration = options.mc;
+        system.forceField.mbxParallelCO2CBMC = options.parallelCO2CBMC;
+        system.forceField.mbxGPUCBMCTrialEnergies = options.gpuCBMCTrialEnergies;
         if (system.usesMBX())
         {
           // The binary restart contains the MBX settings of the first run. A different PME setting changes the
@@ -113,11 +121,12 @@ void runSimulation(InputReader& inputReader)
                  "host_calls={} site_evaluations={} site_hits={} gpu_pme_calls={} gpu_framework_calls={} "
                  "gpu_framework_fallbacks={} "
                  "guest_ewald_reference_calls={} electrostatics_skipped={} guest_ewald_rebuilds={} "
-                 "guest_ewald_commits={} guest_ewald_trials={}",
+                 "guest_ewald_commits={} guest_ewald_trials={} water_cluster_updates={} water_cluster_rebuilds={}",
                  total.exactCalls, total.surrogateCalls, total.exactHits, total.surrogateHits, total.fieldBuilds,
                  total.fieldCalls, total.siteEvaluations, total.siteHits, total.gpuPMECalls, total.gpuFrameworkCalls,
                  total.gpuFrameworkFallbacks, total.guestEwaldCalls, total.guestEwaldSkipped,
-                 total.guestEwaldRebuilds, total.guestEwaldCommits, total.guestEwaldTrials);
+                 total.guestEwaldRebuilds, total.guestEwaldCommits, total.guestEwaldTrials,
+                 total.waterClusterUpdates, total.waterClusterRebuilds);
   };
 
   switch (inputReader.simulationType)

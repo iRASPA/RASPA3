@@ -658,3 +658,30 @@ TEST(mbx_energy_log, Test_transition_matrix_fresh_truncates_and_resume_appends_e
   const std::string resumedContents{std::istreambuf_iterator<char>(resumedInput), std::istreambuf_iterator<char>()};
   EXPECT_NE(std::string::npos, resumedContents.find("resume-tail"));
 }
+
+TEST(mbx_input, ExecutionOptionsReportExplicitFalseAndRejectGPUWithoutPME)
+{
+  TemporaryDirectory workspace = makeInputReaderWorkspace();
+  ScopedCurrentPath currentPath(workspace.path());
+  nlohmann::json input = energyTermsInput();
+  auto& box = input["Systems"][0];
+  box["MBXLocalWaterClusters"] = false;
+  box["MBXParallelCO2CBMC"] = false;
+  box["MBXGPUCBMCTrialEnergies"] = false;
+  box["MBXGPUCO2SplineReuse"] = false;
+  workspace.write("simulation.json", input.dump());
+  InputReader reader("simulation.json");
+  const auto settings = reader.systems.front().jsonMBXMCExecution();
+  for (const char* key : {"MBXLocalWaterClusters", "MBXParallelCO2CBMC", "MBXGPUCBMCTrialEnergies", "MBXGPUCO2SplineReuse"})
+  {
+    EXPECT_EQ(settings.at(key), false);
+    EXPECT_EQ(settings.at("MBXMCInputOverrides").at(key), false);
+  }
+  for (const char* key : {"MBXGPUCBMCTrialEnergies", "MBXGPUCO2SplineReuse"})
+  {
+    box[key] = true;
+    workspace.write("simulation.json", input.dump());
+    EXPECT_THROW((InputReader("simulation.json")), std::invalid_argument);
+    box[key] = false;
+  }
+}

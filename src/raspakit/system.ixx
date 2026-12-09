@@ -154,6 +154,13 @@ export struct System
   std::optional<std::size_t> mbxCBMCBlockLength;
   std::optional<bool> mbxReuseFrameworkSiteFields;
   std::optional<bool> mbxBlockDuringEquilibration;
+  struct MBXMCAcceleration
+  {
+    bool localWaterClusters{};
+    bool gpuCO2SplineReuse{};
+    std::map<std::string, bool> requested;
+  };
+  MBXMCAcceleration mbxMCAcceleration{};
   bool mbxUseGPUPME{false};  // Execution device is selected anew on restart.
   // The MBX PME settings of the input. The binary archive does not store them, because mbxSettings contains
   // their values.
@@ -1997,6 +2004,7 @@ export struct System
   std::string writeProgressLine(std::size_t currentCycle, std::size_t numberOfCycles) const;
 
   nlohmann::json jsonSystemStatus() const;
+  nlohmann::json jsonMBXMCExecution() const;
   nlohmann::json jsonComponentStatus() const;
   nlohmann::json jsonMCMoveStatistics() const;
 

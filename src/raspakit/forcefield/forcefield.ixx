@@ -144,6 +144,9 @@ export struct ForceField
   /// only accurate to about 1e-6, so tests that finite-difference the energy against a closed-form Hessian through
   /// heavy cancellation need the exact evaluation. Not serialized.
   bool useEwaldRealSpaceTable{true};
+  // Execution policies from the current input, including when resuming from a binary restart.
+  std::optional<bool> mbxParallelCO2CBMC;
+  bool mbxGPUCBMCTrialEnergies{false};
 
   bool useCharge{true};          ///< Indicates if charges are used in calculations.
   bool omitEwaldFourier{false};  ///< If true, omits the Fourier component in Ewald summation.

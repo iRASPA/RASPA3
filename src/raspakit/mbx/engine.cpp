@@ -21,10 +21,12 @@ module;
 #pragma GCC optimize("no-fast-math")
 #endif
 #include "bblock/system.h"
+#include "local_water_clusters.hpp"
 #include "guest_ewald.h"
 #include "potential/electrostatics/helpme.h"
 #ifdef BUILD_MBX_GPU_PME
 #include "potential/electrostatics/guest_pme_cuda.h"
+#include "gpu-pme/co2_spline_reuse.h"
 #endif
 #ifdef RASPA_MBX_DIPOLE_SCALE
 // (of the MBX sources that mbx/gpu-pme/prepare.py prepared: the factor of the induced dipoles of this thread, and
@@ -55,6 +57,8 @@ struct MBXEngine::Slot
   };
 
   bblock::System system{};
+  std::array<raspa_water_clusters::Cache, 2> waterClusters{};
+  bool localWaterEligible{false};
   std::vector<Run> runs{};
   HostMode hostMode{HostMode::None};
   bool withoutInduction{false};
@@ -94,8 +98,23 @@ using Slot = MBXEngine::Slot;
 // The CUDA extension is switched on for the process; an evaluation sets it and puts it back.
 struct GuestPMEScope
 {
-  explicit GuestPMEScope(bool useGPU) : previous(mbx_gpu_pme_set_enabled(useGPU)) {}
-  ~GuestPMEScope() { mbx_gpu_pme_set_enabled(previous); }
+  explicit GuestPMEScope(const MBXEngine::Options& options) : previous(mbx_gpu_pme_set_enabled(options.gpuPME))
+  {
+    if (!options.gpuPME || !options.gpuCO2SplineReuse.has_value()) return;
+    if (mbx_gpu_pme_set_co2_spline_reuse)
+      savedSpline = mbx_gpu_pme_set_co2_spline_reuse(*options.gpuCO2SplineReuse ? 1 : 0);
+    else if (*options.gpuCO2SplineReuse)
+    {
+      mbx_gpu_pme_set_enabled(previous);
+      throw std::invalid_argument("MBXGPUCO2SplineReuse requires a GPU backend with spline workspace reuse");
+    }
+  }
+  ~GuestPMEScope()
+  {
+    if (savedSpline.has_value()) mbx_gpu_pme_set_co2_spline_reuse(*savedSpline);
+    mbx_gpu_pme_set_enabled(previous);
+  }
+  std::optional<int> savedSpline;
   GuestPMEScope(const GuestPMEScope&) = delete;
   GuestPMEScope& operator=(const GuestPMEScope&) = delete;
   int previous;
@@ -495,6 +514,11 @@ Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, 
   {
     setHostCharges(slot->system, engine.host, numberOfAtoms + 1);
   }
+  if (slot->environment != engine.environment)
+  {
+    slot->waterClusters = {};
+    slot->localWaterEligible = false;
+  }
   slot->environment = engine.environment;
   // also places the virtual sites of the new positions
   slot->system.SetPBC(boxOf(engine.host));
@@ -542,8 +566,16 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
   MBXEngine::Terms terms{};
   // the one-body energy is reported and not sampled; of a rigid molecule it has no force to give
   terms[MBXEngine::OneBody] = mbx.OneBodyEnergy(false);
-  terms[MBXEngine::TwoBody] = term(0, [&] { return mbx.TwoBodyEnergy(withGradients); });
-  terms[MBXEngine::ThreeBody] = term(1, [&] { return mbx.ThreeBodyEnergy(withGradients); });
+  const bool localWater = !withGradients && slot.localWaterEligible;
+  const auto clusterTerm = [&](std::size_t order)
+  {
+    if (localWater)
+      return slot.waterClusters[order - 2].evaluate(mbx, order, engine.statistics.waterClusterUpdates,
+                                                    engine.statistics.waterClusterRebuilds);
+    return order == 2 ? mbx.TwoBodyEnergy(withGradients) : mbx.ThreeBodyEnergy(withGradients);
+  };
+  terms[MBXEngine::TwoBody] = term(0, [&] { return clusterTerm(2); });
+  terms[MBXEngine::ThreeBody] = term(1, [&] { return clusterTerm(3); });
   terms[MBXEngine::FourBody] = term(2, [&] { return mbx.FourBodyEnergy(withGradients); });
   // An MBX that mbx/gpu-pme prepared has entry points for the energy alone: the reciprocal dispersion that
   // keeps its transforms (the default; MBX_DISPERSION_ENERGY_ONLY=0 for the one of MBX) and the electrostatics of the CUDA extension
@@ -870,7 +902,11 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   requireCoordinates(configuration);
   if (configuration.xyz.empty()) return {};
   synchronize(*this, settings, host, options.gpuPME);
-  if (options.reuseEnergies || (options.hostField && !host.charges.empty())) readFacts(*this);
+  const bool localWater = options.localWaterClusters.value_or(raspa_water_clusters::requested()) &&
+                          host.charges.empty() && configuration.runs.size() == 1 &&
+                          configuration.runs.front().monomer == "h2o" &&
+                          configuration.runs.front().siteNames.size() == 3;
+  if (localWater || options.reuseEnergies || (options.hostField && !host.charges.empty())) readFacts(*this);
 
   const bool gpuFramework = gpuFrameworkRequested(options) && !host.charges.empty();
   std::vector<Memo>& remembered = memo[options.guestEwaldPermanent ? 2 : (options.withoutInduction ? 1 : 0)];
@@ -913,11 +949,12 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   try
   {
     Slot& slot = acquire(*this, configuration, hostMode, options.withoutInduction);
+    slot.localWaterEligible = localWater && facts.builtInDatabase && raspa_water_clusters::supported(slot.system);
     if (hostMode == Slot::HostMode::Field && !gpuFramework)
       applyHostField(*this, slot.system, options.reuseSiteFields, systemAtFault);
     ++(options.withoutInduction ? statistics.surrogateCalls : statistics.exactCalls);
 #ifdef BUILD_MBX_GPU_PME
-    const GuestPMEScope device(options.gpuPME);
+    const GuestPMEScope device(options);
     const unsigned long long callsBefore = mbx_gpu_pme_call_count();
 #endif
     const FrameworkRequest request{options.reuseSiteFields, systemAtFault};
@@ -1003,6 +1040,7 @@ double MBXEngine::bareHostEnergy(const std::string& settings, const Host& host)
 void MBXEngine::forgetEnergies()
 {
   for (std::vector<Memo>& remembered : memo) remembered.clear();
+  for (Slot& slot : slots) slot.waterClusters = {};
 #ifdef MBX_HAS_RASPA_MC_DISPERSION_FORGET
   // (gpu-pme/dispersion/mc_dispersion.inc; an installation of an earlier preparation does not have it)
   raspa_mbx_mc_dispersion_forget();
@@ -1019,6 +1057,8 @@ void MBXEngine::clear()
 MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other) noexcept
 {
   exactCalls += other.exactCalls;
+  waterClusterUpdates += other.waterClusterUpdates;
+  waterClusterRebuilds += other.waterClusterRebuilds;
   surrogateCalls += other.surrogateCalls;
   exactHits += other.exactHits;
   surrogateHits += other.surrogateHits;

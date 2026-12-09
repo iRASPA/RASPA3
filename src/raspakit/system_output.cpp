@@ -1304,6 +1304,15 @@ std::string System::writeSystemStatus() const
   return stream.str();
 }
 
+nlohmann::json System::jsonMBXMCExecution() const
+{
+  return {{"MBXMCInputOverrides", mbxMCAcceleration.requested},
+          {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
+          {"MBXGPUCO2SplineReuse", mbxMCAcceleration.gpuCO2SplineReuse},
+          {"MBXGPUCBMCTrialEnergies", forceField.mbxGPUCBMCTrialEnergies},
+          {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};
+}
+
 nlohmann::json System::jsonSystemStatus() const
 {
   nlohmann::json system;
@@ -1330,6 +1339,7 @@ nlohmann::json System::jsonSystemStatus() const
     system["pressureIsImposedInput"] = true;
     system["mbxSettingsFile"] = mbxSettingsFilePath;
     system["MBXUseGPUPME"] = mbxUseGPUPME;
+    system.update(jsonMBXMCExecution());
     if (mbxBlockGuestEwald) system["MBXBlockGuestEwald"] = *mbxBlockGuestEwald;
     // The MBX PME settings of simulation.json. Only the values that are set are reported.
     if (mbxSettingOverrides.ewaldAlphaElectrostatics)

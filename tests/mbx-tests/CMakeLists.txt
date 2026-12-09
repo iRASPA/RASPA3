@@ -9,6 +9,23 @@ set_source_files_properties(guest_ewald_mbx.cpp dispersion_mesh.cpp PROPERTIES
 target_link_libraries(unit_tests_mbx PRIVATE ${RASPA_MBX_LIBRARIES})
 gtest_add_tests(TARGET unit_tests_mbx)
 
+add_executable(mbx_local_water_clusters local_water_clusters.cpp)
+raspa_target_link_libraries(mbx_local_water_clusters)
+target_include_directories(mbx_local_water_clusters PRIVATE ${RASPA_MBX_INCLUDE_DIRS} ${FFTW3_INCLUDE_DIR})
+target_link_libraries(mbx_local_water_clusters PRIVATE raspakit ${RASPA_MBX_LIBRARIES} ${FFTW3_LIBRARY} OpenMP::OpenMP_CXX)
+add_dependencies(unit_tests_mbx mbx_local_water_clusters)
+add_test(NAME MBX.LocalWaterClusters COMMAND mbx_local_water_clusters)
+set_tests_properties(MBX.LocalWaterClusters PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+
+if(BUILD_MBX_GPU_PME)
+  add_executable(mbx_cbmc_trial_pairs cbmc_trial_pairs.cpp)
+  raspa_target_link_libraries(mbx_cbmc_trial_pairs)
+  target_link_libraries(mbx_cbmc_trial_pairs PRIVATE raspakit)
+  add_dependencies(unit_tests_mbx mbx_cbmc_trial_pairs)
+  add_test(NAME MBX.CBMCTrialPairs COMMAND mbx_cbmc_trial_pairs)
+  set_tests_properties(MBX.CBMCTrialPairs PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 add_executable(guest_ewald_standalone guest_ewald_standalone.cpp)
 raspa_target_link_libraries(guest_ewald_standalone)
 add_dependencies(unit_tests_mbx guest_ewald_standalone)

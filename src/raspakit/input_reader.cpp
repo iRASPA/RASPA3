@@ -4965,6 +4965,33 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         throw std::runtime_error(
             std::format("[Input reader]: system key 'Type' must have value 'Box' or 'Framework'\n"));
       }
+      System& current = systems[systemId];
+      auto& execution = current.mbxMCAcceleration;
+      const bool ordinaryMC = useMBXCalculator && simulationType == SimulationType::MonteCarlo;
+      const bool rigidGuest = ordinaryMC && current.components.size() == 1 && current.components.front().rigid;
+      const bool bulkWater = rigidGuest && !current.framework && current.components.front().name == "h2o";
+      const bool frameworkCO2 = rigidGuest && current.framework && current.framework->rigid &&
+                                current.components.front().name == "co2";
+      const auto executionOption = [&](const char* key, const char* environment, bool defaultValue, bool needsGPU)
+      {
+        if (const auto selected = cacheOption(key))
+        {
+          execution.requested.emplace(key, *selected);
+          if (*selected && (!useMBXCalculator || (needsGPU && !useGPUPME)))
+            throw std::invalid_argument(std::format("{} requires {}", key, needsGPU ? "MBXUseGPUPME" : "UseMBX"));
+          return *selected;
+        }
+        if (useMBXCalculator && (!needsGPU || useGPUPME) && environment)
+          if (const char* setting = std::getenv(environment)) return std::string_view(setting) == "1";
+        return defaultValue;
+      };
+      current.forceField.mbxGPUCBMCTrialEnergies = executionOption("MBXGPUCBMCTrialEnergies", nullptr, false, true);
+      current.forceField.mbxParallelCO2CBMC =
+          executionOption("MBXParallelCO2CBMC", "RASPA_MBX_CBMC_TRIAL_BATCH", frameworkCO2, false);
+      execution.localWaterClusters =
+          executionOption("MBXLocalWaterClusters", "MBX_LOCAL_WATER_CLUSTERS", bulkWater, false);
+      execution.gpuCO2SplineReuse =
+          executionOption("MBXGPUCO2SplineReuse", "MBX_GPU_CO2_SPLINE_REUSE", false, true);
       systems[systemId].initialVelocities = std::move(restart_velocities);
       systems[systemId].mbxBlockGuestEwald = blockGuestEwald;
       systems[systemId].mbxDelayedAcceptance = delayedAcceptance.value_or(true);
@@ -8046,6 +8073,10 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "TrackMBXInductionFraction",
     "MBXBlockWasteRecycling",
     "MBXBlockGuestEwald",
+    "MBXGPUCBMCTrialEnergies",
+    "MBXParallelCO2CBMC",
+    "MBXLocalWaterClusters",
+    "MBXGPUCO2SplineReuse",
     "MBXBlockDuringEquilibration",
     "MBXDelayedAcceptance",
     "MBXMutualInduction",
