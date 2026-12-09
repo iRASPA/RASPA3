@@ -23,6 +23,13 @@ Fn next(const char* name)
   if (!ptr) throw std::runtime_error(name);
   return ptr;
 }
+// FP64 mesh reductions can differ in their last bits for the same coordinates.
+bool sameElectrostaticEnergy(double value, double reference)
+{
+  constexpr double absoluteTolerance = 1e-10;  // kcal/mol per simulation cell
+  return std::isfinite(value) && std::isfinite(reference) && std::abs(value - reference) <= absoluteTolerance;
+}
+
 template <class Evaluate>
 void compare(const char* species, Evaluate evaluate)
 {
@@ -31,6 +38,8 @@ void compare(const char* species, Evaluate evaluate)
   const int wasPCG = pcg(0);
   Energy reference;
   evaluate(1e-26, reference);
+  if (!std::isfinite(reference.res) || reference.res < 0 || !(reference.res < 1e-26))
+    throw std::runtime_error("CG reference failed the squared residual criterion");
   for (double tol : {1e-26, 1e-9})
   {
     for (int enabled : {0, 1})
@@ -43,9 +52,9 @@ void compare(const char* species, Evaluate evaluate)
       std::printf(
           "PCG_CHECK %s tolerance=%.3g pcg=%d steps=%d residual2=%.17g dEind_tight=%.17g Eperm=%.17g Eind=%.17g\n",
           species, tol, enabled, cur.iter, cur.res, d, cur.perm, cur.ind);
-      if (calls() - before != static_cast<unsigned>(enabled) || !std::isfinite(cur.res + d) || cur.res < 0 ||
-          !(cur.res < tol) || cur.perm != reference.perm || cur.host != reference.host ||
-          (tol == 1e-26 && std::abs(d) > 1e-8))
+      if (calls() - before != static_cast<unsigned>(enabled) || !std::isfinite(cur.res) || !std::isfinite(d) ||
+          cur.res < 0 || !(cur.res < tol) || !sameElectrostaticEnergy(cur.perm, reference.perm) ||
+          !sameElectrostaticEnergy(cur.host, reference.host) || (tol == 1e-26 && std::abs(d) > 1e-8))
         throw std::runtime_error("molecular PCG execution, energy or residual mismatch");
     }
   }
