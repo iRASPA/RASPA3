@@ -139,6 +139,15 @@ void runSimulation(InputReader& inputReader)
         if (!options.mc.requested.contains("MBXGPUInductionStreamOverlap"))
           system.mbxMCAcceleration.gpuInductionStreamOverlap = savedPairOptions.gpuInductionStreamOverlap;
         system.mbxMCAcceleration.gpuInductionGeometryGuess = savedPairOptions.gpuInductionGeometryGuess;
+        if (!options.mc.requested.contains("MBXGPUInductionGraph"))
+          system.mbxMCAcceleration.gpuInductionGraph = savedPairOptions.gpuInductionGraph;
+        if (!options.mc.requested.contains("MBXGPUInductionPollInterval"))
+          system.mbxMCAcceleration.gpuInductionPollInterval = savedPairOptions.gpuInductionPollInterval;
+        if (!options.mc.requested.contains("MBXGPUWaterTrimers"))
+          system.mbxMCAcceleration.gpuWaterTrimers = savedPairOptions.gpuWaterTrimers;
+        if ((system.mbxMCAcceleration.gpuInductionGraph || system.mbxMCAcceleration.gpuInductionPollInterval) &&
+            !(system.mbxUseGPUPME && storedPCG && system.mbxMutualInduction))
+          throw std::runtime_error("Archived GPU iteration options require CUDA molecular PCG and mutual induction.");
         if ((system.mbxMCAcceleration.gpuInductionStreamOverlap || savedPairOptions.gpuInductionGeometryGuess) &&
             (!system.mbxUseGPUPME || !system.mbxMutualInduction))
           throw std::runtime_error("Archived induction solver requires CUDA and mutual induction.");
@@ -149,7 +158,8 @@ void runSimulation(InputReader& inputReader)
         system.forceField.mbxParallelCO2CBMC = options.parallelCO2CBMC;
         system.forceField.mbxGPUCBMCTrialEnergies = options.gpuCBMCTrialEnergies;
         system.forceField.mbxGPUCBMCResidentGuests = options.gpuCBMCResidentGuests;
-        system.forceField.mbxGPUCBMCBufferedTransfers = options.gpuCBMCBufferedTransfers;
+        if (options.mc.requested.contains("MBXGPUCBMCBufferedTransfers"))
+          system.forceField.mbxGPUCBMCBufferedTransfers = options.gpuCBMCBufferedTransfers;
         if (system.usesMBX())
         {
           // The binary restart contains the MBX settings of the first run. A different PME setting changes the

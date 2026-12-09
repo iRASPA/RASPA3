@@ -5055,6 +5055,21 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           executionOption("MBXGPUInductionStreamOverlap", nullptr, false, requireDimerDevice);
       execution.gpuInductionGeometryGuess =
           executionOption("MBXGPUInductionGeometryGuess", nullptr, false, requireDimerDevice);
+      execution.gpuInductionGraph = executionOption("MBXGPUInductionGraph", nullptr, false, requireDimerDevice);
+      execution.gpuWaterTrimers = executionOption("MBXGPUWaterTrimers", nullptr, false, requireDimerDevice);
+      if (execution.gpuWaterTrimers && !(bulkWater && execution.waterTrimerCache))
+        throw std::invalid_argument("MBXGPUWaterTrimers requires MBXWaterTrimerCache in rigid bulk water");
+      if (value.contains("MBXGPUInductionPollInterval"))
+      {
+        const auto& interval = value["MBXGPUInductionPollInterval"];
+        if (!interval.is_number_integer() || interval < 0 || interval > 2)
+          throw std::invalid_argument("MBXGPUInductionPollInterval must be 0, 1 or 2");
+        execution.gpuInductionPollInterval = interval.get<int>();
+        execution.requested.emplace("MBXGPUInductionPollInterval", true);
+      }
+      if ((execution.gpuInductionGraph || execution.gpuInductionPollInterval) && !restartFromBinary &&
+          (!(bulkWater || frameworkCO2) || !useGPUPME || !execution.gpuInductionMolecularPCG || !mutualInduction.value_or(true)))
+        throw std::invalid_argument("GPU iteration graphs and polling require CUDA molecular PCG with mutual induction");
       if (execution.gpuInductionStreamOverlap && (!(bulkWater || frameworkCO2) || !mutualInduction.value_or(true)))
         throw std::invalid_argument(
             "MBXGPUInductionStreamOverlap requires mutual induction in rigid water or framework CO2");
@@ -8197,6 +8212,9 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUInductionMolecularPCG",
     "MBXGPUInductionStreamOverlap",
     "MBXGPUInductionGeometryGuess",
+    "MBXGPUInductionGraph",
+    "MBXGPUInductionPollInterval",
+    "MBXGPUWaterTrimers",
     "MBXGPUWaterPairTensorReuse",
     "MBXGPUCO2SplineReuse",
     "MBXGPUInductionBatchedChecks",

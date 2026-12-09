@@ -31,6 +31,15 @@ module;
 #include "gpu-pme/co2_spline_reuse.h"
 #include "gpu-pme/molecular_pcg.h"
 #include "gpu-pme/solver_switches.h"
+#if defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
+extern "C" __attribute__((weak)) int mbx_gpu_pme_set_pcg_graph(int) noexcept;
+extern "C" __attribute__((weak)) int mbx_gpu_pme_set_pcg_poll_interval(int) noexcept;
+static constexpr auto setIterationGraph = &mbx_gpu_pme_set_pcg_graph;
+static constexpr auto setPollInterval = &mbx_gpu_pme_set_pcg_poll_interval;
+#else
+static constexpr auto setIterationGraph = static_cast<int (*)(int) noexcept>(nullptr);
+static constexpr auto setPollInterval = static_cast<int (*)(int) noexcept>(nullptr);
+#endif
 #include "gpu-pme/water_pair_reuse.h"
 #include "potential/electrostatics/guest_pme_cuda.h"
 #endif
@@ -65,7 +74,7 @@ struct MBXEngine::Slot
   bblock::System system{};
   std::array<raspa_water_clusters::Cache, 2> waterClusters{};
   raspa_water_clusters::TrimerCache waterTrimers{};
-  bool useWaterTrimers{}, useCO2Clusters{};
+  bool useWaterTrimers{}, gpuWaterTrimers{}, useCO2Clusters{};
   bool usePairCache{}, waterPairModel{}, gpuPairCache{}, profileDispersion{};
   int dispersionMode{};
   bool useGPUCO2Trimers{}, gpuReciprocalDispersion{};
@@ -143,7 +152,9 @@ struct GuestPMEScope
     if (!options.gpuPME) return;
     const auto full = std::getenv("MBX_GPU_ELECTROSTATICS");
     const bool fullCUDA = full && std::string_view(full) == "1";
-    if ((options.gpuInductionStreamOverlap && (!setOverlap || !overlapCalls || !fullCUDA)) ||
+    if (((options.gpuInductionGraph || options.gpuInductionPollInterval) &&
+         (!setIterationGraph || !setPollInterval || !fullCUDA || !options.gpuInductionMolecularPCG)) ||
+        (options.gpuInductionStreamOverlap && (!setOverlap || !overlapCalls || !fullCUDA)) ||
         (options.gpuInductionGeometryGuess && (!setGuess || !guessCalls || !fullCUDA)))
     {
       mbx_gpu_pme_set_enabled(previous);
@@ -190,6 +201,8 @@ struct GuestPMEScope
     }
     if (setMolecularPCG) savedPCG = setMolecularPCG(options.gpuInductionMolecularPCG);
     if (setOverlap) savedOverlap = setOverlap(options.gpuInductionStreamOverlap);
+    if (setIterationGraph) savedGraph = setIterationGraph(options.gpuInductionGraph);
+    if (setPollInterval) savedPoll = setPollInterval(options.gpuInductionPollInterval);
     if (setGuess) savedGuess = setGuess(options.gpuInductionGeometryGuess);
     if (setWaterPairReuse) savedPairs = setWaterPairReuse(options.gpuWaterPairTensorReuse);
     if (setBatchedChecks) savedBatched = setBatchedChecks(options.gpuInductionBatchedChecks);
@@ -198,13 +211,15 @@ struct GuestPMEScope
   {
     if (savedPCG.has_value()) setMolecularPCG(*savedPCG);
     if (savedOverlap) setOverlap(*savedOverlap);
+    if (savedGraph) setIterationGraph(*savedGraph);
+    if (savedPoll) setPollInterval(*savedPoll);
     if (savedGuess) setGuess(*savedGuess);
     if (savedPairs.has_value()) setWaterPairReuse(*savedPairs);
     if (savedBatched.has_value()) setBatchedChecks(*savedBatched);
     if (savedSpline.has_value()) setSplineReuse(*savedSpline);
     mbx_gpu_pme_set_enabled(previous);
   }
-  std::optional<int> savedSpline, savedBatched, savedPairs, savedPCG, savedOverlap, savedGuess;
+  std::optional<int> savedSpline, savedBatched, savedPairs, savedPCG, savedOverlap, savedGuess, savedGraph, savedPoll;
   GuestPMEScope(const GuestPMEScope&) = delete;
   GuestPMEScope& operator=(const GuestPMEScope&) = delete;
   int previous;
@@ -707,7 +722,7 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       const auto oldCount = slot.waterTrimers.oldTermsReused;
       const auto newCount = slot.waterTrimers.newTermsEvaluated;
       const auto energy =
-          slot.waterTrimers.evaluate(mbx, engine.statistics.waterTrimerUpdates, engine.statistics.waterTrimerRebuilds);
+          slot.waterTrimers.evaluate(mbx, engine.statistics.waterTrimerUpdates, engine.statistics.waterTrimerRebuilds, slot.gpuWaterTrimers);
       engine.statistics.waterTrimerOldTerms += slot.waterTrimers.oldTermsReused - oldCount;
       engine.statistics.waterTrimerNewTerms += slot.waterTrimers.newTermsEvaluated - newCount;
       return energy;
@@ -1192,10 +1207,13 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   {
     Slot& slot = acquire(*this, configuration, hostMode, options.withoutInduction);
     slot.localWaterEligible = localWater && facts.builtInDatabase && raspa_water_clusters::supported(slot.system);
+    slot.gpuWaterTrimers = options.gpuWaterTrimers;
     slot.useWaterTrimers = options.waterTrimerCache && facts.builtInDatabase && host.charges.empty() &&
                            configuration.runs.size() == 1 && configuration.runs.front().monomer == "h2o" &&
                            configuration.runs.front().siteNames.size() == 3 &&
                            raspa_water_clusters::supported(slot.system);
+    if (slot.gpuWaterTrimers && (!slot.useWaterTrimers || !raspa_water_clusters::gpuWaterTrimerAvailable()))
+      throw std::invalid_argument("MBXGPUWaterTrimers requires the MB-pol water trimer CUDA companion");
     const bool co2Supported = (options.localCO2Clusters || options.gpuCO2Trimers) && facts.builtInDatabase &&
                               configuration.runs.size() == 1 && configuration.runs.front().monomer == "co2" &&
                               configuration.runs.front().siteNames.size() == 3 &&
