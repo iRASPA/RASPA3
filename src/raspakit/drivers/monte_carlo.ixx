@@ -150,7 +150,7 @@ export struct MonteCarlo
   std::size_t numberOfPreInitializationCycles;  ///< Number of pre-initialization cycles.
   std::size_t numberOfInitializationCycles;     ///< Number of initialization cycles.
   std::size_t numberOfEquilibrationCycles;      ///< Number of equilibration cycles.
-  std::size_t numberOfSteps;                    ///< Total number of steps performed.
+  std::size_t numberOfSteps{0};                 ///< Total number of steps performed.
 
   std::size_t printEvery;               ///< Frequency of printing status reports.
   /// Frequency of writing restart files. Not part of the binary restart: a driver read back from one has this
