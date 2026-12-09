@@ -26,7 +26,7 @@ void check(bool value, const char* message)
   if (!value) throw std::runtime_error(message);
 }
 
-void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds, bool trimerCache)
+void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds, bool trimerCache, bool gpuTrimers)
 {
   std::array<bblock::System, 2> systems;
   for (auto& system : systems)
@@ -39,7 +39,9 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
     check(raspa_water_clusters::supported(system), "supported water geometry refused");
   }
   std::array<raspa_water_clusters::Cache, 2> caches;
-  raspa_water_clusters::TrimerCache trimers;
+  raspa_water_clusters::TrimerCache trimers, cpuTrimers;
+  std::size_t canonicalUpdates=0, canonicalRebuilds=0;
+  double maxCpuLedgerError=0.0, maxDifferenceError=0.0, lastGpu=0.0, lastCpu=0.0;
   std::size_t updates = 0, rebuilds = 0, comparisons = 0;
   std::size_t gpuRebuildCalls = 0, gpuRebuildDimers = 0;
   raspa_water_clusters::GPURebuildCounters gpuCounters{gpuRebuildCalls, gpuRebuildDimers};
@@ -59,7 +61,7 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
       const auto start = Clock::now();
       const double ref = order == 2 ? systems[0].TwoBodyEnergy(false) : systems[0].ThreeBodyEnergy(false);
       const auto middle = Clock::now();
-      const double local = trimerCache && order == 3 ? trimers.evaluate(systems[1], updates, rebuilds)
+      const double local = trimerCache && order == 3 ? trimers.evaluate(systems[1], updates, rebuilds, gpuTrimers)
                                                      : caches[k].evaluate(systems[1], order, updates, rebuilds, false,
                                                                           gpuRebuilds ? &gpuCounters : nullptr);
       const auto end = Clock::now();
@@ -71,8 +73,15 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
         // these coordinates by incremental updates and trial rollback.
         raspa_water_clusters::TrimerCache fresh;
         std::size_t freshUpdates = 0, freshRebuilds = 0;
-        const double rebuilt = fresh.evaluate(systems[1], freshUpdates, freshRebuilds);
+        const double rebuilt = fresh.evaluate(systems[1], freshUpdates, freshRebuilds, gpuTrimers);
         check(rebuilt == local, "path-dependent trimer ledger total");
+        if (gpuTrimers) {
+          const double cpu=cpuTrimers.evaluate(systems[1],canonicalUpdates,canonicalRebuilds);
+          maxCpuLedgerError=std::max(maxCpuLedgerError,std::abs(local-cpu));
+          if(comparisons) maxDifferenceError=std::max(maxDifferenceError,std::abs((local-lastGpu)-(cpu-lastCpu)));
+          lastGpu=local;lastCpu=cpu;
+          check(maxCpuLedgerError<1.e-8 && maxDifferenceError<1.e-8, "CPU/GPU trimer ledger mismatch");
+        }
       }
       const double error = std::abs(ref - local);
       largest[k] = std::max(error, largest[k]);
@@ -130,7 +139,7 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
       auto checkThree = [&]
       {
         const double native = systems[0].ThreeBodyEnergy(false);
-        const double cached = trimers.evaluate(systems[1], updates, rebuilds);
+        const double cached = trimers.evaluate(systems[1], updates, rebuilds, gpuTrimers);
         check(std::abs(native - cached) < 1e-8, "cache invalidation changed trimer energy");
       };
       checkThree();
@@ -150,6 +159,8 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
             << " local_term_updates=" << updates << " native_term_rebuilds=" << rebuilds
             << " fresh_trimer_replays=" << (trimerCache ? comparisons : 0)
             << " old_trimers_reused=" << trimers.oldTermsReused
+            << " untouched_trimers_retained=" << trimers.unchangedTermsRetained
+            << " max_canonical_cpu_3b_error=" << maxCpuLedgerError << " max_canonical_trial_delta_error=" << maxDifferenceError
             << " new_trimers_evaluated=" << trimers.newTermsEvaluated
             << " full_rebuild_trimers=" << trimers.fullRebuildTerms << " gpu_2b_rebuilds=" << gpuRebuildCalls
             << " gpu_rebuild_dimers=" << gpuRebuildDimers << " max_abs_2b_kcal_mol=" << largest[0]
@@ -159,10 +170,21 @@ void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds,
 }
 }  // namespace
 
+#if defined(RASPA_TEST_WATER_TRIMER_CUDA)
+extern "C" void mbx_gpu_pme_require_device();
+#endif
+
 int main(int argc, char** argv)
 {
   const bool gpuRebuilds = argc > 1 && std::string(argv[1]) == "--gpu-rebuilds";
-  const bool trimerCache = argc > 1 && std::string(argv[1]) == "--trimer-cache";
+  const bool gpuTrimers = argc > 1 && std::string(argv[1]) == "--gpu-water-trimers";
+#if defined(RASPA_TEST_WATER_TRIMER_CUDA)
+  if (gpuTrimers) {
+    try { mbx_gpu_pme_require_device(); }
+    catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 77; }
+  }
+#endif
+  const bool trimerCache = gpuTrimers || (argc > 1 && std::string(argv[1]) == "--trimer-cache");
   const int source = (gpuRebuilds || trimerCache) ? 2 : 1;
   if (argc == source + 1)
   {
@@ -177,7 +199,7 @@ int main(int argc, char** argv)
     check(cell.at("angle-alpha") == 90. && cell.at("angle-beta") == 90. && cell.at("angle-gamma") == 90.,
           "expected an orthogonal cell");
     run(std::move(xyz), {cell.at("length-a"), 0, 0, 0, cell.at("length-b"), 0, 0, 0, cell.at("length-c")}, true,
-        gpuRebuilds, trimerCache);
+        gpuRebuilds, trimerCache, gpuTrimers);
   }
   else
   {
@@ -188,6 +210,6 @@ int main(int argc, char** argv)
     appendWater(xyz, 6.95, 2.0, 2.1);
     appendWater(xyz, 0.7, 4.9, 2.1);
     appendWater(xyz, 13.96, 2.0, 2.1);
-    run(std::move(xyz), {24, 0, 0, 0, 24, 0, 0, 0, 24}, false, gpuRebuilds, trimerCache);
+    run(std::move(xyz), {24, 0, 0, 0, 24, 0, 0, 0, 24}, false, gpuRebuilds, trimerCache, gpuTrimers);
   }
 }

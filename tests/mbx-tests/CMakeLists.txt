@@ -36,6 +36,13 @@ set_tests_properties(MBX.AcceptedDimers PROPERTIES
 
 if(BUILD_MBX_GPU_PME AND MBX_GPU_PME_LIBRARY AND UNIX AND NOT APPLE)
   include(CheckLibraryExists)
+  check_library_exists("${MBX_GPU_PME_LIBRARY}" raspa_gpu_water_trimer_state "" RASPA_TEST_MBX_WATER_TRIMER)
+  if(RASPA_TEST_MBX_WATER_TRIMER)
+    target_compile_definitions(mbx_local_water_clusters PRIVATE RASPA_TEST_WATER_TRIMER_CUDA=1)
+    target_link_libraries(mbx_local_water_clusters PRIVATE "${MBX_GPU_PME_LIBRARY}")
+    add_test(NAME MBX.WaterTrimerGPU COMMAND mbx_local_water_clusters --gpu-water-trimers)
+    set_tests_properties(MBX.WaterTrimerGPU PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "OMP_NUM_THREADS=1")
+  endif()
   check_library_exists("${MBX_GPU_PME_LIBRARY}" raspa_pair_pip_evaluate_v2 "" RASPA_TEST_MBX_DIMER_LIST)
   if(RASPA_TEST_MBX_DIMER_LIST)
     target_compile_definitions(mbx_accepted_dimers PRIVATE RASPA_TEST_DIMER_CUDA=1)
