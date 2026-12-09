@@ -5,6 +5,10 @@ module mbx_engine;
 import std;
 
 // The engine of a build without MBX: it holds nothing and refuses every evaluation.
+struct MBXEngine::AcceptedPairCache
+{
+};
+
 struct MBXEngine::CO2Clusters
 {
 };
