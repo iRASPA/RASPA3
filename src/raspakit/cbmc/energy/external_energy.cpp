@@ -735,8 +735,13 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(const Grow
   auto &pool = ThreadPool::ThreadPool<ThreadPool::details::default_function_type, std::jthread>::instance();
   const bool nestedFramework = !context.frameworkCellList && !context.frameworkAtoms.empty() &&
                                pool.getThreadingType() == ThreadPool::ThreadingType::ThreadPool;
+  // The framework is work for the threads only where a trial atom is evaluated by its pairs: an atom that reads
+  // the interpolation grid costs less than the start of the threads. (The sets are placements of one molecule.)
+  const bool frameworkPairs = context.frameworkAtoms.size() >= 64 &&
+                              std::ranges::any_of(sets.front(), [&context](const Atom &atom)
+                                                  { return !readsFrameworkGrid(context, atom); });
   if (sets.size() >= 2 && !nestedFramework && rigidCO2TrialBatchEnabled(context.forceField, component) &&
-      (context.frameworkAtoms.size() >= 64 || context.moleculeAtoms.size() >= 64))
+      (frameworkPairs || context.moleculeAtoms.size() >= 64))
   {
     // lennardJonesRow lazily populates a shared cache. All placements have the same species
     // and scaling. Materialise the possible rows before the workers read the neighbourhoods.

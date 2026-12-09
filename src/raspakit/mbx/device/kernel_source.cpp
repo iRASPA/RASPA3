@@ -581,7 +581,9 @@ KERNEL void mbxRealPermanent(GLOBAL const REAL* RESTRICT position, GLOBAL const 
         radialField = scaleCharges * dist * decayCharges - alpha3 * mbxEwaldFirst(arg);
       }
       REAL s0 = basis;
-      if (intra == 0u && damped != 0u) s0 += accRoot * inverseWidth * gamma34 * mbxGammaQ34(acc * arg4, gamma34);
+      // (not for a site without charge, the oxygen of MB-pol water: its potential has the factor zero below)
+      if (intra == 0u && damped != 0u && charge[j] != RL(0.0))
+        s0 += accRoot * inverseWidth * gamma34 * mbxGammaQ34(acc * arg4, gamma34);
       const REAL e = charge[j] * radialField;
       sumphi += charge[j] * s0;
       ex += rx * e;

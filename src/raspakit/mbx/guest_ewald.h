@@ -444,18 +444,21 @@ class Sum
     workspace_.charge.resize(2 * sites_);
     if (removedSites)
     {
-      for (std::size_t i = 0; i < sites_; ++i, ++n)
+      // (a site without charge has no term in the structure factor)
+      for (std::size_t i = 0; i < sites_; ++i)
       {
+        if (charge_[i] == 0.0) continue;
         cell_.fractional(removedSites + 3 * i, workspace_.fractional.data() + 3 * n);
-        workspace_.charge[n] = -charge_[i];
+        workspace_.charge[n++] = -charge_[i];
       }
     }
     if (addedSites)
     {
-      for (std::size_t i = 0; i < sites_; ++i, ++n)
+      for (std::size_t i = 0; i < sites_; ++i)
       {
+        if (charge_[i] == 0.0) continue;
         cell_.fractional(addedSites + 3 * i, workspace_.fractional.data() + 3 * n);
-        workspace_.charge[n] = charge_[i];
+        workspace_.charge[n++] = charge_[i];
       }
     }
     double reciprocalChange = 0.0;
@@ -764,7 +767,18 @@ class Sum
         const double r2 = cell_.nearestImageR2(first + 3 * i, second + 3 * j);
         if (r2 < cutoff2_)
         {
-          sum += charge_[i] * charge_[j] * detail::kernel(r2, damping_[i * sites_ + j], alpha_, inverseCutoff_);
+          // A site without charge (the oxygen of MB-pol water) has no term in the sum: its kernel (erfc, exp and
+          // the incomplete gamma function) is not evaluated. The refusal of the kernel stays.
+          const double product = charge_[i] * charge_[j];
+          if (product == 0.0)
+          {
+            if (r2 < detail::minimumDistance * detail::minimumDistance)
+            {
+              throw std::domain_error("MBXGuestEwald: two sites are closer than 1e-8 A");
+            }
+            continue;
+          }
+          sum += product * detail::kernel(r2, damping_[i * sites_ + j], alpha_, inverseCutoff_);
         }
       }
     }
@@ -817,13 +831,17 @@ class Sum
     for (std::size_t m = 0; m < molecules; ++m) constant += moleculeConstant(xyz.data() + stride * m);
     parts.constant = constant;
 
-    const std::size_t n = molecules * sites_;
-    ws.fractional.resize(3 * n);
-    ws.charge.resize(n);
-    for (std::size_t s = 0; s < n; ++s)
+    // The sites with a charge: the others have no term in the structure factor.
+    const std::size_t all = molecules * sites_;
+    ws.fractional.resize(3 * all);
+    ws.charge.resize(all);
+    std::size_t n = 0;
+    for (std::size_t s = 0; s < all; ++s)
     {
-      cell_.fractional(xyz.data() + 3 * s, ws.fractional.data() + 3 * s);
-      ws.charge[s] = charge_[s % sites_];
+      const double charge = charge_[s % sites_];
+      if (charge == 0.0) continue;
+      cell_.fractional(xyz.data() + 3 * s, ws.fractional.data() + 3 * n);
+      ws.charge[n++] = charge;
     }
     double reciprocal = 0.0;
     const double* weight = weight_.data();
