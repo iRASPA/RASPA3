@@ -2004,6 +2004,7 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .reuseEnergies = reuseMBXEnergies(*this),
                                    .gpuPME = mbxUseGPUPME,
                                    .localWaterClusters = mbxMCAcceleration.localWaterClusters,
+                                   .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
                                    .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   MBXGuestEwaldGap result;
   const auto full =
@@ -2027,6 +2028,7 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                              .reuseEnergies = reuseMBXEnergies(*this),
                              .gpuPME = mbxUseGPUPME,
                              .localWaterClusters = mbxMCAcceleration.localWaterClusters,
+                             .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
                              .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   const auto host = mbxHost();
   const auto next = mbxConfiguration(spanOfMoleculeAtoms(), component, replacedMolecule, trial);
@@ -3942,6 +3944,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMutualInduction;
   archive << s.mbxBlockDuringEquilibration;
   archive << s.mbxDelayedAcceptance;
+  // Retained energies and pending block endpoints depend on the chosen dipole solver.
+  archive << s.mbxMCAcceleration.gpuInductionMolecularPCG;
+  archive << s.mbxUseGPUPME;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4205,6 +4210,13 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     // (after the options it tests are read)
     s.validateMBX();
     s.mbx.forgetEnergies();
+  }
+  s.mbxLegacyExecutionModes = versionNumber < 4;
+  s.mbxMCAcceleration.gpuInductionMolecularPCG = false;
+  if (!s.mbxLegacyExecutionModes)
+  {
+    archive >> s.mbxMCAcceleration.gpuInductionMolecularPCG;
+    archive >> s.mbxUseGPUPME;
   }
   // the kept MBX systems and energies belong to the state that was replaced
   s.mbx.clear();

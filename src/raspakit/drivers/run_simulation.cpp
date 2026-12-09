@@ -77,9 +77,18 @@ void runSimulation(InputReader& inputReader)
       if (i < acceleration.size())
       {
         const auto& options = acceleration[i];
-        system.mbxUseGPUPME = options.useGPUPME;
+        const bool storedPCG = system.mbxMCAcceleration.gpuInductionMolecularPCG;
+        if (system.usesMBX() && options.mc.requested.contains("MBXGPUInductionMolecularPCG") &&
+            options.mc.gpuInductionMolecularPCG != storedPCG)
+          throw std::runtime_error(
+              "MBXGPUInductionMolecularPCG differs from the binary restart. "
+              "To change the dipole solver, start from the coordinate restart.");
+        if (!storedPCG || options.mc.requested.contains("MBXUseGPUPME")) system.mbxUseGPUPME = options.useGPUPME;
+        if (storedPCG && !system.mbxUseGPUPME)
+          throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
         system.mbxBlockGuestEwald = options.blockGuestEwald;
         system.mbxMCAcceleration = options.mc;
+        system.mbxMCAcceleration.gpuInductionMolecularPCG = storedPCG;
         system.forceField.mbxParallelCO2CBMC = options.parallelCO2CBMC;
         system.forceField.mbxGPUCBMCTrialEnergies = options.gpuCBMCTrialEnergies;
         if (system.usesMBX())

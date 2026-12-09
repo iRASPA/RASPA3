@@ -88,6 +88,7 @@ export struct MBXEngine
     /// the CUDA extension of mbx/gpu-pme (BUILD_MBX_GPU_PME); an evaluation with gradients stays on the CPU.
     bool gpuPME{false};
     std::optional<bool> localWaterClusters;
+    bool gpuInductionMolecularPCG{};
     std::optional<bool> gpuCO2SplineReuse;
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
@@ -222,6 +223,7 @@ export struct MBXEngine
     double hostGuestPermanent{};  ///< Host contribution to the full permanent electrostatics.
     double bareHostEnergy{0.0};  ///< The host energy that was taken out of it.
     bool gpuFramework{false};    ///< Whether CUDA framework sampling was requested for this evaluation.
+    bool molecularPCG{false};    ///< Finite SCF tolerance makes the energy depend on the solver.
   };
   /// The last configurations of each energy model (full, direct polarization, incremental Ewald), the latest first.
   std::array<std::vector<Memo>, 3> memo{};

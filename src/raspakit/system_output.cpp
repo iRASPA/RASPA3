@@ -1308,6 +1308,7 @@ nlohmann::json System::jsonMBXMCExecution() const
 {
   return {{"MBXMCInputOverrides", mbxMCAcceleration.requested},
           {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
+          {"MBXGPUInductionMolecularPCG", mbxMCAcceleration.gpuInductionMolecularPCG},
           {"MBXGPUCO2SplineReuse", mbxMCAcceleration.gpuCO2SplineReuse},
           {"MBXGPUCBMCTrialEnergies", forceField.mbxGPUCBMCTrialEnergies},
           {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};

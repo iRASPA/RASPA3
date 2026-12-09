@@ -357,6 +357,22 @@ TEST(mbx_engine, remembered_energies_follow_the_configuration_and_the_cell)
   EXPECT_EQ(system.mbx.statistics.exactCalls, 3uz);
 }
 
+TEST(mbx_engine, exact_memo_requires_matching_dipole_solver)
+{
+  System system = carbonDioxideBox(8, 22.0);
+  system.mbxReuseStateEnergy = true;
+  const double expected = system.mbxEnergy();
+  ASSERT_EQ(system.mbx.memo[0].size(), 1uz);
+  // Model a cached result from the other solver at these same coordinates.
+  system.mbx.memo[0].front().molecularPCG = true;
+  system.mbx.memo[0].front().terms[MBXEngine::InducedElectrostatics] = 1e6;
+  EXPECT_NEAR(system.mbxEnergy(), expected, 1e-7);
+  EXPECT_EQ(system.mbx.statistics.exactCalls, 2uz);
+  EXPECT_EQ(system.mbx.statistics.exactHits, 0uz);
+  EXPECT_EQ(system.mbxEnergy(), expected);
+  EXPECT_EQ(system.mbx.statistics.exactHits, 1uz);
+}
+
 // The four molecules of examples/PEFs/035_co2-co2_mb-nrg_2bnb of MBX, in its periodic box of 20 Angstrom. The
 // expected output of that example holds the gradient of every atom, including that of the one-body term, which
 // is left out here. The one-body term exerts no net force on a molecule, so the sum over the atoms of a molecule

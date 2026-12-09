@@ -26,6 +26,7 @@ module;
 #include "potential/electrostatics/helpme.h"
 #ifdef BUILD_MBX_GPU_PME
 #include "gpu-pme/co2_spline_reuse.h"
+#include "gpu-pme/molecular_pcg.h"
 #include "potential/electrostatics/guest_pme_cuda.h"
 #endif
 #ifdef RASPA_MBX_DIPOLE_SCALE
@@ -100,26 +101,47 @@ constexpr auto setSplineReuse = static_cast<int (*)(int) noexcept>(nullptr);
 #else
 constexpr auto setSplineReuse = &mbx_gpu_pme_set_co2_spline_reuse;
 #endif
+#if defined(RASPA_MBX_NO_MOLECULAR_PCG) || defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
+constexpr auto setMolecularPCG = static_cast<int (*)(int) noexcept>(nullptr);
+constexpr auto molecularPCGCalls = static_cast<unsigned long long (*)() noexcept>(nullptr);
+#else
+constexpr auto setMolecularPCG = &mbx_gpu_pme_set_molecular_pcg;
+constexpr auto molecularPCGCalls = &mbx_gpu_pme_molecular_pcg_calls;
+#endif
 // The CUDA extension is switched on for the process; an evaluation sets it and puts it back.
 struct GuestPMEScope
 {
   explicit GuestPMEScope(const MBXEngine::Options& options) : previous(mbx_gpu_pme_set_enabled(options.gpuPME))
   {
-    if (!options.gpuPME || !options.gpuCO2SplineReuse.has_value()) return;
-    if (setSplineReuse)
-      savedSpline = setSplineReuse(*options.gpuCO2SplineReuse ? 1 : 0);
-    else if (*options.gpuCO2SplineReuse)
+    if (!options.gpuPME) return;
+    if (options.gpuInductionMolecularPCG)
     {
-      mbx_gpu_pme_set_enabled(previous);
-      throw std::invalid_argument("MBXGPUCO2SplineReuse requires a GPU backend with spline workspace reuse");
+      const char* full = std::getenv("MBX_GPU_ELECTROSTATICS");
+      if (!setMolecularPCG || !molecularPCGCalls || !full || std::string_view(full) != "1")
+      {
+        mbx_gpu_pme_set_enabled(previous);
+        throw std::invalid_argument("MBXGPUInductionMolecularPCG requires the full CUDA electrostatics companion");
+      }
     }
+    if (options.gpuCO2SplineReuse.has_value())
+    {
+      if (setSplineReuse)
+        savedSpline = setSplineReuse(*options.gpuCO2SplineReuse ? 1 : 0);
+      else if (*options.gpuCO2SplineReuse)
+      {
+        mbx_gpu_pme_set_enabled(previous);
+        throw std::invalid_argument("MBXGPUCO2SplineReuse requires a GPU backend with spline workspace reuse");
+      }
+    }
+    if (setMolecularPCG) savedPCG = setMolecularPCG(options.gpuInductionMolecularPCG);
   }
   ~GuestPMEScope()
   {
+    if (savedPCG.has_value()) setMolecularPCG(*savedPCG);
     if (savedSpline.has_value()) setSplineReuse(*savedSpline);
     mbx_gpu_pme_set_enabled(previous);
   }
-  std::optional<int> savedSpline;
+  std::optional<int> savedSpline, savedPCG;
   GuestPMEScope(const GuestPMEScope&) = delete;
   GuestPMEScope& operator=(const GuestPMEScope&) = delete;
   int previous;
@@ -906,6 +928,14 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   // (before the answer for no molecules: runs without coordinates are not that)
   requireCoordinates(configuration);
   if (configuration.xyz.empty()) return {};
+  if (options.gpuInductionMolecularPCG)
+  {
+#ifdef BUILD_MBX_GPU_PME
+    if (!options.gpuPME) throw std::invalid_argument("MBXGPUInductionMolecularPCG requires MBXUseGPUPME");
+#else
+    throw std::invalid_argument("MBXGPUInductionMolecularPCG requires a CUDA build");
+#endif
+  }
   synchronize(*this, settings, host, options.gpuPME);
   const bool localWater = options.localWaterClusters.value_or(raspa_water_clusters::requested()) &&
                           host.charges.empty() && configuration.runs.size() == 1 &&
@@ -914,6 +944,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   if (localWater || options.reuseEnergies || (options.hostField && !host.charges.empty())) readFacts(*this);
 
   const bool gpuFramework = gpuFrameworkRequested(options) && !host.charges.empty();
+  const bool molecularPCG =
+      !options.withoutInduction && !options.guestEwaldPermanent && options.gpuInductionMolecularPCG;
   std::vector<Memo>& remembered = memo[options.guestEwaldPermanent ? 2 : (options.withoutInduction ? 1 : 0)];
   const bool useMemo =
       options.reuseEnergies && facts.builtInDatabase && std::ranges::all_of(configuration.xyz, isFiniteDouble);
@@ -926,7 +958,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
                              [&](const Memo& entry)
                              {
                                return entry.hostField == options.hostField && entry.gpuFramework == gpuFramework &&
-                                      entry.bareHostEnergy == bareHostEnergy && entry.configuration == configuration;
+                                      entry.molecularPCG == molecularPCG && entry.bareHostEnergy == bareHostEnergy &&
+                                      entry.configuration == configuration;
                              });
     if (known != remembered.end())
     {
@@ -961,6 +994,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
 #ifdef BUILD_MBX_GPU_PME
     const GuestPMEScope device(options);
     const unsigned long long callsBefore = mbx_gpu_pme_call_count();
+    const unsigned long long pcgBefore = molecularPCG ? molecularPCGCalls() : 0;
 #endif
     const FrameworkRequest request{options.reuseSiteFields, systemAtFault};
     terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr, options.guestEwaldPermanent,
@@ -969,6 +1003,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     if (hostMode == Slot::HostMode::Field)
       hostContribution = 2.0 * slot.system.GetPermanentElectrostaticEnergyExternalFieldContribution();
 #ifdef BUILD_MBX_GPU_PME
+    if (molecularPCG && molecularPCGCalls() == pcgBefore)
+      throw std::runtime_error("MBXGPUInductionMolecularPCG could not solve the requested configuration on CUDA");
     statistics.gpuPMECalls += mbx_gpu_pme_call_count() - callsBefore;
 #endif
   }
@@ -981,8 +1017,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   if (useMemo)
   {
     if (remembered.size() >= maximumNumberOfMemos) remembered.pop_back();
-    remembered.insert(remembered.begin(),
-                      Memo{configuration, terms, options.hostField, hostContribution, bareHostEnergy, gpuFramework});
+    remembered.insert(remembered.begin(), Memo{configuration, terms, options.hostField, hostContribution,
+                                               bareHostEnergy, gpuFramework, molecularPCG});
   }
   if (hostGuestPermanent) *hostGuestPermanent = hostContribution;
   return terms;

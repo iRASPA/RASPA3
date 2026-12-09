@@ -1690,6 +1690,22 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, MonteCarlo& 
     archive >> jsons;
     mc.outputJsons.clear();
     for (const std::string& json : jsons) mc.outputJsons.push_back(nlohmann::json::parse(json));
+    // Before System v4 the device appeared in the initialization record only. A short-lived
+    // experimental v3 writer also exposed PCG there, but never recorded its value on continuation.
+    for (std::size_t i = 0; i < mc.systems.size() && i < mc.outputJsons.size(); ++i)
+    {
+      System& system = mc.systems[i];
+      const auto& json = mc.outputJsons[i];
+      if (!system.mbxLegacyExecutionModes || !system.usesMBX() || !json.contains("initialization")) continue;
+      const auto& init = json.at("initialization");
+      if (!init.contains("initialConditions")) continue;
+      const auto& state = init.at("initialConditions");
+      if (state.contains("MBXGPUInductionMolecularPCG"))
+        throw std::runtime_error(
+            "This experimental binary restart predates storage of the molecular PCG solver. "
+            "Use its coordinate restart to start a new run.");
+      system.mbxUseGPUPME = state.value("MBXUseGPUPME", false);
+    }
   }
   archive >> mc.fractionalMoleculeSystem;
 

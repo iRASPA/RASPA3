@@ -143,7 +143,7 @@ export struct System
          std::optional<bool> mbxReuseFrameworkSiteFields = {}, std::optional<bool> mbxBlockDuringEquilibration = {},
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {});
 
-  std::uint64_t versionNumber{3};
+  std::uint64_t versionNumber{4};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -157,11 +157,13 @@ export struct System
   struct MBXMCAcceleration
   {
     bool localWaterClusters{};
+    bool gpuInductionMolecularPCG{};
     bool gpuCO2SplineReuse{};
     std::map<std::string, bool> requested;
   };
   MBXMCAcceleration mbxMCAcceleration{};
-  bool mbxUseGPUPME{false};  // Execution device is selected anew on restart.
+  bool mbxUseGPUPME{false};
+  bool mbxLegacyExecutionModes{false};  // System versions 1-3 did not persist the solver or device.
   // The MBX PME settings of the input. The binary archive does not store them, because mbxSettings contains
   // their values.
   MBXSettingOverrides mbxSettingOverrides;
