@@ -95,14 +95,19 @@ using Vec = std::array<double, 3>;
 using Slot = MBXEngine::Slot;
 
 #ifdef BUILD_MBX_GPU_PME
+#ifdef RASPA_MBX_NO_SPLINE_SETTER
+constexpr auto setSplineReuse = static_cast<int (*)(int) noexcept>(nullptr);
+#else
+constexpr auto setSplineReuse = &mbx_gpu_pme_set_co2_spline_reuse;
+#endif
 // The CUDA extension is switched on for the process; an evaluation sets it and puts it back.
 struct GuestPMEScope
 {
   explicit GuestPMEScope(const MBXEngine::Options& options) : previous(mbx_gpu_pme_set_enabled(options.gpuPME))
   {
     if (!options.gpuPME || !options.gpuCO2SplineReuse.has_value()) return;
-    if (mbx_gpu_pme_set_co2_spline_reuse)
-      savedSpline = mbx_gpu_pme_set_co2_spline_reuse(*options.gpuCO2SplineReuse ? 1 : 0);
+    if (setSplineReuse)
+      savedSpline = setSplineReuse(*options.gpuCO2SplineReuse ? 1 : 0);
     else if (*options.gpuCO2SplineReuse)
     {
       mbx_gpu_pme_set_enabled(previous);
@@ -111,7 +116,7 @@ struct GuestPMEScope
   }
   ~GuestPMEScope()
   {
-    if (savedSpline.has_value()) mbx_gpu_pme_set_co2_spline_reuse(*savedSpline);
+    if (savedSpline.has_value()) setSplineReuse(*savedSpline);
     mbx_gpu_pme_set_enabled(previous);
   }
   std::optional<int> savedSpline;
