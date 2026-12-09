@@ -9,6 +9,7 @@ from unittest.mock import patch
 from verify_block_waste_recycling import read, write
 from verify_bulk_mixture import prepare, run
 from verify_gpu_pme import compare_trace
+from verify_molecular_pcg_restart import run as restart_run
 
 
 def trajectory(binary, case, name, guess, overlap):
@@ -63,9 +64,34 @@ def main(binary, root):
                 assert math.isclose(energies[key], terms[key], rel_tol=1e-11, abs_tol=1e-8), (name, key)
 
 
+def check_restarts(binary, root, v9_binary):
+    guess = "MBXGPUInductionGeometryGuess"
+    overlap = "MBXGPUInductionStreamOverlap"
+    enabled = {guess: True, overlap: True}
+    # The existing five-cycle fixture writes its last checkpoint inside a length-five block.
+    start = root / "checkpoint"
+    end, _ = restart_run(binary, start, True, True, 5, induction_options=enabled, expected_modes=enabled)
+    checkpoint = start / "restart_data.bin"
+    for name, request, expect in (("inherit", {}, enabled), ("serial", {overlap: False}, {guess: True, overlap: False})):
+        coords, _ = restart_run(binary, root / name, None, None, 5, checkpoint,
+                                induction_options=request, expected_modes=expect)
+        assert coords == end, name
+    restart_run(binary, root / "change-guess", None, None, 5, checkpoint, expect="coordinate restart",
+                induction_options={guess: False})
+    if v9_binary:
+        start = root / "v9"
+        end, _ = restart_run(v9_binary, start, True, True, 5)
+        coords, _ = restart_run(binary, root / "v9-resumed", None, None, 5, start / "restart_data.bin",
+                                expected_modes={guess: False, overlap: False})
+        assert coords == end
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--v9-binary", type=Path, help="optional pre-Stage-26 executable writing System v9 checkpoints")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        main(args.binary.resolve(strict=True), Path(temp))
+        binary = args.binary.resolve(strict=True)
+        main(binary, Path(temp))
+        check_restarts(binary, Path(temp), args.v9_binary.resolve(strict=True) if args.v9_binary else None)
