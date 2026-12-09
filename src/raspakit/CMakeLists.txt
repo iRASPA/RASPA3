@@ -163,6 +163,11 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${FFTW3_INCLUDE_DIR})
 target_sources(${PROJECT_NAME} PUBLIC FILE_SET CXX_MODULES FILES ${PROJECT_SOURCE_DIR}/mbx/mbx_engine.ixx)
 if(BUILD_MBX)
   target_compile_definitions(${PROJECT_NAME} PUBLIC BUILD_MBX)
+  # Only the independent candidate loop needs OpenMP flags: keep all module interfaces identical.
+  add_library(cbmc_trial_workers OBJECT cbmc/energy/trial_workers.cc)
+  set_target_properties(cbmc_trial_workers PROPERTIES POSITION_INDEPENDENT_CODE TRUE CXX_SCAN_FOR_MODULES OFF)
+  target_link_libraries(cbmc_trial_workers PRIVATE OpenMP::OpenMP_CXX)
+  target_sources(${PROJECT_NAME} PRIVATE $<TARGET_OBJECTS:cbmc_trial_workers>)
   target_sources(${PROJECT_NAME} PRIVATE mbx/engine.cpp)
   set_source_files_properties(mbx/engine.cpp PROPERTIES INCLUDE_DIRECTORIES "${RASPA_MBX_INCLUDE_DIRS}")
   target_link_libraries(${PROJECT_NAME} PRIVATE "${RASPA_MBX_LIBRARIES}" "${FFTW3_LIBRARY}"
@@ -172,6 +177,8 @@ if(BUILD_MBX)
     set_property(SOURCE mbx/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS RASPA_MBX_DIPOLE_SCALE)
   endif()
   if(BUILD_MBX_GPU_PME)
+    set_property(SOURCE cbmc/energy/external_energy.cpp cbmc/energy/trial_pairs.cpp
+                 APPEND PROPERTY COMPILE_DEFINITIONS RASPA_MBX_GPU_CBMC)
     set_property(SOURCE mbx/engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS BUILD_MBX_GPU_PME)
     if(RASPA_MBX_DEVICE_ELECTROSTATICS)
       # The electrostatics of MBX on the device contexts of the spatial decomposition (OpenCL, Metal, CUDA), for

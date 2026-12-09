@@ -11,6 +11,8 @@ import cbmc_grow_context;
 import component;
 import atom;
 import double3;
+import double3x3;
+import cbmc_external_energy;
 import bond_potential;
 import chiral_center;
 import cbmc_util;
@@ -192,12 +194,35 @@ CBMC::StepTrial guidedFlexibleSeedTrial(RandomNumber &random, const CBMC::Growth
 //  - ring seed: one internal conformation (sampled, or the old one), rigidly rotated for the others;
 //  - flexible seed: a Boltzmann bond length in a uniformly random direction per direction.
 std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::GrowthSettings &settings, double beta,
-                                        const Component &component, std::vector<Atom> &chainAtoms,
+                                        const ForceField &forceField, const Component &component, std::vector<Atom> &chainAtoms,
                                         const CBMC::GrowStep &step, std::size_t numberOfTrialDirections,
                                         std::optional<std::vector<Atom>> pinnedOld)
 {
   std::vector<CBMC::StepTrial> trials(numberOfTrialDirections);
   const std::size_t first = pinnedOld.has_value() ? 1 : 0;
+
+  if (numberOfTrialDirections >= 2 && step.rigidBody && step.nextBeads.size() == 2 &&
+      step.kind == CBMC::GrowStep::Kind::PlaceSeedFragment && !step.previousBead &&
+      step.rigidTilt.chiralCenters.empty() && settings.chainScheme == CBMC::ChainScheme::ConfigurationalBias &&
+      CBMC::rigidCO2TrialBatchEnabled(forceField, component))
+  {
+    // Uniform rigid tilts need just one rotation per trial. The two template atoms,
+    // their body offsets and the anchor are shared across the complete orientation batch.
+    const std::size_t a = step.nextBeads[0], b = step.nextBeads[1];
+    const double3 origin = component.atoms[step.currentBead].position;
+    const double3 da = component.atoms[a].position - origin, db = component.atoms[b].position - origin;
+    const double3 anchor = chainAtoms[step.currentBead].position;
+    if (pinnedOld) trials[0] = {std::move(*pinnedOld), 0.0};
+    for (std::size_t i = first; i < numberOfTrialDirections; ++i)
+    {
+      const double3x3 rotation = random.randomRotationMatrix();
+      auto& positions = trials[i].positions;
+      positions = {chainAtoms[a], chainAtoms[b]};
+      positions[0].position = anchor + rotation * da;
+      positions[1].position = anchor + rotation * db;
+    }
+    return trials;
+  }
 
   if (step.rigidBody)
   {
@@ -376,7 +401,7 @@ std::vector<CBMC::StepTrial> CBMC::generateGrowTrials(RandomNumber &random, cons
   }
   if (!step.previousBead.has_value())
   {
-    return seedTrials(random, settings, beta, component, chainAtoms, step, numberOfTrialDirections, std::nullopt);
+    return seedTrials(random, settings, beta, forceField, component, chainAtoms, step, numberOfTrialDirections, std::nullopt);
   }
   const FlexibleBase base = sampleBase(random, settings, beta, component, chainAtoms, step);
   return spinTrials(random, settings, beta, forceField, simulationBox, chainAtoms, step, base, numberOfTrialDirections,
@@ -400,7 +425,7 @@ std::vector<CBMC::StepTrial> CBMC::generateRetraceTrials(RandomNumber &random, c
   }
   if (!step.previousBead.has_value())
   {
-    return seedTrials(random, settings, beta, component, chainAtoms, step, numberOfTrialDirections,
+    return seedTrials(random, settings, beta, forceField, component, chainAtoms, step, numberOfTrialDirections,
                       CBMC::stepBeadPositions(chainAtoms, step));
   }
   const FlexibleBase base = oldBase(beta, component, chainAtoms, step);
