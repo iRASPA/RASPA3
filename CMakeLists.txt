@@ -67,6 +67,15 @@ endif()
 add_definitions(-DVERSION=${PROJECT_VERSION})
 
 
+# The static zlib of vcpkg is 'libzs.lib' from zlib 1.4 on and 'zlib.lib' before: when the library of the preset
+# is not there, take the one that is in that directory.
+if(WIN32 AND ZLIB_LIBRARY AND NOT EXISTS "${ZLIB_LIBRARY}")
+  get_filename_component(RASPA_ZLIB_DIRECTORY "${ZLIB_LIBRARY}" DIRECTORY)
+  unset(ZLIB_LIBRARY CACHE)
+  unset(ZLIB_LIBRARY)
+  find_library(ZLIB_LIBRARY NAMES libzs zs zlib PATHS "${RASPA_ZLIB_DIRECTORY}" NO_DEFAULT_PATH)
+endif()
+
 find_package(ZLIB)
 find_package(BLAS REQUIRED)
 find_package(LAPACK)
