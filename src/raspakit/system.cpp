@@ -2023,6 +2023,8 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .dimerSkipHostPairRecords = mbxMCAcceleration.dimerSkipHostPairRecords,
                                    .gpuCompactDimerList = mbxMCAcceleration.gpuCompactDimerList,
                                    .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
+                                   .gpuInductionStreamOverlap = mbxMCAcceleration.gpuInductionStreamOverlap,
+                                   .gpuInductionGeometryGuess = mbxMCAcceleration.gpuInductionGeometryGuess,
                                    .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
                                    .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                                    .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
@@ -2067,6 +2069,8 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                              .dimerSkipHostPairRecords = mbxMCAcceleration.dimerSkipHostPairRecords,
                              .gpuCompactDimerList = mbxMCAcceleration.gpuCompactDimerList,
                              .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
+                             .gpuInductionStreamOverlap = mbxMCAcceleration.gpuInductionStreamOverlap,
+                             .gpuInductionGeometryGuess = mbxMCAcceleration.gpuInductionGeometryGuess,
                              .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
                              .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                              .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
@@ -4004,6 +4008,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMCAcceleration.profileCBMC;
   archive << s.mbxMCAcceleration.dimerSkipHostPairRecords;
   archive << s.mbxMCAcceleration.gpuCompactDimerList;
+  archive << s.mbxMCAcceleration.gpuInductionStreamOverlap;
+  archive << s.mbxMCAcceleration.gpuInductionGeometryGuess;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4324,6 +4330,13 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   {
     archive >> s.mbxMCAcceleration.dimerSkipHostPairRecords;
     archive >> s.mbxMCAcceleration.gpuCompactDimerList;
+  }
+  s.mbxMCAcceleration.gpuInductionStreamOverlap = false;
+  s.mbxMCAcceleration.gpuInductionGeometryGuess = false;
+  if (versionNumber >= 10)
+  {
+    archive >> s.mbxMCAcceleration.gpuInductionStreamOverlap;
+    archive >> s.mbxMCAcceleration.gpuInductionGeometryGuess;
   }
   s.forceField.mbxProfileCBMC = s.mbxMCAcceleration.profileCBMC;
   // the kept MBX systems and energies belong to the state that was replaced

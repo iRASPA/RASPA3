@@ -166,3 +166,14 @@ Both conditional defaults require the full external CUDA electrostatics path, mu
 | `MBXProfileCBMC` | `false` | CBMC moves. Time trial generation and forward/retrace weights, with separate device timings for rigid CO₂ trials. |
 
 The two systems are single-component rigid bulk water and CO₂ in a rigid framework. CPU dimer-search options require an accepted-dimer cache. CUDA dimer options require `MBXGPUAcceptedDimerCache`. GPU neighbor search and incremental summation already omit the host copy of pair records. Binary restarts retain the saved switches unless the input overrides them.
+
+## GPU mutual induction
+
+| `Systems[]` key | Fresh-run default | Supported systems and effect |
+|---|---|---|
+| `MBXGPUInductionStreamOverlap` | `false` | Rigid bulk MB-pol water or CO₂ in a rigid framework. Evaluate the real-space dipole field concurrently with reciprocal-space PME during each CG or PCG matrix–vector product. |
+| `MBXGPUInductionGeometryGuess` | `false` | Rigid bulk MB-pol water with `MBXGPUInductionMolecularPCG`. Initialize the induced dipoles from the permanent field and molecular preconditioner at the current coordinates. |
+
+Both options apply to single-component Monte Carlo simulations and require mutual induction, `MBXUseGPUPME`, and the full CUDA electrostatics companion with `MBX_GPU_ELECTROSTATICS=1`. Framework CO₂ requires a cached framework field. The existing `MBXGPUInductionMolecularPCG` selects molecular preconditioning. The existing `MBXGPUInductionBatchedChecks` controls how often the host reads convergence, independently of the two new options.
+
+Stream overlap preserves the PME grid and accumulation order. The geometry guess uses no dipoles from a previous configuration. PCG checks the residual against the full polarization operator. At finite tolerance, the starting guess can change the converged energy and the Metropolis acceptance probability. Binary restarts retain the saved settings. To change the initial guess, restart from coordinates.

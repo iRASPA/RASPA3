@@ -30,6 +30,7 @@ module;
 #include "gpu-pme/batched_induction_checks.h"
 #include "gpu-pme/co2_spline_reuse.h"
 #include "gpu-pme/molecular_pcg.h"
+#include "gpu-pme/solver_switches.h"
 #include "gpu-pme/water_pair_reuse.h"
 #include "potential/electrostatics/guest_pme_cuda.h"
 #endif
@@ -140,6 +141,15 @@ struct GuestPMEScope
   explicit GuestPMEScope(const MBXEngine::Options& options) : previous(mbx_gpu_pme_set_enabled(options.gpuPME))
   {
     if (!options.gpuPME) return;
+    const auto full = std::getenv("MBX_GPU_ELECTROSTATICS");
+    const bool fullCUDA = full && std::string_view(full) == "1";
+    if ((options.gpuInductionStreamOverlap && (!setOverlap || !overlapCalls || !fullCUDA)) ||
+        (options.gpuInductionGeometryGuess && (!setGuess || !guessCalls || !fullCUDA)))
+    {
+      mbx_gpu_pme_set_enabled(previous);
+      throw std::invalid_argument(
+          "The requested MBX induction option requires a full CUDA companion with its solver extension.");
+    }
     if (options.gpuInductionMolecularPCG)
     {
       const char* full = std::getenv("MBX_GPU_ELECTROSTATICS");
@@ -179,18 +189,22 @@ struct GuestPMEScope
       }
     }
     if (setMolecularPCG) savedPCG = setMolecularPCG(options.gpuInductionMolecularPCG);
+    if (setOverlap) savedOverlap = setOverlap(options.gpuInductionStreamOverlap);
+    if (setGuess) savedGuess = setGuess(options.gpuInductionGeometryGuess);
     if (setWaterPairReuse) savedPairs = setWaterPairReuse(options.gpuWaterPairTensorReuse);
     if (setBatchedChecks) savedBatched = setBatchedChecks(options.gpuInductionBatchedChecks);
   }
   ~GuestPMEScope()
   {
     if (savedPCG.has_value()) setMolecularPCG(*savedPCG);
+    if (savedOverlap) setOverlap(*savedOverlap);
+    if (savedGuess) setGuess(*savedGuess);
     if (savedPairs.has_value()) setWaterPairReuse(*savedPairs);
     if (savedBatched.has_value()) setBatchedChecks(*savedBatched);
     if (savedSpline.has_value()) setSplineReuse(*savedSpline);
     mbx_gpu_pme_set_enabled(previous);
   }
-  std::optional<int> savedSpline, savedBatched, savedPairs, savedPCG;
+  std::optional<int> savedSpline, savedBatched, savedPairs, savedPCG, savedOverlap, savedGuess;
   GuestPMEScope(const GuestPMEScope&) = delete;
   GuestPMEScope& operator=(const GuestPMEScope&) = delete;
   int previous;
@@ -1072,6 +1086,20 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
                                    double* hostGuestPermanent)
 {
   validateDimerSearch(options, options.gpuPME);
+  if (options.gpuInductionStreamOverlap || options.gpuInductionGeometryGuess)
+  {
+#ifndef BUILD_MBX_GPU_PME
+    throw std::invalid_argument("MBX induction stream overlap and the molecular initial guess require CUDA.");
+#else
+    if (!options.gpuPME)
+      throw std::invalid_argument("MBX induction stream overlap and the molecular initial guess require MBXUseGPUPME.");
+    if (options.gpuInductionGeometryGuess &&
+        (!options.gpuInductionMolecularPCG || !host.charges.empty() ||
+         (!configuration.xyz.empty() &&
+          (configuration.runs.size() != 1 || configuration.runs.front().monomer != "h2o"))))
+      throw std::invalid_argument("The geometry initial guess requires bulk water with molecular PCG.");
+#endif
+  }
   if (hostGuestPermanent) *hostGuestPermanent = 0.0;
   if (options.guestEwaldPermanent) ++statistics.guestEwaldCalls;
   // (before the answer for no molecules: runs without coordinates are not that)
@@ -1197,6 +1225,11 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     const GuestPMEScope device(options);
     const unsigned long long callsBefore = mbx_gpu_pme_call_count();
     const unsigned long long pcgBefore = molecularPCG ? molecularPCGCalls() : 0;
+    const bool mutual = !options.withoutInduction && !options.guestEwaldPermanent;
+    const bool overlap = mutual && options.gpuInductionStreamOverlap;
+    const bool guess = mutual && options.gpuInductionGeometryGuess;
+    const auto overlapBefore = overlap ? overlapCalls() : 0;
+    const auto guessBefore = guess ? guessCalls() : 0;
 #endif
     const FrameworkRequest request{options.reuseSiteFields, systemAtFault};
     terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr, options.guestEwaldPermanent,
@@ -1205,6 +1238,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     if (hostMode == Slot::HostMode::Field)
       hostContribution = 2.0 * slot.system.GetPermanentElectrostaticEnergyExternalFieldContribution();
 #ifdef BUILD_MBX_GPU_PME
+    if ((guess && guessCalls() == guessBefore) || (overlap && overlapCalls() == overlapBefore))
+      throw std::runtime_error("The requested CUDA induction path did not execute.");
     if (molecularPCG && molecularPCGCalls() == pcgBefore)
       throw std::runtime_error("MBXGPUInductionMolecularPCG could not solve the requested configuration on CUDA");
     statistics.gpuPMECalls += mbx_gpu_pme_call_count() - callsBefore;

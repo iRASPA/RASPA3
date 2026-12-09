@@ -1846,6 +1846,8 @@ reported separately at the end of the simulation.
     The two solvers can yield different energies at finite tolerance. A binary restart retains
     its solver. Use a coordinate snapshot when changing solvers.
 
+See the [GPU mutual induction inputs](../mbx-cbmc-block.md#gpu-mutual-induction) for the optional overlapping CUDA streams (`MBXGPUInductionStreamOverlap`) and the molecular initial guess for water (`MBXGPUInductionGeometryGuess`). Both default to `false`.
+
 -   `"MBXSettingsFile" : string`\
     Path to the MBX JSON settings file. It is required when `"UseMBX"` is
     `true`; relative paths are resolved from the directory containing

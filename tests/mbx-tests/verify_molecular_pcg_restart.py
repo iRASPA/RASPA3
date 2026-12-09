@@ -13,7 +13,7 @@ from verify_block_waste_recycling import read, write
 from verify_bulk_mixture import prepare
 
 
-def run(binary, case, solver, gpu, block, checkpoint=None, expect=None, legacy=False, spline_order=6):
+def run(binary, case, solver, gpu, block, checkpoint=None, expect=None, legacy=False, spline_order=6, induction_options=None, expected_modes=None):
     deck = prepare(case, ["h2o"], False, 0.0, False, block, False)
     # Three cycles of eight moves leave a pending block of length five. The final
     # (fifth) cycle ends on a block boundary, so the saved file is from cycle 3.
@@ -23,6 +23,7 @@ def run(binary, case, solver, gpu, block, checkpoint=None, expect=None, legacy=F
         system["MBXGPUInductionMolecularPCG"] = solver
     if gpu is not None:
         system["MBXUseGPUPME"] = gpu
+    system.update(induction_options or {})
     if checkpoint:
         shutil.copyfile(checkpoint, case / "input.bin")
         deck.update(RestartFromBinaryFile=True, BinaryRestartFileName="input.bin")
@@ -43,6 +44,8 @@ def run(binary, case, solver, gpu, block, checkpoint=None, expect=None, legacy=F
     coords = read(next((case / "output").glob("restart*.json")))["h2o"]
     if legacy:
         return coords, False
+    for key, value in (expected_modes or {}).items():
+        assert output["MBXMCExecution"][key] == value, (case, key)
     mode = output["MBXMCExecution"]["MBXGPUInductionMolecularPCG"]
     assert ("MBX_GPU_MOLECULAR_PCG calls=" in result.stderr) == mode, case
     return coords, mode

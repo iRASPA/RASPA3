@@ -12,6 +12,7 @@
 #include <string>
 #include "water_reciprocal.cuh"
 #include "device_workspace.cuh"
+#include "induction_streams.cuh"
 #include "../batched_induction_checks.h"
 #include "batched_induction_checks.cuh"
 #include "molecular_pcg.cuh"
@@ -33,6 +34,7 @@ struct TensorPair { double3 r; double radial, iso; int source; };
 struct Steps { double r2, next_r2, pap, ep, ei; induction_checks::State convergence; };
 
 struct Work {
+    induction_streams::Workspace inductionStreams{"water"};
     molecular_pcg::Workspace pcg;
     Buffer<double> xyz, charge, pol, factor, phi, field, physical, rec_field, mu, residual, p, ap, partial;
     full_electrostatics::SiteParameters parameters;
@@ -223,6 +225,7 @@ __global__ void scale(int dims,const double* pol,const double* v,double* physica
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims) physical[i]=sqrt(pol[i/3])*v[i];
 }
+template<bool realOnly>
 __global__ void apply_field(int n, const TensorPair* pairs, const int* counts,
                             const double3* v, const double3* recip, double self,
                             const double* pol,const double3* original,double3* out) {
@@ -239,11 +242,22 @@ __global__ void apply_field(int n, const TensorPair* pairs, const int* counts,
     __shared__ double scratch[threads/32];
     x=block_sum(x,scratch); y=block_sum(y,scratch); z=block_sum(z,scratch);
     if(!t) {
+        if constexpr(realOnly) {out[i]=make_double3(x,y,z);return;}
         const double sq=sqrt(pol[i]);
         const double3 u=v[i], rec=recip[i], orig=original[i];
         out[i]=make_double3(orig.x-sq*(x+rec.x+self*u.x),orig.y-sq*(y+rec.y+self*u.y),
                             orig.z-sq*(z+rec.z+self*u.z));
     }
+}
+// Keep the additions and symmetric scaling in the same order as apply_field.
+__global__ void combine_field(int n,const double3* real,const double3* recip,const double3* physical,
+                              double self,const double* pol,const double3* original,double3* out) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=n)return;
+    const double x=real[i].x,y=real[i].y,z=real[i].z,sq=sqrt(pol[i]);
+    const double3 u=physical[i], rec=recip[i], orig=original[i];
+    out[i]=make_double3(orig.x-sq*(x+rec.x+self*u.x),orig.y-sq*(y+rec.y+self*u.y),
+                        orig.z-sq*(z+rec.z+self*u.z));
 }
 __global__ void init_residual(int dims,const double* pol,const double* ef,const double* ap,double* r,double* p) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
@@ -289,9 +303,23 @@ __global__ void finish_energy(Steps* s,double coulomb) {
 }
 void matvec(Work& w,int n,double self,const double* v) {
     scale<<<(3*n+threads-1)/threads,threads>>>(3*n,w.pol.p,v,w.physical.p);
-    w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p);
-    apply_field<<<n,threads>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,(double3*)w.rec_field.p,
-                               self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
+    const bool split=mbx_gpu::inductionStreamOverlap;
+    auto& streams=w.inductionStreams;
+    streams.prepare(n,split);
+    streams.apply(split,
+        [&]{w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p);},
+        [&](cudaStream_t stream){
+            apply_field<true><<<n,threads,0,stream>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
+                                       nullptr,0.,nullptr,nullptr,streams.parts.p);
+        },
+        [&]{
+            combine_field<<<(n+threads-1)/threads,threads>>>(n,streams.parts.p,(double3*)w.rec_field.p,
+                       (double3*)w.physical.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
+        },
+        [&]{
+            apply_field<false><<<n,threads>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
+                                     (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
+        });
 }
 }  // namespace water_full
 
@@ -339,6 +367,11 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
     *iterations=0; *residual=0;
     if(exact) {
         const double self=(4.0/3.0)*alpha*alpha*alpha*invsqrtpi;
+        const bool geometryGuess = mbx_gpu::inductionGeometryGuess;
+        if (geometryGuess) {
+            if (!mbx_gpu::molecularPCG) throw std::invalid_argument("The molecular dipole guess requires molecular PCG");
+            molecular_pcg::molecularGuess<4>(w,n);
+        }
         matvec(w,n,self,w.mu.p);
         init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p);
         if (mbx_gpu::molecularPCG) {
@@ -346,7 +379,7 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
                 [&](const double* v) { matvec(w,n,self,v); },
                 [&](const double* a,const double* b,double* result) { dot(w,dims,a,b,result); },
                 [&] { init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p); },
-                mbx_gpu::batchInductionChecks,iterations,residual);
+                mbx_gpu::batchInductionChecks,iterations,residual,geometryGuess);
         } else if (mbx_gpu::batchInductionChecks) {
             dot(w,dims,w.residual.p,w.residual.p,&s->r2);
             induction_checks::solve(s,tolerance,maxiter,[&] {
@@ -395,5 +428,10 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
         throw std::runtime_error("nonfinite MBX CUDA water energy");
     if (reuseTensors) w.tensorMemo.valid=true;
     if (exact && mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
+    if (exact && mbx_gpu::inductionGeometryGuess) ++molecular_pcg::statistics.geometryGuessCalls;
     mbx_gpu::add_completed_call();
+}
+
+extern "C" unsigned long long mbx_gpu_pme_induction_geometry_guess_calls() noexcept {
+    return molecular_pcg::statistics.geometryGuessCalls;
 }
