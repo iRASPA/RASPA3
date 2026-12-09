@@ -708,6 +708,11 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(const Grow
       return energies;
     }
     ++counts.fallbacks;
+    if (cbmcFlag("RASPA_MBX_VERIFY_GPU_CBMC"))
+    {
+      std::fprintf(stderr, "GPU CBMC verification requested, but the candidate batch fell back to CPU\n");
+      std::abort();
+    }
   }
 #endif
   struct Work

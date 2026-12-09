@@ -24,7 +24,7 @@ struct Buffer
   DeviceBuffer ensure(DeviceContext& ctx, std::size_t size)
   {
     size = std::max<std::size_t>(size, 1);
-    if (size > capacity)
+    if (!owner || size > capacity)
     {
       owner.allocate(ctx, size, DeviceMemory::Device);
       capacity = size;
@@ -49,8 +49,8 @@ struct Retained
   {
     if (buffer.owner && saved.size() == n && (!n || !std::memcmp(saved.data(), data, n * sizeof(T))))
       return buffer.owner.get();
-    DeviceBuffer b = buffer.upload(ctx, data, n);
     saved.clear();
+    DeviceBuffer b = buffer.upload(ctx, data, n);
     if (n) saved.assign(data, data + n);
     return b;
   }

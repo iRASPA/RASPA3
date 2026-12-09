@@ -2,6 +2,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <string_view>
 #include <stdexcept>
 #include <vector>
 
@@ -24,8 +26,10 @@ static void close(double x, double ref)
 
 int main()
 {
-  const bool cuda = deviceAvailable(PairDevice::CUDA);
-  const bool opencl = deviceAvailable(PairDevice::OpenCL) && createDeviceContext(PairDevice::OpenCL)->supportsDouble();
+  const char* backend = std::getenv("RASPA_MBX_GPU_DEVICE");
+  const bool cuda = (!backend || std::string_view(backend) == "cuda") && deviceAvailable(PairDevice::CUDA);
+  const bool opencl = (!backend || std::string_view(backend) == "opencl") && deviceAvailable(PairDevice::OpenCL) &&
+                      createDeviceContext(PairDevice::OpenCL)->supportsDouble();
   if (!cuda && !opencl) return 77;
   Settings s{{20., 4., 0., 0., 20., 0., 0., 0., 20.},
              {.05, -.01, 0., 0., .05, 0., 0., 0., .05},
@@ -55,7 +59,7 @@ int main()
   auto call = [&]
   {
     if (!raspa_device_cbmc_pairs(&s, host.data(), host.size(), guest.data(), guest.size(), trials.data(), trials.size(),
-                                 1, p.data(), coef.data(), coef.size(), r.data()))
+                                 1, p.data(), coef.data(), static_cast<int>(coef.size()), r.data()))
       throw std::runtime_error("FP64 CBMC kernel unavailable");
   };
   call();
@@ -72,10 +76,10 @@ int main()
   // Change the interpolation table without changing its address/shape.
   s.rrMax = 36.;
   coef.resize(36 * 4, 0.);
-  for (int i = 0; i < 36; ++i) coef[4 * i + 3] = 1.5;
+  for (std::size_t i = 0; i < 36; ++i) coef[4 * i + 3] = 1.5;
   call();
   close(r[0].frameworkCharge, -.8 * .6 * 17. * 1.5);
-  for (int i = 0; i < 36; ++i) coef[4 * i + 3] = 2.;
+  for (std::size_t i = 0; i < 36; ++i) coef[4 * i + 3] = 2.;
   call();
   close(r[0].frameworkCharge, -.8 * .6 * 17. * 2.);
 
