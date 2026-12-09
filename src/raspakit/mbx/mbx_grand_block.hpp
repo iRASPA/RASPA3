@@ -7,8 +7,8 @@ std::size_t readStepCount(const char* option)
   if (!value) return 0;
   const std::string_view text(value);
   std::size_t steps{};
-  const auto [end, error] = std::from_chars(text.begin(), text.end(), steps);
-  if (text.empty() || error != std::errc{} || end != text.end())
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), steps);
+  if (text.empty() || error != std::errc{} || end != text.data() + text.size())
     throw std::invalid_argument(std::format("{} requires a non-negative integer", option));
   return steps;
 }

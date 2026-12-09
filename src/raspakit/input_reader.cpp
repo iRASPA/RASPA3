@@ -4175,8 +4175,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         if (const char* env = std::getenv("RASPA_MBX_CBMC_BLOCK"))
         {
           std::string_view text(env);
-          const auto [end, error] = std::from_chars(text.begin(), text.end(), effectiveBlockLength);
-          if (error != std::errc{} || end != text.end())
+          const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), effectiveBlockLength);
+          if (error != std::errc{} || end != text.data() + text.size())
             throw std::invalid_argument("RASPA_MBX_CBMC_BLOCK requires a nonnegative integer");
         }
       }
