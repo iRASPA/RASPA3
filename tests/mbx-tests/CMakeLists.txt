@@ -126,6 +126,10 @@ if(Python3_Interpreter_FOUND)
         endif()
         include(CheckLibraryExists)
         check_library_exists("${MBX_GPU_PME_LIBRARY}" mbx_gpu_pme_set_molecular_pcg "" RASPA_TEST_MBX_MOLECULAR_PCG)
+        if(RASPA_TEST_MBX_WATER_TRIMER AND RASPA_TEST_MBX_MOLECULAR_PCG)
+          add_test(NAME MBX.Tier1CheckpointOptions COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/verify_tier1_restart.py" $<TARGET_FILE:raspa3>)
+        endif()
         if(RASPA_TEST_MBX_MOLECULAR_PCG)
           add_test(NAME MBX.MolecularPCGCheckpoint COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/verify_molecular_pcg_restart.py" $<TARGET_FILE:raspa3>)

@@ -47,4 +47,3 @@ int main() {
     }
     checkCuda(cudaFree(counter),"release counter");
 }
-

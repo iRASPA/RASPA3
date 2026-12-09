@@ -82,6 +82,8 @@ void runSimulation(InputReader& inputReader)
         const auto& options = acceleration[i];
         const bool storedPCG = system.mbxMCAcceleration.gpuInductionMolecularPCG;
         const bool storedWaterCache = system.mbxMCAcceleration.waterTrimerCache;
+        // A v11 buffered checkpoint was written with GPU trial scoring enabled.
+        const bool storedBufferedCBMC = system.forceField.mbxGPUCBMCBufferedTransfers;
         const bool storedCO2Cache = system.mbxMCAcceleration.localCO2Clusters;
         const auto savedPairOptions = system.mbxMCAcceleration;
         if (options.mc.requested.contains("MBXGPUInductionGeometryGuess") &&
@@ -95,9 +97,10 @@ void runSimulation(InputReader& inputReader)
         // Retained energies, pending block endpoints and accumulated statistics all use the archived solver.
         // Continue on the archived device when the solver or cluster options were active and the input omits it.
         if (options.mc.requested.contains("MBXUseGPUPME") ||
-            !(storedPCG || storedWaterCache || storedCO2Cache || savedPairOptions.gpuAcceptedDimerCache ||
-              savedPairOptions.gpuInductionStreamOverlap || savedPairOptions.gpuLocalRealDispersion ||
-              savedPairOptions.gpuReciprocalDispersion || savedPairOptions.gpuCO2Trimers))
+            !(storedPCG || storedWaterCache || storedCO2Cache || storedBufferedCBMC ||
+              savedPairOptions.gpuAcceptedDimerCache || savedPairOptions.gpuInductionStreamOverlap ||
+              savedPairOptions.gpuLocalRealDispersion || savedPairOptions.gpuReciprocalDispersion ||
+              savedPairOptions.gpuCO2Trimers))
           system.mbxUseGPUPME = options.useGPUPME;
         if (storedPCG && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
@@ -156,10 +159,19 @@ void runSimulation(InputReader& inputReader)
         if (!options.mc.requested.contains("MBXLocalCO2Clusters"))
           system.mbxMCAcceleration.localCO2Clusters = storedCO2Cache;
         system.forceField.mbxParallelCO2CBMC = options.parallelCO2CBMC;
-        system.forceField.mbxGPUCBMCTrialEnergies = options.gpuCBMCTrialEnergies;
+        if (system.mbxMCAcceleration.gpuWaterTrimers &&
+            !(system.mbxUseGPUPME && system.mbxMCAcceleration.waterTrimerCache))
+          throw std::runtime_error("GPU water trimers require MBXUseGPUPME and MBXWaterTrimerCache on restart.");
+        system.forceField.mbxGPUCBMCTrialEnergies =
+            options.mc.requested.contains("MBXGPUCBMCTrialEnergies") ? options.gpuCBMCTrialEnergies : storedBufferedCBMC;
         system.forceField.mbxGPUCBMCResidentGuests = options.gpuCBMCResidentGuests;
-        if (options.mc.requested.contains("MBXGPUCBMCBufferedTransfers"))
-          system.forceField.mbxGPUCBMCBufferedTransfers = options.gpuCBMCBufferedTransfers;
+        system.forceField.mbxGPUCBMCBufferedTransfers = options.mc.requested.contains("MBXGPUCBMCBufferedTransfers")
+                                                            ? options.gpuCBMCBufferedTransfers
+                                                            : storedBufferedCBMC && system.forceField.mbxGPUCBMCTrialEnergies;
+        if (system.forceField.mbxGPUCBMCTrialEnergies && !system.mbxUseGPUPME)
+          throw std::runtime_error("GPU CBMC trial energies require MBXUseGPUPME on restart.");
+        if (system.forceField.mbxGPUCBMCBufferedTransfers && !system.forceField.mbxGPUCBMCTrialEnergies)
+          throw std::runtime_error("Buffered GPU CBMC transfers require MBXGPUCBMCTrialEnergies on restart.");
         if (system.usesMBX())
         {
           // The binary restart contains the MBX settings of the first run. A different PME setting changes the

@@ -26,3 +26,5 @@ Set these options in the corresponding `Systems[]` entry of `simulation.json`.
 | `MBXGPUCBMCBufferedTransfers` | `false` | Reuse buffers for rigid CO₂ trial scoring when `MBXGPUCBMCTrialEnergies` is enabled. |
 
 Explicit electrostatic and dispersion PME meshes are set in the MBX settings file. [PME mesh settings](../src/raspakit/mbx/gpu-pme/README-grid.md)
+
+A binary continuation inherits buffered GPU trial scoring when both options are omitted. Disabling GPU trial scoring also disables inherited buffering.
