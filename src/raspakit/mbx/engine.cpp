@@ -343,8 +343,22 @@ void buildHostField(MBXEngine& engine)
   }
   const double density = engine.facts.meshDensity;
   PME pme;
-  pme.setup(1, field.alpha, field.splineOrder, static_cast<int>(density * lengths[0]),
-            static_cast<int>(density * lengths[1]), static_cast<int>(density * lengths[2]), 1.0, 1);
+  std::array<int, 3> mesh{};
+  for (std::size_t d = 0; d < mesh.size(); ++d) mesh[d] = static_cast<int>(density * lengths[d]);
+  if (!engine.facts.automaticMesh)
+  {
+    // Use the exact guest electrostatic mesh for interpolation of the rigid-host field.
+    bblock::System parameters;
+    parameters.SetUpFromJson(engine.settings);
+    const auto explicitMesh = parameters.GetJsonConfig().at("MBX").at("grid_fftdim_elec").get<std::vector<int>>();
+    if (explicitMesh.size() != mesh.size() || std::ranges::min(explicitMesh) < field.splineOrder)
+    {
+      throw std::invalid_argument("MBX framework FFT dimensions must be at least the interpolation order");
+    }
+    std::copy(explicitMesh.begin(), explicitMesh.end(), mesh.begin());
+    pme.SetFFTDimension(explicitMesh);
+  }
+  pme.setup(1, field.alpha, field.splineOrder, mesh[0], mesh[1], mesh[2], 1.0, 1);
   pme.setLatticeVectors(lengths[0], lengths[1], lengths[2], angles[0], angles[1], angles[2],
                         PME::LatticeType::XAligned);
   const std::vector<int> dimensions = pme.GetFFTDimension();
@@ -1163,7 +1177,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     }
   }
 
-  const bool useField = options.hostField && !host.charges.empty() && facts.builtInDatabase && facts.automaticMesh &&
+  const bool useField = options.hostField && !host.charges.empty() && facts.builtInDatabase &&
                         facts.alpha > 0.0 && facts.meshDensity > 0.0 && facts.splineOrder >= 2 &&
                         hostFieldSupports(this->host.cell, facts.cutOff);
   const Slot::HostMode hostMode = (host.charges.empty() || options.guestEwaldPermanent)
