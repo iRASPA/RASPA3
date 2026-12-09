@@ -1,0 +1,249 @@
+// Molecular block-Jacobi preconditioning for the symmetrized, periodic dipole equation.
+// The block uses only intramolecular real-space tensors. All matvecs retain complete
+// intermolecular coupling, the reciprocal mesh, self terms and the original RHS.
+#pragma once
+#include "../molecular_pcg.h"
+#include "device_workspace.cuh"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace molecular_pcg {
+using full_electrostatics::Buffer;
+constexpr int threads = 128;
+
+struct Progress {
+    double residual;
+    int iterations, stopped;
+};
+struct Scalars {
+    double rho, pap, beta;
+    Progress progress;
+};
+struct Workspace {
+    Buffer<double> inverse, z;
+    Buffer<double2> partial;
+    Buffer<Scalars> scalars;
+    void reserve(int dimensions, int blockSize) {
+        inverse.reserve(size_t(dimensions)*blockSize);
+        z.reserve(dimensions);
+        partial.reserve((dimensions+threads-1)/threads);
+        scalars.reserve(1);
+    }
+};
+
+struct Statistics {
+    unsigned long long calls{}, iterations{}, residualReplacements{};
+    double largestResidual{};
+    ~Statistics() {
+        const char* flag=std::getenv("RASPA_MBX_CACHE_STATS");
+        if (calls && flag && std::strcmp(flag,"1")==0)
+            std::fprintf(stderr,"MBX_GPU_MOLECULAR_PCG calls=%llu iterations=%llu max_true_residual2=%.17g residual_replacements=%llu\n",
+                         calls,iterations,largestResidual,residualReplacements);
+    }
+};
+inline thread_local Statistics statistics;
+
+template<int Sites,class Pair>
+__global__ void prepare(int n, const Pair* pairs, const int* counts, const double* pol, double* inverse) {
+    constexpr int dim=3*Sites;
+    __shared__ double lower[dim][dim];
+    __shared__ bool good;
+    const int first=Sites*blockIdx.x, lane=threadIdx.x;
+    for(int index=lane;index<dim*dim;index+=blockDim.x) {
+        const int row=index/dim, col=index%dim, i=first+row/3, j=first+col/3;
+        double value=(row==col) ? 1.0 : 0.0;
+        if(row>col && i!=j && pol[i]>0.0 && pol[j]>0.0) {
+            // The real-space kernel compacts each row in ascending source order.
+            const Pair* list=pairs+size_t(i)*n;
+            int start=0, end=counts[i];
+            while(start<end) {
+                const int mid=start+(end-start)/2;
+                if(list[mid].source<j) start=mid+1;
+                else end=mid;
+            }
+            if(start<counts[i] && list[start].source==j) {
+                const Pair pair=list[start];
+                const double d[3]={pair.r.x,pair.r.y,pair.r.z};
+                const double t=pair.radial*d[row%3]*d[col%3]-(row%3==col%3 ? pair.iso : 0.0);
+                value=-sqrt(pol[i])*sqrt(pol[j])*t;
+            }
+        }
+        lower[row][col]=value;
+    }
+    __syncthreads();
+    if (lane==0) {
+        good=true;
+        for(int j=0;j<dim && good;++j) {
+            double pivot=lower[j][j];
+            for(int k=0;k<j;++k) pivot-=lower[j][k]*lower[j][k];
+            // If a strongly distorted molecule makes its incomplete block indefinite,
+            // the identity is a deterministic SPD preconditioner for this molecule.
+            if(!(pivot>1e-10) || !isfinite(pivot)) { good=false; break; }
+            lower[j][j]=sqrt(pivot);
+            for(int i=j+1;i<dim;++i) {
+                double v=lower[i][j];
+                for(int k=0;k<j;++k) v-=lower[i][k]*lower[j][k];
+                lower[i][j]=v/lower[j][j];
+            }
+        }
+    }
+    __syncthreads();
+    if(lane<dim) {
+        // Store L^-1. Applying (L^-1)^T L^-1 keeps the operator symmetric.
+        double column[dim];
+        for(int i=0;i<dim;++i) {
+            double v=(i==lane);
+            if(good) {
+                for(int j=0;j<i;++j) v-=lower[i][j]*column[j];
+                v/=lower[i][i];
+            }
+            column[i]=v;
+            inverse[(size_t(blockIdx.x)*dim+i)*dim+lane]=v;
+        }
+    }
+}
+
+template<int Sites>
+__global__ void apply(int nmol,const double* inverse,const double* r,double* z) {
+    constexpr int dim=Sites*3;
+    constexpr int molPerBlock=threads/32;
+    __shared__ double transformed[molPerBlock][dim];
+    const int warp=threadIdx.x/32, row=threadIdx.x%32, mol=blockIdx.x*molPerBlock+warp;
+    if(mol>=nmol) return;
+    const size_t offset=size_t(mol)*dim;
+    const double* factor=inverse+offset*dim;
+    if(row<dim) {
+        double sum=0;
+        for(int j=0;j<=row;++j) sum+=factor[row*dim+j]*r[offset+j];
+        transformed[warp][row]=sum;
+    }
+    __syncwarp();
+    if(row<dim) {
+        double sum=0;
+        for(int j=row;j<dim;++j) sum+=factor[j*dim+row]*transformed[warp][j];
+        z[offset+row]=sum;
+    }
+}
+
+__device__ inline double2 reduceBlock(double2 v) {
+    __shared__ double2 shared[threads/32];
+    const int lane=threadIdx.x%32, warp=threadIdx.x/32;
+    for(int d=16;d;d/=2) {
+        v.x+=__shfl_down_sync(0xffffffffu,v.x,d);
+        v.y+=__shfl_down_sync(0xffffffffu,v.y,d);
+    }
+    if(lane==0) shared[warp]=v;
+    __syncthreads();
+    if(warp==0) {
+        v=(lane<threads/32 ? shared[lane] : make_double2(0,0));
+        for(int d=16;d;d/=2) {
+            v.x+=__shfl_down_sync(0xffffffffu,v.x,d);
+            v.y+=__shfl_down_sync(0xffffffffu,v.y,d);
+        }
+    }
+    return v;
+}
+
+static __global__ void innerProducts(int dims,const double* r,const double* z,double2* sums) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    double2 v=make_double2(0,0);
+    if(i<dims) v=make_double2(r[i]*r[i],r[i]*z[i]);
+    v=reduceBlock(v);
+    if(threadIdx.x==0) sums[blockIdx.x]=v;
+}
+
+template<bool initial>
+__global__ void finish(int blocks,const double2* sums,Scalars* s,double tolerance) {
+    double2 v=make_double2(0,0);
+    for(int i=threadIdx.x;i<blocks;i+=blockDim.x) {
+        v.x+=sums[i].x;
+        v.y+=sums[i].y;
+    }
+    v=reduceBlock(v);
+    if(threadIdx.x==0 && (initial || !s->progress.stopped)) {
+        const bool done=!(v.x>=tolerance) || !(v.y>0.0) || !isfinite(v.y);
+        s->beta=(initial || done) ? 0.0 : v.y/s->rho;
+        s->rho=v.y;
+        s->progress={v.x,initial ? 0 : s->progress.iterations+1,done};
+    }
+}
+
+static __global__ void update(int dims,const Scalars* s,const double* p,const double* ap,double* mu,double* r) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<dims && !s->progress.stopped) {
+        const double step=s->pap>0.0 ? s->rho/s->pap : CUDART_NAN;
+        mu[i]+=step*p[i];
+        r[i]-=step*ap[i];
+    }
+}
+static __global__ void direction(int dims,const Scalars* s,const double* z,double* p) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<dims && !s->progress.stopped) p[i]=z[i]+s->beta*p[i];
+}
+
+template<int Sites,class Work,class Matvec,class Dot,class Residual>
+void solve(Work& w,int n,double tolerance,int maxiter,Matvec matvec,Dot dot,Residual buildResidual,
+           bool batch,int* iterations,double* residual) {
+    const int dims=3*n, nmol=n/Sites, blocks=(dims+threads-1)/threads;
+    Workspace& ws=w.pcg;
+    ws.reserve(dims,3*Sites);
+    prepare<Sites><<<nmol,threads>>>(n,w.pairs.p,w.neighbor_count.p,w.pol.p,ws.inverse.p);
+    const int applyBlocks=(nmol+threads/32-1)/(threads/32);
+    auto products=[&] {
+        apply<Sites><<<applyBlocks,threads>>>(nmol,ws.inverse.p,w.residual.p,ws.z.p);
+        innerProducts<<<blocks,threads>>>(dims,w.residual.p,ws.z.p,ws.partial.p);
+    };
+    Scalars* s=ws.scalars.p;
+    const long long limit=static_cast<long long>(maxiter)+1; // The native solver permits steps numbered 0 through maxiter.
+    *iterations=0;
+    bool replacing=false;
+    while(true) {
+        products();
+        // On replacement the independently reduced physical residual has already failed
+        // the tolerance. Take one correction even if the other reduction rounds below it.
+        finish<true><<<1,threads>>>(blocks,ws.partial.p,s,replacing ? 0.0 : tolerance);
+        full_electrostatics::checkCuda(cudaMemcpy(w.p.p,ws.z.p,dims*sizeof(double),cudaMemcpyDeviceToDevice),
+                                       "initialize molecular PCG direction");
+        const long long remaining=limit-*iterations;
+        long long scheduled=0;
+        Progress state{};
+        while(scheduled<remaining) {
+            const int count=(batch && scheduled && remaining-scheduled>=2) ? 2 : 1;
+            for(int i=0;i<count;++i) {
+                matvec(w.p.p);
+                dot(w.p.p,w.ap.p,&s->pap);
+                update<<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
+                products();
+                finish<false><<<1,threads>>>(blocks,ws.partial.p,s,tolerance);
+                direction<<<blocks,threads>>>(dims,s,ws.z.p,w.p.p);
+            }
+            scheduled+=count;
+            full_electrostatics::checkCuda(cudaMemcpy(&state,&s->progress,sizeof(state),cudaMemcpyDeviceToHost),
+                                           "read molecular PCG convergence");
+            if(state.stopped) break;
+        }
+        *iterations+=state.iterations;
+        *residual=state.residual;
+        if(!std::isfinite(*residual) || !(*residual<tolerance)) break;
+
+        // Recurrence convergence is only a candidate. Independently compute b-Ax using
+        // the full periodic operator at the current iterate and the original RHS.
+        matvec(w.mu.p);
+        buildResidual();
+        dot(w.residual.p,w.residual.p,&s->pap);
+        full_electrostatics::checkCuda(cudaMemcpy(residual,&s->pap,sizeof(double),cudaMemcpyDeviceToHost),
+                                       "verify molecular PCG true residual");
+        if(!std::isfinite(*residual) || *residual<tolerance || *iterations>=limit ||
+           (replacing && state.iterations==0)) break;
+        // The residual gap crossed the stopping boundary. Keep x, reset r to the
+        // independently computed b-Ax, and start a new conjugate sequence with z=M^-1r.
+        ++statistics.residualReplacements;
+        replacing=true;
+    }
+    ++statistics.calls;
+    statistics.iterations+=*iterations;
+    if(*residual>statistics.largestResidual) statistics.largestResidual=*residual;
+}
+} // namespace molecular_pcg

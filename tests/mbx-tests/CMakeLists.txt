@@ -88,6 +88,13 @@ if(Python3_Interpreter_FOUND)
           add_test(NAME MBX.GPUFrameworkField COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/verify_gpu_framework_field.py" $<TARGET_FILE:raspa3>)
         endif()
+        include(CheckLibraryExists)
+        unset(RASPA_TEST_MBX_MOLECULAR_PCG CACHE)
+        check_library_exists("${MBX_GPU_PME_LIBRARY}" mbx_gpu_pme_molecular_pcg_calls "" RASPA_TEST_MBX_MOLECULAR_PCG)
+        if(RASPA_TEST_MBX_MOLECULAR_PCG)
+          add_test(NAME MBX.MolecularPCGCheckpoint COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/verify_molecular_pcg_restart.py" $<TARGET_FILE:raspa3>)
+        endif()
         add_test(NAME MBX.FullGPUKeepsNativeOutputs COMMAND mbx_full_api)
         set_tests_properties(MBX.FullGPUKeepsNativeOutputs PROPERTIES
           ENVIRONMENT "MBX_GPU_ELECTROSTATICS=1;OMP_NUM_THREADS=1")

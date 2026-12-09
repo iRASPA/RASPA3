@@ -13,6 +13,7 @@
 #include <string>
 #include "co2_reciprocal.cuh"
 #include "device_workspace.cuh"
+#include "molecular_pcg.cuh"
 
 namespace co2_full {
 constexpr int threads = 128;
@@ -29,6 +30,7 @@ struct TensorPair { double3 r; double radial, iso; int source; };
 struct Steps { double r2, next_r2, pap, ep, ext, ei; };
 
 struct Work {
+    molecular_pcg::Workspace pcg;
     Buffer<double> xyz, charge, pol, factor, host_phi, host_field, phi, field, physical, rec_field, mu, residual, p, ap, partial;
     full_electrostatics::SiteParameters parameters;
     Buffer<TensorPair> pairs;
@@ -316,18 +318,26 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         const double self=(4.0/3.0)*alpha*alpha*alpha*invsqrtpi;
         matvec(w,n,self,w.mu.p);
         init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p);
-        dot(w,dims,w.residual.p,w.residual.p,&s->r2);
-        check(cudaMemcpy(residual,&s->r2,sizeof(double),cudaMemcpyDeviceToHost),"initial SCF residual");
-        while(*residual>=tolerance && *iterations<=maxiter) {
-            matvec(w,n,self,w.p.p);
-            dot(w,dims,w.p.p,w.ap.p,&s->pap);
-            update_solution<<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
-            dot(w,dims,w.residual.p,w.residual.p,&s->next_r2);
-            check(cudaMemcpy(residual,&s->next_r2,sizeof(double),cudaMemcpyDeviceToHost),"SCF convergence readback");
-            ++*iterations;
-            if (*residual<tolerance) break;
-            update_direction<<<blocks,threads>>>(dims,s,w.residual.p,w.p.p);
-            check(cudaMemcpy(&s->r2,&s->next_r2,sizeof(double),cudaMemcpyDeviceToDevice),"SCF residual update");
+        if (mbx_gpu::molecularPCG) {
+            molecular_pcg::solve<3>(w,n,tolerance,maxiter,
+                [&](const double* v) { matvec(w,n,self,v); },
+                [&](const double* a,const double* b,double* result) { dot(w,dims,a,b,result); },
+                [&] { init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p); },
+                false,iterations,residual);
+        } else {
+            dot(w,dims,w.residual.p,w.residual.p,&s->r2);
+            check(cudaMemcpy(residual,&s->r2,sizeof(double),cudaMemcpyDeviceToHost),"initial SCF residual");
+            while(*residual>=tolerance && *iterations<=maxiter) {
+                matvec(w,n,self,w.p.p);
+                dot(w,dims,w.p.p,w.ap.p,&s->pap);
+                update_solution<<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
+                dot(w,dims,w.residual.p,w.residual.p,&s->next_r2);
+                check(cudaMemcpy(residual,&s->next_r2,sizeof(double),cudaMemcpyDeviceToHost),"SCF convergence readback");
+                ++*iterations;
+                if (*residual<tolerance) break;
+                update_direction<<<blocks,threads>>>(dims,s,w.residual.p,w.p.p);
+                check(cudaMemcpy(&s->r2,&s->next_r2,sizeof(double),cudaMemcpyDeviceToDevice),"SCF residual update");
+            }
         }
         if(!std::isfinite(*residual) || !(*residual<tolerance))
             throw std::runtime_error("full-CO2 GPU SCF failed to converge");
@@ -342,5 +352,6 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     *eperm=result[0]; *eperm_ext=result[1]; *eind=result[2];
     if(!std::isfinite(*eperm) || !std::isfinite(*eperm_ext) || !std::isfinite(*eind))
         throw std::runtime_error("nonfinite MBX CUDA CO2 energy");
+    if (exact && mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
     mbx_gpu::add_completed_call();
 }

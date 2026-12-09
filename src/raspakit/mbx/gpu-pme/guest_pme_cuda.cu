@@ -5,6 +5,7 @@
 #define MBX_GPU_PME_COMPANION
 #include "guest_pme_cuda.h"
 #include "co2_spline_reuse.h"
+#include "molecular_pcg.h"
 
 #include <cuda_runtime.h>
 #include <cufft.h>
@@ -528,6 +529,16 @@ extern "C" int mbx_gpu_pme_set_enabled(int value) noexcept {
     const bool previous = mbx_gpu::enabled;
     mbx_gpu::enabled = value != 0;
     return previous;
+}
+
+extern "C" int mbx_gpu_pme_set_molecular_pcg(int enabled) noexcept {
+    const bool saved = mbx_gpu::molecularPCG;
+    mbx_gpu::molecularPCG = enabled != 0;
+    return saved;
+}
+
+extern "C" unsigned long long mbx_gpu_pme_molecular_pcg_calls() noexcept {
+    return mbx_gpu::completedMolecularPCGCalls;
 }
 
 extern "C" int mbx_gpu_pme_set_co2_spline_reuse(int requested) noexcept {

@@ -4967,6 +4967,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
       System& current = systems[systemId];
       auto& execution = current.mbxMCAcceleration;
+      if (const auto device = cacheOption("MBXUseGPUPME")) execution.requested.emplace("MBXUseGPUPME", *device);
       const bool ordinaryMC = useMBXCalculator && simulationType == SimulationType::MonteCarlo;
       const bool rigidGuest = ordinaryMC && current.components.size() == 1 && current.components.front().rigid;
       const bool bulkWater = rigidGuest && !current.framework && current.components.front().name == "h2o";
@@ -4977,7 +4978,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         if (const auto selected = cacheOption(key))
         {
           execution.requested.emplace(key, *selected);
-          if (*selected && (!useMBXCalculator || (needsGPU && !useGPUPME)))
+          // A binary continuation can inherit the CUDA device of its saved PCG state.
+          const bool inheritPCGDevice = restartFromBinary && std::string_view(key) == "MBXGPUInductionMolecularPCG" &&
+                                        !value.contains("MBXUseGPUPME");
+          if (*selected && (!useMBXCalculator || (needsGPU && !useGPUPME && !inheritPCGDevice)))
             throw std::invalid_argument(std::format("{} requires {}", key, needsGPU ? "MBXUseGPUPME" : "UseMBX"));
           return *selected;
         }
@@ -4990,6 +4994,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           executionOption("MBXParallelCO2CBMC", "RASPA_MBX_CBMC_TRIAL_BATCH", frameworkCO2, false);
       execution.localWaterClusters =
           executionOption("MBXLocalWaterClusters", "MBX_LOCAL_WATER_CLUSTERS", bulkWater, false);
+      execution.gpuInductionMolecularPCG = executionOption("MBXGPUInductionMolecularPCG", nullptr, false, true);
+      if (execution.gpuInductionMolecularPCG && (!(frameworkCO2 || bulkWater) || !mutualInduction.value_or(true)))
+        throw std::invalid_argument(
+            "MBXGPUInductionMolecularPCG requires mutual induction in bulk water or framework CO2 MC");
       execution.gpuCO2SplineReuse = executionOption("MBXGPUCO2SplineReuse", "MBX_GPU_CO2_SPLINE_REUSE", false, true);
       systems[systemId].initialVelocities = std::move(restart_velocities);
       systems[systemId].mbxBlockGuestEwald = blockGuestEwald;
@@ -8075,6 +8083,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUCBMCTrialEnergies",
     "MBXParallelCO2CBMC",
     "MBXLocalWaterClusters",
+    "MBXGPUInductionMolecularPCG",
     "MBXGPUCO2SplineReuse",
     "MBXBlockDuringEquilibration",
     "MBXDelayedAcceptance",
