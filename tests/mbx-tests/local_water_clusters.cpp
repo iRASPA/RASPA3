@@ -26,6 +26,45 @@ void check(bool value, const char* message)
   if (!value) throw std::runtime_error(message);
 }
 
+void checkIncidentList()
+{
+  const XYZ box{25., 0, 0, 0, 25., 0, 0, 0, 25.};
+  XYZ xyz;
+  // Across the x boundary these form a triangle and an open wedge. A second
+  // changed water exercises union and deduplication of incident triples.
+  for (const auto& p : std::array<std::array<double, 3>, 6>{
+           {{11.7, 0, 0}, {-10.1, 0.2, 0}, {-6.2, -0.1, 0}, {10.1, 2.1, 0}, {-9.5, 2.4, 1.}, {1.7, 0.4, 2.}}})
+    appendWater(xyz, p[0], p[1], p[2]);
+  const auto n = xyz.size() / 9;
+  std::vector<std::size_t> centers(n), first(n), local(n, 1);
+  std::vector<int> tags(3 * n);
+  std::iota(centers.begin(), centers.end(), 0);
+  std::iota(tags.begin(), tags.end(), 1);
+  for (std::size_t i = 0; i < n; ++i) first[i] = 3 * i;
+  std::vector<bool> changed(n);
+  changed[0] = changed[2] = true;
+  std::vector<std::size_t> native, incident;
+  systools::AddClusters(3, 5., centers, n, true, box, InvertUnitCell(box), xyz, first, local, tags, native, false);
+  auto keys = [&](const std::vector<std::size_t>& list)
+  {
+    std::vector<std::array<std::size_t, 3>> out;
+    for (std::size_t i = 0; i < list.size(); i += 3)
+      if (changed[list[i]] || changed[list[i + 1]] || changed[list[i + 2]])
+        out.push_back({list[i], std::min(list[i + 1], list[i + 2]), std::max(list[i + 1], list[i + 2])});
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  check(raspa_water_clusters::incidentTrimerList(xyz, box, 5., centers, changed, incident),
+        "incident list unavailable");
+  check(!incident.empty() && keys(native) == keys(incident), "incident center or trimer membership differs");
+  xyz[9] = xyz[0] + 5.;
+  xyz[10] = xyz[1];
+  xyz[11] = xyz[2];
+  incident.clear();
+  check(!raspa_water_clusters::incidentTrimerList(xyz, box, 5., centers, changed, incident) && incident.empty(),
+        "cutoff tie must use the native list");
+}
+
 void run(XYZ base, const std::vector<double>& box, bool large, bool gpuRebuilds, bool trimerCache, bool gpuTrimers)
 {
   std::array<bblock::System, 2> systems;
@@ -180,6 +219,7 @@ extern "C" void mbx_gpu_pme_require_device();
 
 int main(int argc, char** argv)
 {
+  checkIncidentList();
   const bool gpuRebuilds = argc > 1 && std::string(argv[1]) == "--gpu-rebuilds";
   const bool gpuTrimers = argc > 1 && std::string(argv[1]) == "--gpu-water-trimers";
 #if defined(RASPA_TEST_WATER_TRIMER_CUDA)

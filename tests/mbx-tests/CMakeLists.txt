@@ -129,6 +129,8 @@ if(Python3_Interpreter_FOUND)
         if(RASPA_TEST_MBX_WATER_TRIMER AND RASPA_TEST_MBX_MOLECULAR_PCG)
           add_test(NAME MBX.Tier1CheckpointOptions COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/verify_tier1_restart.py" $<TARGET_FILE:raspa3>)
+          add_test(NAME MBX.Tier15CheckpointOptions COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/verify_tier15_restart.py" $<TARGET_FILE:raspa3>)
         endif()
         if(RASPA_TEST_MBX_MOLECULAR_PCG)
           add_test(NAME MBX.MolecularPCGCheckpoint COMMAND "${Python3_EXECUTABLE}" -B

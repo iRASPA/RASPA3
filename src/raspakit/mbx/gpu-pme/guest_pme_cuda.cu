@@ -555,6 +555,11 @@ extern "C" int mbx_gpu_pme_set_pcg_graph(int enabled) noexcept {
     pcg_graph::graphOverride=enabled;
     return previous;
 }
+extern "C" int mbx_gpu_pme_set_pcg_graph_reuse(int enabled) noexcept {
+    const int previous=pcg_graph::reuseOverride;
+    pcg_graph::reuseOverride=enabled;
+    return previous;
+}
 extern "C" int mbx_gpu_pme_set_pcg_poll_interval(int interval) noexcept {
     const int previous=pcg_graph::pollOverride;
     pcg_graph::pollOverride=interval;

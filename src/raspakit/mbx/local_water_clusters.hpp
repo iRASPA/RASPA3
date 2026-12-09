@@ -3,6 +3,7 @@
 #pragma once
 
 #include "bblock/system.h"
+#include "water_incident_trimers.hpp"
 #include "potential/3b/x3b-v2x.h"
 #include <memory>
 #include <algorithm>
@@ -36,6 +37,11 @@ inline constexpr auto raspa_water_trimer_create = static_cast<void*(*)()>(nullpt
 inline constexpr auto raspa_water_trimer_destroy = static_cast<void(*)(void*)>(nullptr);
 inline constexpr auto raspa_gpu_water_trimer_state = static_cast<int(*)(void*, int, const double*, const double*,
     const double*, int, int, int, int, int, int, const int*, double*)>(nullptr);
+#endif
+#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
+extern "C" int raspa_gpu_water_trimer_set_parallel(void*, int) __attribute__((weak));
+#else
+inline constexpr auto raspa_gpu_water_trimer_set_parallel=static_cast<int(*)(void*,int)>(nullptr);
 #endif
 inline bool gpuWaterTrimerAvailable() {
     return raspa_water_trimer_create && raspa_water_trimer_destroy && raspa_gpu_water_trimer_state;
@@ -291,6 +297,18 @@ class TrimerCache {
         std::size_t termCount{};
     };
 
+    struct GpuKeyScratch {
+        Row terms;
+        std::vector<int> packed, centers, offsets, ids;
+        void clear() {
+            terms.clear();
+            packed.clear();
+            centers.clear();
+            offsets.clear();
+            ids.clear();
+        }
+    };
+
     std::vector<State> states_;
     std::vector<double> box_;
     double cutoff_{};
@@ -336,9 +354,10 @@ class TrimerCache {
         return terms;
     }
 
-    static Row gpuKeys(const std::vector<std::size_t>& clusters, const std::vector<bool>& changed,
-                       std::size_t first, std::vector<int>& packed) {
-        Row terms;
+    static void gpuKeys(const std::vector<std::size_t>& clusters, const std::vector<bool>& changed,
+                        std::size_t first, std::vector<int>& packed, Row& terms) {
+        terms.reserve(clusters.size()/3);
+        packed.reserve(clusters.size());
         for (std::size_t i=0; i<clusters.size(); i+=3) {
             Term term{{clusters[i], std::min(clusters[i+1],clusters[i+2]), std::max(clusters[i+1],clusters[i+2])}, 0};
             if (!changed.empty() && !term.touches(changed)) continue;
@@ -349,7 +368,6 @@ class TrimerCache {
             for (const auto id:term.key) packed.push_back(static_cast<int>(id));
         }
         std::sort(terms.begin(),terms.end());
-        return terms;
     }
 
     static void replaceRow(State& next, std::size_t center, Row row) {
@@ -365,7 +383,8 @@ public:
     // unchangedTermsRetained includes all untouched entries, including shared complete rows.
     std::size_t oldTermsReused{}, newTermsEvaluated{}, fullRebuildTerms{}, unchangedTermsRetained{};
 
-    double evaluate(bblock::System& system, std::size_t& updates, std::size_t& rebuilds, bool gpuWaterTrimers=false) {
+    double evaluate(bblock::System& system, std::size_t& updates, std::size_t& rebuilds, bool gpuWaterTrimers=false,
+                    bool incidentList=false, bool parallelPIP=false) {
         if (gpuWaterTrimers && !gpuWaterTrimerAvailable())
             throw std::runtime_error("MBXGPUWaterTrimers requires the CUDA water trimer companion");
         const auto box = system.GetBox(), inverse = InvertUnitCell(box);
@@ -387,6 +406,10 @@ public:
                 gpu_=std::shared_ptr<void>(raspa_water_trimer_create(),raspa_water_trimer_destroy);
                 if (!gpu_) throw std::bad_alloc();
             }
+            if (parallelPIP && !raspa_gpu_water_trimer_set_parallel)
+                throw std::runtime_error("MBXGPUWaterTrimerParallelPIP requires an updated CUDA companion");
+            if (raspa_gpu_water_trimer_set_parallel && raspa_gpu_water_trimer_set_parallel(gpu_.get(),parallelPIP))
+                throw std::runtime_error("CUDA water trimer kernel configuration failed");
             if (arenaLimit_ && nextTerm_>=arenaLimit_) {
                 states_.clear(); nextTerm_=0;
             }
@@ -434,7 +457,7 @@ public:
             std::rotate(states_.begin(), source, source+1);
             const auto& parent = states_.front();
             next.byCenter = parent.byCenter;
-            next.centerEnergy = parent.centerEnergy;
+            if (!gpuWaterTrimers) next.centerEnergy = parent.centerEnergy;
             next.depth = parent.depth + 1;
             changed.resize(n, false);
             for (const auto id : moved) changed[id] = true;
@@ -464,19 +487,30 @@ public:
                     centers.push_back(i);
                 }
             }
-            std::vector<int> tags(3*n);
-            std::iota(tags.begin(), tags.end(), 1);
-            systools::AddClusters(3, cutoff, centers, n, true, box, inverse, xyz, first,
-                                  std::vector<std::size_t>(n,1), tags, clusters, false);
+            if (!incidentList || !incidentTrimerList(xyz,box,cutoff,centers,changed,clusters)) {
+                std::vector<int> tags(3*n);
+                std::iota(tags.begin(), tags.end(), 1);
+                systools::AddClusters(3, cutoff, centers, n, true, box, inverse, xyz, first,
+                                      std::vector<std::size_t>(n,1), tags, clusters, false);
+            }
             ++updates;
         } else {
             clusters = system.GetPairList(3, cutoff, 0, n, false);
             next.byCenter.resize(n);
-            next.centerEnergy.resize(n);
+            if (!gpuWaterTrimers) next.centerEnergy.resize(n);
             ++rebuilds;
         }
 
-        std::vector<int> packed, gpuCenters, rowOffsets, termIDs;
+        // These are staging arrays only. The immutable state rows and their slot
+        // ownership outlive the call and never point into this scratch storage.
+        thread_local GpuKeyScratch reusable;
+        GpuKeyScratch transient;
+        GpuKeyScratch& scratch = gpuWaterTrimers && incidentList ? reusable : transient;
+        scratch.clear();
+        auto& packed = scratch.packed;
+        auto& gpuCenters = scratch.centers;
+        auto& rowOffsets = scratch.offsets;
+        auto& termIDs = scratch.ids;
         int parentSlot=-1;
         if (gpuWaterTrimers) {
             if (local) parentSlot=states_.front().gpuSlot;
@@ -486,7 +520,9 @@ public:
             if (next.gpuSlot==4) throw std::logic_error("water trimer candidate slots exhausted");
             rowOffsets.push_back(0);
         }
-        const Row newTerms = gpuWaterTrimers ? gpuKeys(clusters,changed,nextTerm_,packed) : values(xyz,clusters,box,inverse,changed);
+        Row& newTerms = scratch.terms;
+        if (gpuWaterTrimers) gpuKeys(clusters,changed,nextTerm_,packed,newTerms);
+        else newTerms=values(xyz,clusters,box,inverse,changed);
         if (local) newTermsEvaluated += newTerms.size();
         else fullRebuildTerms += newTerms.size();
         next.xyz = std::move(xyz);
@@ -499,17 +535,34 @@ public:
             auto endNew = firstNew;
             while (endNew != newTerms.end() && endNew->key[0] == i) ++endNew;
             Row row;
-            if (local) {
+            if (gpuWaterTrimers && incidentList && local) {
                 const auto& old = *next.byCenter[i];
-                row.reserve(old.size() + static_cast<std::size_t>(endNew-firstNew));
-                for (const auto& term : old) {
-                    if (term.touches(changed)) ++oldTermsReused;
-                    else row.push_back(term);
+                if (firstNew==endNew && std::none_of(old.begin(),old.end(),
+                    [&](const Term& term){return term.touches(changed);})) continue;
+                row.reserve(old.size()+static_cast<std::size_t>(endNew-firstNew));
+                auto candidate=firstNew;
+                for (const auto& entry:old) {
+                    if (entry.touches(changed)) {
+                        ++oldTermsReused;
+                        continue;
+                    }
+                    while (candidate!=endNew && *candidate<entry) row.push_back(*candidate++);
+                    row.push_back(entry);
                 }
+                row.insert(row.end(),candidate,endNew);
+            } else {
+                if (local) {
+                    const auto& old = *next.byCenter[i];
+                    row.reserve(old.size()+static_cast<std::size_t>(endNew-firstNew));
+                    for (const auto& term : old) {
+                        if (term.touches(changed)) ++oldTermsReused;
+                        else row.push_back(term);
+                    }
+                }
+                const auto keep = row.size();
+                row.insert(row.end(),firstNew,endNew);
+                std::inplace_merge(row.begin(),row.begin()+keep,row.end());
             }
-            const auto keep = row.size();
-            row.insert(row.end(), firstNew, endNew);
-            std::inplace_merge(row.begin(),row.begin()+keep,row.end());
             if (gpuWaterTrimers) {
                 gpuCenters.push_back(static_cast<int>(i));
                 if (row.size()>static_cast<std::size_t>(std::numeric_limits<int>::max())-termIDs.size())

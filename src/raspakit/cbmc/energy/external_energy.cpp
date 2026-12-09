@@ -688,11 +688,51 @@ bool CBMC::rigidCO2TrialEnergyBatchEnabled(const ForceField &forceField, const C
 #include "gpu_trial_pairs.inc"
 #endif
 
+std::optional<RunningEnergy> CBMC::gpuFrameworkDifference(const GrowContext &context, const Component &component,
+                                                          std::span<const Atom> oldSites,
+                                                          std::span<const Atom> newSites) noexcept
+{
+#ifdef RASPA_MBX_GPU_CBMC
+  if (context.frameworkAtoms.empty() || component.name != "co2" || !component.rigid || !context.moleculeAtoms.empty() ||
+      oldSites.size() != 3 || newSites.size() != 3)
+    return {};
+  const std::array<std::span<const Atom>, 2> sites{oldSites, newSites};
+  GPUTrialEnergies result(2);
+  if (!gpuTrialPairs(context, component, sites, result, nullptr) || !result[0] || !result[1]) return {};
+  RunningEnergy diff{};
+  diff.frameworkMoleculeVDW = result[1]->frameworkMoleculeVDW - result[0]->frameworkMoleculeVDW;
+  diff.frameworkMoleculeCharge = result[1]->frameworkMoleculeCharge - result[0]->frameworkMoleculeCharge;
+  return diff;
+#else
+  return {};
+#endif
+}
+
 std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(const GrowContext &context,
                                                                       const Component &component,
                                                                       std::span<const std::span<const Atom>> sets,
                                                                       bool firstBeads, bool *oldGuestOverlap) noexcept
 {
+  return scoreRigidCO2TrialBatch(context, component, sets, firstBeads, oldGuestOverlap, false);
+}
+
+std::vector<std::optional<RunningEnergy>> CBMC::scoreRigidCO2TrialBatch(const GrowContext &inputContext,
+                                                                        const Component &component,
+                                                                        std::span<const std::span<const Atom>> sets,
+                                                                        bool firstBeads, bool *oldGuestOverlap,
+                                                                        bool deferredGather) noexcept
+{
+  GrowContext context = inputContext;
+  thread_local Interactions::Neighbourhood neighbours, hostNeighbours;
+  const auto gather = [&]
+  {
+    if (!deferredGather) return;
+    CBMC::gatherNeighbourhood(inputContext, neighbours, sets);
+    context.neighbourhood = &neighbours;
+    if (CBMC::gatherFrameworkNeighbourhood(inputContext, hostNeighbours, sets))
+      context.frameworkNeighbourhood = &hostNeighbours;
+    deferredGather = false;
+  };
   std::vector<std::optional<RunningEnergy>> energies(sets.size());
   if (sets.empty()) return energies;
 #ifdef RASPA_MBX_GPU_CBMC
@@ -704,7 +744,10 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(const Grow
       ++counts.batches;
       counts.trials += sets.size();
       if (cbmcFlag("RASPA_MBX_VERIFY_GPU_CBMC"))
+      {
+        gather();
         verifyGPUTrialPairs(context, component, sets, energies, oldGuestOverlap, counts);
+      }
       return energies;
     }
     ++counts.fallbacks;
@@ -715,6 +758,7 @@ std::vector<std::optional<RunningEnergy>> CBMC::rigidCO2TrialEnergies(const Grow
     }
   }
 #endif
+  gather();
   struct Work
   {
     const GrowContext &context;

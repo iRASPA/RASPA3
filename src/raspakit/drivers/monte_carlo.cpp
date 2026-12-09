@@ -559,6 +559,18 @@ void MonteCarlo::performCycle()
     mbxBlockClock.retainedInduction.reset();
     mbxBlockClock.retainedGap.reset();
   }
+  struct MBXWindowGuard
+  {
+    const System* owner{};
+    ~MBXWindowGuard()
+    {
+      if (owner) owner->endMBXTrialWindow();
+    }
+  } trialWindow;
+  if (production && systems.size() == 1 && systems.front().mbxMCAcceleration.localMonomerEnergy &&
+      selectedInBlocks == 0 && !mbxBlockClock.candidate && configuredGrandBlockLength(systems.front()) == 0 &&
+      systems.front().beginMBXTrialWindow())
+    trialWindow.owner = &systems.front();
   for (std::size_t j = selectedInBlocks; j != numberOfStepsPerCycle; j++)
   {
     // move to 'slide' when implemented in llvm

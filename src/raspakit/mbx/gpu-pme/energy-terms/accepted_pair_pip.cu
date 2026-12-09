@@ -1,3 +1,4 @@
+#include "term_result_batch.cuh"
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -51,9 +52,8 @@ __global__ void copySurvivors(int n, int prev, int removed, int added, const dou
   const int oldA = oldId(k / n, removed, added), oldB = oldId(k % n, removed, added);
   to[k] = (oldA < 0 || oldB < 0) ? 0.0 : from[size_t(oldA) * prev + oldB];
 }
-__device__ double dimerValue(int i, int j, int species, const double* xyz, const double* cell, const double* inv)
+__device__ double dimerAt(const double* a, const double* b, int species, const double* cell, const double* inv)
 {
-  const double *a = xyz + size_t(i) * 9, *b = xyz + size_t(j) * 9;
   double second[9], shift[3], frac[3];
   for (int c = 0; c < 3; c++)
   {
@@ -69,6 +69,10 @@ __device__ double dimerValue(int i, int j, int species, const double* xyz, const
       second[3 * site + c] = cell[c] * frac[0] + cell[c + 3] * frac[1] + cell[c + 6] * frac[2];
   }
   return species ? device_water::dimer(a, second) : device_co2::dimer(a, second);
+}
+__device__ double dimerValue(int i, int j, int species, const double* xyz, const double* cell, const double* inv)
+{
+  return dimerAt(xyz+size_t(i)*9, xyz+size_t(j)*9, species, cell, inv);
 }
 __global__ void rawEnergies(int n, int species, int npairs, const int* keys, const double* xyz, const double* cell,
                             const double* inv, double* energies)
@@ -122,10 +126,10 @@ __global__ void result(int n, const double* row, double* out)
 }
 // The first atom (oxygen or carbon) anchors the MBX cluster search. The caller
 // checks the single-image condition using the three reciprocal plane spacings.
-__device__ bool inRange(int i, int j, const double* xyz, const double* cell, const double* inv, double r2, int* count)
+__device__ bool inRangeAt(const double* a, const double* b, const double* cell, const double* inv, double r2, int* count)
 {
   double d[3], image[3];
-  for (int c = 0; c < 3; ++c) d[c] = xyz[9 * j + c] - xyz[9 * i + c];
+  for (int c = 0; c < 3; ++c) d[c] = b[c] - a[c];
   for (int c = 0; c < 3; ++c) image[c] = floor(inv[c] * d[0] + inv[c + 3] * d[1] + inv[c + 6] * d[2] + 0.5);
   for (int c = 0; c < 3; ++c) d[c] -= cell[c] * image[0] + cell[c + 3] * image[1] + cell[c + 6] * image[2];
   double r = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -135,6 +139,10 @@ __device__ bool inRange(int i, int j, const double* xyz, const double* cell, con
   return r < r2;
 }
 
+__device__ bool inRange(int i, int j, const double* xyz, const double* cell, const double* inv, double r2, int* count)
+{
+  return inRangeAt(xyz+9*i,xyz+9*j,cell,inv,r2,count);
+}
 __global__ void assignGeometryIds(int n, int removed, int added, int fresh, const int* old, int* dest)
 {
   const int i = blockDim.x * blockIdx.x + threadIdx.x;
@@ -270,6 +278,83 @@ __global__ void initialRows(int n, int stride, const double* ledger, double* row
   }
 }
 
+// Prepare all changed-pair PIPs in contiguous warps. The N*N ledger copy and
+// reduction run separately so unchanged entries do not pay the PIP register cost.
+__global__ void patchIncidentPairs(int n, int removed, int added, int species, double cutoff2,
+    const double* oldXyz, const double* moved, const double* box, const double* inverse,
+    double* xyz, double* patch, int* flags, unsigned int* finished, int* members)
+{
+  const int j=blockIdx.x*blockDim.x + threadIdx.x;
+  __shared__ int cutoffStatus[2];
+  if (threadIdx.x < 2) cutoffStatus[threadIdx.x]=0;
+  if (j==0) *finished=0;
+  __syncthreads();
+  bool included=false;
+  if (j<n)
+  {
+    const int prev=oldId(j,removed,added);
+    const double* site=prev<0 ? moved : oldXyz+9*size_t(prev);
+    for (int k=0;k<9;++k) xyz[9*size_t(j)+k]=site[k];
+    double value=0.0;
+    if (added>=0 && j!=added)
+    {
+      // Match the canonical order of the pair-table indices.
+      const double* a=j<added ? site : moved;
+      const double* b=j<added ? moved : site;
+      included=inRangeAt(a,b,box,inverse,cutoff2,cutoffStatus);
+      if (included) value=dimerAt(a,b,species,box,inverse);
+    }
+    patch[j]=value;
+    if (members) members[j]=int(included);
+  }
+  __syncthreads();
+  if (j<n) flags[j]=int(included) | (cutoffStatus[1] ? 2 : 0);
+}
+
+__global__ void commitDimerRows(int n, int previous, int removed, int added,
+    const double* oldLedger, const double* patch, const int* flags, double* ledger,
+    volatile double* rows, double* result, unsigned int* finished)
+{
+  const int i=blockIdx.x,lane=threadIdx.x,pi=oldId(i,removed,added);
+  __shared__ double values[128],mags[128];
+  __shared__ bool last;
+  double sum=0.0,mag=0.0;
+  for (int j=lane;j<n;j+=128)
+  {
+    double value=0.0;
+    if (i<j)
+    {
+      const int pj=oldId(j,removed,added);
+      value=pi<0 ? patch[j] : pj<0 ? patch[i] : oldLedger[size_t(pi)*previous+pj];
+    }
+    ledger[size_t(i)*n+j]=value;
+    sum+=value;
+    mag+=fabs(value);
+  }
+  values[lane]=sum;
+  mags[lane]=mag;
+  __syncthreads();
+  for (int d=64;d;d/=2)
+  {
+    if (lane<d) { values[lane]+=values[lane+d]; mags[lane]+=mags[lane+d]; }
+    __syncthreads();
+  }
+  if (lane==0)
+  {
+    rows[i]=values[0]; rows[n+i]=mags[0];
+    // Make both partials visible before this block signals completion.
+    __threadfence();
+    last=atomicInc(finished,n-1)==unsigned(n-1);
+  }
+  __syncthreads();
+  if (last && lane<4)
+  {
+    double value=0.0;
+    for (int j=0;j<n;++j)
+      value+=lane<2 ? rows[size_t(lane)*n+j] : double((flags[j]>>(lane-2))&1);
+    result[lane]=value;
+  }
+}
 }  // namespace pp
 extern "C" void* raspa_pair_pip_create() { return new (std::nothrow) pp::Workspace; }
 extern "C" void raspa_pair_pip_destroy(void* p) { delete static_cast<pp::Workspace*>(p); }
@@ -311,7 +396,7 @@ extern "C" int raspa_pair_pip_evaluate(void* opaque, int water, int slot, int ba
   pp::rowSums<<<n, 128>>>(n, target.energy.p, w.row.p);
   pp::result<<<1, 1>>>(n, w.row.p, w.result.p);
   pp::checkCuda(cudaGetLastError(), "launch PIP pair ledger");
-  pp::checkCuda(cudaMemcpy(values, w.result.p, 2 * sizeof(double), cudaMemcpyDeviceToHost),
+  pp::checkCuda(raspa_term_returns::read(raspa_term_returns::Pair,values,w.result.p,2),
                 "read PIP energy and rounding bound");
   return 0;
 }
@@ -334,6 +419,30 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     w.geometry = true;
   }
   const bool local = base >= 0;
+  if (deviceList == 3 && local && !incremental && n > 0)
+  {
+    target.energy.reserve(size_t(n)*n);
+    w.row.reserve(size_t(4)*n);
+    w.result.reserve(4);
+    if (added >= 0) w.moved.upload(xyz,9);
+    if (members) w.members.reserve(n);
+    w.keys.reserve(n);
+    w.count.reserve(1);
+    auto* finished=reinterpret_cast<unsigned int*>(w.count.p);
+    double* patch=w.row.p+2*size_t(n);
+    pp::patchIncidentPairs<<<(n+31)/32,32>>>(n,removed,added,water,cutoff*cutoff,
+      w.slot[base].xyz.p,w.moved.p,w.box.p,w.inv.p,target.xyz.p,patch,w.keys.p,finished,
+      members ? w.members.p : nullptr);
+    pp::commitDimerRows<<<n,128>>>(n,prev,removed,added,w.slot[base].energy.p,patch,w.keys.p,
+      target.energy.p,w.row.p,w.result.p,finished);
+    pp::checkCuda(cudaGetLastError(),"launch changed dimer rows");
+    double summary[4]{};
+    pp::checkCuda(raspa_term_returns::read(raspa_term_returns::Pair,summary,w.result.p,4),"read dimer rows");
+    values[0]=summary[0]; values[1]=summary[1]; *newPairs=static_cast<int>(summary[2]);
+    if (summary[3]!=0.0) return 2;
+    if (members) pp::checkCuda(cudaMemcpy(members,w.members.p,n*sizeof(int),cudaMemcpyDeviceToHost),"check dimer row membership");
+    return 0;
+  }
   if (!local)
     target.xyz.upload(xyz, size_t(9) * n);
   else
@@ -411,12 +520,12 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     pp::result<<<1, 1>>>(n, w.row.p, w.result.p);
   }
   pp::checkCuda(cudaGetLastError(), "evaluate local dimer route");
-  pp::checkCuda(cudaMemcpy(values, w.result.p, (incremental && local ? 4 : 2) * sizeof(double), cudaMemcpyDeviceToHost),
-                "read dimer reduction");
-  if (deviceList && local && added >= 0)
+  int counts[2]{};
+  const bool needCounts=deviceList && local && added>=0;
+  pp::checkCuda(raspa_term_returns::read(raspa_term_returns::Pair,values,w.result.p,incremental&&local ? 4 : 2,
+                                        needCounts ? counts : nullptr,needCounts ? w.count.p : nullptr),"read dimer summary");
+  if (needCounts)
   {
-    int counts[2]{};
-    pp::checkCuda(cudaMemcpy(counts, w.count.p, sizeof(counts), cudaMemcpyDeviceToHost), "read local dimer count");
     *newPairs = counts[0];
     if (counts[1]) return 2;
     if (members)

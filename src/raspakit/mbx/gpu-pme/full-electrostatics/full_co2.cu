@@ -227,15 +227,18 @@ __global__ void initial_mu(int dims,const double* pol,const double* ef,bool exac
     // sqrt(pol)*E. The reference guess is the dipole itself.
     if(i<dims) mu[i]=exact?sqrt(pol[i/3])*ef[i]:0.8*pol[i/3]*ef[i];
 }
-__global__ void scale(int dims,const double* pol,const double* v,double* physical) {
+__global__ void scale(int dims,const double* pol,const double* v,double* physical,const int* active=nullptr) {
+    if(active) dims=3*(*active);
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims) physical[i]=sqrt(pol[i/3])*v[i];
 }
 template<bool realOnly>
 __global__ void apply_field(int n, const TensorPair* pairs, const int* counts,
                             const double3* v, const double3* recip, double self,
-                            const double* pol,const double3* original,double3* out) {
+                            const double* pol,const double3* original,double3* out,const int* active=nullptr) {
     const int i=blockIdx.x, t=threadIdx.x;
+    // Row pitch follows the current packed neighbor list, including insertion and deletion trials.
+    if(active){ n=*active; if(i>=n)return; }
     double x=0,y=0,z=0;
     for(int k=t;k<counts[i];k+=blockDim.x) {
         const TensorPair cp=pairs[size_t(i)*n+k];
@@ -257,7 +260,8 @@ __global__ void apply_field(int n, const TensorPair* pairs, const int* counts,
 }
 // Keep the additions and symmetric scaling in the same order as apply_field.
 __global__ void combine_field(int n,const double3* real,const double3* recip,const double3* physical,
-                              double self,const double* pol,const double3* original,double3* out) {
+                              double self,const double* pol,const double3* original,double3* out,const int* active=nullptr) {
+    if(active)n=*active;
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=n)return;
     const double x=real[i].x,y=real[i].y,z=real[i].z,sq=sqrt(pol[i]);
@@ -284,7 +288,8 @@ __global__ void update_direction(int dims,const Steps* s,const double* r,double*
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims) p[i]=r[i]+(s->next_r2/s->r2)*p[i];
 }
-__global__ void dot_partial(int n,const double* a,const double* b,double* partial) {
+__global__ void dot_partial(int n,const double* a,const double* b,double* partial,const int* active=nullptr) {
+    if(active)n=3*(*active);
     __shared__ double scratch[threads/32];
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     double val=i<n?a[i]*b[i]:0.;
@@ -299,8 +304,10 @@ __global__ void finish_dot(int n,const double* partial,double* out) {
     if(!threadIdx.x) *out=v;
 }
 void dot(Work& w,int n,const double* a,const double* b,double* out,cudaStream_t stream=nullptr) {
-    int blocks=(n+threads-1)/threads;
-    dot_partial<<<blocks,threads,0,stream>>>(n,a,b,w.partial.p);
+    const int* active=stream ? w.pcg.graphCount : nullptr;
+    const int extent=active ? 3*w.pcg.graphSites : n;
+    int blocks=(extent+threads-1)/threads;
+    dot_partial<<<blocks,threads,0,stream>>>(extent,a,b,w.partial.p,active);
     finish_dot<<<1,threads,0,stream>>>(blocks,w.partial.p,out);
 }
 __global__ void finish_energy(Steps* s,double coulomb) {
@@ -309,23 +316,25 @@ __global__ void finish_energy(Steps* s,double coulomb) {
     s->ei*=-0.5*coulomb;
 }
 void matvec(Work& w,int n,double self,const double* v,cudaStream_t mainStream=nullptr) {
-    scale<<<(3*n+threads-1)/threads,threads,0,mainStream>>>(3*n,w.pol.p,v,w.physical.p);
+    const int* active=mainStream ? w.pcg.graphCount : nullptr;
+    const int extent=active ? w.pcg.graphSites : n;
+    scale<<<(3*extent+threads-1)/threads,threads,0,mainStream>>>(3*extent,w.pol.p,v,w.physical.p,active);
     const bool split=mbx_gpu::inductionStreamOverlap;
     auto& streams=w.inductionStreams;
     if(!mainStream) streams.prepare(n,split);
     streams.apply(split,
-        [&]{w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p,mainStream);},
+        [&]{w.reciprocal.apply(nullptr,w.physical.p,nullptr,w.rec_field.p,mainStream,extent,active);},
         [&](cudaStream_t stream){
-            apply_field<true><<<n,threads,0,stream>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
-                                       nullptr,0.,nullptr,nullptr,streams.parts.p);
+            apply_field<true><<<extent,threads,0,stream>>>(extent,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
+                                       nullptr,0.,nullptr,nullptr,streams.parts.p,active);
         },
         [&]{
-            combine_field<<<(n+threads-1)/threads,threads,0,mainStream>>>(n,streams.parts.p,(double3*)w.rec_field.p,
-                       (double3*)w.physical.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
+            combine_field<<<(extent+threads-1)/threads,threads,0,mainStream>>>(extent,streams.parts.p,(double3*)w.rec_field.p,
+                       (double3*)w.physical.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,active);
         },
         [&]{
-            apply_field<false><<<n,threads,0,mainStream>>>(n,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
-                                     (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p);
+            apply_field<false><<<extent,threads,0,mainStream>>>(extent,w.pairs.p,w.neighbor_count.p,(double3*)w.physical.p,
+                                     (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,active);
         },mainStream);
 }
 }  // namespace co2_full
@@ -361,7 +370,30 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     }
     const int n=3*nmol, dims=3*n, blocks=(dims+threads-1)/threads;
     Work& w = full_electrostatics::workspace<Work>();
-    w.reserve(n,exact!=0);
+    int capacity=n;
+    w.pcg.graphCount=nullptr;
+    if(exact && mbx_gpu::molecularPCG && pcg_graph::requested() && pcg_graph::reuseRequested() &&
+       !w.inductionStreams.detailedProfiling() && n<=(INT_MAX-threads)/3-96) {
+        // All molecule populations in the bucket use one graph. Inactive sites never take part in a sum.
+        constexpr int bucket=3*32;
+        const int padded=((n+bucket-1)/bucket)*bucket;
+        if(w.pairs.tryReservePairs(padded)){
+            capacity=padded;
+            w.pcg.graphSites=padded;
+            if(w.pcg.uploadedSites!=n){
+                w.pcg.activeCount.upload(&n,1);
+                w.pcg.uploadedSites=n;
+            }
+            w.pcg.graphCount=w.pcg.activeCount.p;
+            w.pcg.reserve(3*padded,9);
+            w.inductionStreams.prepare(padded,mbx_gpu::inductionStreamOverlap);
+            if(w.pol.capacity<static_cast<size_t>(padded)){
+                w.pol.reserve(padded);
+                w.parameters.polarizabilities.valid=false;
+            }
+        }
+    }
+    w.reserve(capacity,exact!=0);
     w.xyz.upload(xyz,dims);
     w.parameters.update(w.charge,w.pol,w.factor,q,pol,polfac,n);
     const double *device_phi = nullptr, *device_field = nullptr;
@@ -372,7 +404,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         w.host_phi.upload(host_phi,n); w.host_field.upload(host_field,dims);
         device_phi=w.host_phi.p; device_field=w.host_field.p;
     }
-    w.reciprocal.prepare(n,w.xyz.p,box,mesh,order,alpha,influence,mbx_gpu::co2SplineReuseEnabled());
+    w.reciprocal.prepare(n,w.xyz.p,box,mesh,order,alpha,influence,mbx_gpu::co2SplineReuseEnabled(),w.pcg.graphCount ? capacity : 0);
     w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
     real_permanent<<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
         cell,device_phi,reinterpret_cast<const double3*>(device_field),cutoff*cutoff,alpha,acc,gamma34,

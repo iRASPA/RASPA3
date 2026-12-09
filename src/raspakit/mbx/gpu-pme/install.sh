@@ -24,7 +24,7 @@ python3 "$tools_dir/water-dimer/prepare.py" "$source_dir" "$objects/mbpol_dimer_
 python3 "$tools_dir/energy-terms/prepare_co2_dimer.py" "$source_dir" "$objects/co2_dimer_generated.cuh"
 python3 "$tools_dir/energy-terms/prepare_co2_trimer.py" "$source_dir" "$objects/co2_trimer_model.cuh"
 python3 "$tools_dir/energy-terms/prepare_water_trimer.py" "$source_dir" "$objects/water_trimer_model.cuh"
-for unit in accepted_pair_pip local_real_dispersion reciprocal_dispersion co2_trimer water_trimer; do
+for unit in term_result_batch accepted_pair_pip local_real_dispersion reciprocal_dispersion co2_trimer water_trimer co2_trial_geometry; do
     optimization=-O3
     [[ $unit != co2_trimer && $unit != water_trimer ]] || optimization=-O2
     "$nvcc" -std=c++17 "$optimization" --fmad=false -Xcompiler=-fPIC "${arch_flags[@]}" "${host_flags[@]}" \

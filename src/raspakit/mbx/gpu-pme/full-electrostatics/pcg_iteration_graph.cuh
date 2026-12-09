@@ -4,7 +4,12 @@
 #include <algorithm>
 
 namespace pcg_graph {
-inline thread_local int graphOverride=-1, pollOverride=-1;
+inline thread_local int graphOverride=-1, pollOverride=-1, reuseOverride=-1;
+inline bool reuseRequested() {
+    if (reuseOverride>=0) return reuseOverride!=0;
+    const char* env=std::getenv("RASPA_MBX_PCG_GRAPH_REUSE");
+    return env && std::strcmp(env,"1")==0;
+}
 inline bool requested() {
     if (graphOverride>=0) return graphOverride!=0;
     const char* v=std::getenv("RASPA_MBX_PCG_GRAPH");
@@ -27,7 +32,7 @@ struct Key {
     bool split;
     double self, tolerance;
     unsigned long long reciprocalGeneration;
-    std::array<const void*,15> buffers;
+    std::array<const void*,16> buffers;
     bool operator==(const Key& other) const {
         return n==other.n && split==other.split && self==other.self && tolerance==other.tolerance &&
                reciprocalGeneration==other.reciprocalGeneration && buffers==other.buffers;

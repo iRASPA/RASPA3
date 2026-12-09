@@ -5060,6 +5060,24 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           executionOption("MBXGPUInductionGeometryGuess", nullptr, false, requireExplicitDevice);
       execution.gpuInductionGraph = executionOption("MBXGPUInductionGraph", nullptr, false, requireExplicitDevice);
       execution.gpuWaterTrimers = executionOption("MBXGPUWaterTrimers", nullptr, false, requireExplicitDevice);
+      execution.gpuInductionGraphReuse =
+          executionOption("MBXGPUInductionGraphReuse", nullptr, false, requireExplicitDevice);
+      execution.waterTrimerIncidentList =
+          executionOption("MBXWaterTrimerIncidentList", nullptr, false, requireExplicitDevice);
+      execution.gpuWaterTrimerParallelPIP =
+          executionOption("MBXGPUWaterTrimerParallelPIP", nullptr, false, requireExplicitDevice);
+      execution.gpuPackedTermResults =
+          executionOption("MBXGPUPackedTermResults", nullptr, false, requireExplicitDevice);
+      execution.gpuFusedDimerRows = executionOption("MBXGPUFusedDimerRows", nullptr, false, requireExplicitDevice);
+      execution.localMonomerEnergy = executionOption("MBXLocalMonomerEnergy", nullptr, false, false);
+      execution.gpuFrameworkPairDifference =
+          executionOption("MBXGPUFrameworkPairDifference", nullptr, false, requireExplicitDevice);
+      execution.gpuCBMCReusePacking = executionOption("MBXGPUCBMCReusePacking", nullptr, false, requireExplicitDevice);
+      execution.mbxGPUCBMCTrialGeometry =
+          executionOption("MBXGPUCBMCTrialGeometry", nullptr, false, requireExplicitDevice);
+      current.forceField.gpuFrameworkPairDifference = execution.gpuFrameworkPairDifference;
+      current.forceField.gpuCBMCReusePacking = execution.gpuCBMCReusePacking;
+      current.forceField.mbxGPUCBMCTrialGeometry = execution.mbxGPUCBMCTrialGeometry;
       if (execution.gpuWaterTrimers && (!bulkWater || (!execution.waterTrimerCache &&
                                                        (!restartFromBinary || value.contains("MBXWaterTrimerCache")))))
         throw std::invalid_argument("MBXGPUWaterTrimers requires MBXWaterTrimerCache in rigid bulk water");
@@ -8221,6 +8239,15 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUInductionGraph",
     "MBXGPUInductionPollInterval",
     "MBXGPUWaterTrimers",
+    "MBXGPUInductionGraphReuse",
+    "MBXWaterTrimerIncidentList",
+    "MBXGPUWaterTrimerParallelPIP",
+    "MBXGPUPackedTermResults",
+    "MBXGPUFusedDimerRows",
+    "MBXLocalMonomerEnergy",
+    "MBXGPUFrameworkPairDifference",
+    "MBXGPUCBMCReusePacking",
+    "MBXGPUCBMCTrialGeometry",
     "MBXGPUWaterPairTensorReuse",
     "MBXGPUCO2SplineReuse",
     "MBXGPUInductionBatchedChecks",

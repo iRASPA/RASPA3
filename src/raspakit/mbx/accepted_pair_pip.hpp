@@ -164,7 +164,7 @@ class Cache
   }
   double evaluate(bblock::System& system, bool water, bool gpu, bool modelCutoff = false, bool linear = false,
                   bool deviceList = false, bool incremental = false, bool skipHostRecords = false,
-                  bool compactDeviceList = false)
+                  bool compactDeviceList = false, bool fusedRows = false)
   {
     const auto cell = system.GetBox(), inverse = InvertUnitCell(cell);
     // MBX 1.4.0 x2o::x2b_v9x::r2f, the O--O switch outer radius.
@@ -177,7 +177,7 @@ class Cache
     const bool skipLedger = gpu && (skipHostRecords || deviceList || incremental);
     const unsigned mode = unsigned(modelCutoff) | (unsigned(linear) << 1) | (unsigned(deviceList) << 2) |
                           (unsigned(incremental) << 3) | (unsigned(skipHostRecords) << 4) |
-                          (unsigned(compactDeviceList) << 5);
+                          (unsigned(compactDeviceList) << 5) | (unsigned(fusedRows) << 6);
     if (cell_ != cell || cutoff != cutoff_ || water != water_ || gpu != gpu_ || mode != mode_)
     {
       states_.clear();
@@ -306,7 +306,7 @@ class Cache
         status = raspa_pair_pip_evaluate_v2(device_.get(), water, trial.slot, local ? parent->slot : -1,
                                             static_cast<int>(n), local ? static_cast<int>(parent->xyz.size() / 9) : 0,
                                             removed, added, incoming, cell.data(), inverse.data(), newPairs,
-                                            keys.data(), cutoff, compactDeviceList ? 2 : int(deviceList), incremental,
+                                            keys.data(), cutoff, (fusedRows && deviceList && !incremental && !compactDeviceList) ? 3 : (compactDeviceList ? 2 : int(deviceList)), incremental,
                                             members.empty() ? nullptr : members.data(), value, &newPairs);
         if (status == 2)
         {

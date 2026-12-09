@@ -18,7 +18,9 @@
 
 #if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
 extern "C" int raspa_gpu_co2_trimer_batch(int, const double*, double*) __attribute__((weak));
+extern "C" int raspa_gpu_co2_trimer_sites(int, const double*, int, const int*, const double*, const double*, double*) __attribute__((weak));
 #else
+inline constexpr auto raspa_gpu_co2_trimer_sites = static_cast<int (*)(int,const double*,int,const int*,const double*,const double*,double*)>(nullptr);
 inline constexpr auto raspa_gpu_co2_trimer_batch = static_cast<int (*)(int, const double*, double*)>(nullptr);
 #endif
 
@@ -166,33 +168,35 @@ inline void addGPUTrimers(Snapshot& next, const std::vector<std::size_t>& cluste
 {
   if (!raspa_gpu_co2_trimer_batch) throw std::runtime_error("CO2 trimer CUDA companion is unavailable");
   const auto insertion = next.clusters.size();
+  static const bool verify = [] {
+    const char* v=std::getenv("MBX_VERIFY_GPU_CO2_TRIMERS");
+    return v && std::strcmp(v,"1")==0;
+  }();
   std::vector<double> packed;
-  std::array<Coordinates, 3> coords{Coordinates(9), Coordinates(9), Coordinates(9)};
-  for (std::size_t at = 0; at < clusters.size(); at += 3)
-  {
-    const auto first = clusters.begin() + at;
-    if (added != noMolecule && std::find(first, first + 3, added) == first + 3) continue;
+  std::vector<int> keys;
+  const bool keyed = raspa_gpu_co2_trimer_sites && next.xyz.size()/9 <= static_cast<std::size_t>(INT_MAX);
+  std::array<Coordinates,3> coords{Coordinates(9), Coordinates(9), Coordinates(9)};
+  for (std::size_t at=0; at<clusters.size(); at+=3) {
+    const auto start=clusters.begin()+at;
+    if(added!=noMolecule && std::find(start,start+3,added)==start+3)continue;
     Cluster term;
-    for (std::size_t k = 0; k < 3; ++k)
-    {
-      term.members[k] = clusters[at + k];
-      std::copy_n(next.xyz.data() + 9 * term.members[k], 9, coords[k].data());
+    std::copy_n(start,3,term.members.begin());
+    if(keyed)for(auto id:term.members)keys.push_back(static_cast<int>(id));
+    if(!keyed || verify) {
+      for(std::size_t k=0;k<3;++k)std::copy_n(next.xyz.data()+9*term.members[k],9,coords[k].data());
+      systools::GetCloseTrimerImage(box,inverse,3,3,3,1,coords[0],coords[1],coords[2]);
+      for(auto& coord:coords)packed.insert(packed.end(),coord.begin(),coord.end());
     }
-    systools::GetCloseTrimerImage(box, inverse, 3, 3, 3, 1, coords[0], coords[1], coords[2]);
-    for (const auto& monomer : coords) packed.insert(packed.end(), monomer.begin(), monomer.end());
     next.clusters.push_back(term);
   }
-  const auto n = next.clusters.size() - insertion;
-  if (!n) return;
-  if (n > static_cast<std::size_t>(INT_MAX)) throw std::length_error("CO2 trimer batch is too large");
+  const auto n=next.clusters.size()-insertion;
+  if(!n)return;
+  if(n>static_cast<std::size_t>(INT_MAX))throw std::length_error("CO2 trimer batch is too large");
   std::vector<double> values(n);
-  if (raspa_gpu_co2_trimer_batch(static_cast<int>(n), packed.data(), values.data()) != 0)
-    throw std::runtime_error("CO2 trimer CUDA kernel or transfer failed");
-  const static bool verify = []
-  {
-    const char* v = std::getenv("MBX_VERIFY_GPU_CO2_TRIMERS");
-    return v && std::strcmp(v, "1") == 0;
-  }();
+  const int status=keyed ? raspa_gpu_co2_trimer_sites(static_cast<int>(next.xyz.size()/9),next.xyz.data(),
+                              static_cast<int>(n),keys.data(),box.data(),inverse.data(),values.data()) :
+                          raspa_gpu_co2_trimer_batch(static_cast<int>(n),packed.data(),values.data());
+  if(status)throw std::runtime_error("CO2 trimer CUDA evaluation failed");
   for (std::size_t i = 0; i < n; ++i)
   {
     if (verify)
@@ -210,17 +214,78 @@ inline void addGPUTrimers(Snapshot& next, const std::vector<std::size_t>& cluste
   }
 }
 
+// Native MBX orders neighbors by distance from their central atom. Preserve this
+// order for the CO2 PIP. Under supported(), any neighbor inside the cutoff has
+// one periodic image and all three fractional separations have magnitude < 1/2.
+inline bool incidentCO2Trimers(const Coordinates& xyz, std::size_t moved, double cutoff,
+                               const Coordinates& box, const Coordinates& inv, std::vector<std::size_t>& list)
+{
+  using Point = std::array<double,3>;
+  struct Neighbor { std::size_t id; Point dr; double squared; };
+  const std::size_t n=xyz.size()/9;
+  std::vector<Point> frac(n);
+  const auto project=[](const Coordinates& mat,const double* v,std::size_t k){
+    return mat[k]*v[0]+mat[k+3]*v[1]+mat[k+6]*v[2];
+  };
+  double scale=1.;
+  for(auto length:box)scale=std::max(scale,std::abs(length));
+  for(std::size_t i=0;i<n;++i)for(std::size_t k=0;k<3;++k){
+    frac[i][k]=project(inv,xyz.data()+9*i,k);
+    if(!std::isfinite(frac[i][k])||std::abs(frac[i][k])>4.)return false;
+  }
+  const double r2=cutoff*cutoff;
+  const double guard=1024*std::numeric_limits<double>::epsilon()*scale*std::max(1.,cutoff);
+  const auto relative=[&](std::size_t i,std::size_t j){
+    Point offset{},dr{};
+    for(std::size_t a=0;a<3;++a)offset[a]=std::nearbyint(frac[j][a]-frac[i][a]);
+    for(std::size_t a=0;a<3;++a)dr[a]=xyz[9*j+a]-xyz[9*i+a]-project(box,offset.data(),a);
+    return dr;
+  };
+  const auto norm2=[](const Point& p){return p[0]*p[0]+p[1]*p[1]+p[2]*p[2];};
+  std::vector<Neighbor> neighbors;
+  for(std::size_t c=0;c<n;++c){
+    if(c!=moved){
+      const double d2=norm2(relative(c,moved));
+      if(std::abs(d2-r2)<=guard){list.clear();return false;}
+      if(d2>r2)continue;
+    }
+    neighbors.clear();
+    for(std::size_t j=0;j<n;++j)if(j!=c){
+      const auto dr=relative(c,j);const double d2=norm2(dr);
+      if(std::abs(d2-r2)<=guard){list.clear();return false;}
+      if(d2<r2)neighbors.push_back({j,dr,d2});
+    }
+    std::sort(neighbors.begin(),neighbors.end(),[](const auto& a,const auto& b){return a.squared<b.squared;});
+    for(std::size_t k=1;k<neighbors.size();++k)if(neighbors[k].squared-neighbors[k-1].squared<=guard){
+      list.clear();return false;
+    }
+    for(std::size_t j=0;j<neighbors.size();++j)for(std::size_t k=j+1;k<neighbors.size();++k){
+      const auto& a=neighbors[j];const auto& b=neighbors[k];
+      if(c!=moved&&a.id!=moved&&b.id!=moved)continue;
+      Point diff{};for(std::size_t axis=0;axis<3;++axis)diff[axis]=a.dr[axis]-b.dr[axis];
+      const auto d2=norm2(diff);
+      if(std::abs(d2-r2)<=guard){list.clear();return false;}
+      if(d2>r2||(c<a.id&&c<b.id))list.insert(list.end(),{c,a.id,b.id});
+    }
+  }
+  return true;
+}
+
 inline void addTerms(Snapshot& next, std::size_t order, std::size_t added, double cutoff, const Coordinates& box,
                      const Coordinates& inv, const std::vector<std::size_t>& first, bool gpuTrimers)
 {
   const auto& xyz = next.xyz;
   const std::size_t n = xyz.size() / 9;
   if (n < order) return;
-  std::vector<int> tags(3 * n);
-  std::iota(tags.begin(), tags.end(), 1);
   std::vector<std::size_t> clusters;
-  systools::AddClusters(order, cutoff, candidateCenters(xyz, added, cutoff, inv), n, true, box, inv, xyz, first,
-                        std::vector<std::size_t>(n, 1), tags, clusters, false);
+  const bool direct=order==3 && gpuTrimers && raspa_gpu_co2_trimer_sites && added!=noMolecule &&
+                    incidentCO2Trimers(xyz,added,cutoff,box,inv,clusters);
+  if (!direct) {
+    std::vector<int> tags(3*n);
+    std::iota(tags.begin(),tags.end(),1);
+    systools::AddClusters(order,cutoff,candidateCenters(xyz,added,cutoff,inv),n,true,box,inv,xyz,first,
+                          std::vector<std::size_t>(n,1),tags,clusters,false);
+  }
   if (gpuTrimers && order == 3)
   {
     addGPUTrimers(next, clusters, added, box, inv);

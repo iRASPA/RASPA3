@@ -143,7 +143,7 @@ export struct System
          std::optional<bool> mbxReuseFrameworkSiteFields = {}, std::optional<bool> mbxBlockDuringEquilibration = {},
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {});
 
-  std::uint64_t versionNumber{11};
+  std::uint64_t versionNumber{15};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -183,6 +183,15 @@ export struct System
     bool gpuInductionGraph{};
     int gpuInductionPollInterval{};
     bool gpuWaterTrimers{};
+    bool gpuInductionGraphReuse{};
+    bool waterTrimerIncidentList{};
+    bool gpuWaterTrimerParallelPIP{};
+    bool gpuPackedTermResults{};
+    bool gpuFusedDimerRows{};
+    bool localMonomerEnergy{};
+    bool gpuFrameworkPairDifference{};
+    bool gpuCBMCReusePacking{};
+    bool mbxGPUCBMCTrialGeometry{};
     bool gpuWaterPairTensorReuse{};
     bool gpuInductionBatchedChecks{};
     bool gpuCO2SplineReuse{};
@@ -260,6 +269,13 @@ export struct System
   double mbxEnergy(std::size_t component = 0, std::optional<std::size_t> replacedMolecule = {},
                    std::span<const Atom> trial = {}, std::array<double, 7>* terms = nullptr,
                    bool directPolarizationOnly = false) const;
+  // This exact reference is confined to a single synchronous MC move loop.
+  bool beginMBXTrialWindow() const;
+  void endMBXTrialWindow() const;
+  double mbxEnergyPrepared(std::size_t component, std::optional<std::size_t> replacedMolecule,
+                           std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly,
+                           const MBXEngine::Host* host, const MBXEngine::Configuration* next) const;
+
   /// The direct polarization of the configuration in kcal/mol: the induced energy of dipoles that follow the field
   /// of the permanent charges alone. The induced energy of MBX minus this is the mutual induction.
   [[nodiscard]] double mbxDirectPolarization() const;

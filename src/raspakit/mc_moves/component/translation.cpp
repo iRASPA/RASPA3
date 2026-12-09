@@ -14,6 +14,8 @@ import double3x3;
 import simd_quatd;
 import simulationbox;
 import cbmc;
+import cbmc_external_energy;
+import cbmc_grow_context;
 import randomnumbers;
 import system;
 import energy_status;
@@ -88,6 +90,12 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
                     system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
                     system.spanOfFrameworkAtoms(), electricFieldMoleculeNew, electricFieldMoleculeOld,
                     trialMolecule.second, molecule_atoms);
+              }
+              if (system.forceField.gpuFrameworkPairDifference && system.framework)
+              {
+                const auto ctx = system.makeGrowContext(std::span<const Atom>{}, CBMC::CutOffMode::Full);
+                if (auto exact = CBMC::gpuFrameworkDifference(ctx, component, molecule_atoms, trialMolecule.second))
+                  return exact;
               }
               return Interactions::computeFrameworkMoleculeEnergyDifference(
                   system.forceField, system.simulationBox, system.interpolationGrids, system.framework,
