@@ -106,6 +106,25 @@ export struct MBXEngine
     std::optional<bool> gpuCO2SplineReuse;
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
+    using LocalEnergyModes = std::array<bool, 15>;
+    LocalEnergyModes localEnergyModes(bool localWater) const
+    {
+      return std::array{localWater,
+                        gpuWaterTwoBody,
+                        gpuWaterTwoBodyRebuilds,
+                        waterTrimerCache,
+                        localCO2Clusters,
+                        acceptedDimerCache,
+                        gpuAcceptedDimerCache,
+                        localRealDispersion,
+                        gpuLocalRealDispersion,
+                        profileRealDispersion,
+                        verifyLocalRealDispersion,
+                        gpuReciprocalDispersion,
+                        gpuCO2Trimers,
+                        gpuWaterPairTensorReuse,
+                        gpuInductionBatchedChecks};
+    }
   };
 
   /// Counters of what the engine did; they add up over the systems of a run.
@@ -250,6 +269,7 @@ export struct MBXEngine
     double bareHostEnergy{0.0};  ///< The host energy that was taken out of it.
     bool gpuFramework{false};    ///< Whether CUDA framework sampling was requested for this evaluation.
     bool molecularPCG{false};    ///< Finite solver tolerance makes the SCF energy depend on the Krylov method.
+    Options::LocalEnergyModes localModes{};
   };
   /// The last configurations of each energy model (full, direct polarization, incremental Ewald), the latest first.
   std::array<std::vector<Memo>, 3> memo{};

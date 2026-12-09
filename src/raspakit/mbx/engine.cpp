@@ -1098,6 +1098,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   const bool gpuFramework = gpuFrameworkRequested(options) && !host.charges.empty();
   const bool molecularPCG =
       !options.withoutInduction && !options.guestEwaldPermanent && options.gpuInductionMolecularPCG;
+  const auto localModes = options.localEnergyModes(localWater);
   std::vector<Memo>& remembered = memo[options.guestEwaldPermanent ? 2 : (options.withoutInduction ? 1 : 0)];
   const bool useMemo =
       options.reuseEnergies && facts.builtInDatabase && std::ranges::all_of(configuration.xyz, isFiniteDouble);
@@ -1111,7 +1112,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
                              {
                                return entry.hostField == options.hostField && entry.gpuFramework == gpuFramework &&
                                       entry.molecularPCG == molecularPCG && entry.bareHostEnergy == bareHostEnergy &&
-                                      entry.configuration == configuration;
+                                      entry.localModes == localModes && entry.configuration == configuration;
                              });
     if (known != remembered.end())
     {
@@ -1208,7 +1209,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   {
     if (remembered.size() >= maximumNumberOfMemos) remembered.pop_back();
     remembered.insert(remembered.begin(), Memo{configuration, terms, options.hostField, hostContribution,
-                                               bareHostEnergy, gpuFramework, molecularPCG});
+                                               bareHostEnergy, gpuFramework, molecularPCG, localModes});
   }
   if (hostGuestPermanent) *hostGuestPermanent = hostContribution;
   return terms;
