@@ -90,7 +90,8 @@ void runSimulation(InputReader& inputReader)
               "To change the dipole solver, start from the coordinate restart.");
         // Retained energies, pending block endpoints and accumulated statistics all use the archived solver.
         // Continue on the archived device when the solver or cluster options were active and the input omits it.
-        if (options.mc.requested.contains("MBXUseGPUPME") || !(storedPCG || storedWaterCache || storedCO2Cache))
+        if (options.mc.requested.contains("MBXUseGPUPME") ||
+            !(storedPCG || storedWaterCache || storedCO2Cache || savedPairOptions.gpuAcceptedDimerCache))
           system.mbxUseGPUPME = options.useGPUPME;
         if (storedPCG && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
@@ -112,6 +113,22 @@ void runSimulation(InputReader& inputReader)
           system.mbxMCAcceleration.gpuReciprocalDispersion = savedPairOptions.gpuReciprocalDispersion;
         if (!options.mc.requested.contains("MBXGPUCO2Trimers"))
           system.mbxMCAcceleration.gpuCO2Trimers = savedPairOptions.gpuCO2Trimers;
+        if (!options.mc.requested.contains("MBXDimerModelCutoff"))
+          system.mbxMCAcceleration.dimerModelCutoff = savedPairOptions.dimerModelCutoff;
+        if (!options.mc.requested.contains("MBXDimerLinearSearch"))
+          system.mbxMCAcceleration.dimerLinearSearch = savedPairOptions.dimerLinearSearch;
+        if (!options.mc.requested.contains("MBXGPUDimerList"))
+          system.mbxMCAcceleration.gpuDimerList = savedPairOptions.gpuDimerList;
+        if (!options.mc.requested.contains("MBXGPUIncrementalDimerSum"))
+          system.mbxMCAcceleration.gpuIncrementalDimerSum = savedPairOptions.gpuIncrementalDimerSum;
+        if (!options.mc.requested.contains("MBXProfileCBMC"))
+          system.mbxMCAcceleration.profileCBMC = savedPairOptions.profileCBMC;
+        if (!options.mc.requested.contains("MBXDimerSkipHostPairRecords"))
+          system.mbxMCAcceleration.dimerSkipHostPairRecords = savedPairOptions.dimerSkipHostPairRecords;
+        if (!options.mc.requested.contains("MBXGPUCompactDimerList"))
+          system.mbxMCAcceleration.gpuCompactDimerList = savedPairOptions.gpuCompactDimerList;
+        system.mbxMCAcceleration.validateDimerSearch(system.mbxUseGPUPME);
+        system.forceField.mbxProfileCBMC = system.mbxMCAcceleration.profileCBMC;
         system.mbxMCAcceleration.gpuInductionMolecularPCG = storedPCG;
         if (!options.mc.requested.contains("MBXWaterTrimerCache"))
           system.mbxMCAcceleration.waterTrimerCache = storedWaterCache;

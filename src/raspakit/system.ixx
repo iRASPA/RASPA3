@@ -143,7 +143,7 @@ export struct System
          std::optional<bool> mbxReuseFrameworkSiteFields = {}, std::optional<bool> mbxBlockDuringEquilibration = {},
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {});
 
-  std::uint64_t versionNumber{7};
+  std::uint64_t versionNumber{9};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -169,6 +169,14 @@ export struct System
     bool verifyLocalRealDispersion{};
     bool gpuReciprocalDispersion{};
     bool gpuCO2Trimers{};
+    bool dimerModelCutoff{};
+    bool dimerLinearSearch{};
+    bool gpuDimerList{};
+    bool gpuIncrementalDimerSum{};
+    bool profileCBMC{};
+    bool dimerSkipHostPairRecords{};
+    bool gpuCompactDimerList{};
+    void validateDimerSearch(bool gpuPME) const { MBXEngine::validateDimerSearch(*this, gpuPME); }
     bool gpuInductionMolecularPCG{};
     bool gpuWaterPairTensorReuse{};
     bool gpuInductionBatchedChecks{};

@@ -68,6 +68,8 @@ struct MBXEngine::Slot
   bool usePairCache{}, waterPairModel{}, gpuPairCache{}, profileDispersion{};
   int dispersionMode{};
   bool useGPUCO2Trimers{}, gpuReciprocalDispersion{};
+  bool dimerModelCutoff{}, dimerLinearSearch{}, gpuDimerList{}, gpuIncrementalDimerSum{}, dimerSkipHostPairRecords{},
+      gpuCompactDimerList{};
   bool localWaterEligible{false};
   bool gpuWaterTwoBody{false};
   bool gpuWaterTwoBodyRebuilds{false};
@@ -656,7 +658,9 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       const auto prevgpuUpdates = cache.gpuUpdates;
       const auto prevgpuRebuilds = cache.gpuRebuilds;
       const auto prevfallbacks = cache.fallbacks;
-      const double energy = cache.evaluate(mbx, slot.waterPairModel, slot.gpuPairCache);
+      const double energy = cache.evaluate(mbx, slot.waterPairModel, slot.gpuPairCache, slot.dimerModelCutoff,
+                                           slot.dimerLinearSearch, slot.gpuDimerList, slot.gpuIncrementalDimerSum,
+                                           slot.dimerSkipHostPairRecords, slot.gpuCompactDimerList);
       engine.statistics.pairUpdates += cache.updates - prevupdates;
       engine.statistics.pairRebuilds += cache.rebuilds - prevrebuilds;
       engine.statistics.pairOldPairsReused += cache.oldPairsReused - prevoldPairsReused;
@@ -1067,6 +1071,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
                                    const Configuration& configuration, const Options& options,
                                    double* hostGuestPermanent)
 {
+  validateDimerSearch(options, options.gpuPME);
   if (hostGuestPermanent) *hostGuestPermanent = 0.0;
   if (options.guestEwaldPermanent) ++statistics.guestEwaldCalls;
   // (before the answer for no molecules: runs without coordinates are not that)
@@ -1156,6 +1161,12 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     slot.gpuReciprocalDispersion = options.gpuReciprocalDispersion;
     slot.usePairCache = options.acceptedDimerCache || options.gpuAcceptedDimerCache;
     slot.gpuPairCache = options.gpuAcceptedDimerCache;
+    slot.dimerModelCutoff = options.dimerModelCutoff;
+    slot.dimerLinearSearch = options.dimerLinearSearch;
+    slot.gpuDimerList = options.gpuDimerList;
+    slot.gpuIncrementalDimerSum = options.gpuIncrementalDimerSum;
+    slot.dimerSkipHostPairRecords = options.dimerSkipHostPairRecords;
+    slot.gpuCompactDimerList = options.gpuCompactDimerList;
     if (slot.usePairCache)
     {
       slot.waterPairModel =

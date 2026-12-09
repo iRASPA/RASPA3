@@ -152,3 +152,17 @@ These settings apply to rigid, single-component bulk water or CO₂ in a rigid f
 ² Enabled for the supported single-system rigid-framework CO₂ protocol with translation, rotation, CBMC exchange and CBMC reinsertion, cached framework fields and `m=0` or `20`.
 
 Both conditional defaults require the full external CUDA electrostatics path, mutual induction, delayed acceptance, no external field, guest block Ewald off, and compatible native model, cell and PME settings. They default to `false` otherwise. Binary continuations retain the saved cluster switches when omitted.
+
+## Dimer neighbor search and CBMC profiling
+
+| `Systems[]` key | Fresh-run default | Supported system and effect |
+|---|---|---|
+| `MBXDimerModelCutoff` | `false` | Bulk water. Limit the dimer search to the smaller of the configured two-body cutoff and the 6.5 Å MB-pol outer switch. CO₂ keeps its configured cutoff. |
+| `MBXDimerLinearSearch` | `false` | Both systems. Scan molecular centers on the CPU for dimers involving a moved molecule. |
+| `MBXGPUDimerList` | `false` | Both systems. Find eligible dimers and evaluate their energies on CUDA. |
+| `MBXDimerSkipHostPairRecords` | `false` | Both systems. Omit the CPU copy of pair records when the GPU dimer cache holds the energies. |
+| `MBXGPUCompactDimerList` | `false` | Both systems. Compact the CUDA neighbor list before evaluating dimer energies. Requires `MBXGPUDimerList`. |
+| `MBXGPUIncrementalDimerSum` | `false` | Both systems. Update the GPU dimer energy by subtracting deleted pairs and adding new ones, with periodic full reductions. |
+| `MBXProfileCBMC` | `false` | CBMC moves. Time trial generation and forward/retrace weights, with separate device timings for rigid CO₂ trials. |
+
+The two systems are single-component rigid bulk water and CO₂ in a rigid framework. CPU dimer-search options require an accepted-dimer cache. CUDA dimer options require `MBXGPUAcceptedDimerCache`. GPU neighbor search and incremental summation already omit the host copy of pair records. Binary restarts retain the saved switches unless the input overrides them.

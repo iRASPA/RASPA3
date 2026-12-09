@@ -162,6 +162,16 @@ extern "C" int raspa_device_cbmc_pairs(const Settings* s, const Site* framework,
                                        const Potential* pot, const double* coeff, int nCoeff, Result* result,
                                        bool residentGuests, const void* acceptedOwner) noexcept
 {
+  return raspa_device_cbmc_pairs_profiled(s, framework, nFramework, guests, nGuests, trials, candidates, perTrial, pot,
+                                          coeff, nCoeff, result, residentGuests, acceptedOwner, nullptr);
+}
+
+extern "C" int raspa_device_cbmc_pairs_profiled(const Settings* s, const Site* framework, int nFramework,
+                                                const Site* guests, int nGuests, const Site* trials, int candidates,
+                                                int perTrial, const Potential* pot, const double* coeff, int nCoeff,
+                                                Result* result, bool residentGuests, const void* acceptedOwner,
+                                                double* phaseSeconds) noexcept
+{
   if (!s || !result || candidates < 1 || candidates > 65535 || perTrial < 1 || perTrial > 3 || nFramework < 0 ||
       nGuests < 0 || nCoeff < 0 || s->types < 1 || s->types > 256 ||
       static_cast<long long>(nFramework) + nGuests > std::numeric_limits<int>::max() - 128)
@@ -172,6 +182,16 @@ extern "C" int raspa_device_cbmc_pairs(const Settings* s, const Site* framework,
     if (!workspace) return 0;
     auto& w = *workspace;
     auto& ctx = *w.context;
+    using Clock = std::chrono::steady_clock;
+    auto tick = phaseSeconds ? Clock::now() : Clock::time_point{};
+    const auto mark = [&](int phase)
+    {
+      if (!phaseSeconds) return;
+      ctx.finish();
+      const auto end = Clock::now();
+      phaseSeconds[phase] += std::chrono::duration<double>(end - tick).count();
+      tick = end;
+    };
     const int tiles = (nFramework + nGuests + 127) / 128;
     std::fill_n(result, candidates, Result{});
     if (!tiles) return 1;
@@ -195,6 +215,7 @@ extern "C" int raspa_device_cbmc_pairs(const Settings* s, const Site* framework,
                               DeviceArg::value(perTrial),
                               DeviceArg::value(tiles),
                               DeviceArg::value(useTable)};
+    mark(0);
     ctx.launch(w.kernel, args, pieces, 128);
     if (residentGuests)
     {
@@ -206,14 +227,17 @@ extern "C" int raspa_device_cbmc_pairs(const Settings* s, const Site* framework,
                                       DeviceArg::value(tiles), DeviceArg::value(candidates)};
       const std::size_t group = std::min<std::size_t>(32, ctx.maxGroupSize(w.reduceTiles));
       ctx.launch(w.reduceTiles, reduceArgs, (returned + group - 1) / group, group);
+      mark(1);
       ctx.read(output, 0, returned * sizeof(Result), w.host.data());
       ctx.finish();
       std::copy(w.host.begin(), w.host.end(), result);
       if (!acceptedOwner) ++w.temporaryUploads;
       w.candidateResults += returned;
       w.tileResults += pieces;
+      mark(2);
       return 1;
     }
+    mark(1);
     ctx.read(w.partial.owner.get(), 0, pieces * sizeof(Result), w.host.data());
     ctx.finish();
     for (int i = 0; i < candidates; ++i)
@@ -228,6 +252,7 @@ extern "C" int raspa_device_cbmc_pairs(const Settings* s, const Site* framework,
         a.hostClash |= b.hostClash;
         a.guestClash |= b.guestClash;
       }
+    mark(2);
     return 1;
   }
   catch (const std::exception&)

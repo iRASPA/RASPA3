@@ -2016,6 +2016,12 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .verifyLocalRealDispersion = mbxMCAcceleration.verifyLocalRealDispersion,
                                    .gpuReciprocalDispersion = mbxMCAcceleration.gpuReciprocalDispersion,
                                    .gpuCO2Trimers = mbxMCAcceleration.gpuCO2Trimers,
+                                   .dimerModelCutoff = mbxMCAcceleration.dimerModelCutoff,
+                                   .dimerLinearSearch = mbxMCAcceleration.dimerLinearSearch,
+                                   .gpuDimerList = mbxMCAcceleration.gpuDimerList,
+                                   .gpuIncrementalDimerSum = mbxMCAcceleration.gpuIncrementalDimerSum,
+                                   .dimerSkipHostPairRecords = mbxMCAcceleration.dimerSkipHostPairRecords,
+                                   .gpuCompactDimerList = mbxMCAcceleration.gpuCompactDimerList,
                                    .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
                                    .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
                                    .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
@@ -2054,6 +2060,12 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                              .verifyLocalRealDispersion = mbxMCAcceleration.verifyLocalRealDispersion,
                              .gpuReciprocalDispersion = mbxMCAcceleration.gpuReciprocalDispersion,
                              .gpuCO2Trimers = mbxMCAcceleration.gpuCO2Trimers,
+                             .dimerModelCutoff = mbxMCAcceleration.dimerModelCutoff,
+                             .dimerLinearSearch = mbxMCAcceleration.dimerLinearSearch,
+                             .gpuDimerList = mbxMCAcceleration.gpuDimerList,
+                             .gpuIncrementalDimerSum = mbxMCAcceleration.gpuIncrementalDimerSum,
+                             .dimerSkipHostPairRecords = mbxMCAcceleration.dimerSkipHostPairRecords,
+                             .gpuCompactDimerList = mbxMCAcceleration.gpuCompactDimerList,
                              .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
                              .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
                              .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
@@ -3985,6 +3997,13 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMCAcceleration.verifyLocalRealDispersion;
   archive << s.mbxMCAcceleration.gpuReciprocalDispersion;
   archive << s.mbxMCAcceleration.gpuCO2Trimers;
+  archive << s.mbxMCAcceleration.dimerModelCutoff;
+  archive << s.mbxMCAcceleration.dimerLinearSearch;
+  archive << s.mbxMCAcceleration.gpuDimerList;
+  archive << s.mbxMCAcceleration.gpuIncrementalDimerSum;
+  archive << s.mbxMCAcceleration.profileCBMC;
+  archive << s.mbxMCAcceleration.dimerSkipHostPairRecords;
+  archive << s.mbxMCAcceleration.gpuCompactDimerList;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4286,6 +4305,27 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     archive >> s.mbxMCAcceleration.gpuReciprocalDispersion;
     archive >> s.mbxMCAcceleration.gpuCO2Trimers;
   }
+  s.mbxMCAcceleration.dimerModelCutoff = false;
+  s.mbxMCAcceleration.dimerLinearSearch = false;
+  s.mbxMCAcceleration.gpuDimerList = false;
+  s.mbxMCAcceleration.gpuIncrementalDimerSum = false;
+  s.mbxMCAcceleration.profileCBMC = false;
+  s.mbxMCAcceleration.dimerSkipHostPairRecords = false;
+  s.mbxMCAcceleration.gpuCompactDimerList = false;
+  if (versionNumber >= 8)
+  {
+    archive >> s.mbxMCAcceleration.dimerModelCutoff;
+    archive >> s.mbxMCAcceleration.dimerLinearSearch;
+    archive >> s.mbxMCAcceleration.gpuDimerList;
+    archive >> s.mbxMCAcceleration.gpuIncrementalDimerSum;
+    archive >> s.mbxMCAcceleration.profileCBMC;
+  }
+  if (versionNumber >= 9)
+  {
+    archive >> s.mbxMCAcceleration.dimerSkipHostPairRecords;
+    archive >> s.mbxMCAcceleration.gpuCompactDimerList;
+  }
+  s.forceField.mbxProfileCBMC = s.mbxMCAcceleration.profileCBMC;
   // the kept MBX systems and energies belong to the state that was replaced
   s.mbx.clear();
   // The cell lists describe the atoms they were built from, and are current by their count, cut-off and box alone: a
