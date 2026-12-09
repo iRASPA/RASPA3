@@ -2,6 +2,7 @@ module;
 
 #define MBX_GPU_PME_COMPANION
 #include "potential/electrostatics/guest_pme_cuda.h"
+#include "../gpu-pme/co2_spline_reuse.h"
 
 module mbx_device_electrostatics;
 
@@ -194,6 +195,20 @@ struct Workspace
     int degree{}, order{};  ///< What the device copy was made for: a table is not used for another.
   };
   Table sourceTable, probeTable;
+  // Host buffers for the guest mesh and, when different, the framework mesh. The
+  // coefficients and indices are recomputed from the current coordinates each time.
+  struct SplineTable
+  {
+    std::vector<int> indices;
+    std::vector<double> values, gradients;
+    void resize(std::size_t count)
+    {
+      indices.resize(count);
+      values.resize(count);
+      gradients.resize(count);
+    }
+  };
+  SplineTable guestSplines, frameworkSplines;
   std::vector<float> narrowed;
   std::vector<float> readFloats;
 
@@ -773,8 +788,14 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   xyz = wrapped.data();
 
   // The B-splines of the sites: the recurrence and the fractional origin of helPME (BSpline, makeBSplines).
-  std::vector<int> indices(dims * splineOrder);
-  std::vector<double> value(dims * splineOrder), gradient(dims * splineOrder);
+  Workspace& ws = workspace();
+  const bool reuseCO2Splines = model.sitesPerMolecule == 3 && mbx_gpu::co2SplineReuseEnabled();
+  Workspace::SplineTable localTable;
+  auto& table = reuseCO2Splines ? ws.guestSplines : localTable;
+  table.resize(dims * splineOrder);
+  auto& indices = table.indices;
+  auto& value = table.values;
+  auto& gradient = table.gradients;
   const auto splines = [&](const std::array<std::uint32_t, 3>& points, std::vector<int>& indices,
                            std::vector<double>& value, std::vector<double>& gradient)
   {
@@ -814,7 +835,6 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
   };
   splines(dimensions, indices, value, gradient);
 
-  Workspace& ws = workspace();
   ws.reserveReals(ws.meshA, 2 * static_cast<std::size_t>(total));
   ws.reserveReals(ws.meshB, 2 * static_cast<std::size_t>(total));
   const std::size_t halfCount = (static_cast<std::size_t>(dimensions[0]) / 2 + 1) * dimensions[1] * dimensions[2];
@@ -856,12 +876,13 @@ void solve(const Model& model, int numberOfMolecules, const double* xyz, const d
     const bool ownSplines = points != dimensions;
     if (ownSplines)
     {
-      std::vector<int> frameworkIndices(dims * splineOrder);
-      std::vector<double> frameworkValue(dims * splineOrder), frameworkGradient(dims * splineOrder);
-      splines(points, frameworkIndices, frameworkValue, frameworkGradient);
-      ws.upload<int>(ws.frameworkAxisIndices, frameworkIndices);
-      ws.uploadReals(ws.frameworkAxisValue, frameworkValue);
-      ws.uploadReals(ws.frameworkAxisGradient, frameworkGradient);
+      Workspace::SplineTable localFramework;
+      auto& host = reuseCO2Splines ? ws.frameworkSplines : localFramework;
+      host.resize(dims * splineOrder);
+      splines(points, host.indices, host.values, host.gradients);
+      ws.upload<int>(ws.frameworkAxisIndices, host.indices);
+      ws.uploadReals(ws.frameworkAxisValue, host.values);
+      ws.uploadReals(ws.frameworkAxisGradient, host.gradients);
     }
     const Workspace::Real cutoffSquared(cutoff * cutoff), alphaValue(alpha);
     const std::uint32_t hosts = static_cast<std::uint32_t>(framework.charges.size());
@@ -1149,6 +1170,8 @@ extern "C"
     enabled = value != 0;
     return previous;
   }
+
+  int mbx_gpu_pme_set_co2_spline_reuse(int requested) noexcept { return mbx_gpu::setCO2SplineReuse(requested); }
 
   int mbx_gpu_pme_is_enabled() noexcept { return enabled; }
 

@@ -4,6 +4,7 @@
 // its derivatives at the probe sites, all in double precision.
 #define MBX_GPU_PME_COMPANION
 #include "guest_pme_cuda.h"
+#include "co2_spline_reuse.h"
 
 #include <cuda_runtime.h>
 #include <cufft.h>
@@ -527,6 +528,10 @@ extern "C" int mbx_gpu_pme_set_enabled(int value) noexcept {
     const bool previous = mbx_gpu::enabled;
     mbx_gpu::enabled = value != 0;
     return previous;
+}
+
+extern "C" int mbx_gpu_pme_set_co2_spline_reuse(int requested) noexcept {
+    return mbx_gpu::setCO2SplineReuse(requested);
 }
 
 extern "C" int mbx_gpu_pme_is_enabled() noexcept { return mbx_gpu::enabled; }
