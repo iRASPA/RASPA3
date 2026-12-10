@@ -1,8 +1,9 @@
 module;
-#include "../../raspa27_profile.hpp"
 #include "trial_pairs.h"
 
 #include <cstdio>
+
+#include "../../raspa27_profile.hpp"
 
 module cbmc_external_energy;
 
@@ -269,7 +270,7 @@ extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* f
       const std::size_t group = std::min<std::size_t>(32, ctx.maxGroupSize(w.reduceTiles));
       ctx.launch(w.reduceTiles, reduceArgs, (returned + group - 1) / group, group);
       mark(1);
-    phase27.next("cbmc_GPU_readback_and_wait");
+      phase27.next("cbmc_GPU_readback_and_wait");
       ctx.read(output, 0, returned * sizeof(Result), w.host.data());
       ctx.finish();
       std::copy(w.host.begin(), w.host.end(), result);

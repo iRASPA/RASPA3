@@ -729,9 +729,11 @@ TEST(mbx_delayed_acceptance, switched_off_survives_a_checkpoint)
   Archive<std::ifstream> archive(stream);
   ASSERT_NO_THROW(archive >> restored);
   EXPECT_FALSE(restored.mbxDelayedAcceptance);
+  EXPECT_FALSE(restored.mbxVolumeDelayedAcceptance.has_value());
 
   // (version 3 holds every option, set or not)
   system.mbxDelayedAcceptance = true;
+  system.mbxVolumeDelayedAcceptance = true;
   system.mbxReuseFrameworkSiteFields = false;
   {
     std::ofstream output(path, std::ios::binary);
@@ -743,6 +745,7 @@ TEST(mbx_delayed_acceptance, switched_off_survives_a_checkpoint)
   Archive<std::ifstream> read(input);
   ASSERT_NO_THROW(read >> second);
   EXPECT_TRUE(second.mbxDelayedAcceptance);
+  EXPECT_EQ(second.mbxVolumeDelayedAcceptance, std::optional<bool>(true));
   EXPECT_EQ(second.mbxReuseFrameworkSiteFields, std::optional<bool>(false));
   EXPECT_FALSE(second.mbxBlockDuringEquilibration.has_value());
 }

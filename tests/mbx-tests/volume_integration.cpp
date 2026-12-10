@@ -379,6 +379,64 @@ void exerciseAccepted(System& system, const Proposal& proposal)
 }
 }  // namespace
 
+TEST(mbx_volume_integration, OptionalVolumeScreenUsesClassicalAndExactRatios)
+{
+  // Check both directions at 10 kPa and a first-stage rejection at high pressure.
+  for (auto [pressure, logChange] : {std::pair{1e4, 0.12}, std::pair{1e4, -0.12}, std::pair{1e10, 0.12}})
+  {
+    WaterBox fixture(pressure);
+    System& system = *fixture.system;
+    system.mbxDelayedAcceptance = true;
+    system.mbxVolumeDelayedAcceptance = true;
+    fixture.initializeEnergy();
+    const Proposal proposal = prepareProposal(system, logChange);
+    const RetainedState before(system);
+
+    // Build each endpoint independently of the production volume-move path.
+    System oldState = system;
+    System newState = system;
+    newState.simulationBox = proposal.box;
+    std::ranges::copy(proposal.atoms, newState.spanOfMoleculeAtoms().begin());
+    newState.forceField.initializeAutomaticCutOff(proposal.box);
+    newState.forceField.initializeEwaldParameters(proposal.box);
+    newState.precomputeTotalRigidEnergy();
+    const double deltaClassical =
+        newState.computeClassicalEnergies().potentialEnergy() - oldState.computeClassicalEnergies().potentialEnergy();
+    const RunningEnergy exactTrial = newState.computeTotalEnergies();
+    const double deltaExact = exactTrial.potentialEnergy() - before.energy.potentialEnergy();
+    const double logFirst =
+        (system.numberOfMolecules() + 1.0) * std::log(proposal.box.volume / before.box.volume) -
+        system.beta * (system.pressure * (proposal.box.volume - before.box.volume) + deltaClassical);
+    const double logSecond = -system.beta * (deltaExact - deltaClassical);
+    EXPECT_NEAR(logFirst + logSecond, logAcceptance(system, proposal, exactTrial), 1e-9);
+    RandomNumber oracle(proposal.seed);
+    (void)oracle.uniform();  // proposal
+    const bool passed = std::log(oracle.uniform()) < logFirst;
+    const bool accepted = passed && std::log(oracle.uniform()) < logSecond;
+    EXPECT_EQ(passed, pressure == 1e4);
+
+    RandomNumber random(proposal.seed);
+    const auto delta = MC_Moves::volumeMove(random, system);
+    ASSERT_EQ(delta.has_value(), accepted);
+    EXPECT_EQ(random.count, oracle.count);
+    const auto& counts = system.mbxAcceptance[std::to_underlying(volumeMoveType)];
+    EXPECT_EQ(counts[0], static_cast<std::size_t>(passed));
+    EXPECT_EQ(counts[1], static_cast<std::size_t>(accepted));
+    expectCounts(system, 1, 1, accepted ? 1 : 0);
+    if (accepted)
+    {
+      EXPECT_NEAR(delta->potentialEnergy(), deltaExact, energyTolerance);
+      system.runningEnergies += *delta;
+      EXPECT_NEAR(system.simulationBox.volume, proposal.box.volume, coordinateTolerance);
+    }
+    else
+    {
+      before.expectUnchanged(system);
+    }
+    expectRetainedEnergy(system);
+  }
+}
+
 TEST(mbx_volume_integration, AcceptedExpansionCommitsMBXEnergyCoordinatesAndAutomaticCutoffs)
 {
   WaterBox fixture;

@@ -1,7 +1,7 @@
 module;
-#include "../../raspa27_profile.hpp"
-
 #include <cstdio>
+
+#include "../../raspa27_profile.hpp"
 #ifdef RASPA_MBX_GPU_CBMC
 #include "trial_pairs.h"
 #endif
@@ -710,14 +710,24 @@ std::optional<RunningEnergy> CBMC::gpuFrameworkDifference(const GrowContext &con
     {
       const auto xyz = sites[i];
       const auto empty = std::span<const Atom>{};
-      const auto cpu = context.frameworkCellList ?
-          Interactions::computeFrameworkMoleculeEnergyDifference(context.forceField, context.simulationBox, context.interpolationGrids, context.framework, *context.frameworkCellList, context.frameworkAtoms, xyz, empty) :
-          Interactions::computeFrameworkMoleculeEnergyDifference(context.forceField, context.simulationBox, context.interpolationGrids, context.framework, context.frameworkAtoms, xyz, empty);
-      if (!cpu) { std::fprintf(stderr,"R29_FW_CLASH %zu\n",i); continue; }
-      std::fprintf(stderr,"R29_FW %s %zu %.17g %.17g %.17g %.17g\n",
-          oldSites.data()==newSites.data() ? "snapshot" : "trial", i,
-          cpu->frameworkMoleculeVDW*Units::EnergyToKCalPerMol, result[i]->frameworkMoleculeVDW*Units::EnergyToKCalPerMol,
-          cpu->frameworkMoleculeCharge*Units::EnergyToKCalPerMol, result[i]->frameworkMoleculeCharge*Units::EnergyToKCalPerMol);
+      const auto cpu = context.frameworkCellList
+                           ? Interactions::computeFrameworkMoleculeEnergyDifference(
+                                 context.forceField, context.simulationBox, context.interpolationGrids,
+                                 context.framework, *context.frameworkCellList, context.frameworkAtoms, xyz, empty)
+                           : Interactions::computeFrameworkMoleculeEnergyDifference(
+                                 context.forceField, context.simulationBox, context.interpolationGrids,
+                                 context.framework, context.frameworkAtoms, xyz, empty);
+      if (!cpu)
+      {
+        std::fprintf(stderr, "R29_FW_CLASH %zu\n", i);
+        continue;
+      }
+      std::fprintf(stderr, "R29_FW %s %zu %.17g %.17g %.17g %.17g\n",
+                   oldSites.data() == newSites.data() ? "snapshot" : "trial", i,
+                   cpu->frameworkMoleculeVDW * Units::EnergyToKCalPerMol,
+                   result[i]->frameworkMoleculeVDW * Units::EnergyToKCalPerMol,
+                   cpu->frameworkMoleculeCharge * Units::EnergyToKCalPerMol,
+                   result[i]->frameworkMoleculeCharge * Units::EnergyToKCalPerMol);
     }
   }
   diff.frameworkMoleculeVDW = result[1]->frameworkMoleculeVDW - result[0]->frameworkMoleculeVDW;

@@ -1,7 +1,6 @@
 module;
 #include "../raspa27_profile.hpp"
 
-
 module mc_moves;
 
 import std;

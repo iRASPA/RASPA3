@@ -1,7 +1,6 @@
 module;
 #include "../raspa27_profile.hpp"
 
-
 // MBX and the helPME it carries are C++17 library code: they are included here, in the global module fragment of
 // the one unit that calls MBX, and nothing of them reaches the module interface.
 #ifndef HAVE_FFTWD
@@ -697,7 +696,7 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
   const auto term = [&](std::size_t timer, auto&& function) -> double
   {
     const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
-    constexpr const char* names[]={"two_body","three_body","four_body","dispersion","electrostatics"};
+    constexpr const char* names[] = {"two_body", "three_body", "four_body", "dispersion", "electrostatics"};
     Raspa27Scope p27_term(names[timer]);
     const double energy = function();
     engine.statistics.seconds[timer] += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();

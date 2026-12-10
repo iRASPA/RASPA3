@@ -1,8 +1,8 @@
 module;
 #include <cstdio>
 #include <cstdlib>
-#include "raspa27_profile.hpp"
 
+#include "raspa27_profile.hpp"
 
 module system;
 
@@ -2281,7 +2281,7 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
                        RunningEnergy& energyDifference, std::array<double, 7>* terms, double* acceptanceProbability)
 {
   if (!usesMBX() || mbxSingleTest(move, component)) return true;
-  if(raspa27_da) raspa27_da(2);
+  if (raspa27_da) raspa27_da(2);
   Raspa27Scope p27_correction("DA2_evaluation");
 
   const RunningEnergy sampledDifference =
@@ -2289,7 +2289,8 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
                       [&] { return mbxTrialDifference(component, replacedMolecule, trial, shortRange, terms); });
 
   if (raspa27_active && raspa27_active() && std::getenv("RASPA28_DA_TRACE"))
-    std::fprintf(stderr,"R28_DA %d %.17g\n",static_cast<int>(move),(sampledDifference.potentialEnergy()-classicalEnergyDifference)*Units::EnergyToKCalPerMol);
+    std::fprintf(stderr, "R28_DA %d %.17g\n", static_cast<int>(move),
+                 (sampledDifference.potentialEnergy() - classicalEnergyDifference) * Units::EnergyToKCalPerMol);
   // the classical test accepted on exp(-beta dU_classical); this one makes the product exact for dU_sampled
   const double probability =
       MC_Moves::boundedExp(-beta * (sampledDifference.potentialEnergy() - classicalEnergyDifference));
@@ -3708,14 +3709,16 @@ std::string System::writeMBXStatus() const
       "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
       mbxSettingsFilePath, settingOverrides, mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU",
       energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
-      mbxDelayedAcceptance ? "delayed (classical force field first, MBX for the moves it accepts; volume moves once, on MBX)"
+      mbxDelayedAcceptance ? (mbxVolumeDelayedAcceptance.value_or(false)
+                                  ? "delayed for molecular and isotropic volume moves"
+                                  : "delayed for molecular moves; single MBX test for volume moves")
                            : "single test on the MBX energy",
       mbxMutualInduction ? "full (the induced dipoles polarize each other; solved iteratively)"
                          : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
                            "the permanent charges, without mutual induction. NOT the full MBX potential",
-      mbxPressureEstimator() + ".",
-      runningEnergies.mbxEnergy * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString,
-      frameworkPermanentInternal * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString);
+      mbxPressureEstimator() + ".", runningEnergies.mbxEnergy * Units::EnergyToKelvin,
+      Units::displayedUnitOfEnergyString, frameworkPermanentInternal * Units::EnergyToKelvin,
+      Units::displayedUnitOfEnergyString);
 }
 
 void System::configureEnergyTermsLog(std::string filePath, bool append)
@@ -4170,6 +4173,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   // v14 experimental binaries assigned incompatible meanings to this legacy bit.
   archive << false;
   archive << s.mbxMCAcceleration.gpuPackedTermResults;
+  archive << s.mbxVolumeDelayedAcceptance;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4535,6 +4539,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     archive >> reservedLegacyExperimentalFlag;
   }
   if (versionNumber >= 15) archive >> s.mbxMCAcceleration.gpuPackedTermResults;
+  s.mbxVolumeDelayedAcceptance.reset();
+  if (versionNumber >= 16) archive >> s.mbxVolumeDelayedAcceptance;
   s.forceField.mbxGPUCBMCTrialGeometry = s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
   s.forceField.gpuFrameworkPairDifference = s.mbxMCAcceleration.gpuFrameworkPairDifference;
   s.forceField.gpuCBMCReusePacking = s.mbxMCAcceleration.gpuCBMCReusePacking;

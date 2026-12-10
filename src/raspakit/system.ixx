@@ -143,7 +143,7 @@ export struct System
          std::optional<bool> mbxReuseFrameworkSiteFields = {}, std::optional<bool> mbxBlockDuringEquilibration = {},
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {});
 
-  std::uint64_t versionNumber{15};
+  std::uint64_t versionNumber{16};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -235,6 +235,7 @@ export struct System
   bool mbxDelayedAcceptance{true};
   /// What the input asks for, if it does: a binary restart keeps the stored choice otherwise. Not archived.
   std::optional<bool> mbxDelayedAcceptanceInput{};
+  std::optional<bool> mbxVolumeDelayedAcceptance{};
   /// The moves the second test of the delayed acceptance saw (0) and accepted (1).
   std::array<std::array<std::size_t, 2>, std::to_underlying(Move::Types::Count)> mbxAcceptance{};
   /// The MBX systems, energies and host field of the last configurations. A cache, hence mutable and not archived:

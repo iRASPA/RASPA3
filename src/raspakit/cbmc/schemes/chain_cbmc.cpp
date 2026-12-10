@@ -1,7 +1,7 @@
 module;
-#include "../../raspa27_profile.hpp"
-
 #include <cstdio>
+
+#include "../../raspa27_profile.hpp"
 
 module cbmc_chain_cbmc;
 

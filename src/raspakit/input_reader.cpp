@@ -4157,6 +4157,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       const auto delayedAcceptance = cacheOption("MBXDelayedAcceptance");
       if (delayedAcceptance.has_value() && !useMBXCalculator)
         throw std::invalid_argument("[Input reader]: 'MBXDelayedAcceptance' requires UseMBX");
+      const auto volumeDelayedAcceptance = cacheOption("MBXVolumeDelayedAcceptance");
+      if (volumeDelayedAcceptance.has_value() && !useMBXCalculator)
+        throw std::invalid_argument("[Input reader]: 'MBXVolumeDelayedAcceptance' requires UseMBX");
       const auto mutualInduction = cacheOption("MBXMutualInduction");
       if (mutualInduction.has_value() && !useMBXCalculator)
         throw std::invalid_argument("[Input reader]: 'MBXMutualInduction' requires UseMBX");
@@ -5132,6 +5135,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       systems[systemId].mbxBlockGuestEwald = blockGuestEwald;
       systems[systemId].mbxDelayedAcceptance = delayedAcceptance.value_or(true);
       systems[systemId].mbxDelayedAcceptanceInput = delayedAcceptance;
+      systems[systemId].mbxVolumeDelayedAcceptance = volumeDelayedAcceptance;
       systems[systemId].mbxMutualInduction = mutualInduction.value_or(true);
       systems[systemId].mbxMutualInductionInput = mutualInduction;
       // (the combinations that need the mutual induction are refused with the option known)
@@ -8253,6 +8257,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUInductionBatchedChecks",
     "MBXBlockDuringEquilibration",
     "MBXDelayedAcceptance",
+    "MBXVolumeDelayedAcceptance",
     "MBXMutualInduction",
     "PrintEnergyTerms",
     "WriteEnergyLog",

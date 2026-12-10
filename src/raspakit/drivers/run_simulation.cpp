@@ -47,6 +47,7 @@ void runSimulation(InputReader& inputReader)
     std::optional<bool> blockDuringEquilibration;
     bool useGPUPME;
     std::optional<bool> delayedAcceptance;
+    std::optional<bool> volumeDelayedAcceptance;
     std::optional<bool> mutualInduction;
     System::MBXSettingOverrides settingOverrides;
     std::optional<bool> blockGuestEwald;
@@ -64,10 +65,10 @@ void runSimulation(InputReader& inputReader)
       inputUsesMBX.push_back(system.usesMBX());
       acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
                               system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration,
-                              system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxMutualInductionInput,
-                              system.mbxSettingOverrides, system.mbxBlockGuestEwald, system.mbxMCAcceleration,
-                              system.forceField.mbxParallelCO2CBMC, system.forceField.mbxGPUCBMCTrialEnergies,
-                              system.forceField.mbxGPUCBMCResidentGuests,
+                              system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxVolumeDelayedAcceptance,
+                              system.mbxMutualInductionInput, system.mbxSettingOverrides, system.mbxBlockGuestEwald,
+                              system.mbxMCAcceleration, system.forceField.mbxParallelCO2CBMC,
+                              system.forceField.mbxGPUCBMCTrialEnergies, system.forceField.mbxGPUCBMCResidentGuests,
                               system.forceField.mbxGPUCBMCBufferedTransfers});
     }
   }
@@ -220,6 +221,8 @@ void runSimulation(InputReader& inputReader)
         // (the two ways of testing a move sample the same distribution: the input chooses if it names one, and the
         // stored choice stays otherwise, as for the options below)
         if (system.usesMBX() && options.delayedAcceptance) system.mbxDelayedAcceptance = *options.delayedAcceptance;
+        if (system.usesMBX() && options.volumeDelayedAcceptance)
+          system.mbxVolumeDelayedAcceptance = options.volumeDelayedAcceptance;
         // (with or without the mutual induction is another energy function: a continuation keeps the stored one)
         if (system.usesMBX() && options.mutualInduction && *options.mutualInduction != system.mbxMutualInduction)
           throw std::runtime_error("MBXMutualInduction in the input does not match the energy model in the binary "

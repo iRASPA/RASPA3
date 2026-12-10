@@ -1,7 +1,6 @@
 module;
 #include "../raspa27_profile.hpp"
 
-
 module monte_carlo;
 
 import std;
@@ -1333,7 +1332,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
     }
 
     t2 = std::chrono::steady_clock::now();
-    if (raspa27_end_cycle) raspa27_end_cycle(std::chrono::duration_cast<std::chrono::nanoseconds>(t2-t1).count());
+    if (raspa27_end_cycle) raspa27_end_cycle(std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count());
     switch (simulationStage)
     {
       case SimulationStage::Initialization:
