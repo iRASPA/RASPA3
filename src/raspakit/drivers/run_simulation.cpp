@@ -88,6 +88,8 @@ void runSimulation(InputReader& inputReader)
         const bool storedBufferedCBMC = system.forceField.mbxGPUCBMCBufferedTransfers;
         const bool storedCO2Cache = system.mbxMCAcceleration.localCO2Clusters;
         const auto savedPairOptions = system.mbxMCAcceleration;
+        if (options.mc.requested.contains("MBXGPUCO2ESP") && options.mc.gpuCO2ESP != savedPairOptions.gpuCO2ESP)
+          throw std::runtime_error("Changing MBXGPUCO2ESP requires a coordinate restart.");
         if (options.mc.requested.contains("MBXGPUInductionGeometryGuess") &&
             options.mc.gpuInductionGeometryGuess != savedPairOptions.gpuInductionGeometryGuess)
           throw std::runtime_error("Change the induction initial guess using a coordinate restart.");
@@ -110,6 +112,7 @@ void runSimulation(InputReader& inputReader)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
         system.mbxBlockGuestEwald = options.blockGuestEwald;
         system.mbxMCAcceleration = options.mc;
+        system.mbxMCAcceleration.gpuCO2ESP = savedPairOptions.gpuCO2ESP;
         if (!options.mc.requested.contains("MBXAcceptedDimerCache"))
           system.mbxMCAcceleration.acceptedDimerCache = savedPairOptions.acceptedDimerCache;
         if (!options.mc.requested.contains("MBXGPUAcceptedDimerCache"))
@@ -228,6 +231,10 @@ void runSimulation(InputReader& inputReader)
           throw std::runtime_error("MBXMutualInduction in the input does not match the energy model in the binary "
                                    "restart");
         if (options.cacheHost) system.mbxCacheFrameworkField = options.cacheHost;
+        if (system.mbxMCAcceleration.gpuCO2ESP && (!system.mbxUseGPUPME || !storedPCG || !system.mbxMutualInduction ||
+                                                   system.mbxCacheFrameworkField == false))
+          throw std::runtime_error(
+              "Archived MBXGPUCO2ESP requires the framework field and CUDA molecular PCG with mutual induction.");
         if (options.reuseEnergy) system.mbxReuseStateEnergy = options.reuseEnergy;
         if (options.blockLength) system.mbxCBMCBlockLength = options.blockLength;
         if (options.reuseSites) system.mbxReuseFrameworkSiteFields = options.reuseSites;

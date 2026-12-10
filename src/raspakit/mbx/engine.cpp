@@ -53,6 +53,20 @@ static constexpr auto setGraphReuse = static_cast<int (*)(int) noexcept>(nullptr
 static constexpr auto setIterationGraph = static_cast<int (*)(int) noexcept>(nullptr);
 static constexpr auto setPollInterval = static_cast<int (*)(int) noexcept>(nullptr);
 #endif
+#if defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
+extern "C" __attribute__((weak)) int mbx_gpu_set_co2_esp(int) noexcept;
+extern "C" __attribute__((weak)) unsigned long long mbx_gpu_co2_esp_evaluations() noexcept;
+#elif defined(RASPA_MBX_HAS_CO2_ESP)
+extern "C" int mbx_gpu_set_co2_esp(int) noexcept;
+extern "C" unsigned long long mbx_gpu_co2_esp_evaluations() noexcept;
+#endif
+#if (defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)) || defined(RASPA_MBX_HAS_CO2_ESP)
+static constexpr auto setESP = &mbx_gpu_set_co2_esp;
+static constexpr auto espEvaluations = &mbx_gpu_co2_esp_evaluations;
+#else
+static constexpr auto setESP = static_cast<int (*)(int) noexcept>(nullptr);
+static constexpr auto espEvaluations = static_cast<unsigned long long (*)() noexcept>(nullptr);
+#endif
 #include "gpu-pme/water_pair_reuse.h"
 #include "potential/electrostatics/guest_pme_cuda.h"
 #endif
@@ -221,6 +235,7 @@ struct GuestPMEScope
     }
     if (setMolecularPCG) savedPCG = setMolecularPCG(options.gpuInductionMolecularPCG);
     if (setOverlap) savedOverlap = setOverlap(options.gpuInductionStreamOverlap);
+    if (setESP) savedESP = setESP(options.gpuCO2ESP);
     if (setGraphReuse) savedGraphReuse = setGraphReuse(options.gpuInductionGraphReuse);
     if (setIterationGraph) savedGraph = setIterationGraph(options.gpuInductionGraph);
     if (setPollInterval) savedPoll = setPollInterval(options.gpuInductionPollInterval);
@@ -232,6 +247,7 @@ struct GuestPMEScope
   {
     if (savedPCG.has_value()) setMolecularPCG(*savedPCG);
     if (savedOverlap) setOverlap(*savedOverlap);
+    if (savedESP.has_value()) setESP(*savedESP);
     if (savedGraphReuse) setGraphReuse(*savedGraphReuse);
     if (savedGraph) setIterationGraph(*savedGraph);
     if (savedPoll) setPollInterval(*savedPoll);
@@ -245,6 +261,7 @@ struct GuestPMEScope
       savedGraphReuse;
   GuestPMEScope(const GuestPMEScope&) = delete;
   GuestPMEScope& operator=(const GuestPMEScope&) = delete;
+  std::optional<int> savedESP;
   int previous;
 };
 #endif
@@ -1287,6 +1304,19 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
       throw std::invalid_argument("The geometry initial guess requires bulk water with molecular PCG.");
 #endif
   }
+  if (options.gpuCO2ESP)
+  {
+#ifdef BUILD_MBX_GPU_PME
+    if (!setESP || !espEvaluations || !options.gpuInductionMolecularPCG || !gpuFrameworkRequested(options) ||
+        host.charges.empty() ||
+        (!configuration.xyz.empty() && (configuration.runs.size() != 1 || configuration.runs.front().monomer != "co2")))
+      throw std::invalid_argument(
+          "MBXGPUCO2ESP requires rigid CO2 with framework charges, the CUDA framework field, "
+          "molecular PCG and a CUDA companion supporting ESP.");
+#else
+    throw std::invalid_argument("MBXGPUCO2ESP requires a CUDA build.");
+#endif
+  }
   if (hostGuestPermanent) *hostGuestPermanent = 0.0;
   if (options.guestEwaldPermanent) ++statistics.guestEwaldCalls;
   // (before the answer for no molecules: runs without coordinates are not that)
@@ -1422,6 +1452,13 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
       applyHostField(*this, slot.system, options.reuseSiteFields, systemAtFault);
     ++(options.withoutInduction ? statistics.surrogateCalls : statistics.exactCalls);
 #ifdef BUILD_MBX_GPU_PME
+    // The guest-Ewald surrogate supplies its own permanent energy. Every other nonempty,
+    // uncached ESP scalar evaluation must actually run the selected reciprocal operator.
+    const bool requireESP = options.gpuCO2ESP && !options.guestEwaldPermanent;
+    if (requireESP && hostMode != Slot::HostMode::Field)
+      throw std::runtime_error("MBXGPUCO2ESP requires a supported rigid-framework field.");
+    const auto espBefore = requireESP ? espEvaluations() : 0;
+    const auto frameworkBefore = statistics.gpuFrameworkCalls;
     const GuestPMEScope device(options);
     const unsigned long long callsBefore = mbx_gpu_pme_call_count();
     const unsigned long long pcgBefore = molecularPCG ? molecularPCGCalls() : 0;
@@ -1438,6 +1475,9 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     if (hostMode == Slot::HostMode::Field)
       hostContribution = 2.0 * slot.system.GetPermanentElectrostaticEnergyExternalFieldContribution();
 #ifdef BUILD_MBX_GPU_PME
+    if (requireESP && (espEvaluations() - espBefore != 1 || statistics.gpuFrameworkCalls == frameworkBefore))
+      throw std::runtime_error(
+          "MBXGPUCO2ESP requires a successful CUDA framework field and exactly one ESP evaluation.");
     if ((guess && guessCalls() == guessBefore) || (overlap && overlapCalls() == overlapBefore))
       throw std::runtime_error("The requested CUDA induction path did not execute.");
     if (molecularPCG && molecularPCGCalls() == pcgBefore)

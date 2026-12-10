@@ -5091,6 +5091,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (execution.gpuWaterTrimers && (!bulkWater || (!execution.waterTrimerCache &&
                                                        (!restartFromBinary || value.contains("MBXWaterTrimerCache")))))
         throw std::invalid_argument("MBXGPUWaterTrimers requires MBXWaterTrimerCache in rigid bulk water");
+      execution.gpuCO2ESP = executionOption("MBXGPUCO2ESP", nullptr, false, requireExplicitDevice);
+      if (execution.gpuCO2ESP && !restartFromBinary &&
+          (!frameworkCO2 || !useHostField || !execution.gpuInductionMolecularPCG || !mutualInduction.value_or(true)))
+        throw std::invalid_argument(
+            "MBXGPUCO2ESP requires single-component rigid CO2 Monte Carlo in a rigid framework, "
+            "the framework field and CUDA molecular PCG with mutual induction.");
       if (value.contains("MBXGPUInductionPollInterval"))
       {
         const auto& interval = value["MBXGPUInductionPollInterval"];
@@ -8248,6 +8254,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUInductionStreamOverlap",
     "MBXGPUInductionGeometryGuess",
     "MBXGPUInductionGraph",
+    "MBXGPUCO2ESP",
     "MBXGPUInductionPollInterval",
     "MBXGPUWaterTrimers",
     "MBXGPUInductionGraphReuse",
