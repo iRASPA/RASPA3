@@ -61,4 +61,3 @@ A binary continuation inherits supported settings unless the input overrides the
 | `MBXWriteProductionFrames` | `false` | Save the periodic cell and molecular coordinates every `PrintEvery` completed production cycles. Requires unblocked sampling. |
 
 Frames are written to `production_frames/s<system>-c<cycle>.json`. With energy logging enabled, each frame records the byte offset through the last accepted-move row at that cycle.
-
