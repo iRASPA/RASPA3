@@ -201,12 +201,18 @@ export struct MBXEngine
     std::size_t gpuFrameworkFallbacks{};  ///< Requested GPU host fields supplied by CPU sampling instead.
     /// Seconds in the two-, three- and four-body terms, the dispersion and the electrostatics.
     std::array<double, 5> seconds{};
+    std::array<double, 5> perfExactTermSeconds{}, perfSurrogateTermSeconds{}, perfGradientTermSeconds{};
+    double perfExactWallSeconds{}, perfHitWallSeconds{}, perfSurrogateWallSeconds{}, perfGradientWallSeconds{};
+    std::size_t perfSCFSolves{}, perfSCFIterations{}, perfPinWindows{}, perfPinnedQueries{};
+    std::size_t perfEmptyExact{}, perfEmptySurrogate{}, perfEmptyGradient{};
+    bool perfSCFCounterAvailable{};
 
     Statistics& operator+=(const Statistics& other) noexcept;
   };
 
   /// Whether this build can evaluate MBX.
   [[nodiscard]] static bool available() noexcept;
+  bool performanceTracking{};
 
   /// Whether this build has the gradients of the energy without mutual induction (it has with the MBX sources
   /// of this tree, which leave out the forces of the dipoles on each other on request; not with an installed MBX).

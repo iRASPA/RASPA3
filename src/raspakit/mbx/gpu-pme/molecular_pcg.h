@@ -17,5 +17,7 @@ namespace mbx_gpu {
 inline thread_local bool molecularPCG = false;
 inline thread_local bool inductionGeometryGuess = false;
 inline thread_local unsigned long long completedMolecularPCGCalls{};
+inline thread_local unsigned long long completedFullSCFSolves{};
+inline thread_local unsigned long long completedFullSCFIterations{};
 }
 #endif

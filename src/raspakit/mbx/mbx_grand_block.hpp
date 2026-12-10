@@ -389,6 +389,11 @@ void performGrandBlockSegment(System& s, RandomNumber& random, MBXGrandBlockCloc
   else
     clock.retainedGap.reset();
   clock.restoredCorrection = 0.0;
+  if (auto* meter = mbxProposalMeterFor(&s))
+  {
+    ++meter->outerTrials;
+    meter->outerAccepted += accepted;
+  }
   ++clock.completed;
   clock.candidate.reset();
   clock.length = clock.attempted = 0;

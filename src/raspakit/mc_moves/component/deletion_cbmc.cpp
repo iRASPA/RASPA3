@@ -4,6 +4,7 @@ module;
 module mc_moves_deletion_cbmc;
 
 import std;
+import mbx_proposal_performance;
 
 import double3;
 import double3x3;
@@ -36,6 +37,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
                                                                             std::size_t selectedMolecule)
 {
   Move::Types move = Move::Types::SwapCBMC;
+  MBXStageOneScope stageOne(
+      &system, move, [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); }, 3);
   Component& component = system.components[selectedComponent];
 
   // Increment the count of swap deletion moves for the selected component
@@ -176,10 +179,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
 
     // Apply acceptance/rejection rule
     double acceptanceProbability = Pacc;
-    if (raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)) &&
-        system.acceptMBX(random, move, selectedComponent, selectedMolecule, {}, -retraceData->energies,
-                         classicalEnergyDifference, energyDifference, system.writeEnergyLog ? &terms : nullptr,
-                         &acceptanceProbability))
+    if (stageOne.decision(raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))) &&
+        stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, selectedMolecule, {},
+                                                 -retraceData->energies, classicalEnergyDifference, energyDifference,
+                                                 system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability)))
     {
       component.mc_moves_statistics.addAccepted(move, 1);
 

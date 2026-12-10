@@ -1848,14 +1848,13 @@ bool System::beginMBXTrialWindow() const
       (framework && framework->hasMobileAtoms()) || (components[0].name != "co2" && components[0].name != "h2o") ||
       pinnedMBXTrial.owner)
     return false;
-  // The owner and model cannot change between these ordinary molecular moves.
-  // A driver with a volume, Gibbs, identity, fraction, reactive or flexible move
-  // uses the canonical comparison. A boundary, exception or restart drops the pin.
+  // Isotropic volume moves release the molecular trial window before changing the cell
+  // and reopen it with the accepted or restored cell after the decision.
   for (std::size_t i = 0; i < std::to_underlying(Move::Types::Count); ++i)
   {
     const auto move = static_cast<Move::Types>(i);
     if (move == Move::Types::Translation || move == Move::Types::Rotation || move == Move::Types::ReinsertionCBMC ||
-        move == Move::Types::Swap || move == Move::Types::SwapCBMC)
+        move == Move::Types::Swap || move == Move::Types::SwapCBMC || move == Move::Types::VolumeChange)
       continue;
     if (components.front().mc_moves_probabilities.getProbability(move) > 0.0 ||
         mc_moves_probabilities.getProbability(move) > 0.0)
@@ -1864,12 +1863,15 @@ bool System::beginMBXTrialWindow() const
   pinnedMBXTrial.host = mbxHost();
   pinnedMBXTrial.clearState();
   pinnedMBXTrial.owner = this;
+  if (mbx.performanceTracking) ++mbx.statistics.perfPinWindows;
   return true;
 }
 
-void System::endMBXTrialWindow() const
+bool System::endMBXTrialWindow() const
 {
-  if (pinnedMBXTrial.owner == this) pinnedMBXTrial = {};
+  if (pinnedMBXTrial.owner != this) return false;
+  pinnedMBXTrial = {};
+  return true;
 }
 
 RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<std::size_t> replacedMolecule,
@@ -1894,6 +1896,7 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
   auto& window = pinnedMBXTrial;
   if (window.owner == this && component == 0 && replacedMolecule && trial.size() == 3)
   {
+    if (mbx.performanceTracking) ++mbx.statistics.perfPinnedQueries;
     if (!window.retained)
     {
       window.kept = mbxConfiguration(spanOfMoleculeAtoms());
@@ -3847,7 +3850,12 @@ void System::configureEnergyTermsLog(std::string filePath, bool append)
 
 void System::flushEnergyTermsLog() const
 {
-  if (energyTermsLogSink.stream) std::flush(*energyTermsLogSink.stream);
+  if (energyTermsLogSink.stream)
+  {
+    std::flush(*energyTermsLogSink.stream);
+    if (mbxMCAcceleration.bufferedEnergyLog && !*energyTermsLogSink.stream)
+      throw std::runtime_error(std::format("Unable to flush accepted energies to '{}'", energyTermsLogSink.filePath));
+  }
   if (energyTermsLogSink.widomStream) std::flush(*energyTermsLogSink.widomStream);
 }
 
@@ -3900,9 +3908,11 @@ void System::writeAcceptedEnergyLog(std::string_view moveType, std::size_t compo
            << totalEnergy.ewald_fourier + totalEnergy.ewald_self + totalEnergy.ewald_exclusion << ',';
   }
   output << energyDifference << ',' << acceptanceProbability << '\n';
-  // std::flush_emit, which libc++ does not have
   output.emit();
-  target.flush();
+  if (!mbxMCAcceleration.bufferedEnergyLog || !energyTermsLogSink.stream)
+    target.flush();
+  else if (!output)
+    throw std::runtime_error(std::format("Unable to write accepted energies to '{}'", energyTermsLogSink.filePath));
 }
 
 void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& trialTotalEnergy,
@@ -3965,8 +3975,15 @@ void System::writeWidomEnergyLog(std::size_t componentId, const RunningEnergy& t
 
 Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s)
 {
-  // (a run that continues from this file has no energies of the evaluations before it)
-  if (s.usesMBX()) s.mbx.forgetEnergies();
+  if (s.mbxMCAcceleration.bufferedEnergyLog) s.flushEnergyTermsLog();
+  if (s.usesMBX())
+  {
+    // Execution caches are never serialized. A reader always starts cold.
+    if (s.mbxMCAcceleration.keepCacheOnCheckpointWrite)
+      ++s.retainedCacheCheckpointWrites;
+    else
+      s.mbx.forgetEnergies();
+  }
   archive << s.versionNumber;
 
   archive << s.temperature;
@@ -4415,6 +4432,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   s.mbxUseGPUPME = false;
   s.mbxSettingOverrides = {};
   s.writeEnergyLog = false;
+  s.mbxMCAcceleration.keepCacheOnCheckpointWrite = false;
+  s.mbxMCAcceleration.bufferedEnergyLog = false;
+  s.retainedCacheCheckpointWrites = 0;
+  s.acceptedLogSnapshotFlushes = 0;
   s.computeZeroLoadingHeatOfAdsorption = false;
   s.mbxSettings.clear();
   s.mbxFrameworkPermanentEnergy = 0.0;
@@ -4598,7 +4619,7 @@ bool System::applyInitialVelocities()
   return applied;
 }
 
-void System::writeRestartFile(std::size_t systemId)
+nlohmann::json System::moleculeCoordinatesJSON() const
 {
   nlohmann::json json;
 
@@ -4619,7 +4640,43 @@ void System::writeRestartFile(std::size_t systemId)
     json[components[component_id].name] = positions;
   }
 
+  return json;
+}
+
+void System::writeProductionFrame(std::size_t systemId, std::size_t completedCycle) const
+{
+  const auto option = mbxMCAcceleration.requested.find("MBXWriteProductionFrames");
+  if (option == mbxMCAcceleration.requested.end() || !option->second) return;
+
+  auto frame = moleculeCoordinatesJSON();
+  frame["SimulationBox"] = simulationBox;
+  frame["production_cycle"] = completedCycle;
+  if (energyTermsLogSink.stream)
+  {
+    // The logical position includes buffered rows without flushing the accepted-move log.
+    const auto end = energyTermsLogSink.stream->tellp();
+    if (end >= 0) frame["accepted_energy_log_bytes"] = static_cast<std::streamoff>(end);
+  }
+  std::filesystem::create_directories("production_frames");
+  const std::string path = std::format("production_frames/s{}-c{:06}.json", systemId, completedCycle);
+  std::ofstream file;
+  file.exceptions(std::ios::badbit | std::ios::failbit);
+  file.open(path + ".tmp");
+  file << frame.dump() << '\n';
+  file.close();
+  std::filesystem::rename(path + ".tmp", path);
+}
+
+void System::writeRestartFile(std::size_t systemId)
+{
+  const auto json = moleculeCoordinatesJSON();
   std::string fileNameString = std::format("output/restart_{}_{}.s{}.json", temperature, input_pressure, systemId);
+  // Snapshot consumers record the accepted-energy CSV byte offset when this file opens.
+  if (mbxMCAcceleration.bufferedEnergyLog && energyTermsLogSink.stream)
+  {
+    flushEnergyTermsLog();
+    ++acceptedLogSnapshotFlushes;
+  }
   std::ofstream file(fileNameString);
   file << json.dump(2);
 }

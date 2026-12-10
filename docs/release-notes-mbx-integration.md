@@ -50,3 +50,15 @@ Water trimer options use `MBXWaterTrimerCache` and the GPU polynomial requires `
 Set `MBXVolumeDelayedAcceptance: true` to reproduce the SG11 two-stage volume test, including on restart from a version 15 checkpoint. Version 16 stores this choice. The default tests volume moves directly on MBX.
 
 A binary continuation inherits supported settings unless the input overrides them. Version 15 stores `MBXGPUPackedTermResults` separately. Reading an experimental v14 checkpoint leaves this option disabled unless explicitly enabled in the input.
+
+### NPT sampling and output
+
+| `Systems[]` option | Default | Effect |
+|---|---|---|
+| `MBXKeepCacheOnCheckpointWrite` | `false` | Keep the in-memory MBX energy cache when writing a binary checkpoint. A restart rebuilds the cache. |
+| `MBXBufferedEnergyLog` | `false` | Buffer accepted-move energy rows when `PrintEnergyTerms` is enabled. |
+| `MBXPerformanceSummary` | `true` for MBX Monte Carlo | Report production and full-run wall time, scalar energy evaluations, memo hits and separate gradient calls in text and JSON. |
+| `MBXWriteProductionFrames` | `false` | Save the periodic cell and molecular coordinates every `PrintEvery` completed production cycles. Requires unblocked sampling. |
+
+Frames are written to `production_frames/s<system>-c<cycle>.json`. With energy logging enabled, each frame records the byte offset through the last accepted-move row at that cycle.
+

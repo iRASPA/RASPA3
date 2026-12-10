@@ -4,6 +4,7 @@ module;
 module mc_moves_reinsertion;
 
 import std;
+import mbx_proposal_performance;
 
 import mc_moves_acceptance;
 
@@ -37,6 +38,8 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
                                                        std::size_t selectedComponent, std::size_t selectedMolecule)
 {
   Move::Types move = Move::Types::ReinsertionCBMC;
+  MBXStageOneScope stageOne(&system, move,
+                            [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); });
   Component &component = system.components[selectedComponent];
 
   // Increment move counts for reinsertion CBMC statistics.
@@ -177,7 +180,7 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
   // Apply Metropolis acceptance criterion.
   // the exponent held to the range of a double: a regrowth out of a high-energy state overflowed to infinity
   double acceptanceProbability = MC_Moves::boundedExp(logAcceptance);
-  if (raspa27_screen(random.uniform() < acceptanceProbability) &&
+  if (stageOne.decision(raspa27_screen(random.uniform() < acceptanceProbability)) &&
       system.acceptMBX(random, move, selectedComponent, selectedMolecule, newMolecule, growthDifference,
                        classicalEnergyDifference, energyDifference, system.writeEnergyLog ? &terms : nullptr,
                        &acceptanceProbability))

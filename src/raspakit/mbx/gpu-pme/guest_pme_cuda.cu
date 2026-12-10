@@ -592,6 +592,11 @@ extern "C" int mbx_gpu_pme_is_enabled() noexcept { return mbx_gpu::enabled; }
 extern "C" unsigned long long mbx_gpu_pme_call_count() noexcept { return mbx_gpu::completed_calls; }
 extern "C" int mbx_gpu_pme_library_version() noexcept { return MBX_GPU_PME_ABI_VERSION; }
 
+extern "C" void mbx_gpu_full_scf_counters(unsigned long long* solves, unsigned long long* iterations) noexcept {
+    *solves = mbx_gpu::completedFullSCFSolves;
+    *iterations = mbx_gpu::completedFullSCFIterations;
+}
+
 extern "C" unsigned long long mbx_gpu_pme_molecular_pcg_calls() noexcept {
     return mbx_gpu::completedMolecularPCGCalls;
 }

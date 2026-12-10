@@ -433,7 +433,11 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
     if(!std::isfinite(*eperm) || !std::isfinite(*eind))
         throw std::runtime_error("nonfinite MBX CUDA water energy");
     if (reuseTensors) w.tensorMemo.valid=true;
-    if (exact && mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
+    if (exact) {
+        ++mbx_gpu::completedFullSCFSolves;
+        mbx_gpu::completedFullSCFIterations += static_cast<unsigned long long>(*iterations);
+        if (mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
+    }
     if (exact && mbx_gpu::inductionGeometryGuess) ++molecular_pcg::statistics.geometryGuessCalls;
     mbx_gpu::add_completed_call();
 }
