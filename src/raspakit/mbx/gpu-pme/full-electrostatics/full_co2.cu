@@ -471,6 +471,10 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     *eperm=result[0]; *eperm_ext=result[1]; *eind=result[2];
     if(!std::isfinite(*eperm) || !std::isfinite(*eperm_ext) || !std::isfinite(*eind))
         throw std::runtime_error("nonfinite MBX CUDA CO2 energy");
-    if (exact && mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
+    if (exact) {
+        ++mbx_gpu::completedFullSCFSolves;
+        mbx_gpu::completedFullSCFIterations += static_cast<unsigned long long>(*iterations);
+        if (mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
+    }
     mbx_gpu::add_completed_call();
 }

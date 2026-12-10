@@ -170,6 +170,10 @@ export struct MonteCarlo
 
   std::vector<std::ofstream> streams;            ///< Output streams for writing data.
   std::vector<std::string> outputJsonFileNames;  ///< Filenames for output JSON files.
+  bool measureRunCycles{};  ///< Transient counters for this invocation; checkpoints keep their original layout.
+  std::array<std::size_t, 4> runDiagnosticCycles{}, runDiagnosticSteps{};
+  nlohmann::json mbxRunTotalPerformance = nullptr;
+  nlohmann::json mbxPerformanceSummary = nullptr;  ///< Completed cycles in this production process segment.
   std::vector<nlohmann::json> outputJsons;       ///< Output data in JSON format.
 
   MBXGrandBlockClock mbxBlockClock{};

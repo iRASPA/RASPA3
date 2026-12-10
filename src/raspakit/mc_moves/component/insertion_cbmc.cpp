@@ -4,6 +4,7 @@ module;
 module mc_moves_insertion_cbmc;
 
 import std;
+import mbx_proposal_performance;
 
 import component;
 import molecule;
@@ -36,6 +37,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
                                                                              std::size_t selectedComponent)
 {
   Move::Types move = Move::Types::SwapCBMC;
+  MBXStageOneScope stageOne(
+      &system, move, [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); }, 2);
   Component& component = system.components[selectedComponent];
 
   // Set trial moleculeId to something that does not overlap with the current molecules
@@ -183,10 +186,10 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
 
   // Apply acceptance/rejection criterion
   double acceptanceProbability = Pacc;
-  if (raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)) &&
-      system.acceptMBX(random, move, selectedComponent, std::nullopt, newMolecule, growData->energies,
-                       classicalEnergyDifference, energyDifference, system.writeEnergyLog ? &terms : nullptr,
-                       &acceptanceProbability))
+  if (stageOne.decision(raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc))) &&
+      stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, std::nullopt, newMolecule,
+                                               growData->energies, classicalEnergyDifference, energyDifference,
+                                               system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability)))
   {
     // Move accepted; update acceptance statistics
     component.mc_moves_statistics.addAccepted(move, 0);

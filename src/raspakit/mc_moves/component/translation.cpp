@@ -7,6 +7,7 @@ module;
 module mc_moves_translation;
 
 import std;
+import mbx_proposal_performance;
 
 import mc_moves_acceptance;
 
@@ -45,6 +46,8 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
   double3 displacement{};
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Translation;
+  MBXStageOneScope stageOne(&system, move,
+                            [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); });
   Component &component = system.components[selectedComponent];
 
   // Randomly select a direction (0 for x, 1 for y, 2 for z)
@@ -207,7 +210,7 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
 
   // Apply acceptance/rejection rule based on Metropolis criterion
   double acceptanceProbability = MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy());
-  if (raspa27_screen(random.uniform() < acceptanceProbability) &&
+  if (stageOne.decision(raspa27_screen(random.uniform() < acceptanceProbability)) &&
       system.acceptMBX(random, move, selectedComponent, selectedMolecule, trialMolecule.second,
                        *externalFieldMolecule + *frameworkMolecule, energyDifference.potentialEnergy(),
                        energyDifference, system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability))

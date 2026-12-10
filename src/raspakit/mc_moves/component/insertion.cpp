@@ -3,6 +3,7 @@ module;
 module mc_moves_insertion;
 
 import std;
+import mbx_proposal_performance;
 
 import component;
 import molecule;
@@ -37,6 +38,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
 {
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Swap;
+  MBXStageOneScope stageOne(
+      &system, move, [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); }, 0);
   Component& component = system.components[selectedComponent];
 
   // Set trial moleculeId to something that does not overlap with the current molecules
@@ -212,10 +215,11 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMove(RandomN
 
   // apply acceptance/rejection rule
   double acceptanceProbability = Pacc;
-  if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc) &&
-      system.acceptMBX(random, move, selectedComponent, std::nullopt, trialMolecule.second,
-                       *externalFieldMolecule + *frameworkMolecule, acceptanceEnergy, energyDifference,
-                       system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability))
+  if (stageOne.decision(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)) &&
+      stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, std::nullopt, trialMolecule.second,
+                                               *externalFieldMolecule + *frameworkMolecule, acceptanceEnergy,
+                                               energyDifference, system.writeEnergyLog ? &terms : nullptr,
+                                               &acceptanceProbability)))
   {
     component.mc_moves_statistics.addAccepted(move, 0);
 

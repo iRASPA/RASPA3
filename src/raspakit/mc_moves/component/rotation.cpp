@@ -4,6 +4,7 @@ module;
 module mc_moves_rotation;
 
 import std;
+import mbx_proposal_performance;
 
 import mc_moves_acceptance;
 
@@ -42,6 +43,8 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
   double3 angle{};
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Rotation;
+  MBXStageOneScope stageOne(&system, move,
+                            [&] { return system.usesMBX() && !system.mbxSingleTest(move, selectedComponent); });
   Component &component = system.components[selectedComponent];
 
   std::array<double3, 3> axes{double3(1.0, 0.0, 0.0), double3(0.0, 1.0, 0.0), double3(0.0, 0.0, 1.0)};
@@ -187,7 +190,7 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
 
   // apply acceptance/rejection rule
   double acceptanceProbability = MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy());
-  if (raspa27_screen(random.uniform() < acceptanceProbability) &&
+  if (stageOne.decision(raspa27_screen(random.uniform() < acceptanceProbability)) &&
       system.acceptMBX(random, move, selectedComponent, selectedMolecule, trialMolecule.second,
                        *externalFieldMolecule + *frameworkMolecule, energyDifference.potentialEnergy(),
                        energyDifference, system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability))

@@ -156,6 +156,9 @@ export struct System
   std::optional<bool> mbxBlockDuringEquilibration;
   struct MBXMCAcceleration
   {
+    // Runtime I/O policy comes from the current input, including after a binary restart.
+    bool keepCacheOnCheckpointWrite{};
+    bool bufferedEnergyLog{};
     bool localWaterClusters{};
     bool gpuWaterTwoBody{};
     bool gpuWaterTwoBodyRebuilds{};
@@ -241,6 +244,7 @@ export struct System
   /// The MBX systems, energies and host field of the last configurations. A cache, hence mutable and not archived:
   /// every evaluation passes the settings, the host and the molecules, and gets the same energy from an empty one.
   mutable MBXEngine mbx{};
+  void setMBXPerformanceTracking(bool enabled) const { mbx.performanceTracking = enabled; }
   bool writeEnergyLog{false};
   bool computeZeroLoadingHeatOfAdsorption{false};
   void refreshMBXFrameworkEnergy();
@@ -272,7 +276,7 @@ export struct System
                    bool directPolarizationOnly = false) const;
   // This exact reference is confined to a single synchronous MC move loop.
   bool beginMBXTrialWindow() const;
-  void endMBXTrialWindow() const;
+  bool endMBXTrialWindow() const;
   double mbxEnergyPrepared(std::size_t component, std::optional<std::size_t> replacedMolecule,
                            std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly,
                            const MBXEngine::Host* host, const MBXEngine::Configuration* next) const;
@@ -427,6 +431,8 @@ export struct System
     EnergyTermsLogSink& operator=(EnergyTermsLogSink&&) noexcept = default;
   };
   mutable EnergyTermsLogSink energyTermsLogSink{};
+  mutable std::size_t retainedCacheCheckpointWrites{};
+  std::size_t acceptedLogSnapshotFlushes{};
 
   std::vector<std::vector<std::size_t>> numberOfPseudoAtoms;
   std::vector<std::size_t> totalNumberOfPseudoAtoms;
@@ -2366,6 +2372,8 @@ export struct System
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s);
 
+  nlohmann::json moleculeCoordinatesJSON() const;
+  void writeProductionFrame(std::size_t systemId, std::size_t completedCycle) const;
   void writeRestartFile(std::size_t systemId);
 
   std::string repr() const;
