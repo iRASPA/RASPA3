@@ -40,6 +40,7 @@ struct CBMCProfile
 bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component, GPUTrialSet sets,
                    GPUTrialEnergies& energies, bool* oldGuestOverlap)
 {
+  Raspa27Scope p27_cbmc_GPU_pack("cbmc_GPU_pack");
   using namespace raspa_cbmc_device;
   const auto& ff = context.forceField;
   thread_local CBMCProfile profile;
@@ -131,6 +132,7 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   thread_local std::vector<Result> results;
   results.resize(sets.size());
   const auto packed = timed ? CBMCProfile::Clock::now() : CBMCProfile::Clock::time_point{};
+  p27_cbmc_GPU_pack.next("cbmc_GPU_dispatch_and_return");
   double phaseSeconds[3]{};
   if (!raspa_device_cbmc_pairs_buffered(&settings,framework.data(),static_cast<int>(framework.size()),
                             guests.data(),static_cast<int>(guests.size()),candidates.data(),static_cast<int>(sets.size()),
@@ -144,6 +146,7 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
     for (int i=0;i<3;++i) profile.device[i] += phaseSeconds[i];
     tick = CBMCProfile::Clock::now();
   }
+  p27_cbmc_GPU_pack.next("cbmc_GPU_unpack");
   if (oldGuestOverlap) *oldGuestOverlap=false;
   for (std::size_t i=0;i<sets.size();++i)
   {

@@ -1,4 +1,6 @@
 module;
+#include "../../raspa27_profile.hpp"
+
 
 module mc_moves_rotation;
 
@@ -186,7 +188,7 @@ std::optional<RunningEnergy> MC_Moves::rotationMove(RandomNumber &random, System
 
   // apply acceptance/rejection rule
   double acceptanceProbability = MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy());
-  if (random.uniform() < acceptanceProbability &&
+  if (raspa27_screen(random.uniform() < acceptanceProbability) &&
       system.acceptMBX(random, move, selectedComponent, selectedMolecule, trialMolecule.second,
                        *externalFieldMolecule + *frameworkMolecule, energyDifference.potentialEnergy(),
                        energyDifference, system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability))

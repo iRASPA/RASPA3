@@ -1,4 +1,6 @@
 module;
+#include "../../raspa27_profile.hpp"
+
 
 module mc_moves_deletion_cbmc;
 
@@ -175,7 +177,7 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
 
     // Apply acceptance/rejection rule
     double acceptanceProbability = Pacc;
-    if (MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc) &&
+    if (raspa27_screen(MC_Moves::acceptedWithBias(random.uniform(), biasTransitionMatrix, Pacc)) &&
         system.acceptMBX(random, move, selectedComponent, selectedMolecule, {}, -retraceData->energies,
                          classicalEnergyDifference, energyDifference, system.writeEnergyLog ? &terms : nullptr,
                          &acceptanceProbability))

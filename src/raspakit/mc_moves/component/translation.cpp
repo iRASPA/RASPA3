@@ -1,4 +1,8 @@
 module;
+#include <cstdio>
+#include <cstdlib>
+#include "../../raspa27_profile.hpp"
+
 
 module mc_moves_translation;
 
@@ -94,6 +98,19 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
               if (system.forceField.gpuFrameworkPairDifference && system.framework)
               {
                 const auto ctx = system.makeGrowContext(std::span<const Atom>{}, CBMC::CutOffMode::Full);
+                static thread_local bool auditedSnapshot=false;
+                if (!auditedSnapshot && std::getenv("RASPA29_FRAMEWORK_COMPARE"))
+                {
+                  auditedSnapshot=true;
+                  const auto all=system.spanOfMoleculeAtoms();
+                  std::fprintf(stderr,"R29_SNAPSHOT sites=%zu\n",all.size());
+                  for (std::size_t i=0; i+3<=all.size(); i+=3)
+                  {
+                    const auto molecule=all.subspan(i,3);
+                    if (!CBMC::gpuFrameworkDifference(ctx,component,molecule,molecule))
+                      std::fprintf(stderr,"R29_SNAPSHOT_SKIP %zu\n",i);
+                  }
+                }
                 if (auto exact = CBMC::gpuFrameworkDifference(ctx, component, molecule_atoms, trialMolecule.second))
                   return exact;
               }
@@ -189,7 +206,7 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
 
   // Apply acceptance/rejection rule based on Metropolis criterion
   double acceptanceProbability = MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy());
-  if (random.uniform() < acceptanceProbability &&
+  if (raspa27_screen(random.uniform() < acceptanceProbability) &&
       system.acceptMBX(random, move, selectedComponent, selectedMolecule, trialMolecule.second,
                        *externalFieldMolecule + *frameworkMolecule, energyDifference.potentialEnergy(),
                        energyDifference, system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability))

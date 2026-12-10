@@ -1,4 +1,5 @@
 module;
+#include "../../raspa27_profile.hpp"
 #include "trial_pairs.h"
 
 #include <cstdio>
@@ -194,6 +195,7 @@ extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* f
                                                 Result* result, bool residentGuests, const void* acceptedOwner,
                                                 double* phaseSeconds, bool buffered) noexcept
 {
+  Raspa27Scope phase27("cbmc_GPU_setup_and_upload");
   if (!s || !result || candidates < 1 || candidates > 65535 || perTrial < 1 || perTrial > 3 || nFramework < 0 ||
       nGuests < 0 || nCoeff < 0 || s->types < 1 || s->types > 256 ||
       static_cast<long long>(nFramework) + nGuests > std::numeric_limits<int>::max() - 128)
@@ -254,6 +256,7 @@ extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* f
                               DeviceArg::value(tiles),
                               DeviceArg::value(useTable)};
     mark(0);
+    phase27.next("cbmc_GPU_launch");
     ctx.launch(w.kernel, args, pieces, 128);
     if (residentGuests)
     {
@@ -266,6 +269,7 @@ extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* f
       const std::size_t group = std::min<std::size_t>(32, ctx.maxGroupSize(w.reduceTiles));
       ctx.launch(w.reduceTiles, reduceArgs, (returned + group - 1) / group, group);
       mark(1);
+    phase27.next("cbmc_GPU_readback_and_wait");
       ctx.read(output, 0, returned * sizeof(Result), w.host.data());
       ctx.finish();
       std::copy(w.host.begin(), w.host.end(), result);
@@ -276,6 +280,7 @@ extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* f
       return 1;
     }
     mark(1);
+    phase27.next("cbmc_GPU_readback_and_wait");
     ctx.read(w.partial.owner.get(), 0, pieces * sizeof(Result), w.host.data());
     ctx.finish();
     for (int i = 0; i < candidates; ++i)

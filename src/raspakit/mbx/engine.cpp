@@ -1,4 +1,6 @@
 module;
+#include "../raspa27_profile.hpp"
+
 
 // MBX and the helPME it carries are C++17 library code: they are included here, in the global module fragment of
 // the one unit that calls MBX, and nothing of them reaches the module interface.
@@ -276,6 +278,7 @@ constexpr double firstStepOfTheDipoles = 0.8;
 /// Makes 'settings' and 'host' the environment of the engine; what was remembered for another one is dropped.
 void synchronize(MBXEngine& engine, const std::string& settings, const MBXEngine::Host& host, bool gpuPME)
 {
+  Raspa27Scope p27_detail("setup_MBX_state");
   // the energies of the CUDA extension and of the CPU agree to rounding, not to the bit
   if (engine.gpuPME != gpuPME) engine.memo = {};
   engine.gpuPME = gpuPME;
@@ -478,6 +481,7 @@ std::array<double, 4> sampleHostField(const MBXEngine::HostField& field, const M
 
 void ensureHostField(MBXEngine& engine)
 {
+  Raspa27Scope p27_detail("framework_field_setup");
   if (!engine.hostField.built)
   {
     buildHostField(engine);
@@ -488,6 +492,7 @@ void ensureHostField(MBXEngine& engine)
 /// Gives the electrostatic sites of 'mbx' (the virtual ones included) the potential and field of the host.
 void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields, bool& systemAtFault)
 {
+  Raspa27Scope p27_detail("framework_site_fields_CPU");
   systemAtFault = false;  // the mesh and its samples are made without changing 'mbx'
   ensureHostField(engine);
   // SetPBC placed the virtual sites (the M site of MB-pol among them); GetXyz returns every electrostatic site in
@@ -607,6 +612,7 @@ void requireCoordinates(const MBXEngine::Configuration& configuration)
 Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, Slot::HostMode hostMode,
               bool withoutInduction)
 {
+  Raspa27Scope p27_detail("assemble_MBX_system");
   const std::size_t numberOfAtoms = numberOfAtomsOf(configuration);
 
   auto slot = std::ranges::find_if(engine.slots,
@@ -683,6 +689,7 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
                           std::array<double, 9>* virial, std::optional<double> referencePermanent = {},
                           [[maybe_unused]] const FrameworkRequest* framework = nullptr)
 {
+  Raspa27Scope p27_evaluate_terms("evaluate_terms");
   bblock::System& mbx = slot.system;
   // a kept system answers as a new one: no dipoles of an earlier configuration enter the induction
   mbx.ResetDipoleHistory();
@@ -690,6 +697,8 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
   const auto term = [&](std::size_t timer, auto&& function) -> double
   {
     const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+    constexpr const char* names[]={"two_body","three_body","four_body","dispersion","electrostatics"};
+    Raspa27Scope p27_term(names[timer]);
     const double energy = function();
     engine.statistics.seconds[timer] += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     if (withGradients)
@@ -715,8 +724,11 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
                                slot.runs.size() == 1 && slot.runs.front().siteNames.size() == 3 &&
                                (slot.runs.front().monomer == "h2o" || slot.runs.front().monomer == "co2") &&
                                raspa_mbx::MonomerLedger::supported(mbx);
-  terms[MBXEngine::OneBody] =
-      useLocalMonomer ? slot.monomerLedger.evaluate(mbx, slot.runs.front().monomer) : mbx.OneBodyEnergy(false);
+  {
+    Raspa27Scope p27_1b("one_body");
+    terms[MBXEngine::OneBody] =
+        useLocalMonomer ? slot.monomerLedger.evaluate(mbx, slot.runs.front().monomer) : mbx.OneBodyEnergy(false);
+  }
   const bool localWater = !withGradients && slot.localWaterEligible;
   const auto clusterTerm = [&](std::size_t order)
   {
@@ -1205,6 +1217,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
                                    const Configuration& configuration, const Options& options,
                                    double* hostGuestPermanent)
 {
+  Raspa27Scope p27_mbx_engine("mbx_engine");
   validateDimerSearch(options, options.gpuPME);
   if (options.gpuInductionStreamOverlap || options.gpuInductionGeometryGuess)
   {

@@ -1,4 +1,8 @@
 module;
+#include <cstdio>
+#include <cstdlib>
+#include "raspa27_profile.hpp"
+
 
 module system;
 
@@ -1872,6 +1876,7 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
                                          std::span<const Atom> trial, const RunningEnergy& shortRange,
                                          std::array<double, 7>* terms) const
 {
+  Raspa27Scope p27_trial_difference("trial_difference");
   RunningEnergy result;
   result.externalFieldVDW = shortRange.externalFieldVDW;
   result.externalFieldCharge = shortRange.externalFieldCharge;
@@ -2144,6 +2149,7 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
 double System::mbxEnergy(std::size_t component, std::optional<std::size_t> replacedMolecule,
                          std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly) const
 {
+  Raspa27Scope p27_mbx_call("mbx_call");
   return mbxEnergyPrepared(component, replacedMolecule, trial, terms, directPolarizationOnly, nullptr, nullptr);
 }
 
@@ -2275,11 +2281,15 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
                        RunningEnergy& energyDifference, std::array<double, 7>* terms, double* acceptanceProbability)
 {
   if (!usesMBX() || mbxSingleTest(move, component)) return true;
+  if(raspa27_da) raspa27_da(2);
+  Raspa27Scope p27_correction("DA2_evaluation");
 
   const RunningEnergy sampledDifference =
       MC_Moves::timed(*this, components[component], move, Move::Timing::MBX,
                       [&] { return mbxTrialDifference(component, replacedMolecule, trial, shortRange, terms); });
 
+  if (raspa27_active && raspa27_active() && std::getenv("RASPA28_DA_TRACE"))
+    std::fprintf(stderr,"R28_DA %d %.17g\n",static_cast<int>(move),(sampledDifference.potentialEnergy()-classicalEnergyDifference)*Units::EnergyToKCalPerMol);
   // the classical test accepted on exp(-beta dU_classical); this one makes the product exact for dU_sampled
   const double probability =
       MC_Moves::boundedExp(-beta * (sampledDifference.potentialEnergy() - classicalEnergyDifference));
@@ -2290,8 +2300,10 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
   if (random.uniform() >= probability)
   {
     if (pinnedMBXTrial.owner == this) pinnedMBXTrial.pending.reset();
+    if (raspa27_da) raspa27_da(3);
     return false;
   }
+  if (raspa27_da) raspa27_da(4);
   ++counts[1];
   if (pinnedMBXTrial.owner == this && pinnedMBXTrial.pending && replacedMolecule)
   {

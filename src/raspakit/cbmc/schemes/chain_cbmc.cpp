@@ -1,4 +1,6 @@
 module;
+#include "../../raspa27_profile.hpp"
+
 #include <cstdio>
 
 module cbmc_chain_cbmc;
@@ -60,6 +62,7 @@ EvaluatedTrials evaluateTrials(const CBMC::GrowContext &context, const Component
                                std::vector<CBMC::StepTrial> stepTrials, const CBMC::StepTethers &tethersOfStep,
                                bool *oldGuestOverlap = nullptr)
 {
+  Raspa27Scope p27_cbmc_trial_generation_and_scoring("cbmc_trial_generation_and_scoring");
   EvaluatedTrials evaluated{};
   if (stepTrials.empty()) return evaluated;
   evaluated.trials.reserve(stepTrials.size());
@@ -144,6 +147,7 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
                       const CBMC::GrowStep &step, std::vector<Atom> &chainAtoms,
                       const std::vector<EvaluatedTrial> &trials, bool retrace)
 {
+  Raspa27Scope p27_cbmc_trial_weight("cbmc_trial_weight");
   const bool coupled = step.kind == CBMC::GrowStep::Kind::CloseBridge;
 
   std::vector<double> logBoltzmannFactors{};
@@ -204,8 +208,10 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
     // cases, the rigid-body tilt, and the coupled-decoupled torsion selection).
     const bool timed = context.forceField.mbxProfileCBMC;
     auto tick = timed ? ChainPhaseTimes::Clock::now() : ChainPhaseTimes::Clock::time_point{};
+    Raspa27Scope p27_gen("cbmc_generate_grow");
     auto generatedTrials = generateGrowTrials(random, settings, beta, context.forceField, context.simulationBox,
                                               component, chainAtoms, step, settings.numberOfTrialDirections);
+    p27_gen.stop();
     if (timed)
     {
       ++chainTimes.grow;
@@ -252,8 +258,10 @@ StepWeight stepWeight(RandomNumber &random, double beta, std::size_t numberOfTri
     bool oldGuestOverlap = false;
     const bool timed = context.forceField.mbxProfileCBMC;
     auto tick = timed ? ChainPhaseTimes::Clock::now() : ChainPhaseTimes::Clock::time_point{};
+    Raspa27Scope p27_gen("cbmc_generate_retrace");
     auto generatedTrials = generateRetraceTrials(random, settings, beta, context.forceField, context.simulationBox,
                                                  component, chainAtoms, step, settings.numberOfTrialDirections);
+    p27_gen.stop();
     if (timed)
     {
       ++chainTimes.retrace;

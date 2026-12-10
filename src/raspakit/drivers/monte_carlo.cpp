@@ -1,4 +1,6 @@
 module;
+#include "../raspa27_profile.hpp"
+
 
 module monte_carlo;
 
@@ -462,6 +464,7 @@ void MonteCarlo::createInterpolationGrids()
 
 void MonteCarlo::performCycle()
 {
+  Raspa27Scope p27_move_loop("move_loop");
   std::size_t totalNumberOfMolecules{0uz};
   std::size_t totalNumberOfComponents{0uz};
   std::size_t numberOfStepsPerCycle{0uz};
@@ -1065,6 +1068,7 @@ void MonteCarlo::equilibrate(std::function<void()> call_back_function, std::size
 
 void MonteCarlo::sampleProductionProperties(std::size_t sampleIndex)
 {
+  Raspa27Scope p27_sampling("sampling");
   for (std::size_t system_id{0}; System& system : systems)
   {
     // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
@@ -1074,6 +1078,7 @@ void MonteCarlo::sampleProductionProperties(std::size_t sampleIndex)
     if (sampleIndex % 10uz == 0uz || sampleIndex % printEvery == 0uz)
     {
       const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+      Raspa27Scope p27_pressure("energy_pressure_sampling");
       freshPressure = system.computeMolecularPressure();
       system.currentEnergyStatus = freshPressure->first;
       system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
@@ -1241,6 +1246,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
   for (currentCycle = 0uz; currentCycle < numberOfProductionCycles; ++currentCycle, ++absoluteCurrentCycle)
   {
     t1 = std::chrono::steady_clock::now();
+    if (raspa27_begin_cycle) raspa27_begin_cycle(currentCycle);
 
     estimation.setCurrentSample(currentCycle);
 
@@ -1327,6 +1333,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
     }
 
     t2 = std::chrono::steady_clock::now();
+    if (raspa27_end_cycle) raspa27_end_cycle(std::chrono::duration_cast<std::chrono::nanoseconds>(t2-t1).count());
     switch (simulationStage)
     {
       case SimulationStage::Initialization:

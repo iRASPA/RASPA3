@@ -1,4 +1,6 @@
 module;
+#include "../raspa27_profile.hpp"
+
 
 module mc_moves;
 
@@ -2530,6 +2532,7 @@ Move::Types MC_Moves::performRandomMoveProduction(RandomNumber& random, System& 
                                              : selectedSystem.components[selectedComponent].mc_moves_probabilities.sample(random);
   // a component without any move: nothing to do
   if (moveType == Move::Types::Count) return moveType;
+  Raspa27Move p27_attempt(Move::moveNames[std::to_underlying(moveType)].c_str());
 
   // save old number of molecules for reference
   std::size_t oldN = selectedSystem.numberOfIntegerMoleculesPerComponent[selectedComponent];

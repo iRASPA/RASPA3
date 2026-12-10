@@ -1,4 +1,5 @@
 module;
+#include "../raspa27_profile.hpp"
 
 module interactions_ewald;
 
@@ -1500,6 +1501,7 @@ RunningEnergy Interactions::energyDifferenceEwaldFourier(
     std::span<const Atom> oldatoms, double netCharge,
     const std::array<double, maximumNumberOfDUDlambdaGroups>& netChargeDerivativeExternal)
 {
+  Raspa27Scope profile28("fn_Interactions_energyDifferenceEwaldFourier");
   RunningEnergy energy = fourierSelfNetChargeDifference(eik_x, eik_y, eik_z, eik_xy, storedEik, trialEik, forceField,
                                                         simulationBox, newatoms, oldatoms, netCharge,
                                                         netChargeDerivativeExternal);
@@ -1867,6 +1869,7 @@ RunningEnergy Interactions::energyDifferenceEwaldFourier(
     std::span<const Atom> oldatoms, double netCharge,
     const std::array<double, maximumNumberOfDUDlambdaGroups>& netChargeDerivativeExternal)
 {
+  Raspa27Scope profile28("fn_Interactions_energyDifferenceEwaldFourier");
   RunningEnergy energy;
   double singleIonFourierSum = 0.0;
 
@@ -2139,6 +2142,7 @@ void Interactions::computeEwaldFourierElectricFieldDifference(
 void Interactions::acceptEwaldMove(const ForceField& forceField, EwaldStructureFactor& storedEik,
                                    EwaldStructureFactor& trialEik)
 {
+  Raspa27Scope profile28("fn_Interactions_acceptEwaldMove");
   if (!forceField.useCharge) return;
   if (!forceField.usesEwaldFourier()) return;
 

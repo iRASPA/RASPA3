@@ -1,4 +1,6 @@
 module;
+#include "../../raspa27_profile.hpp"
+
 
 module mc_moves_reinsertion;
 
@@ -176,7 +178,7 @@ std::optional<RunningEnergy> MC_Moves::reinsertionMove(RandomNumber &random, Sys
   // Apply Metropolis acceptance criterion.
   // the exponent held to the range of a double: a regrowth out of a high-energy state overflowed to infinity
   double acceptanceProbability = MC_Moves::boundedExp(logAcceptance);
-  if (random.uniform() < acceptanceProbability &&
+  if (raspa27_screen(random.uniform() < acceptanceProbability) &&
       system.acceptMBX(random, move, selectedComponent, selectedMolecule, newMolecule, growthDifference,
                        classicalEnergyDifference, energyDifference, system.writeEnergyLog ? &terms : nullptr,
                        &acceptanceProbability))

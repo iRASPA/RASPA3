@@ -1,4 +1,6 @@
 module;
+#include "../../raspa27_profile.hpp"
+
 #include <cstdio>
 #ifdef RASPA_MBX_GPU_CBMC
 #include "trial_pairs.h"
@@ -34,6 +36,7 @@ import potential_pair_vdw;
 import potential_pair_coulomb;
 import mc_cell_list;
 import interactions_neighbourhood;
+import interactions_framework_molecule;
 import cbmc_grow_context;
 import cbmc_results;
 
@@ -693,6 +696,7 @@ std::optional<RunningEnergy> CBMC::gpuFrameworkDifference(const GrowContext &con
                                                           std::span<const Atom> newSites) noexcept
 {
 #ifdef RASPA_MBX_GPU_CBMC
+  Raspa27Scope p27_fw_pair("framework_pair_difference");
   if (context.frameworkAtoms.empty() || component.name != "co2" || !component.rigid || !context.moleculeAtoms.empty() ||
       oldSites.size() != 3 || newSites.size() != 3)
     return {};
@@ -700,6 +704,22 @@ std::optional<RunningEnergy> CBMC::gpuFrameworkDifference(const GrowContext &con
   GPUTrialEnergies result(2);
   if (!gpuTrialPairs(context, component, sites, result, nullptr) || !result[0] || !result[1]) return {};
   RunningEnergy diff{};
+  if (std::getenv("RASPA29_FRAMEWORK_COMPARE"))
+  {
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+      const auto xyz = sites[i];
+      const auto empty = std::span<const Atom>{};
+      const auto cpu = context.frameworkCellList ?
+          Interactions::computeFrameworkMoleculeEnergyDifference(context.forceField, context.simulationBox, context.interpolationGrids, context.framework, *context.frameworkCellList, context.frameworkAtoms, xyz, empty) :
+          Interactions::computeFrameworkMoleculeEnergyDifference(context.forceField, context.simulationBox, context.interpolationGrids, context.framework, context.frameworkAtoms, xyz, empty);
+      if (!cpu) { std::fprintf(stderr,"R29_FW_CLASH %zu\n",i); continue; }
+      std::fprintf(stderr,"R29_FW %s %zu %.17g %.17g %.17g %.17g\n",
+          oldSites.data()==newSites.data() ? "snapshot" : "trial", i,
+          cpu->frameworkMoleculeVDW*Units::EnergyToKCalPerMol, result[i]->frameworkMoleculeVDW*Units::EnergyToKCalPerMol,
+          cpu->frameworkMoleculeCharge*Units::EnergyToKCalPerMol, result[i]->frameworkMoleculeCharge*Units::EnergyToKCalPerMol);
+    }
+  }
   diff.frameworkMoleculeVDW = result[1]->frameworkMoleculeVDW - result[0]->frameworkMoleculeVDW;
   diff.frameworkMoleculeCharge = result[1]->frameworkMoleculeCharge - result[0]->frameworkMoleculeCharge;
   return diff;
@@ -722,6 +742,7 @@ std::vector<std::optional<RunningEnergy>> CBMC::scoreRigidCO2TrialBatch(const Gr
                                                                         bool firstBeads, bool *oldGuestOverlap,
                                                                         bool deferredGather) noexcept
 {
+  Raspa27Scope p27_cbmc_scoring("cbmc_scoring");
   GrowContext context = inputContext;
   thread_local Interactions::Neighbourhood neighbours, hostNeighbours;
   const auto gather = [&]
@@ -773,6 +794,7 @@ std::vector<std::optional<RunningEnergy>> CBMC::scoreRigidCO2TrialBatch(const Gr
     w.energies[i] = computeExternalNonOverlappingEnergy(w.context, w.component, w.sets[i], {},
                                                         i == 0 ? w.oldGuestOverlap : nullptr);
   };
+  Raspa27Scope p27_cpu("cbmc_CPU_trial_scoring");
   int workers = 1;
 #ifdef BUILD_MBX
   // The thread-pool framework path already distributes a single trial across its workers.
