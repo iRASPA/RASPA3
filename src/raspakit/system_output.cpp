@@ -1332,6 +1332,15 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXGPUInductionGraph", mbxMCAcceleration.gpuInductionGraph},
           {"MBXGPUInductionPollInterval", mbxMCAcceleration.gpuInductionPollInterval},
           {"MBXGPUWaterTrimers", mbxMCAcceleration.gpuWaterTrimers},
+          {"MBXGPUInductionGraphReuse", mbxMCAcceleration.gpuInductionGraphReuse},
+          {"MBXWaterTrimerIncidentList", mbxMCAcceleration.waterTrimerIncidentList},
+          {"MBXGPUWaterTrimerParallelPIP", mbxMCAcceleration.gpuWaterTrimerParallelPIP},
+          {"MBXGPUPackedTermResults", mbxMCAcceleration.gpuPackedTermResults},
+          {"MBXGPUFusedDimerRows", mbxMCAcceleration.gpuFusedDimerRows},
+          {"MBXLocalMonomerEnergy", mbxMCAcceleration.localMonomerEnergy},
+          {"MBXGPUFrameworkPairDifference", mbxMCAcceleration.gpuFrameworkPairDifference},
+          {"MBXGPUCBMCReusePacking", mbxMCAcceleration.gpuCBMCReusePacking},
+          {"MBXGPUCBMCTrialGeometry", mbxMCAcceleration.mbxGPUCBMCTrialGeometry},
           {"MBXGPUInductionGeometryGuess", mbxMCAcceleration.gpuInductionGeometryGuess},
           {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
           {"MBXGPUInductionBatchedChecks", mbxMCAcceleration.gpuInductionBatchedChecks},
@@ -1388,6 +1397,7 @@ nlohmann::json System::jsonSystemStatus() const
     if (mbxReuseFrameworkSiteFields) system["MBXReuseFrameworkSiteFields"] = *mbxReuseFrameworkSiteFields;
     if (mbxCBMCBlockLength) system["MBXCBMCBlockLength"] = *mbxCBMCBlockLength;
     system["MBXDelayedAcceptance"] = mbxDelayedAcceptance;
+    system["MBXVolumeDelayedAcceptance"] = mbxDelayedAcceptance && mbxVolumeDelayedAcceptance.value_or(false);
     system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
   }
 

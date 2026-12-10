@@ -1,4 +1,5 @@
 module;
+#include "../raspa27_profile.hpp"
 
 module interactions_intermolecular;
 
@@ -219,6 +220,7 @@ void Interactions::updateEffectiveTypeCounts(std::vector<double>& effectiveTypeC
                                              std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& groupCounts,
                                              std::span<const Atom> newatoms, std::span<const Atom> oldatoms) noexcept
 {
+  Raspa27Scope profile28("fn_Interactions_updateEffectiveTypeCounts");
   for (const Atom& atom : newatoms)
   {
     std::size_t type = static_cast<std::size_t>(atom.type);
@@ -244,6 +246,7 @@ RunningEnergy Interactions::computeInterMolecularTailEnergyDifferenceAggregated(
     const std::array<std::vector<double>, maximumNumberOfDUDlambdaGroups>& groupCounts, std::span<const Atom> newatoms,
     std::span<const Atom> oldatoms) noexcept
 {
+  Raspa27Scope profile28("fn_Interactions_computeInterMolecularTailEnergyDifferenceAggregated");
   if (forceField.omitInterInteractions) return RunningEnergy{};
 
   std::vector<double> effectiveAfter(effectiveTypeCounts.begin(), effectiveTypeCounts.end());

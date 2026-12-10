@@ -1,3 +1,4 @@
+PACKED_DISPERSION_SHA = '211addbf52da76e5e2a2126f0510404ad091007b141c561554e851796cf529e1'
 """Prepare the optional, CPU-compatible reciprocal dispersion path for MBX 1.4.0."""
 import argparse
 import hashlib
@@ -157,7 +158,11 @@ def changes(source, fetched=None):
         updates[system] = updated.encode()
     dispersion = source / DISPERSION
     current = contents(dispersion)
-    if digest(current) != PREPARED_DISPERSION_SHA:
+    from packed_dispersion import packed_source
+    from hashlib import sha256
+    if sha256(current.encode()).hexdigest() == PACKED_DISPERSION_SHA:
+        current = None
+    if current is not None and digest(current) != PREPARED_DISPERSION_SHA:
         if digest(current) == PREVIOUS_DISPERSION_SHA:
             updated = add_local_dispersion(current)
         else:
@@ -166,7 +171,11 @@ def changes(source, fetched=None):
             require_digest(dispersion, current, DISPERSION_SHA)
             updated = add_local_dispersion(reciprocal_source(current))
         require_digest(dispersion, updated, PREPARED_DISPERSION_SHA)
-        updates[dispersion] = updated.encode()
+        updates[dispersion] = packed_source(updated).encode()
+    elif current is not None:
+        updates[dispersion] = packed_source(current).encode()
+    if dispersion in updates:
+        require_digest(dispersion, updates[dispersion].decode(), PACKED_DISPERSION_SHA)
     # (the headers are ours: a copy of an earlier version is replaced)
     for private, name in ((source / PRIVATE_HEADER, PRIVATE_HEADER.name), (source / MESH_HEADER, "mesh_delta.inc"),
                           (dispersion.parent / "local_real_dispersion.inc", "local_real_dispersion.inc"),

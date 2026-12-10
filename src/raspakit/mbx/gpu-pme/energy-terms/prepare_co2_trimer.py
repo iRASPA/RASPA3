@@ -1,4 +1,5 @@
 """Generate the CO2 MB-nrg trimer energy kernel from the pinned native model."""
+from trimer_program import cuda_program
 import hashlib
 import re
 import sys
@@ -40,16 +41,16 @@ def generate(root, out):
     const double x=a[0]-b[0], y=a[1]-b[1], z=a[2]-b[2];
     return sqrt(x*x + y*y + z*z);
 }
-__device__ inline double energy(const double* xyz) {''']
+__device__ inline double variables(const double* xyz, double* x) {''']
     lines.extend('    const double* '+name+' = xyz+'+num+';' for name,num in offsets)
     lines += ['    const double a=distance(xyz,xyz+9), b=distance(xyz,xyz+18), c=distance(xyz+9,xyz+18);',
               '    if (a>m_ro && b>m_ro && c>m_ro) return 0.0;',
               '    const double s1=switched(a), s2=switched(b), s3=switched(c);',
               '    const double sw=s1*s2+s1*s3+s2*s3-2*s1*s3*s2;',
-              '    double x[27];']
+              ]
     for i,k,p,q in variables:
         lines.append('    x['+i+']=exp('+k+'*(-distance('+p+','+q+')));')
-    lines += ['    return evaluate(x,coeffs)*sw;', '}', '}']
+    lines += ['    return sw;', '}', '__device__ inline double energy(const double* xyz) { double x[27]; const double sw=variables(xyz,x); return sw==0.0 ? 0.0 : evaluate(x,coeffs)*sw; }', '}', cuda_program(expr,'co2_trimer_program',27,1067)]
     out.write_text('\n'.join(lines)+'\n', encoding='utf-8')
 
 if __name__=='__main__':

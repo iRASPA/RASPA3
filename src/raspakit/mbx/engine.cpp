@@ -1,4 +1,5 @@
 module;
+#include "../raspa27_profile.hpp"
 
 // MBX and the helPME it carries are C++17 library code: they are included here, in the global module fragment of
 // the one unit that calls MBX, and nothing of them reaches the module interface.
@@ -20,10 +21,16 @@ module;
 #pragma GCC push_options
 #pragma GCC optimize("no-fast-math")
 #endif
+#if defined(__ELF__)
+extern "C" void raspa_run_packed_terms(void (*)(void*), void*) __attribute__((weak));
+#else
+static constexpr auto raspa_run_packed_terms = static_cast<void (*)(void (*)(void*), void*)>(nullptr);
+#endif
 #include "accepted_pair_pip.hpp"
 #include "bblock/system.h"
 #include "guest_ewald.h"
 #include "local_co2_clusters.hpp"
+#include "local_monomer_energy.hpp"
 #include "local_water_clusters.hpp"
 #include "potential/electrostatics/helpme.h"
 #ifdef BUILD_MBX_GPU_PME
@@ -34,9 +41,12 @@ module;
 #if defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
 extern "C" __attribute__((weak)) int mbx_gpu_pme_set_pcg_graph(int) noexcept;
 extern "C" __attribute__((weak)) int mbx_gpu_pme_set_pcg_poll_interval(int) noexcept;
+extern "C" __attribute__((weak)) int mbx_gpu_pme_set_pcg_graph_reuse(int) noexcept;
+static constexpr auto setGraphReuse = &mbx_gpu_pme_set_pcg_graph_reuse;
 static constexpr auto setIterationGraph = &mbx_gpu_pme_set_pcg_graph;
 static constexpr auto setPollInterval = &mbx_gpu_pme_set_pcg_poll_interval;
 #else
+static constexpr auto setGraphReuse = static_cast<int (*)(int) noexcept>(nullptr);
 static constexpr auto setIterationGraph = static_cast<int (*)(int) noexcept>(nullptr);
 static constexpr auto setPollInterval = static_cast<int (*)(int) noexcept>(nullptr);
 #endif
@@ -74,7 +84,13 @@ struct MBXEngine::Slot
   bblock::System system{};
   std::array<raspa_water_clusters::Cache, 2> waterClusters{};
   raspa_water_clusters::TrimerCache waterTrimers{};
+  raspa_mbx::MonomerLedger monomerLedger;
   bool useWaterTrimers{}, gpuWaterTrimers{}, useCO2Clusters{};
+  bool waterTrimerIncidentList{};
+  bool gpuWaterTrimerParallelPIP{};
+  bool gpuPackedTermResults{};
+  bool gpuFusedDimerRows{};
+  bool localMonomerEnergy{};
   bool usePairCache{}, waterPairModel{}, gpuPairCache{}, profileDispersion{};
   int dispersionMode{};
   bool useGPUCO2Trimers{}, gpuReciprocalDispersion{};
@@ -152,7 +168,8 @@ struct GuestPMEScope
     if (!options.gpuPME) return;
     const auto full = std::getenv("MBX_GPU_ELECTROSTATICS");
     const bool fullCUDA = full && std::string_view(full) == "1";
-    if (((options.gpuInductionGraph || options.gpuInductionPollInterval) &&
+    if ((options.gpuInductionGraphReuse && (!setGraphReuse || !options.gpuInductionGraph)) ||
+        ((options.gpuInductionGraph || options.gpuInductionPollInterval) &&
          (!setIterationGraph || !setPollInterval || !fullCUDA || !options.gpuInductionMolecularPCG)) ||
         (options.gpuInductionStreamOverlap && (!setOverlap || !overlapCalls || !fullCUDA)) ||
         (options.gpuInductionGeometryGuess && (!setGuess || !guessCalls || !fullCUDA)))
@@ -201,6 +218,7 @@ struct GuestPMEScope
     }
     if (setMolecularPCG) savedPCG = setMolecularPCG(options.gpuInductionMolecularPCG);
     if (setOverlap) savedOverlap = setOverlap(options.gpuInductionStreamOverlap);
+    if (setGraphReuse) savedGraphReuse = setGraphReuse(options.gpuInductionGraphReuse);
     if (setIterationGraph) savedGraph = setIterationGraph(options.gpuInductionGraph);
     if (setPollInterval) savedPoll = setPollInterval(options.gpuInductionPollInterval);
     if (setGuess) savedGuess = setGuess(options.gpuInductionGeometryGuess);
@@ -211,6 +229,7 @@ struct GuestPMEScope
   {
     if (savedPCG.has_value()) setMolecularPCG(*savedPCG);
     if (savedOverlap) setOverlap(*savedOverlap);
+    if (savedGraphReuse) setGraphReuse(*savedGraphReuse);
     if (savedGraph) setIterationGraph(*savedGraph);
     if (savedPoll) setPollInterval(*savedPoll);
     if (savedGuess) setGuess(*savedGuess);
@@ -219,7 +238,8 @@ struct GuestPMEScope
     if (savedSpline.has_value()) setSplineReuse(*savedSpline);
     mbx_gpu_pme_set_enabled(previous);
   }
-  std::optional<int> savedSpline, savedBatched, savedPairs, savedPCG, savedOverlap, savedGuess, savedGraph, savedPoll;
+  std::optional<int> savedSpline, savedBatched, savedPairs, savedPCG, savedOverlap, savedGuess, savedGraph, savedPoll,
+      savedGraphReuse;
   GuestPMEScope(const GuestPMEScope&) = delete;
   GuestPMEScope& operator=(const GuestPMEScope&) = delete;
   int previous;
@@ -257,6 +277,7 @@ constexpr double firstStepOfTheDipoles = 0.8;
 /// Makes 'settings' and 'host' the environment of the engine; what was remembered for another one is dropped.
 void synchronize(MBXEngine& engine, const std::string& settings, const MBXEngine::Host& host, bool gpuPME)
 {
+  Raspa27Scope p27_detail("setup_MBX_state");
   // the energies of the CUDA extension and of the CPU agree to rounding, not to the bit
   if (engine.gpuPME != gpuPME) engine.memo = {};
   engine.gpuPME = gpuPME;
@@ -459,6 +480,7 @@ std::array<double, 4> sampleHostField(const MBXEngine::HostField& field, const M
 
 void ensureHostField(MBXEngine& engine)
 {
+  Raspa27Scope p27_detail("framework_field_setup");
   if (!engine.hostField.built)
   {
     buildHostField(engine);
@@ -469,6 +491,7 @@ void ensureHostField(MBXEngine& engine)
 /// Gives the electrostatic sites of 'mbx' (the virtual ones included) the potential and field of the host.
 void applyHostField(MBXEngine& engine, bblock::System& mbx, bool reuseSiteFields, bool& systemAtFault)
 {
+  Raspa27Scope p27_detail("framework_site_fields_CPU");
   systemAtFault = false;  // the mesh and its samples are made without changing 'mbx'
   ensureHostField(engine);
   // SetPBC placed the virtual sites (the M site of MB-pol among them); GetXyz returns every electrostatic site in
@@ -588,6 +611,7 @@ void requireCoordinates(const MBXEngine::Configuration& configuration)
 Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, Slot::HostMode hostMode,
               bool withoutInduction)
 {
+  Raspa27Scope p27_detail("assemble_MBX_system");
   const std::size_t numberOfAtoms = numberOfAtomsOf(configuration);
 
   auto slot = std::ranges::find_if(engine.slots,
@@ -643,6 +667,7 @@ Slot& acquire(MBXEngine& engine, const MBXEngine::Configuration& configuration, 
   {
     slot->waterClusters = {};
     slot->waterTrimers = {};
+    slot->monomerLedger = {};
     slot->localWaterEligible = false;
   }
   slot->environment = engine.environment;
@@ -663,6 +688,7 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
                           std::array<double, 9>* virial, std::optional<double> referencePermanent = {},
                           [[maybe_unused]] const FrameworkRequest* framework = nullptr)
 {
+  Raspa27Scope p27_evaluate_terms("evaluate_terms");
   bblock::System& mbx = slot.system;
   // a kept system answers as a new one: no dipoles of an earlier configuration enter the induction
   mbx.ResetDipoleHistory();
@@ -670,6 +696,8 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
   const auto term = [&](std::size_t timer, auto&& function) -> double
   {
     const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+    constexpr const char* names[] = {"two_body", "three_body", "four_body", "dispersion", "electrostatics"};
+    Raspa27Scope p27_term(names[timer]);
     const double energy = function();
     engine.statistics.seconds[timer] += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     if (withGradients)
@@ -691,7 +719,15 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
 
   MBXEngine::Terms terms{};
   // the one-body energy is reported and not sampled; of a rigid molecule it has no force to give
-  terms[MBXEngine::OneBody] = mbx.OneBodyEnergy(false);
+  const bool useLocalMonomer = !withGradients && slot.localMonomerEnergy && engine.facts.builtInDatabase &&
+                               slot.runs.size() == 1 && slot.runs.front().siteNames.size() == 3 &&
+                               (slot.runs.front().monomer == "h2o" || slot.runs.front().monomer == "co2") &&
+                               raspa_mbx::MonomerLedger::supported(mbx);
+  {
+    Raspa27Scope p27_1b("one_body");
+    terms[MBXEngine::OneBody] =
+        useLocalMonomer ? slot.monomerLedger.evaluate(mbx, slot.runs.front().monomer) : mbx.OneBodyEnergy(false);
+  }
   const bool localWater = !withGradients && slot.localWaterEligible;
   const auto clusterTerm = [&](std::size_t order)
   {
@@ -705,9 +741,9 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       const auto prevgpuUpdates = cache.gpuUpdates;
       const auto prevgpuRebuilds = cache.gpuRebuilds;
       const auto prevfallbacks = cache.fallbacks;
-      const double energy = cache.evaluate(mbx, slot.waterPairModel, slot.gpuPairCache, slot.dimerModelCutoff,
-                                           slot.dimerLinearSearch, slot.gpuDimerList, slot.gpuIncrementalDimerSum,
-                                           slot.dimerSkipHostPairRecords, slot.gpuCompactDimerList);
+      const double energy = cache.evaluate(
+          mbx, slot.waterPairModel, slot.gpuPairCache, slot.dimerModelCutoff, slot.dimerLinearSearch, slot.gpuDimerList,
+          slot.gpuIncrementalDimerSum, slot.dimerSkipHostPairRecords, slot.gpuCompactDimerList, slot.gpuFusedDimerRows);
       engine.statistics.pairUpdates += cache.updates - prevupdates;
       engine.statistics.pairRebuilds += cache.rebuilds - prevrebuilds;
       engine.statistics.pairOldPairsReused += cache.oldPairsReused - prevoldPairsReused;
@@ -722,7 +758,8 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       const auto oldCount = slot.waterTrimers.oldTermsReused;
       const auto newCount = slot.waterTrimers.newTermsEvaluated;
       const auto energy = slot.waterTrimers.evaluate(mbx, engine.statistics.waterTrimerUpdates,
-                                                     engine.statistics.waterTrimerRebuilds, slot.gpuWaterTrimers);
+                                                     engine.statistics.waterTrimerRebuilds, slot.gpuWaterTrimers,
+                                                     slot.waterTrimerIncidentList, slot.gpuWaterTrimerParallelPIP);
       engine.statistics.waterTrimerOldTerms += slot.waterTrimers.oldTermsReused - oldCount;
       engine.statistics.waterTrimerNewTerms += slot.waterTrimers.newTermsEvaluated - newCount;
       return energy;
@@ -743,38 +780,99 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
     }
     return order == 2 ? mbx.TwoBodyEnergy(withGradients) : mbx.ThreeBodyEnergy(withGradients);
   };
-  terms[MBXEngine::TwoBody] = term(0, [&] { return clusterTerm(2); });
-  terms[MBXEngine::ThreeBody] = term(1, [&] { return clusterTerm(3); });
-  terms[MBXEngine::FourBody] = term(2, [&] { return mbx.FourBodyEnergy(withGradients); });
-  // An MBX that mbx/gpu-pme prepared has entry points for the energy alone: the reciprocal dispersion that
-  // keeps its transforms (the default; MBX_DISPERSION_ENERGY_ONLY=0 for the one of MBX) and the electrostatics of the CUDA extension
-  // (MBX_GPU_ELECTROSTATICS=1). Both fall back to the calculation of MBX itself, which the gradients always use.
-  terms[MBXEngine::Dispersion] =
-      term(3,
-           [&]
-           {
-#ifdef MBX_HAS_RASPA_MC_DISPERSION
-             if (!withGradients)
-             {
-#ifdef MBX_HAS_RASPA_LOCAL_DISPERSION
-               struct Restore
-               {
-                 int mode, profile, reciprocal;
-                 ~Restore()
+  const auto runComponent = [&](unsigned component)
+  {
+    switch (component)
+    {
+      case 0:
+      {
+        terms[MBXEngine::TwoBody] = term(0, [&] { return clusterTerm(2); });
+        break;
+      }
+      case 1:
+      {
+        terms[MBXEngine::ThreeBody] = term(1, [&] { return clusterTerm(3); });
+        break;
+      }
+      case 2:
+      {
+        terms[MBXEngine::FourBody] = term(2,
+                                          [&]
+                                          {
+                                            if (useLocalMonomer && raspa_mbx::MonomerLedger::fourBodyDisabled(mbx))
+                                              return 0.0;
+                                            return mbx.FourBodyEnergy(withGradients);
+                                          });
+        // An MBX that mbx/gpu-pme prepared has entry points for the energy alone: the reciprocal dispersion that
+        // keeps its transforms (the default; MBX_DISPERSION_ENERGY_ONLY=0 for the one of MBX) and the electrostatics of
+        // the CUDA extension (MBX_GPU_ELECTROSTATICS=1). Both fall back to the calculation of MBX itself, which the
+        // gradients always use.
+        break;
+      }
+      case 3:
+      {
+        terms[MBXEngine::Dispersion] =
+            term(3,
+                 [&]
                  {
-                   raspa_mbx_set_local_real_dispersion(mode);
-                   raspa_mbx_set_dispersion_profile(profile);
-                   raspa_mbx_set_gpu_reciprocal_dispersion(reciprocal);
-                 }
-               } restore{raspa_mbx_set_local_real_dispersion(slot.dispersionMode),
-                         raspa_mbx_set_dispersion_profile(slot.profileDispersion),
-                         raspa_mbx_set_gpu_reciprocal_dispersion(slot.gpuReciprocalDispersion)};
+#ifdef MBX_HAS_RASPA_MC_DISPERSION
+                   if (!withGradients)
+                   {
+#ifdef MBX_HAS_RASPA_LOCAL_DISPERSION
+                     struct Restore
+                     {
+                       int mode, profile, reciprocal;
+                       ~Restore()
+                       {
+                         raspa_mbx_set_local_real_dispersion(mode);
+                         raspa_mbx_set_dispersion_profile(profile);
+                         raspa_mbx_set_gpu_reciprocal_dispersion(reciprocal);
+                       }
+                     } restore{raspa_mbx_set_local_real_dispersion(slot.dispersionMode),
+                               raspa_mbx_set_dispersion_profile(slot.profileDispersion),
+                               raspa_mbx_set_gpu_reciprocal_dispersion(slot.gpuReciprocalDispersion)};
 #endif
-               return raspa_mbx_mc_dispersion(&mbx);
-             }
+                     return raspa_mbx_mc_dispersion(&mbx);
+                   }
 #endif
-             return mbx.Dispersion(withGradients);
-           });
+                   return mbx.Dispersion(withGradients);
+                 });
+        break;
+      }
+    }
+  };
+  if (slot.gpuPackedTermResults && !withGradients && slot.gpuPairCache && slot.gpuWaterTrimers &&
+      slot.dispersionMode == 3 && slot.gpuReciprocalDispersion && slot.waterPairModel)
+  {
+    if (!raspa_run_packed_terms) throw std::runtime_error("Packed MBX results require the matching CUDA companion");
+    struct Steps
+    {
+      decltype(runComponent)& compute;
+      MBXEngine& engine;
+      unsigned next = 0;
+      double elapsed = 0;
+    } steps{runComponent, engine};
+    raspa_run_packed_terms(
+        [](void* raw)
+        {
+          auto& steps = *static_cast<Steps*>(raw);
+          while (steps.next < 4)
+          {
+            const auto component = steps.next++;
+            const auto before = steps.elapsed;
+            const auto start = std::chrono::steady_clock::now();
+            steps.compute(component);
+            const double nested = steps.elapsed - before;
+            steps.engine.statistics.seconds[component] -= nested;
+            steps.elapsed = before + std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+          }
+        },
+        &steps);
+  }
+  else
+  {
+    for (unsigned i = 0; i < 4; ++i) runComponent(i);
+  }
   if (referencePermanent)
   {
     if (withGradients) throw std::logic_error("The guest Ewald block reference is energy only");
@@ -1118,6 +1216,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
                                    const Configuration& configuration, const Options& options,
                                    double* hostGuestPermanent)
 {
+  Raspa27Scope p27_mbx_engine("mbx_engine");
   validateDimerSearch(options, options.gpuPME);
   if (options.gpuInductionStreamOverlap || options.gpuInductionGeometryGuess)
   {
@@ -1208,6 +1307,11 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     Slot& slot = acquire(*this, configuration, hostMode, options.withoutInduction);
     slot.localWaterEligible = localWater && facts.builtInDatabase && raspa_water_clusters::supported(slot.system);
     slot.gpuWaterTrimers = options.gpuWaterTrimers;
+    slot.waterTrimerIncidentList = options.waterTrimerIncidentList;
+    slot.gpuWaterTrimerParallelPIP = options.gpuWaterTrimerParallelPIP;
+    slot.gpuPackedTermResults = options.gpuPackedTermResults;
+    slot.gpuFusedDimerRows = options.gpuFusedDimerRows;
+    slot.localMonomerEnergy = options.localMonomerEnergy;
     slot.useWaterTrimers = options.waterTrimerCache && facts.builtInDatabase && host.charges.empty() &&
                            configuration.runs.size() == 1 && configuration.runs.front().monomer == "h2o" &&
                            configuration.runs.front().siteNames.size() == 3 &&

@@ -27,6 +27,10 @@ struct Workspace {
     Buffer<double> inverse, z;
     Buffer<double2> partial;
     Buffer<Scalars> scalars;
+    // Only the CO2 GCMC route sets an active-site count. Water and native launches retain their original shape.
+    Buffer<int> activeCount;
+    const int* graphCount=nullptr;
+    int graphSites=0, uploadedSites=0;
     void reserve(int dimensions, int blockSize) {
         inverse.reserve(size_t(dimensions)*blockSize);
         z.reserve(dimensions);
@@ -110,7 +114,8 @@ __global__ void prepare(int n, const Pair* pairs, const int* counts, const doubl
 }
 
 template<int Sites>
-__global__ void apply(int nmol,const double* inverse,const double* r,double* z) {
+__global__ void apply(int nmol,const double* inverse,const double* r,double* z,const int* active=nullptr) {
+    if(active) nmol=*active/Sites;
     constexpr int dim=Sites*3;
     constexpr int molPerBlock=threads/32;
     __shared__ double transformed[molPerBlock][dim];
@@ -150,7 +155,8 @@ __device__ inline double2 reduceBlock(double2 v) {
     return v;
 }
 
-static __global__ void innerProducts(int dims,const double* r,const double* z,double2* sums) {
+static __global__ void innerProducts(int dims,const double* r,const double* z,double2* sums,const int* active=nullptr) {
+    if(active) dims=3*(*active);
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     double2 v=make_double2(0,0);
     if(i<dims) v=make_double2(r[i]*r[i],r[i]*z[i]);
@@ -174,7 +180,8 @@ __global__ void finish(int blocks,const double2* sums,Scalars* s,double toleranc
     }
 }
 
-static __global__ void update(int dims,const Scalars* s,const double* p,const double* ap,double* mu,double* r) {
+static __global__ void update(int dims,const Scalars* s,const double* p,const double* ap,double* mu,double* r,const int* active=nullptr) {
+    if(active) dims=3*(*active);
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims && !s->progress.stopped) {
         const double step=s->pap>0.0 ? s->rho/s->pap : CUDART_NAN;
@@ -182,7 +189,8 @@ static __global__ void update(int dims,const Scalars* s,const double* p,const do
         r[i]-=step*ap[i];
     }
 }
-static __global__ void direction(int dims,const Scalars* s,const double* z,double* p) {
+static __global__ void direction(int dims,const Scalars* s,const double* z,double* p,const int* active=nullptr) {
+    if(active) dims=3*(*active);
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims && !s->progress.stopped) p[i]=z[i]+s->beta*p[i];
 }
@@ -212,9 +220,16 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
     Workspace& ws=w.pcg;
     if (!factorReady) factorMolecules<Sites>(w,n);
     const int applyBlocks=(nmol+threads/32-1)/(threads/32);
+    const int capacity=ws.graphCount ? ws.graphSites : n;
+    const int graphDims=3*capacity, graphMol=capacity/Sites;
+    const int graphBlocks=(graphDims+threads-1)/threads;
+    const int graphApply=(graphMol+threads/32-1)/(threads/32);
     auto products=[&](cudaStream_t stream=nullptr) {
-        apply<Sites><<<applyBlocks,threads,0,stream>>>(nmol,ws.inverse.p,w.residual.p,ws.z.p);
-        innerProducts<<<blocks,threads,0,stream>>>(dims,w.residual.p,ws.z.p,ws.partial.p);
+        const bool capturing=stream && ws.graphCount;
+        apply<Sites><<<capturing ? graphApply : applyBlocks,threads,0,stream>>>(
+            capturing ? graphMol : nmol,ws.inverse.p,w.residual.p,ws.z.p,capturing ? ws.graphCount : nullptr);
+        innerProducts<<<capturing ? graphBlocks : blocks,threads,0,stream>>>(
+            capturing ? graphDims : dims,w.residual.p,ws.z.p,ws.partial.p,capturing ? ws.graphCount : nullptr);
     };
     Scalars* s=ws.scalars.p;
     const bool split=mbx_gpu::inductionStreamOverlap;
@@ -222,17 +237,21 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
     auto queue=[&](cudaStream_t stream) {
         matvec(w.p.p,stream);
         dot(w.p.p,w.ap.p,&s->pap,stream);
-        update<<<blocks,threads,0,stream>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
+        const bool capturing=stream && ws.graphCount;
+        const int nd=capturing ? graphDims : dims, nb=capturing ? graphBlocks : blocks;
+        const int* active=capturing ? ws.graphCount : nullptr;
+        update<<<nb,threads,0,stream>>>(nd,s,w.p.p,w.ap.p,w.mu.p,w.residual.p,active);
         products(stream);
-        finish<false><<<1,threads,0,stream>>>(blocks,ws.partial.p,s,tolerance);
-        direction<<<blocks,threads,0,stream>>>(dims,s,ws.z.p,w.p.p);
+        // Padded reduction blocks write exactly zero, including inactive lanes.
+        finish<false><<<1,threads,0,stream>>>(nb,ws.partial.p,s,tolerance);
+        direction<<<nb,threads,0,stream>>>(nd,s,ws.z.p,w.p.p,active);
     };
     bool graphReady=false;
     if(pcg_graph::requested() && !w.inductionStreams.detailedProfiling()){
-        const pcg_graph::Key key{n,split,self,tolerance,w.reciprocal.graphGeneration,
+        const pcg_graph::Key key{capacity,split,self,tolerance,w.reciprocal.graphGeneration,
             {w.pol.p,w.physical.p,w.rec_field.p,w.pairs.p,w.neighbor_count.p,
              split ? w.inductionStreams.parts.p : nullptr,w.p.p,w.ap.p,w.mu.p,w.residual.p,w.partial.p,
-             ws.scalars.p,ws.z.p,ws.inverse.p,ws.partial.p}};
+             ws.scalars.p,ws.z.p,ws.inverse.p,ws.partial.p,ws.graphCount}};
         graphReady=w.iterationGraph.prepare(key,w.reciprocal,queue);
     }
     const long long limit=static_cast<long long>(maxiter)+1; // The native solver permits steps numbered 0 through maxiter.

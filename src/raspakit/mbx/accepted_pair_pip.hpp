@@ -1,3 +1,4 @@
+#include "../raspa27_profile.hpp"
 // State-specific PIP dimer energies. A proposal may use any geometrically verified parent;
 // native or memo lookups can bypass this cache without requiring an acceptance callback.
 #pragma once
@@ -65,6 +66,7 @@ struct State
 inline std::vector<int> pairs(bblock::System& system, const std::vector<double>& xyz, int added, bool local,
                               double cutoff, const std::vector<double>& cell, const std::vector<double>& inverse)
 {
+  Raspa27Scope p27_dimers_host_native_search("dimers_host_native_search");
   const std::size_t n = xyz.size() / 9;
   std::vector<std::size_t> list;
   if (n < 2 || (local && added < 0)) return {};
@@ -96,6 +98,7 @@ inline std::vector<int> pairs(bblock::System& system, const std::vector<double>&
 inline std::vector<int> linearPairs(const std::vector<double>& xyz, int moved, double cutoff,
                                     const std::vector<double>& box, const std::vector<double>& inv, bool& boundary)
 {
+  Raspa27Scope p27_dimers_host_linear_search("dimers_host_linear_search");
   std::vector<int> keys;
   if (moved < 0) return keys;
   double scale = cutoff * cutoff;
@@ -164,7 +167,7 @@ class Cache
   }
   double evaluate(bblock::System& system, bool water, bool gpu, bool modelCutoff = false, bool linear = false,
                   bool deviceList = false, bool incremental = false, bool skipHostRecords = false,
-                  bool compactDeviceList = false)
+                  bool compactDeviceList = false, bool fusedRows = false)
   {
     const auto cell = system.GetBox(), inverse = InvertUnitCell(cell);
     // MBX 1.4.0 x2o::x2b_v9x::r2f, the O--O switch outer radius.
@@ -177,7 +180,7 @@ class Cache
     const bool skipLedger = gpu && (skipHostRecords || deviceList || incremental);
     const unsigned mode = unsigned(modelCutoff) | (unsigned(linear) << 1) | (unsigned(deviceList) << 2) |
                           (unsigned(incremental) << 3) | (unsigned(skipHostRecords) << 4) |
-                          (unsigned(compactDeviceList) << 5);
+                          (unsigned(compactDeviceList) << 5) | (unsigned(fusedRows) << 6);
     if (cell_ != cell || cutoff != cutoff_ || water != water_ || gpu != gpu_ || mode != mode_)
     {
       states_.clear();
@@ -303,11 +306,13 @@ class Cache
         if (!raspa_pair_pip_evaluate_v2) throw std::runtime_error("Missing local dimer CUDA companion");
         std::vector<int> members;
         if (verifyLists_ && deviceList && local && added >= 0) members.resize(n);
+        Raspa27Scope p27_device("dimers_GPU_search_and_PIP");
         status = raspa_pair_pip_evaluate_v2(device_.get(), water, trial.slot, local ? parent->slot : -1,
                                             static_cast<int>(n), local ? static_cast<int>(parent->xyz.size() / 9) : 0,
                                             removed, added, incoming, cell.data(), inverse.data(), newPairs,
-                                            keys.data(), cutoff, compactDeviceList ? 2 : int(deviceList), incremental,
+                                            keys.data(), cutoff, (fusedRows && deviceList && !incremental && !compactDeviceList) ? 3 : (compactDeviceList ? 2 : int(deviceList)), incremental,
                                             members.empty() ? nullptr : members.data(), value, &newPairs);
+        p27_device.stop();
         if (status == 2)
         {
           ++fallbacks;

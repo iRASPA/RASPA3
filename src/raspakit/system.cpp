@@ -1,4 +1,8 @@
 module;
+#include <cstdio>
+#include <cstdlib>
+
+#include "raspa27_profile.hpp"
 
 module system;
 
@@ -1813,10 +1817,66 @@ void System::validateMBXMonteCarloConfiguration(bool transitionMatrixDriver) con
     throw std::runtime_error("MBX TMMC requires the MonteCarloTransitionMatrix driver");
 }
 
+namespace
+{
+bool reuseMBXEnergies(const System& system);
+
+struct PinnedMBXTrial
+{
+  const System* owner{};
+  MBXEngine::Host host;
+  MBXEngine::Configuration kept;
+  std::optional<double> retained;
+  std::optional<double> pending;
+  std::array<double, 9> candidate{};
+
+  void clearState()
+  {
+    retained.reset();
+    pending.reset();
+  }
+};
+
+thread_local PinnedMBXTrial pinnedMBXTrial;
+}  // namespace
+
+bool System::beginMBXTrialWindow() const
+{
+  if (!mbxMCAcceleration.localMonomerEnergy || !usesMBX() || !mbxDelayedAcceptance || mbxBlockSurrogate ||
+      mbxBlockGuestEwaldActive || tmmc.doTMMC || tmmc.joint || components.size() != 1 || !components[0].rigid ||
+      components[0].hasFractionalMolecule || components[0].atoms.size() != 3 || !reuseMBXEnergies(*this) ||
+      (framework && framework->hasMobileAtoms()) || (components[0].name != "co2" && components[0].name != "h2o") ||
+      pinnedMBXTrial.owner)
+    return false;
+  // The owner and model cannot change between these ordinary molecular moves.
+  // A driver with a volume, Gibbs, identity, fraction, reactive or flexible move
+  // uses the canonical comparison. A boundary, exception or restart drops the pin.
+  for (std::size_t i = 0; i < std::to_underlying(Move::Types::Count); ++i)
+  {
+    const auto move = static_cast<Move::Types>(i);
+    if (move == Move::Types::Translation || move == Move::Types::Rotation || move == Move::Types::ReinsertionCBMC ||
+        move == Move::Types::Swap || move == Move::Types::SwapCBMC)
+      continue;
+    if (components.front().mc_moves_probabilities.getProbability(move) > 0.0 ||
+        mc_moves_probabilities.getProbability(move) > 0.0)
+      return false;
+  }
+  pinnedMBXTrial.host = mbxHost();
+  pinnedMBXTrial.clearState();
+  pinnedMBXTrial.owner = this;
+  return true;
+}
+
+void System::endMBXTrialWindow() const
+{
+  if (pinnedMBXTrial.owner == this) pinnedMBXTrial = {};
+}
+
 RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<std::size_t> replacedMolecule,
                                          std::span<const Atom> trial, const RunningEnergy& shortRange,
                                          std::array<double, 7>* terms) const
 {
+  Raspa27Scope p27_trial_difference("trial_difference");
   RunningEnergy result;
   result.externalFieldVDW = shortRange.externalFieldVDW;
   result.externalFieldCharge = shortRange.externalFieldCharge;
@@ -1831,6 +1891,42 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
   }
   // Both ends must be evaluated by the same physical model, including within a surrogate block.
   // The old-state cache can supply this value even if an accumulated or restored total has drifted.
+  auto& window = pinnedMBXTrial;
+  if (window.owner == this && component == 0 && replacedMolecule && trial.size() == 3)
+  {
+    if (!window.retained)
+    {
+      window.kept = mbxConfiguration(spanOfMoleculeAtoms());
+      window.retained = mbxEnergyPrepared(0, {}, {}, nullptr, false, &window.host, &window.kept);
+    }
+    if (*replacedMolecule >= window.kept.xyz.size() / 9)
+      throw std::out_of_range("MBX trial molecule is outside the pinned configuration");
+    auto xyz = window.kept.xyz.begin() + 9 * *replacedMolecule;
+    std::array<double, 9> saved;
+    std::copy_n(xyz, 9, saved.begin());
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+      window.candidate[3 * i] = trial[i].position.x;
+      window.candidate[3 * i + 1] = trial[i].position.y;
+      window.candidate[3 * i + 2] = trial[i].position.z;
+    }
+    std::copy(window.candidate.begin(), window.candidate.end(), xyz);
+    try
+    {
+      window.pending = mbxEnergyPrepared(component, replacedMolecule, trial, terms, false, &window.host, &window.kept);
+    }
+    catch (...)
+    {
+      std::copy(saved.begin(), saved.end(), xyz);
+      window.clearState();
+      throw;
+    }
+    std::copy(saved.begin(), saved.end(), xyz);
+    result.mbxEnergy = *window.pending - *window.retained;
+    return result;
+  }
+  // Population-changing proposals re-establish the exact parent from live atoms.
+  if (window.owner == this) window.clearState();
   const double oldMBXEnergy = mbxEnergy();
   result.mbxEnergy = mbxEnergy(component, replacedMolecule, trial, terms) - oldMBXEnergy;
   return result;
@@ -2028,6 +2124,12 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
                                    .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
                                    .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
+                                   .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
+                                   .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
+                                   .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
+                                   .gpuPackedTermResults = mbxMCAcceleration.gpuPackedTermResults,
+                                   .gpuFusedDimerRows = mbxMCAcceleration.gpuFusedDimerRows,
+                                   .localMonomerEnergy = mbxMCAcceleration.localMonomerEnergy,
                                    .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
                                    .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                                    .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
@@ -2046,6 +2148,14 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
 
 double System::mbxEnergy(std::size_t component, std::optional<std::size_t> replacedMolecule,
                          std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly) const
+{
+  Raspa27Scope p27_mbx_call("mbx_call");
+  return mbxEnergyPrepared(component, replacedMolecule, trial, terms, directPolarizationOnly, nullptr, nullptr);
+}
+
+double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_t> replacedMolecule,
+                                 std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly,
+                                 const MBXEngine::Host* preparedHost, const MBXEngine::Configuration* prepared) const
 {
   MBXEngine::Options options{.withoutInduction = mbxBlockSurrogate || !mbxMutualInduction || directPolarizationOnly,
                              .hostField = blockUsesHostField(*this),
@@ -2077,11 +2187,22 @@ double System::mbxEnergy(std::size_t component, std::optional<std::size_t> repla
                              .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
                              .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
                              .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
+                             .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
+                             .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
+                             .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
+                             .gpuPackedTermResults = mbxMCAcceleration.gpuPackedTermResults,
+                             .gpuFusedDimerRows = mbxMCAcceleration.gpuFusedDimerRows,
+                             .localMonomerEnergy = mbxMCAcceleration.localMonomerEnergy,
                              .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
                              .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
                              .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
-  const auto host = mbxHost();
-  const auto next = mbxConfiguration(spanOfMoleculeAtoms(), component, replacedMolecule, trial);
+  std::optional<MBXEngine::Host> freshHost;
+  std::optional<MBXEngine::Configuration> freshConfiguration;
+  const auto& host = preparedHost ? *preparedHost : freshHost.emplace(mbxHost());
+  const auto& next =
+      prepared
+          ? *prepared
+          : freshConfiguration.emplace(mbxConfiguration(spanOfMoleculeAtoms(), component, replacedMolecule, trial));
   if (mbxBlockGuestEwaldActive && !directPolarizationOnly)
   {
     // The rigid template determines the MB-pol charges, including when the live molecule coordinates have not changed.
@@ -2160,11 +2281,16 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
                        RunningEnergy& energyDifference, std::array<double, 7>* terms, double* acceptanceProbability)
 {
   if (!usesMBX() || mbxSingleTest(move, component)) return true;
+  if (raspa27_da) raspa27_da(2);
+  Raspa27Scope p27_correction("DA2_evaluation");
 
   const RunningEnergy sampledDifference =
       MC_Moves::timed(*this, components[component], move, Move::Timing::MBX,
                       [&] { return mbxTrialDifference(component, replacedMolecule, trial, shortRange, terms); });
 
+  if (raspa27_active && raspa27_active() && std::getenv("RASPA28_DA_TRACE"))
+    std::fprintf(stderr, "R28_DA %d %.17g\n", static_cast<int>(move),
+                 (sampledDifference.potentialEnergy() - classicalEnergyDifference) * Units::EnergyToKCalPerMol);
   // the classical test accepted on exp(-beta dU_classical); this one makes the product exact for dU_sampled
   const double probability =
       MC_Moves::boundedExp(-beta * (sampledDifference.potentialEnergy() - classicalEnergyDifference));
@@ -2172,8 +2298,22 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
     *acceptanceProbability = std::min(1.0, *acceptanceProbability) * std::min(1.0, probability);
   std::array<std::size_t, 2>& counts = mbxAcceptance[std::to_underlying(move)];
   ++counts[0];
-  if (random.uniform() >= probability) return false;
+  if (random.uniform() >= probability)
+  {
+    if (pinnedMBXTrial.owner == this) pinnedMBXTrial.pending.reset();
+    if (raspa27_da) raspa27_da(3);
+    return false;
+  }
+  if (raspa27_da) raspa27_da(4);
   ++counts[1];
+  if (pinnedMBXTrial.owner == this && pinnedMBXTrial.pending && replacedMolecule)
+  {
+    auto& window = pinnedMBXTrial;
+    const auto xyz = window.kept.xyz.begin() + 9 * *replacedMolecule;
+    std::copy(window.candidate.begin(), window.candidate.end(), xyz);
+    window.retained = window.pending;
+    window.pending.reset();
+  }
   energyDifference = sampledDifference;
   return true;
 }
@@ -3569,14 +3709,16 @@ std::string System::writeMBXStatus() const
       "Bare-framework permanent electrostatics removed from MBX: {: .6e} [{}]\n\n",
       mbxSettingsFilePath, settingOverrides, mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU",
       energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
-      mbxDelayedAcceptance ? "delayed (classical force field first, MBX for the moves it accepts; volume moves once, on MBX)"
+      mbxDelayedAcceptance ? (mbxVolumeDelayedAcceptance.value_or(false)
+                                  ? "delayed for molecular and isotropic volume moves"
+                                  : "delayed for molecular moves; single MBX test for volume moves")
                            : "single test on the MBX energy",
       mbxMutualInduction ? "full (the induced dipoles polarize each other; solved iteratively)"
                          : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
                            "the permanent charges, without mutual induction. NOT the full MBX potential",
-      mbxPressureEstimator() + ".",
-      runningEnergies.mbxEnergy * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString,
-      frameworkPermanentInternal * Units::EnergyToKelvin, Units::displayedUnitOfEnergyString);
+      mbxPressureEstimator() + ".", runningEnergies.mbxEnergy * Units::EnergyToKelvin,
+      Units::displayedUnitOfEnergyString, frameworkPermanentInternal * Units::EnergyToKelvin,
+      Units::displayedUnitOfEnergyString);
 }
 
 void System::configureEnergyTermsLog(std::string filePath, bool append)
@@ -4020,6 +4162,18 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMCAcceleration.gpuInductionPollInterval;
   archive << s.mbxMCAcceleration.gpuWaterTrimers;
   archive << s.forceField.mbxGPUCBMCBufferedTransfers;
+  archive << s.mbxMCAcceleration.gpuInductionGraphReuse;
+  archive << s.mbxMCAcceleration.waterTrimerIncidentList;
+  archive << s.mbxMCAcceleration.gpuWaterTrimerParallelPIP;
+  archive << s.mbxMCAcceleration.gpuFusedDimerRows;
+  archive << s.mbxMCAcceleration.localMonomerEnergy;
+  archive << s.mbxMCAcceleration.gpuFrameworkPairDifference;
+  archive << s.mbxMCAcceleration.gpuCBMCReusePacking;
+  archive << s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
+  // v14 experimental binaries assigned incompatible meanings to this legacy bit.
+  archive << false;
+  archive << s.mbxMCAcceleration.gpuPackedTermResults;
+  archive << s.mbxVolumeDelayedAcceptance;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4359,6 +4513,37 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     archive >> s.mbxMCAcceleration.gpuWaterTrimers;
     archive >> s.forceField.mbxGPUCBMCBufferedTransfers;
   }
+  s.mbxMCAcceleration.gpuInductionGraphReuse = false;
+  s.mbxMCAcceleration.waterTrimerIncidentList = false;
+  s.mbxMCAcceleration.gpuWaterTrimerParallelPIP = false;
+  s.mbxMCAcceleration.gpuFusedDimerRows = false;
+  s.mbxMCAcceleration.localMonomerEnergy = false;
+  s.mbxMCAcceleration.gpuFrameworkPairDifference = false;
+  s.mbxMCAcceleration.gpuCBMCReusePacking = false;
+  if (versionNumber >= 12)
+  {
+    archive >> s.mbxMCAcceleration.gpuInductionGraphReuse;
+    archive >> s.mbxMCAcceleration.waterTrimerIncidentList;
+    archive >> s.mbxMCAcceleration.gpuWaterTrimerParallelPIP;
+    archive >> s.mbxMCAcceleration.gpuFusedDimerRows;
+    archive >> s.mbxMCAcceleration.localMonomerEnergy;
+    archive >> s.mbxMCAcceleration.gpuFrameworkPairDifference;
+    archive >> s.mbxMCAcceleration.gpuCBMCReusePacking;
+  }
+  s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry = false;
+  if (versionNumber >= 13) archive >> s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
+  s.mbxMCAcceleration.gpuPackedTermResults = false;
+  if (versionNumber >= 14)
+  {
+    bool reservedLegacyExperimentalFlag{};
+    archive >> reservedLegacyExperimentalFlag;
+  }
+  if (versionNumber >= 15) archive >> s.mbxMCAcceleration.gpuPackedTermResults;
+  s.mbxVolumeDelayedAcceptance.reset();
+  if (versionNumber >= 16) archive >> s.mbxVolumeDelayedAcceptance;
+  s.forceField.mbxGPUCBMCTrialGeometry = s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
+  s.forceField.gpuFrameworkPairDifference = s.mbxMCAcceleration.gpuFrameworkPairDifference;
+  s.forceField.gpuCBMCReusePacking = s.mbxMCAcceleration.gpuCBMCReusePacking;
   s.forceField.mbxProfileCBMC = s.mbxMCAcceleration.profileCBMC;
   // the kept MBX systems and energies belong to the state that was replaced
   s.mbx.clear();

@@ -1,4 +1,5 @@
 module;
+#include "../raspa27_profile.hpp"
 
 module interactions_framework_molecule;
 
@@ -301,6 +302,7 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergyAggregated(
     const std::optional<Framework>& framework, std::span<const Atom> frameworkAtoms, std::span<const Atom> newatoms,
     std::span<const Atom> oldatoms) noexcept
 {
+  Raspa27Scope profile28("fn_Interactions_computeFrameworkMoleculeEnergyDifference");
   double3 dr, s, t;
   double rr;
 
@@ -433,6 +435,7 @@ RunningEnergy Interactions::computeFrameworkMoleculeTailEnergyAggregated(
     const std::optional<Framework>& framework, const MCCellList& frameworkCellList,
     std::span<const Atom> frameworkAtoms, std::span<const Atom> newatoms, std::span<const Atom> oldatoms) noexcept
 {
+  Raspa27Scope profile28("fn_Interactions_computeFrameworkMoleculeEnergyDifference");
   RunningEnergy energySum{};
   if (!framework.has_value()) return energySum;
 
@@ -506,6 +509,7 @@ std::optional<RunningEnergy> Interactions::computeFrameworkMoleculeEnergyDiffere
     std::span<double3> electricFieldMoleculeNew, std::span<double3> electricFieldMoleculeOld,
     std::span<const Atom> newatoms, std::span<const Atom> oldatoms) noexcept
 {
+  Raspa27Scope profile28("fn_Interactions_computeFrameworkMoleculeEnergyDifference");
   double3 dr, s, t;
   double rr;
 

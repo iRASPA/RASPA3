@@ -1,4 +1,11 @@
 module;
+#if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
+extern "C" int raspa_gpu_co2_trial_geometry(int, const double *, const double *, const double *, double *)
+    __attribute__((weak));
+#else
+inline constexpr auto raspa_gpu_co2_trial_geometry =
+    static_cast<int (*)(int, const double *, const double *, const double *, double *)>(nullptr);
+#endif
 
 module cbmc_operators;
 
@@ -213,6 +220,35 @@ std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::Growth
     const double3 da = component.atoms[a].position - origin, db = component.atoms[b].position - origin;
     const double3 anchor = chainAtoms[step.currentBead].position;
     if (pinnedOld) trials[0] = {std::move(*pinnedOld), 0.0};
+    if (forceField.mbxGPUCBMCTrialGeometry && forceField.mbxGPUCBMCTrialEnergies)
+    {
+      const auto count = numberOfTrialDirections - first;
+      if (!raspa_gpu_co2_trial_geometry || count > std::size_t(std::numeric_limits<int>::max()))
+        throw std::runtime_error("GPU rigid-CO2 trial geometry is unavailable");
+      thread_local std::vector<double> rotations, sites;
+      rotations.resize(9 * count);
+      sites.resize(6 * count);
+      for (std::size_t i = 0; i < count; ++i)
+      {
+        // Keep the uniform orientation source and its order identical for forward and reverse growth.
+        const auto q = random.randomRotationMatrix();
+        const std::array<double, 9> rowMajor{q.m11, q.m12, q.m13, q.m21, q.m22, q.m23, q.m31, q.m32, q.m33};
+        std::copy(rowMajor.begin(), rowMajor.end(), rotations.data() + 9 * i);
+      }
+      const std::array<double, 3> at{anchor.x, anchor.y, anchor.z};
+      const std::array<double, 6> offsets{da.x, da.y, da.z, db.x, db.y, db.z};
+      if (raspa_gpu_co2_trial_geometry(static_cast<int>(count), rotations.data(), at.data(), offsets.data(),
+                                       sites.data()))
+        throw std::runtime_error("GPU rigid-CO2 trial geometry evaluation failed");
+      for (std::size_t i = 0; i < count; ++i)
+      {
+        auto &positions = trials[first + i].positions;
+        positions = {chainAtoms[a], chainAtoms[b]};
+        positions[0].position = {sites[6 * i], sites[6 * i + 1], sites[6 * i + 2]};
+        positions[1].position = {sites[6 * i + 3], sites[6 * i + 4], sites[6 * i + 5]};
+      }
+      return trials;
+    }
     for (std::size_t i = first; i < numberOfTrialDirections; ++i)
     {
       const double3x3 rotation = random.randomRotationMatrix();

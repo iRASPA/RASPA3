@@ -1,4 +1,5 @@
 """Generate the energy-only H2O/H2O/H2O CUDA PIP from the pinned MBX 1.4.0 sources."""
+from trimer_program import cuda_program
 import hashlib
 from pathlib import Path
 import re
@@ -39,15 +40,15 @@ __device__ inline double switched(double r) {
     if (r<=r3i) return 1.;
     return (1.+cos((r-r3i)*(3.14159265358979323846/(r3f-r3i))))/2.;
 }
-__device__ inline double energy(const double* xyz) {
+__device__ inline double variables(const double* xyz, double* x) {
     const double *Oa=xyz, *Ha1=xyz+3, *Ha2=xyz+6, *Ob=xyz+9, *Hb1=xyz+12, *Hb2=xyz+15;
     const double *Oc=xyz+18, *Hc1=xyz+21, *Hc2=xyz+24;
     const double rab=distance(Oa,Ob), rac=distance(Oa,Oc), rbc=distance(Ob,Oc);
     if ((rab>r3f && rac>r3f) || (rab>r3f && rbc>r3f) || (rac>r3f && rbc>r3f)) return 0.;
     const double sab=switched(rab), sac=switched(rac), sbc=switched(rbc);
-    double x[36];''')
+''')
     pieces.extend('    x['+i+']=variable('+','.join((k,r,a,b))+');' for i,k,r,a,b in vars_)
-    pieces.extend(['    return (sab*sac+sab*sbc+sac*sbc)*polynomial(coeffs,x);','}','}'])
+    pieces.extend(['    return sab*sac+sab*sbc+sac*sbc;','}','__device__ inline double energy(const double* xyz) { double x[36]; const double sw=variables(xyz,x); return sw==0.0 ? 0.0 : sw*polynomial(coeffs,x); }','}',cuda_program(expression,"water_trimer_program",36,1163)])
     out.write_text('\n'.join(pieces)+'\n', encoding='utf-8')
 
 

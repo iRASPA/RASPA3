@@ -47,6 +47,7 @@ void runSimulation(InputReader& inputReader)
     std::optional<bool> blockDuringEquilibration;
     bool useGPUPME;
     std::optional<bool> delayedAcceptance;
+    std::optional<bool> volumeDelayedAcceptance;
     std::optional<bool> mutualInduction;
     System::MBXSettingOverrides settingOverrides;
     std::optional<bool> blockGuestEwald;
@@ -64,10 +65,10 @@ void runSimulation(InputReader& inputReader)
       inputUsesMBX.push_back(system.usesMBX());
       acceleration.push_back({system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
                               system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration,
-                              system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxMutualInductionInput,
-                              system.mbxSettingOverrides, system.mbxBlockGuestEwald, system.mbxMCAcceleration,
-                              system.forceField.mbxParallelCO2CBMC, system.forceField.mbxGPUCBMCTrialEnergies,
-                              system.forceField.mbxGPUCBMCResidentGuests,
+                              system.mbxUseGPUPME, system.mbxDelayedAcceptanceInput, system.mbxVolumeDelayedAcceptance,
+                              system.mbxMutualInductionInput, system.mbxSettingOverrides, system.mbxBlockGuestEwald,
+                              system.mbxMCAcceleration, system.forceField.mbxParallelCO2CBMC,
+                              system.forceField.mbxGPUCBMCTrialEnergies, system.forceField.mbxGPUCBMCResidentGuests,
                               system.forceField.mbxGPUCBMCBufferedTransfers});
     }
   }
@@ -101,7 +102,9 @@ void runSimulation(InputReader& inputReader)
             !(storedPCG || storedWaterCache || storedCO2Cache || storedBufferedCBMC ||
               savedPairOptions.gpuAcceptedDimerCache || savedPairOptions.gpuInductionStreamOverlap ||
               savedPairOptions.gpuLocalRealDispersion || savedPairOptions.gpuReciprocalDispersion ||
-              savedPairOptions.gpuCO2Trimers))
+              savedPairOptions.gpuCO2Trimers || savedPairOptions.gpuFrameworkPairDifference ||
+              savedPairOptions.gpuCBMCReusePacking || savedPairOptions.mbxGPUCBMCTrialGeometry ||
+              savedPairOptions.gpuPackedTermResults))
           system.mbxUseGPUPME = options.useGPUPME;
         if (storedPCG && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
@@ -147,6 +150,39 @@ void runSimulation(InputReader& inputReader)
           system.mbxMCAcceleration.gpuInductionGraph = savedPairOptions.gpuInductionGraph;
         if (!options.mc.requested.contains("MBXGPUInductionPollInterval"))
           system.mbxMCAcceleration.gpuInductionPollInterval = savedPairOptions.gpuInductionPollInterval;
+        if (!options.mc.requested.contains("MBXGPUInductionGraphReuse"))
+          system.mbxMCAcceleration.gpuInductionGraphReuse = savedPairOptions.gpuInductionGraphReuse;
+        if (!options.mc.requested.contains("MBXWaterTrimerIncidentList"))
+          system.mbxMCAcceleration.waterTrimerIncidentList = savedPairOptions.waterTrimerIncidentList;
+        if (!options.mc.requested.contains("MBXGPUWaterTrimerParallelPIP"))
+          system.mbxMCAcceleration.gpuWaterTrimerParallelPIP = savedPairOptions.gpuWaterTrimerParallelPIP;
+        if (!options.mc.requested.contains("MBXGPUPackedTermResults"))
+          system.mbxMCAcceleration.gpuPackedTermResults = savedPairOptions.gpuPackedTermResults;
+        if (!options.mc.requested.contains("MBXGPUFusedDimerRows"))
+          system.mbxMCAcceleration.gpuFusedDimerRows = savedPairOptions.gpuFusedDimerRows;
+        if (!options.mc.requested.contains("MBXLocalMonomerEnergy"))
+          system.mbxMCAcceleration.localMonomerEnergy = savedPairOptions.localMonomerEnergy;
+        if (!options.mc.requested.contains("MBXGPUFrameworkPairDifference"))
+          system.mbxMCAcceleration.gpuFrameworkPairDifference = savedPairOptions.gpuFrameworkPairDifference;
+        if (!options.mc.requested.contains("MBXGPUCBMCReusePacking"))
+          system.mbxMCAcceleration.gpuCBMCReusePacking = savedPairOptions.gpuCBMCReusePacking;
+        if (!options.mc.requested.contains("MBXGPUCBMCTrialGeometry"))
+          system.mbxMCAcceleration.mbxGPUCBMCTrialGeometry = savedPairOptions.mbxGPUCBMCTrialGeometry;
+        if (!system.mbxUseGPUPME)
+        {
+          // An explicit CPU continuation disables inherited GPU trial work. A newly
+          // requested option on a CPU checkpoint must satisfy the fresh-input rule.
+          for (const auto key : {"MBXGPUFrameworkPairDifference", "MBXGPUCBMCReusePacking", "MBXGPUCBMCTrialGeometry"})
+            if (const auto selected = options.mc.requested.find(key);
+                selected != options.mc.requested.end() && selected->second)
+              throw std::runtime_error(std::string(key) + " requires MBXUseGPUPME");
+          system.mbxMCAcceleration.gpuFrameworkPairDifference = false;
+          system.mbxMCAcceleration.gpuCBMCReusePacking = false;
+          system.mbxMCAcceleration.mbxGPUCBMCTrialGeometry = false;
+        }
+        system.forceField.gpuFrameworkPairDifference = system.mbxMCAcceleration.gpuFrameworkPairDifference;
+        system.forceField.gpuCBMCReusePacking = system.mbxMCAcceleration.gpuCBMCReusePacking;
+        system.forceField.mbxGPUCBMCTrialGeometry = system.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
         if (!options.mc.requested.contains("MBXGPUWaterTrimers"))
           system.mbxMCAcceleration.gpuWaterTrimers = savedPairOptions.gpuWaterTrimers;
         if ((system.mbxMCAcceleration.gpuInductionGraph || system.mbxMCAcceleration.gpuInductionPollInterval) &&
@@ -185,6 +221,8 @@ void runSimulation(InputReader& inputReader)
         // (the two ways of testing a move sample the same distribution: the input chooses if it names one, and the
         // stored choice stays otherwise, as for the options below)
         if (system.usesMBX() && options.delayedAcceptance) system.mbxDelayedAcceptance = *options.delayedAcceptance;
+        if (system.usesMBX() && options.volumeDelayedAcceptance)
+          system.mbxVolumeDelayedAcceptance = options.volumeDelayedAcceptance;
         // (with or without the mutual induction is another energy function: a continuation keeps the stored one)
         if (system.usesMBX() && options.mutualInduction && *options.mutualInduction != system.mbxMutualInduction)
           throw std::runtime_error("MBXMutualInduction in the input does not match the energy model in the binary "

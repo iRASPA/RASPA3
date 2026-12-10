@@ -1,3 +1,4 @@
+#include "term_result_batch.cuh"
 #define RASPA_RECIPROCAL_CUDA_IMPLEMENTATION
 #include <cuda_runtime.h>
 #include <cufft.h>
@@ -289,7 +290,7 @@ extern "C" int raspa_reciprocal_base(void* ctx, int n, const RaspaReciprocalSite
   dotGrid<<<partials, threads>>>(c.grid.p, c.phi.p, int(c.mesh), c.partials_buf.p);
   makeBase<<<1, threads>>>(c.sites.p, n, c.partials_buf.p, zero, prefac, c.tot.p, c.base_tot.p);
   if (cudaGetLastError() != cudaSuccess ||
-      cudaMemcpy(out, c.tot.p, 2 * sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess)
+      raspa_term_returns::read(raspa_term_returns::Reciprocal,out,c.tot.p,2) != cudaSuccess)
     return 2;
   return 0;
 }
@@ -299,7 +300,7 @@ extern "C" int raspa_reciprocal_delta(void* ctx, int n, const RaspaReciprocalSit
   auto& c = *static_cast<Ctx*>(ctx);
   if (n < 0 || n > 32767) return 1;
   const int pairs = n * (n + 1) / 2;
-  if (n == 0) return cudaMemcpy(out, c.base_tot.p, 2 * sizeof(double), cudaMemcpyDeviceToHost) == cudaSuccess ? 0 : 2;
+  if (n == 0) return raspa_term_returns::read(raspa_term_returns::Reciprocal,out,c.base_tot.p,2) == cudaSuccess ? 0 : 2;
   if (!c.sites.need(n) || !c.quad.need(size_t(pairs) + n) ||
       cudaMemcpy(c.sites.p, sites, n * sizeof(*sites), cudaMemcpyHostToDevice) != cudaSuccess)
     return 2;
@@ -307,7 +308,7 @@ extern "C" int raspa_reciprocal_delta(void* ctx, int n, const RaspaReciprocalSit
   deltaLinear<<<n, threads>>>(c.sites.p, n, c.d, c.phi.p, c.quad.p + pairs);
   deltaResult<<<1, threads>>>(c.sites.p, n, c.quad.p, c.base_tot.p, zero, prefac, c.tot.p);
   if (cudaGetLastError() != cudaSuccess ||
-      cudaMemcpy(out, c.tot.p, 2 * sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess)
+      raspa_term_returns::read(raspa_term_returns::Reciprocal,out,c.tot.p,2) != cudaSuccess)
     return 2;
   return 0;
 }

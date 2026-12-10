@@ -70,8 +70,9 @@ __global__ void make_axes(int sites, Grid g, const double* xyz, Axis* axes) {
     const double* r = xyz + (k/3)*3;
     axes[k] = spline_axis(r[0]*g.inv[d] + r[1]*g.inv[3+d] + r[2]*g.inv[6+d], dim);
 }
-__global__ void assign(Grid g, const Axis* axes, const double* charge, const double* mu, double* grid) {
+__global__ void assign(Grid g, const Axis* axes, const double* charge, const double* mu, double* grid, const int* active=nullptr) {
     int site = blockIdx.x;
+    if (active && site>=*active) return;
     const Axis* ax = axes+3*site;
     const double q = charge ? charge[site] : 0.0;
     double mf[3] = {};
@@ -100,8 +101,9 @@ __global__ void multiply(Grid g, const double* influence, cufftDoubleComplex* da
     }
     data[k].x*=v; data[k].y*=v;
 }
-__global__ void interpolate(Grid g,const Axis* axes,const double* grid,double* phi,double* field) {
+__global__ void interpolate(Grid g,const Axis* axes,const double* grid,double* phi,double* field,const int* active=nullptr) {
     int site=blockIdx.x, lane=threadIdx.x;
+    if (active && site>=*active) return;
     const Axis* ax=axes+3*site;
     double v=0, ex=0, ey=0, ez=0;
     for (int t=lane;t<Order*Order*Order;t+=Threads) {
@@ -140,7 +142,7 @@ public:
         release();
     }
     void prepare(int nsites,const double* d_xyz_aos,const double cell[9],const int mesh[3],
-                 int order,double alpha,const double* host_influence_yxz,int reuseOverride=-1) {
+                 int order,double alpha,const double* host_influence_yxz,int reuseOverride=-1,int reservedSites=0) {
         const bool reuseSplines = reuseOverride >= 0 ? reuseOverride != 0 : environmentReuse;
         if (order!=Order || nsites<=0 || !host_influence_yxz)
             throw std::invalid_argument("Full GPU electrostatics requires a six-point PME spline and native influence");
@@ -192,9 +194,10 @@ public:
             cuda_ok(cudaMemcpy(influence,host_influence_yxz,freq_count*sizeof(double),cudaMemcpyHostToDevice),"CO2 PME native influence upload");
             influenceReady = true;
         }
-        if (reuseSplines ? nsites > capacity : nsites != sites) {
+        if (reservedSites ? reservedSites>capacity : (reuseSplines ? nsites > capacity : nsites != sites)) {
             const int grown = capacity + capacity / 2;
             int requested = reuseSplines ? std::max(nsites, std::min(maxSites, grown)) : nsites;
+            requested=std::max(requested,reservedSites);
             ++graphGeneration;
             if (axes) cuda_ok(cudaFree(axes),"release CO2 splines");
             axes=nullptr; capacity=sites=0;
@@ -223,15 +226,16 @@ public:
         fft_ok(cufftSetStream(forward,stream),"set PCG forward plan stream");
         fft_ok(cufftSetStream(backward,stream),"set PCG inverse plan stream");
     }
-    void apply(const double* d_charge,const double* d_mu,double* d_phi,double* d_field,cudaStream_t stream=nullptr) {
+    void apply(const double* d_charge,const double* d_mu,double* d_phi,double* d_field,cudaStream_t stream=nullptr,int extent=0,const int* active=nullptr) {
+        const int launchSites=active ? extent : sites;
         cuda_ok(cudaMemsetAsync(real,0,real_count*sizeof(double),stream),"CO2 PME zero");
-        assign<<<sites,Threads,0,stream>>>(g,axes,d_charge,d_mu,real);
+        assign<<<launchSites,Threads,0,stream>>>(g,axes,d_charge,d_mu,real,active);
         cuda_ok(cudaGetLastError(),"CO2 PME spread");
         fft_ok(cufftExecD2Z(forward,real,freq),"CO2 PME forward FFT");
         multiply<<<(freq_count+127)/128,128,0,stream>>>(g,influence,freq,freq_count);
         cuda_ok(cudaGetLastError(),"CO2 PME influence");
         fft_ok(cufftExecZ2D(backward,freq,real),"CO2 PME inverse FFT");
-        interpolate<<<sites,Threads,0,stream>>>(g,axes,real,d_phi,d_field);
+        interpolate<<<launchSites,Threads,0,stream>>>(g,axes,real,d_phi,d_field,active);
         cuda_ok(cudaGetLastError(),"CO2 PME interpolate");
     }
 private:

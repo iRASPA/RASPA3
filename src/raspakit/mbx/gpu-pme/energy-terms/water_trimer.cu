@@ -1,3 +1,4 @@
+#include "term_result_batch.cuh"
 // GPU evaluation of keyed MB-pol water trimers. The polynomial and its 36 variables are generated from MBX.
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -29,6 +30,7 @@ template<class T> struct Buffer {
 };
 struct Workspace {
     int device=-1;
+    bool parallel=false;
     Buffer<double> coords,ledger,centers[4],scalar;
     Buffer<int> topology;
     std::vector<double> mirror;
@@ -56,9 +58,7 @@ struct Workspace {
         return true;
     }
 };
-__global__ void evaluateNew(int n,const int* keys,const double* xyz,Cell cell,double* result){
-    int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;
-    double trimer[27];
+__device__ inline void image(int i,const int* keys,const double* xyz,Cell cell,double* trimer){
     const double* center=xyz+9*keys[3*i];
     for(int a=0;a<9;++a)trimer[a]=center[a];
     // The host calls FixMonomerCoordinates first. Mirror native GetCloseTrimerImage, which leaves
@@ -71,7 +71,35 @@ __global__ void evaluateNew(int n,const int* keys,const double* xyz,Cell cell,do
                 trimer[j*9+3*atom+axis]=cell.length[axis]*(cell.inverse[axis]*water[3*atom+axis]-shift);
         }
     }
+}
+
+__global__ void evaluateNew(int n,const int* keys,const double* xyz,Cell cell,double* result){
+    int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;
+    double trimer[27];image(i,keys,xyz,cell,trimer);
     result[i]=water_trimer_model::energy(trimer);
+}
+
+// One cooperative block per changed trimer. Each instruction is the original
+// FP64 add or multiply, with exactly the same operands and no reassociation.
+__global__ void evaluateParallel(const int* keys,const double* xyz,Cell cell,double* result){
+    namespace prog=water_trimer_program;
+    extern __shared__ double values[];
+    __shared__ double sw;
+    if(threadIdx.x==0){
+        double trimer[27];image(blockIdx.x,keys,xyz,cell,trimer);
+        sw=water_trimer_model::variables(trimer,values);
+    }
+    for(int i=threadIdx.x;i<1163;i+=blockDim.x)values[36+i]=water_trimer_model::coeffs[i];
+    __syncthreads();
+    if(sw==0.){if(threadIdx.x==0)result[blockIdx.x]=0.;return;}
+    for(int level=0;level<prog::levels;++level){
+        for(int i=prog::offsets[level]+threadIdx.x;i<prog::offsets[level+1];i+=blockDim.x){
+            const ushort4 op=prog::ops[i];const double l=values[op.x],r=values[op.y];
+            values[op.z]=op.w ? l*r : l+r;
+        }
+        __syncthreads();
+    }
+    if(threadIdx.x==0)result[blockIdx.x]=sw*values[prog::output];
 }
 __global__ void sumRows(int n,const int* centers,const int* offsets,const int* ids,const double* ledger,double* sums){
     int row=blockIdx.x*blockDim.x+threadIdx.x;if(row>=n)return;
@@ -87,6 +115,21 @@ extern "C" void* raspa_water_trimer_create(){
     return new(std::nothrow) water_trimer::Workspace;
 }
 extern "C" void raspa_water_trimer_destroy(void* p){delete static_cast<water_trimer::Workspace*>(p);}
+extern "C" int raspa_gpu_water_trimer_set_parallel(void* context,int enabled){
+    if(!context)return 1;
+    auto& w=*static_cast<water_trimer::Workspace*>(context);
+    if(enabled && !w.parallel){
+        const auto bytes=water_trimer_program::slots*sizeof(double);
+        int device=0,available=0;
+        if(cudaGetDevice(&device)!=cudaSuccess||
+           cudaDeviceGetAttribute(&available,cudaDevAttrMaxSharedMemoryPerBlockOptin,device)!=cudaSuccess||
+           available < static_cast<int>(bytes+sizeof(double))||
+           cudaFuncSetAttribute(water_trimer::evaluateParallel,cudaFuncAttributeMaxDynamicSharedMemorySize,bytes)!=cudaSuccess)
+            return 1;
+    }
+    w.parallel=enabled!=0;
+    return 0;
+}
 // Packed topology: [3*nnew canonical molecule IDs, nrows centers, nrows+1 row offsets, nrefs term IDs].
 extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xyz,const double* box,const double* inverse,
         int target,int parent,int first,int nnew,int nrows,int nrefs,const int* packed,double* out){
@@ -105,11 +148,12 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
     if(parent>=0 && cudaMemcpy(w.centers[target].p,w.centers[parent].p,n*sizeof(double),cudaMemcpyDeviceToDevice)!=cudaSuccess)return 2;
     const int* keys=w.topology.p;
     Cell cell{{box[0],box[4],box[8]},{inverse[0],inverse[4],inverse[8]}};
-    if(nnew)evaluateNew<<<(size_t(nnew)+31)/32,32>>>(nnew,keys,w.coords.p,cell,w.ledger.p+first);
+    if(nnew && w.parallel)evaluateParallel<<<nnew,128,water_trimer_program::slots*sizeof(double)>>>(keys,w.coords.p,cell,w.ledger.p+first);
+    else if(nnew)evaluateNew<<<(size_t(nnew)+31)/32,32>>>(nnew,keys,w.coords.p,cell,w.ledger.p+first);
     const int* centers=keys+3*size_t(nnew);const int* offsets=centers+nrows;
     if(nrows)sumRows<<<(nrows+63)/64,64>>>(nrows,centers,offsets,offsets+nrows+1,w.ledger.p,w.centers[target].p);
     total<<<1,1>>>(n,w.centers[target].p,w.scalar.p);
-    if(cudaGetLastError()!=cudaSuccess || cudaMemcpy(out,w.scalar.p,sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess)return 2;
+    if(cudaGetLastError()!=cudaSuccess || raspa_term_returns::read(raspa_term_returns::Trimer,out,w.scalar.p,1)!=cudaSuccess)return 2;
     ++w.calls;w.terms+=nnew;w.scalarBytes+=sizeof(double);w.indexBytes+=count*sizeof(int);
     return 0;
 }

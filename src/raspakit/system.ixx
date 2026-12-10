@@ -143,7 +143,7 @@ export struct System
          std::optional<bool> mbxReuseFrameworkSiteFields = {}, std::optional<bool> mbxBlockDuringEquilibration = {},
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {});
 
-  std::uint64_t versionNumber{11};
+  std::uint64_t versionNumber{16};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -183,6 +183,15 @@ export struct System
     bool gpuInductionGraph{};
     int gpuInductionPollInterval{};
     bool gpuWaterTrimers{};
+    bool gpuInductionGraphReuse{};
+    bool waterTrimerIncidentList{};
+    bool gpuWaterTrimerParallelPIP{};
+    bool gpuPackedTermResults{};
+    bool gpuFusedDimerRows{};
+    bool localMonomerEnergy{};
+    bool gpuFrameworkPairDifference{};
+    bool gpuCBMCReusePacking{};
+    bool mbxGPUCBMCTrialGeometry{};
     bool gpuWaterPairTensorReuse{};
     bool gpuInductionBatchedChecks{};
     bool gpuCO2SplineReuse{};
@@ -226,6 +235,7 @@ export struct System
   bool mbxDelayedAcceptance{true};
   /// What the input asks for, if it does: a binary restart keeps the stored choice otherwise. Not archived.
   std::optional<bool> mbxDelayedAcceptanceInput{};
+  std::optional<bool> mbxVolumeDelayedAcceptance{};
   /// The moves the second test of the delayed acceptance saw (0) and accepted (1).
   std::array<std::array<std::size_t, 2>, std::to_underlying(Move::Types::Count)> mbxAcceptance{};
   /// The MBX systems, energies and host field of the last configurations. A cache, hence mutable and not archived:
@@ -260,6 +270,13 @@ export struct System
   double mbxEnergy(std::size_t component = 0, std::optional<std::size_t> replacedMolecule = {},
                    std::span<const Atom> trial = {}, std::array<double, 7>* terms = nullptr,
                    bool directPolarizationOnly = false) const;
+  // This exact reference is confined to a single synchronous MC move loop.
+  bool beginMBXTrialWindow() const;
+  void endMBXTrialWindow() const;
+  double mbxEnergyPrepared(std::size_t component, std::optional<std::size_t> replacedMolecule,
+                           std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly,
+                           const MBXEngine::Host* host, const MBXEngine::Configuration* next) const;
+
   /// The direct polarization of the configuration in kcal/mol: the induced energy of dipoles that follow the field
   /// of the permanent charges alone. The induced energy of MBX minus this is the mutual induction.
   [[nodiscard]] double mbxDirectPolarization() const;

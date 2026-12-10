@@ -1,3 +1,4 @@
+#include "term_result_batch.cuh"
 // Exact energy-only local real dispersion. CPU pins the model/cell epoch and supplies
 // immutable coordinate IDs. Device entries are valid for that epoch and either trial outcome.
 #include <cuda_runtime.h>
@@ -253,7 +254,7 @@ extern "C" int raspa_gpu_local_dispersion_delta(int n0, const unsigned* id0, con
   if (cudaGetLastError() != cudaSuccess) return -1;
   reduce<<<1, 1>>>(b.partial, blocks, b.result);
   if (cudaGetLastError() != cudaSuccess ||
-      cudaMemcpy(answer, b.result, sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess)
+      raspa_term_returns::read(raspa_term_returns::Real,answer,b.result,1) != cudaSuccess)
     return -1;
   if (!std::isfinite(*answer) || std::abs(*answer) > 1.e6)
   {

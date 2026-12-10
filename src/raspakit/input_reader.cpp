@@ -4157,6 +4157,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       const auto delayedAcceptance = cacheOption("MBXDelayedAcceptance");
       if (delayedAcceptance.has_value() && !useMBXCalculator)
         throw std::invalid_argument("[Input reader]: 'MBXDelayedAcceptance' requires UseMBX");
+      const auto volumeDelayedAcceptance = cacheOption("MBXVolumeDelayedAcceptance");
+      if (volumeDelayedAcceptance.has_value() && !useMBXCalculator)
+        throw std::invalid_argument("[Input reader]: 'MBXVolumeDelayedAcceptance' requires UseMBX");
       const auto mutualInduction = cacheOption("MBXMutualInduction");
       if (mutualInduction.has_value() && !useMBXCalculator)
         throw std::invalid_argument("[Input reader]: 'MBXMutualInduction' requires UseMBX");
@@ -5060,6 +5063,24 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           executionOption("MBXGPUInductionGeometryGuess", nullptr, false, requireExplicitDevice);
       execution.gpuInductionGraph = executionOption("MBXGPUInductionGraph", nullptr, false, requireExplicitDevice);
       execution.gpuWaterTrimers = executionOption("MBXGPUWaterTrimers", nullptr, false, requireExplicitDevice);
+      execution.gpuInductionGraphReuse =
+          executionOption("MBXGPUInductionGraphReuse", nullptr, false, requireExplicitDevice);
+      execution.waterTrimerIncidentList =
+          executionOption("MBXWaterTrimerIncidentList", nullptr, false, requireExplicitDevice);
+      execution.gpuWaterTrimerParallelPIP =
+          executionOption("MBXGPUWaterTrimerParallelPIP", nullptr, false, requireExplicitDevice);
+      execution.gpuPackedTermResults =
+          executionOption("MBXGPUPackedTermResults", nullptr, false, requireExplicitDevice);
+      execution.gpuFusedDimerRows = executionOption("MBXGPUFusedDimerRows", nullptr, false, requireExplicitDevice);
+      execution.localMonomerEnergy = executionOption("MBXLocalMonomerEnergy", nullptr, false, false);
+      execution.gpuFrameworkPairDifference =
+          executionOption("MBXGPUFrameworkPairDifference", nullptr, false, requireExplicitDevice);
+      execution.gpuCBMCReusePacking = executionOption("MBXGPUCBMCReusePacking", nullptr, false, requireExplicitDevice);
+      execution.mbxGPUCBMCTrialGeometry =
+          executionOption("MBXGPUCBMCTrialGeometry", nullptr, false, requireExplicitDevice);
+      current.forceField.gpuFrameworkPairDifference = execution.gpuFrameworkPairDifference;
+      current.forceField.gpuCBMCReusePacking = execution.gpuCBMCReusePacking;
+      current.forceField.mbxGPUCBMCTrialGeometry = execution.mbxGPUCBMCTrialGeometry;
       if (execution.gpuWaterTrimers && (!bulkWater || (!execution.waterTrimerCache &&
                                                        (!restartFromBinary || value.contains("MBXWaterTrimerCache")))))
         throw std::invalid_argument("MBXGPUWaterTrimers requires MBXWaterTrimerCache in rigid bulk water");
@@ -5114,6 +5135,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       systems[systemId].mbxBlockGuestEwald = blockGuestEwald;
       systems[systemId].mbxDelayedAcceptance = delayedAcceptance.value_or(true);
       systems[systemId].mbxDelayedAcceptanceInput = delayedAcceptance;
+      systems[systemId].mbxVolumeDelayedAcceptance = volumeDelayedAcceptance;
       systems[systemId].mbxMutualInduction = mutualInduction.value_or(true);
       systems[systemId].mbxMutualInductionInput = mutualInduction;
       // (the combinations that need the mutual induction are refused with the option known)
@@ -8221,11 +8243,21 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUInductionGraph",
     "MBXGPUInductionPollInterval",
     "MBXGPUWaterTrimers",
+    "MBXGPUInductionGraphReuse",
+    "MBXWaterTrimerIncidentList",
+    "MBXGPUWaterTrimerParallelPIP",
+    "MBXGPUPackedTermResults",
+    "MBXGPUFusedDimerRows",
+    "MBXLocalMonomerEnergy",
+    "MBXGPUFrameworkPairDifference",
+    "MBXGPUCBMCReusePacking",
+    "MBXGPUCBMCTrialGeometry",
     "MBXGPUWaterPairTensorReuse",
     "MBXGPUCO2SplineReuse",
     "MBXGPUInductionBatchedChecks",
     "MBXBlockDuringEquilibration",
     "MBXDelayedAcceptance",
+    "MBXVolumeDelayedAcceptance",
     "MBXMutualInduction",
     "PrintEnergyTerms",
     "WriteEnergyLog",

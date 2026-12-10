@@ -9,6 +9,7 @@
 
 #include "../../src/raspakit/cbmc/energy/trial_pairs.h"
 
+import potential_ewald_real_space_table;
 import spatial_decomposition_settings;
 import spatial_decomposition_device_step;
 import spatial_decomposition_device_context;
@@ -55,7 +56,8 @@ int main()
   p[3] = morse;
   p[6] = lj;
   std::array<Result, 3> r{};
-  std::vector<double> coef;
+  EwaldRealSpaceTable publicTable{.coefficients = {}};
+  auto& coef = publicTable.coefficients;
   auto call = [&]
   {
     if (!raspa_device_cbmc_pairs(&s, host.data(), host.size(), guest.data(), guest.size(), trials.data(), trials.size(),
@@ -80,7 +82,10 @@ int main()
   call();
   close(r[0].frameworkCharge, -.8 * .6 * 17. * 1.5);
   for (std::size_t i = 0; i < 36; ++i) coef[4 * i + 3] = 2.;
-  call();
+  if (!raspa_device_cbmc_pairs_buffered(&s, host.data(), host.size(), guest.data(), guest.size(), trials.data(),
+                                        trials.size(), 1, p.data(), coef.data(), static_cast<int>(coef.size()),
+                                        r.data(), false, nullptr, nullptr, true))
+    throw std::runtime_error("buffered scoring of the modified public Ewald table failed");
   close(r[0].frameworkCharge, -.8 * .6 * 17. * 2.);
 
   // Change a host site and swap the host pair type at fixed size.
