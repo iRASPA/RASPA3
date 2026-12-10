@@ -1857,10 +1857,14 @@ See the [GPU mutual induction inputs](../mbx-cbmc-block.md#gpu-mutual-induction)
     Tests a move first with the classical force field of `force_field.json`
     and evaluates MBX only for the moves that pass. The second test, on the
     difference between the MBX and the classical energy change, makes the
-    sampled distribution that of the MBX potential. With `false` every move
-    is tested once, on the MBX potential. Volume moves are always tested
-    once, on the MBX potential: the classical energy change of the whole box
-    is too far from that of MBX to propose with. Default: `true`.
+    sampled distribution that of the MBX potential. With `false` each eligible
+    move is tested directly on the MBX potential. The default is `true`.
+
+-   `"MBXVolumeDelayedAcceptance" : boolean`\
+    Isotropic volume moves use the full MBX energy by default (`false`).
+    Set this option and `MBXDelayedAcceptance` to `true` to screen volume moves
+    with the classical force field before applying the MBX correction.
+    See the [MBX option reference](../mbx-options.md).
 
 -   `"MBXBlockGuestEwald" : boolean`\
     With a positive block length, use incremental Ewald sums for the permanent electrostatics of rigid CO₂ or bulk rigid MB-pol water. The full MBX energy corrects the proposal at the block boundary. Default: `false`. [Eligibility and restart behavior](../mbx-cbmc-block.md).

@@ -2,6 +2,8 @@
 
 The Molecular Thermodynamics and Advanced Processes Lab (MTAP Lab, Chung Research Group), Pusan National University, contributed the RASPA3 Monte Carlo interface to MBX and nested sampling for polarizable adsorbates. This branch includes [RASPA3 v3.1.0](https://github.com/iRASPA/RASPA3/releases/tag/v3.1.0) and was tested with the Paesani Lab’s [MBX v1.4.0](https://github.com/paesanilab/MBX/releases/tag/v1.4.0) at [`0e01b75b`](https://github.com/paesanilab/MBX/commit/0e01b75b47611d7d51f27a34b112bdc5e2090a50).
 
+[MBX input and execution options](mbx-options.md)
+
 ## Features
 
 - **Rigid-molecule Monte Carlo.** Build with `BUILD_MBX=ON` and select MBX per system. The supplied Mg-MOF-74/CO₂ example uses fitted Lennard–Jones framework–guest parameters. A separate Mg–CO₂ Morse parameter set is also available. [Build](../INSTALLATION.md#optional-mbx-support) · [Examples](../examples/raspa3_mbx/README.md) · [Morse parameters](../calculations/MOF74-CO2/morse/force_field.json)

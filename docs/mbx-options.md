@@ -1,0 +1,55 @@
+# MBX input and execution options
+
+## Selecting the potential
+
+Set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` in the same `Systems[]` entry of `simulation.json`. The path is relative to `simulation.json`. Defaults below apply to a fresh run with no environment overrides.
+
+| System option | Default | Effect |
+|---|---|---|
+| `UseMBX` | `false` | Evaluate guest interactions with MBX. |
+| `MBXMutualInduction` | `true` | Solve for mutually induced dipoles. Disabling this option selects a direct-polarization model. |
+| `MBXDelayedAcceptance` | `true` | Screen eligible molecular moves with the classical force field and apply the MBX correction to proposals that pass. |
+| `MBXVolumeDelayedAcceptance` | `false` | Isotropic volume moves use a direct MBX acceptance test by default. Enable both delayed-acceptance flags to screen them with the classical force field. |
+| `MBXCBMCBlockLength` | `0` | A positive value groups that many attempted molecular moves into one proposal with a full-energy correction at the endpoint. |
+| `MBXReuseStateEnergy` | `true` | Reuse full or reference energies of a matching configuration. |
+| `MBXUseGPUPME` | `false` | Enable device PME for supported guest calculations. |
+
+A binary continuation retains the sampled potential, PME parameters and dipole solver. Specify the intended device on continuation. Archived molecular PCG and supported GPU cache paths can inherit their saved GPU setting. To change the dipole solver, start from saved coordinates. [Restart and cache settings](mbx-cbmc-block.md#input-options)
+
+## PME parameters
+
+The electrostatic and dispersion PME parameters inherit the values in `MBXSettingsFile`. To override them, set the corresponding key in `Systems[]`.
+
+| Quantity | Electrostatics | Dispersion | Allowed values |
+|---|---|---|---|
+| Ewald splitting parameter | `MBXEwaldAlphaElectrostatics` | `MBXEwaldAlphaDispersion` | Positive, in Å⁻¹ |
+| Mesh density | `MBXGridDensityElectrostatics` | `MBXGridDensityDispersion` | Positive, in grid points per Å |
+| B-spline order | `MBXSplineOrderElectrostatics` | `MBXSplineOrderDispersion` | Integer ≥4 for electrostatics, ≥3 for dispersion |
+
+When overriding mesh density, leave the corresponding `grid_fftdim_elec` or `grid_fftdim_disp` empty or unset in the MBX file. [Input manual](manual/commands.md) · [Explicit mesh dimensions](../src/raspakit/mbx/gpu-pme/README-grid.md)
+
+## Monte Carlo and output
+
+| Calculation | Settings and defaults |
+|---|---|
+| Block sampling, waste recycling, induction fractions and fixed-framework fields | [Block and field options](mbx-cbmc-block.md#input-options) |
+| Local two- and three-body updates, parallel CO₂ CBMC and PME spline buffers | [Monte Carlo execution](mbx-cbmc-block.md#mbx-monte-carlo-execution-options) · [Local energy updates](mbx-cbmc-block.md#local-energy-updates-in-monte-carlo) |
+| Dimer lists, CBMC timing and the dipole solver | [Dimer and CBMC options](mbx-cbmc-block.md#dimer-neighbor-search-and-cbmc-profiling) · [GPU mutual induction](mbx-cbmc-block.md#gpu-mutual-induction) |
+| CUDA trimer energies, graph replay, resident trial data and batched component energies | [CUDA options and dependencies](release-notes-mbx-integration.md#optional-cuda-paths-for-monte-carlo-energy-evaluations) |
+| Checkpoint caches, accepted-energy logs, production snapshots and per-evaluation timing | [Output options](release-notes-mbx-integration.md#npt-sampling-and-output) |
+
+## Process environment
+
+| Variable | Default | Effect |
+|---|---|---|
+| `MBX_GPU_ELECTROSTATICS` | `0` | With GPU PME, request full guest electrostatics, including mutual induction when enabled, for supported rigid water and CO₂ systems. |
+| `MBX_GPU_FRAMEWORK_FIELD` | `0` | With full guest electrostatics and `MBXCacheFrameworkField`, evaluate the rigid framework potential and field at CO₂ sites on the device. |
+| `MBX_GPU_FULL_SETUP_REUSE` | `1` | Reuse compatible PME setup and molecular parameters on the full CUDA path. Coordinates update at each evaluation. |
+| `MBX_DISPERSION_ENERGY_ONLY` | `1` | Use the energy-only reciprocal dispersion routine for scalar evaluations in a prepared MBX build. Gradients and virials use the native routine. |
+| `RASPA_MBX_GPU_DEVICE` | Automatic | Select `metal`, `cuda` or `opencl` for the RASPA device backend, subject to build and hardware support. |
+
+Set `RASPA_MBX_CACHE_STATS=1` for energy, cache-hit and fallback counters, `MBX_DISPERSION_STATS=1` for dispersion reuse, or `MBX_GPU_PME_REUSE_STATS=1` for standalone CUDA mesh and transfer counters. [Supported devices and example launch settings](../src/raspakit/mbx/gpu-pme/README.md#run)
+
+## Build options
+
+`BUILD_MBX`, `BUILD_MBX_GPU_PME`, `RASPA_USE_SYSTEM_MBX` and `BUILD_TESTING_MBX` default to `OFF`. Enable `BUILD_MBX` for MBX support and `BUILD_MBX_GPU_PME` for the CUDA PME extension. The Linux x86-64 `raspa-mbx` preset selects an installed MBX library. [Installation and library selection](../INSTALLATION.md#optional-mbx-support)
