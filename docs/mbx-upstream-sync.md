@@ -24,7 +24,7 @@ The force field of `force_field.json` stays complete and serves as the proposal.
 min(1, exp(-beta [dU - dU_classical]))
 ```
 
-where `dU` is the change of the potential above and `dU_classical` the change of the classical energy. The two tests together satisfy detailed balance for `U`. The output lists, per move, how many trials reached the second test and how many passed it. `"MBXDelayedAcceptance": false` tests every move once, on `U`; the moves inside a [polarization block](mbx-cbmc-block.md) and the insertions and deletions that transition-matrix Monte Carlo records are always tested once, so that the recorded acceptance probabilities are those of `U`. Volume moves are also always tested once: the classical energy change of a whole box differs from `dU` by an amount that grows with the number of molecules, and the second test would reject nearly every volume the first accepted. A move tested once is still screened for classical overlap between molecules.
+where `dU` is the change of the potential above and `dU_classical` the change of the classical energy. The two tests together satisfy detailed balance for `U`. The output lists, per move, how many trials reached the second test and how many passed it. `"MBXDelayedAcceptance": false` tests every move once, on `U`; the moves inside a [polarization block](mbx-cbmc-block.md) and the insertions and deletions that transition-matrix Monte Carlo records are always tested once, so that the recorded acceptance probabilities are those of `U`. Isotropic volume moves use a single MBX test by default. With both `MBXDelayedAcceptance` and `MBXVolumeDelayedAcceptance` enabled, the classical NPT test includes the pressure–volume work and volume Jacobian, and the second test applies the energy correction above. A move tested once is still screened for classical overlap between molecules.
 
 The MBX systems are kept between evaluations: a move updates the coordinates of a kept system instead of building a new one, and the energy of the current configuration is remembered (`MBXReuseStateEnergy`).
 
@@ -51,6 +51,20 @@ Use the [restart guide](manual/restart.md) for supported coordinate and binary r
 ## Verification performed
 
 The [October validation record](validation-current.md) identifies the tested commit, suite sizes and known exclusions. For the configuration and test commands for a new revision, see the [MBX validation workflow](../.github/workflows/mbx-validation.yml) and [regression suite](../tests/mbx-tests/README.md).
+
+## Keeping each repository's root README
+
+The lab and official repositories maintain their own `README.md`. The release workflow takes that file from the current lab `main` and checks it again before promotion. READMEs in subdirectories merge normally.
+
+For a manual merge, fetch the target and source first. From a checkout of the lab repository, create a local integration branch with the **destination first**. For example, to prepare a PR against official `main` (`upstream`), using the intended changes on `lab-feature`:
+
+```sh
+git fetch upstream main
+python .github/scripts/sync_release.py merge-branch upstream/main lab-feature pr/lab-feature
+git diff --exit-code upstream/main...pr/lab-feature -- README.md
+```
+
+Review the remaining diff and push the new branch to the fork for the PR. For an incoming merge, use `origin/main` as the target and the official tag or commit as the source. The helper creates a local branch and leaves the current checkout in place. If other paths conflict, resolve them on a branch based on the destination, restore the root README from that destination before committing, and repeat the diff check. Use this procedure for cross-repository merges; GitHub's **Sync fork** button bypasses it.
 
 <a id="published-release-synchronization-19-november-2026"></a>
 

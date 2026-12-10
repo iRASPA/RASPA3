@@ -28,11 +28,53 @@ def remote_tip(branch):
     return git("rev-parse", "FETCH_HEAD^{commit}")
 
 
-def merge(base, other, message):
+def readme_entry(tree):
+    # Include the file mode as well as the blob ID. An empty entry means absent.
+    return git("ls-tree", "--full-tree", tree, "--", "README.md")
+
+
+def with_target_readme(tree, target):
+    entry = readme_entry(target)
+    if readme_entry(tree) == entry:
+        return tree
+    # Work on the root tree only; keep every other name and object verbatim.
+    entries = subprocess.check_output(["git", "ls-tree", "--full-tree", "-z", tree]).split(b"\0")
+    entries = [item for item in entries if item and item.split(b"\t", 1)[1] != b"README.md"]
+    if entry:
+        entries.append(entry.encode("ascii"))
+    return subprocess.check_output(
+        ["git", "mktree", "-z"], input=b"".join(item + b"\0" for item in entries)
+    ).decode("ascii").strip()
+
+
+def merge(base, other, message, readme_from):
     if ancestor(other, base):
-        return base
-    tree = git("merge-tree", "--write-tree", base, other)
+        # A manually resolved candidate may already contain the release.
+        previous = git("rev-parse", base + "^{tree}")
+        tree = with_target_readme(previous, readme_from)
+        if tree == previous:
+            return base
+        return git("commit-tree", tree, "-p", base, "-m", "Restore the target repository's root README")
+
+    result = subprocess.run(
+        ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, other],
+        stdout=subprocess.PIPE,
+    )
+    tree, *conflicts = result.stdout.rstrip(b"\0").split(b"\0")
+    readme_conflict = result.returncode == 1 and conflicts == [b"README.md"]
+    if result.returncode and not readme_conflict:
+        details = ", ".join(os.fsdecode(path) for path in conflicts)
+        raise RuntimeError(f"git merge-tree failed (exit {result.returncode}): {details}")
+    tree = with_target_readme(tree.decode("ascii"), readme_from)
     return git("commit-tree", tree, "-p", base, "-p", other, "-m", message)
+
+
+def merge_branch(args):
+    target = git("rev-parse", "--verify", "--end-of-options", args.target + "^{commit}")
+    source = git("rev-parse", "--verify", "--end-of-options", args.source + "^{commit}")
+    merged = merge(target, source, f"Merge {args.source} into {args.target}", readme_from=target)
+    git("branch", "--", args.new_branch, merged)
+    print(f"{args.new_branch} {merged}")
 
 
 def outputs(**values):
@@ -67,11 +109,10 @@ def prepare(args):
                     "origin", base + ":refs/heads/" + branch)
             candidate = base
         try:
-            tested = merge(candidate, base, f"Merge current downstream main into {branch}")
-            tested = merge(tested, release, f"Merge official RASPA3 {tag} into downstream")
-        except subprocess.CalledProcessError as error:
-            conflicts = (error.stdout or "").strip()
-            raise RuntimeError(f"Resolve the merge on {branch} and rerun.\n{conflicts}") from error
+            tested = merge(candidate, base, f"Merge current downstream main into {branch}", readme_from=base)
+            tested = merge(tested, release, f"Merge official RASPA3 {tag} into downstream", readme_from=base)
+        except (RuntimeError, subprocess.CalledProcessError) as error:
+            raise RuntimeError(f"Resolve the merge on {branch} and rerun.\n{error}") from error
 
         if tested != candidate and not args.dry_run:
             git("push", "--force-with-lease=refs/heads/" + branch + ":" + candidate,
@@ -87,6 +128,8 @@ def promote(args):
         raise RuntimeError("Downstream main or the sync branch changed. Rerun for a fresh validation.")
     if not ancestor(args.base, args.sha) or not ancestor(args.release, args.sha):
         raise RuntimeError("Validated commit must contain the downstream base and the upstream release")
+    if readme_entry(args.sha) != readme_entry(args.base):
+        raise RuntimeError("The sync candidate changes the downstream root README.md")
     # If identified as a release alias, mbx must be advanced with main, never overwritten.
     alias = remote_tip("mbx")
     leases = ["--force-with-lease=refs/heads/main:" + args.base]
@@ -109,11 +152,17 @@ def main():
     finish = sub.add_parser("promote")
     for name in ("base", "branch", "sha", "release"):
         finish.add_argument(name)
+    local = sub.add_parser("merge-branch", help="Create a local merge branch that keeps the target root README")
+    local.add_argument("target")
+    local.add_argument("source")
+    local.add_argument("new_branch")
     args = parser.parse_args()
     if args.action == "prepare":
         prepare(args)
-    else:
+    elif args.action == "promote":
         promote(args)
+    else:
+        merge_branch(args)
 
 
 if __name__ == "__main__":
