@@ -12,6 +12,7 @@
 #include <numeric>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "bblock/system.h"
@@ -29,24 +30,26 @@ namespace raspa_co2_clusters
 using Coordinates = std::vector<double>;
 constexpr std::size_t noMolecule = std::numeric_limits<std::size_t>::max();
 
-inline bool supported(bblock::System& system)
+// Pair and trimer exclusions are independent MBX input settings.
+inline bool ignoredHomogeneousTerm(const auto& groups, std::size_t order, const std::string& monomer)
+{
+  return std::any_of(groups.begin(), groups.end(), [&](const auto& group) {
+    return group.size() == order && std::all_of(group.begin(), group.end(),
+                                                [&](const auto& id) { return id == monomer; });
+  });
+}
+
+inline bool supported(bblock::System& system, const std::string& monomer = "co2", bool includeTrimer = true)
 {
   if (std::strcmp(MBX_VERSION, "1.4.0") != 0) return false;
+  if (monomer != "co2" && (includeTrimer || monomer != "co2cm590")) return false;
   const auto box = system.GetBox();
-  const double r2 = system.Get2bCutoff(), r3 = system.Get3bCutoff();
-  if (box.size() != 9 || !(r2 > 0.0 && r3 > 0.0)) return false;
-  const auto ignored = [](const auto& lists, std::size_t order)
-  {
-    return std::any_of(lists.begin(), lists.end(),
-                       [&](const auto& group)
-                       {
-                         return group.size() == order &&
-                                std::all_of(group.begin(), group.end(), [](const auto& id) { return id == "co2"; });
-                       });
-  };
-  if (ignored(system.Get2bIgnorePoly(), 2) || ignored(system.Get3bIgnorePoly(), 3)) return false;
+  const double r2 = system.Get2bCutoff(), r3 = includeTrimer ? system.Get3bCutoff() : 0.0;
+  if (box.size() != 9 || !(r2 > 0.0) || (includeTrimer && !(r3 > 0.0))) return false;
+  if (ignoredHomogeneousTerm(system.Get2bIgnorePoly(), 2, monomer) ||
+      (includeTrimer && ignoredHomogeneousTerm(system.Get3bIgnorePoly(), 3, monomer))) return false;
   for (const auto& pair : system.GetTTMnrgPairs())
-    if (pair.first == "co2" && pair.second == "co2") return false;
+    if (pair.first == monomer && pair.second == monomer) return false;
   const auto inverse = InvertUnitCell(box);
   for (std::size_t axis = 0; axis < 3; ++axis)
   {

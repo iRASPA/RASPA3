@@ -1774,7 +1774,7 @@ void System::validateMBXComponentDefinitions() const
     }
 
     std::array<std::size_t, 3> expectedAtomicNumbers{};
-    if (component.name == "co2")
+    if (component.name == "co2" || component.name == "co2cm590")
     {
       expectedAtomicNumbers = {6, 8, 8};
     }
@@ -1845,7 +1845,8 @@ bool System::beginMBXTrialWindow() const
   if (!mbxMCAcceleration.localMonomerEnergy || !usesMBX() || !mbxDelayedAcceptance || mbxBlockSurrogate ||
       mbxBlockGuestEwaldActive || tmmc.doTMMC || tmmc.joint || components.size() != 1 || !components[0].rigid ||
       components[0].hasFractionalMolecule || components[0].atoms.size() != 3 || !reuseMBXEnergies(*this) ||
-      (framework && framework->hasMobileAtoms()) || (components[0].name != "co2" && components[0].name != "h2o") ||
+      (framework && framework->hasMobileAtoms()) ||
+      (components[0].name != "co2" && components[0].name != "co2cm590" && components[0].name != "h2o") ||
       pinnedMBXTrial.owner)
     return false;
   // Isotropic volume moves release the molecular trial window before changing the cell
@@ -2128,6 +2129,10 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
                                    .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
                                    .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
+                                   .gpuCO2PairTensorReuse = mbxMCAcceleration.gpuCO2PairTensorReuse,
+                                   .gpuCO2PermanentPairReuse = mbxMCAcceleration.gpuCO2PermanentPairReuse,
+                                   .gpuWaterDampingTable = mbxMCAcceleration.gpuWaterDampingTable,
+                                   .gpuPrelayoutInfluence = mbxMCAcceleration.gpuPrelayoutInfluence,
                                    .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
                                    .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
                                    .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
@@ -2192,6 +2197,10 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
                              .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
                              .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
                              .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
+                             .gpuCO2PairTensorReuse = mbxMCAcceleration.gpuCO2PairTensorReuse,
+                             .gpuCO2PermanentPairReuse = mbxMCAcceleration.gpuCO2PermanentPairReuse,
+                             .gpuWaterDampingTable = mbxMCAcceleration.gpuWaterDampingTable,
+                             .gpuPrelayoutInfluence = mbxMCAcceleration.gpuPrelayoutInfluence,
                              .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
                              .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
                              .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
@@ -4196,6 +4205,10 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMCAcceleration.gpuPackedTermResults;
   archive << s.mbxVolumeDelayedAcceptance;
   archive << s.mbxMCAcceleration.gpuCO2ESP;
+  archive << s.mbxMCAcceleration.gpuPrelayoutInfluence;
+  archive << s.mbxMCAcceleration.gpuWaterDampingTable;
+  archive << s.mbxMCAcceleration.gpuCO2PairTensorReuse;
+  archive << s.mbxMCAcceleration.gpuCO2PermanentPairReuse;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4208,6 +4221,10 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
 {
   std::uint64_t versionNumber;
   archive >> versionNumber;
+  if (versionNumber == 18)
+    throw std::runtime_error(
+        "Experimental v18 System archives have incompatible layouts. "
+        "Continue with the originating executable or use its coordinate restart.");
   if (versionNumber > s.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
@@ -4569,6 +4586,17 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   if (versionNumber >= 16) archive >> s.mbxVolumeDelayedAcceptance;
   s.mbxMCAcceleration.gpuCO2ESP = false;
   if (versionNumber >= 17) archive >> s.mbxMCAcceleration.gpuCO2ESP;
+  s.mbxMCAcceleration.gpuPrelayoutInfluence = false;
+  s.mbxMCAcceleration.gpuWaterDampingTable = false;
+  s.mbxMCAcceleration.gpuCO2PairTensorReuse = false;
+  s.mbxMCAcceleration.gpuCO2PermanentPairReuse = false;
+  if (versionNumber >= 19)
+  {
+    archive >> s.mbxMCAcceleration.gpuPrelayoutInfluence;
+    archive >> s.mbxMCAcceleration.gpuWaterDampingTable;
+    archive >> s.mbxMCAcceleration.gpuCO2PairTensorReuse;
+    archive >> s.mbxMCAcceleration.gpuCO2PermanentPairReuse;
+  }
   s.forceField.mbxGPUCBMCTrialGeometry = s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
   s.forceField.gpuFrameworkPairDifference = s.mbxMCAcceleration.gpuFrameworkPairDifference;
   s.forceField.gpuCBMCReusePacking = s.mbxMCAcceleration.gpuCBMCReusePacking;

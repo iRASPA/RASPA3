@@ -6,9 +6,12 @@
 // Compare native MBX dimer energies and check that rejected sibling proposals,
 // box image crossings, population changes and cell invalidation leave no stale rows.
 using Vec = std::vector<double>;
-void compare(bool water, bool gpu, bool compact, bool linear, bool list, bool sparse, bool skip = false,
+using raspa_pair_pip::Model;
+void compare(Model model, bool gpu, bool compact, bool linear, bool list, bool sparse, bool skip = false,
              bool compactList = false)
 {
+  const bool water = model == Model::Water;
+  const std::string monomer = water ? "h2o" : (model == Model::CO2CM590 ? "co2cm590" : "co2");
   Vec cell = water ? Vec{27, 0, 0, 0, 27, 0, 0, 0, 27} : Vec{32, 0, 0, -16, 27.7128129211, 0, 0, 0, 27};
   Vec xyz;
   const auto append = [&](Vec& pos, double x, double y, double z)
@@ -36,14 +39,21 @@ void compare(bool water, bool gpu, bool compact, bool linear, bool list, bool sp
     {
       for (std::size_t j = 0; j < pos.size(); j += 9)
         s.AddMonomer(Vec(pos.begin() + j, pos.begin() + j + 9),
-                     water ? std::vector<std::string>{"O", "H", "H"} : std::vector<std::string>{"C", "O", "O"},
-                     water ? "h2o" : "co2", 1, 1 + j / 3);
+                     water ? std::vector<std::string>{"O", "H", "H"} : std::vector<std::string>{"C", "O", "O"}, monomer,
+                     1, 1 + j / 3);
       s.SetUpFromJson(config);
       s.SetPBC(cell);
       s.OneBodyEnergy(false);
     }
+    if (model == Model::CO2CM590 && count == 0)
+    {
+      if (!raspa_co2_clusters::supported(sys[0], monomer, false) ||
+          raspa_co2_clusters::supported(sys[0], monomer, true))
+        throw std::runtime_error("Scaled CO2 is eligible only for the dimer PIP");
+      if (sys[0].ThreeBodyEnergy(false) != 0.0) throw std::runtime_error("Unexpected native co2cm590 trimer energy");
+    }
     const double ref = sys[0].TwoBodyEnergy(false),
-                 val = cache.evaluate(sys[1], water, gpu, compact, linear, list, sparse, skip, compactList);
+                 val = cache.evaluate(sys[1], model, gpu, compact, linear, list, sparse, skip, compactList);
     const double diff = std::abs(val - ref);
     maxError = std::max(maxError, diff);
     if (!(diff <= 1e-8))
@@ -112,8 +122,8 @@ void compare(bool water, bool gpu, bool compact, bool linear, bool list, bool sp
     append(other, limit + d, 0, 0);
     assess(other);
   }
-  std::cout << std::setprecision(10) << (water ? "water" : "co2") << " gpu=" << gpu << " modes=" << compact << linear
-            << list << sparse << skip << compactList << " states=" << count << " max_abs_kcal_mol=" << maxError
+  std::cout << std::setprecision(10) << monomer << " gpu=" << gpu << " modes=" << compact << linear << list << sparse
+            << skip << compactList << " states=" << count << " max_abs_kcal_mol=" << maxError
             << " local_updates=" << cache.updates << " old_pairs=" << cache.oldPairsReused << "\n";
 }
 #ifdef RASPA_TEST_DIMER_CUDA
@@ -136,19 +146,22 @@ int main(int argc, char** argv)
     }
   }
 #endif
-  for (bool water : {true, false})
+  // Older companions may supply standard dimers without the scaled model.
+  if (!gpu || (raspa_pair_pip::raspa_pair_pip_supports_cm590 && raspa_pair_pip::raspa_pair_pip_supports_cm590()))
+    compare(Model::CO2CM590, gpu, true, true, gpu, false);
+  for (Model model : {Model::Water, Model::CO2})
   {
-    compare(water, gpu, false, false, false, false);
-    compare(water, gpu, true, false, false, false);
-    compare(water, gpu, true, true, false, false);
+    compare(model, gpu, false, false, false, false);
+    compare(model, gpu, true, false, false, false);
+    compare(model, gpu, true, true, false, false);
     if (gpu)
     {
-      compare(water, true, true, false, true, false);
-      compare(water, true, true, true, false, false, true, false);
-      compare(water, true, true, true, true, false, true, true);
-      compare(water, true, true, true, true, true);
-      compare(water, true, true, true, true, true, true, true);
-      compare(water, true, false, false, false, true);
+      compare(model, true, true, false, true, false);
+      compare(model, true, true, true, false, false, true, false);
+      compare(model, true, true, true, true, false, true, true);
+      compare(model, true, true, true, true, true);
+      compare(model, true, true, true, true, true, true, true);
+      compare(model, true, false, false, false, true);
     }
   }
 }

@@ -15,9 +15,24 @@ Set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` in the same `Systems[]`
 | `MBXGPUCO2ESP` | `false` | Use Ewald summation with prolates (ESP) for scalar CO₂ electrostatics in a rigid, charged framework. The default uses the configured PME operator. |
 | `MBXUseGPUPME` | `false` | Enable device PME for supported guest calculations. |
 
-Build the standalone [CUDA companion](../src/raspakit/mbx/gpu-pme/README.md) with ESP support. The option is available in Monte Carlo for a single rigid MBX `co2` component. It uses the same Coulomb split for guest electrostatics, the framework field and mutual induction. Enable `UseMBX`, `MBXUseGPUPME`, `MBXCacheFrameworkField`, `MBXGPUInductionMolecularPCG` and `MBXMutualInduction`, and set `MBX_GPU_ELECTROSTATICS=1` and `MBX_GPU_FRAMEWORK_FIELD=1`. Change the operator when starting from coordinates. Read v16 binary checkpoints with the branch that wrote them because the laboratory and upstream v16 layouts differ. ESP forces and virials are unavailable. [ESP method](https://doi.org/10.1038/s41467-026-73232-8)
+Build the standalone [CUDA companion](../src/raspakit/mbx/gpu-pme/README.md) with ESP support. The option is available in Monte Carlo for a single rigid MBX `co2` or `co2cm590` component. It uses the same Coulomb split for guest electrostatics, the framework field and mutual induction. Enable `UseMBX`, `MBXUseGPUPME`, `MBXCacheFrameworkField`, `MBXMutualInduction` and the solver for the selected model (molecular PCG for standard `co2`, native CG for `co2cm590`), and set `MBX_GPU_ELECTROSTATICS=1` and `MBX_GPU_FRAMEWORK_FIELD=1`. Change the operator when starting from coordinates. Read v16 binary checkpoints with the branch that wrote them because the laboratory and upstream v16 layouts differ. ESP forces and virials are unavailable. [ESP method](https://doi.org/10.1038/s41467-026-73232-8)
 
 A binary continuation retains the sampled potential, PME parameters and dipole solver. Specify the intended device on continuation. Archived molecular PCG and supported GPU cache paths can inherit their saved GPU setting. To change the dipole solver, start from saved coordinates. [Restart and cache settings](mbx-cbmc-block.md#input-options)
+
+## Additional CUDA options
+
+The following `Systems[]` options default to `false`.
+
+| Option | Effect |
+|---|---|
+| `MBXGPUPrelayoutInfluence` | Store the symmetrized reciprocal influence in cuFFT order for rigid water or CO₂. |
+| `MBXGPUWaterDampingTable` | Cache homogeneous water-site damping factors for the permanent field. |
+| `MBXGPUCO2PairTensorReuse` | Reuse unchanged real-space dipole tensors in rigid framework `co2cm590` with native CG. |
+| `MBXGPUCO2PermanentPairReuse` | Also reuse unchanged permanent-field coefficients. Requires `MBXGPUCO2PairTensorReuse`. |
+| `MBXGPUCBMCInlineRotations` | Pass host-drawn rotations to the GPU as kernel arguments. Requires parallel rigid CO₂ CBMC, GPU trial geometry and GPU trial energies. Repeat the flag in the input on binary continuation. |
+| `MBXGPUPackedTermResults` | Combine short-range dimer and dispersion transfers. Water also transfers changed trimer energies. Rigid CO₂ requires local monomer energy, inactive three-body and disabled four-body terms. |
+
+`MBXGPUInductionGraph` can capture native CG iterations for `co2cm590` with the default polling interval of zero. Checkpoint version 19 records the four electrostatic reuse options. Experimental v18 archives require a coordinate restart.
 
 ## PME parameters
 

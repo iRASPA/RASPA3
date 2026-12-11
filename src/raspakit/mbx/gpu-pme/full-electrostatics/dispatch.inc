@@ -13,8 +13,9 @@
         const bool water = !deviceFramework && oneType && mon_type_count_.front().first == "h2o" && nmon_total_ <= 512 &&
                            nsites_ == 4*nmon_total_ && !mon_j_.contains("h2o") &&
                            external_phi_.empty() && external_ef_.empty();
-        const bool co2 = oneType && mon_type_count_.front().first == "co2" &&
-                         nsites_ == 3*nmon_total_ && !mon_j_.contains("co2") &&
+        const bool co2 = oneType &&
+                          (mon_type_count_.front().first == "co2" || mon_type_count_.front().first == "co2cm590") &&
+                         nsites_ == 3*nmon_total_ && !mon_j_.contains(mon_type_count_.front().first) &&
                          ((external_phi_.size() == nsites_ && external_ef_.size() == 3*nsites_) ||
                           (deviceFramework && external_phi_.empty() && external_ef_.empty()));
         if ((water || co2) && !do_grads_ && !use_ghost && !mpi_initialized_ && use_pbc_ &&

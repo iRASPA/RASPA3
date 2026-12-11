@@ -152,6 +152,7 @@ export struct ForceField
   bool gpuFrameworkPairDifference{};
   bool gpuCBMCReusePacking{};
   bool mbxGPUCBMCTrialGeometry{};
+  bool mbxGPUCBMCInlineRotations{};
   bool mbxProfileCBMC{false};
 
   bool useCharge{true};          ///< Indicates if charges are used in calculations.

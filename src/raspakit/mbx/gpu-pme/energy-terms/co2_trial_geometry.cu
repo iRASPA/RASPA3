@@ -12,7 +12,7 @@ struct Storage {
   int device=-1;
   std::size_t capacity=0;
   double *rotations=nullptr,*sites=nullptr;
-  unsigned long long calls=0, rotationsUsed=0;
+  unsigned long long calls=0, rotationsUsed=0, inlined=0, oversized=0, explicitBytesAvoided=0;
   bool reserve(std::size_t count){
     int now=-1;
     if(cudaGetDevice(&now)!=cudaSuccess || (device>=0&&now!=device))return false;
@@ -29,14 +29,13 @@ struct Storage {
   }
   ~Storage(){
     if(calls)std::fprintf(stderr,"MBX_GPU_CBMC_GEOMETRY calls=%llu rotations=%llu\n",calls,rotationsUsed);
+    if(inlined || oversized)std::fprintf(stderr,"MBX_GPU_CBMC_INLINE_ROTATIONS batches=%llu oversized=%llu explicit_h2d_bytes_avoided=%llu\n",inlined,oversized,explicitBytesAvoided);
     if(rotations)cudaFree(rotations);
     if(sites)cudaFree(sites);
   }
 };
 thread_local Storage storage;
-__global__ void transform(std::size_t count,const double* rotations,Shape body,double* sites){
-  const auto i=static_cast<std::size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
-  if(i>=count*6)return;
+__device__ __forceinline__ void transformElement(std::size_t i,const double* rotations,const Shape& body,double* sites){
   const int axis=static_cast<int>(i%3);
   const double* offset=body.offset+3*((i%6)/3);
   const double* row=rotations+9*(i/6)+3*axis;
@@ -44,6 +43,31 @@ __global__ void transform(std::size_t count,const double* rotations,Shape body,d
   const double xy=__fma_rn(row[0],offset[0],__dmul_rn(row[1],offset[1]));
   const double rotated=__fma_rn(row[2],offset[2],xy);
   sites[i]=body.anchor[axis]+rotated;
+}
+__global__ void transform(std::size_t count,const double* rotations,Shape body,double* sites) {
+  const auto i=static_cast<std::size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
+  if(i<count*6)transformElement(i,rotations,body,sites);
+}
+
+// inline batches stay comfortably below the portable 4-KiB kernel parameter limit.
+template<int Capacity> struct RotationBatch { double values[9*Capacity]; };
+#if defined(__CUDACC_VER_MAJOR__) && (__CUDACC_VER_MAJOR__ >= 12) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 700)
+#define RASPA_ROTATION_PARAMETER __grid_constant__
+#else
+#define RASPA_ROTATION_PARAMETER
+#endif
+template<int Capacity>
+__global__ void transformInline(std::size_t count, const RASPA_ROTATION_PARAMETER RotationBatch<Capacity> rotations,
+                                Shape body, double* sites) {
+  const auto i=static_cast<std::size_t>(blockIdx.x)*blockDim.x+threadIdx.x;
+  if(i<count*6)transformElement(i,rotations.values,body,sites);
+}
+#undef RASPA_ROTATION_PARAMETER
+template<int Capacity>
+void launchInline(std::size_t n,const double* src,Shape body,double* sites) {
+  RotationBatch<Capacity> batch{};
+  std::memcpy(batch.values,src,9*n*sizeof(double));
+  transformInline<Capacity><<<(6*n+63)/64,64>>>(n,batch,body,sites);
 }
 }
 extern "C" int raspa_gpu_co2_trial_geometry(int count,const double* rotations,const double* anchor,
@@ -57,5 +81,31 @@ extern "C" int raspa_gpu_co2_trial_geometry(int count,const double* rotations,co
   transform<<<(6*n+63)/64,64>>>(n,storage.rotations,body,storage.sites);
   if(cudaGetLastError()!=cudaSuccess||cudaMemcpy(sites,storage.sites,6*n*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess)return 2;
   ++storage.calls;storage.rotationsUsed+=n;
+  return 0;
+}
+
+extern "C" int raspa_gpu_co2_trial_geometry_inline(int count,const double* rotations,
+                          const double* anchor,const double* offsets,double* sites) {
+  if (count==0) return 0;
+  if (count<0 || !rotations || !anchor || !offsets || !sites) return 1;
+  if (count>32) {
+    ++storage.oversized;
+    return raspa_gpu_co2_trial_geometry(count,rotations,anchor,offsets,sites);
+  }
+  const auto n=static_cast<std::size_t>(count);
+  if(!storage.reserve(n)) return 2;
+  Shape body;
+  std::memcpy(body.anchor,anchor,sizeof(body.anchor));
+  std::memcpy(body.offset,offsets,sizeof(body.offset));
+  if(n<=4) launchInline<4>(n,rotations,body,storage.sites);
+  else if(n<=8) launchInline<8>(n,rotations,body,storage.sites);
+  else if(n<=16) launchInline<16>(n,rotations,body,storage.sites);
+  else launchInline<32>(n,rotations,body,storage.sites);
+  if(cudaGetLastError()!=cudaSuccess ||
+     cudaMemcpy(sites,storage.sites,6*n*sizeof(double),cudaMemcpyDeviceToHost)!=cudaSuccess) return 2;
+  ++storage.calls;
+  ++storage.inlined;
+  storage.rotationsUsed+=n;
+  storage.explicitBytesAvoided+=9*n*sizeof(double);
   return 0;
 }

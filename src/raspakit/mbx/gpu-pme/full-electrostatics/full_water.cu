@@ -5,6 +5,11 @@
 #include <cuda_runtime.h>
 #include <math_constants.h>
 #include <algorithm>
+extern "C" int mbx_gpu_get_water_damping_table() noexcept;
+#include <type_traits>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
 #include <cmath>
 #include <cfloat>
 #include <cstddef>
@@ -36,7 +41,50 @@ using full_electrostatics::Buffer;
 struct TensorPair { double3 r; double radial, iso; int source; };
 struct Steps { double r2, next_r2, pap, ep, ei; induction_checks::State convergence; };
 
+// The four periodic indices are distinguished even when H1 and H2 match.
+struct DampingTable {
+    Buffer<double2> device;
+    double classes[4]{};
+    bool valid = false;
+    unsigned long long uses = 0, builds = 0, fallback = 0;
+    ~DampingTable() {
+        if (uses || fallback)
+            std::fprintf(stderr, "MBX_WATER_DAMPING_TABLE uses=%llu builds=%llu fallbacks=%llu\n", uses, builds, fallback);
+    }
+};
+
+__global__ void buildDampingTable(const double* factors, double2* table) {
+    const int k = threadIdx.x;
+    const double product = factors[k / 4] * factors[k % 4];
+    if (product > DBL_EPSILON) {
+        const double inv = pow(product, -1.0 / 6.0);
+        table[k] = make_double2(inv, inv * inv);
+    } else {
+        // The sign preserves the original strict product threshold.
+        table[k] = make_double2(-1.0, 0.0);
+    }
+}
+
+bool prepareDampingTable(DampingTable& table, const double* factors, int n, const double* deviceFactors) {
+    if (n < 4 || n % 4 || std::memcmp(factors, factors + 4, sizeof(double)*(n - 4)) != 0 ||
+        !std::all_of(factors, factors + 4, [](double x) { return std::isfinite(x); })) {
+        ++table.fallback;
+        return false;
+    }
+    if (!table.valid || std::memcmp(factors, table.classes, sizeof(table.classes)) != 0) {
+        table.device.reserve(16);
+        buildDampingTable<<<1,16>>>(deviceFactors, table.device.p);
+        check(cudaPeekAtLastError(), "water damping table");
+        std::memcpy(table.classes, factors, sizeof(table.classes));
+        table.valid = true;
+        ++table.builds;
+    }
+    ++table.uses;
+    return true;
+}
+
 struct Work {
+    DampingTable dampingTable;
     induction_streams::Workspace inductionStreams{"water"};
     molecular_pcg::Workspace pcg;
     Buffer<double> xyz, charge, pol, factor, phi, field, physical, rec_field, mu, residual, p, ap, partial;
@@ -107,11 +155,11 @@ __device__ double block_sum(double val, double* shared) {
 
 // One block per receiving site. Ordered tiles compact the dipole tensors on the
 // GPU so all later SCF matvecs visit the same neighboring sites in the same order.
-template<bool reuseTensors>
+template<bool reuseTensors, bool useTable>
 __global__ void real_permanent(int n, const double3* xyz, const double* q,
                   const double* factor, double3 lengths, double cutoff2, double alpha,
                   double acc, double gamma34, bool exact, double* phi, double3* field,
-                  TensorPair* tensors, int* nrows, double2* memo, const unsigned char* same) {
+                  TensorPair* tensors, int* nrows, double2* memo, const unsigned char* same, const double2* dampingTable) {
     int i=blockIdx.x, tid=threadIdx.x;
     const double3 ri=xyz[i];
     double sumphi=0, x=0,y=0,z=0;
@@ -135,12 +183,19 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
             const double dist=sqrt(r2), ri1=rsqrt(r2), ri2=ri1*ri1;
             const double arg=alpha*dist;
             const double h=2*invsqrtpi*alpha*exp(-arg*arg);
-            const double fac=factor[i]*factor[j];
-            // A pair without damping width takes the undamped limit by its own branch. (A stand-in width of
-            // 1e50 gave r^4 1e50 where its fourth power is 1e200: below 1e-11 A the damping came back.)
-            const bool damped=fac>DBL_EPSILON;
-            const double inv_a=damped?pow(fac,-1.0/6.0):0.0;
-            const double inv_a2=inv_a*inv_a;
+            double inv_a, inv_a2;
+            bool damped;
+            if constexpr (useTable) {
+                const double2 entry = dampingTable[(i % 4)*4+(j % 4)];
+                damped = entry.x >= 0.0;
+                inv_a = damped ? entry.x : 0.0;
+                inv_a2 = entry.y;
+            } else {
+                const double fac = factor[i]*factor[j];
+                damped = fac > DBL_EPSILON;
+                inv_a = damped ? pow(fac,-1.0/6.0) : 0.0;
+                inv_a2 = inv_a*inv_a;
+            }
             const double arg4=r2*r2*inv_a2*inv_a2;
             const bool intra=(i/4==j/4);
             const double alpha3=alpha*alpha*alpha;
@@ -357,14 +412,21 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
     w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
     const bool reuseTensors = exact && mbx_gpu::reuseWaterPairTensors &&
         w.tensorMemo.prepare(n,xyz,polfac,lengths,cutoff,alpha);
+    const bool useTable = mbx_gpu_get_water_damping_table() &&
+        prepareDampingTable(w.dampingTable, polfac, n, w.factor.p);
+    auto dispatch = [&](auto reuse, auto table) {
+        real_permanent<decltype(reuse)::value,decltype(table)::value><<<n,threads>>>(
+            n,(double3*)w.xyz.p,w.charge.p,w.factor.p,make_double3(lengths[0],lengths[1],lengths[2]),
+            cutoff*cutoff,alpha,acc,gamma34,exact!=0,w.phi.p,(double3*)w.field.p,w.pairs.p,
+            w.neighbor_count.p,reuse ? w.tensorMemo.coefficients.p : nullptr,
+            reuse ? w.tensorMemo.reuse.p : nullptr,table ? w.dampingTable.device.p : nullptr);
+    };
     if (reuseTensors) {
-        real_permanent<true><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
-            make_double3(lengths[0],lengths[1],lengths[2]),cutoff*cutoff,alpha,acc,gamma34,
-            true,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,w.tensorMemo.coefficients.p,w.tensorMemo.reuse.p);
+        if (useTable) dispatch(std::true_type{}, std::true_type{});
+        else dispatch(std::true_type{}, std::false_type{});
     } else {
-        real_permanent<false><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
-            make_double3(lengths[0],lengths[1],lengths[2]),cutoff*cutoff,alpha,acc,gamma34,
-            exact!=0,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,nullptr,nullptr);
+        if (useTable) dispatch(std::false_type{}, std::true_type{});
+        else dispatch(std::false_type{}, std::false_type{});
     }
     initial_mu<<<blocks,threads>>>(dims,w.pol.p,w.field.p,exact!=0,w.mu.p);
     Steps* s=w.steps.p;

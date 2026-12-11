@@ -1,4 +1,5 @@
 #pragma once
+#include "influence_layout.cuh"
 #include <cuda_runtime.h>
 #include <cufft.h>
 #include <cmath>
@@ -125,7 +126,8 @@ public:
                  int order,double alpha,const double* host_influence_yxz) {
         if (order!=Order || !nsites || !host_influence_yxz)
             throw std::invalid_argument("Full GPU electrostatics requires a six-point PME spline and native influence");
-        bool changed = !influenceReady || alpha!=kappa;
+        const bool requestedLayout = mbx_gpu_get_influence_layout();
+        bool changed = requestedLayout != layoutEnabled || !influenceReady || alpha!=kappa;
         for (int d=0;d<3;++d) {
             if (mesh[d]<order || cell[d]<=0) throw std::invalid_argument("Invalid water PME grid");
             changed |= g.n[d]!=mesh[d] || g.length[d]!=cell[d];
@@ -154,7 +156,23 @@ public:
                 cuda_ok(cudaMalloc(&freq,freq_count*sizeof(cufftDoubleComplex)),"water PME complex grid");
                 cuda_ok(cudaMalloc(&influence,freq_count*sizeof(double)),"water PME influence");
             }
+            if (requestedLayout) {
+                // The reciprocal work array has no live FFT values during setup.
+                double* raw = reinterpret_cast<double*>(freq);
+                cuda_ok(cudaMemcpy(raw, host_influence_yxz, freq_count*sizeof(double), cudaMemcpyHostToDevice),
+                        "upload native reciprocal influence for layout");
+                mbx_influence_layout::reorder<<<(freq_count+127)/128,128>>>(
+                    g.n[0],g.n[1],g.n[2],raw,influence,freq_count);
+                cuda_ok(cudaGetLastError(),"launch reciprocal influence layout");
+                // A captured solver can consume this table on a nonblocking stream.
+                cuda_ok(cudaStreamSynchronize(nullptr),"prepare reciprocal influence layout");
+            } else {
             cuda_ok(cudaMemcpy(influence,host_influence_yxz,freq_count*sizeof(double),cudaMemcpyHostToDevice),"water PME native influence upload");
+            }
+            layoutEnabled = requestedLayout;
+            if (std::getenv("RASPA_INFLUENCE_LAYOUT_REPORT"))
+                std::fprintf(stderr, "MBX_INFLUENCE_LAYOUT %s enabled=%d mesh=%dx%dx%d\n",
+                             "water", int(layoutEnabled), g.n[0], g.n[1], g.n[2]);
             influenceReady = true;
         }
         if (nsites!=sites) {
@@ -179,6 +197,9 @@ public:
         assign<<<sites,Threads,0,stream>>>(g,axes,d_charge,d_mu,real);
         cuda_ok(cudaGetLastError(),"water PME spread");
         fft_ok(cufftExecD2Z(forward,real,freq),"water PME forward FFT");
+        if (layoutEnabled)
+            mbx_influence_layout::multiply<<<(freq_count+127)/128,128,0,stream>>>(influence,freq,freq_count);
+        else
         multiply<<<(freq_count+127)/128,128,0,stream>>>(g,influence,freq,freq_count);
         cuda_ok(cudaGetLastError(),"water PME influence");
         fft_ok(cufftExecZ2D(backward,freq,real),"water PME inverse FFT");
@@ -202,6 +223,7 @@ private:
         if(axes) cudaFree(axes);
         axes=nullptr; sites=0;
     }
+    bool layoutEnabled = false;
     bool influenceReady = false;
     Grid g{};
     int sites=0,real_count=0,freq_count=0;

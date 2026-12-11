@@ -600,3 +600,36 @@ extern "C" void mbx_gpu_full_scf_counters(unsigned long long* solves, unsigned l
 extern "C" unsigned long long mbx_gpu_pme_molecular_pcg_calls() noexcept {
     return mbx_gpu::completedMolecularPCGCalls;
 }
+
+namespace {
+thread_local int influenceLayoutOverride = -1;
+}
+extern "C" int mbx_gpu_set_influence_layout(int value) noexcept {
+    const int previous = influenceLayoutOverride;
+    influenceLayoutOverride = value;
+    return previous;
+}
+extern "C" int mbx_gpu_get_influence_layout() noexcept {
+    if (influenceLayoutOverride >= 0) return influenceLayoutOverride;
+    static const bool enabled = [] {
+        const char* value = std::getenv("MBX_GPU_PRELAYOUT_INFLUENCE");
+        return value && value[0]=='1' && !value[1];
+    }();
+    return int(enabled);
+}
+namespace {
+thread_local int waterDampingOverride = -1;
+}
+extern "C" int mbx_gpu_set_water_damping_table(int value) noexcept {
+    const int previous = waterDampingOverride;
+    waterDampingOverride = value;
+    return previous;
+}
+extern "C" int mbx_gpu_get_water_damping_table() noexcept {
+    if (waterDampingOverride >= 0) return waterDampingOverride;
+    static const bool enabled = [] {
+        const char* value = std::getenv("MBX_GPU_WATER_DAMPING_TABLE");
+        return value && value[0]=='1' && !value[1];
+    }();
+    return int(enabled);
+}
