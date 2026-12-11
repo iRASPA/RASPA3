@@ -110,7 +110,8 @@ void runSimulation(InputReader& inputReader)
               savedPairOptions.gpuWaterDampingTable || savedPairOptions.gpuPrelayoutInfluence ||
               savedPairOptions.gpuLocalRealDispersion || savedPairOptions.gpuReciprocalDispersion ||
               savedPairOptions.gpuCO2Trimers || savedPairOptions.gpuFrameworkPairDifference ||
-              savedPairOptions.gpuCBMCReusePacking || savedPairOptions.mbxGPUCBMCTrialGeometry || savedPairOptions.gpuPackedTermResults))
+              savedPairOptions.gpuCBMCReusePacking || savedPairOptions.mbxGPUCBMCTrialGeometry ||
+              savedPairOptions.gpuPackedTermResults))
           system.mbxUseGPUPME = options.useGPUPME;
         if (storedPCG && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
@@ -255,7 +256,7 @@ void runSimulation(InputReader& inputReader)
         if (options.cacheHost) system.mbxCacheFrameworkField = options.cacheHost;
         if (system.mbxMCAcceleration.gpuCO2ESP &&
             (!system.mbxUseGPUPME || !(storedPCG || nativeCM590CG) || !system.mbxMutualInduction ||
-                                                   system.mbxCacheFrameworkField == false))
+             system.mbxCacheFrameworkField == false))
           throw std::runtime_error(
               "Archived MBXGPUCO2ESP requires the framework field and a compatible CUDA induction solver.");
         if (system.mbxMCAcceleration.gpuCO2PairTensorReuse &&

@@ -5100,25 +5100,25 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (execution.gpuWaterTrimers && (!bulkWater || (!execution.waterTrimerCache &&
                                                        (!restartFromBinary || value.contains("MBXWaterTrimerCache")))))
         throw std::invalid_argument("MBXGPUWaterTrimers requires MBXWaterTrimerCache in rigid bulk water");
-        const bool nativeCM590CG = frameworkCM590 && !execution.gpuInductionMolecularPCG;
-        execution.gpuCO2PairTensorReuse =
-            executionOption("MBXGPUCO2PairTensorReuse", nullptr, false, requireExplicitDevice);
-        execution.gpuCO2PermanentPairReuse =
-            executionOption("MBXGPUCO2PermanentPairReuse", nullptr, false, requireExplicitDevice);
-        if (!restartFromBinary && execution.gpuCO2PairTensorReuse &&
-            !(nativeCM590CG && useGPUPME && useHostField && mutualInduction.value_or(true)))
-          throw std::invalid_argument(
-              "MBXGPUCO2PairTensorReuse requires rigid framework co2cm590 with native CG, GPU electrostatics, "
-              "a framework field and mutual induction.");
-        if (!restartFromBinary && execution.gpuCO2PermanentPairReuse && !execution.gpuCO2PairTensorReuse)
-          throw std::invalid_argument("MBXGPUCO2PermanentPairReuse requires MBXGPUCO2PairTensorReuse.");
+      const bool nativeCM590CG = frameworkCM590 && !execution.gpuInductionMolecularPCG;
+      execution.gpuCO2PairTensorReuse =
+          executionOption("MBXGPUCO2PairTensorReuse", nullptr, false, requireExplicitDevice);
+      execution.gpuCO2PermanentPairReuse =
+          executionOption("MBXGPUCO2PermanentPairReuse", nullptr, false, requireExplicitDevice);
+      if (!restartFromBinary && execution.gpuCO2PairTensorReuse &&
+          !(nativeCM590CG && useGPUPME && useHostField && mutualInduction.value_or(true)))
+        throw std::invalid_argument(
+            "MBXGPUCO2PairTensorReuse requires rigid framework co2cm590 with native CG, GPU electrostatics, "
+            "a framework field and mutual induction.");
+      if (!restartFromBinary && execution.gpuCO2PermanentPairReuse && !execution.gpuCO2PairTensorReuse)
+        throw std::invalid_argument("MBXGPUCO2PermanentPairReuse requires MBXGPUCO2PairTensorReuse.");
       execution.gpuCO2ESP = executionOption("MBXGPUCO2ESP", nullptr, false, requireExplicitDevice);
       if (execution.gpuCO2ESP && !restartFromBinary &&
-            ((!(frameworkCO2 && execution.gpuInductionMolecularPCG) && !nativeCM590CG) || !useHostField ||
-             !mutualInduction.value_or(true)))
+          ((!(frameworkCO2 && execution.gpuInductionMolecularPCG) && !nativeCM590CG) || !useHostField ||
+           !mutualInduction.value_or(true)))
         throw std::invalid_argument(
             "MBXGPUCO2ESP requires single-component rigid CO2 Monte Carlo in a rigid framework, "
-              "the framework field and mutual induction, using molecular PCG for co2 or native CG for co2cm590.");
+            "the framework field and mutual induction, using molecular PCG for co2 or native CG for co2cm590.");
       if (value.contains("MBXGPUInductionPollInterval"))
       {
         const auto& interval = value["MBXGPUInductionPollInterval"];
