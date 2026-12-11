@@ -1,4 +1,5 @@
 #pragma once
+#include "influence_layout.cuh"
 #include <cuda_runtime.h>
 #include <cufft.h>
 #include <cmath>
@@ -169,7 +170,8 @@ public:
         // make_axes uses 3 * sites + 127 for its rounded launch grid.
         constexpr int maxSites = (INT_MAX - 127) / 3;
         if (nsites > maxSites) throw std::overflow_error("CO2 PME site count exceeds kernel indexing");
-        bool changed = !influenceReady || alpha!=kappa || espCutoff!=previousCutoff;
+        const bool requestedLayout = mbx_gpu_get_influence_layout();
+        bool changed = requestedLayout != layoutEnabled || !influenceReady || alpha!=kappa || espCutoff!=previousCutoff;
         for (int d=0;d<3;++d) {
             if (mesh[d]<order) throw std::invalid_argument("Invalid PME dimensions");
             changed |= g.n[d]!=mesh[d];
@@ -219,7 +221,23 @@ public:
                 host_influence_yxz=espWeights.data();
                 if (reportStats) std::fprintf(stderr,"MBX_CO2_ESP_MESH %d %d %d cutoff=%.9g split=12.024 window=14.5 P=6\n",mesh[0],mesh[1],mesh[2],espCutoff);
             }
+            if (requestedLayout) {
+                // The reciprocal work array has no live FFT values during setup.
+                double* raw = reinterpret_cast<double*>(freq);
+                cuda_ok(cudaMemcpy(raw, host_influence_yxz, freq_count*sizeof(double), cudaMemcpyHostToDevice),
+                        "upload native reciprocal influence for layout");
+                mbx_influence_layout::reorder<<<(freq_count+127)/128,128>>>(
+                    g.n[0],g.n[1],g.n[2],raw,influence,freq_count);
+                cuda_ok(cudaGetLastError(),"launch reciprocal influence layout");
+                // A captured solver can consume this table on a nonblocking stream.
+                cuda_ok(cudaStreamSynchronize(nullptr),"prepare reciprocal influence layout");
+            } else {
             cuda_ok(cudaMemcpy(influence,host_influence_yxz,freq_count*sizeof(double),cudaMemcpyHostToDevice),"CO2 PME native influence upload");
+            }
+            layoutEnabled = requestedLayout;
+            if (std::getenv("RASPA_INFLUENCE_LAYOUT_REPORT"))
+                std::fprintf(stderr, "MBX_INFLUENCE_LAYOUT %s enabled=%d mesh=%dx%dx%d\n",
+                             "co2", int(layoutEnabled), g.n[0], g.n[1], g.n[2]);
             influenceReady = true;
         }
         if (reservedSites ? reservedSites>capacity : (reuseSplines ? nsites > capacity : nsites != sites)) {
@@ -260,6 +278,9 @@ public:
         assign<<<launchSites,Threads,0,stream>>>(g,axes,d_charge,d_mu,real,active);
         cuda_ok(cudaGetLastError(),"CO2 PME spread");
         fft_ok(cufftExecD2Z(forward,real,freq),"CO2 PME forward FFT");
+        if (layoutEnabled)
+            mbx_influence_layout::multiply<<<(freq_count+127)/128,128,0,stream>>>(influence,freq,freq_count);
+        else
         multiply<<<(freq_count+127)/128,128,0,stream>>>(g,influence,freq,freq_count);
         cuda_ok(cudaGetLastError(),"CO2 PME influence");
         fft_ok(cufftExecZ2D(backward,freq,real),"CO2 PME inverse FFT");
@@ -295,6 +316,7 @@ private:
     const bool reportStats = enabled("MBX_GPU_PME_REUSE_STATS");
     unsigned long long preparations=0, allocations=0, sizeChangeReuses=0;
     int capacity=0;
+    bool layoutEnabled = false;
     bool influenceReady = false;
     Grid g{};
     int sites=0,real_count=0,freq_count=0;

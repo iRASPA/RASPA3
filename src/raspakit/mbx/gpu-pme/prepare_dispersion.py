@@ -1,4 +1,4 @@
-PACKED_DISPERSION_SHA = '211addbf52da76e5e2a2126f0510404ad091007b141c561554e851796cf529e1'
+PACKED_DISPERSION_SHA = '0c78296141e9bd05f4eb3617cc94995095914039c276d90c8e68b30f13178a71'
 """Prepare the optional, CPU-compatible reciprocal dispersion path for MBX 1.4.0."""
 import argparse
 import hashlib
@@ -19,7 +19,7 @@ SYSTEM_SHA = "9700898f91bd6e33923e1d931155a9974ef8bc18d1dcc58a4ac620e1ba586024"
 DISPERSION_SHA = "a140b56ce1cec0ebc55d4d0e9607ea8578029fa43b96927144a04d6a1842f6e8"
 PREVIOUS_DISPERSION_SHA = "edfe29d140a3a3ba82b6a8b8c5e359d02149c77fe6f1d9ada56a5b7a12a1cd40"
 
-PREPARED_DISPERSION_SHA = "6ca9a4926ce63c4c8731483e865a8ffa61a96f3cd3b776dc5ec8e9cfd53b06ee"
+PREPARED_DISPERSION_SHA = "ce0d04842ea4dbdf0012ee0c406a5e2d7b8efb90625d5be067e7f74bf020871f"
 
 # All helpme.h users must preserve other live double-precision FFTW plans.
 # Individual plan destruction is unchanged. Other precisions retain FFTW cleanup.

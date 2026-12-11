@@ -9,20 +9,21 @@
 #include <cmath>
 #include <cfloat>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <climits>
 #include <stdexcept>
 #include <string>
 #include "co2_reciprocal.cuh"
 #include "device_workspace.cuh"
+#include "co2_pair_tensor_cache.cuh"
 #include "induction_streams.cuh"
 #include "../batched_induction_checks.h"
 #include "batched_induction_checks.cuh"
 #include "molecular_pcg.cuh"
 
 namespace co2_full {
-// These options are scoped by the host to the current MBX call.
-static thread_local bool useESP = false;
-static thread_local unsigned long long espEvaluations = 0;
 constexpr int threads = 128;
 constexpr double invsqrtpi = 0.56418958354775628695;
 
@@ -39,7 +40,14 @@ using full_electrostatics::Buffer;
 struct TensorPair { double3 r; double radial, iso; int source; };
 struct Steps { double r2, next_r2, pap, ep, ext, ei; induction_checks::State convergence; };
 
+static thread_local bool useESP = false;
+static thread_local unsigned long long espEvaluations = 0;
+static thread_local bool useNativeCgStart = false;
+thread_local bool pairTensorReuseRequested = false;
+thread_local bool pairPermanentReuseRequested = false;
+
 struct Work {
+    PairTensorCache pairTensorCache;
     induction_streams::Workspace inductionStreams{"co2"};
     molecular_pcg::Workspace pcg;
     Buffer<double> xyz, charge, pol, factor, host_phi, host_field, phi, field, physical, rec_field, mu, residual, p, ap, partial;
@@ -49,6 +57,7 @@ struct Work {
     Buffer<Steps> steps;
     co2_reciprocal::Operator reciprocal;
     pcg_graph::Iteration iterationGraph{"co2"};
+    pcg_graph::Iteration nativeCgGraph{"co2cm590-cg"};
     void reserve(int n, bool exact) {
         phi.reserve(n); field.reserve(3*n); mu.reserve(3*n); partial.reserve((3*n+threads-1)/threads);
         if (exact) {
@@ -119,15 +128,19 @@ __device__ double block_sum(double val, double* shared) {
 
 // One block per receiving site. Ordered tiles compact the dipole tensors on the
 // GPU so all later SCF matvecs visit the same neighboring sites in the same order.
+template<bool reuseTensors, bool reusePermanent = false>
 __global__ void real_permanent(int n, const double3* xyz, const double* q,
                   const double* factor, Cell cell, const double* host_phi, const double3* host_field,
                   double cutoff2, double alpha,
                   double acc, double gamma34, bool exact, bool esp, double* phi, double3* field,
-                  TensorPair* tensors, int* nrows) {
+                  TensorPair* tensors, int* nrows, double2* memo = nullptr,
+                  const unsigned char* unchanged = nullptr, unsigned long long* hitCounters = nullptr,
+                  double2* permanentWeights = nullptr) {
     int i=blockIdx.x, tid=threadIdx.x;
     const double3 ri=xyz[i];
     double sumphi=0, x=0,y=0,z=0;
     int used=0;
+    int memoHits=0;
     __shared__ int count[threads/32];
     __shared__ double scratch[threads/32];
     for(int tile=0;tile<n;tile+=threads) {
@@ -144,75 +157,99 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
         }
         const bool hit = r2>0 && r2<cutoff2;
         if(hit) {
-            const double dist=sqrt(r2), ri1=rsqrt(r2), ri2=ri1*ri1;
-            const double arg=alpha*dist;
-            const auto split=esp ? co2_esp::radial(dist,sqrt(cutoff2)) : co2_esp::Radial{};
-            const double h=esp ? split.h : 2*invsqrtpi*alpha*exp(-arg*arg);
-            const double fac=factor[i]*factor[j];
-            // A pair without damping width takes the undamped limit by its own branch. (A stand-in width of
-            // 1e50 gave r^4 1e50 where its fourth power is 1e200: below 1e-11 A the damping came back.)
-            const bool damped=fac>DBL_EPSILON;
-            const double inv_a=damped?pow(fac,-1.0/6.0):0.0;
-            const double inv_a2=inv_a*inv_a;
-            const double arg4=r2*r2*inv_a2*inv_a2;
-            const bool intra=(i/3==j/3);
-            const double dipoleDamping=intra ? 0.3 : 0.055;
-            const bool espContact=esp && damped && r2 < 1e-6*cutoff2;
-            const auto contactTerms=espContact ?
-                co2_esp::dampedContact(sqrt(r2),sqrt(cutoff2),inv_a2,intra?0.0:acc,dipoleDamping) :
-                co2_esp::DampedContact{};
-            const double alpha3=alpha*alpha*alpha;
-            const double erfc_arg=esp ? 0.0 : erfc(arg);
-            const double v=esp ? split.potential-(intra?ri1:0.0) : (intra?-erf(arg):erfc_arg)*ri1;
-            const double damp=(intra||!damped)?0.0:exp(-acc*arg4);
-            // Two damped sites that are close: erfc(a) - exp(-u) is 1 - 1 there, over r and r^3 (and r^5 in the
-            // tensor below). With (1 - exp(-u)) / u and the Ewald part without its singularity nothing cancels:
-            // the forms of mbxRealPermanent in device/kernel_source.cpp. (Not further out: there the two parts
-            // are 1/r^3 each and their sum exp(-a^2).)
-            const bool contact=!esp && damped && arg<1.0;
-            double base=v-damp*ri1;
-            double radial_field=(base+h)*ri2;
-            if (espContact) {
-                base=contactTerms.potential;
-                radial_field=contactTerms.field;
-            } else if(intra && !esp) {
-                // (-erf(a)/r + h) / r^2 without its difference
-                radial_field=-alpha3*full_electrostatics::ewald_first(arg);
-            } else if(contact) {
-                const double scale_charges=acc*inv_a2*inv_a2;
-                const double decay_charges=full_electrostatics::decay(acc*arg4);
-                base=scale_charges*r2*dist*decay_charges-erf(arg)*ri1;
-                radial_field=scale_charges*dist*decay_charges-alpha3*full_electrostatics::ewald_first(arg);
-            }
-            const double s0=base+((intra||!damped)?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
-            const double e=q[j]*radial_field;
-            sumphi+=q[j]*s0;
-            x+=r.x*e; y+=r.y*e; z+=r.z*e;
-            if(exact) {
-                const double add=dipoleDamping;
-                const double u=add*arg4;
-                const double b1=((esp?split.potential:erfc_arg*ri1)+h)*ri2;
-                const double b2=(3*b1+(esp?split.b2extra:2*alpha*alpha*h))*ri2;
-                iso=b1;
-                radial=b2;
+            bool permanentHit = false;
+            if constexpr (reusePermanent) permanentHit = unchanged[i] && unchanged[j];
+            if (permanentHit) {
+                const std::size_t index = size_t(i)*n+j;
+                const double2 pair = permanentWeights[index];
+                const double e=q[j]*pair.y;
+                sumphi+=q[j]*pair.x;
+                x+=r.x*e; y+=r.y*e; z+=r.z*e;
+                const double2 saved=memo[index];
+                radial=saved.x; iso=saved.y;
+                if (hitCounters) ++memoHits;
+            } else {
+                const double dist=sqrt(r2), ri1=rsqrt(r2), ri2=ri1*ri1;
+                const double arg=alpha*dist;
+                const auto split=esp ? co2_esp::radial(dist,sqrt(cutoff2)) : co2_esp::Radial{};
+                const double h=esp ? split.h : 2*invsqrtpi*alpha*exp(-arg*arg);
+                const double fac=factor[i]*factor[j];
+                // A pair without damping width takes the undamped limit by its own branch. (A stand-in width of
+                // 1e50 gave r^4 1e50 where its fourth power is 1e200: below 1e-11 A the damping came back.)
+                const bool damped=fac>DBL_EPSILON;
+                const double inv_a=damped?pow(fac,-1.0/6.0):0.0;
+                const double inv_a2=inv_a*inv_a;
+                const double arg4=r2*r2*inv_a2*inv_a2;
+                const bool intra=(i/3==j/3);
+                const double dipoleDamping=intra ? 0.3 : 0.055;
+                const bool espContact=esp && damped && r2 < 1e-6*cutoff2;
+                const auto contactTerms=espContact ?
+                    co2_esp::dampedContact(sqrt(r2),sqrt(cutoff2),inv_a2,intra?0.0:acc,dipoleDamping) :
+                    co2_esp::DampedContact{};
+                const double alpha3=alpha*alpha*alpha;
+                const double erfc_arg=esp ? 0.0 : erfc(arg);
+                const double v=esp ? split.potential-(intra?ri1:0.0) : (intra?-erf(arg):erfc_arg)*ri1;
+                const double damp=(intra||!damped)?0.0:exp(-acc*arg4);
+                // Two damped sites that are close: erfc(a) - exp(-u) is 1 - 1 there, over r and r^3 (and r^5 in the
+                // tensor below). With (1 - exp(-u)) / u and the Ewald part without its singularity nothing cancels:
+                // the forms of mbxRealPermanent in device/kernel_source.cpp. (Not further out: there the two parts
+                // are 1/r^3 each and their sum exp(-a^2).)
+                const bool contact=!esp && damped && arg<1.0;
+                double base=v-damp*ri1;
+                double radial_field=(base+h)*ri2;
                 if (espContact) {
-                    iso=contactTerms.isotropic;
-                    radial=contactTerms.radial;
-                } else if (esp) {
-                    const double ex=damped?exp(-u):0.0;
-                    iso=b1-ex*ri1*ri2;
-                    radial=b2-(3+4*u)*ex*ri1*ri2*ri2;
+                    base=contactTerms.potential;
+                    radial_field=contactTerms.field;
+                } else if(intra && !esp) {
+                    // (-erf(a)/r + h) / r^2 without its difference
+                    radial_field=-alpha3*full_electrostatics::ewald_first(arg);
                 } else if(contact) {
-                    // iso and radial of the branch below without the 1/r^3 and 1/r^5 that cancel
-                    const double scale_dipoles=add*inv_a2*inv_a2;
-                    const double decay_dipoles=full_electrostatics::decay(u);
-                    iso=scale_dipoles*dist*decay_dipoles-alpha3*full_electrostatics::ewald_first(arg);
-                    radial=scale_dipoles*ri1*(3*decay_dipoles-4*exp(-u))
-                           -alpha3*alpha*alpha*full_electrostatics::ewald_second(arg);
-                } else if(damped) {
-                    const double decayed=exp(-u)*ri1*ri2;
-                    iso=b1-decayed;
-                    radial=b2-(3+4*u)*decayed*ri2;
+                    const double scale_charges=acc*inv_a2*inv_a2;
+                    const double decay_charges=full_electrostatics::decay(acc*arg4);
+                    base=scale_charges*r2*dist*decay_charges-erf(arg)*ri1;
+                    radial_field=scale_charges*dist*decay_charges-alpha3*full_electrostatics::ewald_first(arg);
+                }
+                const double s0=base+((intra||!damped)?0.0:pow(acc,0.25)*inv_a*gamma34*gamma_q34(acc*arg4,gamma34));
+                const double e=q[j]*radial_field;
+                if constexpr (reusePermanent) permanentWeights[size_t(i)*n+j]=make_double2(s0,radial_field);
+                sumphi+=q[j]*s0;
+                x+=r.x*e; y+=r.y*e; z+=r.z*e;
+                if(exact) {
+                    bool tensorHit = false;
+                    if constexpr (reuseTensors && !reusePermanent) tensorHit = unchanged[i] && unchanged[j];
+                    if (tensorHit) {
+                        const double2 saved=memo[size_t(i)*n+j];
+                        radial=saved.x;
+                        iso=saved.y;
+                        if (hitCounters) ++memoHits;
+                    } else {
+                        const double add=dipoleDamping;
+                        const double u=add*arg4;
+                        const double b1=((esp?split.potential:erfc_arg*ri1)+h)*ri2;
+                        const double b2=(3*b1+(esp?split.b2extra:2*alpha*alpha*h))*ri2;
+                        iso=b1;
+                        radial=b2;
+                        if (espContact) {
+                            iso=contactTerms.isotropic;
+                            radial=contactTerms.radial;
+                        } else if (esp) {
+                            const double ex=damped?exp(-u):0.0;
+                            iso=b1-ex*ri1*ri2;
+                            radial=b2-(3+4*u)*ex*ri1*ri2*ri2;
+                        } else if(contact) {
+                            // iso and radial of the branch below without the 1/r^3 and 1/r^5 that cancel
+                            const double scale_dipoles=add*inv_a2*inv_a2;
+                            const double decay_dipoles=full_electrostatics::decay(u);
+                            iso=scale_dipoles*dist*decay_dipoles-alpha3*full_electrostatics::ewald_first(arg);
+                            radial=scale_dipoles*ri1*(3*decay_dipoles-4*exp(-u))
+                                   -alpha3*alpha*alpha*full_electrostatics::ewald_second(arg);
+                        } else if(damped) {
+                            const double decayed=exp(-u)*ri1*ri2;
+                            iso=b1-decayed;
+                            radial=b2-(3+4*u)*decayed*ri2;
+                        }
+                        if constexpr (reuseTensors) memo[size_t(i)*n+j]=make_double2(radial,iso);
+                    }
                 }
             }
         }
@@ -231,6 +268,15 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
             __syncthreads();
         }
     }
+    if constexpr (reuseTensors) {
+        if (hitCounters) {
+            const double hits=block_sum(double(memoHits),scratch);
+            if (tid==0) {
+                atomicAdd(hitCounters,static_cast<unsigned long long>(hits));
+                atomicAdd(hitCounters+1,static_cast<unsigned long long>(used));
+            }
+        }
+    }
     sumphi=block_sum(sumphi,scratch); x=block_sum(x,scratch); y=block_sum(y,scratch); z=block_sum(z,scratch);
     if(!tid) {
         phi[i]+=sumphi-(esp?co2_esp::chargeSelf/sqrt(cutoff2):2*invsqrtpi*alpha)*q[i]+host_phi[i];
@@ -245,6 +291,11 @@ __global__ void initial_mu(int dims,const double* pol,const double* ef,bool exac
     // The exact solve is in the symmetrized basis x = mu/sqrt(pol): its guess without interactions is
     // sqrt(pol)*E. The reference guess is the dipole itself.
     if(i<dims) mu[i]=exact?sqrt(pol[i/3])*ef[i]:0.8*pol[i/3]*ef[i];
+}
+// Match MBX's initial iterate in its symmetrized CPU conjugate-gradient implementation.
+__global__ void initial_mu_native_cg(int dims,const double* pol,const double* field,double* iterate) {
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<dims) iterate[i]=pol[i/3]*field[i];
 }
 __global__ void scale(int dims,const double* pol,const double* v,double* physical,const int* active=nullptr) {
     if(active) dims=3*(*active);
@@ -293,7 +344,9 @@ __global__ void init_residual(int dims,const double* pol,const double* ef,const 
     if(i<dims) r[i]=p[i]=sqrt(pol[i/3])*ef[i]-ap[i];
 }
 template<bool batched>
-__global__ void update_solution(int dims,Steps* s,const double* p,const double* ap,double* mu,double* r) {
+__global__ void update_solution(int dims,Steps* s,const double* p,const double* ap,double* mu,double* r,
+                                const int* active=nullptr) {
+    if(active) dims=3*(*active);
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<dims && (!batched || !s->convergence.stopped)) {
         // (a direction without positive curvature gives no step: the residual is then not a number, which the
@@ -315,7 +368,8 @@ __global__ void dot_partial(int n,const double* a,const double* b,double* partia
     val=block_sum(val,scratch);
     if(!threadIdx.x) partial[blockIdx.x]=val;
 }
-__global__ void finish_dot(int n,const double* partial,double* out) {
+__global__ void finish_dot(int n,const double* partial,double* out,const int* active=nullptr) {
+    if(active) n=(3*(*active)+threads-1)/threads;
     __shared__ double scratch[threads/32];
     double v=0;
     for(int i=threadIdx.x;i<n;i+=blockDim.x) v+=partial[i];
@@ -327,7 +381,7 @@ void dot(Work& w,int n,const double* a,const double* b,double* out,cudaStream_t 
     const int extent=active ? 3*w.pcg.graphSites : n;
     int blocks=(extent+threads-1)/threads;
     dot_partial<<<blocks,threads,0,stream>>>(extent,a,b,w.partial.p,active);
-    finish_dot<<<1,threads,0,stream>>>(blocks,w.partial.p,out);
+    finish_dot<<<1,threads,0,stream>>>(blocks,w.partial.p,out,mbx_gpu::molecularPCG ? nullptr : active);
 }
 __global__ void finish_energy(Steps* s,double coulomb) {
     s->ep*=0.5*coulomb;
@@ -356,9 +410,60 @@ void matvec(Work& w,int n,double self,const double* v,cudaStream_t mainStream=nu
                                      (double3*)w.rec_field.p,self,w.pol.p,(const double3*)v,(double3*)w.ap.p,active);
         },mainStream);
 }
+// Only capture the native CG work before the next convergence decision. The original
+// solver still reads the same FP64 residual and applies its original direction update.
+template<bool batched>
+void native_cg_update(Work& w,int n,double self,cudaStream_t stream) {
+    Steps* s=w.steps.p;
+    const int* active=stream ? w.pcg.graphCount : nullptr;
+    const int dims=3*(active ? w.pcg.graphSites : n);
+    const int blocks=(dims+threads-1)/threads;
+    matvec(w,n,self,w.p.p,stream);
+    dot(w,3*n,w.p.p,w.ap.p,&s->pap,stream);
+    update_solution<batched><<<blocks,threads,0,stream>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p,active);
+    dot(w,3*n,w.residual.p,w.residual.p,&s->next_r2,stream);
+}
+
+template<bool batched>
+bool prepare_native_cg_graph(Work& w,int n,double self,double tolerance) {
+    if(!pcg_graph::requested() || w.inductionStreams.detailedProfiling()) return false;
+    const bool split=mbx_gpu::inductionStreamOverlap;
+    const int capacity=w.pcg.graphCount ? w.pcg.graphSites : n;
+    // Keep the two update_solution variants distinct when switching batching in-process.
+    const void* convergence=batched ? &w.steps.p->convergence : nullptr;
+    const pcg_graph::Key key{capacity,split,self,tolerance,w.reciprocal.graphGeneration,
+        {w.pol.p,w.physical.p,w.rec_field.p,w.pairs.p,w.neighbor_count.p,
+         split ? w.inductionStreams.parts.p : nullptr,w.p.p,w.ap.p,w.mu.p,w.residual.p,w.partial.p,
+         w.steps.p,w.pcg.graphCount,convergence}};
+    return w.nativeCgGraph.prepare(key,w.reciprocal,[&](cudaStream_t stream){
+        native_cg_update<batched>(w,n,self,stream);
+    });
+}
+
+template<bool batched>
+void run_native_cg_update(Work& w,int n,double self,bool graphReady) {
+    if(!graphReady) {
+        native_cg_update<batched>(w,n,self,nullptr);
+        return;
+    }
+    w.nativeCgGraph.launch(mbx_gpu::inductionStreamOverlap);
+    w.inductionStreams.countGraphReplay(mbx_gpu::inductionStreamOverlap);
+}
 }  // namespace co2_full
 
 #include "framework_field.cuh"
+
+extern "C" int mbx_gpu_co2_set_permanent_pair_reuse(int enabled) noexcept {
+    const int previous=co2_full::pairPermanentReuseRequested;
+    co2_full::pairPermanentReuseRequested=enabled!=0;
+    return previous;
+}
+
+extern "C" int mbx_gpu_co2_set_pair_tensor_reuse(int enabled) noexcept {
+    const int previous = co2_full::pairTensorReuseRequested ? 1 : 0;
+    co2_full::pairTensorReuseRequested = enabled != 0;
+    return previous;
+}
 
 extern "C" bool mbx_full_co2_reserve_pairs(int sites) {
     return full_electrostatics::workspace<co2_full::Work>().pairs.tryReservePairs(sites);
@@ -389,9 +494,11 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     }
     const int n=3*nmol, dims=3*n, blocks=(dims+threads-1)/threads;
     Work& w = full_electrostatics::workspace<Work>();
+    if(!mbx_gpu::molecularPCG && !useNativeCgStart && (useESP || pcg_graph::requested()))
+        throw std::invalid_argument("CO2 ESP/Graph with unpreconditioned CG requires the native MBX CG start");
     int capacity=n;
     w.pcg.graphCount=nullptr;
-    if(exact && mbx_gpu::molecularPCG && pcg_graph::requested() && pcg_graph::reuseRequested() &&
+    if(exact && (mbx_gpu::molecularPCG || useNativeCgStart) && pcg_graph::requested() && pcg_graph::reuseRequested() &&
        !w.inductionStreams.detailedProfiling() && n<=(INT_MAX-threads)/3-96) {
         // All molecule populations in the bucket use one graph. Inactive sites never take part in a sum.
         constexpr int bucket=3*32;
@@ -404,7 +511,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
                 w.pcg.uploadedSites=n;
             }
             w.pcg.graphCount=w.pcg.activeCount.p;
-            w.pcg.reserve(3*padded,9);
+            if(mbx_gpu::molecularPCG) w.pcg.reserve(3*padded,9);
             w.inductionStreams.prepare(padded,mbx_gpu::inductionStreamOverlap);
             if(w.pol.capacity<static_cast<size_t>(padded)){
                 w.pol.reserve(padded);
@@ -431,10 +538,33 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     }
     if(!esp) w.reciprocal.prepare(n,w.xyz.p,box,mesh,order,alpha,influence,mbx_gpu::co2SplineReuseEnabled(),w.pcg.graphCount ? capacity : 0);
     w.reciprocal.apply(w.charge.p,nullptr,w.phi.p,w.field.p);
-    real_permanent<<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
+    const bool reuseTensors = exact && pairTensorReuseRequested && useNativeCgStart && !mbx_gpu::molecularPCG &&
+        w.pairTensorCache.prepare(n,xyz,polfac,box,inverse,cutoff,alpha,esp,pairPermanentReuseRequested,acc,gamma34);
+    if (reuseTensors && w.pairTensorCache.permanentActive) {
+        real_permanent<true,true><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
         cell,device_phi,reinterpret_cast<const double3*>(device_field),cutoff*cutoff,alpha,acc,gamma34,
-        exact!=0,esp,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p);
+            true,esp,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,w.pairTensorCache.coefficients.p,
+            w.pairTensorCache.unchanged.p,w.pairTensorCache.hitCounters.p,w.pairTensorCache.permanentWeights.p);
+    } else if (reuseTensors) {
+        real_permanent<true><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
+            cell,device_phi,reinterpret_cast<const double3*>(device_field),cutoff*cutoff,alpha,acc,gamma34,
+            true,esp,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,
+            w.pairTensorCache.coefficients.p,w.pairTensorCache.unchanged.p,w.pairTensorCache.hitCounters.p);
+    } else {
+        real_permanent<false><<<n,threads>>>(n,(double3*)w.xyz.p,w.charge.p,w.factor.p,
+            cell,device_phi,reinterpret_cast<const double3*>(device_field),cutoff*cutoff,alpha,acc,gamma34,
+            exact!=0,esp,w.phi.p,(double3*)w.field.p,w.pairs.p,w.neighbor_count.p,nullptr,nullptr,nullptr);
+    }
+    if(useNativeCgStart && exact && !mbx_gpu::molecularPCG) {
+        static thread_local bool reported=false;
+        if(!reported) {
+            std::fprintf(stderr,"MBX GPU exact CO2 CG native initial iterate active\n");
+            reported=true;
+        }
+        initial_mu_native_cg<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.mu.p);
+    } else {
     initial_mu<<<blocks,threads>>>(dims,w.pol.p,w.field.p,exact!=0,w.mu.p);
+    }
     Steps* s=w.steps.p;
     *iterations=0; *residual=0;
     if(exact) {
@@ -449,22 +579,18 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
                 mbx_gpu::batchInductionChecks,iterations,residual);
         } else if (mbx_gpu::batchInductionChecks) {
             dot(w,dims,w.residual.p,w.residual.p,&s->r2);
+            const bool graphReady=prepare_native_cg_graph<true>(w,n,self,tolerance);
             induction_checks::solve(s,tolerance,maxiter,[&] {
-                matvec(w,n,self,w.p.p);
-                dot(w,dims,w.p.p,w.ap.p,&s->pap);
-                update_solution<true><<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
-                dot(w,dims,w.residual.p,w.residual.p,&s->next_r2);
+                run_native_cg_update<true>(w,n,self,graphReady);
                 induction_checks::finish<<<1,1>>>(s,tolerance);
                 induction_checks::update_direction<<<blocks,threads>>>(dims,&s->convergence,w.residual.p,w.p.p);
             },iterations,residual);
         } else {
             dot(w,dims,w.residual.p,w.residual.p,&s->r2);
             check(cudaMemcpy(residual,&s->r2,sizeof(double),cudaMemcpyDeviceToHost),"initial SCF residual");
+            const bool graphReady=(*residual>=tolerance) && prepare_native_cg_graph<false>(w,n,self,tolerance);
             while(*residual>=tolerance && *iterations<=maxiter) {
-                matvec(w,n,self,w.p.p);
-                dot(w,dims,w.p.p,w.ap.p,&s->pap);
-                update_solution<false><<<blocks,threads>>>(dims,s,w.p.p,w.ap.p,w.mu.p,w.residual.p);
-                dot(w,dims,w.residual.p,w.residual.p,&s->next_r2);
+                run_native_cg_update<false>(w,n,self,graphReady);
                 // (the residual and the curvature of the step that was taken, in one transfer)
                 double step[2];
                 static_assert(offsetof(Steps,pap)==offsetof(Steps,next_r2)+sizeof(double),"pap follows next_r2");
@@ -475,6 +601,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
                 if(!std::isfinite(step[1]) || !(step[1]>0.0))
                     throw std::runtime_error("full-CO2 GPU SCF broke down: the dipole matrix is not positive definite");
                 *residual=step[0];
+                if(graphReady) w.nativeCgGraph.poll();
                 ++*iterations;
                 if (*residual<tolerance) break;
                 update_direction<<<blocks,threads>>>(dims,s,w.residual.p,w.p.p);
@@ -501,6 +628,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         mbx_gpu::completedFullSCFIterations += static_cast<unsigned long long>(*iterations);
         if (mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
     }
+    if (reuseTensors) w.pairTensorCache.valid = true;
     mbx_gpu::add_completed_call();
     if (esp) ++espEvaluations;
 }
@@ -513,4 +641,10 @@ extern "C" int mbx_gpu_set_co2_esp(int enabled) noexcept {
 
 extern "C" unsigned long long mbx_gpu_co2_esp_evaluations() noexcept {
     return co2_full::espEvaluations;
+}
+
+extern "C" int mbx_gpu_co2_set_native_cg(int enabled) noexcept {
+    const bool previous = co2_full::useNativeCgStart;
+    co2_full::useNativeCgStart = enabled != 0;
+    return previous;
 }

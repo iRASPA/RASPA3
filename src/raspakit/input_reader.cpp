@@ -4975,8 +4975,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       const bool ordinaryMC = useMBXCalculator && simulationType == SimulationType::MonteCarlo;
       const bool rigidGuest = ordinaryMC && current.components.size() == 1 && current.components.front().rigid;
       const bool bulkWater = rigidGuest && !current.framework && current.components.front().name == "h2o";
-      const bool frameworkCO2 =
-          rigidGuest && current.framework && current.framework->rigid && current.components.front().name == "co2";
+      const bool rigidFrameworkGuest = rigidGuest && current.framework && current.framework->rigid;
+      const bool frameworkCO2 = rigidFrameworkGuest && current.components.front().name == "co2";
+      const bool frameworkCM590 = rigidFrameworkGuest && current.components.front().name == "co2cm590";
+      const bool frameworkCO2Model = frameworkCO2 || frameworkCM590;
       const auto executionOption = [&](const char* key, const char* environment, bool defaultValue, bool needsGPU)
       {
         if (const auto selected = cacheOption(key))
@@ -5016,7 +5018,7 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       execution.localWaterClusters =
           executionOption("MBXLocalWaterClusters", "MBX_LOCAL_WATER_CLUSTERS", bulkWater, false);
       execution.gpuInductionBatchedChecks = executionOption("MBXGPUInductionBatchedChecks", nullptr, false, true);
-      if (execution.gpuInductionBatchedChecks && (!(frameworkCO2 || bulkWater) || !mutualInduction.value_or(true)))
+      if (execution.gpuInductionBatchedChecks && (!(frameworkCO2Model || bulkWater) || !mutualInduction.value_or(true)))
         throw std::invalid_argument(
             "MBXGPUInductionBatchedChecks requires full mutual induction in rigid bulk water or framework CO2 MC");
       execution.gpuWaterPairTensorReuse = executionOption("MBXGPUWaterPairTensorReuse", nullptr, false, true);
@@ -5068,6 +5070,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           executionOption("MBXGPUInductionStreamOverlap", nullptr, false, requireExplicitDevice);
       execution.gpuInductionGeometryGuess =
           executionOption("MBXGPUInductionGeometryGuess", nullptr, false, requireExplicitDevice);
+      execution.gpuWaterDampingTable = executionOption("MBXGPUWaterDampingTable", nullptr, false, true);
+      execution.gpuPrelayoutInfluence = executionOption("MBXGPUPrelayoutInfluence", nullptr, false, true);
       execution.gpuInductionGraph = executionOption("MBXGPUInductionGraph", nullptr, false, requireExplicitDevice);
       execution.gpuWaterTrimers = executionOption("MBXGPUWaterTrimers", nullptr, false, requireExplicitDevice);
       execution.gpuInductionGraphReuse =
@@ -5088,15 +5092,33 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       current.forceField.gpuFrameworkPairDifference = execution.gpuFrameworkPairDifference;
       current.forceField.gpuCBMCReusePacking = execution.gpuCBMCReusePacking;
       current.forceField.mbxGPUCBMCTrialGeometry = execution.mbxGPUCBMCTrialGeometry;
+      current.forceField.mbxGPUCBMCInlineRotations =
+          executionOption("MBXGPUCBMCInlineRotations", nullptr, false, requireExplicitDevice);
+      if (current.forceField.mbxGPUCBMCInlineRotations && !restartFromBinary &&
+          !(current.forceField.mbxGPUCBMCTrialGeometry && current.forceField.mbxGPUCBMCTrialEnergies))
+        throw std::invalid_argument("MBXGPUCBMCInlineRotations requires GPU CBMC trial geometry and trial energies");
       if (execution.gpuWaterTrimers && (!bulkWater || (!execution.waterTrimerCache &&
                                                        (!restartFromBinary || value.contains("MBXWaterTrimerCache")))))
         throw std::invalid_argument("MBXGPUWaterTrimers requires MBXWaterTrimerCache in rigid bulk water");
+        const bool nativeCM590CG = frameworkCM590 && !execution.gpuInductionMolecularPCG;
+        execution.gpuCO2PairTensorReuse =
+            executionOption("MBXGPUCO2PairTensorReuse", nullptr, false, requireExplicitDevice);
+        execution.gpuCO2PermanentPairReuse =
+            executionOption("MBXGPUCO2PermanentPairReuse", nullptr, false, requireExplicitDevice);
+        if (!restartFromBinary && execution.gpuCO2PairTensorReuse &&
+            !(nativeCM590CG && useGPUPME && useHostField && mutualInduction.value_or(true)))
+          throw std::invalid_argument(
+              "MBXGPUCO2PairTensorReuse requires rigid framework co2cm590 with native CG, GPU electrostatics, "
+              "a framework field and mutual induction.");
+        if (!restartFromBinary && execution.gpuCO2PermanentPairReuse && !execution.gpuCO2PairTensorReuse)
+          throw std::invalid_argument("MBXGPUCO2PermanentPairReuse requires MBXGPUCO2PairTensorReuse.");
       execution.gpuCO2ESP = executionOption("MBXGPUCO2ESP", nullptr, false, requireExplicitDevice);
       if (execution.gpuCO2ESP && !restartFromBinary &&
-          (!frameworkCO2 || !useHostField || !execution.gpuInductionMolecularPCG || !mutualInduction.value_or(true)))
+            ((!(frameworkCO2 && execution.gpuInductionMolecularPCG) && !nativeCM590CG) || !useHostField ||
+             !mutualInduction.value_or(true)))
         throw std::invalid_argument(
             "MBXGPUCO2ESP requires single-component rigid CO2 Monte Carlo in a rigid framework, "
-            "the framework field and CUDA molecular PCG with mutual induction.");
+              "the framework field and mutual induction, using molecular PCG for co2 or native CG for co2cm590.");
       if (value.contains("MBXGPUInductionPollInterval"))
       {
         const auto& interval = value["MBXGPUInductionPollInterval"];
@@ -5106,11 +5128,12 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         execution.requested.emplace("MBXGPUInductionPollInterval", true);
       }
       if ((execution.gpuInductionGraph || execution.gpuInductionPollInterval) && !restartFromBinary &&
-          (!(bulkWater || frameworkCO2) || !useGPUPME || !execution.gpuInductionMolecularPCG ||
-           !mutualInduction.value_or(true)))
+          (!(bulkWater || frameworkCO2Model) || !useGPUPME || !mutualInduction.value_or(true) ||
+           !(execution.gpuInductionMolecularPCG || (nativeCM590CG && execution.gpuInductionPollInterval == 0))))
         throw std::invalid_argument(
-            "GPU iteration graphs and polling require CUDA molecular PCG with mutual induction");
-      if (execution.gpuInductionStreamOverlap && (!(bulkWater || frameworkCO2) || !mutualInduction.value_or(true)))
+            "GPU induction graphs require molecular PCG or native co2cm590 CG. "
+            "Native CG tests convergence every iteration (poll interval zero).");
+      if (execution.gpuInductionStreamOverlap && (!(bulkWater || frameworkCO2Model) || !mutualInduction.value_or(true)))
         throw std::invalid_argument(
             "MBXGPUInductionStreamOverlap requires mutual induction in rigid water or framework CO2");
       if (execution.gpuInductionGeometryGuess && (!bulkWater || !mutualInduction.value_or(true) ||
@@ -5130,15 +5153,15 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       current.forceField.mbxProfileCBMC = execution.profileCBMC;
       if (execution.gpuCO2Trimers && !frameworkCO2)
         throw std::invalid_argument("MBXGPUCO2Trimers requires CO2 in a rigid framework");
-      if (execution.gpuReciprocalDispersion && !(bulkWater || frameworkCO2))
+      if (execution.gpuReciprocalDispersion && !(bulkWater || frameworkCO2Model))
         throw std::invalid_argument("MBXGPUReciprocalDispersion requires bulk water or CO2 in a rigid framework");
       if ((execution.acceptedDimerCache || execution.gpuAcceptedDimerCache || execution.localRealDispersion ||
            execution.gpuLocalRealDispersion) &&
-          !bulkWater && !frameworkCO2)
+          !bulkWater && !frameworkCO2Model)
         throw std::invalid_argument("MBX pair updates require rigid bulk water or CO2 in a rigid framework");
       if (execution.waterTrimerCache && !bulkWater)
         throw std::invalid_argument("MBXWaterTrimerCache requires single-component rigid bulk water MC");
-      if (execution.localCO2Clusters && !frameworkCO2)
+      if (execution.localCO2Clusters && !frameworkCO2Model)
         throw std::invalid_argument("MBXLocalCO2Clusters requires single-component rigid CO2 in a rigid framework");
       if (execution.gpuInductionMolecularPCG && (!(frameworkCO2 || bulkWater) || !mutualInduction.value_or(true)))
         throw std::invalid_argument(
@@ -8255,8 +8278,12 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUInductionGeometryGuess",
     "MBXGPUInductionGraph",
     "MBXGPUCO2ESP",
+    "MBXGPUCO2PairTensorReuse",
+    "MBXGPUCO2PermanentPairReuse",
     "MBXGPUInductionPollInterval",
     "MBXGPUWaterTrimers",
+    "MBXGPUWaterDampingTable",
+    "MBXGPUPrelayoutInfluence",
     "MBXGPUInductionGraphReuse",
     "MBXWaterTrimerIncidentList",
     "MBXGPUWaterTrimerParallelPIP",
@@ -8270,6 +8297,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUFrameworkPairDifference",
     "MBXGPUCBMCReusePacking",
     "MBXGPUCBMCTrialGeometry",
+    "MBXGPUCBMCInlineRotations",
     "MBXGPUWaterPairTensorReuse",
     "MBXGPUCO2SplineReuse",
     "MBXGPUInductionBatchedChecks",

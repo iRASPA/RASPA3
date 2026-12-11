@@ -2,9 +2,21 @@ module;
 #if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
 extern "C" int raspa_gpu_co2_trial_geometry(int, const double *, const double *, const double *, double *)
     __attribute__((weak));
+extern "C" int raspa_gpu_co2_trial_geometry_inline(int, const double *, const double *, const double *, double *)
+    __attribute__((weak));
+#else
+#if defined(RASPA_MBX_HAS_CO2_TRIAL_GEOMETRY)
+extern "C" int raspa_gpu_co2_trial_geometry(int, const double *, const double *, const double *, double *);
 #else
 inline constexpr auto raspa_gpu_co2_trial_geometry =
     static_cast<int (*)(int, const double *, const double *, const double *, double *)>(nullptr);
+#endif
+#if defined(RASPA_MBX_HAS_CO2_TRIAL_GEOMETRY_INLINE)
+extern "C" int raspa_gpu_co2_trial_geometry_inline(int, const double *, const double *, const double *, double *);
+#else
+inline constexpr auto raspa_gpu_co2_trial_geometry_inline =
+    static_cast<int (*)(int, const double *, const double *, const double *, double *)>(nullptr);
+#endif
 #endif
 
 module cbmc_operators;
@@ -223,7 +235,9 @@ std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::Growth
     if (forceField.mbxGPUCBMCTrialGeometry && forceField.mbxGPUCBMCTrialEnergies)
     {
       const auto count = numberOfTrialDirections - first;
-      if (!raspa_gpu_co2_trial_geometry || count > std::size_t(std::numeric_limits<int>::max()))
+      const auto computeGeometry =
+          forceField.mbxGPUCBMCInlineRotations ? raspa_gpu_co2_trial_geometry_inline : raspa_gpu_co2_trial_geometry;
+      if (!computeGeometry || count > std::size_t(std::numeric_limits<int>::max()))
         throw std::runtime_error("GPU rigid-CO2 trial geometry is unavailable");
       thread_local std::vector<double> rotations, sites;
       rotations.resize(9 * count);
@@ -237,8 +251,7 @@ std::vector<CBMC::StepTrial> seedTrials(RandomNumber &random, const CBMC::Growth
       }
       const std::array<double, 3> at{anchor.x, anchor.y, anchor.z};
       const std::array<double, 6> offsets{da.x, da.y, da.z, db.x, db.y, db.z};
-      if (raspa_gpu_co2_trial_geometry(static_cast<int>(count), rotations.data(), at.data(), offsets.data(),
-                                       sites.data()))
+      if (computeGeometry(static_cast<int>(count), rotations.data(), at.data(), offsets.data(), sites.data()))
         throw std::runtime_error("GPU rigid-CO2 trial geometry evaluation failed");
       for (std::size_t i = 0; i < count; ++i)
       {

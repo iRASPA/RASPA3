@@ -14,12 +14,16 @@
 
 namespace raspa_pair_pip
 {
+enum class Model : int { CO2 = 0, Water = 1, CO2CM590 = 2 };
+
 #if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+extern "C" int raspa_pair_pip_supports_cm590() __attribute__((weak));
 extern "C" void* raspa_pair_pip_create() __attribute__((weak));
 extern "C" void raspa_pair_pip_destroy(void*) __attribute__((weak));
 extern "C" int raspa_pair_pip_evaluate(void*, int, int, int, int, int, int, int, const double*, const double*,
                                        const double*, int, const int*, double*) __attribute__((weak));
 #else
+inline constexpr auto raspa_pair_pip_supports_cm590 = static_cast<int (*)()>(nullptr);
 inline constexpr auto raspa_pair_pip_create = static_cast<void* (*)()>(nullptr);
 inline constexpr auto raspa_pair_pip_destroy = static_cast<void (*)(void*)>(nullptr);
 inline constexpr auto raspa_pair_pip_evaluate =
@@ -136,7 +140,8 @@ class Cache
   std::vector<State> states_;
   std::vector<double> cell_;
   double cutoff_{};
-  bool water_{}, gpu_{};
+  Model model_{Model::CO2};
+  bool gpu_{};
   unsigned mode_{}, epochTrials_{};
   bool verifyLists_{flag("MBX_VERIFY_GPU_DIMER_LIST")}, verifyEnergies_{flag("MBX_VERIFY_GPU_DIMER_UPDATES")};
   std::unique_ptr<void, DeviceDelete> device_;
@@ -165,10 +170,13 @@ class Cache
                    linearUpdates, deviceListUpdates, incrementalUpdates, rebases, verifiedLists, verifiedEnergies,
                    fallbacks, skippedHostRecords, compactUpdates);
   }
-  double evaluate(bblock::System& system, bool water, bool gpu, bool modelCutoff = false, bool linear = false,
+  double evaluate(bblock::System& system, Model model, bool gpu, bool modelCutoff = false, bool linear = false,
                   bool deviceList = false, bool incremental = false, bool skipHostRecords = false,
                   bool compactDeviceList = false, bool fusedRows = false)
   {
+    const bool water = model == Model::Water;
+    if (gpu && model == Model::CO2CM590 && (!raspa_pair_pip_supports_cm590 || !raspa_pair_pip_supports_cm590()))
+      throw std::invalid_argument("Selected CUDA companion lacks the co2cm590 dimer potential");
     const auto cell = system.GetBox(), inverse = InvertUnitCell(cell);
     // MBX 1.4.0 x2o::x2b_v9x::r2f, the O--O switch outer radius.
     // CO2 uses its configured search radius. Electrostatics/dispersion use their own settings.
@@ -181,12 +189,12 @@ class Cache
     const unsigned mode = unsigned(modelCutoff) | (unsigned(linear) << 1) | (unsigned(deviceList) << 2) |
                           (unsigned(incremental) << 3) | (unsigned(skipHostRecords) << 4) |
                           (unsigned(compactDeviceList) << 5) | (unsigned(fusedRows) << 6);
-    if (cell_ != cell || cutoff != cutoff_ || water != water_ || gpu != gpu_ || mode != mode_)
+    if (cell_ != cell || cutoff != cutoff_ || model != model_ || gpu != gpu_ || mode != mode_)
     {
       states_.clear();
       cell_ = cell;
       cutoff_ = cutoff;
-      water_ = water;
+      model_ = model;
       gpu_ = gpu;
       mode_ = mode;
       epochTrials_ = 0;
@@ -307,7 +315,7 @@ class Cache
         std::vector<int> members;
         if (verifyLists_ && deviceList && local && added >= 0) members.resize(n);
         Raspa27Scope p27_device("dimers_GPU_search_and_PIP");
-        status = raspa_pair_pip_evaluate_v2(device_.get(), water, trial.slot, local ? parent->slot : -1,
+        status = raspa_pair_pip_evaluate_v2(device_.get(), static_cast<int>(model), trial.slot, local ? parent->slot : -1,
                                             static_cast<int>(n), local ? static_cast<int>(parent->xyz.size() / 9) : 0,
                                             removed, added, incoming, cell.data(), inverse.data(), newPairs,
                                             keys.data(), cutoff, (fusedRows && deviceList && !incremental && !compactDeviceList) ? 3 : (compactDeviceList ? 2 : int(deviceList)), incremental,
@@ -336,7 +344,7 @@ class Cache
       else
       {
         status =
-            raspa_pair_pip_evaluate(device_.get(), water, trial.slot, local ? parent->slot : -1, static_cast<int>(n),
+            raspa_pair_pip_evaluate(device_.get(), static_cast<int>(model), trial.slot, local ? parent->slot : -1, static_cast<int>(n),
                                     local ? static_cast<int>(parent->xyz.size() / 9) : 0, removed, added, incoming,
                                     cell.data(), inverse.data(), newPairs, keys.data(), value);
         if (status) throw std::runtime_error("Accepted-state PIP CUDA evaluation failed");
@@ -378,12 +386,23 @@ class Cache
       }
       if (!keys.empty())
         systools::GetCloseDimerImage(cell, inverse, 3, 3, keys.size() / 2, first.data(), second.data());
-      static const x2b_A1B2_A1B2_deg5::x2b_A1B2_A1B2_v1x co2pot("co2", "co2");
+      using CO2Dimer = x2b_A1B2_A1B2_deg5::x2b_A1B2_A1B2_v1x;
+      const CO2Dimer* co2pot = nullptr;
+      if (model == Model::CO2CM590)
+      {
+        static const CO2Dimer scaled("co2cm590", "co2cm590");
+        co2pot = &scaled;
+      }
+      else if (!water)
+      {
+        static const CO2Dimer standard("co2", "co2");
+        co2pot = &standard;
+      }
       for (std::size_t k = 0; k < keys.size() / 2; ++k)
       {
         const double* a = first.data() + 9 * k;
         const double* b = second.data() + 9 * k;
-        const double en = water ? x2o::x2b_v9x::eval(a, b, 1) : co2pot.eval(a, b, 1);
+        const double en = water ? x2o::x2b_v9x::eval(a, b, 1) : co2pot->eval(a, b, 1);
         trial.terms.push_back({keys[2 * k], keys[2 * k + 1], en});
       }
       // Canonical order makes recomputed totals independent of accepted/rejected path.

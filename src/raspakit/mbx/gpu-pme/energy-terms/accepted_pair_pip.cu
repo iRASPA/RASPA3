@@ -68,7 +68,8 @@ __device__ double dimerAt(const double* a, const double* b, int species, const d
     for (int c = 0; c < 3; c++)
       second[3 * site + c] = cell[c] * frac[0] + cell[c + 3] * frac[1] + cell[c + 6] * frac[2];
   }
-  return species ? device_water::dimer(a, second) : device_co2::dimer(a, second);
+  if (species == 2) return device_co2::dimer590(a, second);
+  return species == 1 ? device_water::dimer(a, second) : device_co2::dimer(a, second);
 }
 __device__ double dimerValue(int i, int j, int species, const double* xyz, const double* cell, const double* inv)
 {
@@ -356,6 +357,7 @@ __global__ void commitDimerRows(int n, int previous, int removed, int added,
   }
 }
 }  // namespace pp
+extern "C" int raspa_pair_pip_supports_cm590() { return 1; }
 extern "C" void* raspa_pair_pip_create() { return new (std::nothrow) pp::Workspace; }
 extern "C" void raspa_pair_pip_destroy(void* p) { delete static_cast<pp::Workspace*>(p); }
 extern "C" int raspa_pair_pip_evaluate(void* opaque, int water, int slot, int base, int n, int prev, int removed,
