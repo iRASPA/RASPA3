@@ -62,6 +62,10 @@ if(BUILD_MBX_GPU_PME)
   set_tests_properties(MBX.CBMCTrialPairs PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+add_executable(mbx_co2_esp_numerics co2_esp_numerics.cpp)
+add_dependencies(unit_tests_mbx mbx_co2_esp_numerics)
+add_test(NAME MBX.CO2ESPNumerics COMMAND mbx_co2_esp_numerics)
+
 add_executable(guest_ewald_standalone guest_ewald_standalone.cpp)
 raspa_target_link_libraries(guest_ewald_standalone)
 add_dependencies(unit_tests_mbx guest_ewald_standalone)
@@ -126,6 +130,11 @@ if(Python3_Interpreter_FOUND)
         endif()
         include(CheckLibraryExists)
         check_library_exists("${MBX_GPU_PME_LIBRARY}" mbx_gpu_pme_set_molecular_pcg "" RASPA_TEST_MBX_MOLECULAR_PCG)
+        check_library_exists("${MBX_GPU_PME_LIBRARY}" mbx_gpu_set_co2_esp "" RASPA_TEST_MBX_CO2_ESP)
+        if(framework_gpu_api AND RASPA_TEST_MBX_CO2_ESP AND RASPA_TEST_MBX_MOLECULAR_PCG)
+          add_test(NAME MBX.CO2ESPCheckpoint COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/verify_co2_esp.py" $<TARGET_FILE:raspa3>)
+        endif()
         if(RASPA_TEST_MBX_WATER_TRIMER AND RASPA_TEST_MBX_MOLECULAR_PCG)
           add_test(NAME MBX.Tier1CheckpointOptions COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/verify_tier1_restart.py" $<TARGET_FILE:raspa3>)

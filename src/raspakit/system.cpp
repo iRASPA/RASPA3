@@ -2127,6 +2127,7 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
                                    .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
                                    .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
+                                   .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
                                    .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
                                    .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
                                    .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
@@ -2190,6 +2191,7 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
                              .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
                              .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
                              .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
+                             .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
                              .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
                              .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
                              .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
@@ -2244,6 +2246,8 @@ double System::mbxDirectPolarization() const
 RunningEnergy System::mbxGradients(std::span<const Atom> moleculeAtoms, std::span<AtomDynamics> moleculeDynamics,
                                    double3x3* strainDerivative) const
 {
+  if (mbxMCAcceleration.gpuCO2ESP)
+    throw std::invalid_argument("MBXGPUCO2ESP supports scalar MC energies. Its gradients and virial are unavailable.");
   if (moleculeDynamics.size() != moleculeAtoms.size())
     throw std::invalid_argument("[MBX]: the gradients require an entry per atom of the molecules");
 
@@ -4191,6 +4195,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << false;
   archive << s.mbxMCAcceleration.gpuPackedTermResults;
   archive << s.mbxVolumeDelayedAcceptance;
+  archive << s.mbxMCAcceleration.gpuCO2ESP;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4562,6 +4567,8 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
   if (versionNumber >= 15) archive >> s.mbxMCAcceleration.gpuPackedTermResults;
   s.mbxVolumeDelayedAcceptance.reset();
   if (versionNumber >= 16) archive >> s.mbxVolumeDelayedAcceptance;
+  s.mbxMCAcceleration.gpuCO2ESP = false;
+  if (versionNumber >= 17) archive >> s.mbxMCAcceleration.gpuCO2ESP;
   s.forceField.mbxGPUCBMCTrialGeometry = s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
   s.forceField.gpuFrameworkPairDifference = s.mbxMCAcceleration.gpuFrameworkPairDifference;
   s.forceField.gpuCBMCReusePacking = s.mbxMCAcceleration.gpuCBMCReusePacking;

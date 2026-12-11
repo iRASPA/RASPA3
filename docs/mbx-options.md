@@ -12,7 +12,10 @@ Set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` in the same `Systems[]`
 | `MBXVolumeDelayedAcceptance` | `false` | Isotropic volume moves use a direct MBX acceptance test by default. Enable both delayed-acceptance flags to screen them with the classical force field. |
 | `MBXCBMCBlockLength` | `0` | A positive value groups that many attempted molecular moves into one proposal with a full-energy correction at the endpoint. |
 | `MBXReuseStateEnergy` | `true` | Reuse full or reference energies of a matching configuration. |
+| `MBXGPUCO2ESP` | `false` | Use Ewald summation with prolates (ESP) for scalar CO₂ electrostatics in a rigid, charged framework. The default uses the configured PME operator. |
 | `MBXUseGPUPME` | `false` | Enable device PME for supported guest calculations. |
+
+Build the standalone [CUDA companion](../src/raspakit/mbx/gpu-pme/README.md) with ESP support. The option is available in Monte Carlo for a single rigid MBX `co2` component. It uses the same Coulomb split for guest electrostatics, the framework field and mutual induction. Enable `UseMBX`, `MBXUseGPUPME`, `MBXCacheFrameworkField`, `MBXGPUInductionMolecularPCG` and `MBXMutualInduction`, and set `MBX_GPU_ELECTROSTATICS=1` and `MBX_GPU_FRAMEWORK_FIELD=1`. Change the operator when starting from coordinates. Read v16 binary checkpoints with the branch that wrote them because the laboratory and upstream v16 layouts differ. ESP forces and virials are unavailable. [ESP method](https://doi.org/10.1038/s41467-026-73232-8)
 
 A binary continuation retains the sampled potential, PME parameters and dipole solver. Specify the intended device on continuation. Archived molecular PCG and supported GPU cache paths can inherit their saved GPU setting. To change the dipole solver, start from saved coordinates. [Restart and cache settings](mbx-cbmc-block.md#input-options)
 

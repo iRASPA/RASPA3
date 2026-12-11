@@ -13,6 +13,7 @@
 
 // Order-six Coulomb mesh in a periodic cell.
 // MBX supplies its own reciprocal influence factors for this cell and FFT grid.
+#include "co2_esp.cuh"
 namespace co2_reciprocal {
 constexpr int Order = 6;
 constexpr int Threads = 64;
@@ -21,6 +22,7 @@ struct Axis {
     double value[Order], gradient[Order];
 };
 struct Grid {
+    bool esp=false;
     int n[3];
     double inv[9];
 };
@@ -63,12 +65,25 @@ __device__ Axis spline_axis(double fractional, int dim) {
     return row;
 }
 
+__device__ Axis esp_axis(double fractional, int dim) {
+    const double pos=(fractional-floor(fractional))*dim;
+    const int base=int(floor(pos))-Order/2+1;
+    Axis result;
+    for(int j=0;j<Order;++j) {
+        const double u=(pos-(base+j))*(2./Order);
+        result.indices[j]=(base+j+dim)%dim;
+        result.value[j]=co2_esp::windowShape(u*u);
+        result.gradient[j]=co2_esp::windowPrimeOverX(u*u)*u*(2.*dim/Order);
+    }
+    return result;
+}
 __global__ void make_axes(int sites, Grid g, const double* xyz, Axis* axes) {
     int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= sites*3) return;
     int d = k%3, dim = g.n[d];
     const double* r = xyz + (k/3)*3;
-    axes[k] = spline_axis(r[0]*g.inv[d] + r[1]*g.inv[3+d] + r[2]*g.inv[6+d], dim);
+    const double pos=r[0]*g.inv[d] + r[1]*g.inv[3+d] + r[2]*g.inv[6+d];
+    axes[k]=g.esp ? esp_axis(pos,dim) : spline_axis(pos,dim);
 }
 __global__ void assign(Grid g, const Axis* axes, const double* charge, const double* mu, double* grid, const int* active=nullptr) {
     int site = blockIdx.x;
@@ -142,14 +157,19 @@ public:
         release();
     }
     void prepare(int nsites,const double* d_xyz_aos,const double cell[9],const int mesh[3],
-                 int order,double alpha,const double* host_influence_yxz,int reuseOverride=-1,int reservedSites=0) {
+                 int order,double alpha,const double* host_influence_yxz,int reuseOverride=-1,int reservedSites=0,double espCutoff=0) {
+        int espDims[3];
+        if(espCutoff>0) {
+            for(int a=0;a<3;++a) espDims[a]=co2_esp::meshDimension(std::sqrt(cell[3*a]*cell[3*a]+cell[3*a+1]*cell[3*a+1]+cell[3*a+2]*cell[3*a+2]),espCutoff);
+            mesh=espDims;
+        }
         const bool reuseSplines = reuseOverride >= 0 ? reuseOverride != 0 : environmentReuse;
         if (order!=Order || nsites<=0 || !host_influence_yxz)
             throw std::invalid_argument("Full GPU electrostatics requires a six-point PME spline and native influence");
         // make_axes uses 3 * sites + 127 for its rounded launch grid.
         constexpr int maxSites = (INT_MAX - 127) / 3;
         if (nsites > maxSites) throw std::overflow_error("CO2 PME site count exceeds kernel indexing");
-        bool changed = !influenceReady || alpha!=kappa;
+        bool changed = !influenceReady || alpha!=kappa || espCutoff!=previousCutoff;
         for (int d=0;d<3;++d) {
             if (mesh[d]<order) throw std::invalid_argument("Invalid PME dimensions");
             changed |= g.n[d]!=mesh[d];
@@ -180,6 +200,8 @@ public:
                 }
             }
             kappa=alpha;
+            g.esp=espCutoff>0;
+            previousCutoff=espCutoff;
             if (resize) {
                 real_count=g.n[0]*g.n[1]*g.n[2];
                 freq_count=(g.n[0]/2+1)*g.n[1]*g.n[2];
@@ -190,6 +212,12 @@ public:
                 cuda_ok(cudaMalloc(&real,real_count*sizeof(double)),"CO2 PME grid");
                 cuda_ok(cudaMalloc(&freq,freq_count*sizeof(cufftDoubleComplex)),"CO2 PME complex grid");
                 cuda_ok(cudaMalloc(&influence,freq_count*sizeof(double)),"CO2 PME influence");
+            }
+            std::vector<double> espWeights;
+            if(g.esp) {
+                espWeights=co2_esp::influence(mesh,g.inv,det,espCutoff);
+                host_influence_yxz=espWeights.data();
+                if (reportStats) std::fprintf(stderr,"MBX_CO2_ESP_MESH %d %d %d cutoff=%.9g split=12.024 window=14.5 P=6\n",mesh[0],mesh[1],mesh[2],espCutoff);
             }
             cuda_ok(cudaMemcpy(influence,host_influence_yxz,freq_count*sizeof(double),cudaMemcpyHostToDevice),"CO2 PME native influence upload");
             influenceReady = true;
@@ -235,10 +263,14 @@ public:
         multiply<<<(freq_count+127)/128,128,0,stream>>>(g,influence,freq,freq_count);
         cuda_ok(cudaGetLastError(),"CO2 PME influence");
         fft_ok(cufftExecZ2D(backward,freq,real),"CO2 PME inverse FFT");
+        if(!d_phi && !d_field) return;
         interpolate<<<launchSites,Threads,0,stream>>>(g,axes,real,d_phi,d_field,active);
         cuda_ok(cudaGetLastError(),"CO2 PME interpolate");
     }
+    const int* dimensions() const {return g.n;}
+    const double* potentialGrid() const {return real;}
 private:
+    double previousCutoff=0;
     void releaseGrid() {
         // (0 is a handle of cuFFT like any other, the first of a process: whether a plan was made is kept apart)
         if(hasForward) cufftDestroy(forward);

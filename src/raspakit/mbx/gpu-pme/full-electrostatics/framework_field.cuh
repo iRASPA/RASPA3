@@ -88,7 +88,7 @@ __device__ double dot_row(const double* a, double3 v) {
 __global__ void sample(Geometry g, int nhost, const double3* host, const double* charges, const double* mesh,
                        const double3* sites, const double3* oldXYZ, const double* oldPhi, const double3* oldField,
                        int oldCount, const int* slots, int mask, double3* saveXYZ, double* phi, double3* field,
-                       unsigned long long* hits) {
+                       unsigned long long* hits, bool esp) {
     const int i = blockIdx.x, t = threadIdx.x;
     const double3 p = sites[i];
     __shared__ int previous;
@@ -105,7 +105,10 @@ __global__ void sample(Geometry g, int nhost, const double3* host, const double*
     }
     __syncthreads();
     if (previous >= 0) return;
-    if (t < 3) a[t] = co2_reciprocal::spline_axis(dot_row(g.dual+3*t,p), g.dims[t]);
+    if (t < 3) {
+        const double f=dot_row(g.dual+3*t,p);
+        a[t]=esp?co2_reciprocal::esp_axis(f,g.dims[t]):co2_reciprocal::spline_axis(f,g.dims[t]);
+    }
     __syncthreads();
 
     double v=0.0, fx=0.0, fy=0.0, fz=0.0;
@@ -135,8 +138,11 @@ __global__ void sample(Geometry g, int nhost, const double3* host, const double*
         const double r2=x*x+y*y+z*z;
         if (r2 >= g.cutoff2) continue;
         if (r2 == 0.0) { v=CUDART_NAN; continue; }
-        const double r=sqrt(r2), ar=g.alpha*r, screened=erfc(ar)/r;
-        const double c=charges[j]*(screened + 2.0*co2_full::invsqrtpi*g.alpha*exp(-ar*ar))/r2;
+        const double r=sqrt(r2), ar=g.alpha*r;
+        const auto radial=esp ? co2_esp::radial(r,sqrt(g.cutoff2)) : co2_esp::Radial{};
+        const double screened=esp?radial.potential:erfc(ar)/r;
+        const double h=esp?radial.h:2.0*co2_full::invsqrtpi*g.alpha*exp(-ar*ar);
+        const double c=charges[j]*(screened+h)/r2;
         v += charges[j]*screened;
         fx += c*x; fy += c*y; fz += c*z;
     }
@@ -154,8 +160,40 @@ struct mbx_gpu_framework_field {
     framework_cuda::Buffer<double> charges, mesh;
     framework_cuda::Buffer<unsigned long long> hits;
     framework_cuda::SiteSet states[2];
+    co2_reciprocal::Operator espHost;
+    framework_cuda::SiteSet espStates[2];
+    int espLast=0; unsigned long long espCalls=0, espProbed=0;
+    bool espHostReady=false;
     unsigned long long calls=0, probed=0;
 
+    void evaluateESP(int n,const double3* xyz,const double* cell,const int* dims,double cutoff,
+                     const double* influence,
+                     const double*& phi,const double*& field) {
+        int currentDevice;
+        framework_cuda::checkCuda(cudaGetDevice(&currentDevice),"validate ESP framework device");
+        if(currentDevice!=device || !std::equal(cell,cell+9,geometry.lattice) || cutoff*cutoff!=geometry.cutoff2)
+            throw std::runtime_error("ESP rigid-framework cache does not match cell");
+        if(!espHostReady){
+            espHost.prepare(nhost,reinterpret_cast<double*>(host.p),cell,dims,6,geometry.alpha,influence,1,0,cutoff);
+            espHost.apply(charges.p,nullptr,nullptr,nullptr);
+            espHostReady=true;
+        }
+        auto g=geometry;
+        std::copy_n(espHost.dimensions(),3,g.dims);
+        auto& prev=espStates[espLast]; auto& next=espStates[1-espLast];
+        next.reserve(n,reuse);
+        framework_cuda::sample<<<n,co2_full::threads>>>(g,nhost,host.p,charges.p,espHost.potentialGrid(),xyz,
+            prev.xyz.p,prev.phi.p,prev.field.p,reuse?prev.count:0,prev.slots.p,prev.mask,
+            reuse?next.xyz.p:nullptr,next.phi.p,next.field.p,report?hits.p:nullptr,true);
+        framework_cuda::checkCuda(cudaGetLastError(),"sample ESP rigid-framework field");
+        if(reuse){
+            framework_cuda::index_sites<<<(n+127)/128,128>>>(n,next.xyz.p,next.slots.p,next.mask);
+            framework_cuda::checkCuda(cudaGetLastError(),"index ESP framework sites");
+        }
+        next.count=reuse?n:0; espLast=1-espLast;
+        ++calls; probed+=n; ++espCalls; espProbed+=n;
+        phi=next.phi.p;field=reinterpret_cast<const double*>(next.field.p);
+    }
     // 'dims' is the mesh of the molecules. It need not be the mesh of the framework, which the sampling below
     // reads from the geometry alone: the two are made from the same density by different code, and a length next
     // to a whole number of points can give one more to one of them (as in device/mbx_device_electrostatics.cpp).
@@ -170,7 +208,7 @@ struct mbx_gpu_framework_field {
         next.reserve(n,reuse);
         framework_cuda::sample<<<n,co2_full::threads>>>(geometry,nhost,host.p,charges.p,mesh.p,xyz,
             prev.xyz.p,prev.phi.p,prev.field.p,reuse?prev.count:0,prev.slots.p,prev.mask,
-            reuse?next.xyz.p:nullptr,next.phi.p,next.field.p,report?hits.p:nullptr);
+            reuse?next.xyz.p:nullptr,next.phi.p,next.field.p,report?hits.p:nullptr,false);
         framework_cuda::checkCuda(cudaGetLastError(),"sample framework at guest electrostatic sites");
         if (reuse) {
             framework_cuda::index_sites<<<(n+127)/128,128>>>(n,next.xyz.p,next.slots.p,next.mask);
@@ -218,6 +256,7 @@ extern "C" mbx_gpu_framework_field* mbx_gpu_framework_field_create(const int* di
 extern "C" void mbx_gpu_framework_field_set_site_reuse(mbx_gpu_framework_field* f,bool active) noexcept {
     if (f && f->reuse != active) {
         f->states[0].count=f->states[1].count=0;
+        f->espStates[0].count=f->espStates[1].count=0;
         f->reuse=active;
     }
 }
@@ -235,6 +274,7 @@ extern "C" void mbx_gpu_framework_field_destroy(mbx_gpu_framework_field* f) noex
     const bool switched=cudaGetDevice(&previous)==cudaSuccess && previous!=f->device;
     if (switched) cudaSetDevice(f->device);
     if (f->report) {
+        if(f->espCalls) std::fprintf(stderr,"MBX_CO2_ESP_FRAMEWORK calls=%llu probed_sites=%llu\n",f->espCalls,f->espProbed);
         unsigned long long hits=0;
         if (cudaMemcpy(&hits,f->hits.p,sizeof(hits),cudaMemcpyDeviceToHost)==cudaSuccess)
             std::fprintf(stderr,"MBX_GPU_FRAMEWORK_FIELD_STATS uploads=1 calls=%llu probed_sites=%llu "
