@@ -5,6 +5,7 @@ module mc_moves_bead_displacement;
 import std;
 
 import mc_moves_acceptance;
+import mbx_proposal_performance;
 
 import component;
 import atom;
@@ -27,6 +28,8 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
 {
   Move::Types move = Move::Types::BeadDisplacement;
   Component &component = system.components[selectedComponent];
+  const bool singleMBXTest = system.mbxSingleTest(move, selectedComponent);
+  MBXStageOneScope stageOne(&system, move, [&] { return system.usesMBX() && !singleMBXTest; });
 
   // Restriction: the polarization energy update is not implemented. Molecules without a
   // displaceable bead (rigid molecules, molecules whose beads all carry FIXED bonds) cannot use
@@ -129,8 +132,23 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
 
   component.mc_moves_statistics.addConstructed(move, selectedDirection);
 
-  // Metropolis criterion (symmetric proposal).
-  if (random.uniform() < MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy()))
+  // The MB-pol target includes the full deformation energy. The classical bonded and nonbonded
+  // differences only screen the trial when delayed acceptance is enabled.
+  std::array<double, 7> terms{};
+  const RunningEnergy shortRange = *externalFieldMolecule + *frameworkMolecule;
+  const double classicalDifference = energyDifference.potentialEnergy();
+  if (singleMBXTest)
+    energyDifference = timed(system, component, move, Move::Timing::MBX,
+                             [&]
+                             {
+                               return system.mbxTrialDifference(selectedComponent, selectedMolecule, trialAtoms,
+                                                                shortRange, system.writeEnergyLog ? &terms : nullptr);
+                             });
+  double acceptanceProbability = MC_Moves::boundedExp(-system.beta * energyDifference.potentialEnergy());
+  if (stageOne.decision(random.uniform() < acceptanceProbability) &&
+      stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, selectedMolecule, trialAtoms,
+                                               shortRange, classicalDifference, energyDifference,
+                                               system.writeEnergyLog ? &terms : nullptr, &acceptanceProbability)))
   {
     component.mc_moves_statistics.addAccepted(move, selectedDirection);
 
@@ -139,7 +157,9 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
     std::copy(trialAtoms.cbegin(), trialAtoms.cend(), molecule_atoms.begin());
     system.cellListAtomsMoved(molecule_atoms);
     molecule.centerOfMassPosition = component.computeCenterOfMass(molecule_atoms);
-
+    if (system.usesMBX() && system.writeEnergyLog)
+      system.writeAcceptedEnergyLog("bead displacement", selectedComponent, system.runningEnergies + energyDifference,
+                                    terms, energyDifference.potentialEnergy(), acceptanceProbability);
     return energyDifference;
   }
   return std::nullopt;

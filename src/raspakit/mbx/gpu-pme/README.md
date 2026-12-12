@@ -64,3 +64,20 @@ Run the comparison on a visible GPU. It checks CPU and CUDA site potentials, gra
     -L"$mbx_prefix/lib" -L"$FFTW_HOME/lib" -lmbx_guest_pme_cuda -lfftw3 -o check-reciprocal
 OMP_NUM_THREADS=1 ./check-reciprocal
 ```
+
+### Li⁺–water mixed triplets
+
+In the `MBX` object of the file named by `MBXSettingsFile`, set
+`"gpu_li_water_trimers": true` to batch the built-in MB-nrg Li⁺–water–water
+three-body polynomial on the CUDA companion. The default is `false`.
+Native MBX selects clusters, checks `ignore_3b_poly` and images molecules
+before the energy-only batches are combined across OpenMP workers. Other
+triplets and all forces and virials retain their native evaluation paths.
+Pure-water and CO₂ acceleration options keep their existing eligibility rules.
+
+`tests/check-li-water-dispatch.cpp` compares the native and CUDA routes on a
+three-water/one-ion cluster, including a periodic image, a displaced water,
+an ignored polynomial and a gradient evaluation. The counter
+`raspa_mbx_li_water_trimer_counts` reports successful device batches and
+triplets in the process. Read it before and after a matching CPU/GPU test
+to distinguish numerical agreement from an unused accelerator.

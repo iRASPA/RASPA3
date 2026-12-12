@@ -148,23 +148,11 @@ __device__ double pairEnergy(unsigned a, unsigned b, bool intra, const double* x
   return energy;
 }
 
-__global__ void incident(const unsigned* ids, const double* xyz, Entry* cache, Params params, int n0, int n1,
-                         int removed, int added, double* partial)
+__device__ void reduceBlock(double e, double magnitude, double* partial)
 {
   __shared__ double tmp[threads], absTerms[threads];
-  const int idx = blockIdx.x * threads + threadIdx.x;
-  const bool old = idx < n0;
-  const int i = old ? idx : idx - n0, count = old ? n0 : n1, moved = old ? removed : added;
-  const unsigned* state = ids + (old ? 0 : n0);
-  double e = 0.0;
-  if (i < count && moved >= 0)
-  {
-    const int a = i < moved ? i : moved, b = i < moved ? moved : i;
-    e = pairEnergy(state[a], state[b], i == moved, xyz, cache, params);
-    if (old) e = -e;
-  }
   tmp[threadIdx.x] = e;
-  absTerms[threadIdx.x] = fabs(e);
+  absTerms[threadIdx.x] = magnitude;
   __syncthreads();
   for (int stride = threads / 2; stride; stride /= 2)
   {
@@ -180,6 +168,38 @@ __global__ void incident(const unsigned* ids, const double* xyz, Entry* cache, P
     partial[blockIdx.x] = tmp[0];
     partial[gridDim.x + blockIdx.x] = absTerms[0];
   }
+}
+__global__ void incident(const unsigned* ids, const double* xyz, Entry* cache, Params params, int n0, int n1,
+                         int removed, int added, double* partial)
+{
+  const int idx = blockIdx.x * threads + threadIdx.x;
+  const bool old = idx < n0;
+  const int i = old ? idx : idx - n0, count = old ? n0 : n1, moved = old ? removed : added;
+  const unsigned* state = ids + (old ? 0 : n0);
+  double e = 0.0;
+  if (i < count && moved >= 0)
+  {
+    const int a = i < moved ? i : moved, b = i < moved ? moved : i;
+    e = pairEnergy(state[a], state[b], i == moved, xyz, cache, params);
+    if (old) e = -e;
+  }
+  reduceBlock(e, fabs(e), partial);
+}
+
+// Cold state or changed cell. Each ordered i <= j pair contributes exactly once,
+// with the MBX intramolecular exclusion masks used for the diagonal.
+__global__ void fullReal(const unsigned* ids, const double* xyz, Params params, int n, double* partial)
+{
+  double sum = 0.0, magnitude = 0.0;
+  for (int index = blockIdx.x * threads + threadIdx.x; index < n * n; index += gridDim.x * threads)
+  {
+    const int i = index / n, j = index % n;
+    if (j < i) continue;
+    const double e = moleculeEnergy(xyz + 9 * ids[i], xyz + 9 * ids[j], i == j, params);
+    sum += e;
+    magnitude += fabs(e);
+  }
+  reduceBlock(sum, magnitude, partial);
 }
 __global__ void reduce(const double* p, int n, double* result)
 {
@@ -215,10 +235,9 @@ bool uploadCoordinates(Buffers& b, const unsigned* ids, const double* xyz, int c
 }
 }  // namespace
 
-extern "C" int raspa_gpu_local_dispersion_delta(int n0, const unsigned* id0, const double* x0, int removed, int n1,
-                                                const unsigned* id1, const double* x1, int added, const double* box,
-                                                const double* inverse, const double* params, unsigned long long epoch,
-                                                double* answer)
+static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0, int removed, int n1,
+                         const unsigned* id1, const double* x1, int added, const double* box, const double* inverse,
+                         const double* params, unsigned long long epoch, double* answer)
 {
   if (n0 < 0 || n1 < 0 || n0 >= int(geometryLimit) || n1 >= int(geometryLimit) || removed >= n0 || added >= n1 ||
       removed < -1 || added < -1 || epoch == 0)
@@ -249,8 +268,11 @@ extern "C" int raspa_gpu_local_dispersion_delta(int n0, const unsigned* id0, con
   std::copy_n(box, 9, m.box);
   std::copy_n(inverse, 9, m.inverse);
   std::copy_n(params, 53, m.p);
-  const int blocks = (n + threads - 1) / threads;
-  incident<<<blocks, threads>>>(b.ids, b.xyz, b.pairs, m, n0, n1, removed, added, b.partial);
+  const int blocks = full ? std::min((n * n + threads - 1) / threads, 256) : (n + threads - 1) / threads;
+  if (full)
+    fullReal<<<blocks, threads>>>(b.ids, b.xyz, m, n, b.partial);
+  else
+    incident<<<blocks, threads>>>(b.ids, b.xyz, b.pairs, m, n0, n1, removed, added, b.partial);
   if (cudaGetLastError() != cudaSuccess) return -1;
   reduce<<<1, 1>>>(b.partial, blocks, b.result);
   if (cudaGetLastError() != cudaSuccess ||
@@ -262,4 +284,19 @@ extern "C" int raspa_gpu_local_dispersion_delta(int n0, const unsigned* id0, con
     return -2;
   }
   return 1;
+}
+
+extern "C" int raspa_gpu_local_dispersion_base(int n, const unsigned* ids, const double* xyz, const double* box,
+                                               const double* inverse, const double* params, unsigned long long epoch,
+                                               double* answer)
+{
+  return evaluateReal(true, 0, nullptr, nullptr, -1, n, ids, xyz, -1, box, inverse, params, epoch, answer);
+}
+
+extern "C" int raspa_gpu_local_dispersion_delta(int n0, const unsigned* id0, const double* x0, int removed,
+                                                int n1, const unsigned* id1, const double* x1, int added,
+                                                const double* box, const double* inverse, const double* params,
+                                                unsigned long long epoch, double* answer)
+{
+  return evaluateReal(false, n0, id0, x0, removed, n1, id1, x1, added, box, inverse, params, epoch, answer);
 }

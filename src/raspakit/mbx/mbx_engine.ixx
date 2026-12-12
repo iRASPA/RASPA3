@@ -40,12 +40,12 @@ export struct MBXEngine
   };
   using Terms = std::array<double, NumberOfTerms>;
 
-  /// The energy RASPA takes from MBX. The one-body (deformation) energy of the rigid molecules, the Buckingham
-  /// and Lennard-Jones terms of MBX and the electrostatics of the bare host are not part of it.
-  [[nodiscard]] static double retainedEnergy(const Terms& terms) noexcept
+  /// The MBX energy sampled by RASPA. Flexible water includes intramolecular one-body deformation.
+  [[nodiscard]] static double retainedEnergy(const Terms& terms, bool includeOneBody = false) noexcept
   {
-    return terms[TwoBody] + terms[ThreeBody] + terms[FourBody] + terms[Dispersion] + terms[PermanentElectrostatics] +
-           terms[InducedElectrostatics];
+    const double intermolecular = terms[TwoBody] + terms[ThreeBody] + terms[FourBody] + terms[Dispersion] +
+                                  terms[PermanentElectrostatics] + terms[InducedElectrostatics];
+    return includeOneBody ? intermolecular + terms[OneBody] : intermolecular;
   }
 
   /// Molecules of one kind that follow each other in the coordinates.
@@ -100,6 +100,9 @@ export struct MBXEngine
     /// Evaluate the particle-mesh Ewald of the electrostatics of the molecules on the GPU. This needs an MBX with
     /// the CUDA extension of mbx/gpu-pme (BUILD_MBX_GPU_PME); an evaluation with gradients stays on the CPU.
     bool gpuPME{false};
+    bool flexibleWater{};
+    bool gpuFlexibleWaterElectrostatics{};  ///< Require a full CUDA scalar solve using current MBX water sites and
+                                            ///< charges.
     std::optional<bool> localWaterClusters;
     bool gpuWaterTwoBody{};
     bool gpuWaterTwoBodyRebuilds{};
@@ -125,6 +128,7 @@ export struct MBXEngine
     bool gpuInductionGraph{};
     int gpuInductionPollInterval{};
     bool gpuWaterTrimers{};
+    bool allowNativeWaterClusters{};  ///< Pressure probes may use native polynomials for a nonstandard MBX model.
     bool gpuCO2ESP{};
     bool gpuCO2PairTensorReuse{};
     bool gpuCO2PermanentPairReuse{};
@@ -141,7 +145,7 @@ export struct MBXEngine
     std::optional<bool> gpuCO2SplineReuse;
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
-    using LocalEnergyModes = std::array<bool, 38>;
+    using LocalEnergyModes = std::array<bool, 41>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {
       return std::array{localWater,
@@ -181,7 +185,10 @@ export struct MBXEngine
                         gpuFusedDimerRows,
                         localMonomerEnergy,
                         gpuWaterPairTensorReuse,
-                        gpuInductionBatchedChecks};
+                        gpuInductionBatchedChecks,
+                        gpuFlexibleWaterElectrostatics,
+                        flexibleWater,
+                        allowNativeWaterClusters};
     }
   };
 
@@ -257,12 +264,25 @@ export struct MBXEngine
   /// virial is left as it is (a trajectory has no use for it, and it costs more of this model).
   Terms energyAndGradients(const std::string& settings, const Host& host, double bareHostEnergy,
                            const Configuration& configuration, std::span<double> gradients,
-                           std::array<double, 9>& virial, bool withoutMutualInduction = false,
-                           bool withVirial = true);
+                           std::array<double, 9>& virial, bool withoutMutualInduction = false, bool withVirial = true,
+                           bool includeOneBody = false);
+
+  /// Native MBX total (including 1B) and its Cartesian derivatives in kcal/mol and kcal/(mol Angstrom).
+  /// For minimization of the molecular system without an external host or an MC surrogate.
+  double fullEnergyAndGradients(const std::string& settings, const Host& host, const Configuration& configuration,
+                                std::span<double> gradients, bool isolatedCluster,
+                                std::atomic_size_t* gpuWaterTrimerCalls = nullptr);
 
   /// The permanent electrostatic energy of the host charges without any molecule.
   [[nodiscard]] double bareHostEnergy(const std::string& settings, const Host& host);
 
+  struct PressureStencil
+  {
+    std::array<std::array<double, 2>, 2> densities{};  ///< [positive/negative strain][electrostatics/dispersion]
+    std::string_view fallback{};
+  };
+  [[nodiscard]] static PressureStencil pressureStencil(const std::string& settings, const Host& center,
+                                                       const std::array<Host, 2>& endpoints);
   /// The largest of the real-space, two-, three- and four-body cut-offs of 'settings', in Angstrom: the periodic
   /// cell has to hold a sphere of twice this radius.
   [[nodiscard]] double largestCutOff(const std::string& settings);

@@ -7,6 +7,11 @@ Set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` in the same `Systems[]`
 | System option | Default | Effect |
 |---|---|---|
 | `UseMBX` | `false` | Evaluate guest interactions with MBX. |
+| `MBXFlexibleWater` | `false` | Sample flexible bulk MB-pol water with internal atomic displacements and include the monomer deformation energy. |
+| `MBXGPUFlexibleWaterElectrostatics` | `false` | Compute geometry-dependent permanent fields and mutual induction on CUDA. Requires the full water electrostatics backend. |
+| `MBXGPUInductionMolecularPCG` | `false` | Solve the mutual-induction equations using molecular block-Jacobi preconditioning on CUDA. For flexible water, rebuild each molecule's preconditioner from its current four electrostatic sites. |
+| `MBXMinimizationGPUWaterTrimer` | `false` | In fixed-cell minimization of three isolated MB-pol waters, evaluate the three-body polynomial energy and its Cartesian gradient on CUDA. The remaining terms use native MBX. Set this option again to use CUDA when resuming a minimization. |
+| `MBXGPUFlexibleWaterPressureVirial` | `false` | Evaluate isotropic pressure from two GPU energy evaluations at fixed PME dimensions. An explicit electrostatic or dispersion grid, or a strain that crosses a mesh or cutoff boundary, selects the native analytic molecular virial of the same Hamiltonian in the unstrained cell. Even with CPU trial energies, set `MBX_GPU_ELECTROSTATICS=1` and use matching MBX and CUDA libraries with water electrostatics, dimer, trimer and dispersion support. Native MBX provides analytic forces and the pressure tensor. |
 | `MBXMutualInduction` | `true` | Solve for mutually induced dipoles. Disabling this option selects a direct-polarization model. |
 | `MBXDelayedAcceptance` | `true` | Screen eligible molecular moves with the classical force field and apply the MBX correction to proposals that pass. |
 | `MBXVolumeDelayedAcceptance` | `false` | Isotropic volume moves use a direct MBX acceptance test by default. Enable both delayed-acceptance flags to screen them with the classical force field. |
@@ -18,6 +23,8 @@ Set `"UseMBX": true` and `"MBXSettingsFile": "mbx.json"` in the same `Systems[]`
 Build the standalone [CUDA companion](../src/raspakit/mbx/gpu-pme/README.md) with ESP support. The option is available in Monte Carlo for a single rigid MBX `co2` or `co2cm590` component. It uses the same Coulomb split for guest electrostatics, the framework field and mutual induction. Enable `UseMBX`, `MBXUseGPUPME`, `MBXCacheFrameworkField`, `MBXMutualInduction` and the solver for the selected model (molecular PCG for standard `co2`, native CG for `co2cm590`), and set `MBX_GPU_ELECTROSTATICS=1` and `MBX_GPU_FRAMEWORK_FIELD=1`. Change the operator when starting from coordinates. Read v16 binary checkpoints with the branch that wrote them because the laboratory and upstream v16 layouts differ. ESP forces and virials are unavailable. [ESP method](https://doi.org/10.1038/s41467-026-73232-8)
 
 A binary continuation retains the sampled potential, PME parameters and dipole solver. Specify the intended device on continuation. Archived molecular PCG and supported GPU cache paths can inherit their saved GPU setting. To change the dipole solver, start from saved coordinates. [Restart and cache settings](mbx-cbmc-block.md#input-options)
+
+The flexible-water GPU path supports pure MB-pol water up to 512 molecules, an orthorhombic cell and order-6 PME. Set `MBX_GPU_ELECTROSTATICS=1`. Changing O–H lengths or the H–O–H angle changes the charge sites and the molecular preconditioner. The full intermolecular polarization field is updated at every solve. PCG tests the squared residual against `dipole_tolerance`. [Flexible W512 inputs and solver settings](../examples/raspa3_mbx/10_flexible_water512/README.md)
 
 ## Additional CUDA options
 
@@ -33,6 +40,8 @@ The following `Systems[]` options default to `false`.
 | `MBXGPUPackedTermResults` | Combine short-range dimer and dispersion transfers. Water also transfers changed trimer energies. Rigid CO₂ requires local monomer energy, inactive three-body and disabled four-body terms. |
 
 `MBXGPUInductionGraph` can capture native CG iterations for `co2cm590` with the default polling interval of zero. Checkpoint version 19 records the four electrostatic reuse options. Experimental v18 archives require a coordinate restart.
+
+The flexible NPT example defaults to direct volume acceptance. Its molecular PCG setting uses an MBX squared residual tolerance of `1e-22`.
 
 ## PME parameters
 
@@ -60,7 +69,7 @@ When overriding mesh density, leave the corresponding `grid_fftdim_elec` or `gri
 
 | Variable | Default | Effect |
 |---|---|---|
-| `MBX_GPU_ELECTROSTATICS` | `0` | With GPU PME, request full guest electrostatics, including mutual induction when enabled, for supported rigid water and CO₂ systems. |
+| `MBX_GPU_ELECTROSTATICS` | `0` | With GPU PME, request full guest electrostatics, including mutual induction when enabled, for supported water and CO₂ systems. Flexible water requires `MBXGPUFlexibleWaterElectrostatics`. |
 | `MBX_GPU_FRAMEWORK_FIELD` | `0` | With full guest electrostatics and `MBXCacheFrameworkField`, evaluate the rigid framework potential and field at CO₂ sites on the device. |
 | `MBX_GPU_FULL_SETUP_REUSE` | `1` | Reuse compatible PME setup and molecular parameters on the full CUDA path. Coordinates update at each evaluation. |
 | `MBX_DISPERSION_ENERGY_ONLY` | `1` | Use the energy-only reciprocal dispersion routine for scalar evaluations in a prepared MBX build. Gradients and virials use the native routine. |

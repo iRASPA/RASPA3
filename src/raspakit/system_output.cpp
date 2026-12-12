@@ -898,20 +898,26 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
     {
       case Units::System::RASPA:
       {
-        double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
-        double3x3 pressureTensorError =
-            1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
-        std::print(stream, "Average pressure tensor: \n");
-        std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
-        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ax,
-                   pressureTensor.bx, pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx,
-                   pressureTensorError.cx);
-        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ay,
-                   pressureTensor.by, pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by,
-                   pressureTensorError.cy);
-        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.az,
-                   pressureTensor.bz, pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz,
-                   pressureTensorError.cz);
+        if (!mbxGPUFlexibleWaterPressureVirial)
+        {
+          double3x3 pressureTensor =
+              1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
+          double3x3 pressureTensorError =
+              1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
+          std::print(stream, "Average pressure tensor: \n");
+          std::print(stream,
+                     "-------------------------------------------------------------------------------------------------"
+                     "-----------------------\n");
+          std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ax,
+                     pressureTensor.bx, pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx,
+                     pressureTensorError.cx);
+          std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ay,
+                     pressureTensor.by, pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by,
+                     pressureTensorError.cy);
+          std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.az,
+                     pressureTensor.bz, pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz,
+                     pressureTensorError.cz);
+        }
         std::print(stream, "Ideal-gas pressure:  {: .6e} +/ {:.6e} [bar]\n",
                    1e-5 * Units::PressureConversionFactor * average_pressure.first.idealGasPressure,
                    1e-5 * Units::PressureConversionFactor * average_pressure.second.idealGasPressure);
@@ -925,19 +931,24 @@ std::string System::writeProductionStatusReportMC(const std::string& statusLine,
       break;
       case Units::System::ReducedUnits:
       {
-        double3x3 pressureTensor = average_pressure.first.totalPressureTensor;
-        double3x3 pressureTensorError = average_pressure.second.totalPressureTensor;
-        std::print(stream, "Average pressure tensor: \n");
-        std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
-        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ax,
-                   pressureTensor.bx, pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx,
-                   pressureTensorError.cx, Units::unitOfPressureString);
-        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ay,
-                   pressureTensor.by, pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by,
-                   pressureTensorError.cy, Units::unitOfPressureString);
-        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.az,
-                   pressureTensor.bz, pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz,
-                   pressureTensorError.cz, Units::unitOfPressureString);
+        if (!mbxGPUFlexibleWaterPressureVirial)
+        {
+          double3x3 pressureTensor = average_pressure.first.totalPressureTensor;
+          double3x3 pressureTensorError = average_pressure.second.totalPressureTensor;
+          std::print(stream, "Average pressure tensor: \n");
+          std::print(stream,
+                     "-------------------------------------------------------------------------------------------------"
+                     "-----------------------\n");
+          std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ax,
+                     pressureTensor.bx, pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx,
+                     pressureTensorError.cx, Units::unitOfPressureString);
+          std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ay,
+                     pressureTensor.by, pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by,
+                     pressureTensorError.cy, Units::unitOfPressureString);
+          std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.az,
+                     pressureTensor.bz, pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz,
+                     pressureTensorError.cz, Units::unitOfPressureString);
+        }
         std::print(stream, "Ideal-gas pressure:  {: .6e} +/ {:.6e} [{}]\n", average_pressure.first.idealGasPressure,
                    average_pressure.second.idealGasPressure, Units::unitOfPressureString);
         std::print(stream, "Excess pressure:     {: .6e} +/ {:.6e} [{}]\n", average_pressure.first.excessPressure,
@@ -1221,17 +1232,23 @@ std::string System::writeProductionStatusReportMD(std::size_t currentCycle, std:
 
   std::pair<PressureData, PressureData> average_pressure = averagePressure.average();
 
-  double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
-  double3x3 pressureTensorError = 1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
+  if (!mbxGPUFlexibleWaterPressureVirial)
+  {
+    double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
+    double3x3 pressureTensorError =
+        1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
 
-  std::print(stream, "Average pressure tensor: \n");
-  std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
-  std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ax, pressureTensor.bx,
-             pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx, pressureTensorError.cx);
-  std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ay, pressureTensor.by,
-             pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by, pressureTensorError.cy);
-  std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.az, pressureTensor.bz,
-             pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz, pressureTensorError.cz);
+    std::print(stream, "Average pressure tensor: \n");
+    std::print(stream,
+               "-------------------------------------------------------------------------------------------------------"
+               "-----------------\n");
+    std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ax, pressureTensor.bx,
+               pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx, pressureTensorError.cx);
+    std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ay, pressureTensor.by,
+               pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by, pressureTensorError.cy);
+    std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.az, pressureTensor.bz,
+               pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz, pressureTensorError.cz);
+  }
 
   std::print(stream, "Ideal-gas pressure:  {: .6e} +/ {:.6e} [bar]\n",
              1e-5 * Units::PressureConversionFactor * average_pressure.first.idealGasPressure,
@@ -1406,6 +1423,9 @@ nlohmann::json System::jsonSystemStatus() const
     if (mbxCBMCBlockLength) system["MBXCBMCBlockLength"] = *mbxCBMCBlockLength;
     system["MBXDelayedAcceptance"] = mbxDelayedAcceptance;
     system["MBXVolumeDelayedAcceptance"] = mbxDelayedAcceptance && mbxVolumeDelayedAcceptance.value_or(false);
+    system["MBXFlexibleWater"] = mbxFlexibleWater;
+    if (mbxFlexibleWater) system["MBXGPUFlexibleWaterPressureVirial"] = mbxGPUFlexibleWaterPressureVirial;
+    if (mbxFlexibleWater) system["MBXGPUFlexibleWaterElectrostatics"] = mbxGPUFlexibleWaterElectrostatics;
     system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
   }
 

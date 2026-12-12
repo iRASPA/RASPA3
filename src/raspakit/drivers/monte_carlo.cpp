@@ -1138,19 +1138,18 @@ void MonteCarlo::sampleProductionProperties(std::size_t sampleIndex)
   {
     // the virial of this configuration before it is sampled: sampleProperties adds the current excess pressure to
     // the pressure averages, and computed after it the first cycle sampled no virial and the others an earlier one
-    std::optional<std::pair<EnergyStatus, double3x3>> freshPressure{};
+    bool freshPressure = false;
     std::chrono::steady_clock::duration freshPressureTime{};
     if (sampleIndex % 10uz == 0uz || sampleIndex % printEvery == 0uz)
     {
       const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
       Raspa27Scope p27_pressure("energy_pressure_sampling");
-      freshPressure = system.computeMolecularPressure();
-      system.currentEnergyStatus = freshPressure->first;
-      system.currentExcessPressureTensor = freshPressure->second / system.simulationBox.volume;
+      system.updateMolecularPressureForMC();
+      freshPressure = true;
       freshPressureTime = std::chrono::steady_clock::now() - start;
     }
     // (the pressure is sampled in the cycles its tensor was computed for)
-    system.sampleProperties(system_id, estimation.currentBin, sampleIndex, false, freshPressure.has_value());
+    system.sampleProperties(system_id, estimation.currentBin, sampleIndex, false, freshPressure);
     if (system.forceBasedRDFSampleDue(sampleIndex))
     {
       system.sampleForceBasedRDFWithFullGradients(sampleIndex, estimation.currentBin);
@@ -1158,15 +1157,13 @@ void MonteCarlo::sampleProductionProperties(std::size_t sampleIndex)
 
     if (sampleIndex % 10uz == 0uz || sampleIndex % printEvery == 0uz)
     {
-      const std::pair<EnergyStatus, double3x3> molecularPressure = *freshPressure;
-
       system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
-      system.averageEnergies.addSample(estimation.currentBin, molecularPressure.first, system.weight());
+      system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
 
       if (std::getenv("RASPA_PRESSURE_FD") != nullptr && sampleIndex % printEvery == 0uz)
       {
-        double vol = system.simulationBox.volume;
-        double analyticExcess = molecularPressure.second.trace() / (3.0 * vol);
+        double analyticExcess =
+            system.currentMBXIsotropicExcessPressure.value_or(system.currentExcessPressureTensor.trace() / 3.0);
         double deltaFD = 1e-5;
         SimulationBox boxP = system.simulationBox.scaled(std::cbrt(1.0 + deltaFD));
         SimulationBox boxM = system.simulationBox.scaled(std::cbrt(1.0 - deltaFD));
@@ -1441,9 +1438,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
 
       system.forceField.initializeAutomaticCutOff(system.simulationBox);
 
-      std::pair<EnergyStatus, double3x3> molecularPressure = system.computeMolecularPressure();
-      system.currentEnergyStatus = molecularPressure.first;
-      system.currentExcessPressureTensor = molecularPressure.second / system.simulationBox.volume;
+      system.updateMolecularPressureForMC();
 
       system.loadings =
           LoadingData(system.components.size(), system.numberOfIntegerMoleculesPerComponent, system.simulationBox);
@@ -1548,7 +1543,8 @@ void MonteCarlo::output()
 
     if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
-      std::print(stream, "{}", system.averagePressure.writeAveragesStatistics());
+      std::print(stream, "{}",
+                 system.averagePressure.writeAveragesStatistics(!system.mbxGPUFlexibleWaterPressureVirial));
     }
 
     std::print(
@@ -1627,6 +1623,8 @@ void MonteCarlo::output()
     {
       auto& output = outputJsons[system_id]["output"];
       output["pressureEstimator"] = system.mbxPressureEstimator();
+      if (system.mbxGPUFlexibleWaterPressureVirial && !system.lastFlexiblePressureBackend.empty())
+        output["lastPressureSampleBackend"] = system.lastFlexiblePressureBackend;
       std::array<double, 7> terms{};
       // Report the terms of a new MBX calculation, not the stored terms.
       withoutMBXStateReuse(system, [&] { return system.mbxEnergy(0, {}, {}, &terms); });
@@ -1660,7 +1658,8 @@ void MonteCarlo::output()
 
     outputJsons[system_id]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
-    outputJsons[system_id]["properties"]["averagePressure"] = system.averagePressure.jsonAveragesStatistics();
+    outputJsons[system_id]["properties"]["averagePressure"] =
+        system.averagePressure.jsonAveragesStatistics(!system.mbxGPUFlexibleWaterPressureVirial);
     outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));

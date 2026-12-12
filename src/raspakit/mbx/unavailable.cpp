@@ -59,12 +59,23 @@ MBXEngine::Terms MBXEngine::energy(const std::string&, const Host&, double, cons
 }
 
 MBXEngine::Terms MBXEngine::energyAndGradients(const std::string&, const Host&, double, const Configuration&,
-                                               std::span<double>, std::array<double, 9>&, bool, bool)
+                                               std::span<double>, std::array<double, 9>&, bool, bool, bool)
+{
+  throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
+}
+
+double MBXEngine::fullEnergyAndGradients(const std::string&, const Host&, const Configuration&, std::span<double>, bool,
+                                         std::atomic_size_t*)
 {
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }
 
 double MBXEngine::bareHostEnergy(const std::string&, const Host&)
+{
+  throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
+}
+
+MBXEngine::PressureStencil MBXEngine::pressureStencil(const std::string&, const Host&, const std::array<Host, 2>&)
 {
   throw std::runtime_error("UseMBX requires RASPA built with -DBUILD_MBX=ON");
 }

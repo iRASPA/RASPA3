@@ -141,9 +141,10 @@ export struct System
          bool computeZeroLoadingHeatOfAdsorption = false, std::optional<bool> mbxCacheFrameworkField = {},
          std::optional<bool> mbxReuseStateEnergy = {}, std::optional<std::size_t> mbxCBMCBlockLength = {},
          std::optional<bool> mbxReuseFrameworkSiteFields = {}, std::optional<bool> mbxBlockDuringEquilibration = {},
-         bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {});
+         bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {}, bool flexibleWater = false,
+         bool gpuFlexibleWaterElectrostatics = false, bool forMBXMinimization = false);
 
-  std::uint64_t versionNumber{19};
+  std::uint64_t versionNumber{24};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -162,6 +163,7 @@ export struct System
     bool localWaterClusters{};
     bool gpuWaterTwoBody{};
     bool gpuWaterTwoBodyRebuilds{};
+    bool hasArchivedWaterDimerOptions{};  ///< Direct water 2B switches are present from System archive v23.
     bool waterTrimerCache{};
     bool localCO2Clusters{};
     bool acceptedDimerCache{};
@@ -207,6 +209,16 @@ export struct System
   };
   MBXMCAcceleration mbxMCAcceleration{};
   bool mbxUseGPUPME{false};
+  bool mbxGPUFlexibleWaterElectrostatics{false};  ///< Use the full water CUDA kernel for scalar energies only.
+  bool mbxGPUFlexibleWaterPressureVirial{false};
+  std::string_view lastFlexiblePressureBackend{};  ///< Diagnostic for the last sample in the current process.
+  std::optional<double>
+      currentMBXIsotropicExcessPressure;  ///< Last sampled isotropic excess pressure when the scalar estimator is used.
+  bool mbxFlexibleWater{false};        ///< Sample the MB-pol one-body deformation energy of unconstrained bulk water.
+  bool mbxMinimizationCluster{false};  ///< Use the isolated native MBX Hamiltonian during fixed-cell minimization.
+  // Trial and Hessian-displacement copies share the count of successful CUDA evaluations for this system.
+  std::shared_ptr<std::atomic_size_t> mbxMinimizationGPUWaterTrimerCalls{};
+  bool mbxMinimizationBoundarySpecified{false};  ///< Input alone; an omitted key inherits the boundary on restart.
   bool mbxLegacyExecutionModes{false};  // Read a pre-v4 System without a stored device or dipole solver.
   // The MBX PME settings of the input. The binary archive does not store them, because mbxSettings contains
   // their values.
@@ -266,7 +278,11 @@ export struct System
   /// Throws when a requested value differs from the value in mbxSettings. A binary restart uses this check.
   void requireMBXSettingOverrides(const MBXSettingOverrides& requested) const;
   void validateMBX() const;
-  void validateMBXComponentDefinitions() const;
+  void validateMBXComponentDefinitions(bool allowFlexible = false) const;
+  void validateMBXMinimization() const;
+  /// Full native MBX energy and Cartesian gradients of a fixed-cell molecular box, in RASPA units.
+  /// Overwrites the guest atom gradients. Unlike the rigid-MC target, includes monomer deformation.
+  double mbxMinimizationEnergyGradient();
   /// The cell and the charges of the fixed framework, as MBX takes them.
   MBXEngine::Host mbxHost() const;
   /// The molecules of 'atoms' (those of the system, in its order) as MBX takes them. With 'replacedMolecule' that
@@ -2298,7 +2314,16 @@ export struct System
   // j) for the rate that moves coordinate i along the arm j: its antisymmetric part holds the torques on the
   // molecules, which the upper-triangular cell modes of the barostat have to see.
   [[nodiscard]] std::pair<EnergyStatus, double3x3> computeMolecularPressure(bool symmetrize = true);
+  /// Refresh the MC pressure sample, with a scalar virial when selected. Full tensor callers keep
+  /// computeMolecularPressure().
+  void updateMolecularPressureForMC(double logVolumeStep = 1.e-5);
 
+ private:
+  [[nodiscard]] std::optional<double> flexibleWaterIsotropicMBXVirial(double logVolumeStep,
+                                                                      std::string_view& backend) const;
+  std::pair<EnergyStatus, double3x3> computeMolecularPressureImpl(bool symmetrize, bool separateMBXVirial);
+
+ public:
   /// True when the force-based RDF is enabled and should sample on this cycle.
   [[nodiscard]] bool forceBasedRDFSampleDue(std::size_t currentCycle) const;
 
@@ -2376,6 +2401,7 @@ export struct System
 
   friend Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System& s);
   friend Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s);
+  static Archive<std::ifstream>& readArchive(Archive<std::ifstream>& archive, System& s, bool forMinimization);
 
   nlohmann::json moleculeCoordinatesJSON() const;
   void writeProductionFrame(std::size_t systemId, std::size_t completedCycle) const;

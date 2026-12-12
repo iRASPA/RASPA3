@@ -11,7 +11,7 @@ import stringutils;
 import units;
 import json;
 
-std::string PropertyPressure::writeAveragesStatistics() const
+std::string PropertyPressure::writeAveragesStatistics(bool tensor) const
 {
   std::ostringstream stream;
 
@@ -26,19 +26,25 @@ std::string PropertyPressure::writeAveragesStatistics() const
   {
     case Units::System::RASPA:
     {
-      double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
-      double3x3 pressureTensorError = 1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
-      std::print(stream, "Average pressure tensor: \n");
-      std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
-      std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ax,
-                 pressureTensor.bx, pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx,
-                 pressureTensorError.cx);
-      std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ay,
-                 pressureTensor.by, pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by,
-                 pressureTensorError.cy);
-      std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n\n", pressureTensor.az,
-                 pressureTensor.bz, pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz,
-                 pressureTensorError.cz);
+      if (tensor)
+      {
+        double3x3 pressureTensor = 1e-5 * Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
+        double3x3 pressureTensorError =
+            1e-5 * Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
+        std::print(stream, "Average pressure tensor: \n");
+        std::print(stream,
+                   "---------------------------------------------------------------------------------------------------"
+                   "---------------------\n");
+        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ax,
+                   pressureTensor.bx, pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx,
+                   pressureTensorError.cx);
+        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n", pressureTensor.ay,
+                   pressureTensor.by, pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by,
+                   pressureTensorError.cy);
+        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [bar]\n\n", pressureTensor.az,
+                   pressureTensor.bz, pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz,
+                   pressureTensorError.cz);
+      }
 
       for (std::size_t i = 0; i < numberOfBlocks; ++i)
       {
@@ -79,19 +85,24 @@ std::string PropertyPressure::writeAveragesStatistics() const
     break;
     case Units::System::ReducedUnits:
     {
-      double3x3 pressureTensor = Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
-      double3x3 pressureTensorError = Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
-      std::print(stream, "Average pressure tensor: \n");
-      std::print(stream, "------------------------------------------------------------------------------------------------------------------------\n");
-      std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ax,
-                 pressureTensor.bx, pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx,
-                 pressureTensorError.cx, Units::unitOfPressureString);
-      std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ay,
-                 pressureTensor.by, pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by,
-                 pressureTensorError.cy, Units::unitOfPressureString);
-      std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n\n", pressureTensor.az,
-                 pressureTensor.bz, pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz,
-                 pressureTensorError.cz, Units::unitOfPressureString);
+      if (tensor)
+      {
+        double3x3 pressureTensor = Units::PressureConversionFactor * average_pressure.first.totalPressureTensor;
+        double3x3 pressureTensorError = Units::PressureConversionFactor * average_pressure.second.totalPressureTensor;
+        std::print(stream, "Average pressure tensor: \n");
+        std::print(stream,
+                   "---------------------------------------------------------------------------------------------------"
+                   "---------------------\n");
+        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ax,
+                   pressureTensor.bx, pressureTensor.cx, pressureTensorError.ax, pressureTensorError.bx,
+                   pressureTensorError.cx, Units::unitOfPressureString);
+        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n", pressureTensor.ay,
+                   pressureTensor.by, pressureTensor.cy, pressureTensorError.ay, pressureTensorError.by,
+                   pressureTensorError.cy, Units::unitOfPressureString);
+        std::print(stream, "{: .4e} {: .4e} {: .4e} +/- {:.4e} {:.4e} {:.4e} [{}]\n\n", pressureTensor.az,
+                   pressureTensor.bz, pressureTensor.cz, pressureTensorError.az, pressureTensorError.bz,
+                   pressureTensorError.cz, Units::unitOfPressureString);
+      }
 
       for (std::size_t i = 0; i < numberOfBlocks; ++i)
       {
@@ -129,15 +140,24 @@ std::string PropertyPressure::writeAveragesStatistics() const
   return stream.str();
 }
 
-nlohmann::json PropertyPressure::jsonAveragesStatistics() const
+nlohmann::json PropertyPressure::jsonAveragesStatistics(bool tensor) const
 {
   nlohmann::json status;
   double conv = Units::PressureConversionFactor;
 
   std::pair<PressureData, PressureData> average_pressure = average();
 
-  status["averagePressureTensor"]["mean"] = conv * average_pressure.first.totalPressureTensor;
-  status["averagePressureTensor"]["confidence"] = conv * average_pressure.second.totalPressureTensor;
+  if (tensor)
+  {
+    status["averagePressureTensor"]["mean"] = conv * average_pressure.first.totalPressureTensor;
+    status["averagePressureTensor"]["confidence"] = conv * average_pressure.second.totalPressureTensor;
+  }
+  else
+  {
+    status["isotropicPressure [Pa]"]["mean"] = conv * average_pressure.first.totalPressure;
+    status["isotropicPressure [Pa]"]["confidence"] = conv * average_pressure.second.totalPressure;
+    status["isotropicExcessPressure [Pa]"]["mean"] = conv * average_pressure.first.excessPressure;
+  }
 
   /* TODO
   std::vector<double> blocksIdealGasPressure(numberOfBlocks);
@@ -173,10 +193,13 @@ nlohmann::json PropertyPressure::jsonAveragesStatistics() const
 
 Archive<std::ofstream> &operator<<(Archive<std::ofstream> &archive, const PressureData &l)
 {
-  archive << l.versionNumber;
-
-  archive << l.totalPressureTensor;
-  archive << l.excessPressureTensor;
+  // Native samples keep their original archive layout. A scalar-only sample carries no shear data.
+  archive << (l.hasExcessTensor ? std::uint64_t{1} : l.versionNumber);
+  if (l.hasExcessTensor)
+  {
+    archive << l.totalPressureTensor;
+    archive << l.excessPressureTensor;
+  }
   archive << l.idealGasPressureTensor;
   archive << l.totalPressure;
   archive << l.excessPressure;
@@ -200,8 +223,16 @@ Archive<std::ifstream> &operator>>(Archive<std::ifstream> &archive, PressureData
                                          location.file_name()));
   }
 
-  archive >> l.totalPressureTensor;
-  archive >> l.excessPressureTensor;
+  l.hasExcessTensor = versionNumber < 2;
+  if (l.hasExcessTensor)
+  {
+    archive >> l.totalPressureTensor;
+    archive >> l.excessPressureTensor;
+  }
+  else
+  {
+    l.totalPressureTensor = l.excessPressureTensor = PressureData::unavailableTensor();
+  }
   archive >> l.idealGasPressureTensor;
   archive >> l.totalPressure;
   archive >> l.excessPressure;

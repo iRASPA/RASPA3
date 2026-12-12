@@ -1,0 +1,45 @@
+{
+  "PseudoAtoms": [
+    {
+      "name": "Ow",
+      "framework": false,
+      "print_to_output": true,
+      "element": "O",
+      "print_as": "O",
+      "mass": 15.9994,
+      "charge": 0
+    },
+    {
+      "name": "Hw",
+      "framework": false,
+      "print_to_output": true,
+      "element": "H",
+      "print_as": "H",
+      "mass": 1.008,
+      "charge": 0
+    }
+  ],
+  "SelfInteractions": [
+    {
+      "name": "Ow",
+      "type": "lennard-jones",
+      "parameters": [
+        0,
+        1
+      ]
+    },
+    {
+      "name": "Hw",
+      "type": "lennard-jones",
+      "parameters": [
+        0,
+        1
+      ]
+    }
+  ],
+  "MixingRule": "Lorentz-Berthelot",
+  "TruncationMethod": "truncated",
+  "CutOffVDW": 10,
+  "CutOffCoulomb": 10,
+  "TailCorrections": false
+}
