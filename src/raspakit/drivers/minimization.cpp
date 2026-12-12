@@ -10,6 +10,7 @@ import archive;
 import graceful_shutdown;
 import input_reader;
 import atom;
+import atom_dynamics;
 import system;
 import randomnumbers;
 import mc_moves;
@@ -94,6 +95,61 @@ bool useNegativeModeEscape(BakerStep& step, std::span<const double> gradient, co
   step.stepNorm = escapeLength;
   step.convergenceReason = "escaping lowest negative Hessian mode";
   return true;
+}
+
+double applyMBXDescentStep(System& system, const MinimizationDofLayout& layout, const MinimizationOptions& options,
+                           BakerStep& step, std::span<const double> gradient, double energy, bool saddleEscape)
+{
+  System trial = system;
+  const std::size_t n = gradient.size();
+  std::vector<double> displacement(n), trialGradient(n);
+  GeneralizedHessian unusedHessian;
+  DerivativeResults candidate{.gradient = trialGradient, .hessian = unusedHessian};
+  const DerivativeCapabilities capabilities{.energy = true, .gradient = true};
+  const double roundoff = 32.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::abs(energy));
+
+  auto search = [&](bool negativeMode) -> double
+  {
+    const double slope = std::inner_product(gradient.begin(), gradient.end(), step.displacement.begin(), 0.0);
+    if (!(slope < 0.0 || (negativeMode && slope == 0.0))) return 0.0;
+    for (double alpha = 1.0; alpha >= 1.0e-10; alpha *= 0.5)
+    {
+      // Always move from the same accepted coordinates, including rigid quaternions and fragment centers.
+      trial.atomData = system.atomData;
+      trial.moleculeData = system.moleculeData;
+      trial.groupData = system.groupData;
+      std::ranges::transform(step.displacement, displacement.begin(), [alpha](double d) { return alpha * d; });
+      applyGeneralizedDisplacement(trial, layout, displacement);
+      evaluateDerivatives(trial, layout, capabilities, candidate);
+      const bool downhill = candidate.energy < energy - roundoff && candidate.energy <= energy + 1.0e-4 * alpha * slope;
+      // Near a minimum the final Newton step can change the energy by less than a double's resolution.
+      // Accept that step only if it brings both gradient measures inside the specified tolerances.
+      const bool gradientConverged =
+          !step.negativeModes && std::abs(candidate.energy - energy) <= roundoff &&
+          std::ranges::all_of(trialGradient, [&](double g) { return std::abs(g) < options.maxGradientTolerance; }) &&
+          std::inner_product(trialGradient.begin(), trialGradient.end(), trialGradient.begin(), 0.0) <
+              static_cast<double>(n) * options.rmsGradientTolerance * options.rmsGradientTolerance;
+      if (downhill || gradientConverged)
+      {
+        applyGeneralizedDisplacement(system, layout, displacement);
+        step.stepNorm =
+            std::sqrt(std::inner_product(displacement.begin(), displacement.end(), displacement.begin(), 0.0));
+        return alpha;
+      }
+    }
+    return 0.0;
+  };
+
+  if (double alpha = search(saddleEscape); alpha > 0.0) return alpha;
+  const double norm = std::sqrt(std::inner_product(gradient.begin(), gradient.end(), gradient.begin(), 0.0));
+  if (norm > 0.0)
+  {
+    std::ranges::transform(gradient, step.displacement.begin(),
+                           [&](double g) { return -options.maximumStepLength * (g / norm); });
+    if (double alpha = search(false); alpha > 0.0) return alpha;
+  }
+  throw std::runtime_error(std::format(
+      "MBX minimization could not resolve a downhill step; E={:.17g}, max gradient={:.6g}", energy, step.maxGradient));
 }
 
 // Build a symmetry-aware default phonon band path (HPKOT high-symmetry points and recommended path) for the
@@ -378,8 +434,6 @@ Minimization::Minimization(const MinimizationOptions& options, std::vector<Syste
 
 void Minimization::setup()
 {
-  // (the forces of these systems are those of the classical force field)
-  System::requireWithoutMBX(systems, "Minimization");
   // on a binary restart the deserialized results (of the already-minimized systems) are kept
   if (results.size() != systems.size())
   {
@@ -425,6 +479,24 @@ void Minimization::setup()
       throw std::runtime_error(
           "Minimization: the flexible framework has FIXED bonds or FIXED/RIGID bends, which the minimization does not "
           "hold; use stiff potentials for these terms, or make the atoms a rigid group\n");
+    }
+    if (system.usesMBX())
+    {
+      system.validateMBXMinimization();
+      if (numberOfPreInitializationCycles || numberOfInitializationCycles || numberOfEquilibrationCycles)
+        throw std::invalid_argument(
+            "MBX minimization starts from the input geometry; MC preparation cycles must be zero");
+      if (options.computeElasticConstants || options.computePhononDispersion || options.computePhononDensityOfStates ||
+          !makeCellMinimizationLayout(system.cellMinimizationType, system.monoclinicAngleType).empty())
+        throw std::invalid_argument(
+            "MBX minimization supports fixed-cell coordinates and Gamma-point normal modes only");
+      if (outputToFiles && !resumedFromBinaryRestart)
+        std::print(streams[systemIndex],
+                   "{}\nMBX fixed-cell Baker minimization ({}): analytic gradients, central-difference Hessian\n"
+                   "MBX three-body energy and gradients: {}\n",
+                   system.writeOutputHeader(), system.mbxMinimizationCluster ? "Cluster" : "Periodic",
+                   system.mbxMinimizationGPUWaterTrimerCalls ? "CUDA MB-pol water trimer" : "native CPU");
+      continue;
     }
     // A variable-cell minimization keeps the cut-offs and Ewald parameters of the starting cell while the cell
     // changes (the energy surface stays one surface); on a resume they are those of the checkpoint, and deriving
@@ -492,7 +564,9 @@ void Minimization::setup()
 
   // what the Monte Carlo stages before the minimization need worked out: the ideal-gas Rosenbluth weight of the
   // flexible molecules that are inserted, deleted or probed with configurational bias and were given none
-  Preparation::prepareSystems(systems);
+  if (numberOfPreInitializationCycles || numberOfInitializationCycles || numberOfEquilibrationCycles ||
+      std::ranges::none_of(systems, [](const System& system) { return system.usesMBX(); }))
+    Preparation::prepareSystems(systems);
 }
 
 void Minimization::performCycle()
@@ -606,6 +680,7 @@ void Minimization::preInitialize()
   // and polarization differences against zero.
   for (System& system : systems)
   {
+    if (system.usesMBX()) continue;  // MBX enters directly at the supplied configuration.
     system.precomputeTotalRigidEnergy();
     system.runningEnergies = system.computeTotalEnergies();
   }
@@ -690,6 +765,7 @@ void Minimization::equilibrate()
 
   for (System& system : systems)
   {
+    if (system.usesMBX()) continue;
     system.runningEnergies = system.computeTotalEnergies();
     for (Component& component : system.components)
     {
@@ -867,8 +943,11 @@ void Minimization::runPhase()
       double acceptedScale = 1.0;
       if (!step.converged && iteration + 1 < options.maximumNumberOfSteps)
       {
-        applyGeneralizedDisplacement(system, layout, step.displacement);
-        step.stepNorm *= acceptedScale;
+        if (system.usesMBX())
+          acceptedScale =
+              applyMBXDescentStep(system, layout, options, step, gradient, derivatives.energy, negativeModeEscape);
+        else
+          applyGeneralizedDisplacement(system, layout, step.displacement);
       }
       if (minimumImageHeldAtStart && !minimumImageHolds())
       {
@@ -1077,7 +1156,7 @@ void Minimization::output()
 
   for (std::size_t systemIndex = 0; systemIndex < systems.size(); ++systemIndex)
   {
-    const System& system = systems[systemIndex];
+    System& system = systems[systemIndex];
     const MinimizationSystemResult& result = results[systemIndex];
     std::ofstream json(std::format("output/minimization.s{}.json", systemIndex), std::ios::out);
     std::print(json,
@@ -1094,6 +1173,25 @@ void Minimization::output()
       std::print(json, "\n");
     }
     std::print(json, "  ]");
+    if (system.usesMBX())
+    {
+      // Refresh real-atom gradients also when the result came from a binary checkpoint.
+      const double energy = system.mbxMinimizationEnergyGradient();
+      std::print(json,
+                 ",\n  \"mbx\": {{\"boundary\": \"{}\", \"initialEnergyKcalPerMol\": {:.17g}, "
+                 "\"energyKcalPerMol\": {:.17g}, \"gradientsKcalPerMolAngstrom\": [",
+                 system.mbxMinimizationCluster ? "Cluster" : "Periodic",
+                 Units::EnergyToKCalPerMol * result.initialEnergy, Units::EnergyToKCalPerMol * energy);
+      const auto dynamics = system.spanOfMoleculeDynamics();
+      for (std::size_t i = 0; i < dynamics.size(); ++i)
+      {
+        const double3 g = Units::EnergyToKCalPerMol * dynamics[i].gradient;
+        std::print(json, "{}[{:.17g}, {:.17g}, {:.17g}]", i == 0 ? "" : ", ", g.x, g.y, g.z);
+      }
+      std::print(json, "], \"threeBodyBackend\": \"{}\", \"gpuWaterTrimerEnergyGradientCalls\": {}}}",
+                 system.mbxMinimizationGPUWaterTrimerCalls ? "CUDA" : "CPU",
+                 system.mbxMinimizationGPUWaterTrimerCalls ? system.mbxMinimizationGPUWaterTrimerCalls->load() : 0uz);
+    }
     if (result.elasticConstants)
     {
       const ElasticConstantsResult& elastic = *result.elasticConstants;
@@ -1379,7 +1477,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, Minimization
   archive >> m.random;
   archive >> m.fractionalMoleculeSystem;
 
-  archive >> m.systems;
+  archive.readObjectVector(m.systems, [](auto& input, System& system) { System::readArchive(input, system, true); });
   archive >> m.results;
 
   std::uint64_t magicNumber;

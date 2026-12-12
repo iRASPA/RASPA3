@@ -1,4 +1,4 @@
-// Local energy-only real-space dispersion for one rigid, all-local H2O or CO2 species.
+// Local energy-only real-space dispersion for one all-local H2O or CO2 species.
 #include <chrono>
 #include <limits>
 #include <map>
@@ -8,7 +8,12 @@
 extern "C" int raspa_gpu_local_dispersion_delta(int, const unsigned*, const double*, int, int, const unsigned*,
                                                 const double*, int, const double*, const double*, const double*,
                                                 unsigned long long, double*) __attribute__((weak));
+extern "C" int raspa_gpu_local_dispersion_base(int, const unsigned*, const double*, const double*, const double*,
+                                               const double*, unsigned long long, double*) __attribute__((weak));
 #else
+inline constexpr auto raspa_gpu_local_dispersion_base =
+    static_cast<int (*)(int, const unsigned*, const double*, const double*, const double*, const double*,
+                        unsigned long long, double*)>(nullptr);
 inline constexpr auto raspa_gpu_local_dispersion_delta =
     static_cast<int (*)(int, const unsigned*, const double*, int, int, const unsigned*, const double*, int,
                         const double*, const double*, const double*, unsigned long long, double*)>(nullptr);
@@ -28,10 +33,12 @@ thread_local bool profile = false;
 struct Metrics
 {
   unsigned long long timed = 0, full = 0, updates = 0, hits = 0, checked = 0, pairs = 0, pair_hits = 0, unsupported = 0,
-                     gpu_deltas = 0, gpu_fallbacks = 0, gpu_native = 0;
+                     gpu_deltas = 0, gpu_fallbacks = 0, gpu_native = 0, gpu_bases = 0, gpu_base_fallbacks = 0;
   double real = 0, reciprocal_self = 0, max_error = 0;
   ~Metrics()
   {
+    if (gpu_bases || gpu_base_fallbacks)
+      std::fprintf(stderr, "MBX_GPU_REAL_DISPERSION_BASE gpu_bases=%llu native_bases=%llu\n", gpu_bases, gpu_base_fallbacks);
     if (timed || full || updates || hits || unsupported)
       std::fprintf(stderr,
                    "MBX_REAL_DISPERSION timed=%llu full=%llu updates=%llu hits=%llu checks=%llu pairs=%llu "
@@ -48,6 +55,22 @@ struct Params
   double cut = 0, alpha = 0;
   std::array<bool, 9> intramolecular{};
   bool inter = false, intra_koide = false, inter_koide = false;
+  std::array<double, 53> gpuFields() const
+  {
+    std::array<double, 53> fields{};
+    std::copy(c6.begin(), c6.end(), fields.begin());
+    std::copy(d6.begin(), d6.end(), fields.begin() + 9);
+    std::copy(c8.begin(), c8.end(), fields.begin() + 18);
+    std::copy(c10.begin(), c10.end(), fields.begin() + 27);
+    std::copy(q.begin(), q.end(), fields.begin() + 36);
+    std::copy(intramolecular.begin(), intramolecular.end(), fields.begin() + 39);
+    fields[48] = inter;
+    fields[49] = cut;
+    fields[50] = alpha;
+    fields[51] = intra_koide;
+    fields[52] = inter_koide;
+    return fields;
+  }
   bool operator==(const Params& b) const
   {
     return box == b.box && inverse == b.inverse && c6 == b.c6 && d6 == b.d6 && c8 == b.c8 && c10 == b.c10 && q == b.q &&
@@ -218,7 +241,7 @@ struct Cache
       const auto& parent = history.front();
       long double delta = 0;
       bool valid = true, use_cpu = true;
-      if (mode == 3 || mode == 4)
+      if (mode >= 3)
       {
         int rc = 0;
         if (raspa_gpu_local_dispersion_delta)
@@ -227,18 +250,7 @@ struct Cache
           previous.reserve(9 * parent.ids.size());
           for (const auto id : parent.ids)
             previous.insert(previous.end(), geometries[id].begin(), geometries[id].end());
-          std::array<double, 53> fields{};
-          std::copy(p.c6.begin(), p.c6.end(), fields.begin());
-          std::copy(p.d6.begin(), p.d6.end(), fields.begin() + 9);
-          std::copy(p.c8.begin(), p.c8.end(), fields.begin() + 18);
-          std::copy(p.c10.begin(), p.c10.end(), fields.begin() + 27);
-          std::copy(p.q.begin(), p.q.end(), fields.begin() + 36);
-          std::copy(p.intramolecular.begin(), p.intramolecular.end(), fields.begin() + 39);
-          fields[48] = p.inter;
-          fields[49] = p.cut;
-          fields[50] = p.alpha;
-          fields[51] = p.intra_koide;
-          fields[52] = p.inter_koide;
+          const auto fields = p.gpuFields();
           double d = 0;
           rc = raspa_gpu_local_dispersion_delta(static_cast<int>(parent.ids.size()), parent.ids.data(), previous.data(),
                                                 removed == missing ? -1 : static_cast<int>(removed),
@@ -276,7 +288,7 @@ struct Cache
       if (valid && std::isfinite(static_cast<double>(e)))
       {
         const unsigned depth = parent.depth + 1;
-        if (mode == 2 || mode == 4)
+        if (mode == 2 || mode == 4 || mode == 6)
         {
           const auto ref = native();
           const double err = std::abs(static_cast<double>(e) - ref);
@@ -291,7 +303,36 @@ struct Cache
       }
     }
     ++metrics.full;
-    const double e = native();
+    double e;
+    if (mode >= 5)
+    {
+      const auto fields = p.gpuFields();
+      const int rc = raspa_gpu_local_dispersion_base
+                         ? raspa_gpu_local_dispersion_base(static_cast<int>(ids.size()), ids.data(), xyz.data(),
+                                                           p.box.data(), p.inverse.data(), fields.data(), epoch, &e)
+                         : 0;
+      if (rc == 1)
+      {
+        ++metrics.gpu_bases;
+        if (mode == 6)
+        {
+          const double ref = native(), err = std::abs(e - ref);
+          metrics.max_error = std::max(metrics.max_error, err);
+          ++metrics.checked;
+          if (!std::isfinite(e) || !std::isfinite(ref) || err > 1e-8)
+            throw std::runtime_error("MBX full real GPU dispersion: native energy mismatch");
+        }
+      }
+      else if (rc == 0 || rc == -2)
+      {
+        ++metrics.gpu_base_fallbacks;
+        e = native();
+      }
+      else
+        throw std::runtime_error("GPU full real dispersion failed");
+    }
+    else
+      e = native();
     remember(std::move(ids), e, 0);
     return e;
   }
@@ -299,6 +340,10 @@ struct Cache
 thread_local Cache cache;
 }  // namespace mc_local_dispersion
 
+extern "C" int raspa_mbx_gpu_dispersion_base_available()
+{
+  return raspa_gpu_local_dispersion_base && raspa_gpu_local_dispersion_delta;
+}
 extern "C" int raspa_mbx_set_local_real_dispersion(int next)
 {
   const int old = mc_local_dispersion::mode;

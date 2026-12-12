@@ -38,13 +38,19 @@ void regenerateRigidAtoms(System& system, std::size_t moleculeIndex)
   }
 }
 
+double3 mappedMoleculeCenter(const System& system, const double3& centerOfMass)
+{
+  // The input box only locates a free cluster: wrapping individual molecules would split it.
+  return system.mbxMinimizationCluster ? centerOfMass : system.simulationBox.mapToBox(centerOfMass);
+}
+
 void wrapMoleculeToPrimaryCell(System& system, std::size_t moleculeIndex)
 {
   Molecule& molecule = system.moleculeData[moleculeIndex];
   const Component& component = system.components[molecule.componentId];
   std::span<Atom> atoms = system.spanOfMoleculeAtoms().subspan(molecule.atomIndex, molecule.numberOfAtoms);
   const double3 centerOfMass = component.rigid ? molecule.centerOfMassPosition : component.computeCenterOfMass(atoms);
-  const double3 centerOfMassPbc = system.simulationBox.mapToBox(centerOfMass);
+  const double3 centerOfMassPbc = mappedMoleculeCenter(system, centerOfMass);
   const double3 shift = centerOfMassPbc - centerOfMass;
   if (double3::dot(shift, shift) < 1.0e-30)
   {
@@ -315,8 +321,7 @@ void applyGeneralizedDisplacement(System& system, const MinimizationDofLayout& l
       // Wrap the molecule into the primary cell. In authoritative mode the same rigid shift must be
       // folded into the stored group centers of mass so the next regeneration does not undo it.
       const double3 com = component.computeCenterOfMass(moleculeAtoms);
-      const double3 comPbc = system.simulationBox.mapToBox(com);
-      const double3 shift = comPbc - com;
+      const double3 shift = mappedMoleculeCenter(system, com) - com;
       if (double3::dot(shift, shift) >= 1.0e-30)
       {
         for (Atom& atom : moleculeAtoms) atom.position += shift;
@@ -395,7 +400,7 @@ void applyGeneralizedDisplacement(System& system, const MinimizationDofLayout& l
         std::span<Atom> moleculeAtoms =
             system.spanOfMoleculeAtoms().subspan(molecule.atomIndex, molecule.numberOfAtoms);
         const double3 com = component.computeCenterOfMass(moleculeAtoms);
-        const double3 shift = system.simulationBox.mapToBox(com) - com;
+        const double3 shift = mappedMoleculeCenter(system, com) - com;
         if (double3::dot(shift, shift) >= 1.0e-30)
         {
           for (Atom& atom : moleculeAtoms) atom.position += shift;

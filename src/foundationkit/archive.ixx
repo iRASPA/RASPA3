@@ -230,34 +230,39 @@ class Archive
     return *this;
   }
 
+  // Some legacy records depend on their enclosing driver. Keep the ordinary vector length and bounds check.
+  template <class T, class ReadElement>
+  Archive& readObjectVector(std::vector<T>& values, ReadElement readElement)
+  {
+    std::size_t count;
+    *this >> count;
+    requireBytes(count, 1);
+    values.clear();
+    values.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+      T element;
+      readElement(*this, element);
+      values.push_back(std::move(element));
+    }
+    return *this;
+  }
+
   template <class T>
   Archive& operator>>(std::vector<T>& v)
   {
-    std::size_t len;
-    *this >> len;
-    // (an element takes at least one byte of the stream)
-    requireBytes(len, is_bulk_serializable_v<T> ? sizeof(T) : 1);
-    if constexpr (is_bulk_serializable_v<T>)
-    {
-      v.resize(len);
-      stream.read(std::bit_cast<char*>(v.data()), static_cast<std::streamsize>(len * sizeof(T)));
-      if (!stream)
-      {
-        throw std::runtime_error("malformed data");
-      }
-    }
+    if constexpr (!is_bulk_serializable_v<T>)
+      return readObjectVector(v, [](Archive& input, T& value) { input >> value; });
     else
     {
-      v.clear();
-      v.reserve(len);
-      for (std::size_t i = 0; i < len; ++i)
-      {
-        T element;
-        *this >> element;
-        v.push_back(std::move(element));
-      }
+      std::size_t len;
+      *this >> len;
+      requireBytes(len, sizeof(T));
+      v.resize(len);
+      stream.read(std::bit_cast<char*>(v.data()), static_cast<std::streamsize>(len * sizeof(T)));
+      if (!stream) throw std::runtime_error("malformed data");
+      return *this;
     }
-    return *this;
   }
 
   template <class T>

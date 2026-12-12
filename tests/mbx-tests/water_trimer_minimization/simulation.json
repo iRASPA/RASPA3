@@ -1,0 +1,33 @@
+{
+  "SimulationType": "Minimization",
+  "ForceField": ".",
+  "PrintEvery": 1,
+  "NumberOfInitializationCycles": 0,
+  "NumberOfEquilibrationCycles": 0,
+  "MaximumNumberOfMinimizationSteps": 3000,
+  "RMSGradientTolerance": 3e-05,
+  "MaxGradientTolerance": 0.0001,
+  "Systems": [
+    {
+      "Type": "Box",
+      "BoxLengths": [
+        24.0,
+        24.0,
+        24.0
+      ],
+      "UseMBX": true,
+      "MBXSettingsFile": "mbx.json",
+      "RestartFileName": "start.json",
+      "ExternalTemperature": 298.0,
+      "ChargeMethod": "None",
+      "MBXMinimizationBoundary": "Cluster"
+    }
+  ],
+  "Components": [
+    {
+      "Name": "h2o",
+      "MoleculeDefinition": ".",
+      "CreateNumberOfMolecules": 0
+    }
+  ]
+}

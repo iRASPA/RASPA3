@@ -141,8 +141,25 @@ FILES[ELEC / "fields.cpp"] = (
      ("all", "const double gz = mu1xmu2x * t3_2", "const double gz = raspaDipoleDipole * (mu1xmu2x * t3_2"),
      ("all", "mu1zmu2z * t3_9;", "mu1zmu2z * t3_9);")],
 )
+SYSTEM_CPP = Path("src/bblock/system.cpp")
+LI_WATER_EDITS = [
+    ('#include "system.h"\n', '#include "../potential/electrostatics/raspa_li_water_trimer_dispatch.h"\n', "after"),
+    ('    mbx_j_["MBX"]["threebody_cutoff"] = cutoff3b_;\n',
+     '    mbx_j_["MBX"]["gpu_li_water_trimers"] = j["MBX"].is_object() && j["MBX"].value("gpu_li_water_trimers", false);\n', "after"),
+    ('    std::vector<double> e3b_pool(num_threads, 0.0);\n',
+     '    // One collection per native OpenMP worker. Native clusters, images and exclusions remain authoritative.\n'
+     '    const bool li_gpu = !do_grads && mbx_j_.count("MBX") && mbx_j_.at("MBX").value("gpu_li_water_trimers", false);\n'
+     '    std::vector<raspa_li_water::Batch> li_batches(li_gpu ? num_threads : 0);\n', "after"),
+    ('all', '                        e3b_pool[rank] += e3b::get_3b_energy(m1, m2, m3, nt, xyz1, xyz2, xyz3);\n',
+     '                        if (!li_gpu || !li_batches[rank].collect(m1, m2, m3, xyz1, xyz2, xyz3))\n'
+     '                            e3b_pool[rank] += e3b::get_3b_energy(m1, m2, m3, nt, xyz1, xyz2, xyz3);\n'),
+    ('    return e3b_t;\n', '    if (li_gpu) e3b_t += raspa_li_water::finish(li_batches);\n'),
+]
+FILES[SYSTEM_CPP] = ("92042ade4e4f403d89e6b9c0fb9181d8636e88d85ae676749964b030141da25e", LI_WATER_EDITS)
+
 # The edits that do not need the device: applied to every working copy.
 PORTABLE = {
+    SYSTEM_CPP: LI_WATER_EDITS,
     ELEC / "helpme.h": HELPME_EDITS,
     ELEC / "electrostatics.cpp": DIPOLE_EDITS,
     ELEC / "electrostatics.h": FILES[ELEC / "electrostatics.h"][1],
@@ -206,6 +223,7 @@ def apply(source, device=True, cuda_framework=False, fetched=None):
             changes[path] = patched.encode()
     changes.update(dispersion_changes(source, fetched))
     for local, name in [
+        ("li_water_trimer_dispatch.h", "raspa_li_water_trimer_dispatch.h"),
         ("guest_pme_bridge.inc", "guest_pme_bridge.inc"),
         ("guest_pme_cuda.h", "guest_pme_cuda.h"),
         ("framework_field_cuda.h", "framework_field_cuda.h"),
@@ -213,7 +231,7 @@ def apply(source, device=True, cuda_framework=False, fetched=None):
         ("full-electrostatics/dispatch.inc", "mbx_full_dispatch.inc"),
     ]:
         path = source / ELEC / name
-        if not device or (name == "framework_field_cuda.h" and not cuda_framework):
+        if (not device and name != "raspa_li_water_trimer_dispatch.h") or (name == "framework_field_cuda.h" and not cuda_framework):
             # a copy of a preparation with the hooks of the device is not left behind
             path.unlink(missing_ok=True)
             continue

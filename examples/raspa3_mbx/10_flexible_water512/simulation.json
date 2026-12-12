@@ -1,0 +1,44 @@
+{
+  "SimulationType": "MonteCarlo",
+  "ForceField": ".",
+  "RandomSeed": 2026120709,
+  "NumberOfInitializationCycles": 0,
+  "NumberOfEquilibrationCycles": 1,
+  "NumberOfProductionCycles": 2,
+  "PrintEvery": 1,
+  "WriteRestartEvery": 1,
+  "Systems": [
+    {
+      "Type": "Box",
+      "BoxLengths": [
+        24.684553053809562,
+        24.684553053809562,
+        24.684553053809562
+      ],
+      "ExternalTemperature": 298,
+      "ChargeMethod": "None",
+      "UseMBX": true,
+      "MBXFlexibleWater": true,
+      "MBXSettingsFile": "mbx.json",
+      "MBXDelayedAcceptance": false,
+      "MBXCBMCBlockLength": 0,
+      "MBXLocalWaterClusters": false,
+      "MBXLocalMonomerEnergy": false,
+      "MBXUseGPUPME": false,
+      "RestartFileName": "start.json",
+      "PrintEnergyTerms": false,
+      "VolumeMoveProbability": 0
+    }
+  ],
+  "Components": [
+    {
+      "Name": "h2o",
+      "MoleculeDefinition": ".",
+      "CreateNumberOfMolecules": 0,
+      "TranslationProbability": 1,
+      "RotationProbability": 1,
+      "BeadDisplacementProbability": 1,
+      "ReinsertionProbability": 0
+    }
+  ]
+}

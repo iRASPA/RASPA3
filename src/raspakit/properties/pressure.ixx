@@ -36,6 +36,7 @@ export struct PressureData
 
   inline PressureData& operator+=(const PressureData& b)
   {
+    hasExcessTensor = hasExcessTensor && b.hasExcessTensor;
     totalPressureTensor += b.totalPressureTensor;
     excessPressureTensor += b.excessPressureTensor;
     idealGasPressureTensor += b.idealGasPressureTensor;
@@ -47,7 +48,14 @@ export struct PressureData
     return *this;
   }
 
-  std::uint64_t versionNumber{1};
+  std::uint64_t versionNumber{2};
+  bool hasExcessTensor{true};
+
+  static double3x3 unavailableTensor()
+  {
+    const double n = std::numeric_limits<double>::quiet_NaN();
+    return double3x3(n, n, n, n, n, n, n, n, n);
+  }
 
   double3x3 totalPressureTensor{};
   double3x3 excessPressureTensor{};
@@ -62,8 +70,9 @@ export struct PressureData
 
 export inline PressureData operator+(const PressureData &a, const PressureData &b)
 {
-  PressureData m{}; 
+  PressureData m{};
 
+  m.hasExcessTensor = a.hasExcessTensor && b.hasExcessTensor;
   m.totalPressureTensor = a.totalPressureTensor + b.totalPressureTensor;
   m.excessPressureTensor = a.excessPressureTensor + b.excessPressureTensor;
   m.idealGasPressureTensor = a.idealGasPressureTensor + b.idealGasPressureTensor;
@@ -79,6 +88,7 @@ export inline PressureData operator-(const PressureData &a, const PressureData &
 {
   PressureData m{};
 
+  m.hasExcessTensor = a.hasExcessTensor && b.hasExcessTensor;
   m.totalPressureTensor = a.totalPressureTensor - b.totalPressureTensor;
   m.excessPressureTensor = a.excessPressureTensor - b.excessPressureTensor;
   m.idealGasPressureTensor = a.idealGasPressureTensor - b.idealGasPressureTensor;
@@ -94,6 +104,7 @@ export inline PressureData operator*(const PressureData &a, const PressureData &
 {
   PressureData m{};
 
+  m.hasExcessTensor = a.hasExcessTensor && b.hasExcessTensor;
   m.totalPressureTensor = double3x3::multiplyElementWise(a.totalPressureTensor, b.totalPressureTensor);
   m.excessPressureTensor = double3x3::multiplyElementWise(a.excessPressureTensor, b.excessPressureTensor);
   m.idealGasPressureTensor = double3x3::multiplyElementWise(a.idealGasPressureTensor, b.idealGasPressureTensor);
@@ -109,6 +120,7 @@ export inline PressureData operator*(const double& a, const PressureData &b)
 {
   PressureData m{};
 
+  m.hasExcessTensor = b.hasExcessTensor;
   m.totalPressureTensor = a * b.totalPressureTensor;
   m.excessPressureTensor = a * b.excessPressureTensor;
   m.idealGasPressureTensor = a * b.idealGasPressureTensor;
@@ -126,6 +138,7 @@ export inline PressureData operator/(const PressureData &a, const double& b)
 
   double inv_b = 1.0 / b;
 
+  m.hasExcessTensor = a.hasExcessTensor;
   m.totalPressureTensor = inv_b * a.totalPressureTensor;
   m.excessPressureTensor = inv_b * a.excessPressureTensor;
   m.idealGasPressureTensor = inv_b * a.idealGasPressureTensor;
@@ -141,6 +154,7 @@ export inline PressureData sqrt(const PressureData &a)
 {
   PressureData m{};
 
+  m.hasExcessTensor = a.hasExcessTensor;
   m.totalPressureTensor = sqrt(a.totalPressureTensor);
   m.excessPressureTensor = sqrt(a.excessPressureTensor);
   m.idealGasPressureTensor = sqrt(a.idealGasPressureTensor);
@@ -165,12 +179,13 @@ export struct PropertyPressure : BlockAverage<PressureData>
   /// Builds the full PressureData sample (tensors and scalar traces) from the sampled
   /// ideal-gas pressure and excess pressure tensor.
   inline void addSample(std::size_t blockIndex, double idealGasPressureValue, double3x3 excessPressureTensor,
-                        double weight)
+                        double weight, std::optional<double> isotropicExcess = std::nullopt)
   {
     double3x3 ideal_gas_pressure_tensor = double3x3(idealGasPressureValue, idealGasPressureValue, idealGasPressureValue);
-    double excess_pressure = excessPressureTensor.trace() / 3.0;
+    double excess_pressure = isotropicExcess.value_or(excessPressureTensor.trace() / 3.0);
 
     PressureData sample;
+    sample.hasExcessTensor = !isotropicExcess.has_value();
     sample.totalPressureTensor = excessPressureTensor + ideal_gas_pressure_tensor;
     sample.excessPressureTensor = excessPressureTensor;
     sample.idealGasPressureTensor = ideal_gas_pressure_tensor;
@@ -181,6 +196,6 @@ export struct PropertyPressure : BlockAverage<PressureData>
     addSample(blockIndex, sample, weight);
   }
 
-  std::string writeAveragesStatistics() const;
-  nlohmann::json jsonAveragesStatistics() const;
+  std::string writeAveragesStatistics(bool tensor = true) const;
+  nlohmann::json jsonAveragesStatistics(bool tensor = true) const;
 };

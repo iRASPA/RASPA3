@@ -49,6 +49,13 @@ __device__ inline double variables(const double* xyz, double* x) {
 ''')
     pieces.extend('    x['+i+']=variable('+','.join((k,r,a,b))+');' for i,k,r,a,b in vars_)
     pieces.extend(['    return sab*sac+sab*sbc+sac*sbc;','}','__device__ inline double energy(const double* xyz) { double x[36]; const double sw=variables(xyz,x); return sw==0.0 ? 0.0 : sw*polynomial(coeffs,x); }','}',cuda_program(expression,"water_trimer_program",36,1163)])
+    # Use the native variable ordering in both the scalar and gradient CUDA paths.
+    sites = {name: i for i, name in enumerate(('Oa', 'Ha1', 'Ha2', 'Ob', 'Hb1', 'Hb2', 'Oc', 'Hc1', 'Hc2'))}
+    specs = [f'{{{sites[a]}, {sites[b]}, {k}, {r}}}' for _, k, r, a, b in vars_]
+    pieces.extend(['namespace water_trimer_model {',
+                   'struct VariablePair { int first, second; double decay, reference; };',
+                   '__device__ __constant__ VariablePair gradient_pairs[36] = {' + ','.join(specs) + '};',
+                   '}'])
     out.write_text('\n'.join(pieces)+'\n', encoding='utf-8')
 
 

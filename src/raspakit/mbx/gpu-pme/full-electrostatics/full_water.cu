@@ -25,6 +25,7 @@ extern "C" int mbx_gpu_get_water_damping_table() noexcept;
 #include "water_pair_cache.cuh"
 
 namespace water_full {
+thread_local bool nativeCGInitialGuess = false;
 constexpr int threads = 128;
 constexpr double invsqrtpi = 0.56418958354775628695;
 
@@ -274,11 +275,14 @@ __global__ void real_permanent(int n, const double3* xyz, const double* q,
     }
 }
 
-__global__ void initial_mu(int dims,const double* pol,const double* ef,bool exact,double* mu) {
+__global__ void initial_mu(int dims,const double* pol,const double* ef,bool exact,bool nativeGuess,double* mu) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
-    // The exact solve is in the symmetrized basis x = mu/sqrt(pol): its guess without interactions is
-    // sqrt(pol)*E. The reference guess is the dipole itself.
-    if(i<dims) mu[i]=exact?sqrt(pol[i/3])*ef[i]:0.8*pol[i/3]*ef[i];
+    if (i >= dims) return;
+    const double p = pol[i/3];
+    // Native MBX initializes its symmetrized CG variable at p*E, then uses sqrt(p)*E as its RHS.
+    // The initial iterate matters for reproducing the polarization energy at a finite SCF tolerance.
+    if (exact) mu[i] = (nativeGuess ? p : sqrt(p)) * ef[i];
+    else mu[i] = 0.8 * p * ef[i];
 }
 __global__ void scale(int dims,const double* pol,const double* v,double* physical) {
     int i=blockIdx.x*blockDim.x+threadIdx.x;
@@ -382,6 +386,12 @@ void matvec(Work& w,int n,double self,const double* v,cudaStream_t mainStream=nu
 }
 }  // namespace water_full
 
+extern "C" int mbx_gpu_water_set_native_cg(int enabled) noexcept {
+    const bool saved = water_full::nativeCGInitialGuess;
+    water_full::nativeCGInitialGuess = enabled != 0;
+    return saved;
+}
+
 extern "C" bool mbx_full_water_reserve_pairs(int sites) {
     return full_electrostatics::workspace<water_full::Work>().pairs.tryReservePairs(sites);
 }
@@ -428,7 +438,7 @@ extern "C" void mbx_full_water(int nmol,const double* xyz,const double* q,const 
         if (useTable) dispatch(std::false_type{}, std::true_type{});
         else dispatch(std::false_type{}, std::false_type{});
     }
-    initial_mu<<<blocks,threads>>>(dims,w.pol.p,w.field.p,exact!=0,w.mu.p);
+    initial_mu<<<blocks,threads>>>(dims,w.pol.p,w.field.p,exact!=0,nativeCGInitialGuess,w.mu.p);
     Steps* s=w.steps.p;
     *iterations=0; *residual=0;
     if(exact) {
