@@ -31,6 +31,10 @@ static constexpr auto raspa_gpu_water_trimer_energy_gradient =
 static constexpr auto raspa_mbx_gpu_dispersion_base_available = static_cast<int (*)()>(nullptr);
 static constexpr auto raspa_run_packed_terms = static_cast<void (*)(void (*)(void*), void*)>(nullptr);
 #endif
+#include "gpu-pme/mixed_pcg_api.h"
+#if defined(__ELF__)
+extern "C" unsigned long long raspa_generated_pip_gradient_calls() noexcept __attribute__((weak));
+#endif
 #include "accepted_pair_pip.hpp"
 #include "bblock/system.h"
 #include "gpu-pme/dispersion/reciprocal_dispersion_api.hpp"
@@ -146,7 +150,7 @@ struct MBXEngine::Slot
   bool gpuWaterTrimerParallelPIP{};
   bool gpuPackedTermResults{};
   bool gpuFusedDimerRows{};
-  bool localMonomerEnergy{}, genericLocalClusters{}, genericElectrostatics{};
+  bool localMonomerEnergy{}, genericLocalClusters{}, genericElectrostatics{}, generatedPIPs{};
   raspa_pair_pip::Model pairModel{raspa_pair_pip::Model::Native};
   bool usePairCache{}, gpuPairCache{}, profileDispersion{}, omitCO2Trimer{};
   int dispersionMode{};
@@ -887,14 +891,13 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
                                                     engine.statistics.waterClusterRebuilds, slot.gpuWaterTwoBody,
                                                     slot.gpuWaterTwoBodyRebuilds ? &gpuRebuild : nullptr);
     }
-    if (!withGradients && slot.genericLocalClusters)
+    if (!withGradients && (slot.genericLocalClusters || slot.generatedPIPs))
     {
-      const auto& run = slot.runs.front();
       const auto index = order - 2;
       auto& stats = engine.statistics;
-      return engine.acceptedPairs->generic[index].evaluate(mbx, run.monomer, run.siteNames.size(), order,
-                                                           stats.genericReused[index], stats.genericEvaluated[index],
-                                                           stats.genericFallbacks[index]);
+      return engine.acceptedPairs->generic[index].evaluate(
+          mbx, order, slot.generatedPIPs, slot.genericLocalClusters, stats.genericReused[index],
+          stats.genericEvaluated[index], stats.genericFallbacks[index], stats.genericGenerated[index]);
     }
     return order == 2 ? mbx.TwoBodyEnergy(withGradients) : mbx.ThreeBodyEnergy(withGradients);
   };
@@ -1505,8 +1508,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
   const bool localWater =
       options.localWaterClusters.value_or(raspa_water_clusters::requested()) && host.charges.empty() && model.water;
   if (localWater || options.gpuCO2Trimers || options.acceptedDimerCache || options.gpuAcceptedDimerCache ||
-      options.waterTrimerCache || options.localCO2Clusters || options.genericLocalClusters || options.reuseEnergies ||
-      (options.hostField && !host.charges.empty()))
+      options.waterTrimerCache || options.localCO2Clusters || options.genericLocalClusters || options.generatedPIPs ||
+      options.reuseEnergies || (options.hostField && !host.charges.empty()))
     readFacts(*this);
 
   const bool gpuFramework = !options.genericElectrostatics && gpuFrameworkRequested(options) && !host.charges.empty();
@@ -1566,9 +1569,13 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     slot.gpuWaterTrimers = options.gpuWaterTrimers && (slot.useWaterTrimers || !options.allowNativeWaterClusters);
     if (slot.gpuWaterTrimers && (!slot.useWaterTrimers || !raspa_water_clusters::gpuWaterTrimerAvailable()))
       throw std::invalid_argument("MBXGPUWaterTrimers requires the MB-pol water trimer CUDA companion");
-    slot.genericElectrostatics = options.genericElectrostatics;
-    slot.genericLocalClusters = options.genericLocalClusters && facts.builtInDatabase && pure && !model.known();
-    if (slot.genericLocalClusters && !acceptedPairs) acceptedPairs = std::make_unique<AcceptedPairCache>();
+    slot.genericElectrostatics = options.genericElectrostatics || options.mixedMolecularPCG;
+    slot.genericLocalClusters = options.genericLocalClusters && facts.builtInDatabase;
+    slot.generatedPIPs = options.generatedPIPs && facts.builtInDatabase;
+    if (slot.generatedPIPs && !raspa_pip::available())
+      throw std::invalid_argument("MBXGPUGeneratedPIPs needs a CUDA companion with generated polynomials");
+    if ((slot.genericLocalClusters || slot.generatedPIPs) && !acceptedPairs)
+      acceptedPairs = std::make_unique<AcceptedPairCache>();
     // Native MBX 1.4.0 has no co2cm590 homotrimer PIP. For standard CO2 the
     // polynomial can be explicitly excluded. Induction is evaluated separately.
     slot.omitCO2Trimer = (options.localCO2Clusters || options.gpuCO2Trimers) && facts.builtInDatabase &&
@@ -1635,9 +1642,31 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
 #endif
     const bool requireWaterSolve = options.gpuFlexibleWaterElectrostatics && !options.withoutInduction;
     const auto waterSolvesBefore = requireWaterSolve ? fullWaterSolveCount() : 0;
+    const bool useMixed = options.mixedMolecularPCG && !options.withoutInduction && !options.guestEwaldPermanent;
+    const raspa_mbx::MixedPCGScope mixedScope(useMixed, options.gpuPME && options.gpuMixedDipoleField);
+#if defined(__ELF__)
+    const auto snapshot = [useMixed]() -> std::array<unsigned long long, 5>
+    {
+      if (!useMixed) return {};
+      return {raspa_mbx_mixed_pcg_calls(), raspa_mbx_mixed_pcg_fallbacks(), raspa_mbx_mixed_pcg_iterations(),
+              raspa_mbx_mixed_pcg_gpu_calls(), raspa_mbx_mixed_pcg_gpu_fallbacks()};
+    };
+    const auto beginMixed = snapshot();
+#endif
     const FrameworkRequest request{options.reuseSiteFields, systemAtFault};
     terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr, options.guestEwaldPermanent,
                      hostMode == Slot::HostMode::Field && gpuFramework ? &request : nullptr);
+#if defined(__ELF__)
+    if (useMixed)
+    {
+      const auto endMixed = snapshot();
+      statistics.mixedPCGCalls += endMixed[0] - beginMixed[0];
+      statistics.mixedPCGFallbacks += endMixed[1] - beginMixed[1];
+      statistics.mixedPCGIterations += endMixed[2] - beginMixed[2];
+      statistics.mixedGPUCalls += endMixed[3] - beginMixed[3];
+      statistics.mixedGPUFallbacks += endMixed[4] - beginMixed[4];
+    }
+#endif
     if (requireWaterSolve && fullWaterSolveCount() - waterSolvesBefore != 1)
       throw std::runtime_error(
           "Flexible-water scalar energy did not execute the full CUDA induction solve. "
@@ -1708,8 +1737,15 @@ MBXEngine::Terms MBXEngine::energyAndGradients(const std::string& settings, cons
   {
     Slot& slot = acquire(*this, configuration, hostMode, withoutMutualInduction);
     ++statistics.gradientCalls;
+#if defined(__ELF__)
+    const auto prior = raspa_generated_pip_gradient_calls ? raspa_generated_pip_gradient_calls() : 0;
+#endif
     terms =
         evaluate(*this, slot, bareHostEnergy, gradients, withVirial ? &virial : nullptr, {}, nullptr, includeOneBody);
+#if defined(__ELF__)
+    if (raspa_generated_pip_gradient_calls)
+      statistics.generatedGradientCalls += raspa_generated_pip_gradient_calls() - prior;
+#endif
   }
   catch (...)
   {
@@ -1914,6 +1950,7 @@ MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other
     genericReused[i] += other.genericReused[i];
     genericEvaluated[i] += other.genericEvaluated[i];
     genericFallbacks[i] += other.genericFallbacks[i];
+    genericGenerated[i] += other.genericGenerated[i];
   }
   pairUpdates += other.pairUpdates;
   pairRebuilds += other.pairRebuilds;
@@ -1939,6 +1976,12 @@ MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other
   guestEwaldCommits += other.guestEwaldCommits;
   guestEwaldTrials += other.guestEwaldTrials;
   gradientCalls += other.gradientCalls;
+  mixedPCGCalls += other.mixedPCGCalls;
+  mixedPCGFallbacks += other.mixedPCGFallbacks;
+  mixedPCGIterations += other.mixedPCGIterations;
+  mixedGPUCalls += other.mixedGPUCalls;
+  mixedGPUFallbacks += other.mixedGPUFallbacks;
+  generatedGradientCalls += other.generatedGradientCalls;
   rebuilds += other.rebuilds;
   reuses += other.reuses;
   gpuPMECalls += other.gpuPMECalls;

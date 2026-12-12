@@ -18,6 +18,9 @@ struct ElectrostaticsCapabilities
   bool water{}, co2{}, cm590{}, molecularPCG{};
 
   constexpr bool carbonDioxide() const noexcept { return co2 || cm590; }
+  // The built-in cm590 charges and intramolecular dipole layout admit the CO2
+  // block factorization. Its reference path and ESP stay on native CG.
+  constexpr bool defaultPCG() const noexcept { return molecularPCG && !cm590; }
   constexpr bool supportsESP(bool pcg) const noexcept { return pcg ? co2 : cm590; }
 };
 
@@ -30,6 +33,6 @@ constexpr ElectrostaticsCapabilities electrostaticsCapabilities(ModelTraits mode
   const bool water = model.water && model.sites == 4 && !framework && molecules <= 512;
   const bool co2 = model.co2 && model.sites == 3 && framework;
   const bool cm590 = model.cm590 && model.sites == 3 && framework;
-  return {water, co2, cm590, water || co2};
+  return {water, co2, cm590, water || co2 || cm590};
 }
 }  // namespace raspa_mbx

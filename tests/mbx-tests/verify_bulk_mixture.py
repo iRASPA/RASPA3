@@ -40,7 +40,9 @@ def prepare(case, names, host, volume, cached, block, exchange):
     ff = read(CO2 / "force_field.json")
     water_ff = read(WATER / "force_field.json")
     for key in ("PseudoAtoms", "SelfInteractions"):
-        ff[key].extend(water_ff[key])
+        # The CO2 example also contains water proposal sites in some revisions.
+        water_types = {entry["name"] for entry in water_ff[key]}
+        ff[key] = [entry for entry in ff[key] if entry["name"] not in water_types] + water_ff[key]
     write(case / "force_field.json", ff)
     shutil.copyfile(WATER / "mbx.json", case / "mbx.json")
     system = dict(Type="Box", BoxLengths=[28.0] * 3)
