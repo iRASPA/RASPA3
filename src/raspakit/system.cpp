@@ -2,6 +2,7 @@ module;
 #include <cstdio>
 #include <cstdlib>
 
+#include "mbx/model_traits.hpp"
 #include "raspa27_profile.hpp"
 
 module system;
@@ -1773,37 +1774,25 @@ void System::validateMBXComponentDefinitions() const
                       component.name));
     }
 
-    std::array<std::size_t, 3> expectedAtomicNumbers{};
-    if (component.name == "co2" || component.name == "co2cm590")
+    // Unregistered monomers use the installed database and the supplied site order.
+    const auto model = raspa_mbx::modelTraits(component.name);
+    if (!model.known()) continue;
+    if (component.definedAtoms.size() != model.atoms)
     {
-      expectedAtomicNumbers = {6, 8, 8};
+      throw std::runtime_error(
+          std::format("[System MBX validation]: monomer '{}' requires {} physical sites in MBX database order",
+                      component.name, model.atoms));
     }
-    else if (component.name == "h2o")
-    {
-      expectedAtomicNumbers = {8, 1, 1};
-    }
-    else
-    {
-      // Do not invent site conventions for other MBX monomers. Their supported site order
-      // remains a contract of the installed MBX database and the supplied component definition.
-      continue;
-    }
-
-    if (component.definedAtoms.size() != expectedAtomicNumbers.size())
-    {
-      throw std::runtime_error(std::format(
-          "[System MBX validation]: monomer '{}' requires three physical sites in MBX database order", component.name));
-    }
-    for (std::size_t site = 0; site < expectedAtomicNumbers.size(); ++site)
+    for (std::size_t site = 0; site < model.atoms; ++site)
     {
       const std::size_t type = static_cast<std::size_t>(component.definedAtoms[site].first.type);
       if (type >= forceField.pseudoAtoms.size() ||
-          forceField.pseudoAtoms[type].atomicNumber != expectedAtomicNumbers[site])
+          forceField.pseudoAtoms[type].atomicNumber != model.atomicNumber(site))
       {
         throw std::runtime_error(
             std::format("[System MBX validation]: monomer '{}' site {} must have atomic number {}; "
                         "use C,O,O for co2 and O,H,H for h2o, including coordinate restart files",
-                        component.name, site, expectedAtomicNumbers[site]));
+                        component.name, site, model.atomicNumber(site)));
       }
     }
   }
@@ -2108,6 +2097,11 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
                                    .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
                                    .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
+                                   .genericLocalClusters = mbxMCAcceleration.genericLocalClusters,
+                                   .genericElectrostatics = mbxMCAcceleration.genericElectrostatics,
+                                   .generatedPIPs = mbxMCAcceleration.generatedPIPs,
+                                   .mixedMolecularPCG = mbxMCAcceleration.mixedMolecularPCG,
+                                   .gpuMixedDipoleField = mbxMCAcceleration.gpuMixedDipoleField,
                                    .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
                                    .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
                                    .localRealDispersion = mbxMCAcceleration.localRealDispersion,
@@ -2176,6 +2170,11 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
                              .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
                              .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
                              .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
+                             .genericLocalClusters = mbxMCAcceleration.genericLocalClusters,
+                             .genericElectrostatics = mbxMCAcceleration.genericElectrostatics,
+                             .generatedPIPs = mbxMCAcceleration.generatedPIPs,
+                             .mixedMolecularPCG = mbxMCAcceleration.mixedMolecularPCG,
+                             .gpuMixedDipoleField = mbxMCAcceleration.gpuMixedDipoleField,
                              .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
                              .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
                              .localRealDispersion = mbxMCAcceleration.localRealDispersion,
@@ -3997,7 +3996,12 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
     else
       s.mbx.forgetEnergies();
   }
-  archive << s.versionNumber;
+  // Keep the v19 layout unless the restart must retain an opt-in mixed backend.
+  const auto& mc = s.mbxMCAcceleration;
+  const bool extended = mc.mixedMolecularPCG || mc.gpuMixedDipoleField || mc.generatedPIPs ||
+                        mc.generatedPIPGradients || (mc.genericLocalClusters && s.components.size() > 1);
+  const std::uint64_t archiveVersion = extended ? s.versionNumber : 19;
+  archive << archiveVersion;
 
   archive << s.temperature;
   archive << s.pressure;
@@ -4209,6 +4213,11 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMCAcceleration.gpuWaterDampingTable;
   archive << s.mbxMCAcceleration.gpuCO2PairTensorReuse;
   archive << s.mbxMCAcceleration.gpuCO2PermanentPairReuse;
+  if (archiveVersion == 28)
+  {
+    archive << mc.mixedMolecularPCG << mc.gpuMixedDipoleField << mc.generatedPIPs << mc.generatedPIPGradients
+            << mc.genericLocalClusters << mc.genericElectrostatics;
+  }
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -4225,7 +4234,7 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     throw std::runtime_error(
         "Experimental v18 System archives have incompatible layouts. "
         "Continue with the originating executable or use its coordinate restart.");
-  if (versionNumber > s.versionNumber)
+  if (versionNumber > 19 && versionNumber != s.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(
@@ -4596,6 +4605,14 @@ Archive<std::ifstream>& operator>>(Archive<std::ifstream>& archive, System& s)
     archive >> s.mbxMCAcceleration.gpuWaterDampingTable;
     archive >> s.mbxMCAcceleration.gpuCO2PairTensorReuse;
     archive >> s.mbxMCAcceleration.gpuCO2PermanentPairReuse;
+  }
+  auto& mc = s.mbxMCAcceleration;
+  mc.mixedMolecularPCG = mc.gpuMixedDipoleField = mc.generatedPIPs = mc.generatedPIPGradients = false;
+  mc.genericLocalClusters = mc.genericElectrostatics = false;
+  if (versionNumber == 28)
+  {
+    archive >> mc.mixedMolecularPCG >> mc.gpuMixedDipoleField >> mc.generatedPIPs >> mc.generatedPIPGradients >>
+        mc.genericLocalClusters >> mc.genericElectrostatics;
   }
   s.forceField.mbxGPUCBMCTrialGeometry = s.mbxMCAcceleration.mbxGPUCBMCTrialGeometry;
   s.forceField.gpuFrameworkPairDifference = s.mbxMCAcceleration.gpuFrameworkPairDifference;

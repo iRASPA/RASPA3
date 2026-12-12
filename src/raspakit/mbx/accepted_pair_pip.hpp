@@ -9,12 +9,22 @@
 #include <stdexcept>
 
 #include "local_co2_clusters.hpp"
+#include "model_traits.hpp"
 #include "potential/2b/x2b-v9x.h"
 #include "potential/2b/x2b_A1B2_A1B2_v1x.h"
 
 namespace raspa_pair_pip
 {
-enum class Model : int { CO2 = 0, Water = 1, CO2CM590 = 2 };
+// Non-negative values are part of the CUDA companion ABI.
+enum class Model : int { Native = -1, CO2 = 0, Water = 1, CO2CM590 = 2 };
+
+constexpr Model specialization(raspa_mbx::ModelTraits model, bool framework)
+{
+  if (model.water && !framework) return Model::Water;
+  if (model.co2) return Model::CO2;
+  if (model.cm590) return Model::CO2CM590;
+  return Model::Native;
+}
 
 #if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
 extern "C" int raspa_pair_pip_supports_cm590() __attribute__((weak));
@@ -140,7 +150,7 @@ class Cache
   std::vector<State> states_;
   std::vector<double> cell_;
   double cutoff_{};
-  Model model_{Model::CO2};
+  Model model_{Model::Native};
   bool gpu_{};
   unsigned mode_{}, epochTrials_{};
   bool verifyLists_{flag("MBX_VERIFY_GPU_DIMER_LIST")}, verifyEnergies_{flag("MBX_VERIFY_GPU_DIMER_UPDATES")};
@@ -174,6 +184,7 @@ class Cache
                   bool deviceList = false, bool incremental = false, bool skipHostRecords = false,
                   bool compactDeviceList = false, bool fusedRows = false)
   {
+    if (model == Model::Native) throw std::invalid_argument("No specialized accepted-dimer polynomial for this model");
     const bool water = model == Model::Water;
     if (gpu && model == Model::CO2CM590 && (!raspa_pair_pip_supports_cm590 || !raspa_pair_pip_supports_cm590()))
       throw std::invalid_argument("Selected CUDA companion lacks the co2cm590 dimer potential");

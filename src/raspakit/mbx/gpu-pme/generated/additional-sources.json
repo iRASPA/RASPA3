@@ -1,0 +1,189 @@
+{
+  "mb-dft": {
+    "repository": "paesanilab/MBX",
+    "commit": "ad02cd3c6db7d75a2f257ef674dca1ad540311b3",
+    "archive": true,
+    "description": "SCAN and DC-SCAN water and aqueous Na+ and Cl- variants",
+    "models": [
+      "h2o-scan",
+      "h2o-dcscan",
+      "na+scan",
+      "na+dcscan",
+      "cl-scan",
+      "cl-dcscan"
+    ],
+    "files": [
+      {
+        "name": "mb-dft-ad02cd3c6db7.tar.gz",
+        "sha256": "55dae8a8a69edc59f388f9293420303b52fd45f28a807e74af66c23481498bd8",
+        "size": 14958575
+      }
+    ]
+  },
+  "mbpol23": {
+    "repository": "PhilipZhu/MBX",
+    "commit": "959fd14ca54595a1cfd8bfec8c9dc07caac6d2f7",
+    "archive": true,
+    "description": "MB-pol(2023) water variants. Use fourbody_cutoff 0 for 4a and 6.5 angstrom for 4b or 4c.",
+    "models": [
+      "h2o_2a3a4a",
+      "h2o_2a3a4b",
+      "h2o_2a3a4c",
+      "h2o_2a3b4a",
+      "h2o_2a3b4b",
+      "h2o_2a3b4c",
+      "h2o_2a3c4a",
+      "h2o_2a3c4b",
+      "h2o_2a3c4c",
+      "h2o_2b3a4a",
+      "h2o_2b3a4b",
+      "h2o_2b3a4c",
+      "h2o_2b3b4a",
+      "h2o_2b3b4b",
+      "h2o_2b3b4c",
+      "h2o_2b3c4a",
+      "h2o_2b3c4b",
+      "h2o_2b3c4c",
+      "h2o_2c3a4a",
+      "h2o_2c3a4b",
+      "h2o_2c3a4c",
+      "h2o_2c3b4a",
+      "h2o_2c3b4b",
+      "h2o_2c3b4c",
+      "h2o_2c3c4a",
+      "h2o_2c3c4b",
+      "h2o_2c3c4c"
+    ],
+    "files": [
+      {
+        "name": "mbpol23-959fd14ca545.tar.gz",
+        "sha256": "7471f8805197009bc340d2a7354dec97ede68a57fd594dc151f67ce6aa7a7790",
+        "size": 19165888
+      }
+    ]
+  },
+  "pifs": {
+    "repository": "PhilipZhu/MBX",
+    "commit": "0323c435a1f78dfc125226b2aaad789178777042",
+    "archive": true,
+    "description": "PIFS water. The optional 4B term requires fourbody_cutoff 5.5 angstrom.",
+    "models": [
+      "h2o_pifs"
+    ],
+    "files": [
+      {
+        "name": "pifs-0323c435a1f7.tar.gz",
+        "sha256": "315fa7a1755f3724cf51b31c39b736ad9f9af26ec724cd178e94b96161067a34",
+        "size": 15853375
+      }
+    ]
+  },
+  "glyh": {
+    "repository": "paesanilab/Data_Repository",
+    "commit": "43f941392532668f8a7dbe3c4629bfb16f161f05",
+    "archive": false,
+    "description": "Protonated glycine 1B and glycine-water 2B fit and integration sources only.",
+    "models": [
+      "GlyH+",
+      "GlyH+ and water"
+    ],
+    "files": [
+      {
+        "name": "LICENSE",
+        "sha256": "f5b745ef98087f531e719ee8ca6a96809444573ecc7173c6fa68eaad39b3cc3f",
+        "size": 18658
+      },
+      {
+        "name": "protonated_glycine/1-body-glyh+/MBX_files/mbnrg_1b_A1B3C1D2E1F1G1H1_deg3_v1.cpp",
+        "sha256": "81efa72a6c389a8cd49cd4a93779e7ece3d19e2974eb820ea385e648ed52da5f",
+        "size": 145486
+      },
+      {
+        "name": "protonated_glycine/1-body-glyh+/MBX_files/mbnrg_1b_A1B3C1D2E1F1G1H1_deg3_v1.h",
+        "sha256": "98c74db44f2edb679a45590f1b7a28036e11d60e2d65337b1bbf4ac629bde7e8",
+        "size": 5421
+      },
+      {
+        "name": "protonated_glycine/1-body-glyh+/MBX_files/MBX_cpp_code.txt",
+        "sha256": "396a075a5169d28432bb4f799596c89fcdfa8cc877b2a3efa240e3b9d4738a99",
+        "size": 129231
+      },
+      {
+        "name": "protonated_glycine/1-body-glyh+/MBX_files/poly_1b_A1B3C1D2E1F1G1H1_deg3_grad_v1.cpp",
+        "sha256": "ace9d19d9486b52b2d5669cd06ec7d1ec448b995a2f3f0f73b8c837e12b88a96",
+        "size": 1037728
+      },
+      {
+        "name": "protonated_glycine/1-body-glyh+/MBX_files/poly_1b_A1B3C1D2E1F1G1H1_deg3_nograd_v1.cpp",
+        "sha256": "9a6d22905167940fb5871f63fa85c50b5a912bbe0d8d809d1724c9076b91efc6",
+        "size": 184795
+      },
+      {
+        "name": "protonated_glycine/1-body-glyh+/MBX_files/poly_1b_A1B3C1D2E1F1G1H1_deg3_v1.h",
+        "sha256": "333d68ed4f15169b11fcac51c25ed3e2cde9a18c7bbdd22a7eeeedacf65a7109",
+        "size": 9260
+      },
+      {
+        "name": "protonated_glycine/2-body-glyh+-h2o/MBX_files/mbnrg_2b_A1B3C1D2E1F1G1H1_I1J2X2_deg3_v1.cpp",
+        "sha256": "f282c6de71a6c9d6aa34fbe61c4508e1b6622a7dac7177147ff711dbb924171e",
+        "size": 198891
+      },
+      {
+        "name": "protonated_glycine/2-body-glyh+-h2o/MBX_files/mbnrg_2b_A1B3C1D2E1F1G1H1_I1J2X2_deg3_v1.h",
+        "sha256": "2fa603b2ff387b82ffe711bb0ff0dfd8c07f7f5f1001b5fca51a36588ac9d5ae",
+        "size": 6688
+      },
+      {
+        "name": "protonated_glycine/2-body-glyh+-h2o/MBX_files/MBX_cpp_code.txt",
+        "sha256": "e3e5da2478989e6c3a5fa3b313d0b54a833dc877c916d2b6750ee813716cd57d",
+        "size": 162972
+      },
+      {
+        "name": "protonated_glycine/2-body-glyh+-h2o/MBX_files/poly_2b_A1B3C1D2E1F1G1H1_I1J2X2_deg3_grad_v1.cpp",
+        "sha256": "bd696f88184ce142a3fd6e171580059f6989ba25b499d49349823d8bd0435ba3",
+        "size": 1043462
+      },
+      {
+        "name": "protonated_glycine/2-body-glyh+-h2o/MBX_files/poly_2b_A1B3C1D2E1F1G1H1_I1J2X2_deg3_nograd_v1.cpp",
+        "sha256": "668b4275302c5822b68a9ec4310260c18e2ff890d7625565f18d915b8d45eedc",
+        "size": 383784
+      },
+      {
+        "name": "protonated_glycine/2-body-glyh+-h2o/MBX_files/poly_2b_A1B3C1D2E1F1G1H1_I1J2X2_deg3_v1.h",
+        "sha256": "666dd3c9943e14bfe2e66e4578aa4190627d323e6b9c24da75963b3b80e5c967",
+        "size": 13182
+      },
+      {
+        "name": "protonated_glycine/README.md",
+        "sha256": "6c1844562cd2006db167dde1dca4cd839a8d5e0adae3df7be0f4f22267688116",
+        "size": 670
+      }
+    ]
+  },
+  "pifs-cmake": {
+    "repository": "paesanilab/Data_Repository",
+    "commit": "43f941392532668f8a7dbe3c4629bfb16f161f05",
+    "archive": false,
+    "description": "Alternative PIFS distribution for LAMMPS. Count this as the same PIFS family.",
+    "models": [
+      "h2o_mb"
+    ],
+    "files": [
+      {
+        "name": "LICENSE",
+        "sha256": "f5b745ef98087f531e719ee8ca6a96809444573ecc7173c6fa68eaad39b3cc3f",
+        "size": 18658
+      },
+      {
+        "name": "MB-pol_PIFS/MBX_PIFS_CMAKE.tar.gz",
+        "sha256": "1453f8f11b9f8f056b4179c37fa35e72afabf5a2e16f76c8c2e3a9cfabe63258",
+        "size": 5316891
+      },
+      {
+        "name": "MB-pol_PIFS/README",
+        "sha256": "7c25d14bad05f3f96e7ffdd57b4c4d7b8863fb818a2222f1e635d129ec142e6d",
+        "size": 1321
+      }
+    ]
+  }
+}

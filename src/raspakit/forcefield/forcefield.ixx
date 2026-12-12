@@ -118,6 +118,9 @@ export struct ForceField
 
   double temperature{300.0};  ///< External temperature, used by temperature-dependent potentials (Feynman-Hibbs).
 
+  // JSON declarations for input validation only. Zero charge or a disabled
+  // pair is meaningful. Do not infer a declaration from the numeric value.
+  std::vector<bool> declaredCharge{}, declaredElement{}, declaredVDW{};
   std::size_t numberOfPseudoAtoms{0};     ///< Number of pseudo-atoms defined in the force field.
   std::vector<PseudoAtom> pseudoAtoms{};  ///< List of pseudo-atoms in the force field.
 

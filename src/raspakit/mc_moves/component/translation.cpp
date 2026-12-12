@@ -102,8 +102,9 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
               {
                 const auto ctx = system.makeGrowContext(std::span<const Atom>{}, CBMC::CutOffMode::Full);
                 static thread_local bool auditedSnapshot = false;
-                if (!auditedSnapshot && system.components.size() == 1 && component.rigid && component.name == "co2" &&
-                    component.atoms.size() == 3 && std::getenv("RASPA29_FRAMEWORK_COMPARE"))
+                if (!auditedSnapshot && system.components.size() == 1 &&
+                    CBMC::rigidCO2Composition(system.forceField, component) && component.atoms.size() == 3 &&
+                    std::getenv("RASPA29_FRAMEWORK_COMPARE"))
                 {
                   auditedSnapshot = true;
                   const auto all = system.spanOfMoleculeAtoms();

@@ -1,4 +1,4 @@
-// Optional FP64 CUDA path for the ordinary rigid-CO2 Rosenbluth candidates.
+// Optional FP64 CUDA path for the eligible rigid-molecule Rosenbluth candidates.
 // The caller alone generates the candidates, orders the weights, and draws the selected direction.
 namespace
 {
@@ -15,11 +15,15 @@ struct GPUTrialCounts
 {
   std::size_t batches{}, trials{}, fallbacks{}, verified{};
   double maxDifference{};
+  std::map<std::string, std::size_t> verifiedByComponent;
   ~GPUTrialCounts()
   {
     if ((batches || fallbacks) && cbmcFlag("RASPA_MBX_CACHE_STATS"))
       std::fprintf(stderr, "RASPA_GPU_CBMC_TRIALS batches=%zu trials=%zu fallbacks=%zu verified=%zu max_abs_internal=%.16g\n",
                    batches, trials, fallbacks, verified, maxDifference);
+    if (cbmcFlag("RASPA_MBX_CACHE_STATS"))
+      for (const auto& [name, count] : verifiedByComponent)
+        std::fprintf(stderr, "RASPA_GPU_CBMC_COMPONENT name=%s verified=%zu\n", name.c_str(), count);
   }
 };
 
@@ -72,11 +76,16 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
   thread_local std::vector<std::byte> frameworkSnapshot;
   thread_local std::size_t frameworkTypes{};
   guests.clear(); candidates.clear();
+  // Only trial columns were validated in rigidTrialGPUCompatible. Ensure
+  // partial regrowth and reordered candidates cannot access another column.
+  std::array<bool, 256> trialTypes{};
+  for (const auto& site : component.atoms) trialTypes[site.type] = true;
   for (auto set : sets)
   {
     if (set.size()!=sets.front().size()) return false;
     for (const Atom& a : set)
-      if (readsFrameworkGrid(context,a) || !pack(a,candidates)) return false;
+      if (a.type >= trialTypes.size() || !trialTypes[a.type] ||
+          readsFrameworkGrid(context,a) || !pack(a,candidates)) return false;
   }
   static_assert(std::is_trivially_copyable_v<Atom>);
   const auto frameworkBytes = std::as_bytes(std::span<const Atom>(context.frameworkAtoms));
@@ -113,7 +122,7 @@ bool gpuTrialPairs(const CBMC::GrowContext& context, const Component& component,
     }
     else if (p.type==VDWParameters::Type::Morse)
       entry={p.parameters.x,p.parameters.y,p.parameters.z,p.shift,2,0};
-    else if (p.type!=VDWParameters::Type::None) return false;
+    // Other columns retain a zero placeholder. They cannot be indexed by this batch.
     potentials.push_back(entry);
   }
   const auto& a=box.cell;
@@ -197,5 +206,6 @@ void verifyGPUTrialPairs(const CBMC::GrowContext& context, const Component& comp
     }
     ++counts.verified;
   }
+  counts.verifiedByComponent[component.name] += sets.size();
 }
 } // namespace
