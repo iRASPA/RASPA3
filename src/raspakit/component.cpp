@@ -345,6 +345,9 @@ void Component::readComponent(std::size_t componentId, const ForceField &forceFi
 
     double mass = forceField.pseudoAtoms[pseudoAtomType].mass;
     double charge = forceField.pseudoAtoms[pseudoAtomType].charge;
+    if (item.size() == 2 && pseudoAtomType < forceField.declaredCharge.size() &&
+        !forceField.declaredCharge[pseudoAtomType])
+      missingChargeType = pseudoAtomType;
     if (item.size() == 3)
     {
       if (!item[2].is_number())

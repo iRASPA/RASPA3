@@ -79,7 +79,7 @@ EvaluatedTrials evaluateTrials(const CBMC::GrowContext &context, const Component
   const bool rigidBatch = stepTrials.size() >= 2 &&
                           CBMC::rigidCO2TrialEnergyBatchEnabled(context.forceField, component) &&
                           step.kind == CBMC::GrowStep::Kind::PlaceSeedFragment && step.rigidBody &&
-                          step.nextBeads.size() == 2 && step.rigidTilt.chiralCenters.empty() &&
+                          step.nextBeads.size() + 1 == component.atoms.size() && step.rigidTilt.chiralCenters.empty() &&
                           context.crossLinkTethers.empty() && !step.nonBonded.external.hasNonBondedPairs();
   const bool deferred =
       rigidBatch && context.forceField.gpuCBMCReusePacking && context.forceField.mbxGPUCBMCTrialEnergies;

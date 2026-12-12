@@ -104,6 +104,9 @@ void gatherNeighbourhood(const GrowContext& context, Interactions::Neighbourhood
 // with the trial atoms' own molecule id and minus 'context.skipBackgroundMolecule' (see GrowContext).
 
 /// Process-wide opt-in for ordinary rigid carbon dioxide, identified by the three atomic numbers.
+[[nodiscard]] bool rigidTrialGPUCompatible(const ForceField &ff, const Component &component,
+                                           const SimulationBox &box) noexcept;
+[[nodiscard]] bool rigidCO2Composition(const ForceField &ff, const Component &component) noexcept;
 [[nodiscard]] bool rigidCO2TrialBatchEnabled(const ForceField &forceField, const Component &component) noexcept;
 [[nodiscard]] bool rigidCO2TrialEnergyBatchEnabled(const ForceField &forceField, const Component &component) noexcept;
 

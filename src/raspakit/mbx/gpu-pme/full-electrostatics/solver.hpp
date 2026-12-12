@@ -3,6 +3,7 @@
 
 #include "bblock/system.h"
 #include "guest_pme_cuda.h"
+#include "electrostatics_dispatch.h"
 #include <algorithm>
 #include <climits>
 #include <cmath>

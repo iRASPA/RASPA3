@@ -290,6 +290,8 @@ export struct Component
   /// unused.
   std::vector<std::vector<double3>> tetheredProtonHopSiteGroups{};
 
+  // Input diagnostic only. Component-level charge overrides are explicit too.
+  std::optional<std::size_t> missingChargeType{};
   double netCharge{0.0};                                ///< Net charge of the component [e].
   std::size_t startingBead{0};                          ///< Starting bead index for simulations.
 

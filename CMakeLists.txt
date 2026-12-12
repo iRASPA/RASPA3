@@ -210,6 +210,7 @@ if(BUILD_MBX)
     endif()
     # (what the preparation reads: a change of it prepares the sources again)
     file(GLOB RASPA_MBX_PREPARE_INPUTS
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/model_traits.hpp
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.py
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.inc
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.h

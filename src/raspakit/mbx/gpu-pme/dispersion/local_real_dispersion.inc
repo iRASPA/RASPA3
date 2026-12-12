@@ -1,4 +1,5 @@
 // Local energy-only real-space dispersion for one all-local H2O or CO2 species.
+#include "../electrostatics/raspa_model_traits.hpp"
 #include <chrono>
 #include <limits>
 #include <map>

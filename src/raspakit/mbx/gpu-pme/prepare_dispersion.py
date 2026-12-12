@@ -1,4 +1,5 @@
-PACKED_DISPERSION_SHA = '0c78296141e9bd05f4eb3617cc94995095914039c276d90c8e68b30f13178a71'
+PACKED_DISPERSION_SHA = "558f07064ff7d8266dd0d1ac131c54a8fdaff7f4545099c8e36bd80b57be9d29"
+LEGACY_PACKED_SHA = '0c78296141e9bd05f4eb3617cc94995095914039c276d90c8e68b30f13178a71'
 """Prepare the optional, CPU-compatible reciprocal dispersion path for MBX 1.4.0."""
 import argparse
 import hashlib
@@ -19,7 +20,8 @@ SYSTEM_SHA = "9700898f91bd6e33923e1d931155a9974ef8bc18d1dcc58a4ac620e1ba586024"
 DISPERSION_SHA = "a140b56ce1cec0ebc55d4d0e9607ea8578029fa43b96927144a04d6a1842f6e8"
 PREVIOUS_DISPERSION_SHA = "edfe29d140a3a3ba82b6a8b8c5e359d02149c77fe6f1d9ada56a5b7a12a1cd40"
 
-PREPARED_DISPERSION_SHA = "ce0d04842ea4dbdf0012ee0c406a5e2d7b8efb90625d5be067e7f74bf020871f"
+PREPARED_DISPERSION_SHA = "8106d8ceaddad9587df42887efb45b9988f8d351a0f761efc9dc33a06ddb57e1"
+LEGACY_PREPARED_SHA = "ce0d04842ea4dbdf0012ee0c406a5e2d7b8efb90625d5be067e7f74bf020871f"
 
 # All helpme.h users must preserve other live double-precision FFTW plans.
 # Individual plan destruction is unchanged. Other precisions retain FFTW cleanup.
@@ -83,6 +85,7 @@ inline std::unique_lock<std::mutex> raspaFFTWPlannerLock() {
 ]
 # (helpme.h is installed, and includes raspa_mesh_delta.inc: an installation needs it next to it)
 MAKEFILE_EDITS = [
+    ("# Buckingham sources and headers", "elec_headers += potential/electrostatics/raspa_model_traits.hpp\n\n"),
     ("# Buckingham sources and headers", "disp_headers += potential/dispersion/local_real_dispersion.inc potential/dispersion/reciprocal_dispersion_api.hpp\n\n"),
     ("# Buckingham sources and headers", "disp_headers += potential/dispersion/mc_dispersion.inc\n\n"),
     ("# Buckingham sources and headers", "elec_headers += potential/electrostatics/raspa_mesh_delta.inc\n\n"),
@@ -159,8 +162,13 @@ def changes(source, fetched=None):
     dispersion = source / DISPERSION
     current = contents(dispersion)
     from packed_dispersion import packed_source
-    from hashlib import sha256
-    if sha256(current.encode()).hexdigest() == PACKED_DISPERSION_SHA:
+    # Upgrade only the two pinned pre-traits overlays. Verify the entire transformed file below.
+    if digest(current) in (LEGACY_PREPARED_SHA, LEGACY_PACKED_SHA):
+        current = current.replace('(mon_id_[0]=="h2o" || mon_id_[0]=="co2" || mon_id_[0]=="co2cm590")',
+                                  'raspa_mbx::modelTraits(mon_id_[0]).known()', 1)
+        if digest(current) == PACKED_DISPERSION_SHA:
+            updates[dispersion] = current.encode()
+    if digest(current) == PACKED_DISPERSION_SHA:
         current = None
     if current is not None and digest(current) != PREPARED_DISPERSION_SHA:
         if digest(current) == PREVIOUS_DISPERSION_SHA:
@@ -176,6 +184,11 @@ def changes(source, fetched=None):
         updates[dispersion] = packed_source(current).encode()
     if dispersion in updates:
         require_digest(dispersion, updates[dispersion].decode(), PACKED_DISPERSION_SHA)
+    # Both the portable dispersion hook and the device solver use the same model definitions.
+    traits = source / HELPME.parent / "raspa_model_traits.hpp"
+    definitions = contents(HERE.parent / "model_traits.hpp")
+    if not traits.exists() or contents(traits) != definitions:
+        updates[traits] = definitions.encode()
     # (the headers are ours: a copy of an earlier version is replaced)
     for private, name in ((source / PRIVATE_HEADER, PRIVATE_HEADER.name), (source / MESH_HEADER, "mesh_delta.inc"),
                           (dispersion.parent / "local_real_dispersion.inc", "local_real_dispersion.inc"),

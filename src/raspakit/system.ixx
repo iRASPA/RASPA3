@@ -166,6 +166,10 @@ export struct System
     bool hasArchivedWaterDimerOptions{};  ///< Direct water 2B switches are present from System archive v23.
     bool waterTrimerCache{};
     bool localCO2Clusters{};
+    bool genericLocalClusters{};
+    bool genericElectrostatics{};
+    std::string accelerationPlan{};
+    std::vector<std::string> automaticOptions{};
     bool acceptedDimerCache{};
     bool gpuAcceptedDimerCache{};
     bool localRealDispersion{};
