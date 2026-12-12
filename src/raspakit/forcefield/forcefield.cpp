@@ -152,6 +152,23 @@ ForceField::ForceField(std::string filePath)
     throw std::runtime_error("[ReadPseudoAtoms]: key 'PseudoAtoms' empty]\n");
   }
 
+  // Optional compact form. Expand into the normal table before mixing and
+  // binary overrides, so both representations have exactly the same units.
+  for (const auto& [_, site] : parsed_data.at("PseudoAtoms").items())
+  {
+    if (!site.contains("selfInteraction")) continue;
+    const std::string name = site.value("name", "");
+    auto entry = site.at("selfInteraction");
+    if (name.empty() || !entry.is_object() || !entry.contains("type") || !entry.contains("parameters") ||
+        !entry.at("parameters").is_array() || entry.contains("name"))
+      throw std::invalid_argument("selfInteraction requires type and parameters for pseudo-atom " + name);
+    auto& entries = parsed_data["SelfInteractions"];
+    for (const auto& [index, existing] : entries.items())
+      if (existing.value("name", "") == name)
+        throw std::invalid_argument("Duplicate selfInteraction for pseudo-atom " + name);
+    entry["name"] = name;
+    entries.push_back(std::move(entry));
+  }
   pseudoAtoms.reserve(numberOfPseudoAtoms);
   for (const auto& [_, item] : parsed_data["PseudoAtoms"].items())
   {
@@ -161,6 +178,8 @@ ForceField::ForceField(std::string filePath)
     double jsonMass = item.value("mass", 0.0);
     std::string jsonElement = item.value("element", "C");
     double jsonCharge = item.value("charge", 0.0);
+    declaredCharge.push_back(item.contains("charge"));
+    declaredElement.push_back(item.contains("element") && PredefinedElements::atomicNumberData.contains(jsonElement));
     // ("polarizability", as everywhere else; the key read here was the misspelt "polarizibility" alone, so that the
     // polarizabilities of a force-field file were all zero. The misspelling is still read, for the files that
     // were written to it.)
@@ -253,6 +272,7 @@ ForceField::ForceField(std::string filePath)
   shiftPotentials.resize(numberOfPseudoAtoms * numberOfPseudoAtoms, shiftPotential);
   tailCorrections.resize(numberOfPseudoAtoms * numberOfPseudoAtoms, tailCorrection);
 
+  declaredVDW.assign(data.size(), false);
   // Read self-interactions (the 1-4 self interactions are applied after all regular ones: the 1-4 table starts as
   // a copy of the regular table)
   std::vector<std::pair<std::size_t, VDWParameters>> selfInteractions14{};
@@ -286,6 +306,7 @@ ForceField::ForceField(std::string filePath)
     try
     {
       data[index.value() * numberOfPseudoAtoms + index.value()] = VDWParameters(type, scannedJsonParameters);
+      declaredVDW[*index * numberOfPseudoAtoms + *index] = true;
     }
     catch (const std::exception& ex)
     {
@@ -340,6 +361,16 @@ ForceField::ForceField(std::string filePath)
 
   // Apply mixing rule and precompute potentials
   applyMixingRule();
+
+  // Distinguish a deliberate zero (including zero LJ) from an unmixed pair.
+  for (std::size_t i = 0; i < numberOfPseudoAtoms; ++i)
+    for (std::size_t j = i + 1; j < numberOfPseudoAtoms; ++j)
+    {
+      if (!declaredVDW[i * numberOfPseudoAtoms + i] || !declaredVDW[j * numberOfPseudoAtoms + j]) continue;
+      if ((*this)(i, j).type != VDWParameters::Type::None || (*this)[i].type == VDWParameters::Type::None ||
+          (*this)[j].type == VDWParameters::Type::None)
+        declaredVDW[i * numberOfPseudoAtoms + j] = declaredVDW[j * numberOfPseudoAtoms + i] = true;
+    }
 
   // Read binary interactions
   for (const auto& [_, item] : parsed_data["BinaryInteractions"].items())
@@ -407,6 +438,8 @@ ForceField::ForceField(std::string filePath)
         {
           binaryInteraction.type = VDWParameters::Type::None;
         }
+        declaredVDW[*indexA * numberOfPseudoAtoms + *indexB] = true;
+        declaredVDW[*indexB * numberOfPseudoAtoms + *indexA] = true;
         data[indexA.value() * numberOfPseudoAtoms + indexB.value()] = binaryInteraction;
         data[indexB.value() * numberOfPseudoAtoms + indexA.value()] = binaryInteraction;
         // the 1-4 table was mixed from the regular pairs: an override of the regular pair is also the 1-4 pair,

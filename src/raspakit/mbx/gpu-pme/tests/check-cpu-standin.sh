@@ -8,7 +8,7 @@
 # It does not test nvcc, cuFFT, a device or the kernels of the full GPU electrostatics (full-electrostatics/).
 #
 # Usage: bash check-cpu-standin.sh MBX_SOURCE NEW_WORK_DIRECTORY
-# MBX_SOURCE is a pristine or prepared working copy of MBX 0e01b75. The script copies src/Makefile.am, the headers and the two
+# MBX_SOURCE is a pristine or prepared working copy of MBX 0e01b75. The script copies src/Makefile.am, the headers and the
 # sources that prepare.py changes, and does not change MBX_SOURCE. NEW_WORK_DIRECTORY must not exist. The
 # variables CXX, FFTW_HOME, CPPFLAGS and LDFLAGS select the compiler, an FFTW installation and more compiler
 # and linker flags.
@@ -35,10 +35,12 @@ read -r -a ldflags <<< "${LDFLAGS:-}"
 compile_flags=(${cppflags[@]+"${cppflags[@]}"} ${fftw_include[@]+"${fftw_include[@]}"})
 link_flags=(${ldflags[@]+"${ldflags[@]}"} ${fftw_lib[@]+"${fftw_lib[@]}"})
 
+"$cxx" -std=c++17 -fsyntax-only "$here/check-electrostatics-dispatch.cpp"
+
 # Prepare the copy twice and verify that toggling the device hooks reproduces the same GPU sources.
 mkdir "$work/mbx"
 (cd "$source_dir" &&
-    printf '%s\n' src/Makefile.am src/potential/electrostatics/electrostatics.cpp \
+    printf '%s\n' src/Makefile.am src/bblock/system.cpp src/potential/electrostatics/electrostatics.cpp \
         src/potential/electrostatics/fields.cpp src/potential/dispersion/dispersion.cpp &&
     find src \( -name '*.h' -o -name '*.hpp' -o -name '*.inc' \) -print) |
     tar -C "$source_dir" -cf - -T - | tar -C "$work/mbx" -xf -

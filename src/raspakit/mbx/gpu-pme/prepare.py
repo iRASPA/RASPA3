@@ -172,6 +172,7 @@ FRAMEWORK_HEADER_EDIT = ("# FF sources and headers", "elec_headers += potential/
 FILES[Path("src/Makefile.am")][1].extend([
     ("# Buckingham sources and headers",
      "elec_headers += potential/electrostatics/mbx_full_solver.hpp potential/electrostatics/mbx_full_dispatch.inc\n\n"),
+    ("# Buckingham sources and headers", "elec_headers += potential/electrostatics/electrostatics_dispatch.h\n\n"),
     FRAMEWORK_HEADER_EDIT,
     *MAKEFILE_EDITS,
 ])
@@ -227,6 +228,7 @@ def apply(source, device=True, cuda_framework=False, fetched=None):
         ("guest_pme_bridge.inc", "guest_pme_bridge.inc"),
         ("guest_pme_cuda.h", "guest_pme_cuda.h"),
         ("framework_field_cuda.h", "framework_field_cuda.h"),
+        ("electrostatics_dispatch.h", "electrostatics_dispatch.h"),
         ("full-electrostatics/solver.hpp", "mbx_full_solver.hpp"),
         ("full-electrostatics/dispatch.inc", "mbx_full_dispatch.inc"),
     ]:
