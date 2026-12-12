@@ -11,6 +11,8 @@ from pathlib import Path
 
 from prepare_dispersion import HELPME_EDITS, MAKEFILE_EDITS, changes as dispersion_changes, undo_previous_cleanup
 
+from prepare_mixed_pcg import CG_EDITS
+
 HERE = Path(__file__).resolve().parent
 ELEC = Path("src/potential/electrostatics")
 FILES = {
@@ -141,8 +143,31 @@ FILES[ELEC / "fields.cpp"] = (
      ("all", "const double gz = mu1xmu2x * t3_2", "const double gz = raspaDipoleDipole * (mu1xmu2x * t3_2"),
      ("all", "mu1zmu2z * t3_9;", "mu1zmu2z * t3_9);")],
 )
+SYSTEM_CPP = Path("src/bblock/system.cpp")
+# Native MBX assembles the images, exclusions, coordinate gradients and virial.
+GENERATED_GRADIENT_EDITS = [
+    ('#include "system.h"\n', '#include "../potential/electrostatics/raspa_generated_dispatch.h"\n', "after"),
+    ('    mbx_j_["MBX"]["threebody_cutoff"] = cutoff3b_;\n',
+     '    mbx_j_["MBX"]["gpu_generated_pip_gradients"] = j["MBX"].is_object() && j["MBX"].value("gpu_generated_pip_gradients", false);\n', "after"),
+]
+for order, args, grad, cuda_args in [
+    (2, "m1, m2, nd, xyz1, xyz2", "grad1, grad2",
+     'm1, m2, "", nd, xyz1, xyz2, {}, grad1, grad2, nullptr'),
+    (3, "m1, m2, m3, nt, xyz1, xyz2, xyz3", "grad1, grad2, grad3",
+     "m1, m2, m3, nt, xyz1, xyz2, xyz3, grad1, grad2, &grad3")
+]:
+    pool = f"e{order}b_pool[rank]"
+    native = f"                        {pool} += e{order}b::get_{order}b_energy({args}, {grad}, &virial);\n"
+    GENERATED_GRADIENT_EDITS.append(("all", native,
+        '                        if (!(mbx_j_.count("MBX") && mbx_j_.at("MBX").value("gpu_generated_pip_gradients", false)) ||\n'
+        f'                            !raspa_pip::gradients({cuda_args}, virial, {pool}))\n'
+        + "    " + native))
+
+FILES[SYSTEM_CPP] = ("92042ade4e4f403d89e6b9c0fb9181d8636e88d85ae676749964b030141da25e", GENERATED_GRADIENT_EDITS)
+
 # The edits that do not need the device: applied to every working copy.
 PORTABLE = {
+    SYSTEM_CPP: GENERATED_GRADIENT_EDITS,
     ELEC / "helpme.h": HELPME_EDITS,
     ELEC / "electrostatics.cpp": DIPOLE_EDITS,
     ELEC / "electrostatics.h": FILES[ELEC / "electrostatics.h"][1],
@@ -150,6 +175,8 @@ PORTABLE = {
     ELEC / "fields.cpp": FILES[ELEC / "fields.cpp"][1],
     Path("src/Makefile.am"): MAKEFILE_EDITS,
 }
+FILES[ELEC / "electrostatics.cpp"][1].extend(CG_EDITS)
+PORTABLE[ELEC / "electrostatics.cpp"] = [*PORTABLE[ELEC / "electrostatics.cpp"], *CG_EDITS]
 FILES[ELEC / "helpme.h"][1].extend(HELPME_EDITS)
 FRAMEWORK_HEADER_EDIT = ("# FF sources and headers", "elec_headers += potential/electrostatics/framework_field_cuda.h\n\n")
 FILES[Path("src/Makefile.am")][1].extend([
@@ -206,7 +233,12 @@ def apply(source, device=True, cuda_framework=False, fetched=None):
         if patched != original:
             changes[path] = patched.encode()
     changes.update(dispersion_changes(source, fetched))
+    portable_headers = {"raspa_generated_dispatch.h", "raspa_mixed_pcg.hpp", "raspa_mixed_pcg.inc", "raspa_mixed_real.hpp"}
     for local, name in [
+        ("generated_dispatch.h", "raspa_generated_dispatch.h"),
+        ("full-electrostatics/mixed_real.hpp", "raspa_mixed_real.hpp"),
+        ("full-electrostatics/mixed_pcg.hpp", "raspa_mixed_pcg.hpp"),
+        ("full-electrostatics/mixed_pcg.inc", "raspa_mixed_pcg.inc"),
         ("guest_pme_bridge.inc", "guest_pme_bridge.inc"),
         ("guest_pme_cuda.h", "guest_pme_cuda.h"),
         ("framework_field_cuda.h", "framework_field_cuda.h"),
@@ -215,7 +247,7 @@ def apply(source, device=True, cuda_framework=False, fetched=None):
         ("full-electrostatics/dispatch.inc", "mbx_full_dispatch.inc"),
     ]:
         path = source / ELEC / name
-        if not device or (name == "framework_field_cuda.h" and not cuda_framework):
+        if (not device and name not in portable_headers) or (name == "framework_field_cuda.h" and not cuda_framework):
             # a copy of a preparation with the hooks of the device is not left behind
             path.unlink(missing_ok=True)
             continue

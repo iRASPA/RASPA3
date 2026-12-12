@@ -91,6 +91,17 @@ void runSimulation(InputReader& inputReader)
         const bool storedBufferedCBMC = system.forceField.mbxGPUCBMCBufferedTransfers;
         const bool storedCO2Cache = system.mbxMCAcceleration.localCO2Clusters;
         const auto savedPairOptions = system.mbxMCAcceleration;
+        const auto& stored = savedPairOptions;
+        if ((options.mc.requested.contains("MBXMolecularPCG") &&
+             stored.mixedMolecularPCG != options.mc.mixedMolecularPCG) ||
+            (options.mc.requested.contains("MBXGPUGeneratedPIPs") &&
+             stored.generatedPIPs != options.mc.generatedPIPs) ||
+            (options.mc.requested.contains("MBXGPUGeneratedPIPGradients") &&
+             stored.generatedPIPGradients != options.mc.generatedPIPGradients) ||
+            (options.mc.requested.contains("MBXGPUMixedDipoleField") &&
+             stored.gpuMixedDipoleField != options.mc.gpuMixedDipoleField))
+          throw std::runtime_error(
+              "Changing the MBX molecular solver or polynomial backend requires a coordinate restart.");
         if (options.mc.requested.contains("MBXGPUCO2ESP") && options.mc.gpuCO2ESP != savedPairOptions.gpuCO2ESP)
           throw std::runtime_error("Changing MBXGPUCO2ESP requires a coordinate restart.");
         if (options.mc.requested.contains("MBXGPUInductionGeometryGuess") &&
@@ -104,19 +115,30 @@ void runSimulation(InputReader& inputReader)
         // Retained energies, pending block endpoints and accumulated statistics all use the archived solver.
         // Continue on the archived device when the solver or cluster options were active and the input omits it.
         if (options.mc.requested.contains("MBXUseGPUPME") ||
-            !(storedPCG || storedWaterCache || storedCO2Cache || storedBufferedCBMC ||
-              savedPairOptions.gpuAcceptedDimerCache || savedPairOptions.gpuInductionStreamOverlap ||
-              savedPairOptions.gpuCO2ESP || savedPairOptions.gpuCO2PairTensorReuse ||
-              savedPairOptions.gpuWaterDampingTable || savedPairOptions.gpuPrelayoutInfluence ||
-              savedPairOptions.gpuLocalRealDispersion || savedPairOptions.gpuReciprocalDispersion ||
-              savedPairOptions.gpuCO2Trimers || savedPairOptions.gpuFrameworkPairDifference ||
-              savedPairOptions.gpuCBMCReusePacking || savedPairOptions.mbxGPUCBMCTrialGeometry ||
-              savedPairOptions.gpuPackedTermResults))
+            !(storedPCG || stored.mixedMolecularPCG || stored.generatedPIPs || stored.generatedPIPGradients ||
+              storedWaterCache || storedCO2Cache || storedBufferedCBMC || savedPairOptions.gpuAcceptedDimerCache ||
+              savedPairOptions.gpuInductionStreamOverlap || savedPairOptions.gpuCO2ESP ||
+              savedPairOptions.gpuCO2PairTensorReuse || savedPairOptions.gpuWaterDampingTable ||
+              savedPairOptions.gpuPrelayoutInfluence || savedPairOptions.gpuLocalRealDispersion ||
+              savedPairOptions.gpuReciprocalDispersion || savedPairOptions.gpuCO2Trimers ||
+              savedPairOptions.gpuFrameworkPairDifference || savedPairOptions.gpuCBMCReusePacking ||
+              savedPairOptions.mbxGPUCBMCTrialGeometry || savedPairOptions.gpuPackedTermResults))
           system.mbxUseGPUPME = options.useGPUPME;
         if (storedPCG && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
         system.mbxBlockGuestEwald = options.blockGuestEwald;
         system.mbxMCAcceleration = options.mc;
+        if ((stored.generatedPIPs || stored.generatedPIPGradients || stored.gpuMixedDipoleField) &&
+            !system.mbxUseGPUPME)
+          throw std::runtime_error("The archived mixture backend requires MBXUseGPUPME.");
+        system.mbxMCAcceleration.mixedMolecularPCG = stored.mixedMolecularPCG;
+        system.mbxMCAcceleration.gpuMixedDipoleField = stored.gpuMixedDipoleField;
+        system.mbxMCAcceleration.generatedPIPs = stored.generatedPIPs;
+        system.mbxMCAcceleration.generatedPIPGradients = stored.generatedPIPGradients;
+        if (stored.genericElectrostatics || stored.mixedMolecularPCG)
+          system.mbxMCAcceleration.genericElectrostatics = true;
+        if (!options.mc.requested.contains("MBXMixtureClusterCache") && stored.genericLocalClusters)
+          system.mbxMCAcceleration.genericLocalClusters = true;
         system.mbxMCAcceleration.gpuCO2ESP = savedPairOptions.gpuCO2ESP;
         if (!options.mc.requested.contains("MBXGPUCO2PairTensorReuse"))
           system.mbxMCAcceleration.gpuCO2PairTensorReuse = savedPairOptions.gpuCO2PairTensorReuse;

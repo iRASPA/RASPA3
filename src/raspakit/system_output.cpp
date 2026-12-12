@@ -1357,14 +1357,26 @@ nlohmann::json System::jsonMBXMCExecution() const
                            {"MBXGPUCBMCBufferedTransfers", forceField.mbxGPUCBMCBufferedTransfers},
                            {"MBXGPUCBMCResidentGuests", forceField.mbxGPUCBMCResidentGuests},
                            {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};
-  if (!mbxMCAcceleration.accelerationPlan.empty())
+  if (!mbxMCAcceleration.accelerationPlan.empty() || mbxMCAcceleration.genericLocalClusters ||
+      mbxMCAcceleration.mixedMolecularPCG || mbxMCAcceleration.generatedPIPs || mbxMCAcceleration.generatedPIPGradients)
   {
     result["MBXAccelerationPlan"] = mbxMCAcceleration.accelerationPlan;
     result["MBXAutomaticOptions"] = mbxMCAcceleration.automaticOptions;
+    result["MBXGPUGeneratedPIPs"] = mbxMCAcceleration.generatedPIPs;
+    result["MBXGPUGeneratedPIPGradients"] = mbxMCAcceleration.generatedPIPGradients;
+    result["MBXMolecularPCG"] = mbxMCAcceleration.mixedMolecularPCG;
+    result["MBXGPUMixedDipoleField"] = mbxMCAcceleration.gpuMixedDipoleField;
     result["MBXLocalUpdatesNative"] = mbxMCAcceleration.genericLocalClusters;
     result["MBXUseGPUPME"] = mbxUseGPUPME;
     result["MBXNativeClusterTotals"] = {{"reused_2b_3b", mbx.statistics.genericReused},
                                         {"evaluated_2b_3b", mbx.statistics.genericEvaluated},
+                                        {"generated_2b_3b", mbx.statistics.genericGenerated},
+                                        {"generated_gradient_calls", mbx.statistics.generatedGradientCalls},
+                                        {"mixed_pcg_calls", mbx.statistics.mixedPCGCalls},
+                                        {"mixed_pcg_fallbacks", mbx.statistics.mixedPCGFallbacks},
+                                        {"mixed_pcg_iterations", mbx.statistics.mixedPCGIterations},
+                                        {"mixed_pcg_gpu_matvecs", mbx.statistics.mixedGPUCalls},
+                                        {"mixed_pcg_gpu_fallbacks", mbx.statistics.mixedGPUFallbacks},
                                         {"fallbacks_2b_3b", mbx.statistics.genericFallbacks}};
     for (const auto& flag : mbxMCAcceleration.automaticOptions) result["MBXMCInputOverrides"].erase(flag);
   }

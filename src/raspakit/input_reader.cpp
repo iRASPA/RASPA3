@@ -4984,7 +4984,6 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       plan.resolve(value, current);
       execution.accelerationPlan = plan.route;
       execution.automaticOptions = plan.automatic;
-      execution.genericLocalClusters = plan.nativeClusters;
       execution.genericElectrostatics = plan.generic;
       if (const auto device = cacheOption("MBXUseGPUPME")) execution.requested.emplace("MBXUseGPUPME", *device);
       const bool ordinaryMC = useMBXCalculator && simulationType == SimulationType::MonteCarlo;
@@ -5012,6 +5011,33 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           if (const char* setting = std::getenv(environment)) return std::string_view(setting) == "1";
         return defaultValue;
       };
+      const bool mixtureCache = executionOption("MBXMixtureClusterCache", nullptr, false, false);
+      execution.genericLocalClusters = plan.nativeClusters || mixtureCache;
+      execution.generatedPIPs = executionOption("MBXGPUGeneratedPIPs", nullptr, false, true);
+      execution.generatedPIPGradients = executionOption("MBXGPUGeneratedPIPGradients", nullptr, false, true);
+      execution.mixedMolecularPCG = executionOption("MBXMolecularPCG", nullptr, false, false);
+      execution.gpuMixedDipoleField =
+          executionOption("MBXGPUMixedDipoleField", nullptr, execution.mixedMolecularPCG && useGPUPME, true);
+      if (execution.gpuMixedDipoleField && !execution.mixedMolecularPCG)
+        throw std::invalid_argument("MBXGPUMixedDipoleField requires MBXMolecularPCG.");
+      if (execution.mixedMolecularPCG && !mutualInduction.value_or(true))
+        throw std::invalid_argument("MBXMolecularPCG requires mutual induction");
+      if (execution.mixedMolecularPCG)
+      {
+        execution.genericElectrostatics = true;
+        const auto settings = nlohmann::json::parse(current.mbxSettings);
+        if (settings.at("MBX").value("dipole_method", std::string("cg")) != "cg")
+          throw std::invalid_argument("MBXMolecularPCG requires dipole_method cg in the MBX settings.");
+      }
+      if (execution.generatedPIPGradients)
+      {
+        auto settings = nlohmann::json::parse(current.mbxSettings);
+        for (const auto key : {"monomers_file", "nonbonded_file", "connectivity_file"})
+          if (settings.at("MBX").contains(key) && settings.at("MBX").at(key) != "")
+            throw std::invalid_argument("Generated gradients require built-in MBX models.");
+        settings.at("MBX")["gpu_generated_pip_gradients"] = true;
+        current.mbxSettings = settings.dump();
+      }
       execution.keepCacheOnCheckpointWrite = executionOption("MBXKeepCacheOnCheckpointWrite", nullptr, false, false);
       execution.bufferedEnergyLog = executionOption("MBXBufferedEnergyLog", nullptr, false, false);
       (void)executionOption("MBXPerformanceSummary", nullptr, useMBXCalculator, false);
@@ -5180,7 +5206,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         throw std::invalid_argument("MBXWaterTrimerCache requires single-component rigid bulk water MC");
       if (execution.localCO2Clusters && !frameworkCO2Model)
         throw std::invalid_argument("MBXLocalCO2Clusters requires single-component rigid CO2 in a rigid framework");
-      if (execution.gpuInductionMolecularPCG && (!(frameworkCO2 || bulkWater) || !mutualInduction.value_or(true)))
+      if (execution.mixedMolecularPCG &&
+          (execution.gpuInductionMolecularPCG || execution.gpuCO2ESP || execution.gpuCO2PairTensorReuse))
+        throw std::invalid_argument("Native molecular PCG conflicts with the dedicated CUDA solver options");
+      if (execution.gpuInductionMolecularPCG && (!(frameworkCO2Model || bulkWater) || !mutualInduction.value_or(true)))
         throw std::invalid_argument(
             "MBXGPUInductionMolecularPCG requires mutual induction in bulk water or framework CO2 MC");
       execution.gpuCO2SplineReuse = executionOption("MBXGPUCO2SplineReuse", "MBX_GPU_CO2_SPLINE_REUSE", false, true);
@@ -8258,6 +8287,11 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXPolarizationSolver",
     "MBXCache",
     "MBXLocalUpdates",
+    "MBXMixtureClusterCache",
+    "MBXGPUGeneratedPIPs",
+    "MBXGPUGeneratedPIPGradients",
+    "MBXMolecularPCG",
+    "MBXGPUMixedDipoleField",
     "MBXUseGPUPME",
     "MBXEwaldAlphaElectrostatics",
     "MBXGridDensityElectrostatics",

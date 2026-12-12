@@ -63,7 +63,7 @@ struct MBXPlan
       throw std::invalid_argument("Conflicting MBX electrostatics options");
     if ((device == "CPU" && flag(input, "MBXUseGPUPME")) || (device == "CUDA" && !flag(input, "MBXUseGPUPME", true)))
       throw std::invalid_argument("MBXDevice conflicts with MBXUseGPUPME");
-    const bool explicitGPU = device == "CUDA" || flag(input, "MBXUseGPUPME") || esp || solver == "MolecularPCG";
+    const bool explicitGPU = device == "CUDA" || flag(input, "MBXUseGPUPME") || esp;
     gpu = device != "CPU" && flag(input, "MBXUseGPUPME", true);
     if (gpu)
     {
@@ -78,7 +78,7 @@ struct MBXPlan
       }
     }
     full = gpu && environment("MBX_GPU_ELECTROSTATICS") && (!framework || environment("MBX_GPU_FRAMEWORK_FIELD"));
-    if ((esp || solver == "MolecularPCG") && !full)
+    if (esp && !full)
       throw std::invalid_argument("Requested electrostatics requires the full CUDA path and corresponding environment");
     cache = choice("MBXCache", {"Auto", "Off"}) != "Off";
     local = flag(input, "MBXLocalUpdates", cache);
@@ -96,8 +96,8 @@ struct MBXPlan
   static bool usesCBMC(const Component& c)
   {
     for (auto m : {Move::Types::SwapCBMC, Move::Types::ReinsertionCBMC, Move::Types::PartialReinsertionCBMC,
-                   Move::Types::SwapMultiTrialCBMC, Move::Types::ReinsertionMultiTrialCBMC, Move::Types::GibbsSwapCBMC,
-                   Move::Types::PairSwapCBMC, Move::Types::GroupSwapCBMC})
+                   Move::Types::SwapMultiTrialCBMC, Move::Types::ReinsertionMultiTrialCBMC,
+                   Move::Types::GibbsSwapCBMC, Move::Types::PairSwapCBMC, Move::Types::GroupSwapCBMC, Move::Types::Widom})
       if (c.mc_moves_probabilities.getProbability(m) > 0) return true;
     return false;
   }
@@ -105,9 +105,18 @@ struct MBXPlan
   static void checkProposalParameters(const System& system, const Component& c)
   {
     const auto& ff = system.forceField;
-    if (ff.useCharge && c.missingChargeType)
-      throw std::invalid_argument("CBMC requires a charge on " + ff.pseudoAtoms.at(*c.missingChargeType).name +
-                                  " in force_field.json or the component, including explicit zero");
+    // A non-regrown guest still contributes to the trial's real-space Coulomb energy.
+    // Component-level charges override the pseudoatom defaults.
+    auto requireCharge = [&](const Component& partner)
+    {
+      if (ff.useCharge && partner.missingChargeType)
+        throw std::invalid_argument("CBMC requires a charge on " + ff.pseudoAtoms.at(*partner.missingChargeType).name +
+                                    " in force_field.json or the component, including explicit zero (component " +
+                                    partner.name + ", trial " + c.name + ")");
+    };
+    if (ff.omitInterInteractions) requireCharge(c);
+    else
+      for (const auto& partner : system.components) requireCharge(partner);
     if (ff.declaredVDW.empty()) return;  // Programmatically constructed table.
     const auto n = ff.numberOfPseudoAtoms;
     std::set<std::size_t> sources, partners;
@@ -119,29 +128,33 @@ struct MBXPlan
     for (auto i : sources)
       for (auto j : partners)
         if (!ff.declaredVDW.at(i * n + j))
-          throw std::invalid_argument(
-              "Missing CBMC pair " + ff.pseudoAtoms.at(i).name + " / " + ff.pseudoAtoms.at(j).name +
-              " in force_field.json. Provide self interactions and mixing, "
-              "or explicit BinaryInteractions (type none and parameters [] to disable a pair).");
+          throw std::invalid_argument("Missing CBMC pair " + ff.pseudoAtoms.at(i).name + " / " +
+            ff.pseudoAtoms.at(j).name + " for " + c.name + " in force_field.json. Provide self interactions and mixing, "
+            "or explicit BinaryInteractions (type none and parameters [] to disable a pair).");
   }
 
   void selectTrials(auto& input, const System& system)
   {
     for (const auto& component : system.components)
       if (usesCBMC(component)) checkProposalParameters(system, component);
-    if (!gpu || system.components.size() != 1 || system.hasExternalField ||
-        (system.framework && !system.framework->rigid))
-      return;
-    const auto& c = system.components.front();
-    const auto& ff = system.forceField;
-    if (!CBMC::rigidTrialGPUCompatible(ff, c, system.simulationBox)) return;
-    for (const auto& site : c.atoms)
-      if (site.type < system.interpolationGrids.size() && system.interpolationGrids[site.type]) return;
-    if (system.framework) set(input, "MBXGPUFrameworkPairDifference", true);
-    if (!usesCBMC(c)) return;
-    if (CBMC::rigidCO2Composition(ff, c)) set(input, "MBXParallelCO2CBMC", true);
-    set(input, "MBXGPUCBMCTrialEnergies", true);
-    if (flag(input, "MBXGPUCBMCTrialEnergies"))
+    if (!gpu || system.hasExternalField || (system.framework && !system.framework->rigid)) return;
+    // Enable the backend for the system if any trial can use it. The scoring path
+    // rechecks each actual component and box, also after an NPT volume change.
+    bool trialGPU = false;
+    for (const auto& c : system.components)
+    {
+      if (!CBMC::rigidTrialGPUCompatible(system.forceField, c, system.simulationBox)) continue;
+      if (std::ranges::any_of(c.atoms, [&](const auto& site)
+          { return site.type < system.interpolationGrids.size() && system.interpolationGrids[site.type].has_value(); }))
+        continue;
+      if (system.framework) set(input,"MBXGPUFrameworkPairDifference",true);
+      if (!usesCBMC(c)) continue;
+      trialGPU = true;
+      if (CBMC::rigidCO2Composition(system.forceField, c)) set(input,"MBXParallelCO2CBMC",true);
+    }
+    if (!trialGPU) return;
+    set(input,"MBXGPUCBMCTrialEnergies",true);
+    if (flag(input,"MBXGPUCBMCTrialEnergies"))
     {
       set(input, "MBXGPUCBMCBufferedTransfers", true);
       set(input, "MBXGPUCBMCReusePacking", true);
@@ -163,12 +176,19 @@ struct MBXPlan
     // Never switch from the dedicated kernel to a different operator as
     // populations change, including the 512 -> 513 water boundary.
     const bool variableWater = cap.water && system.components.front().swappable;
-    const bool exactGPU = full && compatible && !variableWater && (cap.water || cap.carbonDioxide()) &&
+    const bool exactGPU = !flag(input, "MBXMolecularPCG") && full && compatible && !variableWater && (cap.water || cap.carbonDioxide()) &&
                           MBXEngine::supportsClusterDefault(system.mbxSettings, system.mbxHost(), framework, cap.cm590);
     generic = !exactGPU;
     if (gpu && local && MBXEngine::supportsReciprocalDispersion()) set(input, "MBXGPUReciprocalDispersion", true);
     if (strict && gpu && !exactGPU) throw std::invalid_argument("No dedicated CUDA electrostatics for this system");
-    const bool wantPCG = solver == "MolecularPCG" || (solver == "Auto" && exactGPU && cap.molecularPCG);
+    // A full CUDA kernel is optional. Generic molecular PCG preconditions
+    // the actual MBX operator, including virtual sites and exclusions.
+    const bool nativePCG = solver == "MolecularPCG" && !exactGPU;
+    if ((nativePCG && !flag(input, "MBXMolecularPCG", true)) ||
+        (solver == "Native" && flag(input, "MBXMolecularPCG")))
+      throw std::invalid_argument("Conflicting molecular polarization solver switches");
+    if (nativePCG) set(input, "MBXMolecularPCG", true);
+    const bool wantPCG = exactGPU && (solver == "MolecularPCG" || (solver == "Auto" && cap.defaultPCG()));
     const bool pcg = flag(input, "MBXGPUInductionMolecularPCG", wantPCG);
     if ((solver != "Auto" && pcg != wantPCG) || (pcg && !(exactGPU && cap.molecularPCG)))
       throw std::invalid_argument("Requested molecular PCG is unavailable or conflicts with the explicit solver");
@@ -185,6 +205,7 @@ struct MBXPlan
             : !exactGPU ? "Native MBX + eligible reciprocal PME"
                         : (cap.water ? "Water CUDA" : "Framework guest CUDA");
     if (exactGPU) route += esp ? " ESP" : " PME";
+    if (flag(input, "MBXMolecularPCG")) route += " + molecular PCG";
     if (!local)
     {
       for (auto k : {"MBXLocalWaterClusters", "MBXLocalCO2Clusters", "MBXWaterTrimerCache"}) set(input, k, false);

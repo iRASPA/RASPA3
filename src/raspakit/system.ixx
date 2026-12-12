@@ -143,7 +143,7 @@ export struct System
          std::optional<bool> mbxReuseFrameworkSiteFields = {}, std::optional<bool> mbxBlockDuringEquilibration = {},
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {});
 
-  std::uint64_t versionNumber{19};
+  std::uint64_t versionNumber{28};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -166,6 +166,10 @@ export struct System
     bool localCO2Clusters{};
     bool genericLocalClusters{};
     bool genericElectrostatics{};
+    bool generatedPIPGradients{};
+    bool generatedPIPs{};
+    bool mixedMolecularPCG{};
+    bool gpuMixedDipoleField{};
     std::string accelerationPlan{};
     std::vector<std::string> automaticOptions{};
     bool acceptedDimerCache{};
