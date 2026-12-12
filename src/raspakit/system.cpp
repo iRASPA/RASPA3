@@ -2,6 +2,7 @@ module;
 #include <cstdio>
 #include <cstdlib>
 
+#include "mbx/model_traits.hpp"
 #include "raspa27_profile.hpp"
 
 module system;
@@ -1773,37 +1774,25 @@ void System::validateMBXComponentDefinitions() const
                       component.name));
     }
 
-    std::array<std::size_t, 3> expectedAtomicNumbers{};
-    if (component.name == "co2" || component.name == "co2cm590")
+    // Unregistered monomers use the installed database and the supplied site order.
+    const auto model = raspa_mbx::modelTraits(component.name);
+    if (!model.known()) continue;
+    if (component.definedAtoms.size() != model.atoms)
     {
-      expectedAtomicNumbers = {6, 8, 8};
+      throw std::runtime_error(
+          std::format("[System MBX validation]: monomer '{}' requires {} physical sites in MBX database order",
+                      component.name, model.atoms));
     }
-    else if (component.name == "h2o")
-    {
-      expectedAtomicNumbers = {8, 1, 1};
-    }
-    else
-    {
-      // Do not invent site conventions for other MBX monomers. Their supported site order
-      // remains a contract of the installed MBX database and the supplied component definition.
-      continue;
-    }
-
-    if (component.definedAtoms.size() != expectedAtomicNumbers.size())
-    {
-      throw std::runtime_error(std::format(
-          "[System MBX validation]: monomer '{}' requires three physical sites in MBX database order", component.name));
-    }
-    for (std::size_t site = 0; site < expectedAtomicNumbers.size(); ++site)
+    for (std::size_t site = 0; site < model.atoms; ++site)
     {
       const std::size_t type = static_cast<std::size_t>(component.definedAtoms[site].first.type);
       if (type >= forceField.pseudoAtoms.size() ||
-          forceField.pseudoAtoms[type].atomicNumber != expectedAtomicNumbers[site])
+          forceField.pseudoAtoms[type].atomicNumber != model.atomicNumber(site))
       {
         throw std::runtime_error(
             std::format("[System MBX validation]: monomer '{}' site {} must have atomic number {}; "
                         "use C,O,O for co2 and O,H,H for h2o, including coordinate restart files",
-                        component.name, site, expectedAtomicNumbers[site]));
+                        component.name, site, model.atomicNumber(site)));
       }
     }
   }
@@ -2108,6 +2097,8 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
                                    .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
                                    .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
                                    .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
+                                   .genericLocalClusters = mbxMCAcceleration.genericLocalClusters,
+                                   .genericElectrostatics = mbxMCAcceleration.genericElectrostatics,
                                    .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
                                    .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
                                    .localRealDispersion = mbxMCAcceleration.localRealDispersion,
@@ -2176,6 +2167,8 @@ double System::mbxEnergyPrepared(std::size_t component, std::optional<std::size_
                              .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
                              .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
                              .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
+                             .genericLocalClusters = mbxMCAcceleration.genericLocalClusters,
+                             .genericElectrostatics = mbxMCAcceleration.genericElectrostatics,
                              .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
                              .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
                              .localRealDispersion = mbxMCAcceleration.localRealDispersion,

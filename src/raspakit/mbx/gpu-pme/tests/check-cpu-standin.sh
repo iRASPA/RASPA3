@@ -35,6 +35,8 @@ read -r -a ldflags <<< "${LDFLAGS:-}"
 compile_flags=(${cppflags[@]+"${cppflags[@]}"} ${fftw_include[@]+"${fftw_include[@]}"})
 link_flags=(${ldflags[@]+"${ldflags[@]}"} ${fftw_lib[@]+"${fftw_lib[@]}"})
 
+"$cxx" -std=c++17 -fsyntax-only "$here/check-electrostatics-dispatch.cpp"
+
 # Prepare the copy twice and verify that toggling the device hooks reproduces the same GPU sources.
 mkdir "$work/mbx"
 (cd "$source_dir" &&

@@ -105,6 +105,8 @@ export struct MBXEngine
     bool gpuWaterTwoBodyRebuilds{};
     bool waterTrimerCache{};
     bool localCO2Clusters{};
+    bool genericLocalClusters{};
+    bool genericElectrostatics{};
     bool acceptedDimerCache{};
     bool gpuAcceptedDimerCache{};
     bool localRealDispersion{};
@@ -141,7 +143,7 @@ export struct MBXEngine
     std::optional<bool> gpuCO2SplineReuse;
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
-    using LocalEnergyModes = std::array<bool, 38>;
+    using LocalEnergyModes = std::array<bool, 40>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {
       return std::array{localWater,
@@ -149,6 +151,8 @@ export struct MBXEngine
                         gpuWaterTwoBodyRebuilds,
                         waterTrimerCache,
                         localCO2Clusters,
+                        genericLocalClusters,
+                        genericElectrostatics,
                         acceptedDimerCache,
                         gpuAcceptedDimerCache,
                         localRealDispersion,
@@ -196,6 +200,7 @@ export struct MBXEngine
     std::size_t waterGPURebuilds{}, waterGPURebuildDimers{};
     std::size_t waterTrimerUpdates{}, waterTrimerRebuilds{}, waterTrimerOldTerms{}, waterTrimerNewTerms{};
     std::size_t co2ClusterUpdates{}, co2ClusterRebuilds{};
+    std::array<std::size_t, 2> genericReused{}, genericEvaluated{}, genericFallbacks{};
     std::size_t pairUpdates{}, pairRebuilds{}, pairOldPairsReused{}, pairNewPairsEvaluated{}, pairGpuUpdates{},
         pairGpuRebuilds{}, pairFallbacks{};
     std::size_t fieldBuilds{};      ///< Host meshes made.
@@ -232,7 +237,9 @@ export struct MBXEngine
   static void requireGPUPME();
 
   /// Check the full CUDA electrostatics route, built-in force field, and periodic cell for the MC cache defaults.
-  static bool supportsClusterDefault(const std::string& settings, const Host& host, bool framework);
+  static bool supportsClusterDefault(const std::string& settings, const Host& host, bool framework,
+                                     bool nativeCG = false);
+  static bool supportsReciprocalDispersion() noexcept;
 
   /// The energy terms of 'configuration' in 'host'. 'bareHostEnergy' is the electrostatic energy of the host
   /// charges among themselves ('bareHostEnergy' below), which every evaluation with those charges contains.

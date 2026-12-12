@@ -18,6 +18,7 @@
 #ifndef MBX_GPU_PME_STANDIN_CUDA_RUNTIME_H
 #define MBX_GPU_PME_STANDIN_CUDA_RUNTIME_H
 
+#include <math.h>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -30,12 +31,33 @@ typedef enum cudaError {
     cudaSuccess = 0,
     cudaErrorInvalidValue = 1,
     cudaErrorMemoryAllocation = 2,
-    cudaErrorLaunchFailure = 719
+    cudaErrorLaunchFailure = 719,
+    cudaErrorStreamCaptureUnsupported = 900,
+    cudaErrorStreamCaptureInvalidated = 901
 } cudaError_t;
 
 enum cudaMemcpyKind { cudaMemcpyHostToHost = 0, cudaMemcpyHostToDevice = 1, cudaMemcpyDeviceToHost = 2 };
 
 typedef struct MbxStandinStream* cudaStream_t;
+
+// The reciprocal test compiles the PCG graph header. Graphs require a real
+// CUDA device, so signal unsupported capture and never emulate a replay.
+using cudaGraph_t = struct MbxStandinGraph*;
+using cudaGraphExec_t = struct MbxStandinGraphExec*;
+constexpr unsigned cudaStreamNonBlocking = 1;
+constexpr unsigned cudaStreamCaptureModeThreadLocal = 1;
+inline cudaError_t cudaStreamCreateWithFlags(cudaStream_t*, unsigned) { return cudaErrorStreamCaptureUnsupported; }
+inline cudaError_t cudaStreamDestroy(cudaStream_t) { return cudaErrorInvalidValue; }
+inline cudaError_t cudaStreamBeginCapture(cudaStream_t, unsigned) { return cudaErrorStreamCaptureUnsupported; }
+inline cudaError_t cudaStreamEndCapture(cudaStream_t, cudaGraph_t*) { return cudaErrorStreamCaptureInvalidated; }
+inline cudaError_t cudaGraphDestroy(cudaGraph_t) { return cudaErrorInvalidValue; }
+inline cudaError_t cudaGraphGetNodes(cudaGraph_t, void*, std::size_t*) { return cudaErrorInvalidValue; }
+inline cudaError_t cudaGraphInstantiate(cudaGraphExec_t*, cudaGraph_t, void*, char*, std::size_t)
+{
+    return cudaErrorStreamCaptureUnsupported;
+}
+inline cudaError_t cudaGraphExecDestroy(cudaGraphExec_t) { return cudaErrorInvalidValue; }
+inline cudaError_t cudaGraphLaunch(cudaGraphExec_t, cudaStream_t) { return cudaErrorInvalidValue; }
 
 struct MbxStandinDim3 {
     unsigned x = 1, y = 1, z = 1;
