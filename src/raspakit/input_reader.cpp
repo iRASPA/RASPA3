@@ -1,4 +1,5 @@
 module;
+#include "mbx/gpu-pme/electrostatics_dispatch.h"
 
 module input_reader;
 
@@ -12,6 +13,8 @@ import stringutils;
 import json;
 import system;
 import mbx_engine;
+import cbmc_external_energy;
+import interpolation_energy_grid;
 import atom;
 import pseudo_atom;
 import framework;
@@ -60,6 +63,8 @@ import phonon_kpath;
 import spatial_decomposition_settings;
 import dctst_moves;
 import spatial_decomposition_device_step;
+
+#include "mbx/acceleration_plan.inc"
 
 int3 parseInt3(const std::string& item, auto json)
 {
@@ -3783,8 +3788,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
 
   if (parsed_data.contains("Systems"))
   {
-    for (std::size_t systemId = 0; auto& [key, value] : parsed_data["Systems"].items())
+    for (std::size_t systemId = 0; auto& [key, supplied] : parsed_data["Systems"].items())
     {
+      // Expand optional execution defaults without modifying the original input.
+      auto value = supplied;
       MCMoveProbabilities mc_moves_probabilities{};
 
       CIFReader::UseChargesFrom useChargesFrom{CIFReader::UseChargesFrom::PseudoAtoms};
@@ -4104,6 +4111,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         }
         useMBXCalculator = value["UseMBX"].get<bool>();
       }
+      MBXPlan plan;
+      plan.prepare(value, useMBXCalculator && simulationType == SimulationType::MonteCarlo,
+                   caseInSensStringCompare(typeString, "Framework"));
       const auto cacheOption = [&](const char* key) -> std::optional<bool>
       {
         if (!value.contains(key)) return std::nullopt;
@@ -4971,13 +4981,20 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
       System& current = systems[systemId];
       auto& execution = current.mbxMCAcceleration;
+      plan.resolve(value, current);
+      execution.accelerationPlan = plan.route;
+      execution.automaticOptions = plan.automatic;
+      execution.genericLocalClusters = plan.nativeClusters;
+      execution.genericElectrostatics = plan.generic;
       if (const auto device = cacheOption("MBXUseGPUPME")) execution.requested.emplace("MBXUseGPUPME", *device);
       const bool ordinaryMC = useMBXCalculator && simulationType == SimulationType::MonteCarlo;
       const bool rigidGuest = ordinaryMC && current.components.size() == 1 && current.components.front().rigid;
-      const bool bulkWater = rigidGuest && !current.framework && current.components.front().name == "h2o";
+      const auto model = current.components.size() == 1 ? raspa_mbx::modelTraits(current.components.front().name)
+                                                        : raspa_mbx::ModelTraits{};
+      const bool bulkWater = rigidGuest && !current.framework && model.water;
       const bool rigidFrameworkGuest = rigidGuest && current.framework && current.framework->rigid;
-      const bool frameworkCO2 = rigidFrameworkGuest && current.components.front().name == "co2";
-      const bool frameworkCM590 = rigidFrameworkGuest && current.components.front().name == "co2cm590";
+      const bool frameworkCO2 = rigidFrameworkGuest && model.co2;
+      const bool frameworkCM590 = rigidFrameworkGuest && model.cm590;
       const bool frameworkCO2Model = frameworkCO2 || frameworkCM590;
       const auto executionOption = [&](const char* key, const char* environment, bool defaultValue, bool needsGPU)
       {
@@ -5153,8 +5170,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       current.forceField.mbxProfileCBMC = execution.profileCBMC;
       if (execution.gpuCO2Trimers && !frameworkCO2)
         throw std::invalid_argument("MBXGPUCO2Trimers requires CO2 in a rigid framework");
-      if (execution.gpuReciprocalDispersion && !(bulkWater || frameworkCO2Model))
-        throw std::invalid_argument("MBXGPUReciprocalDispersion requires bulk water or CO2 in a rigid framework");
+      if (execution.gpuReciprocalDispersion && !MBXEngine::supportsReciprocalDispersion())
+        throw std::invalid_argument("MBXGPUReciprocalDispersion requires the energy-only dispersion CUDA companion");
       if ((execution.acceptedDimerCache || execution.gpuAcceptedDimerCache || execution.localRealDispersion ||
            execution.gpuLocalRealDispersion) &&
           !bulkWater && !frameworkCO2Model)
@@ -8235,6 +8252,12 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "ExternalField",
     "UseMBX",
     "MBXSettingsFile",
+    "MBXAcceleration",
+    "MBXDevice",
+    "MBXElectrostatics",
+    "MBXPolarizationSolver",
+    "MBXCache",
+    "MBXLocalUpdates",
     "MBXUseGPUPME",
     "MBXEwaldAlphaElectrostatics",
     "MBXGridDensityElectrostatics",

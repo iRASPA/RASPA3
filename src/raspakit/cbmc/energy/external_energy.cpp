@@ -16,6 +16,8 @@ module cbmc_external_energy;
 import std;
 
 import atom;
+import finite_value;
+import pseudo_atom;
 import running_energy;
 import framework;
 import component;
@@ -654,7 +656,19 @@ void CBMC::gatherNeighbourhood(const GrowContext& context, Interactions::Neighbo
 
 namespace
 {
-bool isRigidCO2(const ForceField &forceField, const Component &component) noexcept
+// Only the rigid trial *energy* path is generic. The separate tilt geometry
+// shortcut remains restricted to a carbon and two oxygens.
+bool rigidTrialSites(const ForceField &ff, const Component &c) noexcept
+{
+  if (!c.rigid || c.atoms.empty() || c.atoms.size() > 3) return false;
+  for (const auto &a : c.atoms)
+    if (a.type >= ff.pseudoAtoms.size() || !ff.pseudoAtoms[a.type].atomicNumber || !isFiniteValue(a.charge))
+      return false;
+  return true;
+}
+}  // namespace
+
+bool CBMC::rigidCO2Composition(const ForceField &forceField, const Component &component) noexcept
 {
   if (!component.rigid || component.atoms.size() != 3) return false;
   unsigned carbon = 0, oxygen = 0;
@@ -667,7 +681,34 @@ bool isRigidCO2(const ForceField &forceField, const Component &component) noexce
   }
   return carbon == 1 && oxygen == 2;
 }
-}  // namespace
+
+bool CBMC::rigidTrialGPUCompatible(const ForceField &ff, const Component &component, const SimulationBox &box) noexcept
+{
+#ifdef RASPA_MBX_GPU_CBMC
+  const auto n = ff.numberOfPseudoAtoms;
+  if (!rigidTrialSites(ff, component) || !n || n > 256 || ff.data.size() != n * n || ff.computePolarization ||
+      (ff.useCharge && ff.chargeMethod != ForceField::ChargeMethod::Ewald) ||
+      (ff.truncationMethod != ForceField::TruncationMethod::Truncated &&
+       ff.truncationMethod != ForceField::TruncationMethod::Shifted))
+    return false;
+  for (const auto &site : component.atoms)
+    if (site.type >= n || (!ff.declaredElement.empty() && !ff.declaredElement[site.type])) return false;
+  const double cutoff = std::max({ff.cutOffFrameworkVDW, ff.cutOffMoleculeVDW, ff.useCharge ? ff.cutOffCoulomb : 0.0});
+  if (!(cutoff > 0 && cutoff * cutoff < box.minimumImageRangeSquared())) return false;
+  // gpuTrialPairs packs the full table. Explicit zero interactions are allowed.
+  for (const auto &pair : ff.data)
+  {
+    if (pair.type == VDWParameters::Type::None) continue;
+    if (pair.type != VDWParameters::Type::LennardJones && pair.type != VDWParameters::Type::Morse) return false;
+    if (!isFiniteValue(pair.parameters.x) || !isFiniteValue(pair.parameters.y) || !isFiniteValue(pair.shift) ||
+        (pair.type == VDWParameters::Type::Morse && !isFiniteValue(pair.parameters.z)))
+      return false;
+  }
+  return true;
+#else
+  return false;
+#endif
+}
 
 bool CBMC::rigidCO2TrialBatchEnabled(const ForceField &forceField, const Component &component) noexcept
 {
@@ -676,13 +717,13 @@ bool CBMC::rigidCO2TrialBatchEnabled(const ForceField &forceField, const Compone
     const char *value = std::getenv("RASPA_MBX_CBMC_TRIAL_BATCH");
     return value && std::string_view(value) == "1";
   }();
-  return forceField.mbxParallelCO2CBMC.value_or(legacyDefault) && isRigidCO2(forceField, component);
+  return forceField.mbxParallelCO2CBMC.value_or(legacyDefault) && rigidCO2Composition(forceField, component);
 }
 
 bool CBMC::rigidCO2TrialEnergyBatchEnabled(const ForceField &forceField, const Component &component) noexcept
 {
 #ifdef RASPA_MBX_GPU_CBMC
-  if (forceField.mbxGPUCBMCTrialEnergies && isRigidCO2(forceField, component)) return true;
+  if (forceField.mbxGPUCBMCTrialEnergies && rigidTrialSites(forceField, component)) return true;
 #endif
   return rigidCO2TrialBatchEnabled(forceField, component);
 }
@@ -697,9 +738,8 @@ std::optional<RunningEnergy> CBMC::gpuFrameworkDifference(const GrowContext &con
 {
 #ifdef RASPA_MBX_GPU_CBMC
   Raspa27Scope p27_fw_pair("framework_pair_difference");
-  if (context.frameworkAtoms.empty() || (component.name != "co2" && component.name != "co2cm590") ||
-      !isRigidCO2(context.forceField, component) || !context.moleculeAtoms.empty() || oldSites.size() != 3 ||
-      newSites.size() != 3)
+  if (context.frameworkAtoms.empty() || !rigidTrialSites(context.forceField, component) ||
+      !context.moleculeAtoms.empty() || oldSites.size() != component.atoms.size() || newSites.size() != oldSites.size())
     return {};
   const std::array<std::span<const Atom>, 2> sites{oldSites, newSites};
   GPUTrialEnergies result(2);

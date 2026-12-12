@@ -164,6 +164,10 @@ export struct System
     bool gpuWaterTwoBodyRebuilds{};
     bool waterTrimerCache{};
     bool localCO2Clusters{};
+    bool genericLocalClusters{};
+    bool genericElectrostatics{};
+    std::string accelerationPlan{};
+    std::vector<std::string> automaticOptions{};
     bool acceptedDimerCache{};
     bool gpuAcceptedDimerCache{};
     bool localRealDispersion{};

@@ -12,7 +12,7 @@ AFTER = r"""        return disp_energy_;
     };
     bool eligible=energy_only && mc_local_dispersion::mode && mon_type_count_.size()==1 && use_pbc_
         && !mpi_initialized_ && box_.size()==9 && box_inverse_.size()==9 && ewald_alpha_>0 && cutoff_>0
-        && !mon_id_.empty() && (mon_id_[0]=="h2o" || mon_id_[0]=="co2" || mon_id_[0]=="co2cm590")
+        && !mon_id_.empty() && raspa_mbx::modelTraits(mon_id_[0]).known()
         && mon_id_.size()==mon_type_count_[0].second && sys_xyz_.size()==9*mon_id_.size()
         && sys_c6_long_range_.size()==3*mon_id_.size() && c6_all_.size()==1
         && c6_all_[0].size()==9 && d6_all_[0].size()==9 && c8_all_[0].size()==9 && c10_all_[0].size()==9

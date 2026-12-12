@@ -3,22 +3,24 @@
         static thread_local mbx_full_electrostatics::Stats stats;
         const bool exact = dip_method_ == "cg";
         const bool reference = dip_method_ == "iter" && tolerance_ == 1.e60;
-        const bool oneType = mon_type_count_.size() == 1 && nmon_total_ > 0 &&
-                             mon_type_count_.front().second == nmon_total_ && nmon_total_ < (INT_MAX - 128)/12;
 #ifdef MBX_HAS_RASPA_GPU_FRAMEWORK_FIELD
         const bool deviceFramework = &mbx_gpu_framework_field_active && mbx_gpu_framework_field_active() != nullptr;
 #else
         constexpr bool deviceFramework = false;
 #endif
-        const bool water = !deviceFramework && oneType && mon_type_count_.front().first == "h2o" && nmon_total_ <= 512 &&
-                           nsites_ == 4*nmon_total_ && !mon_j_.contains("h2o") &&
-                           external_phi_.empty() && external_ef_.empty();
-        const bool co2 = oneType &&
-                          (mon_type_count_.front().first == "co2" || mon_type_count_.front().first == "co2cm590") &&
-                         nsites_ == 3*nmon_total_ && !mon_j_.contains(mon_type_count_.front().first) &&
+        // MBX can represent additional sites and arbitrary mixtures. A matching
+        // number of rows alone never identifies a specialized kernel.
+        const bool oneType = mon_type_count_.size() == 1 && mon_type_count_.front().second == nmon_total_;
+        const auto model = oneType ? raspa_mbx::modelTraits(mon_type_count_.front().first) : raspa_mbx::ModelTraits{};
+        const bool noField = external_phi_.empty() && external_ef_.empty();
+        const auto capabilities = raspa_mbx::electrostaticsCapabilities(model, nmon_total_, deviceFramework || !noField);
+        const bool water = capabilities.water;
+        const bool co2 = capabilities.carbonDioxide() &&
                          ((external_phi_.size() == nsites_ && external_ef_.size() == 3*nsites_) ||
-                          (deviceFramework && external_phi_.empty() && external_ef_.empty()));
-        if ((water || co2) && !do_grads_ && !use_ghost && !mpi_initialized_ && use_pbc_ &&
+                          (deviceFramework && noField));
+        if ((water || co2) && nsites_ == model.sites*nmon_total_ && sys_xyz_.size() == 3*nsites_ &&
+            sys_chg_.size() == nsites_ && pol_.size() == nsites_ && polfac_.size() == nsites_ &&
+            !mon_j_.contains(mon_type_count_.front().first) && !do_grads_ && !use_ghost && !mpi_initialized_ && use_pbc_ &&
             external_charge_.empty() && external_def_.empty() && external_dmui_.empty() &&
             (exact || reference) && tolerance_ > 0 && std::isfinite(tolerance_) && maxit_ > 0 && maxit_ < INT_MAX &&
             ewald_alpha_ > 0 && std::isfinite(ewald_alpha_) && pme_spline_order_ == 6 &&
