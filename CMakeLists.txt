@@ -214,6 +214,7 @@ if(BUILD_MBX)
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.py
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.inc
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/*.h
+      ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/full-electrostatics/mixed*
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/full-electrostatics/solver.hpp
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/full-electrostatics/dispatch.inc
       ${CMAKE_SOURCE_DIR}/src/raspakit/mbx/gpu-pme/dispersion/*.inc

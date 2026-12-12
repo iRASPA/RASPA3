@@ -9,7 +9,9 @@ constexpr auto co2 = electrostaticsCapabilities(modelTraits("co2"), 8, true);
 constexpr auto cm590 = electrostaticsCapabilities(modelTraits("co2cm590"), 8, true);
 static_assert(water.water && water.molecularPCG && !water.supportsESP(true) && !water.supportsESP(false));
 static_assert(co2.co2 && co2.molecularPCG && co2.supportsESP(true) && !co2.supportsESP(false));
-static_assert(cm590.cm590 && !cm590.molecularPCG && cm590.supportsESP(false) && !cm590.supportsESP(true));
+static_assert(cm590.cm590 && cm590.molecularPCG && cm590.supportsESP(false) && !cm590.supportsESP(true));
+
+static_assert(water.defaultPCG() && co2.defaultPCG() && !cm590.defaultPCG());
 
 constexpr bool nativeOnly(raspa_mbx::ModelTraits model, std::size_t count, bool framework)
 {

@@ -32,10 +32,11 @@ for unit in term_result_batch accepted_pair_pip local_real_dispersion reciprocal
         -I"$objects" -I"$tools_dir/full-electrostatics" -I"$tools_dir/dispersion" \
         -c "$tools_dir/energy-terms/$unit.cu" -o "$objects/$unit.o"
 done
-for unit in guest_pme_cuda full-electrostatics/full_water full-electrostatics/full_co2; do
+for unit in guest_pme_cuda full-electrostatics/full_water full-electrostatics/full_co2 full-electrostatics/mixed_real; do
     "$nvcc" -std=c++17 -O3 -Xcompiler=-fPIC "${arch_flags[@]}" "${host_flags[@]}" \
         -c "$tools_dir/$unit.cu" -o "$objects/${unit##*/}.o"
 done
+bash "$tools_dir/generated/install.sh" "$source_dir" "$objects" "$nvcc" "${arch_flags[@]}" "${host_flags[@]}"
 "$nvcc" --cudart shared -shared "${arch_flags[@]}" "${host_flags[@]}" "$objects"/*.o -lcufft \
     -o "$objects/libmbx_guest_pme_cuda.so"
 install -m 755 "$objects/libmbx_guest_pme_cuda.so" "$prefix/lib/"

@@ -1,0 +1,2200 @@
+{
+  "007": {
+    "path": "examples/PEFs/007_h2o-li_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "li+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "li+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "li+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "008": {
+    "path": "examples/PEFs/008_h2o-na_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "na+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "na+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "na+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "009": {
+    "path": "examples/PEFs/009_h2o-k_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "k+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "k+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "k+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "010": {
+    "path": "examples/PEFs/010_h2o-rb_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "rb+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "rb+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "rb+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "011": {
+    "path": "examples/PEFs/011_h2o-cs_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "cs+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "cs+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "cs+",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "012": {
+    "path": "examples/PEFs/012_h2o-li_mb-nrg_2b3bnb",
+    "models": [
+      "h2o",
+      "li+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "013": {
+    "path": "examples/PEFs/013_h2o-na_mb-nrg_2b3bnb",
+    "models": [
+      "h2o",
+      "na+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "014": {
+    "path": "examples/PEFs/014_h2o-k_mb-nrg_2b3bnb",
+    "models": [
+      "h2o",
+      "k+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "015": {
+    "path": "examples/PEFs/015_h2o-rb_mb-nrg_2b3bnb",
+    "models": [
+      "h2o",
+      "rb+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "016": {
+    "path": "examples/PEFs/016_h2o-cs_mb-nrg_2b3bnb",
+    "models": [
+      "h2o",
+      "cs+"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "021": {
+    "path": "examples/PEFs/021_h2o-f_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "f-"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "f-",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "f-",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "022": {
+    "path": "examples/PEFs/022_h2o-cl_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "cl-"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "cl-",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "cl-",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "023": {
+    "path": "examples/PEFs/023_h2o-br_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "br-"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "br-",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "br-",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "024": {
+    "path": "examples/PEFs/024_h2o-i_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "i-"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "i-",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "i-",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "025": {
+    "path": "examples/PEFs/025_h2o-f_mb-nrg_2b3bnb",
+    "models": [
+      "h2o",
+      "f-"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "026": {
+    "path": "examples/PEFs/026_h2o-cl_mb-nrg_2b3bnb",
+    "models": [
+      "h2o",
+      "cl-"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "027": {
+    "path": "examples/PEFs/027_h2o-br_mb-nrg_2b3bnb",
+    "models": [
+      "h2o",
+      "br-"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "028": {
+    "path": "examples/PEFs/028_h2o-i_mb-nrg_2b3bnb",
+    "models": [
+      "h2o",
+      "i-"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "029": {
+    "path": "examples/PEFs/029_n2o5_mb-nrg_1b",
+    "models": [
+      "n2o5"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [
+          [
+            "n2o5",
+            "n2o5"
+          ]
+        ],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [
+          [
+            "n2o5",
+            "n2o5"
+          ]
+        ],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "031": {
+    "path": "examples/PEFs/031_n2o5-h2o_mb-nrg_2bnb",
+    "models": [
+      "n2o5",
+      "h2o"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [
+          [
+            "n2o5",
+            "n2o5"
+          ],
+          [
+            "n2o5",
+            "h2o"
+          ]
+        ],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "n2o5",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [
+          [
+            "n2o5",
+            "n2o5"
+          ],
+          [
+            "n2o5",
+            "h2o"
+          ]
+        ],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "n2o5",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "032": {
+    "path": "examples/PEFs/032_n2o5-h2o_mb-nrg_2b3bnb",
+    "models": [
+      "n2o5",
+      "h2o"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [
+          [
+            "n2o5",
+            "n2o5"
+          ],
+          [
+            "n2o5",
+            "h2o"
+          ]
+        ],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [
+          [
+            "n2o5",
+            "n2o5"
+          ],
+          [
+            "n2o5",
+            "h2o"
+          ]
+        ],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "033": {
+    "path": "examples/PEFs/033_co2_mb-nrg_1b",
+    "models": [
+      "co2"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "035": {
+    "path": "examples/PEFs/035_co2-co2_mb-nrg_2bnb",
+    "models": [
+      "co2"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "co2",
+            "co2",
+            "co2"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "co2",
+            "co2",
+            "co2"
+          ]
+        ]
+      }
+    }
+  },
+  "037": {
+    "path": "examples/PEFs/037_co2-h2o_mb-nrg_2bnb",
+    "models": [
+      "co2",
+      "h2o"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "038": {
+    "path": "examples/PEFs/038_ch4_mb-nrg_1b",
+    "models": [
+      "ch4"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": []
+      }
+    }
+  },
+  "040": {
+    "path": "examples/PEFs/040_ch4-ch4_mb-nrg_2bnb",
+    "models": [
+      "ch4"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "ch4",
+            "ch4",
+            "ch4"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "ch4",
+            "ch4",
+            "ch4"
+          ]
+        ]
+      }
+    }
+  },
+  "042": {
+    "path": "examples/PEFs/042_ch4-h2o_mb-nrg_2bnb",
+    "models": [
+      "ch4",
+      "h2o"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "ch4",
+            "h2o",
+            "h2o"
+          ],
+          [
+            "ch4",
+            "ch4",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [
+          [
+            "ch4",
+            "h2o"
+          ]
+        ],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [
+          [
+            "ch4",
+            "h2o"
+          ]
+        ],
+        "ignore_3b_poly": [
+          [
+            "ch4",
+            "h2o",
+            "h2o"
+          ],
+          [
+            "ch4",
+            "ch4",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "048": {
+    "path": "examples/PEFs/048_ar-ar_mb-nrg_2bnb",
+    "models": [
+      "ar"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "ar",
+            "ar",
+            "ar"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "ar",
+            "ar",
+            "ar"
+          ]
+        ]
+      }
+    }
+  },
+  "050": {
+    "path": "examples/PEFs/050_h2o-ar_mb-nrg_2bnb",
+    "models": [
+      "h2o",
+      "ar"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "ar",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ttm_pairs": [],
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "ar",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  },
+  "056": {
+    "path": "examples/PEFs/056_cs-ar_mb-nrg_2bnb",
+    "models": [
+      "cs+",
+      "ar"
+    ],
+    "settings": {
+      "mbx.json": {
+        "box": [],
+        "twobody_cutoff": 100.0,
+        "threebody_cutoff": 7.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.0,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.0,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "ar",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      },
+      "mbx_pbc.json": {
+        "box": [
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0,
+          0.0,
+          0.0,
+          0.0,
+          20.0
+        ],
+        "twobody_cutoff": 9.0,
+        "threebody_cutoff": 5.0,
+        "dipole_tolerance": 1e-16,
+        "dipole_method": "cg",
+        "alpha_ewald_elec": 0.6,
+        "grid_density_elec": 2.5,
+        "spline_order_elec": 6,
+        "alpha_ewald_disp": 0.6,
+        "grid_density_disp": 2.5,
+        "spline_order_disp": 6,
+        "ff_mons": [],
+        "connectivity_file": "",
+        "ignore_dispersion": [],
+        "use_lennard_jones": [],
+        "nonbonded_file": "",
+        "monomers_file": "",
+        "ignore_1b_poly": [],
+        "ignore_2b_poly": [],
+        "ignore_3b_poly": [
+          [
+            "ar",
+            "h2o",
+            "h2o"
+          ]
+        ]
+      }
+    }
+  }
+}

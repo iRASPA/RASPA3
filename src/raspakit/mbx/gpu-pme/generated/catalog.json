@@ -1,0 +1,1061 @@
+{
+  "mbx_commit": "0e01b75b47611d7d51f27a34b112bdc5e2090a50",
+  "source_sha256": "7f8a01fe5a73fa38251f061fae70139df951434131b6089e923ba97cb8956631",
+  "monomers": {
+    "ar": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "br-": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "ch4": {
+      "atoms": 5,
+      "sites": 5,
+      "requires_nma_build": false
+    },
+    "cl-": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "co2": {
+      "atoms": 3,
+      "sites": 3,
+      "requires_nma_build": false
+    },
+    "co2_archive": {
+      "atoms": 3,
+      "sites": 3,
+      "requires_nma_build": false
+    },
+    "co2cm5100": {
+      "atoms": 3,
+      "sites": 3,
+      "requires_nma_build": false
+    },
+    "co2cm580": {
+      "atoms": 3,
+      "sites": 3,
+      "requires_nma_build": false
+    },
+    "co2cm585": {
+      "atoms": 3,
+      "sites": 3,
+      "requires_nma_build": false
+    },
+    "co2cm5875": {
+      "atoms": 3,
+      "sites": 3,
+      "requires_nma_build": false
+    },
+    "co2cm590": {
+      "atoms": 3,
+      "sites": 3,
+      "requires_nma_build": false
+    },
+    "co2cm595": {
+      "atoms": 3,
+      "sites": 3,
+      "requires_nma_build": false
+    },
+    "cs+": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "f-": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "h2": {
+      "atoms": 2,
+      "sites": 2,
+      "requires_nma_build": false
+    },
+    "h2o": {
+      "atoms": 3,
+      "sites": 4,
+      "requires_nma_build": false
+    },
+    "he": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "i-": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "k+": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "li+": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "mbpbe": {
+      "atoms": 3,
+      "sites": 4,
+      "requires_nma_build": false
+    },
+    "n2o5": {
+      "atoms": 7,
+      "sites": 7,
+      "requires_nma_build": false
+    },
+    "na+": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    },
+    "nh3": {
+      "atoms": 4,
+      "sites": 4,
+      "requires_nma_build": false
+    },
+    "nh3pbe0d3bj": {
+      "atoms": 4,
+      "sites": 4,
+      "requires_nma_build": false
+    },
+    "nma": {
+      "atoms": 12,
+      "sites": 12,
+      "requires_nma_build": true
+    },
+    "rb+": {
+      "atoms": 1,
+      "sites": 1,
+      "requires_nma_build": false
+    }
+  },
+  "selectors": {
+    "1": "src/potential/1b/energy1b.cpp",
+    "2": "src/potential/2b/energy2b.cpp",
+    "3": "src/potential/3b/energy3b.cpp",
+    "4": "src/potential/4b/energy4b.cpp"
+  },
+  "terms": [
+    {
+      "models": [
+        "ch4"
+      ],
+      "fit": "ch4",
+      "file": "src/potential/1b/x1b_A1B4_deg5_exp0_v1x.cpp",
+      "line": 55,
+      "gradient_line": 162,
+      "n_coefficients": 207,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "co2"
+      ],
+      "fit": "co2",
+      "file": "src/potential/1b/x1b_A1B2_deg4_v1x.cpp",
+      "line": 67,
+      "gradient_line": 174,
+      "n_coefficients": 21,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "co2_archive"
+      ],
+      "fit": "co2",
+      "file": "src/potential/1b/x1b_A1B2_deg4_v1x.cpp",
+      "line": 58,
+      "gradient_line": 165,
+      "n_coefficients": 21,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "co2cm5100"
+      ],
+      "fit": "co2",
+      "file": "src/potential/1b/x1b_A1B2_deg4_v1x.cpp",
+      "line": 70,
+      "gradient_line": 177,
+      "n_coefficients": 21,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "co2cm580"
+      ],
+      "fit": "co2",
+      "file": "src/potential/1b/x1b_A1B2_deg4_v1x.cpp",
+      "line": 70,
+      "gradient_line": 177,
+      "n_coefficients": 21,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "co2cm585"
+      ],
+      "fit": "co2",
+      "file": "src/potential/1b/x1b_A1B2_deg4_v1x.cpp",
+      "line": 70,
+      "gradient_line": 177,
+      "n_coefficients": 21,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "co2cm5875"
+      ],
+      "fit": "co2",
+      "file": "src/potential/1b/x1b_A1B2_deg4_v1x.cpp",
+      "line": 70,
+      "gradient_line": 177,
+      "n_coefficients": 21,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "co2cm590"
+      ],
+      "fit": "co2",
+      "file": "src/potential/1b/x1b_A1B2_deg4_v1x.cpp",
+      "line": 70,
+      "gradient_line": 177,
+      "n_coefficients": 21,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "co2cm595"
+      ],
+      "fit": "co2",
+      "file": "src/potential/1b/x1b_A1B2_deg4_v1x.cpp",
+      "line": 70,
+      "gradient_line": 177,
+      "n_coefficients": 21,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "h2"
+      ],
+      "fit": "h2",
+      "file": "src/potential/1b/mbnrg_1b_A2_deg8_v1.cpp",
+      "line": 74,
+      "gradient_line": 181,
+      "n_coefficients": 8,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "h2o"
+      ],
+      "fit": "h2o",
+      "file": "src/potential/1b/ps.cpp",
+      "line": 52,
+      "gradient_line": 149,
+      "n_coefficients": null,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "mbpbe"
+      ],
+      "fit": "mbpbe",
+      "file": "src/potential/1b/mbnrg_1b_A1B2_deg6_vmbpbe.cpp",
+      "line": 80,
+      "gradient_line": 187,
+      "n_coefficients": 49,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "n2o5"
+      ],
+      "fit": "n2o5",
+      "file": "src/potential/1b/x1b_A1B2C4_deg5_v1x.cpp",
+      "line": 77,
+      "gradient_line": 184,
+      "n_coefficients": 2624,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "nh3"
+      ],
+      "fit": "nh3",
+      "file": "src/potential/1b/mbnrg_1b_A1B3_deg5_v1.cpp",
+      "line": 61,
+      "gradient_line": 168,
+      "n_coefficients": 102,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "nh3pbe0d3bj"
+      ],
+      "fit": "nh3pbe0d3bj",
+      "file": "src/potential/1b/mbnrg_1b_A1B3_deg5_v1.cpp",
+      "line": 64,
+      "gradient_line": 171,
+      "n_coefficients": 102,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "nma"
+      ],
+      "fit": "nma",
+      "file": "src/potential/1b/mbnrg_1b_A1B1C1D3E1F1G1H3_deg3_v1.cpp",
+      "line": 85,
+      "gradient_line": 154,
+      "n_coefficients": 8039,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "ar",
+        "ar"
+      ],
+      "fit": "ar|ar",
+      "file": "src/potential/2b/mbnrg_2b_A1_A1_deg9_v1.cpp",
+      "line": 172,
+      "gradient_line": 344,
+      "n_coefficients": 9,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "ar",
+        "cs+"
+      ],
+      "fit": "ar|cs+",
+      "file": "src/potential/2b/mbnrg_2b_A1_B1_deg9_v1.cpp",
+      "line": 175,
+      "gradient_line": 359,
+      "n_coefficients": 9,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "ar",
+        "h2o"
+      ],
+      "fit": "ar|h2o",
+      "file": "src/potential/2b/mbnrg_2b_A1_B1C2X2_deg5_v1.cpp",
+      "line": 157,
+      "gradient_line": 341,
+      "n_coefficients": 496,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "br-",
+        "h2o"
+      ],
+      "fit": "br-|h2o",
+      "file": "src/potential/2b/mbnrg_2b_A1_B1C2X2_deg6_v1.cpp",
+      "line": 90,
+      "gradient_line": 278,
+      "n_coefficients": 906,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "ch4",
+        "ch4"
+      ],
+      "fit": "ch4|ch4",
+      "file": "src/potential/2b/x2b_A1B4_A1B4_deg4_exp0_v1x.cpp",
+      "line": 104,
+      "gradient_line": 288,
+      "n_coefficients": 1345,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "ch4",
+        "co2"
+      ],
+      "fit": "ch4|co2",
+      "file": "src/potential/2b/mbnrg_2b_A1B4_C1D2_deg4_v1.cpp",
+      "line": 148,
+      "gradient_line": 332,
+      "n_coefficients": 1828,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "ch4",
+        "h2o"
+      ],
+      "fit": "ch4|h2o",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1D4_deg3_exp0_v1x.cpp",
+      "line": 145,
+      "gradient_line": 329,
+      "n_coefficients": 603,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "cl-",
+        "cl-"
+      ],
+      "fit": "cl-|cl-",
+      "file": "src/potential/2b/mbnrg_2b_A1_A1_deg9_v1.cpp",
+      "line": 166,
+      "gradient_line": 353,
+      "n_coefficients": 9,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "cl-",
+        "h2o"
+      ],
+      "fit": "cl-|h2o",
+      "file": "src/potential/2b/mbnrg_2b_A1_B1C2X2_deg6_v1.cpp",
+      "line": 87,
+      "gradient_line": 275,
+      "n_coefficients": 906,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "cl-",
+        "na+"
+      ],
+      "fit": "cl-|na+",
+      "file": "src/potential/2b/mbnrg_2b_A1_B1_deg9_v1.cpp",
+      "line": 169,
+      "gradient_line": 356,
+      "n_coefficients": 9,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2",
+        "co2"
+      ],
+      "fit": "co2|co2",
+      "file": "src/potential/2b/x2b_A1B2_A1B2_v1x.cpp",
+      "line": 116,
+      "gradient_line": 300,
+      "n_coefficients": 2269,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2",
+        "h2o"
+      ],
+      "fit": "co2|h2o",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1D2_v1x.cpp",
+      "line": 140,
+      "gradient_line": 324,
+      "n_coefficients": 1653,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2_archive",
+        "co2_archive"
+      ],
+      "fit": "co2_archive|co2_archive",
+      "file": "src/potential/2b/x2b_A1B2_A1B2_v1x.cpp",
+      "line": 107,
+      "gradient_line": 291,
+      "n_coefficients": 2269,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2_archive",
+        "h2o"
+      ],
+      "fit": "co2_archive|h2o",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1D2_v1x.cpp",
+      "line": 137,
+      "gradient_line": 321,
+      "n_coefficients": 1653,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm5100",
+        "co2cm5100"
+      ],
+      "fit": "co2cm5100|co2cm5100",
+      "file": "src/potential/2b/x2b_A1B2_A1B2_v1x.cpp",
+      "line": 119,
+      "gradient_line": 303,
+      "n_coefficients": 2269,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm5100",
+        "h2o"
+      ],
+      "fit": "co2|h2o",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1D2_v1x.cpp",
+      "line": 140,
+      "gradient_line": 324,
+      "n_coefficients": 1653,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm580",
+        "co2cm580"
+      ],
+      "fit": "co2cm580|co2cm580",
+      "file": "src/potential/2b/x2b_A1B2_A1B2_v1x.cpp",
+      "line": 131,
+      "gradient_line": 318,
+      "n_coefficients": 2269,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm580",
+        "h2o"
+      ],
+      "fit": "co2|h2o",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1D2_v1x.cpp",
+      "line": 140,
+      "gradient_line": 324,
+      "n_coefficients": 1653,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm585",
+        "co2cm585"
+      ],
+      "fit": "co2cm585|co2cm585",
+      "file": "src/potential/2b/x2b_A1B2_A1B2_v1x.cpp",
+      "line": 128,
+      "gradient_line": 315,
+      "n_coefficients": 2269,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm585",
+        "h2o"
+      ],
+      "fit": "co2|h2o",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1D2_v1x.cpp",
+      "line": 140,
+      "gradient_line": 324,
+      "n_coefficients": 1653,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm5875",
+        "co2cm5875"
+      ],
+      "fit": "co2cm5875|co2cm5875",
+      "file": "src/potential/2b/x2b_A1B2_A1B2_v1x.cpp",
+      "line": 125,
+      "gradient_line": 312,
+      "n_coefficients": 2269,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm5875",
+        "h2o"
+      ],
+      "fit": "co2|h2o",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1D2_v1x.cpp",
+      "line": 140,
+      "gradient_line": 324,
+      "n_coefficients": 1653,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm590",
+        "co2cm590"
+      ],
+      "fit": "co2cm590|co2cm590",
+      "file": "src/potential/2b/x2b_A1B2_A1B2_v1x.cpp",
+      "line": 134,
+      "gradient_line": 309,
+      "n_coefficients": 2269,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm590",
+        "h2o"
+      ],
+      "fit": "co2|h2o",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1D2_v1x.cpp",
+      "line": 140,
+      "gradient_line": 324,
+      "n_coefficients": 1653,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm595",
+        "co2cm595"
+      ],
+      "fit": "co2cm595|co2cm595",
+      "file": "src/potential/2b/x2b_A1B2_A1B2_v1x.cpp",
+      "line": 122,
+      "gradient_line": 306,
+      "n_coefficients": 2269,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2cm595",
+        "h2o"
+      ],
+      "fit": "co2|h2o",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1D2_v1x.cpp",
+      "line": 140,
+      "gradient_line": 324,
+      "n_coefficients": 1653,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "cs+",
+        "h2"
+      ],
+      "fit": "cs+|h2",
+      "file": "src/potential/2b/mbnrg_2b_A1_B2_deg7_v1.cpp",
+      "line": 160,
+      "gradient_line": 347,
+      "n_coefficients": 62,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "cs+",
+        "h2o"
+      ],
+      "fit": "cs+|h2o",
+      "file": "src/potential/2b/x2b-A1B2Z2_C-v1x.cpp",
+      "line": 79,
+      "gradient_line": 267,
+      "n_coefficients": 429,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "f-",
+        "h2o"
+      ],
+      "fit": "f-|h2o",
+      "file": "src/potential/2b/mbnrg_2b_A1_B1C2X2_deg6_v1.cpp",
+      "line": 84,
+      "gradient_line": 272,
+      "n_coefficients": 906,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2",
+        "h2"
+      ],
+      "fit": "h2|h2",
+      "file": "src/potential/2b/mbnrg_2b_A2_A2_deg6_v1.cpp",
+      "line": 151,
+      "gradient_line": 335,
+      "n_coefficients": 151,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2",
+        "h2o"
+      ],
+      "fit": "h2|h2o",
+      "file": "src/potential/2b/mbnrg_2b_A1B2Z2_C2_deg5_v1.cpp",
+      "line": 154,
+      "gradient_line": 338,
+      "n_coefficients": 933,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "h2o"
+      ],
+      "fit": "h2o|h2o",
+      "file": "src/potential/2b/x2b-v9x.cpp",
+      "line": 75,
+      "gradient_line": 264,
+      "n_coefficients": 1153,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "he"
+      ],
+      "fit": "h2o|he",
+      "file": "src/potential/2b/x2b_A1B2Z2_C1_deg5_v1x.cpp",
+      "line": 181,
+      "gradient_line": 368,
+      "n_coefficients": 496,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "i-"
+      ],
+      "fit": "h2o|i-",
+      "file": "src/potential/2b/mbnrg_2b_A1_B1C2X2_deg6_v1.cpp",
+      "line": 94,
+      "gradient_line": 281,
+      "n_coefficients": 906,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "k+"
+      ],
+      "fit": "h2o|k+",
+      "file": "src/potential/2b/x2b-A1B2Z2_C-v1x.cpp",
+      "line": 97,
+      "gradient_line": 284,
+      "n_coefficients": 429,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "li+"
+      ],
+      "fit": "h2o|li+",
+      "file": "src/potential/2b/x2b-A1B2Z2_C-v1x.cpp",
+      "line": 97,
+      "gradient_line": 284,
+      "n_coefficients": 429,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "n2o5"
+      ],
+      "fit": "h2o|n2o5",
+      "file": "src/potential/2b/x2b_A1B2C4_D1E2_deg3_v1x.cpp",
+      "line": 178,
+      "gradient_line": 362,
+      "n_coefficients": 983,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "na+"
+      ],
+      "fit": "h2o|na+",
+      "file": "src/potential/2b/x2b-A1B2Z2_C-v1x.cpp",
+      "line": 97,
+      "gradient_line": 284,
+      "n_coefficients": 429,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "rb+"
+      ],
+      "fit": "h2o|rb+",
+      "file": "src/potential/2b/x2b-A1B2Z2_C-v1x.cpp",
+      "line": 97,
+      "gradient_line": 284,
+      "n_coefficients": 429,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "he",
+        "he"
+      ],
+      "fit": "he|he",
+      "file": "src/potential/2b/x2b_A1_A1_deg23_v1x.cpp",
+      "line": 184,
+      "gradient_line": 371,
+      "n_coefficients": 23,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "mbpbe",
+        "mbpbe"
+      ],
+      "fit": "mbpbe|mbpbe",
+      "file": "src/potential/2b/mbnrg_2b_A1B2Z2_A1B2Z2_deg4_vmbpbe.cpp",
+      "line": 100,
+      "gradient_line": 365,
+      "n_coefficients": 1153,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "na+",
+        "na+"
+      ],
+      "fit": "na+|na+",
+      "file": "src/potential/2b/mbnrg_2b_A1_A1_deg9_v1.cpp",
+      "line": 163,
+      "gradient_line": 350,
+      "n_coefficients": 9,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "nh3",
+        "nh3"
+      ],
+      "fit": "nh3|nh3",
+      "file": "src/potential/2b/mbnrg_2b_A1B3_A1B3_deg4_v1.cpp",
+      "line": 110,
+      "gradient_line": 294,
+      "n_coefficients": 1115,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "nh3pbe0d3bj",
+        "nh3pbe0d3bj"
+      ],
+      "fit": "nh3pbe0d3bj|nh3pbe0d3bj",
+      "file": "src/potential/2b/mbnrg_2b_A1B3_A1B3_deg4_v1.cpp",
+      "line": 113,
+      "gradient_line": 297,
+      "n_coefficients": 1115,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "nma",
+        "nma"
+      ],
+      "fit": "nma|nma",
+      "file": "src/potential/2b/mbnrg_2b_A1B1C1D3E1F1G1H3_A1B1C1D3E1F1G1H3_deg2_v1.cpp",
+      "line": 189,
+      "gradient_line": 376,
+      "n_coefficients": 3231,
+      "generated_cuda": false
+    },
+    {
+      "models": [
+        "br-",
+        "h2o",
+        "h2o"
+      ],
+      "fit": "br-|h2o|h2o",
+      "file": "src/potential/3b/mbnrg_3b_A1_B1C2X2_B1C2X2_deg4_v1.cpp",
+      "line": 102,
+      "gradient_line": 235,
+      "n_coefficients": 3173,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "ch4",
+        "h2o",
+        "h2o"
+      ],
+      "fit": "ch4|h2o|h2o",
+      "file": "src/potential/3b/mbnrg_3b_A1B4_C1D2_C1D2_deg3_v1.cpp",
+      "line": 110,
+      "gradient_line": 243,
+      "n_coefficients": 1254,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "cl-",
+        "h2o",
+        "h2o"
+      ],
+      "fit": "cl-|h2o|h2o",
+      "file": "src/potential/3b/mbnrg_3b_A1_B1C2X2_B1C2X2_deg4_v1.cpp",
+      "line": 99,
+      "gradient_line": 232,
+      "n_coefficients": 3173,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "co2",
+        "co2",
+        "co2"
+      ],
+      "fit": "co2|co2|co2",
+      "file": "src/potential/3b/mbnrg_3b_A1B2_A1B2_A1B2_deg4_v1.cpp",
+      "line": 114,
+      "gradient_line": 247,
+      "n_coefficients": 1067,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "cs+",
+        "h2o",
+        "h2o"
+      ],
+      "fit": "cs+|h2o|h2o",
+      "file": "src/potential/3b/x3b-h2o-ion-v1x-deg4-filtered.cpp",
+      "line": 93,
+      "gradient_line": 226,
+      "n_coefficients": 1016,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "f-",
+        "h2o",
+        "h2o"
+      ],
+      "fit": "f-|h2o|h2o",
+      "file": "src/potential/3b/mbnrg_3b_A1_B1C2X2_B1C2X2_deg4_v1.cpp",
+      "line": 96,
+      "gradient_line": 229,
+      "n_coefficients": 3173,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "h2o",
+        "h2o"
+      ],
+      "fit": "h2o|h2o|h2o",
+      "file": "src/potential/3b/x3b-v2x.cpp",
+      "line": 87,
+      "gradient_line": 220,
+      "n_coefficients": 1163,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "h2o",
+        "i-"
+      ],
+      "fit": "h2o|h2o|i-",
+      "file": "src/potential/3b/mbnrg_3b_A1_B1C2X2_B1C2X2_deg4_v1.cpp",
+      "line": 105,
+      "gradient_line": 238,
+      "n_coefficients": 3173,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "h2o",
+        "k+"
+      ],
+      "fit": "h2o|h2o|k+",
+      "file": "src/potential/3b/x3b-h2o-ion-v1x-deg4-filtered.cpp",
+      "line": 90,
+      "gradient_line": 223,
+      "n_coefficients": 1016,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "h2o",
+        "li+"
+      ],
+      "fit": "h2o|h2o|li+",
+      "file": "src/potential/3b/x3b-h2o-ion-v1x-deg4-filtered.cpp",
+      "line": 90,
+      "gradient_line": 223,
+      "n_coefficients": 1016,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "h2o",
+        "n2o5"
+      ],
+      "fit": "h2o|h2o|n2o5",
+      "file": "src/potential/3b/mbnrg_3b_A1B2C4_D1E2_D1E2_deg3_v1.cpp",
+      "line": 118,
+      "gradient_line": 251,
+      "n_coefficients": 2038,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "h2o",
+        "na+"
+      ],
+      "fit": "h2o|h2o|na+",
+      "file": "src/potential/3b/x3b-h2o-ion-v1x-deg4-filtered.cpp",
+      "line": 90,
+      "gradient_line": 223,
+      "n_coefficients": 1016,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "h2o",
+        "rb+"
+      ],
+      "fit": "h2o|h2o|rb+",
+      "file": "src/potential/3b/x3b-h2o-ion-v1x-deg4-filtered.cpp",
+      "line": 90,
+      "gradient_line": 223,
+      "n_coefficients": 1016,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "mbpbe",
+        "mbpbe",
+        "mbpbe"
+      ],
+      "fit": "mbpbe|mbpbe|mbpbe",
+      "file": "src/potential/3b/mbnrg_3b_A1B2_A1B2_A1B2_deg4_vmbpbe.cpp",
+      "line": 121,
+      "gradient_line": 254,
+      "n_coefficients": 1163,
+      "generated_cuda": true
+    },
+    {
+      "models": [
+        "h2o",
+        "h2o",
+        "h2o",
+        "h2o"
+      ],
+      "fit": "h2o|h2o|h2o|h2o",
+      "file": "src/potential/4b/mbnrg_4b_A1B2_A1B2_A1B2_A1B2_deg4_v1.cpp",
+      "line": 101,
+      "gradient_line": 224,
+      "n_coefficients": 398,
+      "generated_cuda": false
+    }
+  ]
+}
