@@ -184,7 +184,7 @@ export struct System
     std::optional<double> probeDelta{};
     std::optional<double> probeDraw{};
     std::optional<double> probeAcceptance{};
-    std::string tuneSnapshot{};  // v29 only. No timings, random numbers or device allocations.
+    std::string tuneSnapshot{};  // System v31 and later. No timings, random numbers or device allocations.
 
     using TunedValue = std::variant<bool, int>;
     using TunedMap = std::map<std::string, TunedValue>;

@@ -2,13 +2,14 @@
 
 [Switch inventory](mbx-acceleration-audit.csv) · [Input guide](mbx-options.md) · [Preset implementation](../src/raspakit/mbx/acceleration_plan.inc)
 
-This static comparison covers 108 reference and 134 current MBX system inputs and 40 runtime environment controls. It compares the checkout with [`f3ffe004`](https://github.com/Chung-Research-Group/RASPA3-MBX/commit/f3ffe00462bd845c588152afc80d1106fa3fdbc6). The inventory identifies 54 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
+This static comparison covers 88 reference and 134 current MBX system inputs and 40 runtime environment controls. It compares the checkout with [`b89200a7`](https://github.com/iRASPA/RASPA3/commit/b89200a783322284cdf50aa8b0108a0ed9e3ab02). The inventory identifies 54 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
 
 ## What changed
 
 | Input | Reference | Current |
 |---|---|---|
 | `MBXAcceleration` | selector | selector incl. tuning |
+| `MBXAcceptedDimerCache` | outside preset | preset |
 | `MBXAutoTuneMinGain` | absent | tuning input |
 | `MBXAutoTunePressure` | absent | tuning input |
 | `MBXAutoTuneRepeats` | absent | tuning input |
@@ -20,32 +21,45 @@ This static comparison covers 108 reference and 134 current MBX system inputs an
 | `MBXGPUCO2DampingTable` | absent | preset |
 | `MBXGPUCO2PCGFusion` | absent | preset |
 | `MBXGPUFP32DefectCorrection` | absent | outside preset |
+| `MBXGPUFlexibleWaterPressureVirial` | outside preset | preset |
 | `MBXGPUHylleraasEnergy` | absent | outside preset |
-| `MBXGPUInductionBatchedChecks` | preset incl. rigid fixed poll | preset guarded polling |
+| `MBXGPUInductionBlockCache` | absent | outside preset |
 | `MBXGPUInductionConditionalGraph` | absent | preset |
-| `MBXGPUInductionDeviceConvergence` | preset | preset guarded batching |
+| `MBXGPUInductionDeviceConvergence` | absent | preset guarded batching |
 | `MBXGPUInductionNeighborPreconditioner` | absent | outside preset |
 | `MBXGPUInductionPollInterval` | preset | preset guarded batching |
-| `MBXGPUOptimizedPMEInterpolation` | outside preset | preset |
+| `MBXGPUInductionWarmStart` | absent | preset |
+| `MBXGPUOptimizedPMEInterpolation` | absent | preset |
 | `MBXGPUOverlapNonElectrostatics` | absent | outside preset |
 | `MBXGPURealSpaceCellList` | absent | outside preset |
 | `MBXGPUResidentWaterState` | absent | outside preset |
 | `MBXGPURigidWaterDispersionRebuilds` | absent | preset |
 | `MBXGPURigidWaterPressureVirial` | absent | preset |
+| `MBXGPUWaterConcurrentPIP` | absent | preset |
 | `MBXGPUWaterCuFFTDx` | absent | outside preset |
-| `MBXGPUWaterESP` | explicit flexible only | explicit operator |
+| `MBXGPUWaterDimerWarps` | absent | preset |
+| `MBXGPUWaterESP` | absent | explicit operator |
 | `MBXGPUWaterESPGuess` | absent | outside preset |
+| `MBXGPUWaterElectrostaticNeighborList` | absent | outside preset |
 | `MBXGPUWaterEvaluationGraph` | absent | outside preset |
-| `MBXGPUWaterIncrementalField` | preset flexible only | preset bulk water |
+| `MBXGPUWaterIncrementalField` | absent | preset bulk water |
 | `MBXGPUWaterMixedGuess` | absent | outside preset |
-| `MBXGPUWaterPCGFusion` | preset flexible only | preset bulk water |
-| `MBXGPUWaterPMEFirst` | preset flexible only | preset bulk water |
+| `MBXGPUWaterPCGFusion` | absent | preset bulk water |
+| `MBXGPUWaterPMEFirst` | absent | preset bulk water |
 | `MBXGPUWaterPermanentFieldOverlap` | absent | outside preset |
-| `MBXGPUWaterPermanentPairReuse` | preset flexible only | preset bulk water |
-| `MBXGPUWaterPolarizableSitesOnly` | preset flexible only | preset bulk water |
+| `MBXGPUWaterPermanentPairReuse` | absent | preset bulk water |
+| `MBXGPUWaterPolarizableSitesOnly` | absent | preset bulk water |
 | `MBXGPUWaterTrialRollback` | absent | outside preset |
+| `MBXLocalRealSpaceDispersion` | outside preset | preset |
+| `MBXMinimizationGPUWater` | absent | outside preset |
+| `MBXMinimizationGPUWaterDimer` | absent | outside preset |
+| `MBXMinimizationGPUWaterDispersion` | absent | outside preset |
+| `MBXMinimizationGPUWaterElectrostatics` | absent | outside preset |
+| `MBXMinimizationMolecularPCG` | absent | outside preset |
 | `MBXMixtureClusterCache` | explicit + implicit native ledger | explicit / native ledger |
 | `MBXPCGLogEvery` | absent | outside preset |
+| `MBXWaterCBMCSharedNeighbors` | absent | outside preset |
+| `MBXWaterOneBodyDA` | absent | outside preset |
 
 ### Rigid bulk water
 

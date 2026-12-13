@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Replay the real RASPA3 MBX Auto and AutoTune paths on a prepared W512 or CO2 snapshot.
 
-Example: python tests/mbx_autotune_replay.py /path/to/raspa3 /path/to/rigid-pme-2026120709
+Example: python tests/mbx_autotune_replay.py /path/to/raspa3 /path/to/prepared-water-case
 Run on a CUDA host with the companion libraries on the loader path. Each test gets a
 fresh directory. The source simulation, restart and its original outputs are untouched.
 The one production cycle checks reproducibility, not throughput or equilibration.

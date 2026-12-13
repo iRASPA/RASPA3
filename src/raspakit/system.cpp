@@ -5015,17 +5015,15 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
     else
       s.mbx.forgetEnergies();
   }
-  // Existing runs keep the v24/v26 layout. The native PCG choice affects
-  // the converged energy at finite tolerance and must survive continuation.
-  // Decide on the values, not on whether this run's input named them: a continuation that inherited a
-  // setting from its archive must write it again, or the next continuation silently drops it.
+  // Keep the published v24 and v30 layouts. Inherited options must survive a second continuation.
   const auto& mc = s.mbxMCAcceleration;
-  const bool extended = mc.mixedMolecularPCG || mc.generatedPIPs || mc.generatedPIPGradients ||
-                        mc.genericLocalClusters || mc.genericElectrostatics;
+  const bool mixedBackend = mc.mixedMolecularPCG || mc.gpuMixedDipoleField || mc.generatedPIPs ||
+                            mc.generatedPIPGradients || (mc.genericLocalClusters && s.components.size() > 1);
   const bool solverOptions = mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy || mc.espValidationEvery ||
                              mc.espWarningThreshold != 1.0e-4;
-  const bool experimental = mc.waterSolverExtension() || mc.gpuRealSpaceCellList || mc.overlapPolicySpecified ||
-                            s.mbxBlockClassicalReference.value_or(false);
+  const bool extended = mc.gpuWaterESP || mc.gpuBulkCO2Electrostatics || !mc.tuneSnapshot.empty() ||
+                        solverOptions || mc.waterSolverExtension() || mc.gpuRealSpaceCellList ||
+                        mc.overlapPolicySpecified || s.mbxBlockClassicalReference.value_or(false);
   // Use the new layout only for opt-in modes. No device handles or cached trial data are serialized.
   const bool waterTrials = s.mbxGPURigidWaterPressureVirial || mc.gpuResidentWaterState ||
                            mc.gpuWaterEvaluationGraph || mc.gpuWaterTrialRollback ||
@@ -5034,9 +5032,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   const bool rigidDispTune = mc.gpuRigidWaterDispersionRebuilds || mc.autoTunePressure;
   // The host check schedule cannot be inferred from poll=0 and device convergence off.
   const std::uint64_t archiveVersion = mc.gpuInductionBatchedChecks ? 34 :
-      rigidDispTune ? 33 : waterTrials ? 32 : experimental ? 31 :
-      mc.gpuBulkCO2Electrostatics ? 30 :
-      (!mc.tuneSnapshot.empty() ? 29 : (solverOptions ? 28 : (extended ? 27 : (mc.gpuWaterESP ? 26 : 24))));
+      rigidDispTune ? 33 : waterTrials ? 32 : extended ? 31 : mixedBackend ? 30 : 24;
   archive << archiveVersion;
 
   archive << s.temperature;
@@ -5261,18 +5257,17 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   archive << s.mbxMCAcceleration.gpuWaterTwoBody;
   archive << s.mbxMCAcceleration.gpuWaterTwoBodyRebuilds;
   archive << s.mbxMinimizationCluster;
-  if (archiveVersion >= 26) archive << s.mbxMCAcceleration.gpuWaterESP;
-  if (archiveVersion >= 27)
+  // v30 has exactly six mixed-backend flags after the v24 payload. Only v31+ adds the ESP prefix.
+  if (archiveVersion >= 31) archive << mc.gpuWaterESP;
+  if (archiveVersion >= 30)
   {
     archive << mc.mixedMolecularPCG << mc.gpuMixedDipoleField << mc.generatedPIPs
             << mc.generatedPIPGradients << mc.genericLocalClusters << mc.genericElectrostatics;
   }
-  if (archiveVersion >= 28)
-    archive << mc.gpuFP32DefectCorrection << mc.gpuHylleraasEnergy << mc.espValidationEvery << mc.espWarningThreshold;
-  if (archiveVersion >= 29) archive << mc.tuneSnapshot;
-  if (archiveVersion >= 30) archive << mc.gpuBulkCO2Electrostatics;
   if (archiveVersion >= 31)
   {
+    archive << mc.gpuFP32DefectCorrection << mc.gpuHylleraasEnergy << mc.espValidationEvery << mc.espWarningThreshold;
+    archive << mc.tuneSnapshot << mc.gpuBulkCO2Electrostatics;
     archive << s.mbxBlockClassicalReference << mc.gpuRealSpaceCellList << mc.overlapPolicySpecified
             << mc.gpuOverlapNonElectrostatics << mc.gpuInductionConditionalGraph << mc.gpuWaterPermanentFieldOverlap
             << mc.gpuInductionNeighborPreconditioner << mc.gpuWaterCuFFTDx << mc.gpuWaterMixedGuess << mc.gpuWaterESPGuess;
@@ -5304,10 +5299,8 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     throw std::runtime_error(
         "Experimental v18 System archives have incompatible layouts. "
         "Continue with the originating executable or use its coordinate restart.");
-  // Experimental format 25 did not identify the ESP splitting or mesh.
-  if (versionNumber == 25)
-    throw std::runtime_error("Legacy water ESP checkpoint has no grid provenance. Restart from coordinates.");
-  if (versionNumber > s.versionNumber)
+  // The experimental v25-v29 formats have incompatible layouts.
+  if ((versionNumber > 24 && versionNumber < 30) || versionNumber > s.versionNumber)
   {
     const std::source_location& location = std::source_location::current();
     throw std::runtime_error(
@@ -5722,11 +5715,11 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   }
   if (versionNumber >= 24) archive >> s.mbxMinimizationCluster;
   s.mbxMCAcceleration.gpuWaterESP = false;
-  if (versionNumber >= 26) archive >> s.mbxMCAcceleration.gpuWaterESP;
+  if (versionNumber >= 31) archive >> s.mbxMCAcceleration.gpuWaterESP;
   auto& mc = s.mbxMCAcceleration;
   mc.mixedMolecularPCG = mc.gpuMixedDipoleField = mc.generatedPIPs = mc.generatedPIPGradients = false;
   mc.genericLocalClusters = mc.genericElectrostatics = false;
-  if (versionNumber >= 27)
+  if (versionNumber >= 30)
   {
     archive >> mc.mixedMolecularPCG >> mc.gpuMixedDipoleField >> mc.generatedPIPs
             >> mc.generatedPIPGradients >> mc.genericLocalClusters >> mc.genericElectrostatics;
@@ -5734,7 +5727,9 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   mc.gpuFP32DefectCorrection = mc.gpuHylleraasEnergy = false;
   mc.espValidationEvery = 0;
   mc.espWarningThreshold = 1.0e-4;
-  if (versionNumber >= 28)
+  mc.tuneSnapshot.clear();
+  mc.gpuBulkCO2Electrostatics = false;
+  if (versionNumber >= 31)
   {
     archive >> mc.gpuFP32DefectCorrection >> mc.gpuHylleraasEnergy >> mc.espValidationEvery >> mc.espWarningThreshold;
     if ((mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy) &&
@@ -5743,11 +5738,8 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
     if ((mc.espValidationEvery && !(s.usesMBX() && (mc.gpuCO2ESP || mc.gpuWaterESP))) ||
         !std::isfinite(mc.espWarningThreshold) || !(mc.espWarningThreshold > 0.0))
       throw std::invalid_argument("Invalid archived ESP validation settings.");
+    archive >> mc.tuneSnapshot >> mc.gpuBulkCO2Electrostatics;
   }
-  mc.tuneSnapshot.clear();
-  if (versionNumber >= 29) archive >> mc.tuneSnapshot;
-  mc.gpuBulkCO2Electrostatics = false;
-  if (versionNumber >= 30) archive >> mc.gpuBulkCO2Electrostatics;
   s.mbxBlockClassicalReference.reset();
   s.mbxBlockClassicalActive = false;
   mc.overlapPolicySpecified = false;

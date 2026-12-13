@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src/raspakit"
-BASE = "f3ffe00462bd845c588152afc80d1106fa3fdbc6"
+BASE = "b89200a783322284cdf50aa8b0108a0ed9e3ab02"
 READER = "input_reader.cpp"
 PLAN = "mbx/acceleration_plan.inc"
 TUNER = "mbx/autotune.inc"
@@ -412,7 +412,7 @@ def report(rows):
 
 [Switch inventory](mbx-acceleration-audit.csv) · [Input guide](mbx-options.md) · [Preset implementation](../src/raspakit/mbx/acceleration_plan.inc)
 
-This static comparison covers {base_n} reference and {counts['Systems[]']} current MBX system inputs and {counts['environment']} runtime environment controls. It compares the checkout with [`{BASE[:8]}`](https://github.com/Chung-Research-Group/RASPA3-MBX/commit/{BASE}). The inventory identifies {selectors} controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
+This static comparison covers {base_n} reference and {counts['Systems[]']} current MBX system inputs and {counts['environment']} runtime environment controls. It compares the checkout with [`{BASE[:8]}`](https://github.com/iRASPA/RASPA3/commit/{BASE}). The inventory identifies {selectors} controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
 
 ## What changed
 

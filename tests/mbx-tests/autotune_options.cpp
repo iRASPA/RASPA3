@@ -195,7 +195,79 @@ TEST(mbx_autotune_options, explicit_false_and_zero_are_locked_and_preserved)
   EXPECT_EQ(mc.gpuInductionPollInterval, 0);
 }
 
-TEST(mbx_autotune_options, legacy_v29_boolean_checkpoint_and_typed_v33_round_trip)
+TEST(mbx_autotune_options, published_v24_and_v30_archive_boundaries)
+{
+  TemporaryDirectory dir;
+  writeRigidWaterFixture(dir);
+  dir.write("simulation.json", baseSimulationJson().dump(2));
+  ScopedCurrentPath cwd(dir.path());
+  InputReader reader("simulation.json");
+  ASSERT_EQ(reader.systems.size(), 1u);
+  System original = reader.systems.front();
+  auto& mc = original.mbxMCAcceleration;
+  mc = {};
+  constexpr std::uint64_t sentinel = 0xC5DA71B94F6308E2ULL;
+  const auto path = dir.path() / "checkpoint.bin";
+  std::uintmax_t v24Size = 0;
+  for (const std::uint64_t version : {24u, 30u})
+  {
+    SCOPED_TRACE(version);
+    const bool mixed = version == 30;
+    mc.mixedMolecularPCG = mc.gpuMixedDipoleField = mc.genericElectrostatics = mixed;
+    {
+      std::ofstream out(path, std::ios::binary);
+      Archive<std::ofstream> archive(out);
+      archive << original << sentinel;
+    }
+    if (!mixed)
+      v24Size = std::filesystem::file_size(path);
+    else
+      ASSERT_EQ(std::filesystem::file_size(path), v24Size + 6 * sizeof(std::uint8_t));
+
+    std::ifstream in(path, std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    std::uint64_t header = 0;
+    archive >> header;
+    ASSERT_EQ(header, version);
+    in.seekg(0);
+    System restored;
+    std::uint64_t next = 0;
+    archive >> restored >> next;
+    EXPECT_EQ(next, sentinel);
+    const auto& saved = restored.mbxMCAcceleration;
+    EXPECT_EQ(saved.mixedMolecularPCG, mixed);
+    EXPECT_EQ(saved.gpuMixedDipoleField, mixed);
+    EXPECT_FALSE(saved.generatedPIPs);
+    EXPECT_FALSE(saved.generatedPIPGradients);
+    EXPECT_FALSE(saved.genericLocalClusters);
+    EXPECT_EQ(saved.genericElectrostatics, mixed);
+    EXPECT_FALSE(saved.gpuWaterESP);
+    EXPECT_FALSE(saved.gpuBulkCO2Electrostatics);
+    EXPECT_TRUE(saved.tuneSnapshot.empty());
+  }
+}
+
+TEST(mbx_autotune_options, reject_incompatible_system_versions_before_reading_payload)
+{
+  TemporaryDirectory dir;
+  const auto path = dir.path() / "unsupported.bin";
+  for (const std::uint64_t version : {18u, 25u, 26u, 27u, 28u, 29u, 35u})
+  {
+    SCOPED_TRACE(version);
+    {
+      std::ofstream out(path, std::ios::binary);
+      Archive<std::ofstream> archive(out);
+      archive << version << 298.15;
+    }
+    std::ifstream in(path, std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    System restored;
+    EXPECT_THROW(archive >> restored, std::runtime_error);
+    EXPECT_EQ(in.tellg(), std::streampos(sizeof(version)));
+  }
+}
+
+TEST(mbx_autotune_options, v31_boolean_checkpoint_and_typed_v33_round_trip)
 {
   TemporaryDirectory dir;
   writeRigidWaterFixture(dir, 1.0e-22);
@@ -207,38 +279,38 @@ TEST(mbx_autotune_options, legacy_v29_boolean_checkpoint_and_typed_v33_round_tri
   ASSERT_EQ(reader.systems.size(), 1u);
   System original = reader.systems.front();
 
-  // Only tuneSnapshot is active -> writes archive format v29 (legacy boolean-only snapshot layout).
+  // A saved AutoTune decision requires at least v31.
   original.mbxMCAcceleration.tuneSnapshot =
       nlohmann::json{{"selected", "Single stream"},
                      {"overrides", {{"MBXGPUInductionStreamOverlap", false}, {"MBXGPUWaterPMEFirst", false}}}}
           .dump();
 
-  const auto v29Path = dir.path() / "v29_checkpoint.bin";
+  const auto v31Path = dir.path() / "v31_checkpoint.bin";
   {
-    std::ofstream out(v29Path, std::ios::binary);
+    std::ofstream out(v31Path, std::ios::binary);
     Archive<std::ofstream> archive(out);
     archive << original;
   }
   {
-    std::ifstream raw(v29Path, std::ios::binary);
+    std::ifstream raw(v31Path, std::ios::binary);
     Archive<std::ifstream> headerReader(raw);
     std::uint64_t writtenVersion = 0;
     headerReader >> writtenVersion;
-    EXPECT_EQ(writtenVersion, 29u);
+    EXPECT_EQ(writtenVersion, 31u);
   }
 
-  System restoredV29;
+  System restoredV31;
   {
-    std::ifstream in(v29Path, std::ios::binary);
+    std::ifstream in(v31Path, std::ios::binary);
     Archive<std::ifstream> archive(in);
-    archive >> restoredV29;
+    archive >> restoredV31;
   }
-  EXPECT_EQ(restoredV29.mbxMCAcceleration.tuneSnapshot, original.mbxMCAcceleration.tuneSnapshot);
-  EXPECT_FALSE(restoredV29.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds);
-  EXPECT_FALSE(restoredV29.mbxMCAcceleration.autoTunePressure);
+  EXPECT_EQ(restoredV31.mbxMCAcceleration.tuneSnapshot, original.mbxMCAcceleration.tuneSnapshot);
+  EXPECT_FALSE(restoredV31.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds);
+  EXPECT_FALSE(restoredV31.mbxMCAcceleration.autoTunePressure);
 
   // Verify strict JSON type parsing for both legacy boolean keys and integer 0/1/2 poll intervals.
-  auto slots = restoredV29.mbxMCAcceleration.schedulingOptions();
+  auto slots = restoredV31.mbxMCAcceleration.schedulingOptions();
   EXPECT_FALSE(
       System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(false))
           .has_value());
