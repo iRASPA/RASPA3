@@ -2,24 +2,25 @@
 // Run with LD_LIBRARY_PATH=$PREFIX/lib:$LD_LIBRARY_PATH ./check-pcg-defect
 // Synthetic, weakly polarizable periodic systems exercise the real companion APIs.
 // This checks consistency of the solvers at fixed geometry; it is not a force-field fit.
-#include "../molecular_pcg.h"
-#include "../water_solve_request.h"
-
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
 #include <vector>
+
+#include "../molecular_pcg.h"
+#include "../water_solve_request.h"
 
 extern "C" int mbx_gpu_pme_set_pcg_graph(int) noexcept;
 extern "C" int mbx_gpu_pme_set_pcg_graph_reuse(int) noexcept;
 extern "C" int mbx_gpu_pme_set_pcg_poll_interval(int) noexcept;
 extern "C" int mbx_gpu_pme_set_induction_stream_overlap(int) noexcept;
 extern "C" void mbx_full_water(int, const double*, const double*, const double*, const double*, const double*,
-                               const int*, const double*, int, double, double, double, double, double, double, int,
-                               int, double*, double*, int*, double*);
+                               const int*, const double*, int, double, double, double, double, double, double, int, int,
+                               double*, double*, int*, double*);
 extern "C" void mbx_full_co2(int, const double*, const double*, const double*, const double*, const double*,
                              const double*, const double*, const double*, const int*, const double*, int, double,
-                             double, double, double, double, double, int, int, double*, double*, double*, int*, double*);
+                             double, double, double, double, double, int, int, double*, double*, double*, int*,
+                             double*);
 
 namespace
 {
@@ -85,8 +86,8 @@ Result evaluate(const Model& m, int molecules, double tol, int flags, bool esp, 
     request.deviceChecks = true;
     mbx_exchange_water_request(&request);
     mbx_exchange_water_acceleration(WaterPCGFusion | WaterPolarizableSitesOnly | (esp ? unsigned(WaterESP) : 0u));
-    mbx_full_water(molecules, m.xyz.data(), m.q.data(), m.pol.data(), m.factor.data(), box, mesh, influence.data(),
-                   6, 9., 0.23, 0.4, std::tgamma(0.75), 332.06371, tol, maxiter, 1, &r.permanent, &r.induction, &r.steps,
+    mbx_full_water(molecules, m.xyz.data(), m.q.data(), m.pol.data(), m.factor.data(), box, mesh, influence.data(), 6,
+                   9., 0.23, 0.4, std::tgamma(0.75), 332.06371, tol, maxiter, 1, &r.permanent, &r.induction, &r.steps,
                    &r.residual2);
     mbx_exchange_water_request(nullptr);
     mbx_exchange_water_acceleration(0);
@@ -140,8 +141,8 @@ void check(const Model& model, int count, bool esp)
       const auto retry = evaluate(model, count, tolerance, 1, esp, results[0].steps);
       if (retry.steps != results[0].steps || std::abs(retry.induction - results[0].induction) > 1.e-9)
         throw std::runtime_error("FP64 fallback changed iteration count or energy");
-      std::printf("PCG_FALLBACK n=%d esp=%d tol=%.2g r2=%.6g fp64_steps=%d\n", count, esp, tolerance,
-                  retry.residual2, retry.steps);
+      std::printf("PCG_FALLBACK n=%d esp=%d tol=%.2g r2=%.6g fp64_steps=%d\n", count, esp, tolerance, retry.residual2,
+                  retry.steps);
     }
   }
 }

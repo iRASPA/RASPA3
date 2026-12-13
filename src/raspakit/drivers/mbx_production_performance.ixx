@@ -383,11 +383,11 @@ export std::string formatMBXProductionSummary(const nlohmann::json& j)
   std::ostringstream out;
   out << MBXDiagnostics::format(j.at("scope_diagnostics"), "[% of prod wall]");
   std::println(out, "Production MC cost breakdown");
-  std::println(out, "{} cycles {}-{} | {} selected MC steps | {:.6f} s production wall (startup AutoTune: {:.6f} s, excluded)",
-               j.at("scope").get<std::string>(),
-               j.at("first_cycle_one_based").get<std::size_t>(), j.at("last_cycle_one_based").get<std::size_t>(),
-               j.at("selected_mc_steps_all_systems").get<std::size_t>(), j.at("production_wall_seconds").get<double>(),
-               j.value("startup_autotune_wall_seconds", 0.0));
+  std::println(
+      out, "{} cycles {}-{} | {} selected MC steps | {:.6f} s production wall (startup AutoTune: {:.6f} s, excluded)",
+      j.at("scope").get<std::string>(), j.at("first_cycle_one_based").get<std::size_t>(),
+      j.at("last_cycle_one_based").get<std::size_t>(), j.at("selected_mc_steps_all_systems").get<std::size_t>(),
+      j.at("production_wall_seconds").get<double>(), j.value("startup_autotune_wall_seconds", 0.0));
   std::println(out, "{:<38} {:>12} {:>12} {:>12} {:>15}", "Disjoint wall-time category", "s", "ms/cycle", "% of wall",
                "exact ms/eval");
   for (const auto* label :

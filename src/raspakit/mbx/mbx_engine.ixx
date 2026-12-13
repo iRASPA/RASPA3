@@ -290,14 +290,14 @@ export struct MBXEngine
     std::size_t generatedGradientCalls{};
     std::size_t pairUpdates{}, pairRebuilds{}, pairOldPairsReused{}, pairNewPairsEvaluated{}, pairGpuUpdates{},
         pairGpuRebuilds{}, pairFallbacks{}, pairRetainedFront{}, pairRestoredSlots{};
-    std::size_t packedTermCalls{};   ///< Calls that reached the packed CUDA path.
+    std::size_t packedTermCalls{};  ///< Calls that reached the packed CUDA path.
     std::size_t packedEvaluations{}, packedSingleTransfer{}, packedSingleAllFour{}, packedEmpty{},
         packedMultipleTransfers{};
     std::size_t evalGraphBuilds{}, evalGraphLaunches{}, evalGraphReplays{}, evalGraphPartial{}, evalGraphRejected{};
     std::size_t realDispFull{}, realDispGPUBases{}, realDispNativeBaseFallbacks{}, realDispUpdates{},
         realDispGPUDeltas{}, realDispGPUFallbacks{}, realDispGPUNative{}, realDispHits{}, realDispUnsupported{};
-    std::size_t recipDispIncremental{}, recipDispRebases{}, recipDispWhole{}, recipDispGPUDeltas{},
-        recipDispGPUBases{}, recipDispGPUWhole{}, recipDispGPUFallbacks{}, recipDispGPUSelf{};
+    std::size_t recipDispIncremental{}, recipDispRebases{}, recipDispWhole{}, recipDispGPUDeltas{}, recipDispGPUBases{},
+        recipDispGPUWhole{}, recipDispGPUFallbacks{}, recipDispGPUSelf{};
     std::size_t pcgCalls{}, pcgIterations{}, pcgResidualReplacements{};
     std::size_t warmStartHits{}, warmStartCold{}, warmStartPredicted{};
     std::size_t pcgGraphCaptures{}, pcgGraphReplays{}, pcgGraphFallbacks{}, pcgHostPolls{};
@@ -427,9 +427,9 @@ export struct MBXEngine
   /// gpuPeriodicWater replaces only the periodic water 3B polynomial with its CUDA energy and derivatives.
   double fullEnergyAndGradients(const std::string& settings, const Host& host, const Configuration& configuration,
                                 std::span<double> gradients, bool isolatedCluster,
-                                std::atomic_size_t* gpuWaterTrimerCalls = nullptr, std::array<double, 9>* virial = nullptr,
-                                bool gpuPeriodicWater = false, unsigned waterTerms = 0,
-                                std::array<double, 8>* waterStats = nullptr);
+                                std::atomic_size_t* gpuWaterTrimerCalls = nullptr,
+                                std::array<double, 9>* virial = nullptr, bool gpuPeriodicWater = false,
+                                unsigned waterTerms = 0, std::array<double, 8>* waterStats = nullptr);
 
   /// The permanent electrostatic energy of the host charges without any molecule.
   [[nodiscard]] double bareHostEnergy(const std::string& settings, const Host& host);

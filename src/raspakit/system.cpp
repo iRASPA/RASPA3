@@ -2,8 +2,8 @@ module;
 #include <cstdio>
 #include <cstdlib>
 
-#include "raspa27_profile.hpp"
 #include "mbx/model_traits.hpp"
+#include "raspa27_profile.hpp"
 
 module system;
 
@@ -1775,7 +1775,8 @@ void System::validateMBX() const
     if (framework || hasExternalField || !mbxUseGPUPME || !mbxMutualInduction || components.size() != 1 ||
         !components.front().rigid || !raspa_mbx::modelTraits(components.front().name).carbonDioxide())
       throw std::invalid_argument(
-          "MBXGPUBulkCO2Electrostatics requires single-component rigid bulk CO2 or co2cm590 with CUDA PME and mutual induction.");
+          "MBXGPUBulkCO2Electrostatics requires single-component rigid bulk CO2 or co2cm590 with CUDA PME and mutual "
+          "induction.");
     const char* full = std::getenv("MBX_GPU_ELECTROSTATICS");
     if (!full || std::string_view(full) != "1")
       throw std::invalid_argument("Set MBX_GPU_ELECTROSTATICS=1 when using MBXGPUBulkCO2Electrostatics.");
@@ -1783,9 +1784,10 @@ void System::validateMBX() const
   // The strained energies of the GPU pressure estimator use full CUDA water electrostatics even with CPU trial
   // energies: refuse here what the first pressure sample of the production would refuse.
   if (mbxGPURigidWaterPressureVirial &&
-      (mbxFlexibleWater || !mbxUseGPUPME || !mbxMutualInduction || framework || hasExternalField ||
-       tmmc.doTMMC || components.size() != 1 || components.front().swappable || !components.front().rigid ||
-       components.front().name != "h2o" || mbxMCAcceleration.genericElectrostatics || mbxMCAcceleration.mixedMolecularPCG))
+      (mbxFlexibleWater || !mbxUseGPUPME || !mbxMutualInduction || framework || hasExternalField || tmmc.doTMMC ||
+       components.size() != 1 || components.front().swappable || !components.front().rigid ||
+       components.front().name != "h2o" || mbxMCAcceleration.genericElectrostatics ||
+       mbxMCAcceleration.mixedMolecularPCG))
     throw std::invalid_argument("Rigid GPU pressure requires fixed-N bulk MB-pol water with full CUDA induction.");
   if (usesIsotropicMBXPressure())
   {
@@ -1850,7 +1852,8 @@ std::string System::mbxMinimizationMeshesJSON() const
 {
   const auto cfg = parseMBXSettings(mbxSettings, mbxSettingsFilePath).at("MBX");
   return nlohmann::json{{"electrostatics", cfg.value("grid_fftdim_elec", nlohmann::json::array())},
-                        {"dispersion", cfg.value("grid_fftdim_disp", nlohmann::json::array())}}.dump();
+                        {"dispersion", cfg.value("grid_fftdim_disp", nlohmann::json::array())}}
+      .dump();
 }
 
 void System::validateMBXMinimization() const
@@ -1876,7 +1879,8 @@ void System::validateMBXMinimization() const
         "MC proposal, scalar cache and surrogate options cannot be used for native MBX minimization");
   for (const auto& [name, enabled] : mbxMCAcceleration.requested)
     if (enabled) throw std::invalid_argument(std::format("MBX minimization does not use the MC option '{}'", name));
-  if ((mbxMinimizationGPUWater || mbxMinimizationWaterTerms) && (mbxMinimizationCluster || components.size() != 1 || components.front().name != "h2o"))
+  if ((mbxMinimizationGPUWater || mbxMinimizationWaterTerms) &&
+      (mbxMinimizationCluster || components.size() != 1 || components.front().name != "h2o"))
     throw std::invalid_argument("MBXMinimizationGPUWater requires a periodic box of pure MB-pol water");
   if (mbxMinimizationCluster)
   {
@@ -1912,8 +1916,9 @@ void System::validateMBXComponentDefinitions(bool allowFlexible) const
     if (!model.known()) continue;
     if (component.definedAtoms.size() != model.atoms)
     {
-      throw std::runtime_error(std::format(
-          "[System MBX validation]: monomer '{}' requires {} physical sites in MBX database order", component.name, model.atoms));
+      throw std::runtime_error(
+          std::format("[System MBX validation]: monomer '{}' requires {} physical sites in MBX database order",
+                      component.name, model.atoms));
     }
     for (std::size_t site = 0; site < model.atoms; ++site)
     {
@@ -1941,8 +1946,8 @@ void System::validateMBXMonteCarloConfiguration(bool transitionMatrixDriver) con
     if (water.numberOfTrialMolecules == 0)
       throw std::invalid_argument("Flexible water CBMC requires NumberOfTrialMolecules >= 1");
     for (const auto& fixed : water.partialReinsertionFixedAtoms)
-      if (fixed.size() != 2 || std::min(fixed[0], fixed[1]) != 0 ||
-          std::max(fixed[0], fixed[1]) < 1 || std::max(fixed[0], fixed[1]) > 2)
+      if (fixed.size() != 2 || std::min(fixed[0], fixed[1]) != 0 || std::max(fixed[0], fixed[1]) < 1 ||
+          std::max(fixed[0], fixed[1]) > 2)
         throw std::invalid_argument("Flexible water CBMC fixes O and one H. Use [0,1] or [0,2].");
   }
   if (mbxFlexibleWater &&
@@ -2115,18 +2120,21 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
     const bool traceSolver = every && solved && ++sink.pcgTrials % every == 0;
     if (!checked && !traceSolver) return;
     const double du = result.potentialEnergy() * Units::EnergyToKCalPerMol;
-    std::string line = std::format("{},{},{},{},{},{},{:.17g},", sink.phase, sink.cycle, sink.step,
-                                   component, diagnostics.espEligible, checked, du);
+    std::string line = std::format("{},{},{},{},{},{},{:.17g},", sink.phase, sink.cycle, sink.step, component,
+                                   diagnostics.espEligible, checked, du);
     if (checked)
-      line += std::format("{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{},",
-                          du - diagnostics.espDeltaU.last, diagnostics.espDeltaU.last, diagnostics.espEnergy.last,
-                          diagnostics.espPermanent.last, diagnostics.espInduced.last, mbxMCAcceleration.espWarningThreshold,
+      line += std::format("{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{:.17g},{},", du - diagnostics.espDeltaU.last,
+                          diagnostics.espDeltaU.last, diagnostics.espEnergy.last, diagnostics.espPermanent.last,
+                          diagnostics.espInduced.last, mbxMCAcceleration.espWarningThreshold,
                           std::abs(diagnostics.espDeltaU.last) > mbxMCAcceleration.espWarningThreshold);
-    else line += ",,,,,,,";
+    else
+      line += ",,,,,,,";
     if (solved)
       line += std::format("{:.17g},{:.17g},", diagnostics.lastTrialResidual2, diagnostics.lastTrialEnergyCorrection);
-    else line += ",,";
-    if (deferredRow) *deferredRow = std::move(line);
+    else
+      line += ",,";
+    if (deferredRow)
+      *deferredRow = std::move(line);
     else
     {
       std::println(*sink.numerical, "{}direct,,,,,,", line);
@@ -2140,17 +2148,18 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
     const auto start = std::chrono::steady_clock::now();
     try
     {
-      const auto reference =
-          MBXEngine::referencePME(mbxSettings, mbxHost(), mbxFrameworkPermanentEnergy,
-                                  mbxConfiguration(spanOfMoleculeAtoms()), mbxFlexibleWater);
+      const auto reference = MBXEngine::referencePME(mbxSettings, mbxHost(), mbxFrameworkPermanentEnergy,
+                                                     mbxConfiguration(spanOfMoleculeAtoms()), mbxFlexibleWater);
       const double parentError =
           oldEnergy * Units::EnergyToKCalPerMol - MBXEngine::retainedEnergy(reference, mbxFlexibleWater);
       const double error = diagnostics.espEnergy.last - parentError;
       if (!isFiniteDouble(error)) throw std::runtime_error("non-finite trial error in ESP validation");
       diagnostics.espDeltaU.observe(error, mbxMCAcceleration.espWarningThreshold);
       if (std::abs(error) > mbxMCAcceleration.espWarningThreshold && diagnostics.espDeltaU.aboveThreshold == 1)
-        std::println(std::cerr, "MBX ESP validation warning: signed trial delta U error {:.9e} kcal/mol exceeds "
-                     "the absolute threshold {:.9e} kcal/mol", error, mbxMCAcceleration.espWarningThreshold);
+        std::println(std::cerr,
+                     "MBX ESP validation warning: signed trial delta U error {:.9e} kcal/mol exceeds "
+                     "the absolute threshold {:.9e} kcal/mol",
+                     error, mbxMCAcceleration.espWarningThreshold);
     }
     catch (const std::exception& e)
     {
@@ -2382,89 +2391,90 @@ System::MBXGuestEwaldGap System::mbxGuestEwaldGap() const
   const auto host = mbxHost();
   if (const auto reason = guestEwaldIneligibility(*this, host); !reason.empty()) throw std::runtime_error(reason);
   const auto configuration = mbxConfiguration(spanOfMoleculeAtoms());
-  const MBXEngine::Options options{.hostField = blockUsesHostField(*this),
-                                   .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
-                                   .reuseEnergies = reuseMBXEnergies(*this),
-                                   .gpuPME = mbxUseGPUPME,
-                                   .flexibleWater = mbxFlexibleWater,
-                                   .gpuFlexibleWaterElectrostatics = mbxGPUFlexibleWaterElectrostatics,
-                                   .localWaterClusters = mbxMCAcceleration.localWaterClusters,
-                                   .gpuWaterTwoBody = mbxMCAcceleration.gpuWaterTwoBody,
-                                   .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
-                                   .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
-                                   .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
-                                   .genericLocalClusters = mbxMCAcceleration.genericLocalClusters,
-                                   .genericElectrostatics = mbxMCAcceleration.genericElectrostatics,
-                                   .generatedPIPs = mbxMCAcceleration.generatedPIPs,
-                                   .mixedMolecularPCG = mbxMCAcceleration.mixedMolecularPCG,
-                                   .gpuMixedDipoleField = mbxMCAcceleration.gpuMixedDipoleField,
-                                   .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
-                                   .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
-                                   .localRealDispersion = mbxMCAcceleration.localRealDispersion,
-                                   .gpuLocalRealDispersion = mbxMCAcceleration.gpuLocalRealDispersion,
-                                   .gpuRigidWaterDispersionRebuilds = mbxMCAcceleration.gpuRigidWaterDispersionRebuilds,
-                                   .profileRealDispersion = mbxMCAcceleration.profileRealDispersion,
-                                   .verifyLocalRealDispersion = mbxMCAcceleration.verifyLocalRealDispersion,
-                                   .gpuReciprocalDispersion = mbxMCAcceleration.gpuReciprocalDispersion,
-                                   .gpuCO2Trimers = mbxMCAcceleration.gpuCO2Trimers,
-                                   .dimerModelCutoff = mbxMCAcceleration.dimerModelCutoff,
-                                   .dimerLinearSearch = mbxMCAcceleration.dimerLinearSearch,
-                                   .gpuDimerList = mbxMCAcceleration.gpuDimerList,
-                                   .gpuIncrementalDimerSum = mbxMCAcceleration.gpuIncrementalDimerSum,
-                                   .dimerSkipHostPairRecords = mbxMCAcceleration.dimerSkipHostPairRecords,
-                                   .gpuCompactDimerList = mbxMCAcceleration.gpuCompactDimerList,
-                                   .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
-                                   .gpuFP32DefectCorrection = mbxMCAcceleration.gpuFP32DefectCorrection,
-                                   .gpuHylleraasEnergy = mbxMCAcceleration.gpuHylleraasEnergy,
-                                   .espValidationEvery = mbxMCAcceleration.espValidationEvery,
-                                   .espWarningThreshold = mbxMCAcceleration.espWarningThreshold,
-                                   .gpuInductionStreamOverlap = mbxMCAcceleration.gpuInductionStreamOverlap,
-                                   .gpuInductionGeometryGuess = mbxMCAcceleration.gpuInductionGeometryGuess,
-                                   .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
-                                   .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
-                                   .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
-                                   .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
-                                   .gpuCO2PairTensorReuse = mbxMCAcceleration.gpuCO2PairTensorReuse,
-                                   .gpuCO2PermanentPairReuse = mbxMCAcceleration.gpuCO2PermanentPairReuse,
-                                   .gpuCO2PCGFusion = mbxMCAcceleration.gpuCO2PCGFusion,
-                                   .gpuCO2DampingTable = mbxMCAcceleration.gpuCO2DampingTable,
-                                   .gpuBulkCO2Electrostatics = mbxMCAcceleration.gpuBulkCO2Electrostatics,
-                                   .gpuWaterDampingTable = mbxMCAcceleration.gpuWaterDampingTable,
-                                   .gpuPrelayoutInfluence = mbxMCAcceleration.gpuPrelayoutInfluence,
-                                   .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
-                                   .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
-                                   .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
-                                   .gpuPackedTermResults = mbxMCAcceleration.gpuPackedTermResults,
-                                   .gpuFusedDimerRows = mbxMCAcceleration.gpuFusedDimerRows,
-                                   .localMonomerEnergy = mbxMCAcceleration.localMonomerEnergy,
-                                   .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
-                                   .gpuWaterPermanentPairReuse = mbxMCAcceleration.gpuWaterPermanentPairReuse,
-                                   .gpuInductionWarmStart = mbxMCAcceleration.gpuInductionWarmStart,
-                                   .gpuInductionDeviceConvergence = mbxMCAcceleration.gpuInductionDeviceConvergence,
-                                   .gpuInductionBlockCache = mbxMCAcceleration.gpuInductionBlockCache,
-                                   .gpuWaterElectrostaticNeighborList = mbxMCAcceleration.gpuWaterElectrostaticNeighborList,
-                                   .gpuOptimizedPMEInterpolation = mbxMCAcceleration.gpuOptimizedPMEInterpolation,
-                                   .gpuWaterPMEFirst = mbxMCAcceleration.gpuWaterPMEFirst,
-                                   .gpuWaterPolarizableSitesOnly = mbxMCAcceleration.gpuWaterPolarizableSitesOnly,
-                                   .gpuWaterConcurrentPIP = mbxMCAcceleration.gpuWaterConcurrentPIP,
-                                   .gpuWaterPCGFusion = mbxMCAcceleration.gpuWaterPCGFusion,
-                                   .gpuWaterDimerWarps = mbxMCAcceleration.gpuWaterDimerWarps,
-                                   .gpuResidentWaterState = mbxMCAcceleration.gpuResidentWaterState,
-                                   .gpuWaterEvaluationGraph = mbxMCAcceleration.gpuWaterEvaluationGraph,
-                                   .gpuWaterTrialRollback = mbxMCAcceleration.gpuWaterTrialRollback,
-                                   .gpuWaterIncrementalField = mbxMCAcceleration.gpuWaterIncrementalField,
-                                   .gpuWaterESP = mbxMCAcceleration.gpuWaterESP,
-                                   .gpuInductionConditionalGraph = mbxMCAcceleration.gpuInductionConditionalGraph,
-                                   .gpuWaterPermanentFieldOverlap = mbxMCAcceleration.gpuWaterPermanentFieldOverlap,
-                                   .gpuInductionNeighborPreconditioner = mbxMCAcceleration.gpuInductionNeighborPreconditioner,
-                                   .gpuWaterCuFFTDx = mbxMCAcceleration.gpuWaterCuFFTDx,
-                                   .gpuWaterMixedGuess = mbxMCAcceleration.gpuWaterMixedGuess,
-                                   .gpuWaterESPGuess = mbxMCAcceleration.gpuWaterESPGuess,
-                                   .gpuRealSpaceCellList = mbxMCAcceleration.gpuRealSpaceCellList,
-                                   .gpuOverlapNonElectrostatics = mbxMCAcceleration.gpuOverlapNonElectrostatics,
-                                   .overlapPolicySpecified = mbxMCAcceleration.overlapPolicySpecified,
-                                   .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
-                                   .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
+  const MBXEngine::Options options{
+      .hostField = blockUsesHostField(*this),
+      .reuseSiteFields = mbxReuseFrameworkSiteFields.value_or(false),
+      .reuseEnergies = reuseMBXEnergies(*this),
+      .gpuPME = mbxUseGPUPME,
+      .flexibleWater = mbxFlexibleWater,
+      .gpuFlexibleWaterElectrostatics = mbxGPUFlexibleWaterElectrostatics,
+      .localWaterClusters = mbxMCAcceleration.localWaterClusters,
+      .gpuWaterTwoBody = mbxMCAcceleration.gpuWaterTwoBody,
+      .gpuWaterTwoBodyRebuilds = mbxMCAcceleration.gpuWaterTwoBodyRebuilds,
+      .waterTrimerCache = mbxMCAcceleration.waterTrimerCache,
+      .localCO2Clusters = mbxMCAcceleration.localCO2Clusters,
+      .genericLocalClusters = mbxMCAcceleration.genericLocalClusters,
+      .genericElectrostatics = mbxMCAcceleration.genericElectrostatics,
+      .generatedPIPs = mbxMCAcceleration.generatedPIPs,
+      .mixedMolecularPCG = mbxMCAcceleration.mixedMolecularPCG,
+      .gpuMixedDipoleField = mbxMCAcceleration.gpuMixedDipoleField,
+      .acceptedDimerCache = mbxMCAcceleration.acceptedDimerCache,
+      .gpuAcceptedDimerCache = mbxMCAcceleration.gpuAcceptedDimerCache,
+      .localRealDispersion = mbxMCAcceleration.localRealDispersion,
+      .gpuLocalRealDispersion = mbxMCAcceleration.gpuLocalRealDispersion,
+      .gpuRigidWaterDispersionRebuilds = mbxMCAcceleration.gpuRigidWaterDispersionRebuilds,
+      .profileRealDispersion = mbxMCAcceleration.profileRealDispersion,
+      .verifyLocalRealDispersion = mbxMCAcceleration.verifyLocalRealDispersion,
+      .gpuReciprocalDispersion = mbxMCAcceleration.gpuReciprocalDispersion,
+      .gpuCO2Trimers = mbxMCAcceleration.gpuCO2Trimers,
+      .dimerModelCutoff = mbxMCAcceleration.dimerModelCutoff,
+      .dimerLinearSearch = mbxMCAcceleration.dimerLinearSearch,
+      .gpuDimerList = mbxMCAcceleration.gpuDimerList,
+      .gpuIncrementalDimerSum = mbxMCAcceleration.gpuIncrementalDimerSum,
+      .dimerSkipHostPairRecords = mbxMCAcceleration.dimerSkipHostPairRecords,
+      .gpuCompactDimerList = mbxMCAcceleration.gpuCompactDimerList,
+      .gpuInductionMolecularPCG = mbxMCAcceleration.gpuInductionMolecularPCG,
+      .gpuFP32DefectCorrection = mbxMCAcceleration.gpuFP32DefectCorrection,
+      .gpuHylleraasEnergy = mbxMCAcceleration.gpuHylleraasEnergy,
+      .espValidationEvery = mbxMCAcceleration.espValidationEvery,
+      .espWarningThreshold = mbxMCAcceleration.espWarningThreshold,
+      .gpuInductionStreamOverlap = mbxMCAcceleration.gpuInductionStreamOverlap,
+      .gpuInductionGeometryGuess = mbxMCAcceleration.gpuInductionGeometryGuess,
+      .gpuInductionGraph = mbxMCAcceleration.gpuInductionGraph,
+      .gpuInductionPollInterval = mbxMCAcceleration.gpuInductionPollInterval,
+      .gpuWaterTrimers = mbxMCAcceleration.gpuWaterTrimers,
+      .gpuCO2ESP = mbxMCAcceleration.gpuCO2ESP,
+      .gpuCO2PairTensorReuse = mbxMCAcceleration.gpuCO2PairTensorReuse,
+      .gpuCO2PermanentPairReuse = mbxMCAcceleration.gpuCO2PermanentPairReuse,
+      .gpuCO2PCGFusion = mbxMCAcceleration.gpuCO2PCGFusion,
+      .gpuCO2DampingTable = mbxMCAcceleration.gpuCO2DampingTable,
+      .gpuBulkCO2Electrostatics = mbxMCAcceleration.gpuBulkCO2Electrostatics,
+      .gpuWaterDampingTable = mbxMCAcceleration.gpuWaterDampingTable,
+      .gpuPrelayoutInfluence = mbxMCAcceleration.gpuPrelayoutInfluence,
+      .gpuInductionGraphReuse = mbxMCAcceleration.gpuInductionGraphReuse,
+      .waterTrimerIncidentList = mbxMCAcceleration.waterTrimerIncidentList,
+      .gpuWaterTrimerParallelPIP = mbxMCAcceleration.gpuWaterTrimerParallelPIP,
+      .gpuPackedTermResults = mbxMCAcceleration.gpuPackedTermResults,
+      .gpuFusedDimerRows = mbxMCAcceleration.gpuFusedDimerRows,
+      .localMonomerEnergy = mbxMCAcceleration.localMonomerEnergy,
+      .gpuWaterPairTensorReuse = mbxMCAcceleration.gpuWaterPairTensorReuse,
+      .gpuWaterPermanentPairReuse = mbxMCAcceleration.gpuWaterPermanentPairReuse,
+      .gpuInductionWarmStart = mbxMCAcceleration.gpuInductionWarmStart,
+      .gpuInductionDeviceConvergence = mbxMCAcceleration.gpuInductionDeviceConvergence,
+      .gpuInductionBlockCache = mbxMCAcceleration.gpuInductionBlockCache,
+      .gpuWaterElectrostaticNeighborList = mbxMCAcceleration.gpuWaterElectrostaticNeighborList,
+      .gpuOptimizedPMEInterpolation = mbxMCAcceleration.gpuOptimizedPMEInterpolation,
+      .gpuWaterPMEFirst = mbxMCAcceleration.gpuWaterPMEFirst,
+      .gpuWaterPolarizableSitesOnly = mbxMCAcceleration.gpuWaterPolarizableSitesOnly,
+      .gpuWaterConcurrentPIP = mbxMCAcceleration.gpuWaterConcurrentPIP,
+      .gpuWaterPCGFusion = mbxMCAcceleration.gpuWaterPCGFusion,
+      .gpuWaterDimerWarps = mbxMCAcceleration.gpuWaterDimerWarps,
+      .gpuResidentWaterState = mbxMCAcceleration.gpuResidentWaterState,
+      .gpuWaterEvaluationGraph = mbxMCAcceleration.gpuWaterEvaluationGraph,
+      .gpuWaterTrialRollback = mbxMCAcceleration.gpuWaterTrialRollback,
+      .gpuWaterIncrementalField = mbxMCAcceleration.gpuWaterIncrementalField,
+      .gpuWaterESP = mbxMCAcceleration.gpuWaterESP,
+      .gpuInductionConditionalGraph = mbxMCAcceleration.gpuInductionConditionalGraph,
+      .gpuWaterPermanentFieldOverlap = mbxMCAcceleration.gpuWaterPermanentFieldOverlap,
+      .gpuInductionNeighborPreconditioner = mbxMCAcceleration.gpuInductionNeighborPreconditioner,
+      .gpuWaterCuFFTDx = mbxMCAcceleration.gpuWaterCuFFTDx,
+      .gpuWaterMixedGuess = mbxMCAcceleration.gpuWaterMixedGuess,
+      .gpuWaterESPGuess = mbxMCAcceleration.gpuWaterESPGuess,
+      .gpuRealSpaceCellList = mbxMCAcceleration.gpuRealSpaceCellList,
+      .gpuOverlapNonElectrostatics = mbxMCAcceleration.gpuOverlapNonElectrostatics,
+      .overlapPolicySpecified = mbxMCAcceleration.overlapPolicySpecified,
+      .gpuInductionBatchedChecks = mbxMCAcceleration.gpuInductionBatchedChecks,
+      .gpuCO2SplineReuse = mbxMCAcceleration.gpuCO2SplineReuse};
   MBXGuestEwaldGap result;
   const auto full =
       mbx.energy(mbxSettings, host, mbxFrameworkPermanentEnergy, configuration, options, &result.hostGuestMBX);
@@ -2685,9 +2695,8 @@ std::optional<double> System::waterIsotropicMBXVirial(double logVolumeStep, std:
   const bool rigidWater = !mbxFlexibleWater && components.size() == 1 && components.front().rigid;
   if (!usesMBX() || !mbxMutualInduction || framework || hasExternalField || components.size() != 1 ||
       components.front().name != "h2o" ||
-      (!mbxFlexibleWater &&
-       !(rigidWater && (mbxMCAcceleration.gpuWaterESP || mbxGPURigidWaterPressureVirial ||
-                        (mbxGPUFlexibleWaterPressureVirial && mbxUseGPUPME)))))
+      (!mbxFlexibleWater && !(rigidWater && (mbxMCAcceleration.gpuWaterESP || mbxGPURigidWaterPressureVirial ||
+                                             (mbxGPUFlexibleWaterPressureVirial && mbxUseGPUPME)))))
     throw std::invalid_argument(
         "An isotropic GPU molecular virial requires fully polarizable bulk MB-pol water. Rigid water requires ESP, "
         "MBXGPURigidWaterPressureVirial or MBXGPUFlexibleWaterPressureVirial with CUDA electrostatics.");
@@ -2847,153 +2856,157 @@ std::string System::mbxEffectiveTwoBodyRoute() const
   return "native_mbx_two_body(cpu)";
 }
 
-nlohmann::json System::jsonMBXW512Diagnostics(const MBXEngine::Statistics& st,
-                                              const MBXPressureDiagnostics& pd) const
+nlohmann::json System::jsonMBXW512Diagnostics(const MBXEngine::Statistics& st, const MBXPressureDiagnostics& pd) const
 {
   const auto& a = mbxMCAcceleration;
-  const std::size_t realFullCPU = st.realDispFull >= st.realDispGPUBases ? (st.realDispFull - st.realDispGPUBases) : 0uz;
+  const std::size_t realFullCPU =
+      st.realDispFull >= st.realDispGPUBases ? (st.realDispFull - st.realDispGPUBases) : 0uz;
   const std::size_t realIncCPU =
       st.realDispUpdates >= st.realDispGPUDeltas ? (st.realDispUpdates - st.realDispGPUDeltas) : 0uz;
   nlohmann::json packedFourFraction =
-      st.packedEvaluations ? nlohmann::json(static_cast<double>(st.packedSingleAllFour) /
-                                            static_cast<double>(st.packedEvaluations))
-                           : nlohmann::json(nullptr);
-  return {
-      {"effective_two_body_route", mbxEffectiveTwoBodyRoute()},
-      {"two_body",
-       {{"pair_updates", st.pairUpdates},
-        {"pair_rebuilds", st.pairRebuilds},
-        {"pair_gpu_updates", st.pairGpuUpdates},
-        {"pair_gpu_rebuilds", st.pairGpuRebuilds},
-        {"pair_fallbacks", st.pairFallbacks},
-        {"trial_rollback_retained_front", st.pairRetainedFront},
-        {"trial_rollback_restored_slots", st.pairRestoredSlots},
-        {"legacy_water_cluster_updates", st.waterClusterUpdates},
-        {"legacy_water_cluster_rebuilds", st.waterClusterRebuilds},
-        {"legacy_water_gpu_rebuilds", st.waterGPURebuilds}}},
-      {"graphs",
-       {{"regular_pcg_graph",
-         {{"enabled", a.gpuInductionGraph},
-          {"captures", st.pcgGraphCaptures},
-          {"replays", st.pcgGraphReplays},
-          {"capture_fallbacks", st.pcgGraphFallbacks}}},
-        {"conditional_pcg_graph",
-         {{"enabled", a.gpuInductionConditionalGraph},
-          {"captures", st.condGraphCaptures},
-          {"launches", st.condGraphLaunches},
-          {"active_steps", st.condGraphActiveSteps},
-          {"residual_readbacks", st.condGraphReadbacks}}},
-        {"water_evaluation_graph",
-         {{"enabled", a.gpuWaterEvaluationGraph},
-          {"builds", st.evalGraphBuilds},
-          {"launches", st.evalGraphLaunches},
-          {"replays", st.evalGraphReplays},
-          {"partial_stream_launches", st.evalGraphPartial},
-          {"errors", st.evalGraphRejected}}}}},
-      {"molecular_pcg",
-       {{"calls", st.pcgCalls},
-        {"iterations", st.pcgIterations},
-        {"residual_replacements", st.pcgResidualReplacements},
-        {"warm_hits", st.warmStartHits},
-        {"warm_cold", st.warmStartCold},
-        {"warm_bgs_predicted", st.warmStartPredicted},
-        {"device_convergence_checks", st.pcgDeviceChecks},
-        {"host_polls", st.pcgHostPolls},
-        {"poll_interval", a.gpuInductionPollInterval},
-        {"resident_partial_uploads", st.residentPartialUploads},
-        {"resident_site_copies", st.residentSiteCopies},
-        {"permanent_field_overlaps", st.permanentFieldOverlaps}}},
-      {"real_space_dispersion",
-       {{"mode", a.gpuLocalRealDispersion
-                     ? ((mbxFlexibleWater || a.gpuRigidWaterDispersionRebuilds)
-                            ? (a.verifyLocalRealDispersion ? 6 : 5)
-                            : (a.verifyLocalRealDispersion ? 4 : 3))
-                     : (a.localRealDispersion ? (a.verifyLocalRealDispersion ? 2 : 1) : 0)},
-        {"full_total", st.realDispFull},
-        {"full_cpu", realFullCPU},
-        {"full_gpu", st.realDispGPUBases},
-        {"native_bases_gpu_attempted_fallbacks", st.realDispNativeBaseFallbacks},
-        {"incremental_total", st.realDispUpdates},
-        {"incremental_gpu", st.realDispGPUDeltas},
-        {"incremental_cpu", realIncCPU},
-        {"incremental_gpu_fallbacks", st.realDispGPUFallbacks + st.realDispGPUNative},
-        {"memo_hits", st.realDispHits},
-        {"unsupported_fallbacks", st.realDispUnsupported}}},
-      {"reciprocal_dispersion",
-       {{"enabled_gpu", a.gpuReciprocalDispersion},
-        {"incremental_total", st.recipDispIncremental},
-        {"rebases_total", st.recipDispRebases},
-        {"whole_mesh_total", st.recipDispWhole},
-        {"gpu_deltas", st.recipDispGPUDeltas},
-        {"gpu_bases", st.recipDispGPUBases},
-        {"gpu_whole", st.recipDispGPUWhole},
-        {"gpu_fallbacks", st.recipDispGPUFallbacks},
-        {"gpu_self_terms", st.recipDispGPUSelf}}},
-      {"packed_transfers",
-       {{"enabled", a.gpuPackedTermResults},
-        {"packed_calls", st.packedTermCalls},
-        {"evaluations", st.packedEvaluations},
-        {"single_transfer", st.packedSingleTransfer},
-        {"single_all_four_terms", st.packedSingleAllFour},
-        {"single_all_four_fraction", packedFourFraction},
-        {"empty_transfers", st.packedEmpty},
-        {"multiple_transfers", st.packedMultipleTransfers}}},
-      {"pressure_backend",
-       {{"configured_estimator", mbxPressureEstimator()},
-        {"last_backend", std::string(lastFlexiblePressureBackend)},
-        {"samples", pd.samples},
-        {"gpu_isotropic", pd.gpuIsotropic},
-        {"native_analytic", pd.nativeAnalytic},
-        {"stencil_fallbacks", pd.stencilFallbacks},
-        {"non_orthorhombic_fallbacks", pd.nonOrthorhombicFallbacks},
-        {"empty_box", pd.emptyBox}}}};
+      st.packedEvaluations
+          ? nlohmann::json(static_cast<double>(st.packedSingleAllFour) / static_cast<double>(st.packedEvaluations))
+          : nlohmann::json(nullptr);
+  return {{"effective_two_body_route", mbxEffectiveTwoBodyRoute()},
+          {"two_body",
+           {{"pair_updates", st.pairUpdates},
+            {"pair_rebuilds", st.pairRebuilds},
+            {"pair_gpu_updates", st.pairGpuUpdates},
+            {"pair_gpu_rebuilds", st.pairGpuRebuilds},
+            {"pair_fallbacks", st.pairFallbacks},
+            {"trial_rollback_retained_front", st.pairRetainedFront},
+            {"trial_rollback_restored_slots", st.pairRestoredSlots},
+            {"legacy_water_cluster_updates", st.waterClusterUpdates},
+            {"legacy_water_cluster_rebuilds", st.waterClusterRebuilds},
+            {"legacy_water_gpu_rebuilds", st.waterGPURebuilds}}},
+          {"graphs",
+           {{"regular_pcg_graph",
+             {{"enabled", a.gpuInductionGraph},
+              {"captures", st.pcgGraphCaptures},
+              {"replays", st.pcgGraphReplays},
+              {"capture_fallbacks", st.pcgGraphFallbacks}}},
+            {"conditional_pcg_graph",
+             {{"enabled", a.gpuInductionConditionalGraph},
+              {"captures", st.condGraphCaptures},
+              {"launches", st.condGraphLaunches},
+              {"active_steps", st.condGraphActiveSteps},
+              {"residual_readbacks", st.condGraphReadbacks}}},
+            {"water_evaluation_graph",
+             {{"enabled", a.gpuWaterEvaluationGraph},
+              {"builds", st.evalGraphBuilds},
+              {"launches", st.evalGraphLaunches},
+              {"replays", st.evalGraphReplays},
+              {"partial_stream_launches", st.evalGraphPartial},
+              {"errors", st.evalGraphRejected}}}}},
+          {"molecular_pcg",
+           {{"calls", st.pcgCalls},
+            {"iterations", st.pcgIterations},
+            {"residual_replacements", st.pcgResidualReplacements},
+            {"warm_hits", st.warmStartHits},
+            {"warm_cold", st.warmStartCold},
+            {"warm_bgs_predicted", st.warmStartPredicted},
+            {"device_convergence_checks", st.pcgDeviceChecks},
+            {"host_polls", st.pcgHostPolls},
+            {"poll_interval", a.gpuInductionPollInterval},
+            {"resident_partial_uploads", st.residentPartialUploads},
+            {"resident_site_copies", st.residentSiteCopies},
+            {"permanent_field_overlaps", st.permanentFieldOverlaps}}},
+          {"real_space_dispersion",
+           {{"mode", a.gpuLocalRealDispersion ? ((mbxFlexibleWater || a.gpuRigidWaterDispersionRebuilds)
+                                                     ? (a.verifyLocalRealDispersion ? 6 : 5)
+                                                     : (a.verifyLocalRealDispersion ? 4 : 3))
+                                              : (a.localRealDispersion ? (a.verifyLocalRealDispersion ? 2 : 1) : 0)},
+            {"full_total", st.realDispFull},
+            {"full_cpu", realFullCPU},
+            {"full_gpu", st.realDispGPUBases},
+            {"native_bases_gpu_attempted_fallbacks", st.realDispNativeBaseFallbacks},
+            {"incremental_total", st.realDispUpdates},
+            {"incremental_gpu", st.realDispGPUDeltas},
+            {"incremental_cpu", realIncCPU},
+            {"incremental_gpu_fallbacks", st.realDispGPUFallbacks + st.realDispGPUNative},
+            {"memo_hits", st.realDispHits},
+            {"unsupported_fallbacks", st.realDispUnsupported}}},
+          {"reciprocal_dispersion",
+           {{"enabled_gpu", a.gpuReciprocalDispersion},
+            {"incremental_total", st.recipDispIncremental},
+            {"rebases_total", st.recipDispRebases},
+            {"whole_mesh_total", st.recipDispWhole},
+            {"gpu_deltas", st.recipDispGPUDeltas},
+            {"gpu_bases", st.recipDispGPUBases},
+            {"gpu_whole", st.recipDispGPUWhole},
+            {"gpu_fallbacks", st.recipDispGPUFallbacks},
+            {"gpu_self_terms", st.recipDispGPUSelf}}},
+          {"packed_transfers",
+           {{"enabled", a.gpuPackedTermResults},
+            {"packed_calls", st.packedTermCalls},
+            {"evaluations", st.packedEvaluations},
+            {"single_transfer", st.packedSingleTransfer},
+            {"single_all_four_terms", st.packedSingleAllFour},
+            {"single_all_four_fraction", packedFourFraction},
+            {"empty_transfers", st.packedEmpty},
+            {"multiple_transfers", st.packedMultipleTransfers}}},
+          {"pressure_backend",
+           {{"configured_estimator", mbxPressureEstimator()},
+            {"last_backend", std::string(lastFlexiblePressureBackend)},
+            {"samples", pd.samples},
+            {"gpu_isotropic", pd.gpuIsotropic},
+            {"native_analytic", pd.nativeAnalytic},
+            {"stencil_fallbacks", pd.stencilFallbacks},
+            {"non_orthorhombic_fallbacks", pd.nonOrthorhombicFallbacks},
+            {"empty_box", pd.emptyBox}}}};
 }
 
 std::string System::formatMBXW512Diagnostics(std::string_view label, const MBXEngine::Statistics& st,
                                              const MBXPressureDiagnostics& pd) const
 {
   const auto& a = mbxMCAcceleration;
-  const std::size_t realFullCPU = st.realDispFull >= st.realDispGPUBases ? (st.realDispFull - st.realDispGPUBases) : 0uz;
+  const std::size_t realFullCPU =
+      st.realDispFull >= st.realDispGPUBases ? (st.realDispFull - st.realDispGPUBases) : 0uz;
   const std::size_t realIncCPU =
       st.realDispUpdates >= st.realDispGPUDeltas ? (st.realDispUpdates - st.realDispGPUDeltas) : 0uz;
-  const std::string fourPct =
-      st.packedEvaluations
-          ? std::format("{:.2f}%", 100.0 * static_cast<double>(st.packedSingleAllFour) /
-                                       static_cast<double>(st.packedEvaluations))
-          : std::string{"n/a"};
+  const std::string fourPct = st.packedEvaluations
+                                  ? std::format("{:.2f}%", 100.0 * static_cast<double>(st.packedSingleAllFour) /
+                                                               static_cast<double>(st.packedEvaluations))
+                                  : std::string{"n/a"};
   std::ostringstream out;
   std::println(out, "MBX GPU/execution diagnostics ({})", label);
   std::println(out, "  Effective 2B route: {}", mbxEffectiveTwoBodyRoute());
-  std::println(out, "  CUDA Graphs: regular={} (captures={}, replays={}, fallbacks={}) | conditional={} "
-                    "(captures={}, launches={}, active_steps={}, readbacks={}) | eval_graph={} (builds={}, "
-                    "launches={}, replays={}, partial={}, errors={})",
+  std::println(out,
+               "  CUDA Graphs: regular={} (captures={}, replays={}, fallbacks={}) | conditional={} "
+               "(captures={}, launches={}, active_steps={}, readbacks={}) | eval_graph={} (builds={}, "
+               "launches={}, replays={}, partial={}, errors={})",
                a.gpuInductionGraph, st.pcgGraphCaptures, st.pcgGraphReplays, st.pcgGraphFallbacks,
                a.gpuInductionConditionalGraph, st.condGraphCaptures, st.condGraphLaunches, st.condGraphActiveSteps,
                st.condGraphReadbacks, a.gpuWaterEvaluationGraph, st.evalGraphBuilds, st.evalGraphLaunches,
                st.evalGraphReplays, st.evalGraphPartial, st.evalGraphRejected);
-  std::println(out, "  Molecular PCG: calls={} | iterations={} | warm_hits={} | warm_cold={} | device_checks={} | "
-                    "host_polls={} (poll_interval={}) | residual_replacements={} | resident_uploads/sites={}/{} | "
-                    "permanent_overlaps={}",
+  std::println(out,
+               "  Molecular PCG: calls={} | iterations={} | warm_hits={} | warm_cold={} | device_checks={} | "
+               "host_polls={} (poll_interval={}) | residual_replacements={} | resident_uploads/sites={}/{} | "
+               "permanent_overlaps={}",
                st.pcgCalls, st.pcgIterations, st.warmStartHits, st.warmStartCold, st.pcgDeviceChecks, st.pcgHostPolls,
-               a.gpuInductionPollInterval, st.pcgResidualReplacements, st.residentPartialUploads,
-               st.residentSiteCopies, st.permanentFieldOverlaps);
-  std::println(out, "  Real-space dispersion: full_cpu={} (full={} - gpu_bases={}) | full_gpu={} | "
-                    "native_bases(gpu_attempted_fallbacks)={} | incremental_gpu={} | incremental_cpu={} | "
-                    "inc_gpu_fallbacks={} | hits={} | unsupported={}",
+               a.gpuInductionPollInterval, st.pcgResidualReplacements, st.residentPartialUploads, st.residentSiteCopies,
+               st.permanentFieldOverlaps);
+  std::println(out,
+               "  Real-space dispersion: full_cpu={} (full={} - gpu_bases={}) | full_gpu={} | "
+               "native_bases(gpu_attempted_fallbacks)={} | incremental_gpu={} | incremental_cpu={} | "
+               "inc_gpu_fallbacks={} | hits={} | unsupported={}",
                realFullCPU, st.realDispFull, st.realDispGPUBases, st.realDispGPUBases, st.realDispNativeBaseFallbacks,
                st.realDispGPUDeltas, realIncCPU, st.realDispGPUFallbacks + st.realDispGPUNative, st.realDispHits,
                st.realDispUnsupported);
-  std::println(out, "  Reciprocal dispersion: gpu_enabled={} | incremental={} (gpu_deltas={}) | rebases={} "
-                    "(gpu_bases={}) | whole={} (gpu_whole={}) | gpu_fallbacks={} | gpu_self={}",
+  std::println(out,
+               "  Reciprocal dispersion: gpu_enabled={} | incremental={} (gpu_deltas={}) | rebases={} "
+               "(gpu_bases={}) | whole={} (gpu_whole={}) | gpu_fallbacks={} | gpu_self={}",
                a.gpuReciprocalDispersion, st.recipDispIncremental, st.recipDispGPUDeltas, st.recipDispRebases,
                st.recipDispGPUBases, st.recipDispWhole, st.recipDispGPUWhole, st.recipDispGPUFallbacks,
                st.recipDispGPUSelf);
-  std::println(out, "  Packed transfers: enabled={} | calls={} | evaluations={} | single={} | single_all_four={} ({}) "
-                    "| empty={} | multiple={}",
+  std::println(out,
+               "  Packed transfers: enabled={} | calls={} | evaluations={} | single={} | single_all_four={} ({}) "
+               "| empty={} | multiple={}",
                a.gpuPackedTermResults, st.packedTermCalls, st.packedEvaluations, st.packedSingleTransfer,
                st.packedSingleAllFour, fourPct, st.packedEmpty, st.packedMultipleTransfers);
-  std::println(out, "  Pressure backend: samples={} | gpu_isotropic={} | native_analytic={} | stencil_fallbacks={} | "
-                    "non_orthorhombic_fallbacks={} | last_backend={}",
+  std::println(out,
+               "  Pressure backend: samples={} | gpu_isotropic={} | native_analytic={} | stencil_fallbacks={} | "
+               "non_orthorhombic_fallbacks={} | last_backend={}",
                pd.samples, pd.gpuIsotropic, pd.nativeAnalytic, pd.stencilFallbacks, pd.nonOrthorhombicFallbacks,
                lastFlexiblePressureBackend.empty() ? "none" : lastFlexiblePressureBackend);
   return out.str();
@@ -3062,17 +3075,17 @@ double System::mbxMinimizationEnergyGradient(double3x3* strainDerivative)
   }
   std::vector<double> gradient(configuration.xyz.size());
   std::array<double, 9> virial{};
-  const double total = mbx.fullEnergyAndGradients(mbxSettings, host, configuration, gradient, mbxMinimizationCluster,
-                                                  mbxMinimizationGPUWaterTrimerCalls.get(),
-                                                  strainDerivative ? &virial : nullptr, mbxMinimizationGPUWater,
-                                                  mbxMinimizationWaterTerms, &mbxWaterDerivativeStats);
+  const double total =
+      mbx.fullEnergyAndGradients(mbxSettings, host, configuration, gradient, mbxMinimizationCluster,
+                                 mbxMinimizationGPUWaterTrimerCalls.get(), strainDerivative ? &virial : nullptr,
+                                 mbxMinimizationGPUWater, mbxMinimizationWaterTerms, &mbxWaterDerivativeStats);
   for (std::size_t i = 0; i < dynamics.size(); ++i)
-    dynamics[i].gradient = Units::KCalPerMolToEnergy *
-                           (frame * double3(gradient[3 * i], gradient[3 * i + 1], gradient[3 * i + 2]));
+    dynamics[i].gradient =
+        Units::KCalPerMolToEnergy * (frame * double3(gradient[3 * i], gradient[3 * i + 1], gradient[3 * i + 2]));
   if (strainDerivative)
   {
-    const double3x3 atomicVirial(virial[0], virial[3], virial[6], virial[1], virial[4], virial[7],
-                                 virial[2], virial[5], virial[8]);
+    const double3x3 atomicVirial(virial[0], virial[3], virial[6], virial[1], virial[4], virial[7], virial[2], virial[5],
+                                 virial[8]);
     *strainDerivative = -Units::KCalPerMolToEnergy * (frame * atomicVirial * frame.transpose());
   }
   return total * Units::KCalPerMolToEnergy;
@@ -3099,9 +3112,9 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
   std::string numericalRow;
   const auto before = mbx.statistics.espDeltaU.samples;
 
-  const RunningEnergy sampledDifference =
-      MC_Moves::timed(*this, components[component], move, Move::Timing::MBX,
-                      [&] { return mbxTrialDifference(component, replacedMolecule, trial, shortRange, terms, &numericalRow); });
+  const RunningEnergy sampledDifference = MC_Moves::timed(
+      *this, components[component], move, Move::Timing::MBX,
+      [&] { return mbxTrialDifference(component, replacedMolecule, trial, shortRange, terms, &numericalRow); });
 
   if (mbxMCAcceleration.probing)
     mbxMCAcceleration.probeDelta = sampledDifference.potentialEnergy() * Units::EnergyToKCalPerMol;
@@ -3137,7 +3150,8 @@ bool System::acceptMBX(RandomNumber& random, Move::Types move, std::size_t compo
       ++sink.compared;
       if (changed) ++sink.flips;
     }
-    else std::println(*sink.numerical, ",,");
+    else
+      std::println(*sink.numerical, ",,");
     if (!*sink.numerical) throw std::runtime_error("Failed to write " + sink.numericalPath);
     ++sink.rows;
   }
@@ -3199,17 +3213,19 @@ std::string System::writeMBXStatistics() const
   if (mbxMCAcceleration.espValidationEvery)
   {
     std::print(stream, "ESP validation (run totals, ESP - native CPU PME, kcal/mol of box)\n");
-    std::print(stream, "  Every {} uncached full ESP evaluations, {} eligible, {} reference failures, {:.6f} s "
-               "reference overhead\n", mbxMCAcceleration.espValidationEvery, statistics.espEligible,
-               statistics.espReferenceFailures, statistics.espReferenceSeconds);
+    std::print(stream,
+               "  Every {} uncached full ESP evaluations, {} eligible, {} reference failures, {:.6f} s "
+               "reference overhead\n",
+               mbxMCAcceleration.espValidationEvery, statistics.espEligible, statistics.espReferenceFailures,
+               statistics.espReferenceSeconds);
     std::print(stream, "  Absolute warning threshold: {:.8e} [kcal/mol]\n", mbxMCAcceleration.espWarningThreshold);
-    std::print(stream, "  {:<25} {:>9} {:>15} {:>15} {:>15} {:>10}\n", "Observable", "Samples", "Signed mean",
-               "RMS", "Max abs", "Warnings");
+    std::print(stream, "  {:<25} {:>9} {:>15} {:>15} {:>15} {:>10}\n", "Observable", "Samples", "Signed mean", "RMS",
+               "Max abs", "Warnings");
     const auto row = [&](std::string_view label, const auto& error)
     {
       if (error.samples)
-        std::print(stream, "  {:<25} {:9} {:15.7e} {:15.7e} {:15.7e} {:10}\n", label, error.samples,
-                   error.mean(), error.rms(), error.maximum, error.aboveThreshold);
+        std::print(stream, "  {:<25} {:9} {:15.7e} {:15.7e} {:15.7e} {:10}\n", label, error.samples, error.mean(),
+                   error.rms(), error.maximum, error.aboveThreshold);
       else
         std::print(stream, "  {:<25} {:9}  not sampled\n", label, 0);
     };
@@ -3255,8 +3271,9 @@ std::string System::writeMBXStatistics() const
       for (const auto& c : tr.at("candidates"))
       {
         const double meanMs = c.value("mean_ms_per_step", 0.0);
-        std::print(stream, "  Candidate {:<34} status={:<17} mean_ms={:>10.5f} max_err={:.3e} disp_err={:.3e} "
-                           "pcg_err={:.3e} overrides={}",
+        std::print(stream,
+                   "  Candidate {:<34} status={:<17} mean_ms={:>10.5f} max_err={:.3e} disp_err={:.3e} "
+                   "pcg_err={:.3e} overrides={}",
                    c.value("name", std::string{}), c.value("status", std::string{}), meanMs,
                    c.value("max_energy_error_kcal_mol", 0.0), c.value("max_dispersion_error_kcal_mol", 0.0),
                    c.value("max_pcg_electrostatics_error_kcal_mol", 0.0),
@@ -3667,8 +3684,7 @@ void System::updateMolecularPressureForMC(double logVolumeStep)
   const char* trace = std::getenv("RASPA_MBX_TIME_FLEX_VIRIAL");
   const bool timeSample = (mbxFlexibleWater || usesIsotropicMBXPressure()) && trace && std::string_view(trace) == "1";
   const auto start = timeSample ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-  if (usesIsotropicMBXPressure())
-    mbxVirial = waterIsotropicMBXVirial(logVolumeStep, lastFlexiblePressureBackend);
+  if (usesIsotropicMBXPressure()) mbxVirial = waterIsotropicMBXVirial(logVolumeStep, lastFlexiblePressureBackend);
   if (mbxMCAcceleration.gpuWaterESP && !mbxVirial)
     throw std::runtime_error("A water ESP pressure stencil is unavailable. Refusing an analytic PME substitution.");
   // A declined stencil uses the central analytic gradients, molecular COM correction and force-field virial.
@@ -4712,11 +4728,11 @@ std::string System::writeMBXStatus() const
       mbxGPUFlexibleWaterElectrostatics ? "CUDA (flexible-water permanent and induced energies; native CPU forces)"
                                         : (mbxUseGPUPME ? "CUDA (supported reciprocal terms)" : "CPU"),
       energyTermsDestination, widomEnergyTermsDestination, computeZeroLoadingHeatOfAdsorption ? "enabled" : "disabled",
-      mbxBlockClassicalReference.value_or(false) ? "classical block proposals with a full MBX endpoint correction" :
-      mbxDelayedAcceptance ? (mbxVolumeDelayedAcceptance.value_or(false)
-                                  ? "delayed for molecular and isotropic volume moves"
-                                  : "delayed for molecular moves; single MBX test for volume moves")
-                           : "single test on the MBX energy",
+      mbxBlockClassicalReference.value_or(false) ? "classical block proposals with a full MBX endpoint correction"
+      : mbxDelayedAcceptance                     ? (mbxVolumeDelayedAcceptance.value_or(false)
+                                                        ? "delayed for molecular and isotropic volume moves"
+                                                        : "delayed for molecular moves; single MBX test for volume moves")
+                                                 : "single test on the MBX energy",
       mbxMutualInduction ? "full (the induced dipoles polarize each other; solved iteratively)"
                          : "direct polarization only (MBXMutualInduction false): the dipoles follow the field of "
                            "the permanent charges, without mutual induction. NOT the full MBX potential",
@@ -4745,16 +4761,17 @@ void System::configureEnergyTermsLog(std::string filePath, bool append)
     if (!file.parent_path().empty()) std::filesystem::create_directories(file.parent_path());
     auto& sink = energyTermsLogSink;
     sink.numericalPath = (file.parent_path() / ("mbx_validation." + file.filename().string())).string();
-    const bool header = !append || !std::filesystem::exists(sink.numericalPath) ||
-                        !std::filesystem::file_size(sink.numericalPath);
+    const bool header =
+        !append || !std::filesystem::exists(sink.numericalPath) || !std::filesystem::file_size(sink.numericalPath);
     sink.numerical = std::make_unique<std::ofstream>(sink.numericalPath, append ? std::ios::app : std::ios::out);
     if (!*sink.numerical) throw std::runtime_error("Cannot open " + sink.numericalPath);
     if (header)
       std::println(*sink.numerical,
-          "phase,cycle,step,component,esp_evaluation,checked,trial_dU_kcal_mol,reference_dU_kcal_mol,"
-          "dU_error_kcal_mol,state_error_kcal_mol,permanent_error_kcal_mol,induced_error_kcal_mol,"
-          "threshold_kcal_mol,above_threshold,pcg_residual_squared,hylleraas_correction_kcal_mol,"
-          "move,stage2_draw,stage2_probability,stage2_accept,reference_stage2_probability,reference_stage2_accept,changed");
+                   "phase,cycle,step,component,esp_evaluation,checked,trial_dU_kcal_mol,reference_dU_kcal_mol,"
+                   "dU_error_kcal_mol,state_error_kcal_mol,permanent_error_kcal_mol,induced_error_kcal_mol,"
+                   "threshold_kcal_mol,above_threshold,pcg_residual_squared,hylleraas_correction_kcal_mol,"
+                   "move,stage2_draw,stage2_probability,stage2_accept,reference_stage2_probability,reference_stage2_"
+                   "accept,changed");
   }
   if (!writeEnergyLog) return;
 
@@ -5019,20 +5036,23 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   const auto& mc = s.mbxMCAcceleration;
   const bool mixedBackend = mc.mixedMolecularPCG || mc.gpuMixedDipoleField || mc.generatedPIPs ||
                             mc.generatedPIPGradients || (mc.genericLocalClusters && s.components.size() > 1);
-  const bool solverOptions = mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy || mc.espValidationEvery ||
-                             mc.espWarningThreshold != 1.0e-4;
-  const bool extended = mc.gpuWaterESP || mc.gpuBulkCO2Electrostatics || !mc.tuneSnapshot.empty() ||
-                        solverOptions || mc.waterSolverExtension() || mc.gpuRealSpaceCellList ||
-                        mc.overlapPolicySpecified || s.mbxBlockClassicalReference.value_or(false);
+  const bool solverOptions =
+      mc.gpuFP32DefectCorrection || mc.gpuHylleraasEnergy || mc.espValidationEvery || mc.espWarningThreshold != 1.0e-4;
+  const bool extended = mc.gpuWaterESP || mc.gpuBulkCO2Electrostatics || !mc.tuneSnapshot.empty() || solverOptions ||
+                        mc.waterSolverExtension() || mc.gpuRealSpaceCellList || mc.overlapPolicySpecified ||
+                        s.mbxBlockClassicalReference.value_or(false);
   // Use the new layout only for opt-in modes. No device handles or cached trial data are serialized.
-  const bool waterTrials = s.mbxGPURigidWaterPressureVirial || mc.gpuResidentWaterState ||
-                           mc.gpuWaterEvaluationGraph || mc.gpuWaterTrialRollback ||
-                           mc.gpuInductionConditionalGraph || mc.gpuInductionWarmStart ||
+  const bool waterTrials = s.mbxGPURigidWaterPressureVirial || mc.gpuResidentWaterState || mc.gpuWaterEvaluationGraph ||
+                           mc.gpuWaterTrialRollback || mc.gpuInductionConditionalGraph || mc.gpuInductionWarmStart ||
                            mc.gpuInductionDeviceConvergence || mc.gpuWaterDimerWarps || mc.gpuWaterConcurrentPIP;
   const bool rigidDispTune = mc.gpuRigidWaterDispersionRebuilds || mc.autoTunePressure;
   // The host check schedule cannot be inferred from poll=0 and device convergence off.
-  const std::uint64_t archiveVersion = mc.gpuInductionBatchedChecks ? 34 :
-      rigidDispTune ? 33 : waterTrials ? 32 : extended ? 31 : mixedBackend ? 30 : 24;
+  const std::uint64_t archiveVersion = mc.gpuInductionBatchedChecks ? 34
+                                       : rigidDispTune              ? 33
+                                       : waterTrials                ? 32
+                                       : extended                   ? 31
+                                       : mixedBackend               ? 30
+                                                                    : 24;
   archive << archiveVersion;
 
   archive << s.temperature;
@@ -5261,8 +5281,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
   if (archiveVersion >= 31) archive << mc.gpuWaterESP;
   if (archiveVersion >= 30)
   {
-    archive << mc.mixedMolecularPCG << mc.gpuMixedDipoleField << mc.generatedPIPs
-            << mc.generatedPIPGradients << mc.genericLocalClusters << mc.genericElectrostatics;
+    archive << mc.mixedMolecularPCG << mc.gpuMixedDipoleField << mc.generatedPIPs << mc.generatedPIPGradients
+            << mc.genericLocalClusters << mc.genericElectrostatics;
   }
   if (archiveVersion >= 31)
   {
@@ -5270,7 +5290,8 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
     archive << mc.tuneSnapshot << mc.gpuBulkCO2Electrostatics;
     archive << s.mbxBlockClassicalReference << mc.gpuRealSpaceCellList << mc.overlapPolicySpecified
             << mc.gpuOverlapNonElectrostatics << mc.gpuInductionConditionalGraph << mc.gpuWaterPermanentFieldOverlap
-            << mc.gpuInductionNeighborPreconditioner << mc.gpuWaterCuFFTDx << mc.gpuWaterMixedGuess << mc.gpuWaterESPGuess;
+            << mc.gpuInductionNeighborPreconditioner << mc.gpuWaterCuFFTDx << mc.gpuWaterMixedGuess
+            << mc.gpuWaterESPGuess;
   }
   if (archiveVersion >= 32)
     archive << s.mbxGPURigidWaterPressureVirial << mc.gpuResidentWaterState << mc.gpuWaterEvaluationGraph
@@ -5721,8 +5742,8 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   mc.genericLocalClusters = mc.genericElectrostatics = false;
   if (versionNumber >= 30)
   {
-    archive >> mc.mixedMolecularPCG >> mc.gpuMixedDipoleField >> mc.generatedPIPs
-            >> mc.generatedPIPGradients >> mc.genericLocalClusters >> mc.genericElectrostatics;
+    archive >> mc.mixedMolecularPCG >> mc.gpuMixedDipoleField >> mc.generatedPIPs >> mc.generatedPIPGradients >>
+        mc.genericLocalClusters >> mc.genericElectrostatics;
   }
   mc.gpuFP32DefectCorrection = mc.gpuHylleraasEnergy = false;
   mc.espValidationEvery = 0;
@@ -5753,17 +5774,18 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   mc.gpuOverlapNonElectrostatics = false;
   if (versionNumber >= 31)
   {
-    archive >> s.mbxBlockClassicalReference >> mc.gpuRealSpaceCellList >> mc.overlapPolicySpecified
-            >> mc.gpuOverlapNonElectrostatics >> mc.gpuInductionConditionalGraph >> mc.gpuWaterPermanentFieldOverlap
-            >> mc.gpuInductionNeighborPreconditioner >> mc.gpuWaterCuFFTDx >> mc.gpuWaterMixedGuess >> mc.gpuWaterESPGuess;
+    archive >> s.mbxBlockClassicalReference >> mc.gpuRealSpaceCellList >> mc.overlapPolicySpecified >>
+        mc.gpuOverlapNonElectrostatics >> mc.gpuInductionConditionalGraph >> mc.gpuWaterPermanentFieldOverlap >>
+        mc.gpuInductionNeighborPreconditioner >> mc.gpuWaterCuFFTDx >> mc.gpuWaterMixedGuess >> mc.gpuWaterESPGuess;
   }
   s.mbxGPURigidWaterPressureVirial = false;
   mc.gpuResidentWaterState = mc.gpuWaterEvaluationGraph = mc.gpuWaterTrialRollback = false;
-  mc.gpuInductionWarmStart = mc.gpuInductionDeviceConvergence = mc.gpuWaterDimerWarps = mc.gpuWaterConcurrentPIP = false;
+  mc.gpuInductionWarmStart = mc.gpuInductionDeviceConvergence = mc.gpuWaterDimerWarps = mc.gpuWaterConcurrentPIP =
+      false;
   if (versionNumber >= 32)
-    archive >> s.mbxGPURigidWaterPressureVirial >> mc.gpuResidentWaterState >> mc.gpuWaterEvaluationGraph
-            >> mc.gpuWaterTrialRollback >> mc.gpuInductionWarmStart >> mc.gpuInductionDeviceConvergence
-            >> mc.gpuWaterDimerWarps >> mc.gpuWaterConcurrentPIP;
+    archive >> s.mbxGPURigidWaterPressureVirial >> mc.gpuResidentWaterState >> mc.gpuWaterEvaluationGraph >>
+        mc.gpuWaterTrialRollback >> mc.gpuInductionWarmStart >> mc.gpuInductionDeviceConvergence >>
+        mc.gpuWaterDimerWarps >> mc.gpuWaterConcurrentPIP;
   mc.gpuRigidWaterDispersionRebuilds = false;
   mc.autoTunePressure = false;
   if (versionNumber >= 33) archive >> mc.gpuRigidWaterDispersionRebuilds >> mc.autoTunePressure;

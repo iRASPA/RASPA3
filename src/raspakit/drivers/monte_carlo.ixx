@@ -49,7 +49,7 @@ struct MBXGrandBlockClock
   bool guestEwaldReference{};
   bool classicalReference{};
   std::optional<bool> pendingGPUPME, pendingHostField;  // Actual numerical modes of the unfinished proposal.
-  double oldGap{};  // Target minus reference at the block start, in internal energy units.
+  double oldGap{};                    // Target minus reference at the block start, in internal energy units.
   std::optional<double> retainedGap;  // Derived again after a restart or a volume move.
   bool restoredGuestEwaldCandidate{};
   double restoredCorrection{};

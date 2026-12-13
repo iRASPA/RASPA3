@@ -73,15 +73,29 @@ void runSimulation(InputReader& inputReader)
     {
       inputUsesMBX.push_back(system.usesMBX());
       acceleration.push_back(
-          {system.mbxCacheFrameworkField, system.mbxReuseStateEnergy, system.mbxCBMCBlockLength,
-           system.mbxReuseFrameworkSiteFields, system.mbxBlockDuringEquilibration, system.mbxUseGPUPME,
-           system.mbxFlexibleWater, system.mbxDelayedAcceptanceInput, system.mbxVolumeDelayedAcceptance,
-           system.mbxMutualInductionInput, system.mbxSettingOverrides, system.mbxBlockGuestEwald,
-           system.mbxBlockClassicalReference, system.mbxMCAcceleration, system.forceField.mbxParallelCO2CBMC, system.forceField.mbxGPUCBMCTrialEnergies,
-           system.forceField.mbxGPUCBMCResidentGuests, system.forceField.mbxGPUCBMCBufferedTransfers,
+          {system.mbxCacheFrameworkField,
+           system.mbxReuseStateEnergy,
+           system.mbxCBMCBlockLength,
+           system.mbxReuseFrameworkSiteFields,
+           system.mbxBlockDuringEquilibration,
+           system.mbxUseGPUPME,
+           system.mbxFlexibleWater,
+           system.mbxDelayedAcceptanceInput,
+           system.mbxVolumeDelayedAcceptance,
+           system.mbxMutualInductionInput,
+           system.mbxSettingOverrides,
+           system.mbxBlockGuestEwald,
+           system.mbxBlockClassicalReference,
+           system.mbxMCAcceleration,
+           system.forceField.mbxParallelCO2CBMC,
+           system.forceField.mbxGPUCBMCTrialEnergies,
+           system.forceField.mbxGPUCBMCResidentGuests,
+           system.forceField.mbxGPUCBMCBufferedTransfers,
            system.mbxMinimizationBoundarySpecified ? std::optional<bool>{system.mbxMinimizationCluster} : std::nullopt,
            system.mbxMinimizationGPUWaterTrimerCalls && !system.mbxMinimizationGPUWater,
-           system.mbxMinimizationGPUWater, system.mbxMinimizationWaterTerms, system.mbxMinimizationLBFGS});
+           system.mbxMinimizationGPUWater,
+           system.mbxMinimizationWaterTerms,
+           system.mbxMinimizationLBFGS});
     }
   }
   auto applyInputDevices = [&](std::vector<System>& systems)
@@ -131,12 +145,12 @@ void runSimulation(InputReader& inputReader)
             system.mbxMinimizationGPUWaterTrimerCalls = std::make_shared<std::atomic_size_t>(0);
         }
         const bool storedPCG = system.mbxMCAcceleration.gpuInductionMolecularPCG;
-        const bool nativeCM590CG = !storedPCG &&
-                                   ((system.framework && system.framework->rigid) ||
-                                    (!system.framework && !system.hasExternalField &&
-                                     system.mbxMCAcceleration.gpuBulkCO2Electrostatics)) &&
-                                   system.components.size() == 1 && system.components.front().rigid &&
-                                   system.components.front().name == "co2cm590";
+        const bool nativeCM590CG =
+            !storedPCG &&
+            ((system.framework && system.framework->rigid) ||
+             (!system.framework && !system.hasExternalField && system.mbxMCAcceleration.gpuBulkCO2Electrostatics)) &&
+            system.components.size() == 1 && system.components.front().rigid &&
+            system.components.front().name == "co2cm590";
         const bool storedWaterCache = system.mbxMCAcceleration.waterTrimerCache;
         // A v11 buffered checkpoint was written with GPU trial scoring enabled.
         const bool storedBufferedCBMC = system.forceField.mbxGPUCBMCBufferedTransfers;
@@ -151,7 +165,8 @@ void runSimulation(InputReader& inputReader)
              stored.generatedPIPGradients != options.mc.generatedPIPGradients) ||
             (options.mc.requested.contains("MBXGPUMixedDipoleField") &&
              stored.gpuMixedDipoleField != options.mc.gpuMixedDipoleField))
-          throw std::runtime_error("Changing the MBX molecular solver or polynomial backend requires a coordinate restart.");
+          throw std::runtime_error(
+              "Changing the MBX molecular solver or polynomial backend requires a coordinate restart.");
         if ((options.mc.requested.contains("MBXGPUFP32DefectCorrection") &&
              options.mc.gpuFP32DefectCorrection != stored.gpuFP32DefectCorrection) ||
             (options.mc.requested.contains("MBXGPUHylleraasEnergy") &&
@@ -177,20 +192,18 @@ void runSimulation(InputReader& inputReader)
         const bool rigidGPUPressure = !system.mbxFlexibleWater && system.mbxGPUFlexibleWaterPressureVirial;
         if (requestedPME != options.mc.requested.end())
           system.mbxUseGPUPME = requestedPME->second;
-        else if (!(system.mbxGPUFlexibleWaterElectrostatics || system.mbxGPURigidWaterPressureVirial ||
-                   storedPCG || stored.mixedMolecularPCG ||
-                   stored.generatedPIPs || stored.generatedPIPGradients || storedWaterCache || storedCO2Cache ||
-                   storedBufferedCBMC || savedPairOptions.gpuAcceptedDimerCache || rigidGPUPressure ||
-                   savedPairOptions.gpuWaterTwoBody || savedPairOptions.gpuWaterTwoBodyRebuilds ||
-                   options.mc.gpuWaterPairTensorReuse ||
-                   savedPairOptions.gpuInductionStreamOverlap || savedPairOptions.gpuCO2ESP ||
-                   savedPairOptions.gpuBulkCO2Electrostatics ||
+        else if (!(system.mbxGPUFlexibleWaterElectrostatics || system.mbxGPURigidWaterPressureVirial || storedPCG ||
+                   stored.mixedMolecularPCG || stored.generatedPIPs || stored.generatedPIPGradients ||
+                   storedWaterCache || storedCO2Cache || storedBufferedCBMC || savedPairOptions.gpuAcceptedDimerCache ||
+                   rigidGPUPressure || savedPairOptions.gpuWaterTwoBody || savedPairOptions.gpuWaterTwoBodyRebuilds ||
+                   options.mc.gpuWaterPairTensorReuse || savedPairOptions.gpuInductionStreamOverlap ||
+                   savedPairOptions.gpuCO2ESP || savedPairOptions.gpuBulkCO2Electrostatics ||
                    savedPairOptions.gpuCO2PairTensorReuse || savedPairOptions.gpuWaterDampingTable ||
                    savedPairOptions.gpuPrelayoutInfluence || savedPairOptions.gpuLocalRealDispersion ||
-                   savedPairOptions.gpuRigidWaterDispersionRebuilds ||
-                   savedPairOptions.gpuReciprocalDispersion || savedPairOptions.gpuCO2Trimers ||
-                   savedPairOptions.gpuFrameworkPairDifference || savedPairOptions.gpuCBMCReusePacking ||
-                   savedPairOptions.mbxGPUCBMCTrialGeometry || savedPairOptions.gpuPackedTermResults ||
+                   savedPairOptions.gpuRigidWaterDispersionRebuilds || savedPairOptions.gpuReciprocalDispersion ||
+                   savedPairOptions.gpuCO2Trimers || savedPairOptions.gpuFrameworkPairDifference ||
+                   savedPairOptions.gpuCBMCReusePacking || savedPairOptions.mbxGPUCBMCTrialGeometry ||
+                   savedPairOptions.gpuPackedTermResults ||
                    // (the native co2cm590 CG graph has no PCG flag; the cell list is a CUDA kernel option)
                    savedPairOptions.gpuInductionGraph || savedPairOptions.gpuInductionPollInterval ||
                    savedPairOptions.gpuRealSpaceCellList))
@@ -254,7 +267,8 @@ void runSimulation(InputReader& inputReader)
         if (!options.mc.requested.contains("MBXGPUWaterPermanentFieldOverlap"))
           system.mbxMCAcceleration.gpuWaterPermanentFieldOverlap = savedPairOptions.gpuWaterPermanentFieldOverlap;
         if (!options.mc.requested.contains("MBXGPUInductionNeighborPreconditioner"))
-          system.mbxMCAcceleration.gpuInductionNeighborPreconditioner = savedPairOptions.gpuInductionNeighborPreconditioner;
+          system.mbxMCAcceleration.gpuInductionNeighborPreconditioner =
+              savedPairOptions.gpuInductionNeighborPreconditioner;
         if (!options.mc.requested.contains("MBXGPUWaterCuFFTDx"))
           system.mbxMCAcceleration.gpuWaterCuFFTDx = savedPairOptions.gpuWaterCuFFTDx;
         if (!options.mc.requested.contains("MBXGPUWaterMixedGuess"))
@@ -370,7 +384,8 @@ void runSimulation(InputReader& inputReader)
         if (!options.mc.locked("MBXGPUInductionBatchedChecks"))
           resumed.gpuInductionBatchedChecks = (stored.gpuInductionBatchedChecks || resumed.gpuInductionBatchedChecks) &&
                                               !resumed.gpuInductionDeviceConvergence &&
-                                              !resumed.gpuInductionConditionalGraph && resumed.gpuInductionPollInterval == 0;
+                                              !resumed.gpuInductionConditionalGraph &&
+                                              resumed.gpuInductionPollInterval == 0;
         if (resumed.autoTune && !stored.tuneSnapshot.empty())
         {
           // Only restore an AutoTune choice when continuing the same policy.
@@ -381,8 +396,7 @@ void runSimulation(InputReader& inputReader)
           for (const auto& [key, value] : snapshot.at("overrides").items())
           {
             const auto it = flags.find(key);
-            if (it == flags.end())
-              throw std::invalid_argument("Incompatible AutoTune continuation option " + key);
+            if (it == flags.end()) throw std::invalid_argument("Incompatible AutoTune continuation option " + key);
             const auto parsed = System::MBXMCAcceleration::parseTunedJsonValue(it->second, value);
             if (!parsed.has_value())
               throw std::invalid_argument("Incompatible AutoTune continuation value type for " + key);
@@ -390,12 +404,10 @@ void runSimulation(InputReader& inputReader)
           }
           const bool rigidWater = !system.mbxFlexibleWater && !system.framework && system.components.size() == 1 &&
                                   system.components.front().rigid && system.components.front().name == "h2o";
-          const bool bulkWaterCont =
-              inputReader.simulationType == InputReader::SimulationType::MonteCarlo &&
-              (system.mbxFlexibleWater ? system.mbxGPUFlexibleWaterElectrostatics : rigidWater);
-          const bool frameworkWaterCont =
-              system.framework && system.components.size() == 1 &&
-              system.components.front().name == "h2o" && system.components.front().rigid;
+          const bool bulkWaterCont = inputReader.simulationType == InputReader::SimulationType::MonteCarlo &&
+                                     (system.mbxFlexibleWater ? system.mbxGPUFlexibleWaterElectrostatics : rigidWater);
+          const bool frameworkWaterCont = system.framework && system.components.size() == 1 &&
+                                          system.components.front().name == "h2o" && system.components.front().rigid;
           const bool frameworkCO2Cont =
               system.framework && system.framework->rigid && system.components.size() == 1 &&
               system.components.front().rigid &&
@@ -406,19 +418,19 @@ void runSimulation(InputReader& inputReader)
               (system.components.front().name == "co2" || system.components.front().name == "co2cm590");
           const bool fullSolverCont = system.usesMBX() && system.mbxUseGPUPME && system.mbxMutualInduction &&
                                       !resumed.genericElectrostatics && !resumed.mixedMolecularPCG;
-          const bool rigidDispSupported =
-              rigidWater && !system.hasExternalField && !system.components.front().swappable &&
-              MBXEngine::supportsWaterDispersionBase(system.mbxSettings, system.mbxHost());
+          const bool rigidDispSupported = rigidWater && !system.hasExternalField &&
+                                          !system.components.front().swappable &&
+                                          MBXEngine::supportsWaterDispersionBase(system.mbxSettings, system.mbxHost());
           std::string reason;
-          if (!resumed.applyTunedOverrides(
-                  parsedOverrides, system.mbxUseGPUPME, system.mbxFlexibleWater,
-                  fullSolverCont && bulkWaterCont && system.mbxFlexibleWater && !system.framework &&
-                      system.components.size() == 1 && !system.components.front().swappable,
-                  fullSolverCont && (bulkWaterCont || frameworkWaterCont || frameworkCO2Cont ||
-                                     (bulkCO2Cont && resumed.gpuBulkCO2Electrostatics)),
-                  fullSolverCont && bulkWaterCont && rigidWater && !system.hasExternalField &&
-                      !system.components.front().swappable,
-                  rigidDispSupported, &reason))
+          if (!resumed.applyTunedOverrides(parsedOverrides, system.mbxUseGPUPME, system.mbxFlexibleWater,
+                                           fullSolverCont && bulkWaterCont && system.mbxFlexibleWater &&
+                                               !system.framework && system.components.size() == 1 &&
+                                               !system.components.front().swappable,
+                                           fullSolverCont && (bulkWaterCont || frameworkWaterCont || frameworkCO2Cont ||
+                                                              (bulkCO2Cont && resumed.gpuBulkCO2Electrostatics)),
+                                           fullSolverCont && bulkWaterCont && rigidWater && !system.hasExternalField &&
+                                               !system.components.front().swappable,
+                                           rigidDispSupported, &reason))
             throw std::invalid_argument("Incompatible AutoTune continuation option: " + reason);
           resumed.tuneSnapshot = stored.tuneSnapshot;
           snapshot["status"] = "restored";
@@ -490,12 +502,11 @@ void runSimulation(InputReader& inputReader)
              (system.mbxFlexibleWater && (!system.mbxGPUFlexibleWaterElectrostatics ||
                                           (accel.gpuWaterESP && !system.mbxGPUFlexibleWaterPressureVirial)))))
           throw std::runtime_error("Archived water acceleration requires compatible solver and pressure settings.");
-        const bool waterPCGSchedules =
-            accel.gpuInductionBlockCache || accel.gpuWaterElectrostaticNeighborList ||
-            accel.gpuOptimizedPMEInterpolation || accel.gpuWaterConcurrentPIP || accel.gpuWaterDimerWarps;
-        const bool rigidBulkWater =
-            !system.mbxFlexibleWater && !system.framework && system.components.size() == 1 &&
-            system.components.front().rigid && system.components.front().name == "h2o";
+        const bool waterPCGSchedules = accel.gpuInductionBlockCache || accel.gpuWaterElectrostaticNeighborList ||
+                                       accel.gpuOptimizedPMEInterpolation || accel.gpuWaterConcurrentPIP ||
+                                       accel.gpuWaterDimerWarps;
+        const bool rigidBulkWater = !system.mbxFlexibleWater && !system.framework && system.components.size() == 1 &&
+                                    system.components.front().rigid && system.components.front().name == "h2o";
         const bool bulkWaterRestart =
             inputReader.simulationType == InputReader::SimulationType::MonteCarlo &&
             (system.mbxFlexibleWater ? system.mbxGPUFlexibleWaterElectrostatics : rigidBulkWater);
@@ -510,32 +521,32 @@ void runSimulation(InputReader& inputReader)
         const bool fullSolver = system.usesMBX() && system.mbxUseGPUPME && system.mbxMutualInduction &&
                                 !accel.genericElectrostatics && !accel.mixedMolecularPCG;
         const bool frameworkWaterExtensions = system.framework && system.components.size() == 1 &&
-                                              system.components.front().name == "h2o" && system.components.front().rigid;
+                                              system.components.front().name == "h2o" &&
+                                              system.components.front().rigid;
         accel.validateExperimentalSchedules(
             fullSolver && bulkWaterRestart && system.mbxFlexibleWater && !system.framework &&
-            system.components.size() == 1 && !system.components.front().swappable,
+                system.components.size() == 1 && !system.components.front().swappable,
             fullSolver && (bulkWaterRestart || frameworkWaterExtensions || frameworkCO2Restart ||
                            (bulkCO2Restart && accel.gpuBulkCO2Electrostatics)),
             fullSolver && bulkWaterRestart && rigidBulkWater && !system.hasExternalField &&
                 !system.components.front().swappable);
         if (accel.gpuRigidWaterDispersionRebuilds &&
-            (!system.usesMBX() || !rigidBulkWater || system.hasExternalField ||
-             system.components.front().swappable || !system.mbxUseGPUPME || !accel.gpuLocalRealDispersion ||
+            (!system.usesMBX() || !rigidBulkWater || system.hasExternalField || system.components.front().swappable ||
+             !system.mbxUseGPUPME || !accel.gpuLocalRealDispersion ||
              !MBXEngine::supportsWaterDispersionBase(system.mbxSettings, system.mbxHost())))
           throw std::runtime_error(
               "Archived MBXGPURigidWaterDispersionRebuilds requires fixed-N rigid bulk MB-pol water with "
               "MBXUseGPUPME, MBXGPULocalRealSpaceDispersion and full-state GPU dispersion support.");
-        if (accel.gpuBulkCO2Electrostatics &&
-            (!system.usesMBX() || !bulkCO2Restart || !system.mbxUseGPUPME || !system.mbxMutualInduction ||
-             accel.mixedMolecularPCG))
+        if (accel.gpuBulkCO2Electrostatics && (!system.usesMBX() || !bulkCO2Restart || !system.mbxUseGPUPME ||
+                                               !system.mbxMutualInduction || accel.mixedMolecularPCG))
           throw std::runtime_error("Archived MBXGPUBulkCO2Electrostatics requires bulk CO2 CUDA mutual induction.");
         if (bulkCO2Restart && !accel.gpuBulkCO2Electrostatics &&
-            (accel.gpuCO2Trimers || accel.localCO2Clusters || accel.acceptedDimerCache ||
-             accel.gpuAcceptedDimerCache || accel.localRealDispersion || accel.gpuLocalRealDispersion ||
-             accel.gpuInductionStreamOverlap || accel.gpuInductionGraph || accel.gpuInductionPollInterval ||
-             accel.gpuInductionBatchedChecks))
+            (accel.gpuCO2Trimers || accel.localCO2Clusters || accel.acceptedDimerCache || accel.gpuAcceptedDimerCache ||
+             accel.localRealDispersion || accel.gpuLocalRealDispersion || accel.gpuInductionStreamOverlap ||
+             accel.gpuInductionGraph || accel.gpuInductionPollInterval || accel.gpuInductionBatchedChecks))
           throw std::invalid_argument(
-              "Dedicated CO2 CUDA or local-cluster options on a bulk CO2 restart require an MBXGPUBulkCO2Electrostatics checkpoint");
+              "Dedicated CO2 CUDA or local-cluster options on a bulk CO2 restart require an "
+              "MBXGPUBulkCO2Electrostatics checkpoint");
         const bool dedicatedCO2Restart = frameworkCO2Restart || (bulkCO2Restart && accel.gpuBulkCO2Electrostatics);
         if (accel.gpuCO2DampingTable &&
             (!(inputReader.simulationType == InputReader::SimulationType::MonteCarlo && dedicatedCO2Restart) ||
@@ -549,8 +560,8 @@ void runSimulation(InputReader& inputReader)
             bulkWaterRestart ||
             (inputReader.simulationType == InputReader::SimulationType::MonteCarlo && dedicatedCO2Restart);
         // Input validation cannot see conflicting schedule options inherited from the checkpoint.
-        if (accel.gpuInductionBatchedChecks &&
-            (accel.gpuInductionDeviceConvergence || accel.gpuInductionConditionalGraph || accel.gpuInductionPollInterval))
+        if (accel.gpuInductionBatchedChecks && (accel.gpuInductionDeviceConvergence ||
+                                                accel.gpuInductionConditionalGraph || accel.gpuInductionPollInterval))
           throw std::invalid_argument(
               "MBXGPUInductionBatchedChecks conflicts with device convergence, a conditional graph or positive "
               "polling on restart. Explicitly disable the conflicting archived option.");
@@ -559,12 +570,12 @@ void runSimulation(InputReader& inputReader)
              !accel.gpuInductionMolecularPCG || accel.gpuInductionPollInterval))
           throw std::invalid_argument(
               "MBXGPUInductionDeviceConvergence requires a compatible water or CO2 molecular-PCG GPU restart");
-        if (waterPCGSchedules &&
-            (!bulkWaterRestart || !system.mbxMutualInduction || !system.mbxUseGPUPME || !accel.gpuInductionMolecularPCG))
+        if (waterPCGSchedules && (!bulkWaterRestart || !system.mbxMutualInduction || !system.mbxUseGPUPME ||
+                                  !accel.gpuInductionMolecularPCG))
           throw std::invalid_argument("Water PCG optimizations require a compatible bulk-water GPU restart");
-        const bool frameworkWaterRestart =
-            system.framework && system.framework->rigid && system.components.size() == 1 &&
-            system.components.front().rigid && system.components.front().name == "h2o";
+        const bool frameworkWaterRestart = system.framework && system.framework->rigid &&
+                                           system.components.size() == 1 && system.components.front().rigid &&
+                                           system.components.front().name == "h2o";
         if (accel.gpuInductionWarmStart &&
             (!(bulkWaterRestart || frameworkWaterRestart || dedicatedCO2Restart) || !system.mbxMutualInduction ||
              !system.mbxUseGPUPME || !accel.gpuInductionMolecularPCG))
@@ -614,8 +625,7 @@ void runSimulation(InputReader& inputReader)
           throw std::runtime_error("Permanent CO2 pair reuse requires CO2 pair tensor reuse.");
         if (options.reuseEnergy) system.mbxReuseStateEnergy = options.reuseEnergy;
         if (options.blockLength) system.mbxCBMCBlockLength = options.blockLength;
-        if (options.blockLength == 0 && !options.blockClassical.has_value())
-          system.mbxBlockClassicalReference = false;
+        if (options.blockLength == 0 && !options.blockClassical.has_value()) system.mbxBlockClassicalReference = false;
         if (system.mbxBlockClassicalReference.value_or(false) &&
             (!system.mbxCBMCBlockLength.value_or(0) || system.mbxBlockGuestEwald.value_or(false) ||
              inputReader.simulationType != InputReader::SimulationType::MonteCarlo || systems.size() != 1))

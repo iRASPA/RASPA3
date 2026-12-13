@@ -46,11 +46,11 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
   double3 displacement{};
   std::chrono::steady_clock::time_point time_begin, time_end;
   Move::Types move = Move::Types::Translation;
-  MBXStageOneScope stageOne(
-      &system, move, [&]
-      {
-        return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent);
-      });
+  MBXStageOneScope stageOne(&system, move,
+                            [&] {
+                              return system.usesMBX() && !system.mbxBlockClassicalActive &&
+                                     !system.mbxSingleTest(move, selectedComponent);
+                            });
   Component &component = system.components[selectedComponent];
 
   // Randomly select a direction (0 for x, 1 for y, 2 for z)
@@ -105,8 +105,9 @@ std::optional<RunningEnergy> MC_Moves::translationMove(RandomNumber &random, Sys
               {
                 const auto ctx = system.makeGrowContext(std::span<const Atom>{}, CBMC::CutOffMode::Full);
                 static thread_local bool auditedSnapshot = false;
-                if (!auditedSnapshot && system.components.size() == 1 && CBMC::rigidCO2Composition(system.forceField, component) &&
-                    component.atoms.size() == 3 && std::getenv("RASPA29_FRAMEWORK_COMPARE"))
+                if (!auditedSnapshot && system.components.size() == 1 &&
+                    CBMC::rigidCO2Composition(system.forceField, component) && component.atoms.size() == 3 &&
+                    std::getenv("RASPA29_FRAMEWORK_COMPARE"))
                 {
                   auditedSnapshot = true;
                   const auto all = system.spanOfMoleculeAtoms();

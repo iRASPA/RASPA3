@@ -16,7 +16,8 @@ static_assert(water.defaultPCG() && co2.defaultPCG() && !cm590.defaultPCG());
 constexpr bool nativeOnly(raspa_mbx::ModelTraits model, std::size_t count, bool framework)
 {
   const auto caps = electrostaticsCapabilities(model, count, framework);
-  return !caps.water && !caps.carbonDioxide() && !caps.molecularPCG && !caps.supportsESP(true) && !caps.supportsESP(false);
+  return !caps.water && !caps.carbonDioxide() && !caps.molecularPCG && !caps.supportsESP(true) &&
+         !caps.supportsESP(false);
 }
 
 static_assert(nativeOnly({}, 2, false));  // mixture
@@ -44,7 +45,8 @@ static_assert(bulkCo2.co2 && bulkCo2.bulkCO2 && bulkCo2.molecularPCG && bulkCo2.
 static_assert(!bulkCo2.supportsESP(true) && !bulkCo2.supportsESP(false));
 static_assert(bulkCm590.cm590 && bulkCm590.bulkCO2 && bulkCm590.molecularPCG && !bulkCm590.defaultPCG());
 static_assert(!bulkCm590.supportsESP(true) && !bulkCm590.supportsESP(false));
-static_assert(!co2.bulkCO2 && !cm590.bulkCO2 && !electrostaticsCapabilities(modelTraits("h2o"), 8, false, true).bulkCO2);
+static_assert(!co2.bulkCO2 && !cm590.bulkCO2 &&
+              !electrostaticsCapabilities(modelTraits("h2o"), 8, false, true).bulkCO2);
 static_assert(!electrostaticsCapabilities(modelTraits("co2"), 0, false, true).carbonDioxide());
 static_assert(!electrostaticsCapabilities(modelTraits("co2"), (INT_MAX - 128) / 12, false, true).carbonDioxide());
 static_assert(!electrostaticsCapabilities(modelTraits("ch4"), 8, false, true).carbonDioxide());

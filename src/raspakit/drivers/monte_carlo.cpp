@@ -62,6 +62,8 @@ import mbx_scope_diagnostics;
 import ewald_structure_factor;
 
 #include "../mbx/mbx_grand_block.hpp"
+
+// The tuning pilot needs configuredGrandBlockLength from the block driver.
 #include "../mbx/autotune.inc"
 
 namespace
@@ -387,9 +389,9 @@ void MonteCarlo::setup()
   }
 
   createInterpolationGrids();
-  for (std::size_t i=0; i<systems.size(); ++i)
+  for (std::size_t i = 0; i < systems.size(); ++i)
   {
-    System& system=systems[i];
+    System& system = systems[i];
     if (!system.mbxMCAcceleration.autoTune) continue;
     MBXTuning::tune(system, random.seed, systems.size() == 1, printEvery, numberOfProductionCycles);
     if (outputToFiles && system.mbxMCAcceleration.tuneReport)
@@ -646,8 +648,10 @@ void MonteCarlo::performCycle()
     std::size_t selectedComponent = selectedSystem.randomComponent(random);
     if (auto& sink = selectedSystem.energyTermsLogSink; sink.numerical)
     {
-      sink.phase = production ? "production" : equilibration ? "equilibration" :
-                   simulationStage == SimulationStage::Initialization ? "initialization" : "preinitialization";
+      sink.phase = production                                           ? "production"
+                   : equilibration                                      ? "equilibration"
+                   : simulationStage == SimulationStage::Initialization ? "initialization"
+                                                                        : "preinitialization";
       sink.cycle = currentCycle + 1;
       sink.step = j + 1;
     }
@@ -1568,8 +1572,7 @@ void MonteCarlo::output()
 
     if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
-      std::print(stream, "{}",
-                 system.averagePressure.writeAveragesStatistics(!system.usesIsotropicMBXPressure()));
+      std::print(stream, "{}", system.averagePressure.writeAveragesStatistics(!system.usesIsotropicMBXPressure()));
     }
 
     std::print(

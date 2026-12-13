@@ -219,14 +219,11 @@ extern "C" int raspa_device_cbmc_pairs_buffered(const Settings* s, const Site* f
                                            0, 0, 0);
 }
 
-extern "C" int raspa_device_cbmc_pairs_versioned(const Settings* s, const Site* framework, int nFramework,
-                                                 const Site* guests, int nGuests, const Site* trials, int candidates,
-                                                 int perTrial, const Potential* pot, const double* coeff, int nCoeff,
-                                                 Result* result, bool residentGuests, const void* acceptedOwner,
-                                                 double* phaseSeconds, bool buffered,
-                                                 unsigned long long frameworkVersion,
-                                                 unsigned long long potentialsVersion,
-                                                 unsigned long long tableVersion) noexcept
+extern "C" int raspa_device_cbmc_pairs_versioned(
+    const Settings* s, const Site* framework, int nFramework, const Site* guests, int nGuests, const Site* trials,
+    int candidates, int perTrial, const Potential* pot, const double* coeff, int nCoeff, Result* result,
+    bool residentGuests, const void* acceptedOwner, double* phaseSeconds, bool buffered,
+    unsigned long long frameworkVersion, unsigned long long potentialsVersion, unsigned long long tableVersion) noexcept
 {
   Raspa27Scope phase27("cbmc_GPU_setup_and_upload");
   if (!s || !result || candidates < 1 || candidates > 65535 || perTrial < 1 || perTrial > 3 || nFramework < 0 ||

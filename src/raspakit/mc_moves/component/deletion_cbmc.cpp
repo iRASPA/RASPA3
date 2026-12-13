@@ -39,9 +39,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::deletionMoveCBMC(Rand
   Move::Types move = Move::Types::SwapCBMC;
   MBXStageOneScope stageOne(
       &system, move, [&]
-      {
-        return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent);
-      }, 3);
+      { return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent); },
+      3);
   Component& component = system.components[selectedComponent];
 
   // Increment the count of swap deletion moves for the selected component

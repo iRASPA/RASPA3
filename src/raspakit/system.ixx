@@ -274,11 +274,9 @@ export struct System
           const int n = std::get<int>(val);
           if (n < 0 || n > 2) return fail("Out-of-range integer value for " + key);
         }
-        if (tmp.locked(key) && readTunedSlot(it->second) != val)
-          return fail("Explicitly locked option " + key, true);
+        if (tmp.locked(key) && readTunedSlot(it->second) != val) return fail("Explicitly locked option " + key, true);
         const bool truthy = std::holds_alternative<bool>(val) ? std::get<bool>(val) : (std::get<int>(val) != 0);
-        if (!useGPUPME && key.starts_with("MBXGPU") && truthy)
-          return fail(key + " requires MBXUseGPUPME");
+        if (!useGPUPME && key.starts_with("MBXGPU") && truthy) return fail(key + " requires MBXUseGPUPME");
         if (key == "MBXMixtureClusterCache" && truthy && !tmp.tuneGeneric)
           return fail("MBXMixtureClusterCache is ineligible for this route");
         if ((key == "MBXGPUCO2PairTensorReuse" || key == "MBXGPUCO2PermanentPairReuse") && truthy && !tmp.tunePairs)
@@ -357,7 +355,7 @@ export struct System
     bool gpuFP32DefectCorrection{};
     bool gpuHylleraasEnergy{};
     std::size_t espValidationEvery{};
-    std::size_t pcgLogEvery{};  // output cadence only, read from each continuation input
+    std::size_t pcgLogEvery{};           // output cadence only, read from each continuation input
     double espWarningThreshold{1.0e-4};  ///< Validation warning threshold in kcal/mol of the simulation box.
     bool gpuInductionStreamOverlap{};
     bool gpuInductionGeometryGuess{};
@@ -412,14 +410,14 @@ export struct System
 
     bool waterSolverExtension() const
     {
-      return gpuInductionConditionalGraph || gpuWaterPermanentFieldOverlap ||
-             gpuInductionNeighborPreconditioner || gpuWaterCuFFTDx || gpuWaterMixedGuess || gpuWaterESPGuess;
+      return gpuInductionConditionalGraph || gpuWaterPermanentFieldOverlap || gpuInductionNeighborPreconditioner ||
+             gpuWaterCuFFTDx || gpuWaterMixedGuess || gpuWaterESPGuess;
     }
 
     void validateExperimentalSchedules(bool flexibleBulkPCG, bool dedicatedGPU, bool rigidBulkPCG = false) const
     {
-      const bool flexibleOnly = gpuInductionNeighborPreconditioner ||
-                                gpuWaterCuFFTDx || gpuWaterMixedGuess || gpuWaterESPGuess;
+      const bool flexibleOnly =
+          gpuInductionNeighborPreconditioner || gpuWaterCuFFTDx || gpuWaterMixedGuess || gpuWaterESPGuess;
       if (flexibleOnly && (!flexibleBulkPCG || !gpuInductionMolecularPCG))
         throw std::invalid_argument("Water solver extensions require flexible bulk MB-pol MC with CUDA molecular PCG");
       // MBXGPUInductionWarmStart also covers framework water and dedicated CUDA CO2, including insertions
@@ -428,28 +426,31 @@ export struct System
       if ((gpuWaterPermanentFieldOverlap || gpuInductionConditionalGraph || gpuResidentWaterState ||
            gpuWaterEvaluationGraph || gpuWaterTrialRollback) &&
           (!(flexibleBulkPCG || rigidBulkPCG) || !gpuInductionMolecularPCG))
-        throw std::invalid_argument("Water trial acceleration requires fixed-population bulk MB-pol MC with CUDA molecular PCG");
+        throw std::invalid_argument(
+            "Water trial acceleration requires fixed-population bulk MB-pol MC with CUDA molecular PCG");
       if (gpuWaterEvaluationGraph &&
-          (!gpuPackedTermResults || !gpuWaterTrimers || !gpuFusedDimerRows || !gpuAcceptedDimerCache ||
-           !gpuDimerList || gpuIncrementalDimerSum || gpuCompactDimerList || !gpuLocalRealDispersion ||
-           verifyLocalRealDispersion || !gpuReciprocalDispersion))
+          (!gpuPackedTermResults || !gpuWaterTrimers || !gpuFusedDimerRows || !gpuAcceptedDimerCache || !gpuDimerList ||
+           gpuIncrementalDimerSum || gpuCompactDimerList || !gpuLocalRealDispersion || verifyLocalRealDispersion ||
+           !gpuReciprocalDispersion))
         throw std::invalid_argument(
             "MBXGPUWaterEvaluationGraph requires MBXGPUPackedTermResults, fused device dimer rows, GPU trimers, "
             "GPU local real and reciprocal dispersion, and no incremental, compact or verification mode.");
       if ((gpuResidentWaterState || gpuWaterTrialRollback) && (!gpuAcceptedDimerCache || !gpuWaterTrimers))
         throw std::invalid_argument("Resident and rollback water trials require GPU dimers and water trimers");
       if (gpuInductionConditionalGraph && (!gpuInductionGraph || gpuInductionPollInterval))
-        throw std::invalid_argument("MBXGPUInductionConditionalGraph requires the induction graph and automatic polling");
+        throw std::invalid_argument(
+            "MBXGPUInductionConditionalGraph requires the induction graph and automatic polling");
       if (gpuFP32DefectCorrection && (gpuInductionConditionalGraph || gpuInductionNeighborPreconditioner))
-        throw std::invalid_argument("FP32 defect correction cannot use the conditional graph or neighbor preconditioner");
-      if (gpuWaterMixedGuess && gpuWaterESPGuess)
-        throw std::invalid_argument("Select a single water dipole predictor");
+        throw std::invalid_argument(
+            "FP32 defect correction cannot use the conditional graph or neighbor preconditioner");
+      if (gpuWaterMixedGuess && gpuWaterESPGuess) throw std::invalid_argument("Select a single water dipole predictor");
       if (gpuWaterESP && (gpuWaterMixedGuess || gpuWaterESPGuess || gpuWaterCuFFTDx))
         throw std::invalid_argument("Full ESP cannot use PME predictors or cuFFTDx");
       if (gpuRealSpaceCellList && !dedicatedGPU)
         throw std::invalid_argument("MBXGPURealSpaceCellList requires dedicated water or CO2 CUDA electrostatics");
       if (gpuOverlapNonElectrostatics && (!dedicatedGPU || !gpuReciprocalDispersion))
-        throw std::invalid_argument("MBXGPUOverlapNonElectrostatics requires dedicated GPU electrostatics and MBXGPUReciprocalDispersion");
+        throw std::invalid_argument(
+            "MBXGPUOverlapNonElectrostatics requires dedicated GPU electrostatics and MBXGPUReciprocalDispersion");
     }
     bool gpuInductionBatchedChecks{};
     bool gpuCO2SplineReuse{};
@@ -486,10 +487,12 @@ export struct System
   std::optional<double>
       currentMBXIsotropicExcessPressure;  ///< Last sampled isotropic excess pressure when the scalar estimator is used.
   bool mbxFlexibleWater{false};        ///< Sample the MB-pol one-body deformation energy of unconstrained bulk water.
-  bool mbxMinimizationLBFGS{false};  ///< Runtime optimizer selection, including on binary continuation.
-  bool mbxNumericalShear{false};  ///< Runtime fallback for native libraries without the symmetric dipole virial.
-  unsigned mbxMinimizationWaterTerms{};  ///< Periodic derivatives: 1 dimer, 2 dispersion, 4 electrostatics, 8 molecular PCG.
-  std::array<double, 8> mbxWaterDerivativeStats{};  ///< Per-run counts and last polarization diagnostics, not checkpoint data.
+  bool mbxMinimizationLBFGS{false};    ///< Runtime optimizer selection, including on binary continuation.
+  bool mbxNumericalShear{false};       ///< Runtime fallback for native libraries without the symmetric dipole virial.
+  unsigned
+      mbxMinimizationWaterTerms{};  ///< Periodic derivatives: 1 dimer, 2 dispersion, 4 electrostatics, 8 molecular PCG.
+  std::array<double, 8>
+      mbxWaterDerivativeStats{};        ///< Per-run counts and last polarization diagnostics, not checkpoint data.
   bool mbxMinimizationGPUWater{false};  ///< Periodic water trimer energy, Cartesian gradients and virial on CUDA.
   bool mbxMinimizationCluster{false};  ///< Use the isolated native MBX Hamiltonian during fixed-cell minimization.
   // Trial and Hessian-displacement copies share the count of successful CUDA evaluations for this system.
@@ -645,7 +648,8 @@ export struct System
   /// induction as its first test.
   [[nodiscard]] bool mbxSingleTest(Move::Types move, std::size_t component) const
   {
-    return usesMBX() && !mbxBlockClassicalActive && (!mbxDelayedAcceptance || mbxBlockSurrogate || mbxFoldsSwap(move, component));
+    return usesMBX() && !mbxBlockClassicalActive &&
+           (!mbxDelayedAcceptance || mbxBlockSurrogate || mbxFoldsSwap(move, component));
   }
   /// The second test of a move of 'component' that the classical force field accepted on
   /// exp(-beta 'classicalEnergyDifference'): it accepts with min(1, exp(-beta (dU_sampled - dU_classical))), which

@@ -1,5 +1,6 @@
-#include <cstdlib>
 #include <gtest/gtest.h>
+
+#include <cstdlib>
 
 #include "../test_support.hpp"
 
@@ -55,62 +56,59 @@ class ScopedEnvVar
 
 void writeRigidWaterFixture(TemporaryDirectory& dir, double dipoleTolerance = 1.0e-22)
 {
-  const nlohmann::json ff = {
-      {"PseudoAtoms",
-       {{{"name", "Ow"},
-         {"framework", false},
-         {"print_to_output", true},
-         {"element", "O"},
-         {"print_as", "O"},
-         {"mass", 15.9994},
-         {"charge", -0.8476},
-         {"selfInteraction", {{"type", "lennard-jones"}, {"parameters", {78.197, 3.1655}}}}},
-        {{"name", "Hw"},
-         {"framework", false},
-         {"print_to_output", true},
-         {"element", "H"},
-         {"print_as", "H"},
-         {"mass", 1.00794},
-         {"charge", 0.4238},
-         {"selfInteraction", {{"type", "none"}, {"parameters", nlohmann::json::array()}}}}}},
-      {"MixingRule", "Lorentz-Berthelot"},
-      {"TruncationMethod", "truncated"}};
+  const nlohmann::json ff = {{"PseudoAtoms",
+                              {{{"name", "Ow"},
+                                {"framework", false},
+                                {"print_to_output", true},
+                                {"element", "O"},
+                                {"print_as", "O"},
+                                {"mass", 15.9994},
+                                {"charge", -0.8476},
+                                {"selfInteraction", {{"type", "lennard-jones"}, {"parameters", {78.197, 3.1655}}}}},
+                               {{"name", "Hw"},
+                                {"framework", false},
+                                {"print_to_output", true},
+                                {"element", "H"},
+                                {"print_as", "H"},
+                                {"mass", 1.00794},
+                                {"charge", 0.4238},
+                                {"selfInteraction", {{"type", "none"}, {"parameters", nlohmann::json::array()}}}}}},
+                             {"MixingRule", "Lorentz-Berthelot"},
+                             {"TruncationMethod", "truncated"}};
   const nlohmann::json h2o = {
       {"CriticalTemperature", 647.096},
       {"CriticalPressure", 22064000.0},
       {"AcentricFactor", 0.344},
       {"Type", "rigid"},
-      {"pseudoAtoms", nlohmann::json::array({
-         nlohmann::json::array({"Ow", {0.0, 0.0, 0.0}}),
-         nlohmann::json::array({"Hw", {0.75695, 0.58588, 0.0}}),
-         nlohmann::json::array({"Hw", {-0.75695, 0.58588, 0.0}})})}};
-  const nlohmann::json mbx = {
-      {"MBX",
-       {{"box", nlohmann::json::array()},
-        {"twobody_cutoff", 9.0},
-        {"threebody_cutoff", 4.5},
-        {"max_n_eval_1b", 500},
-        {"max_n_eval_2b", 500},
-        {"max_n_eval_3b", 500},
-        {"dipole_tolerance", dipoleTolerance},
-        {"dipole_max_it", 100},
-        {"dipole_method", "cg"},
-        {"alpha_ewald_elec", 0.6},
-        {"grid_density_elec", 2.5},
-        {"spline_order_elec", 6},
-        {"alpha_ewald_disp", 0.6},
-        {"grid_density_disp", 2.5},
-        {"spline_order_disp", 6},
-        {"realspace_cutoff", 9.0},
-        {"monomers_file", ""},
-        {"connectivity_file", ""},
-        {"nonbonded_file", ""},
-        {"grid_fftdim_elec", nlohmann::json::array()},
-        {"grid_fftdim_disp", nlohmann::json::array()},
-        {"ignore_1b_poly", nlohmann::json::array()},
-        {"ignore_2b_poly", nlohmann::json::array()},
-        {"ignore_3b_poly", nlohmann::json::array()},
-        {"ignore_4b_poly", {"h2o", "h2o", "h2o", "h2o"}}}}};
+      {"pseudoAtoms", nlohmann::json::array({nlohmann::json::array({"Ow", {0.0, 0.0, 0.0}}),
+                                             nlohmann::json::array({"Hw", {0.75695, 0.58588, 0.0}}),
+                                             nlohmann::json::array({"Hw", {-0.75695, 0.58588, 0.0}})})}};
+  const nlohmann::json mbx = {{"MBX",
+                               {{"box", nlohmann::json::array()},
+                                {"twobody_cutoff", 9.0},
+                                {"threebody_cutoff", 4.5},
+                                {"max_n_eval_1b", 500},
+                                {"max_n_eval_2b", 500},
+                                {"max_n_eval_3b", 500},
+                                {"dipole_tolerance", dipoleTolerance},
+                                {"dipole_max_it", 100},
+                                {"dipole_method", "cg"},
+                                {"alpha_ewald_elec", 0.6},
+                                {"grid_density_elec", 2.5},
+                                {"spline_order_elec", 6},
+                                {"alpha_ewald_disp", 0.6},
+                                {"grid_density_disp", 2.5},
+                                {"spline_order_disp", 6},
+                                {"realspace_cutoff", 9.0},
+                                {"monomers_file", ""},
+                                {"connectivity_file", ""},
+                                {"nonbonded_file", ""},
+                                {"grid_fftdim_elec", nlohmann::json::array()},
+                                {"grid_fftdim_disp", nlohmann::json::array()},
+                                {"ignore_1b_poly", nlohmann::json::array()},
+                                {"ignore_2b_poly", nlohmann::json::array()},
+                                {"ignore_3b_poly", nlohmann::json::array()},
+                                {"ignore_4b_poly", {"h2o", "h2o", "h2o", "h2o"}}}}};
   dir.write("force_field.json", ff.dump(2));
   dir.write("h2o.json", h2o.dump(2));
   dir.write("mbx.json", mbx.dump(2));
@@ -188,9 +186,8 @@ TEST(mbx_autotune_options, explicit_false_and_zero_are_locked_and_preserved)
   EXPECT_TRUE(lockedConflict);
 
   lockedConflict = false;
-  EXPECT_FALSE(mc.applyTunedOverrides(
-      {{"MBXGPUInductionDeviceConvergence", false}, {"MBXGPUInductionPollInterval", 2}}, true, false, false, true, true,
-      true, &reason, &lockedConflict));
+  EXPECT_FALSE(mc.applyTunedOverrides({{"MBXGPUInductionDeviceConvergence", false}, {"MBXGPUInductionPollInterval", 2}},
+                                      true, false, false, true, true, true, &reason, &lockedConflict));
   EXPECT_TRUE(lockedConflict);
   EXPECT_EQ(mc.gpuInductionPollInterval, 0);
 }
@@ -317,9 +314,8 @@ TEST(mbx_autotune_options, v31_boolean_checkpoint_and_typed_v33_round_trip)
   EXPECT_FALSE(
       System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(3))
           .has_value());
-  EXPECT_FALSE(
-      System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionWarmStart"), nlohmann::json(1))
-          .has_value());
+  EXPECT_FALSE(System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionWarmStart"), nlohmann::json(1))
+                   .has_value());
   const auto poll2 =
       System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(2));
   ASSERT_TRUE(poll2.has_value());
@@ -329,13 +325,13 @@ TEST(mbx_autotune_options, v31_boolean_checkpoint_and_typed_v33_round_trip)
   System v33System = original;
   v33System.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds = true;
   v33System.mbxMCAcceleration.autoTunePressure = true;
-  v33System.mbxMCAcceleration.tuneSnapshot =
-      nlohmann::json{{"selected", "Core(Cold,HostPoll2,DispBaseCPU)"},
-                     {"overrides",
-                      {{"MBXGPUInductionDeviceConvergence", false},
-                       {"MBXGPUInductionPollInterval", 2},
-                       {"MBXGPURigidWaterDispersionRebuilds", false}}}}
-          .dump();
+  v33System.mbxMCAcceleration.tuneSnapshot = nlohmann::json{
+      {"selected", "Core(Cold,HostPoll2,DispBaseCPU)"},
+      {"overrides",
+       {{"MBXGPUInductionDeviceConvergence", false},
+        {"MBXGPUInductionPollInterval", 2},
+        {"MBXGPURigidWaterDispersionRebuilds",
+         false}}}}.dump();
 
   const auto v33Path = dir.path() / "v33_checkpoint.bin";
   {

@@ -58,8 +58,10 @@ struct WaterHydrogenProposal
   double3 draw(RandomNumber& random) const
   {
     double r, c;
-    do r = random.Gaussian(bond, widthR); while (r <= 0.0);
-    do c = random.Gaussian(cosAngle, widthCos); while (c < -1.0 || c > 1.0);
+    do r = random.Gaussian(bond, widthR);
+    while (r <= 0.0);
+    do c = random.Gaussian(cosAngle, widthCos);
+    while (c < -1.0 || c > 1.0);
     const double phi = 2.0 * std::numbers::pi * random.uniform();
     const auto radial = u * std::cos(phi) + v * std::sin(phi);
     return origin + (axis * c + radial * std::sqrt(1.0 - c * c)) * r;
@@ -106,8 +108,8 @@ struct HydrogenTrials
   }
 };
 
-std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& system,
-                                                 std::size_t selectedComponent, std::size_t selectedMolecule)
+std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& system, std::size_t selectedComponent,
+                                                 std::size_t selectedMolecule)
 {
   constexpr auto move = Move::Types::PartialReinsertionCBMC;
   auto& component = system.components[selectedComponent];
@@ -129,53 +131,55 @@ std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& s
   std::array<Atom, 3> trial{current[0], current[1], current[2]};
   const std::size_t count = component.numberOfTrialMolecules;
   HydrogenTrials forward, reverse;
-  const bool constructed = MC_Moves::timed(system, component, move, Move::Timing::NonEwald, [&]
-  {
-    const auto& intra = component.intraMolecularPotentials;
-    const auto oldInternal = intra.computeInternalEnergies(system.forceField, system.simulationBox, current);
-    // One background for both sets. Preserve the original random draw order and
-    // allow the unbounded radial proposal to fall back outside the gathered sphere.
-    const auto oldH = std::span<const Atom>(&current[moved], 1);
-    const auto& ff = system.forceField;
-    const auto& box = system.simulationBox;
-    const auto& cells = system.cellList();
-    const auto atoms = system.spanOfMoleculeAtoms();
-    thread_local Interactions::Neighbourhood neighbors;
-    std::optional<RunningEnergy> oldEnergy;
-    if (system.mbxMCAcceleration.waterCBMCSharedNeighbors && count > 1 && !ff.omitInterInteractions)
-    {
-      const bool usable = cells.enabled && cells.valid && cells.numberOfAtoms == atoms.size();
-      const double radius = std::max(1.25, (current[moved].position - proposal.origin).length());
-      neighbors.gather(box, usable ? &cells : nullptr, atoms, proposal.origin, radius,
-                       std::max(ff.cutOffMoleculeVDW, ff.useCharge ? ff.cutOffCoulomb : 0.0));
-      oldEnergy = Interactions::computeNeighbourhoodEnergy(ff, box, neighbors, oldH, ff.cutOffMoleculeVDW,
-                                                           ff.cutOffCoulomb, -1.0, false);
-    }
-    const auto hydrogenEnergy = [&](std::span<const Atom> next) -> std::optional<RunningEnergy>
-    {
-      if (!oldEnergy || !neighbors.covers(next, ff.cutOffMoleculeVDW, ff.cutOffCoulomb, ff.useCharge))
-        return Interactions::computeInterMolecularEnergyDifference(ff, box, cells, atoms, next, oldH, true);
-      const auto energy = Interactions::computeNeighbourhoodEnergy(ff, box, neighbors, next, ff.cutOffMoleculeVDW,
-                                                                   ff.cutOffCoulomb, 1.0, true);
-      if (!energy) return std::nullopt;
-      return *energy + *oldEnergy;
-    };
-    const auto candidate = [&](HydrogenTrials& trials, RandomNumber* draw)
-    {
-      trial[moved].position = proposal.draw(random);
-      if (system.insideBlockedPockets(component, trial) || !intra.preservesChiralCenters(trial)) return;
-      const auto pair = hydrogenEnergy(std::span<const Atom>(&trial[moved], 1));
-      if (!pair) return;
-      const auto internal = intra.computeInternalEnergies(system.forceField, system.simulationBox, trial);
-      const double local = (*pair + (internal - oldInternal)).potentialEnergy();
-      trials.add({trial[moved].position, -system.beta * local, local}, draw);
-    };
-    for (std::size_t i = 0; i < count; ++i) candidate(forward, &random);
-    if (!forward.selected) return false;
-    reverse.add({current[moved].position, 0.0, 0.0}, nullptr);
-    for (std::size_t i = 1; i < count; ++i) candidate(reverse, nullptr);
-    return true;
-  });
+  const bool constructed = MC_Moves::timed(
+      system, component, move, Move::Timing::NonEwald,
+      [&]
+      {
+        const auto& intra = component.intraMolecularPotentials;
+        const auto oldInternal = intra.computeInternalEnergies(system.forceField, system.simulationBox, current);
+        // One background for both sets. Preserve the original random draw order and
+        // allow the unbounded radial proposal to fall back outside the gathered sphere.
+        const auto oldH = std::span<const Atom>(&current[moved], 1);
+        const auto& ff = system.forceField;
+        const auto& box = system.simulationBox;
+        const auto& cells = system.cellList();
+        const auto atoms = system.spanOfMoleculeAtoms();
+        thread_local Interactions::Neighbourhood neighbors;
+        std::optional<RunningEnergy> oldEnergy;
+        if (system.mbxMCAcceleration.waterCBMCSharedNeighbors && count > 1 && !ff.omitInterInteractions)
+        {
+          const bool usable = cells.enabled && cells.valid && cells.numberOfAtoms == atoms.size();
+          const double radius = std::max(1.25, (current[moved].position - proposal.origin).length());
+          neighbors.gather(box, usable ? &cells : nullptr, atoms, proposal.origin, radius,
+                           std::max(ff.cutOffMoleculeVDW, ff.useCharge ? ff.cutOffCoulomb : 0.0));
+          oldEnergy = Interactions::computeNeighbourhoodEnergy(ff, box, neighbors, oldH, ff.cutOffMoleculeVDW,
+                                                               ff.cutOffCoulomb, -1.0, false);
+        }
+        const auto hydrogenEnergy = [&](std::span<const Atom> next) -> std::optional<RunningEnergy>
+        {
+          if (!oldEnergy || !neighbors.covers(next, ff.cutOffMoleculeVDW, ff.cutOffCoulomb, ff.useCharge))
+            return Interactions::computeInterMolecularEnergyDifference(ff, box, cells, atoms, next, oldH, true);
+          const auto energy = Interactions::computeNeighbourhoodEnergy(ff, box, neighbors, next, ff.cutOffMoleculeVDW,
+                                                                       ff.cutOffCoulomb, 1.0, true);
+          if (!energy) return std::nullopt;
+          return *energy + *oldEnergy;
+        };
+        const auto candidate = [&](HydrogenTrials& trials, RandomNumber* draw)
+        {
+          trial[moved].position = proposal.draw(random);
+          if (system.insideBlockedPockets(component, trial) || !intra.preservesChiralCenters(trial)) return;
+          const auto pair = hydrogenEnergy(std::span<const Atom>(&trial[moved], 1));
+          if (!pair) return;
+          const auto internal = intra.computeInternalEnergies(system.forceField, system.simulationBox, trial);
+          const double local = (*pair + (internal - oldInternal)).potentialEnergy();
+          trials.add({trial[moved].position, -system.beta * local, local}, draw);
+        };
+        for (std::size_t i = 0; i < count; ++i) candidate(forward, &random);
+        if (!forward.selected) return false;
+        reverse.add({current[moved].position, 0.0, 0.0}, nullptr);
+        for (std::size_t i = 1; i < count; ++i) candidate(reverse, nullptr);
+        return true;
+      });
   if (!constructed) return std::nullopt;
   stats.addConstructed(move);
   if (!sets.empty()) stats.addSubConstructed(move, index);
@@ -185,15 +189,18 @@ std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& s
   const std::array<std::size_t, 1> changed{moved};
   // Only the selected trial may populate trialEik. Fixed connectivity, N,
   // and volume imply no change of the tail correction or pressure term.
-  const auto fourier = MC_Moves::timed(system, component, move, Move::Timing::Ewald, [&]
-  {
-    return Interactions::energyDifferenceEwaldFourierMovedAtoms(
-        system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
-        system.forceField, system.simulationBox, system.components, trial, current, changed);
-  });
+  const auto fourier =
+      MC_Moves::timed(system, component, move, Move::Timing::Ewald,
+                      [&]
+                      {
+                        return Interactions::energyDifferenceEwaldFourierMovedAtoms(
+                            system.eik_x, system.eik_y, system.eik_z, system.eik_xy, system.storedEik, system.trialEik,
+                            system.forceField, system.simulationBox, system.components, trial, current, changed);
+                      });
   // Keep the actual proposal density and Rosenbluth weights unchanged.
   // The selected monomer's deformation enters both DA ratios with opposite signs.
-  const double correction = fourier.potentialEnergy() +
+  const double correction =
+      fourier.potentialEnergy() +
       (system.mbxMCAcceleration.waterOneBodyDA && !direct ? system.waterDeformationDifference(trial, current) : 0.0);
   const double deltaClassical = chosen.deltaLocal + correction;
   // log(q_rev/q_fwd) includes the trial density and the probability of
@@ -205,17 +212,15 @@ std::optional<RunningEnergy> regrowWaterHydrogen(RandomNumber& random, System& s
   auto* logTerms = system.writeEnergyLog ? &terms : nullptr;
   const RunningEnergy noHost{};
   if (direct)
-    difference = MC_Moves::timed(system, component, move, Move::Timing::MBX, [&]
-    {
-      return system.mbxTrialDifference(selectedComponent, selectedMolecule, trial, noHost, logTerms);
-    });
+    difference = MC_Moves::timed(
+        system, component, move, Move::Timing::MBX,
+        [&] { return system.mbxTrialDifference(selectedComponent, selectedMolecule, trial, noHost, logTerms); });
   const double logRatio = direct ? logProposal - system.beta * difference.potentialEnergy()
                                  : densityRatio + forward.logSum - reverse.logSum - system.beta * correction;
   double probability = MC_Moves::boundedExp(std::min(0.0, logRatio));
   if (!stageOne.decision(random.uniform() < probability)) return std::nullopt;
-  if (!direct && !stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, selectedMolecule,
-                                                           trial, noHost, deltaClassical, difference,
-                                                           logTerms, &probability)))
+  if (!direct && !stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, selectedMolecule, trial,
+                                                           noHost, deltaClassical, difference, logTerms, &probability)))
     return std::nullopt;
 
   stats.addAccepted(move);

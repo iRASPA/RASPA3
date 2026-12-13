@@ -39,9 +39,8 @@ std::pair<std::optional<RunningEnergy>, double3> MC_Moves::insertionMoveCBMC(Ran
   Move::Types move = Move::Types::SwapCBMC;
   MBXStageOneScope stageOne(
       &system, move, [&]
-      {
-        return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent);
-      }, 2);
+      { return system.usesMBX() && !system.mbxBlockClassicalActive && !system.mbxSingleTest(move, selectedComponent); },
+      2);
   Component& component = system.components[selectedComponent];
 
   // Set trial moleculeId to something that does not overlap with the current molecules

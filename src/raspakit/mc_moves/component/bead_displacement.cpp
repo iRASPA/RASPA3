@@ -136,9 +136,10 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
   // differences only screen the trial when delayed acceptance is enabled.
   std::array<double, 7> terms{};
   const RunningEnergy shortRange = *externalFieldMolecule + *frameworkMolecule;
-  const double classicalDifference = energyDifference.potentialEnergy() +
-      (system.mbxMCAcceleration.waterOneBodyDA && !singleMBXTest
-           ? system.waterDeformationDifference(trialAtoms, molecule_atoms) : 0.0);
+  const double classicalDifference =
+      energyDifference.potentialEnergy() + (system.mbxMCAcceleration.waterOneBodyDA && !singleMBXTest
+                                                ? system.waterDeformationDifference(trialAtoms, molecule_atoms)
+                                                : 0.0);
   if (singleMBXTest)
     energyDifference = timed(system, component, move, Move::Timing::MBX,
                              [&]
@@ -146,8 +147,8 @@ std::optional<RunningEnergy> MC_Moves::beadDisplacementMove(RandomNumber &random
                                return system.mbxTrialDifference(selectedComponent, selectedMolecule, trialAtoms,
                                                                 shortRange, system.writeEnergyLog ? &terms : nullptr);
                              });
-  double acceptanceProbability = MC_Moves::boundedExp(
-      -system.beta * (singleMBXTest ? energyDifference.potentialEnergy() : classicalDifference));
+  double acceptanceProbability =
+      MC_Moves::boundedExp(-system.beta * (singleMBXTest ? energyDifference.potentialEnergy() : classicalDifference));
   if (stageOne.decision(random.uniform() < acceptanceProbability) &&
       stageOne.secondDecision(system.acceptMBX(random, move, selectedComponent, selectedMolecule, trialAtoms,
                                                shortRange, classicalDifference, energyDifference,

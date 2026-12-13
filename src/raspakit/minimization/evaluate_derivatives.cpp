@@ -580,7 +580,8 @@ void evaluateMBXDerivatives(System& system, const MinimizationDofLayout& layout,
   if (capabilities.gradient && results.gradient.size() != n)
     throw std::invalid_argument("MBX minimization gradient has the wrong size");
   double3x3 strainDerivative{};
-  results.energy = system.mbxMinimizationEnergyGradient(withCell && capabilities.gradient ? &strainDerivative : nullptr);
+  results.energy =
+      system.mbxMinimizationEnergyGradient(withCell && capabilities.gradient ? &strainDerivative : nullptr);
   if (withCell)
   {
     const double pressureVolume = system.pressure * system.simulationBox.volume;
