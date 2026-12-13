@@ -1254,7 +1254,8 @@ void MonteCarlo::sampleProductionProperties(std::size_t sampleIndex)
       system.mc_moves_cputime.energyPressureComputation += freshPressureTime;
       system.averageEnergies.addSample(estimation.currentBin, system.currentEnergyStatus, system.weight());
 
-      if (std::getenv("RASPA_PRESSURE_FD") != nullptr && sampleIndex % printEvery == 0uz)
+      if (system.hasMolecularPressure() && std::getenv("RASPA_PRESSURE_FD") != nullptr &&
+          sampleIndex % printEvery == 0uz)
       {
         double analyticExcess =
             system.currentMBXIsotropicExcessPressure.value_or(system.currentExcessPressureTensor.trace() / 3.0);
@@ -1638,7 +1639,7 @@ void MonteCarlo::output()
         system.averageEnergies.writeAveragesStatistics(system.hasExternalField, system.framework, system.components,
                                                      system.usesMBX()));
 
-    if (!(system.framework.has_value() && !system.framework->hasMobileAtoms()))
+    if (system.hasMolecularPressure() && !(system.framework.has_value() && !system.framework->hasMobileAtoms()))
     {
       std::print(stream, "{}", system.averagePressure.writeAveragesStatistics(!system.usesIsotropicMBXPressure()));
     }
@@ -1754,8 +1755,11 @@ void MonteCarlo::output()
 
     outputJsons[system_id]["properties"]["averageEnergies"] =
         system.averageEnergies.jsonAveragesStatistics(system.hasExternalField, system.framework, system.components);
-    outputJsons[system_id]["properties"]["averagePressure"] =
-        system.averagePressure.jsonAveragesStatistics(!system.usesIsotropicMBXPressure());
+    if (system.hasMolecularPressure())
+      outputJsons[system_id]["properties"]["averagePressure"] =
+          system.averagePressure.jsonAveragesStatistics(!system.usesIsotropicMBXPressure());
+    else
+      outputJsons[system_id]["properties"]["averagePressure"] = nullptr;
     outputJsons[system_id]["properties"]["averageLoadings"] = system.averageLoadings.jsonAveragesStatistics(
         system.components, system.frameworkMass(),
         system.framework.transform([](const Framework& f) { return f.numberOfUnitCells; }));

@@ -181,6 +181,23 @@ if(BUILD_MBX)
       get_filename_component(MBX_LIBRARY_DIR "${MBX_LIBRARY}" DIRECTORY)
       find_library(MBX_GPU_PME_LIBRARY mbx_guest_pme_cuda HINTS "${MBX_LIBRARY_DIR}" REQUIRED)
     endif()
+    # A separately installed MBX can also have been prepared by RASPA. Check
+    # the two direct-polarization entry points together, including at relink.
+    include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_LIBRARIES "${MBX_LIBRARY}" "${FFTW3_LIBRARY}" OpenMP::OpenMP_CXX)
+    if(BUILD_MBX_GPU_PME)
+      list(APPEND CMAKE_REQUIRED_LIBRARIES "${MBX_GPU_PME_LIBRARY}")
+    endif()
+    unset(RASPA_MBX_HAS_DIRECT_DERIVATIVES CACHE)
+    check_cxx_source_compiles([=[
+      extern "C" double* raspa_mbx_dipole_scale();
+      extern "C" int* raspa_mbx_direct_only();
+      int main() { return !raspa_mbx_dipole_scale() || !raspa_mbx_direct_only(); }
+    ]=] RASPA_MBX_HAS_DIRECT_DERIVATIVES)
+    cmake_pop_check_state()
+    set(RASPA_MBX_DIPOLE_SCALE "${RASPA_MBX_HAS_DIRECT_DERIVATIVES}")
   else()
     include(FetchContent)
     FetchContent_Declare(mbx

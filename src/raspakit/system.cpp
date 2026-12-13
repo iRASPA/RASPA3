@@ -1046,7 +1046,7 @@ void System::sampleProperties(std::size_t systemId, std::size_t currentBlock, st
   // cycles; sampled every cycle, a tensor up to nine cycles old was paired with the ideal-gas pressure and the
   // weight of the present configuration, which the average over a varying weight (CFCMC) or a varying number of
   // molecules does not survive. It is sampled when the driver says it is current.
-  if (excessPressureIsCurrent)
+  if (excessPressureIsCurrent && hasMolecularPressure())
   {
     averagePressure.addSample(currentBlock, currentIdealPressure, currentExcessPressureTensor, w,
                               currentMBXIsotropicExcessPressure);
@@ -1749,14 +1749,15 @@ void System::validateMBX() const
   if (!mbxMutualInduction)
   {
     // (a block proposes on the energy without mutual induction and decides on the one with it; hybrid Monte Carlo
-    // follows the gradients of the sampled energy, which an installed MBX has for converged dipoles only)
+    // follows the gradients of the sampled energy and needs the direct-polarization hooks)
     if (mbxCBMCBlockLength.value_or(0) > 0)
       throw std::runtime_error("'MBXCBMCBlockLength' needs the mutual induction: it is unsupported with "
                                "'MBXMutualInduction' false");
     if (mc_moves_probabilities.getProbability(Move::Types::HybridMC) > 0.0 &&
         !MBXEngine::gradientsWithoutMutualInduction())
-      throw std::runtime_error("Move 'HybridMC' with 'MBXMutualInduction' false needs the MBX sources that RASPA "
-                               "prepares: it is unsupported with an installed MBX (MBX_ROOT)");
+      throw std::runtime_error(
+          "Move 'HybridMC' with 'MBXMutualInduction' false requires direct polarization "
+          "gradients from MBX prepared by RASPA");
   }
   if (mbxFlexibleWater && mbxUseGPUPME != mbxGPUFlexibleWaterElectrostatics)
     throw std::invalid_argument(
@@ -2823,7 +2824,7 @@ std::string System::mbxPressureEstimator() const
     return "not computed: no pressure is reported with a rigid framework";
   return mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction()
              ? "molecular virial of the sampled energy (MBX gradients and virial)"
-             : "NOT AVAILABLE for MBX without mutual induction: the reported pressure has no contribution of MBX";
+             : "not computed: the linked MBX lacks direct polarization gradients";
 }
 
 std::string System::mbxEffectiveTwoBodyRoute() const
@@ -3681,7 +3682,9 @@ void System::computeTotalElectricField() noexcept
 
 std::pair<EnergyStatus, double3x3> System::computeMolecularPressure(bool symmetrize)
 {
-  return computeMolecularPressureImpl(symmetrize, false);
+  auto result = computeMolecularPressureImpl(symmetrize, false);
+  if (!hasMolecularPressure()) result.second = PressureData::unavailableTensor();
+  return result;
 }
 
 void System::updateMolecularPressureForMC(double logVolumeStep)
@@ -3702,6 +3705,14 @@ void System::updateMolecularPressureForMC(double logVolumeStep)
     std::fprintf(stderr, "FLEX_PRESSURE_TIME backend=%s seconds=%.12g\n", lastFlexiblePressureBackend.data(), seconds);
   }
   currentEnergyStatus = std::move(energy);
+  if (!hasMolecularPressure())
+  {
+    // Keep the scalar energy for MC without counting an incomplete virial as a pressure sample.
+    currentMBXIsotropicExcessPressure.reset();
+    currentExcessPressureTensor = PressureData::unavailableTensor();
+    lastFlexiblePressureBackend = "unavailable";
+    return;
+  }
   if (usesIsotropicMBXPressure())
   {
     currentMBXIsotropicExcessPressure = (virial.trace() / 3.0 + mbxVirial.value_or(0.0)) / simulationBox.volume;
@@ -4058,19 +4069,14 @@ std::pair<EnergyStatus, double3x3> System::computeMolecularPressureImpl(bool sym
     }
     status.frameworkEnergy = EnergyDuDlambda(0.0, 0.0);
     // (the gradients take part in the atomic-to-molecular correction of the rigid molecules below)
-    // (an installed MBX has no gradients of the energy without mutual induction: the energy is reported then, and
-    // the pressure has no part of MBX)
     // With a rigid framework no pressure is reported: the gradients and virial of MBX (an evaluation of all its
     // terms with the framework as explicit charges, on the CPU) would be made for nothing at every sample. The
     // energy is then the one the moves sample, which the engine remembers.
-    const bool pressureIsReported = !(framework.has_value() && framework->rigid);
-    if (separateMBXVirial)
+    if (separateMBXVirial || !hasMolecularPressure())
       status.mbxEnergy = EnergyDuDlambda(mbxEnergy(), 0.0);
     else
       status.mbxEnergy =
-          pressureIsReported && (mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction())
-              ? EnergyDuDlambda(mbxGradients(moleculeAtoms, pressureDynamics, &pressureInfo.second).mbxEnergy, 0.0)
-              : EnergyDuDlambda(mbxEnergy(), 0.0);
+          EnergyDuDlambda(mbxGradients(moleculeAtoms, pressureDynamics, &pressureInfo.second).mbxEnergy, 0.0);
   }
   pressureInfo.first.sumTotal();
 

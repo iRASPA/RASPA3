@@ -1986,10 +1986,11 @@ See the [GPU mutual induction inputs](../mbx-cbmc-block.md#gpu-mutual-induction)
     gradients of this energy (the forces of the permanent field on the
     dipoles, without iterations). A gradient evaluation of MBX is dominated
     by other work than the dipole equations, so the mode saves most in Monte
-    Carlo moves on energies and little in hybrid Monte Carlo. With an
-    installed MBX (`MBX_ROOT`) these
-    are not available, the pressure then has no MBX contribution and hybrid
-    Monte Carlo is refused. `MBXCBMCBlockLength` is not available in this mode.
+    Carlo moves on energies and little in hybrid Monte Carlo. CMake checks
+    installed MBX libraries (`MBX_ROOT`) for both direct polarization hooks.
+    Without these hooks, scalar Monte Carlo still samples the energy, pressure
+    is unavailable and hybrid Monte Carlo is refused.
+    `MBXCBMCBlockLength` is not available in this mode.
     A binary restart continues with the model it was written with. The output
     reports the induced energy in its two parts, `directPolarization` and
     `mutualInduction`, in either mode. Default: `true`.

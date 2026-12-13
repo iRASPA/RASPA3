@@ -1339,8 +1339,7 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
     // (the dipoles were a E themselves: the induced energy is the direct polarization)
     firstStep = 1.0;
 #else
-    throw std::runtime_error("[MBX]: the gradients without mutual induction need the MBX sources that RASPA "
-                             "prepares; they are not available with an installed MBX (MBX_ROOT)");
+    throw std::runtime_error("[MBX]: direct polarization gradients require MBX prepared by RASPA");
 #endif
   }
   else if (!overlapTerms)

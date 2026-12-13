@@ -368,8 +368,7 @@ export struct MBXEngine
   [[nodiscard]] static double waterDeformation(const std::array<double, 9>& xyz);
   bool performanceTracking{};
 
-  /// Whether this build has the gradients of the energy without mutual induction (it has with the MBX sources
-  /// of this tree, which leave out the forces of the dipoles on each other on request; not with an installed MBX).
+  /// Whether the linked MBX can omit dipole-dipole forces for direct polarization gradients.
   [[nodiscard]] static bool gradientsWithoutMutualInduction() noexcept;
 
   /// Throws unless this build has the CUDA extension of MBX and a device to run it on.

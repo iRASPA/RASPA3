@@ -620,6 +620,11 @@ export struct System
   {
     return mbxGPUFlexibleWaterPressureVirial || mbxGPURigidWaterPressureVirial || mbxMCAcceleration.gpuWaterESP;
   }
+  [[nodiscard]] bool hasMolecularPressure() const
+  {
+    return !usesMBX() ||
+           (!(framework && framework->rigid) && (mbxMutualInduction || MBXEngine::gradientsWithoutMutualInduction()));
+  }
   [[nodiscard]] std::string mbxPressureEstimator() const;
   [[nodiscard]] std::string mbxEffectiveTwoBodyRoute() const;
   [[nodiscard]] nlohmann::json jsonMBXW512Diagnostics(const MBXEngine::Statistics& stats,
