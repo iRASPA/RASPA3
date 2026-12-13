@@ -465,10 +465,19 @@ extern "C" int raspa_reciprocal_delta_stream(void* ctx, int n, const RaspaRecipr
   }
   if (!c.sites.need(n, stream) || !c.quad.need(size_t(pairs) + n, stream) || !c.copySites(sites, n, stream))
     return fail();
-  deltaPairs<<<pairs, threads, 0, stream>>>(c.sites.p, n, c.d, c.kernel.p, c.generation, c.seen.p, c.pairMemo.p,
-                                            c.quad.p);
-  deltaLinear<<<n, threads, 0, stream>>>(c.sites.p, n, c.d, c.phi.p, c.quad.p + pairs);
-  deltaResult<<<1, threads, 0, stream>>>(c.sites.p, n, c.quad.p, c.base_tot.p, zero, prefac, c.tot.p);
+  if (auto* nodes=raspa_term_returns::reserveGraphNodes(raspa_term_returns::Reciprocal,stream))
+  {
+    nodes[0].set(pairs,threads,0,deltaPairs,c.sites.p,n,c.d,c.kernel.p,c.generation,c.seen.p,c.pairMemo.p,c.quad.p);
+    nodes[1].set(n,threads,0,deltaLinear,c.sites.p,n,c.d,c.phi.p,c.quad.p+pairs);
+    nodes[2].set(1,threads,0,deltaResult,c.sites.p,n,c.quad.p,c.base_tot.p,zero,prefac,c.tot.p);
+  }
+  else
+  {
+    deltaPairs<<<pairs, threads, 0, stream>>>(c.sites.p, n, c.d, c.kernel.p, c.generation, c.seen.p, c.pairMemo.p,
+                                              c.quad.p);
+    deltaLinear<<<n, threads, 0, stream>>>(c.sites.p, n, c.d, c.phi.p, c.quad.p + pairs);
+    deltaResult<<<1, threads, 0, stream>>>(c.sites.p, n, c.quad.p, c.base_tot.p, zero, prefac, c.tot.p);
+  }
   if (cudaGetLastError() != cudaSuccess) return fail();
   if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return fail();
   if (raspa_term_returns::read(raspa_term_returns::Reciprocal, out, c.tot.p, 2) != cudaSuccess) return fail();

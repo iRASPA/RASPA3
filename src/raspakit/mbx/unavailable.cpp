@@ -45,6 +45,7 @@ bool MBXEngine::available() noexcept { return false; }
 
 bool MBXEngine::supportsClusterDefault(const std::string&, const Host&, bool, bool, bool) { return false; }
 bool MBXEngine::supportsReciprocalDispersion() noexcept { return false; }
+bool MBXEngine::supportsConditionalWaterGraph() noexcept { return false; }
 
 bool MBXEngine::gradientsWithoutMutualInduction() noexcept { return false; }
 

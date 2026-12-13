@@ -164,6 +164,9 @@ export struct MBXEngine
     bool gpuWaterConcurrentPIP{};
     bool gpuWaterPCGFusion{};
     bool gpuWaterDimerWarps{};
+    bool gpuResidentWaterState{};
+    bool gpuWaterEvaluationGraph{};
+    bool gpuWaterTrialRollback{};
     bool gpuWaterIncrementalField{};
     bool gpuWaterESP{};
     bool gpuInductionConditionalGraph{};
@@ -179,11 +182,15 @@ export struct MBXEngine
     std::optional<bool> gpuCO2SplineReuse;
     // Ephemeral key for warm starts. Neither pointers nor dipoles are part of a restart.
     const double* acceptedWaterXYZ{};
+    /// Accepted-state warm start: content keys of the parent MC state and of this configuration (0: none), the
+    /// parent molecule count and the removed (parent index) and added (index here) molecule, -1 for none.
+    std::uint64_t warmParent{}, warmToken{};
+    int warmParentMolecules{-1}, warmRemoved{-1}, warmAdded{-1};
     // Only pressure probes constrain ESP mesh selection to the unstrained cell.
     const double* espMeshCell{};
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
-    using LocalEnergyModes = std::array<bool, 73>;
+    using LocalEnergyModes = std::array<bool, 76>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {
       return std::array{localWater,
@@ -239,6 +246,9 @@ export struct MBXEngine
                         gpuWaterConcurrentPIP,
                         gpuWaterPCGFusion,
                         gpuWaterDimerWarps,
+                        gpuResidentWaterState,
+                        gpuWaterEvaluationGraph,
+                        gpuWaterTrialRollback,
                         gpuWaterIncrementalField,
                         gpuWaterESP,
                         gpuInductionConditionalGraph,
@@ -354,6 +364,7 @@ export struct MBXEngine
   static bool supportsClusterDefault(const std::string& settings, const Host& host, bool framework,
                                      bool nativeCG = false, bool frameworkWater = false, bool bulkCO2 = false);
   static bool supportsReciprocalDispersion() noexcept;
+  static bool supportsConditionalWaterGraph() noexcept;
 
   /// The energy terms of 'configuration' in 'host'. 'bareHostEnergy' is the electrostatic energy of the host
   /// charges among themselves ('bareHostEnergy' below), which every evaluation with those charges contains.

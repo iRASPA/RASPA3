@@ -12,15 +12,15 @@ struct ConditionalPCG {
     cudaGraphExec_t exec{};
     pcg_graph::Key key{};
     long long limit=0;
-    unsigned long long captures{}, launches{}, iterations{};
+    unsigned long long captures{}, launches{}, iterations{}, readbacks{};
     ConditionalPCG()=default;
     ConditionalPCG(const ConditionalPCG&)=delete;
     ConditionalPCG& operator=(const ConditionalPCG&)=delete;
     ~ConditionalPCG() {
         const char* flag=std::getenv("RASPA_MBX_CACHE_STATS");
         if(launches && flag && std::strcmp(flag,"1")==0)
-            std::fprintf(stderr,"MBX_WATER_WHILE captures=%llu launches=%llu active_steps=%llu\n",
-                         captures,launches,iterations);
+            std::fprintf(stderr,"MBX_WATER_WHILE captures=%llu launches=%llu active_steps=%llu residual_readbacks=%llu\n",
+                         captures,launches,iterations,readbacks);
         if(exec) cudaGraphExecDestroy(exec);
         if(stream) cudaStreamDestroy(stream);
     }
@@ -85,14 +85,18 @@ struct ConditionalPCG {
         throw std::runtime_error("Conditional PCG requires a CUDA 12.4 or newer build");
 #endif
     }
-    Progress run(const Scalars* s) {
-        using full_electrostatics::checkCuda;
-        Progress result{};
-        checkCuda(cudaGraphLaunch(exec,nullptr),"launch conditional PCG");
-        checkCuda(cudaMemcpy(&result,&s->progress,sizeof(result),cudaMemcpyDeviceToHost),
-                  "read conditional PCG result");
+    void launch() {
+        full_electrostatics::checkCuda(cudaGraphLaunch(exec,nullptr),"launch conditional PCG");
         ++launches;
-        iterations+=result.iterations;
+    }
+    // The caller enqueues a fresh b-Ax norm in pap after the graph on the
+    // same stream. Read it together with the final recurrence status.
+    Scalars readVerified(const Scalars* s) {
+        Scalars result{};
+        full_electrostatics::checkCuda(cudaMemcpy(&result,s,sizeof(result),cudaMemcpyDeviceToHost),
+                                       "read conditional PCG progress and true residual");
+        ++readbacks;
+        iterations+=result.progress.iterations;
         return result;
     }
 };

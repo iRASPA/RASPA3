@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -20,13 +21,26 @@
 #if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
 extern "C" int raspa_gpu_co2_trimer_batch(int, const double*, double*) __attribute__((weak));
 extern "C" int raspa_gpu_co2_trimer_sites(int, const double*, int, const int*, const double*, const double*, double*) __attribute__((weak));
+extern "C" void* raspa_co2_trimer_create() __attribute__((weak));
+extern "C" void raspa_co2_trimer_destroy(void*) __attribute__((weak));
+extern "C" int raspa_gpu_co2_trimer_state(void*, int, const double*, const double*, const double*, int, int, int, int,
+                                          int, int, const int*, double*) __attribute__((weak));
 #else
 inline constexpr auto raspa_gpu_co2_trimer_sites = static_cast<int (*)(int,const double*,int,const int*,const double*,const double*,double*)>(nullptr);
 inline constexpr auto raspa_gpu_co2_trimer_batch = static_cast<int (*)(int, const double*, double*)>(nullptr);
+inline constexpr auto raspa_co2_trimer_create = static_cast<void* (*)()>(nullptr);
+inline constexpr auto raspa_co2_trimer_destroy = static_cast<void (*)(void*)>(nullptr);
+inline constexpr auto raspa_gpu_co2_trimer_state =
+    static_cast<int (*)(void*, int, const double*, const double*, const double*, int, int, int, int, int, int,
+                        const int*, double*)>(nullptr);
 #endif
 
 namespace raspa_co2_clusters
 {
+inline bool gpuCO2TrimerStateAvailable()
+{
+  return raspa_co2_trimer_create && raspa_co2_trimer_destroy && raspa_gpu_co2_trimer_state;
+}
 using Coordinates = std::vector<double>;
 constexpr std::size_t noMolecule = std::numeric_limits<std::size_t>::max();
 
@@ -340,15 +354,331 @@ inline std::optional<double> sumTerms(const std::vector<Cluster>& clusters)
   return static_cast<double>(sum);
 }
 
+// Device-resident 4-slot CO2 3B state ledger matching water_trimer's packed
+// stream-return interface so active CO2 trimers overlap with electrostatics.
+struct GPUTrimerCache
+{
+  struct Term
+  {
+    std::array<std::size_t, 3> key{};
+    int gpuIndex{};
+    bool operator<(const Term& other) const { return key < other.key; }
+    bool touches(std::size_t id) const { return key[0] == id || key[1] == id || key[2] == id; }
+  };
+  using Row = std::vector<Term>;
+  struct State
+  {
+    Coordinates xyz;
+    std::vector<std::shared_ptr<const Row>> byCenter;
+    double total{};
+    int gpuSlot{-1};
+    unsigned depth{};
+  };
+  struct Scratch
+  {
+    std::vector<int> packed, centers, offsets, ids;
+    Row terms;
+    void clear()
+    {
+      packed.clear();
+      centers.clear();
+      offsets.clear();
+      ids.clear();
+      terms.clear();
+    }
+  };
+
+  std::vector<State> states_;
+  Coordinates box_;
+  double cutoff_{};
+  std::shared_ptr<void> gpu_;
+  std::size_t nextTerm_{}, arenaLimit_{};
+  bool nativeChecked_{false};
+
+  static void enumerateNew(const Coordinates& xyz, std::size_t added, double cutoff, const Coordinates& box,
+                           const Coordinates& inverse, const std::vector<std::size_t>& first,
+                           std::vector<std::size_t>& clusters)
+  {
+    clusters.clear();
+    const std::size_t n = xyz.size() / 9;
+    if (n < 3) return;
+    if (added != noMolecule && incidentCO2Trimers(xyz, added, cutoff, box, inverse, clusters)) return;
+    std::vector<int> tags(3 * n);
+    std::iota(tags.begin(), tags.end(), 1);
+    systools::AddClusters(3, cutoff, candidateCenters(xyz, added, cutoff, inverse), n, true, box, inverse, xyz, first,
+                          std::vector<std::size_t>(n, 1), tags, clusters, false);
+  }
+
+  static void gpuKeys(const std::vector<std::size_t>& clusters, std::size_t added, std::size_t first,
+                      std::vector<int>& packed, Row& terms)
+  {
+    terms.reserve(clusters.size() / 3);
+    packed.reserve(clusters.size());
+    for (std::size_t at = 0; at < clusters.size(); at += 3)
+    {
+      // Preserve native MBX distance-ordered neighbors (key[1], key[2]) for CO2 PIP.
+      Term term{{clusters[at], clusters[at + 1], clusters[at + 2]}, 0};
+      if (added != noMolecule && !term.touches(added)) continue;
+      if (first + terms.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()))
+        throw std::overflow_error("CO2 trimer GPU ledger capacity");
+      term.gpuIndex = static_cast<int>(first + terms.size());
+      terms.push_back(term);
+      for (const auto id : term.key) packed.push_back(static_cast<int>(id));
+    }
+    std::sort(terms.begin(), terms.end());
+  }
+
+  // Surviving molecule indices shift monotonically on GCMC insertion/deletion,
+  // preserving MBX neighbor order and surviving device ledger energies.
+  static void reindexRows(const State& parent, State& next, std::size_t n, const Change& change)
+  {
+    const auto reindex = [&](std::size_t id)
+    {
+      if (change.removed != noMolecule && id > change.removed) --id;
+      if (change.added != noMolecule && id >= change.added) ++id;
+      return id;
+    };
+    next.byCenter.resize(n);
+    if (change.added != noMolecule) next.byCenter[change.added] = std::make_shared<const Row>();
+    for (std::size_t i = 0; i < parent.byCenter.size(); ++i)
+    {
+      if (i == change.removed) continue;
+      const auto& old = *parent.byCenter[i];
+      Row row;
+      row.reserve(old.size());
+      for (auto term : old)
+      {
+        if (change.removed != noMolecule && term.touches(change.removed)) continue;
+        for (auto& id : term.key) id = reindex(id);
+        row.push_back(term);
+      }
+      next.byCenter[reindex(i)] = std::make_shared<const Row>(std::move(row));
+    }
+  }
+
+  double evaluate(bblock::System& system, std::size_t& updates, std::size_t& rebuilds)
+  {
+    const auto cell = system.GetBox(), inverse = InvertUnitCell(cell);
+    const double cutoff = system.Get3bCutoff();
+    if (gpu_ && gpu_.use_count() > 1)
+    {
+      states_.clear();
+      gpu_.reset();
+      nextTerm_ = arenaLimit_ = 0;
+      nativeChecked_ = false;
+    }
+    if (box_ != cell || cutoff_ != cutoff)
+    {
+      states_.clear();
+      nextTerm_ = arenaLimit_ = 0;
+      if (cutoff_ != cutoff) nativeChecked_ = false;
+      box_ = cell;
+      cutoff_ = cutoff;
+    }
+    auto xyz = system.GetRealXyz();
+    const std::size_t n = xyz.size() / 9;
+    if (n < 3)
+    {
+      if (n) system.SetPBC(cell);
+      return 0.0;
+    }
+    if (n > static_cast<std::size_t>(std::numeric_limits<int>::max() / 9))
+      throw std::overflow_error("CO2 trimer molecule count");
+    if (!gpu_)
+    {
+      gpu_ = std::shared_ptr<void>(raspa_co2_trimer_create(), raspa_co2_trimer_destroy);
+      if (!gpu_) throw std::bad_alloc();
+    }
+    const auto first = firstAtoms(n);
+    systools::FixMonomerCoordinates(xyz, cell, inverse, std::vector<std::size_t>(n, 3), first);
+
+    auto base = states_.end();
+    Change change;
+    for (auto it = states_.begin(); it != states_.end(); ++it)
+    {
+      const auto delta = singleChange(it->xyz, xyz);
+      if (!delta) continue;
+      if (delta->added == noMolecule && delta->removed == noMolecule)
+      {
+        std::rotate(states_.begin(), it, it + 1);
+        system.SetPBC(cell);
+        return states_.front().total;
+      }
+      if (base == states_.end() || it->depth < base->depth)
+      {
+        base = it;
+        change = *delta;
+      }
+    }
+    if (arenaLimit_ && nextTerm_ >= arenaLimit_)
+    {
+      states_.clear();
+      nextTerm_ = 0;
+      base = states_.end();
+    }
+
+    const bool local = base != states_.end();
+    const bool population = local && (change.removed == noMolecule || change.added == noMolecule);
+    State next;
+    std::vector<std::size_t> clusters;
+    int parentSlot = -1;
+    if (local)
+    {
+      std::rotate(states_.begin(), base, base + 1);
+      const auto& parent = states_.front();
+      next.depth = parent.depth + 1;
+      if (population)
+      {
+        reindexRows(parent, next, n, change);
+        if (change.added != noMolecule) enumerateNew(xyz, change.added, cutoff, cell, inverse, first, clusters);
+      }
+      else
+      {
+        parentSlot = parent.gpuSlot;
+        next.byCenter = parent.byCenter;
+        enumerateNew(xyz, change.added, cutoff, cell, inverse, first, clusters);
+      }
+      ++updates;
+    }
+    else
+    {
+      enumerateNew(xyz, noMolecule, cutoff, cell, inverse, first, clusters);
+      next.byCenter.resize(n);
+      ++rebuilds;
+    }
+
+    std::array<bool, 4> used{};
+    for (const auto& state : states_) used[state.gpuSlot] = true;
+    next.gpuSlot = static_cast<int>(std::find(used.begin(), used.end(), false) - used.begin());
+    if (next.gpuSlot == 4) throw std::logic_error("CO2 trimer candidate slots exhausted");
+
+    thread_local Scratch scratch;
+    scratch.clear();
+    auto& packed = scratch.packed;
+    auto& gpuCenters = scratch.centers;
+    auto& rowOffsets = scratch.offsets;
+    auto& termIDs = scratch.ids;
+    auto& newTerms = scratch.terms;
+    rowOffsets.push_back(0);
+    gpuKeys(clusters, local ? change.added : noMolecule, nextTerm_, packed, newTerms);
+
+    std::vector<bool> affected(n, !local || population);
+    if (local && !population)
+    {
+      const auto& parent = states_.front();
+      for (const auto c : candidateCenters(parent.xyz, change.removed, cutoff, inverse)) affected[c] = true;
+      for (const auto c : candidateCenters(xyz, change.added, cutoff, inverse)) affected[c] = true;
+      for (const auto& t : newTerms) affected[t.key[0]] = true;
+    }
+
+    next.xyz = std::move(xyz);
+    auto firstNew = newTerms.begin();
+    for (std::size_t i = 0; i < n; ++i)
+    {
+      if (!affected[i]) continue;
+      auto endNew = firstNew;
+      while (endNew != newTerms.end() && endNew->key[0] == i) ++endNew;
+      Row row;
+      if (local && !population)
+      {
+        const auto& old = *next.byCenter[i];
+        if (firstNew == endNew &&
+            std::none_of(old.begin(), old.end(), [&](const Term& term) { return term.touches(change.removed); }))
+          continue;
+        row.reserve(old.size() + static_cast<std::size_t>(endNew - firstNew));
+        auto candidate = firstNew;
+        for (const auto& entry : old)
+        {
+          if (entry.touches(change.removed)) continue;
+          while (candidate != endNew && *candidate < entry) row.push_back(*candidate++);
+          row.push_back(entry);
+        }
+        row.insert(row.end(), candidate, endNew);
+      }
+      else if (population)
+      {
+        const auto& old = *next.byCenter[i];
+        row.reserve(old.size() + static_cast<std::size_t>(endNew - firstNew));
+        auto candidate = firstNew;
+        for (const auto& entry : old)
+        {
+          while (candidate != endNew && *candidate < entry) row.push_back(*candidate++);
+          row.push_back(entry);
+        }
+        row.insert(row.end(), candidate, endNew);
+      }
+      else
+      {
+        row.assign(firstNew, endNew);
+      }
+      gpuCenters.push_back(static_cast<int>(i));
+      if (row.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) - termIDs.size())
+        throw std::overflow_error("CO2 trimer row count");
+      for (const auto& term : row) termIDs.push_back(term.gpuIndex);
+      rowOffsets.push_back(static_cast<int>(termIDs.size()));
+      next.byCenter[i] = std::make_shared<const Row>(std::move(row));
+      firstNew = endNew;
+    }
+
+    packed.insert(packed.end(), gpuCenters.begin(), gpuCenters.end());
+    packed.insert(packed.end(), rowOffsets.begin(), rowOffsets.end());
+    packed.insert(packed.end(), termIDs.begin(), termIDs.end());
+    double out[2]{};
+    const int status = raspa_gpu_co2_trimer_state(
+        gpu_.get(), static_cast<int>(n), next.xyz.data(), cell.data(), inverse.data(), next.gpuSlot, parentSlot,
+        static_cast<int>(nextTerm_), static_cast<int>(newTerms.size()), static_cast<int>(gpuCenters.size()),
+        static_cast<int>(termIDs.size()), packed.data(), out);
+    if (status) throw std::runtime_error("CO2 trimer CUDA state evaluation failed");
+    nextTerm_ += newTerms.size();
+    if (!local) arenaLimit_ = std::max<std::size_t>(1u << 20, 8 * newTerms.size());
+    if (!std::isfinite(out[0]) || !std::isfinite(out[1]) ||
+        !(64 * std::numeric_limits<double>::epsilon() * out[1] < 1.e-8))
+    {
+      ++trimerFallbacks().numerical;
+      ++trimerFallbacks().native;
+      ++rebuilds;
+      return system.ThreeBodyEnergy(false);
+    }
+    system.SetPBC(cell);
+    static const bool verify = []
+    {
+      const char* v = std::getenv("MBX_VERIFY_GPU_CO2_TRIMERS");
+      return v && std::strcmp(v, "1") == 0;
+    }();
+    if (verify || (!local && !nativeChecked_))
+    {
+      const double reference = system.ThreeBodyEnergy(false);
+      const double residual = std::abs(out[0] - reference);
+      if (verify)
+      {
+        static thread_local TrimerVerification stats;
+        ++stats.compared;
+        stats.maximum = std::max(stats.maximum, residual);
+      }
+      const double tolerance = std::max(1.e-8, 256.0 * std::numeric_limits<double>::epsilon() * out[1]);
+      if (!std::isfinite(residual) || residual > tolerance)
+        throw std::runtime_error("CO2 trimer GPU/native 3B energy difference exceeds tolerance");
+      nativeChecked_ = true;
+    }
+    next.total = out[0];
+    if (states_.size() == 3) states_.pop_back();
+    states_.insert(states_.begin(), std::move(next));
+    return states_.front().total;
+  }
+};
+
 struct Cache
 {
   std::array<std::vector<Snapshot>, 2> states;
   Coordinates box;
   std::array<double, 2> cutoffs{};
+  GPUTrimerCache gpuTrimers_;
 
   double evaluate(bblock::System& system, std::size_t order, std::size_t& updates, std::size_t& rebuilds,
                   bool gpuTrimers = false)
   {
+    if (order == 3 && gpuTrimers && gpuCO2TrimerStateAvailable())
+      return gpuTrimers_.evaluate(system, updates, rebuilds);
     const auto cell = system.GetBox(), inverse = InvertUnitCell(cell);
     const std::array<double, 2> radii{system.Get2bCutoff(), system.Get3bCutoff()};
     if (cell != box || radii != cutoffs)

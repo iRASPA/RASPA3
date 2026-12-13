@@ -25,8 +25,21 @@ extern "C" int mbx_gpu_get_water_damping_table() noexcept;
 #include "../batched_induction_checks.h"
 #include "batched_induction_checks.cuh"
 #include "molecular_pcg.cuh"
+#include "warm_start.cuh"
 #include "../water_pair_reuse.h"
 #include "water_pair_cache.cuh"
+
+extern "C" const MBXWarmStartKey* mbx_gpu_exchange_warm_start(const MBXWarmStartKey* key) noexcept {
+    const auto* saved=warm_start::active;
+    warm_start::active=key;
+    return saved;
+}
+extern "C" void mbx_gpu_warm_start_counters(unsigned long long* warm,unsigned long long* cold,
+                                            unsigned long long* predicted) noexcept {
+    if(warm) *warm=warm_start::statistics.warm;
+    if(cold) *cold=warm_start::statistics.cold;
+    if(predicted) *predicted=warm_start::statistics.predicted;
+}
 
 namespace water_full {
 thread_local const WaterSolveRequest* activeRequest=nullptr;
@@ -40,7 +53,7 @@ extern "C" unsigned mbx_water_current_modes() noexcept { return accelerationMode
 extern "C" unsigned mbx_water_path_capabilities() noexcept {
     unsigned value=WaterPMEFirst|WaterPolarizableSitesOnly|WaterConcurrentPIP|WaterPCGFusion|
                    WaterDimerWarps|WaterIncrementalField|WaterESP|WaterPermanentOverlap|
-                   WaterNeighborPCG|WaterMixedGuess|WaterESPGuess;
+                   WaterNeighborPCG|WaterMixedGuess|WaterESPGuess|WaterResidentSites;
 #if CUDART_VERSION >= 12040
     value|=WaterConditionalGraph;
 #endif
@@ -187,7 +200,7 @@ struct Work {
     FieldCache fields;
     unsigned paths{};
     GeometryCache siteCache;
-    WarmCache warm;
+    warm_start::Cache<4> warm;
     DampingTable dampingTable;
     induction_streams::Workspace inductionStreams{"water"};
     molecular_pcg::Workspace pcg;
@@ -692,7 +705,7 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     w.reserve(n,exact!=0);
     const auto* req=exact && !withFramework ? activeRequest : nullptr;
     if(req && (!mbx_gpu::molecularPCG || req->count!=size_t(nmol)*9 || !req->next))
-        throw std::invalid_argument("Invalid flexible-water PCG request");
+        throw std::invalid_argument("Invalid bulk-water PCG request");
     // Include the direct-only decomposition printed after the MC run.
     const bool esp=!withFramework && activeRequest && (accelerationModes & WaterESP);
     const unsigned paths=req ? accelerationModes : (esp ? WaterESP : 0u);
@@ -719,10 +732,13 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     if(w.paths!=selected) ++w.reciprocal.graphGeneration;
     const bool samePath=w.paths==selected;
     w.paths=selected;
-    const bool warm=req && req->warm;
+    // The accepted-state key, including water in a framework. Only the exact molecular-PCG solve uses it.
+    const MBXWarmStartKey* warmKey=exact && mbx_gpu::molecularPCG ? warm_start::active : nullptr;
+    const bool warm=warmKey && warmKey->owner && warmKey->molecules==nmol;
     const bool checks=req && req->deviceChecks;
     const bool blocksCached=req && req->cacheBlocks;
-    const bool neighbors=req && req->neighbors;
+    const bool keepXYZ=(paths & WaterResidentSites)!=0;
+    const bool neighbors=req && (req->neighbors || keepXYZ);
     // A clean field row would skip populating a newly enabled neighbor bitset.
     const bool fieldMatch=w.fields.ready && samePath && (!neighbors || (w.siteCache.valid && w.siteCache.listValid));
     w.fields.ready=false;
@@ -732,7 +748,30 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
     else w.siteCache.valid=false;
     const bool skipMSite = req && req->fastInterpolation && zeroMPol && !mbx_gpu::fp32DefectCorrection;
     w.reciprocal.selectGather((req && req->fastInterpolation) || derivativeFastGather, skipMSite);
-    w.xyz.upload(xyz,dims);
+    // GeometryCache certifies equality in MBX site order, including virtual sites.
+    // It invalidates all rows on changes in cell, cutoff, population or solver, and
+    // remains invalid after an aborted solve. Never infer a match from the MC index.
+    if(keepXYZ && w.xyz.capacity>=size_t(dims)) {
+        int dirty=0;
+        for(int i=0;i<n;++i)dirty+=!w.siteCache.flags[i];
+        if(dirty<=16) {
+            for(int i=0;i<n;) {
+                if(w.siteCache.flags[i]){ ++i;continue; }
+                int first=i++;
+                while(i<n && !w.siteCache.flags[i])++i;
+                check(cudaMemcpy(w.xyz.p+3*first,xyz+3*first,3*size_t(i-first)*sizeof(double),
+                                 cudaMemcpyHostToDevice),"update moved water sites");
+            }
+            trialStats.partialUploads++;
+            trialStats.siteCopies+=dirty;
+        }else {
+            w.xyz.upload(xyz,dims);
+            trialStats.siteCopies+=n;
+        }
+    }else {
+        w.xyz.upload(xyz,dims);
+        if(keepXYZ)trialStats.siteCopies+=n;
+    }
     w.parameters.update(w.charge,w.pol,w.factor,q,pol,polfac,n);
     if(esp) {
         w.espGrid.prepare(n,w.xyz.p,lengths,cutoff,w.reciprocal);
@@ -824,17 +863,29 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
         const double self=esp ? water_esp::dipoleSelf/(cutoff*cutoff*cutoff) :
                                 (4.0/3.0)*alpha*alpha*alpha*invsqrtpi;
         const bool geometryGuess = mbx_gpu::inductionGeometryGuess;
+        bool factorReady = geometryGuess || blocksCached;
         if (geometryGuess) {
             if (!mbx_gpu::molecularPCG) throw std::invalid_argument("The molecular dipole guess requires molecular PCG");
             molecular_pcg::molecularGuess<4>(w,n,blocksCached ? w.siteCache.device.p+n : nullptr);
         } else if(blocksCached) {
             molecular_pcg::factorMolecules<4>(w,n,w.siteCache.device.p+n);
         }
-        if(warm) w.warm.begin(*req,n,pol,polfac,lengths,mesh,cutoff,splitKey,acc,gamma34,w.mu.p);
+        if(warm) {
+            w.warm.begin(*warmKey,nmol,warm_start::cellKey(box,cutoff,splitKey,acc,gamma34),mesh,w.mu.p);
+            if(w.warm.hit) ++trialStats.warm; else ++trialStats.cold;
+            if(w.warm.hit && warmKey->added>=0 && warmKey->added<nmol) {
+                if(!factorReady) molecular_pcg::factorMolecules<4>(w,n);
+                factorReady=true;
+                w.warm.predictMolecule(warmKey->added,nmol,w.pairs.p,w.neighbor_count.p,w.pol.p,w.field.p,
+                                       w.pcg.inverse.p,w.mu.p);
+            }
+        }
         matvec(w,n,self,w.mu.p);
         init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p);
+        // A mixed or ESP predictor refines the (warm-started) iterate and keeps it if the residual grows.
         if(predict) {
-            if(!geometryGuess && !blocksCached) molecular_pcg::factorMolecules<4>(w,n);
+            if(!factorReady) molecular_pcg::factorMolecules<4>(w,n);
+            factorReady=true;
             predictCorrection(w,n,lengths,alpha,cutoff,self,tolerance,(paths & WaterESPGuess)!=0);
         }
         if (mbx_gpu::molecularPCG) {
@@ -844,7 +895,7 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
                     dot(w,dims,a,b,result,stream,stopped);
                 },
                 [&] { init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p); },
-                mbx_gpu::batchInductionChecks,iterations,residual,geometryGuess || blocksCached || predict,checks,
+                mbx_gpu::batchInductionChecks,iterations,residual,factorReady,checks,
                 (paths & WaterPCGFusion)!=0,(paths & WaterPMEFirst)!=0,
                 conditional ? &w.conditional : nullptr,neighborPCG ? &w.neighborPCG : nullptr);
         } else if (mbx_gpu::batchInductionChecks) {
@@ -920,7 +971,7 @@ static void solveWater(bool withFramework,int nmol,const double* xyz,const doubl
         if(activeRequest->espMeshCell) ++pathStats.espStencil;
         for(int i=0;i<3;++i) pathStats.lastMesh[i]=mesh[i];
     }
-    if (warm) w.warm.entries[w.warm.pending].valid=true;
+    if (warm) w.warm.commit();
     if(req) {
         pathStats.conditional+=conditional;
         pathStats.overlap+=overlap;

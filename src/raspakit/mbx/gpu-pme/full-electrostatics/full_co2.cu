@@ -23,6 +23,7 @@
 #include "../batched_induction_checks.h"
 #include "batched_induction_checks.cuh"
 #include "molecular_pcg.cuh"
+#include "warm_start.cuh"
 
 namespace co2_full {
 constexpr int threads = 128;
@@ -100,6 +101,7 @@ struct Work {
     PairTensorCache pairTensorCache;
     induction_streams::Workspace inductionStreams{"co2"};
     molecular_pcg::Workspace pcg;
+    warm_start::Cache<3> warm;
     Buffer<double> xyz, charge, pol, factor, host_phi, host_field, phi, field, physical, rec_field, mu, residual, p, ap, partial;
     full_electrostatics::SiteParameters parameters;
     Buffer<TensorPair> pairs;
@@ -679,8 +681,22 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
     }
     Steps* s=w.steps.p;
     *iterations=0; *residual=0;
+    // The accepted-state key applies to the exact molecular-PCG solve only.
+    const MBXWarmStartKey* warmKey=exact && mbx_gpu::molecularPCG ? warm_start::active : nullptr;
+    const bool warm=warmKey && warmKey->owner && warmKey->molecules==nmol;
     if(exact) {
         const double self=esp ? co2_esp::dipoleSelf/(cutoff*cutoff*cutoff) : (4.0/3.0)*alpha*alpha*alpha*invsqrtpi;
+        bool factorReady=false;
+        if(warm) {
+            w.warm.begin(*warmKey,nmol,warm_start::cellKey(box,cutoff,esp ? -1.0/cutoff : alpha,acc,gamma34),mesh,
+                         w.mu.p);
+            if(w.warm.hit && warmKey->added>=0 && warmKey->added<nmol) {
+                molecular_pcg::factorMolecules<3>(w,n);
+                factorReady=true;
+                w.warm.predictMolecule(warmKey->added,nmol,w.pairs.p,w.neighbor_count.p,w.pol.p,w.field.p,
+                                       w.pcg.inverse.p,w.mu.p);
+            }
+        }
         matvec(w,n,self,w.mu.p);
         init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p);
         if (mbx_gpu::molecularPCG) {
@@ -690,7 +706,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
                     dot(w,dims,a,b,result,stream,stopped);
                 },
                 [&] { init_residual<<<blocks,threads>>>(dims,w.pol.p,w.field.p,w.ap.p,w.residual.p,w.p.p); },
-                mbx_gpu::batchInductionChecks,iterations,residual,false,deviceConvergenceRequested,
+                mbx_gpu::batchInductionChecks,iterations,residual,factorReady,deviceConvergenceRequested,
                 pcgFusionRequested,pcgFusionRequested && mbx_gpu::inductionStreamOverlap);
         } else if (mbx_gpu::batchInductionChecks) {
             dot(w,dims,w.residual.p,w.residual.p,&s->r2);
@@ -725,6 +741,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         }
         if(!std::isfinite(*residual) || !(*residual<tolerance))
             throw std::runtime_error("full-CO2 GPU SCF failed to converge");
+        if(warm) w.warm.save(dims,w.mu.p);
         scale<<<blocks,threads>>>(dims,w.pol.p,w.mu.p,w.physical.p);
     }
     dot(w,n,w.charge.p,w.phi.p,&s->ep);
@@ -757,6 +774,7 @@ extern "C" void mbx_full_co2(int nmol,const double* xyz,const double* q,const do
         mbx_gpu::completedFullSCFIterations += static_cast<unsigned long long>(*iterations);
         if (mbx_gpu::molecularPCG) ++mbx_gpu::completedMolecularPCGCalls;
     }
+    if (warm) w.warm.commit();
     if (reuseTensors) w.pairTensorCache.valid = true;
     mbx_gpu::add_completed_call();
     if (esp) ++espEvaluations;

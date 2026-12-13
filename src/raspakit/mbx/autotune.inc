@@ -35,7 +35,7 @@ std::vector<Candidate> choices(const System& system)
     if ((probe.gpuWaterPMEFirst && !probe.gpuInductionStreamOverlap) ||
         (probe.gpuWaterIncrementalField && !probe.gpuWaterPermanentPairReuse) ||
         (probe.gpuWaterPermanentPairReuse && !probe.gpuWaterPairTensorReuse) ||
-        (probe.gpuWaterConcurrentPIP && !probe.gpuPackedTermResults) ||
+        ((probe.gpuWaterConcurrentPIP || probe.gpuWaterEvaluationGraph) && !probe.gpuPackedTermResults) ||
         (probe.gpuCO2PermanentPairReuse && !probe.gpuCO2PairTensorReuse)) return;
     Options base = opt;
     const auto old = base.schedulingOptions();
@@ -64,7 +64,8 @@ std::vector<Candidate> choices(const System& system)
       add("Spline buffer reuse", {{"MBXGPUInductionGraphReuse",false},{"MBXGPUCO2SplineReuse",true}});
     if (opt.gpuFusedDimerRows && opt.gpuLocalRealDispersion && opt.gpuReciprocalDispersion &&
         opt.localMonomerEnergy && opt.localCO2Clusters)
-      add("Packed CO2 transfers", {{"MBXGPUPackedTermResults",true}});
+      add(opt.gpuPackedTermResults ? "Individual CO2 transfers" : "Packed CO2 transfers",
+          {{"MBXGPUPackedTermResults",!opt.gpuPackedTermResults}});
     // Match co2_pair_tensor_cache.cuh workspace limits (3 sites per CO2).
     if (opt.tunePairs && system.numberOfIntegerMolecules()<=965)
     {

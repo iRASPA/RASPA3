@@ -1387,6 +1387,9 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXGPUWaterConcurrentPIP", mbxMCAcceleration.gpuWaterConcurrentPIP},
           {"MBXGPUWaterPCGFusion", mbxMCAcceleration.gpuWaterPCGFusion},
           {"MBXGPUWaterDimerWarps", mbxMCAcceleration.gpuWaterDimerWarps},
+          {"MBXGPUResidentWaterState", mbxMCAcceleration.gpuResidentWaterState},
+          {"MBXGPUWaterEvaluationGraph", mbxMCAcceleration.gpuWaterEvaluationGraph},
+          {"MBXGPUWaterTrialRollback", mbxMCAcceleration.gpuWaterTrialRollback},
           {"MBXGPUWaterIncrementalField", mbxMCAcceleration.gpuWaterIncrementalField},
           {"MBXGPUWaterESP", mbxMCAcceleration.gpuWaterESP},
           {"MBXGPUInductionConditionalGraph", mbxMCAcceleration.gpuInductionConditionalGraph},
@@ -1528,7 +1531,9 @@ nlohmann::json System::jsonSystemStatus() const
     system["MBXDelayedAcceptance"] = mbxDelayedAcceptance;
     system["MBXVolumeDelayedAcceptance"] = mbxDelayedAcceptance && mbxVolumeDelayedAcceptance.value_or(false);
     system["MBXFlexibleWater"] = mbxFlexibleWater;
-    if (mbxFlexibleWater) system["MBXGPUFlexibleWaterPressureVirial"] = mbxGPUFlexibleWaterPressureVirial;
+    if (mbxFlexibleWater || mbxGPUFlexibleWaterPressureVirial)
+      system["MBXGPUFlexibleWaterPressureVirial"] = mbxGPUFlexibleWaterPressureVirial;
+    if (mbxGPURigidWaterPressureVirial) system["MBXGPURigidWaterPressureVirial"] = true;
     if (mbxFlexibleWater) system["MBXGPUFlexibleWaterElectrostatics"] = mbxGPUFlexibleWaterElectrostatics;
     system["mbxEnergy [K]"] = runningEnergies.mbxEnergy * Units::EnergyToKelvin;
   }

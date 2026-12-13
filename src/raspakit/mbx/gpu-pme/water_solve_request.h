@@ -13,7 +13,8 @@ enum WaterAcceleration : unsigned {
     WaterMixedGuess = 1u << 10,
     WaterESPGuess = 1u << 11,
     // Bit 12 belonged to the experimental ESP operator with an unspecified mesh.
-    WaterESP = 1u << 13
+    WaterESP = 1u << 13,
+    WaterResidentSites = 1u << 14
 };
 // Borrowed for the synchronous scalar call. Coordinates are in RASPA atom order.
 struct WaterSolveRequest {

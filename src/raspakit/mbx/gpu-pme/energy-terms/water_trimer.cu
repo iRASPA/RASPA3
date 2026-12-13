@@ -44,6 +44,11 @@ struct Workspace {
     int device=-1;
     bool parallel=false;
     Buffer<double> coords,ledger,centers[4],scalar;
+    Buffer<double> snapshots[4];
+    bool resident=false;
+    int changed=-1, validN[4]{};
+    unsigned long long residentPatches=0, residentBases=0, reclaimed=0;
+    size_t previousEnd=0;
     Buffer<int> topology;
     double* hostCoords=nullptr;
     size_t hostCoordsCap=0;
@@ -55,6 +60,9 @@ struct Workspace {
     std::vector<double> mirror;
     unsigned long long calls=0,terms=0,coordBytes=0,indexBytes=0,scalarBytes=0;
     ~Workspace(){
+        if(residentPatches || residentBases || reclaimed)
+            std::fprintf(stderr,"MBX_GPU_TRIMER_SLOTS patches=%llu bases=%llu reclaimed_terms=%llu\n",
+                         residentPatches,residentBases,reclaimed);
         if(calls)std::fprintf(stderr,"MBX_GPU_WATER_TRIMERS calls=%llu new_terms=%llu coordinate_h2d_bytes=%llu index_h2d_bytes=%llu energy_d2h_bytes=%llu\n",
                               calls,terms,coordBytes,indexBytes,scalarBytes);
         if(lastStream && cudaStreamSynchronize(lastStream)!=cudaSuccess)cudaGetLastError();
@@ -214,6 +222,16 @@ extern "C" int raspa_gpu_water_trimer_set_parallel(void* context,int enabled){
     w.parallel=enabled!=0;
     return 0;
 }
+extern "C" int raspa_gpu_water_trimer_resident(void* ctx,int enable,int changed){
+    if(!ctx)return 1;
+    auto& w=*static_cast<water_trimer::Workspace*>(ctx);
+    if(w.resident!=bool(enable)){
+        w.mirror.clear();
+        for(auto& n:w.validN)n=0;
+    }
+    w.resident=bool(enable);w.changed=changed;
+    return 0;
+}
 extern "C" int raspa_gpu_water_trimer_triclinic() { return 1; }
 
 // Packed topology: [3*nnew canonical molecule IDs, nrows centers, nrows+1 row offsets, nrefs term IDs].
@@ -247,7 +265,31 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
         w.h2dPending=false;
         return 2;
     };
-    if(!w.uploadCoordinates(n,xyz,stream))return failAsync();
+    // Coordinates, center energies and the PIP ledger use the same immutable slots.
+    // The host has checked parent membership, periodic cell and every OHH coordinate.
+    // A rejection needs no reverse H2D copy. Clone the selected device state and
+    // transfer just the one changed OHH, including all three atoms on a rotation.
+    double* activeXYZ=w.coords.p;
+    if(w.resident){
+        if(!w.snapshots[target].reserve(coordCount,false,stream))return failAsync();
+        activeXYZ=w.snapshots[target].p;
+        w.validN[target]=0;
+        const bool patch=parent>=0 && w.validN[parent]==n && w.changed>=0 && w.changed<n;
+        if(patch && cudaMemcpyAsync(activeXYZ,w.snapshots[parent].p,coordCount*sizeof(double),
+                                    cudaMemcpyDeviceToDevice,stream)!=cudaSuccess)return failAsync();
+        const size_t off=patch ? 9*size_t(w.changed) : 0;
+        const size_t bytes=(patch ? 9 : coordCount)*sizeof(double);
+        if(stream){
+            std::memcpy(w.hostCoords,xyz+off,bytes);
+            if(cudaMemcpyAsync(activeXYZ+off,w.hostCoords,bytes,cudaMemcpyHostToDevice,stream)!=cudaSuccess)
+                return failAsync();
+        }else if(cudaMemcpy(activeXYZ+off,xyz+off,bytes,cudaMemcpyHostToDevice)!=cudaSuccess)return 2;
+        ++(patch ? w.residentPatches : w.residentBases);
+        w.validN[target]=n;
+        w.coordBytes+=bytes;
+    }else if(!w.uploadCoordinates(n,xyz,stream))return failAsync();
+    if(parent>=0 && size_t(first)<w.previousEnd)w.reclaimed+=w.previousEnd-size_t(first);
+    w.previousEnd=size_t(first)+nnew;
     if(stream){
         std::memcpy(w.hostTopology,packed,count*sizeof(int));
         if(cudaMemcpyAsync(w.topology.p,w.hostTopology,count*sizeof(int),cudaMemcpyHostToDevice,stream)!=cudaSuccess)return failAsync();
@@ -268,11 +310,20 @@ extern "C" int raspa_gpu_water_trimer_state(void* context,int n,const double* xy
     std::copy_n(box,9,cell.box);
     std::copy_n(inverse,9,cell.inverse);
     cell.diagonal=box[1]==0 && box[2]==0 && box[3]==0 && box[5]==0 && box[6]==0 && box[7]==0;
-    if(nnew && w.parallel)evaluateParallel<<<nnew,128,water_trimer_program::slots*sizeof(double),stream>>>(keys,w.coords.p,cell,w.ledger.p+first);
-    else if(nnew)evaluateNew<<<(size_t(nnew)+31)/32,32,0,stream>>>(nnew,keys,w.coords.p,cell,w.ledger.p+first);
-    const int* centers=keys+3*size_t(nnew);const int* offsets=centers+nrows;
-    if(nrows)sumRows<<<(nrows+63)/64,64,0,stream>>>(nrows,centers,offsets,offsets+nrows+1,w.ledger.p,w.centers[target].p);
-    total<<<1,1,0,stream>>>(n,w.centers[target].p,w.scalar.p);
+    auto* nodes=(nnew && nrows) ? raspa_term_returns::reserveGraphNodes(raspa_term_returns::Trimer,stream) : nullptr;
+    if(nodes){
+        const int* centers=keys+3*size_t(nnew);const int* offsets=centers+nrows;
+        if(w.parallel)nodes[0].set(nnew,128,water_trimer_program::slots*sizeof(double),evaluateParallel,keys,activeXYZ,cell,w.ledger.p+first);
+        else nodes[0].set((size_t(nnew)+31)/32,32,0,evaluateNew,nnew,keys,activeXYZ,cell,w.ledger.p+first);
+        nodes[1].set((nrows+63)/64,64,0,sumRows,nrows,centers,offsets,offsets+nrows+1,w.ledger.p,w.centers[target].p);
+        nodes[2].set(1,1,0,total,n,w.centers[target].p,w.scalar.p);
+    } else {
+      if(nnew && w.parallel)evaluateParallel<<<nnew,128,water_trimer_program::slots*sizeof(double),stream>>>(keys,activeXYZ,cell,w.ledger.p+first);
+      else if(nnew)evaluateNew<<<(size_t(nnew)+31)/32,32,0,stream>>>(nnew,keys,activeXYZ,cell,w.ledger.p+first);
+      const int* centers=keys+3*size_t(nnew);const int* offsets=centers+nrows;
+      if(nrows)sumRows<<<(nrows+63)/64,64,0,stream>>>(nrows,centers,offsets,offsets+nrows+1,w.ledger.p,w.centers[target].p);
+      total<<<1,1,0,stream>>>(n,w.centers[target].p,w.scalar.p);
+    }
     if(cudaGetLastError()!=cudaSuccess || raspa_term_returns::read(raspa_term_returns::Trimer,out,w.scalar.p,1)!=cudaSuccess)return 2;
     ++w.calls;w.terms+=nnew;w.scalarBytes+=sizeof(double);w.indexBytes+=count*sizeof(int);
     return 0;

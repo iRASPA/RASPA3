@@ -43,8 +43,10 @@ inline constexpr auto raspa_gpu_water_trimer_state = static_cast<int(*)(void*, i
     const double*, int, int, int, int, int, int, const int*, double*)>(nullptr);
 #endif
 #if defined(__ELF__) && (defined(__clang__) || defined(__GNUC__))
+extern "C" int raspa_gpu_water_trimer_resident(void*, int, int) __attribute__((weak));
 extern "C" int raspa_gpu_water_trimer_set_parallel(void*, int) __attribute__((weak));
 #else
+inline constexpr auto raspa_gpu_water_trimer_resident=static_cast<int(*)(void*,int,int)>(nullptr);
 inline constexpr auto raspa_gpu_water_trimer_set_parallel=static_cast<int(*)(void*,int)>(nullptr);
 #endif
 inline bool gpuWaterTrimerAvailable() {
@@ -335,6 +337,8 @@ class TrimerCache {
         double total{};
         unsigned depth{};  // Updates since the full list of trimers.
         int gpuSlot = -1;
+        std::size_t arenaEnd{};
+        std::vector<double> identity;
         std::size_t termCount{};
     };
 
@@ -458,7 +462,8 @@ public:
     std::size_t oldTermsReused{}, newTermsEvaluated{}, fullRebuildTerms{}, unchangedTermsRetained{};
 
     double evaluate(bblock::System& system, std::size_t& updates, std::size_t& rebuilds, bool gpuWaterTrimers=false,
-                    bool incidentList=false, bool parallelPIP=false) {
+                    bool incidentList=false, bool parallelPIP=false, bool resident=false,
+                    const std::vector<double>& retained = {}, const std::vector<double>& candidate = {}) {
         if (gpuWaterTrimers && !gpuWaterTrimerAvailable())
             throw std::runtime_error("MBXGPUWaterTrimers requires the CUDA water trimer companion");
         const auto box = system.GetBox(), inverse = InvertUnitCell(box);
@@ -499,6 +504,18 @@ public:
         systools::FixMonomerCoordinates(xyz, box, inverse, std::vector<std::size_t>(n, 3), first);
         system.SetPBC(box);
 
+        // The device ledger is append-only between rebuilds. Roll back by retaining
+        // the accepted slot and reclaiming only the suffix beyond its last referenced ID.
+        // A missing retained state (e.g. cell change) takes the normal geometry-verified path.
+        if (gpuWaterTrimers && !retained.empty()) {
+            const auto selected=std::find_if(states_.begin(),states_.end(),
+                [&](const State& st){return st.identity==retained;});
+            if (selected!=states_.end()) {
+                std::iter_swap(states_.begin(),selected);
+                states_.resize(1);
+                nextTerm_=states_.front().arenaEnd;
+            }
+        }
         // Keep the accepted parent available across a string of rejected sibling
         // trials. A state from a different phase can differ at several waters.
         constexpr std::size_t maxChanges = 4;
@@ -622,6 +639,7 @@ public:
         else newTerms=values(xyz,clusters,box,inverse,changed);
         if (local) newTermsEvaluated += newTerms.size();
         else fullRebuildTerms += newTerms.size();
+        next.identity = candidate;
         next.xyz = std::move(xyz);
         // Sorted by center first. A trimer is stored once, and untouched centers
         // share their entire row with the parent including after trial rollback.
@@ -678,11 +696,17 @@ public:
             packed.insert(packed.end(),gpuCenters.begin(),gpuCenters.end());
             packed.insert(packed.end(),rowOffsets.begin(),rowOffsets.end());
             packed.insert(packed.end(),termIDs.begin(),termIDs.end());
+            if (resident && !raspa_gpu_water_trimer_resident)
+                throw std::runtime_error("Resident water state requires the matching CUDA companion");
+            const int changedId=(parentSlot>=0 && moved.size()==1) ? static_cast<int>(moved.front()) : -1;
+            if (raspa_gpu_water_trimer_resident && raspa_gpu_water_trimer_resident(gpu_.get(),resident,changedId))
+                throw std::runtime_error("Unable to configure resident water state");
             const int status=raspa_gpu_water_trimer_state(gpu_.get(),static_cast<int>(n),next.xyz.data(),box.data(),inverse.data(),
                  next.gpuSlot,parentSlot,static_cast<int>(nextTerm_),static_cast<int>(newTerms.size()),
                  static_cast<int>(gpuCenters.size()),static_cast<int>(termIDs.size()),packed.data(),&next.total);
             if (status || !std::isfinite(next.total)) throw std::runtime_error("MBXGPUWaterTrimers energy evaluation failed");
             nextTerm_+=newTerms.size();
+            next.arenaEnd=nextTerm_;
             if (!local) arenaLimit_=std::max<std::size_t>(1u<<20,8*newTerms.size());
             if (const char* flag=std::getenv("MBX_VERIFY_GPU_WATER_TRIMERS"); flag && std::strcmp(flag,"1")==0) {
                 const double reference=system.ThreeBodyEnergy(false);

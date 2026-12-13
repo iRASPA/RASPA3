@@ -360,12 +360,21 @@ static int evaluateReal(bool full, int n0, const unsigned* id0, const double* x0
   std::copy_n(inverse, 9, m.inverse);
   std::copy_n(params, 53, m.p);
   const int blocks = full ? std::min((n * n + threads - 1) / threads, 256) : (n + threads - 1) / threads;
-  if (full)
-    fullReal<<<blocks, threads, 0, stream>>>(b.ids, b.xyz, m, n, b.partial);
+  auto* nodes=full ? nullptr : raspa_term_returns::reserveGraphNodes(raspa_term_returns::Real,stream);
+  if (nodes)
+  {
+    nodes[0].set(blocks,threads,0,incident,b.ids,b.xyz,b.pairs,m,n0,n1,removed,added,b.partial);
+    nodes[1].set(1,1,0,reduce,b.partial,blocks,b.result);
+  }
   else
-    incident<<<blocks, threads, 0, stream>>>(b.ids, b.xyz, b.pairs, m, n0, n1, removed, added, b.partial);
-  if (cudaGetLastError() != cudaSuccess) return -1;
-  reduce<<<1, 1, 0, stream>>>(b.partial, blocks, b.result);
+  {
+    if (full)
+      fullReal<<<blocks, threads, 0, stream>>>(b.ids, b.xyz, m, n, b.partial);
+    else
+      incident<<<blocks, threads, 0, stream>>>(b.ids, b.xyz, b.pairs, m, n0, n1, removed, added, b.partial);
+    if (cudaGetLastError() != cudaSuccess) return -1;
+    reduce<<<1, 1, 0, stream>>>(b.partial, blocks, b.result);
+  }
   if (cudaGetLastError() != cudaSuccess) return fail();
   if (stream && !raspa_packed_terms_active() && cudaStreamSynchronize(stream) != cudaSuccess) return fail();
   if (raspa_term_returns::read(raspa_term_returns::Real, answer, b.result, 1) != cudaSuccess) return fail();

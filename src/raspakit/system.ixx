@@ -144,7 +144,7 @@ export struct System
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {}, bool flexibleWater = false,
          bool gpuFlexibleWaterElectrostatics = false, bool forMBXMinimization = false);
 
-  std::uint64_t versionNumber{31};
+  std::uint64_t versionNumber{32};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
@@ -266,6 +266,9 @@ export struct System
     bool gpuWaterConcurrentPIP{};
     bool gpuWaterPCGFusion{};
     bool gpuWaterDimerWarps{};
+    bool gpuResidentWaterState{};
+    bool gpuWaterEvaluationGraph{};
+    bool gpuWaterTrialRollback{};
     bool gpuWaterIncrementalField{};
     bool gpuWaterESP{};
     bool gpuInductionConditionalGraph{};
@@ -284,10 +287,27 @@ export struct System
              gpuInductionNeighborPreconditioner || gpuWaterCuFFTDx || gpuWaterMixedGuess || gpuWaterESPGuess;
     }
 
-    void validateExperimentalSchedules(bool flexibleBulkPCG, bool dedicatedGPU) const
+    void validateExperimentalSchedules(bool flexibleBulkPCG, bool dedicatedGPU, bool rigidBulkPCG = false) const
     {
-      if (waterSolverExtension() && (!flexibleBulkPCG || !gpuInductionMolecularPCG))
+      const bool flexibleOnly = gpuWaterPermanentFieldOverlap || gpuInductionNeighborPreconditioner ||
+                                gpuWaterCuFFTDx || gpuWaterMixedGuess || gpuWaterESPGuess;
+      if (flexibleOnly && (!flexibleBulkPCG || !gpuInductionMolecularPCG))
         throw std::invalid_argument("Water solver extensions require flexible bulk MB-pol MC with CUDA molecular PCG");
+      // MBXGPUInductionWarmStart also covers framework water and dedicated CUDA CO2, including insertions
+      // and deletions. The input reader and the restart driver check its scope.
+      if ((gpuInductionConditionalGraph || gpuResidentWaterState || gpuWaterEvaluationGraph ||
+           gpuWaterTrialRollback) &&
+          (!(flexibleBulkPCG || rigidBulkPCG) || !gpuInductionMolecularPCG))
+        throw std::invalid_argument("Water trial acceleration requires fixed-population bulk MB-pol MC with CUDA molecular PCG");
+      if (gpuWaterEvaluationGraph &&
+          (!gpuPackedTermResults || !gpuWaterTrimers || !gpuFusedDimerRows || !gpuAcceptedDimerCache ||
+           !gpuDimerList || gpuIncrementalDimerSum || gpuCompactDimerList || !gpuLocalRealDispersion ||
+           verifyLocalRealDispersion || !gpuReciprocalDispersion))
+        throw std::invalid_argument(
+            "MBXGPUWaterEvaluationGraph requires MBXGPUPackedTermResults, fused device dimer rows, GPU trimers, "
+            "GPU local real and reciprocal dispersion, and no incremental, compact or verification mode.");
+      if ((gpuResidentWaterState || gpuWaterTrialRollback) && (!gpuAcceptedDimerCache || !gpuWaterTrimers))
+        throw std::invalid_argument("Resident and rollback water trials require GPU dimers and water trimers");
       if (gpuInductionConditionalGraph && (!gpuInductionGraph || gpuInductionPollInterval))
         throw std::invalid_argument("MBXGPUInductionConditionalGraph requires the induction graph and automatic polling");
       if (gpuFP32DefectCorrection && (gpuInductionConditionalGraph || gpuInductionNeighborPreconditioner))
@@ -309,6 +329,7 @@ export struct System
   bool mbxUseGPUPME{false};
   bool mbxGPUFlexibleWaterElectrostatics{false};  ///< Use the full water CUDA kernel for scalar energies only.
   bool mbxGPUFlexibleWaterPressureVirial{false};
+  bool mbxGPURigidWaterPressureVirial{false};
   std::string_view lastFlexiblePressureBackend{};  ///< Diagnostic for the last sample in the current process.
   std::optional<double>
       currentMBXIsotropicExcessPressure;  ///< Last sampled isotropic excess pressure when the scalar estimator is used.
@@ -367,6 +388,22 @@ export struct System
   /// The MBX systems, energies and host field of the last configurations. A cache, hence mutable and not archived:
   /// every evaluation passes the settings, the host and the molecules, and gets the same energy from an empty one.
   mutable MBXEngine mbx{};
+  /// One persistent engine per strained endpoint of the isotropic GPU virial. Each keeps its settings, MBX slots and
+  /// local cluster caches between pressure samples. A copy or assignment never shares an engine: it starts empty.
+  struct MBXPressureProbes
+  {
+    std::array<std::unique_ptr<MBXEngine>, 2> side{};
+    MBXPressureProbes() = default;
+    MBXPressureProbes(const MBXPressureProbes&) noexcept {}
+    MBXPressureProbes& operator=(const MBXPressureProbes&) noexcept
+    {
+      side = {};
+      return *this;
+    }
+    MBXPressureProbes(MBXPressureProbes&&) noexcept = default;
+    MBXPressureProbes& operator=(MBXPressureProbes&&) noexcept = default;
+  };
+  mutable MBXPressureProbes mbxPressureProbes{};
   void setMBXPerformanceTracking(bool enabled) const { mbx.performanceTracking = enabled; }
   bool writeEnergyLog{false};
   bool computeZeroLoadingHeatOfAdsorption{false};
@@ -407,9 +444,17 @@ export struct System
   // This exact reference is confined to a single synchronous MC move loop.
   bool beginMBXTrialWindow() const;
   bool endMBXTrialWindow() const;
+  /// Accepted-state warm-start key of one exact evaluation: content keys of the parent MC state and of the
+  /// evaluated configuration, the parent molecule count, and the removed (parent index) and added molecule.
+  struct MBXWarmKey
+  {
+    std::uint64_t parent{}, token{};
+    int parentMolecules{-1}, removed{-1}, added{-1};
+  };
   double mbxEnergyPrepared(std::size_t component, std::optional<std::size_t> replacedMolecule,
                            std::span<const Atom> trial, std::array<double, 7>* terms, bool directPolarizationOnly,
-                           const MBXEngine::Host* host, const MBXEngine::Configuration* next) const;
+                           const MBXEngine::Host* host, const MBXEngine::Configuration* next,
+                           const MBXWarmKey* warm = nullptr) const;
 
   /// The direct polarization of the configuration in kcal/mol: the induced energy of dipoles that follow the field
   /// of the permanent charges alone. The induced energy of MBX minus this is the mutual induction.
@@ -417,7 +462,7 @@ export struct System
   /// Water ESP has no analytic tensor. Its scalar pressure is automatic, including for rigid water.
   [[nodiscard]] bool usesIsotropicMBXPressure() const noexcept
   {
-    return mbxGPUFlexibleWaterPressureVirial || mbxMCAcceleration.gpuWaterESP;
+    return mbxGPUFlexibleWaterPressureVirial || mbxGPURigidWaterPressureVirial || mbxMCAcceleration.gpuWaterESP;
   }
   [[nodiscard]] std::string mbxPressureEstimator() const;
   /// The MBX energy of the molecules at 'moleculeAtoms'; its gradients are added to 'moleculeDynamics' and its

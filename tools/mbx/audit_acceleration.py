@@ -93,7 +93,7 @@ MBXPCGLogEvery|report|s:mbxMCAcceleration.pcgLogEvery|Explicit molecular trial d
 MBXESPValidationEvery|report|e:if (options.espValidationEvery|Optional CPU PME reference checks for ESP. Adds wall time.
 MBXESPWarningThreshold|report|e:statistics.espEnergy.observe|Comparison threshold in kcal/mol per box. Does not set solver tolerance.
 MBXGPUInductionStreamOverlap|solver|e:savedOverlap =|Full CUDA molecular PCG or native co2cm590 CG. Framework water excluded from automatic overlap.
-MBXGPUInductionWarmStart|solver|e:request{o.gpuInductionWarmStart|Flexible bulk water with cache and molecular PCG. Depends on accepted state.
+MBXGPUInductionWarmStart|solver|e:const WarmStartScope warmScope(|Opt-in accepted-state PCG start for bulk water, water in a rigid framework and dedicated CUDA CO2 (MC and TMMC). Content-keyed promotion, survivor remapping, one-molecule block Gauss-Seidel. Changes the iterate within the dipole tolerance. For cached rigid PME or flexible bulk water, Auto requires an explicit 0 < dipole_tolerance <= 1e-22.
 MBXGPUInductionDeviceConvergence|solver|e:o.gpuInductionDeviceConvergence|Bulk water or dedicated CUDA CO2 PCG with zero fixed polling interval.
 MBXGPUInductionBlockCache|solver|e:o.gpuInductionBlockCache|Manual bulk water molecular PCG preconditioner cache.
 MBXGPUWaterElectrostaticNeighborList|solver|e:o.gpuWaterElectrostaticNeighborList|Manual bulk water GPU molecular PCG.
@@ -107,7 +107,7 @@ MBXGPUWaterIncrementalField|solver|w:const bool reuseField=|Requires both water 
 MBXBlockClassicalReference|sampling|b:mbxBlockClassicalReference.value_or|Explicit classical reference inside a corrected block. Requires a single rigid CO2 or bulk rigid water component and excludes guest Ewald blocks.
 MBXGPURealSpaceCellList|local|e:options.gpuRealSpaceCellList|Explicit periodic cell list on the dedicated water and CO2 CUDA paths.
 MBXGPUOverlapNonElectrostatics|local|e:slot.overlapPolicySpecified|Explicit overlap policy. Omission preserves packed-term scheduling. Enabling requires dedicated CUDA electrostatics and GPU reciprocal dispersion.
-MBXGPUInductionConditionalGraph|solver|e:o.gpuInductionConditionalGraph|Flexible bulk water molecular PCG. Requires the induction graph, automatic polling and CUDA 12.4 or later.
+MBXGPUInductionConditionalGraph|solver|e:o.gpuInductionConditionalGraph|Fixed-N rigid or flexible bulk water molecular PCG. Auto for eligible rigid bulk PME. Requires induction graph, interval 0, CUDA 12.4+ and no stream profiling.
 MBXGPUWaterPermanentFieldOverlap|solver|e:o.gpuWaterPermanentFieldOverlap|Flexible bulk water molecular PCG. Overlap real and reciprocal permanent fields.
 MBXGPUInductionNeighborPreconditioner|solver|e:o.gpuInductionNeighborPreconditioner|Flexible bulk water molecular PCG. Excludes FP32 defect correction.
 MBXGPUWaterCuFFTDx|solver|e:o.gpuWaterCuFFTDx|Flexible bulk water molecular PCG. Requires MathDx and a 63 cubed PME grid.
@@ -122,14 +122,14 @@ MBXGPUCO2PermanentPairReuse|solver|e:options.gpuCO2PermanentPairReuse)|Requires 
 MBXGPUCO2PCGFusion|solver|e:savedCO2PCGFusion =|Combine CO2 PCG field assembly, partial dot products, preconditioning updates and reciprocal-first overlap.
 MBXGPUCO2DampingTable|solver|e:savedCO2Damping =|Cache 3x3 CO2 Thole damping coefficients and skip sub-ulp far-field incomplete-gamma tails.
 MBXGPUBulkCO2Electrostatics|solver|e:savedCO2Bulk =|Opt-in dedicated full CUDA electrostatics for pure rigid bulk CO2 or co2cm590 boxes. Conflicts with generic MBXMolecularPCG.
-MBXGPUInductionPollInterval|solver|e:savedPoll =|Rigid molecular PCG preset 2. Native CG requires zero. Flexible fixed polling conflicts with batched and device checks.
+MBXGPUInductionPollInterval|solver|e:savedPoll =|Automatic conditional water graphs use 0. Other rigid molecular PCG paths normally use 2. Native CG requires zero. Flexible fixed polling conflicts with batched and device checks.
 MBXGPUWaterTrimers|local|e:slot.gpuWaterTrimers =|Requires supported water trimer cache and local route.
 MBXGPUWaterDampingTable|solver|e:options.gpuWaterDampingTable)|Bulk water molecular PCG.
 MBXGPUPrelayoutInfluence|solver|e:options.gpuPrelayoutInfluence)|Bulk water molecular PCG preset.
 MBXGPUInductionGraphReuse|solver|e:savedGraphReuse =|Framework CO2 graph enabled. No automatic reuse for bulk water.
 MBXWaterTrimerIncidentList|local|e:slot.waterTrimerIncidentList =|GPU water trimers. Restrict work to incident clusters.
 MBXGPUWaterTrimerParallelPIP|local|e:slot.gpuWaterTrimerParallelPIP =|GPU water trimers. Parallel polynomial evaluation.
-MBXGPUPackedTermResults|local|e:slot.gpuPackedTermResults &&|Bulk water preset needs fused dimer rows, GPU trimers and real and reciprocal dispersion. Manual CO2 path also requires absent 3B and disabled 4B.
+MBXGPUPackedTermResults|local|e:slot.gpuPackedTermResults &&|Water and CO2 presets need fused dimer rows, GPU real and reciprocal dispersion. Water needs GPU trimers. CO2 needs local monomer energy, disabled 4B and either no 3B (co2cm590) or the device CO2 trimer ledger.
 MBXGPUFusedDimerRows|local|e:slot.gpuFusedDimerRows =|GPU accepted dimers and device list without incremental sums or compact lists.
 MBXPerformanceSummary|report|drivers/mbx_production_performance.ixx:requested.find("MBXPerformanceSummary")|Enabled by reader default with MBX. Reports normalized production timings.
 MBXWriteProductionFrames|report|s:requested.find("MBXWriteProductionFrames")|Explicit ordinary MC without pending block.
@@ -141,7 +141,11 @@ MBXGPUWaterPermanentPairReuse|solver|w:bool reusePermanent =|Requires water tens
 MBXGPUCO2SplineReuse|solver|e:savedSpline =|Optional CO2 reciprocal spline reuse. Environment fallback.
 MBXGPUInductionBatchedChecks|solver|e:savedBatched =|Bulk molecular PCG. Check fixed polling before scheduling a batched test.
 MBXGPUFlexibleWaterElectrostatics|solver|s:.gpuFlexibleWaterElectrostatics =|Flexible bulk water full CUDA. Cannot request as a rigid water switch.
-MBXGPUFlexibleWaterPressureVirial|solver|s:if (mbxGPUFlexibleWaterPressureVirial)|Required by flexible ESP. Rigid ESP uses a separate isotropic pressure route.
+MBXGPUFlexibleWaterPressureVirial|solver|s:if (mbxGPUFlexibleWaterPressureVirial|Required by flexible ESP. Rigid ESP enables scalar pressure independently. Opt-in for rigid bulk PME water on the CUDA trial backend with the local GPU probe route. Persistent per-endpoint probe engines.
+MBXGPURigidWaterPressureVirial|solver|s:if (mbxGPURigidWaterPressureVirial &&|Auto for eligible fixed-N rigid bulk MB-pol PME. Set false for the tensor. Scalar molecular virial from two volume perturbations with an independent engine. PME falls back to analytic virials for unsupported stencils.
+MBXGPUResidentWaterState|local|s:.gpuResidentWaterState = mbxMCAcceleration.gpuResidentWaterState|Opt-in fixed-N bulk water GPU molecular PCG with the accepted GPU dimer cache and GPU trimers.
+MBXGPUWaterEvaluationGraph|local|s:.gpuWaterEvaluationGraph = mbxMCAcceleration.gpuWaterEvaluationGraph|Opt-in fixed-N bulk water GPU molecular PCG with packed term results.
+MBXGPUWaterTrialRollback|local|s:.gpuWaterTrialRollback = mbxMCAcceleration.gpuWaterTrialRollback|Opt-in fixed-N bulk water GPU molecular PCG with the accepted GPU dimer cache and GPU trimers.
 MBXMinimizationBoundary|minimization|s:if (!mbxMinimizationCluster &&|Explicit box or cluster geometry.
 MBXMinimizationGPUWater|minimization|s:strainDerivative ? &virial|Periodic pure water GPU trimer terms and gradients.
 MBXMinimizationGPUWaterDimer|minimization|s:mbxMinimizationWaterTerms, &|Periodic water gradient bit 1.
@@ -432,7 +436,7 @@ The short pilot compares attempted moves on a copy of the starting state. It doe
 
 | Route | Automatic selection and limits |
 |---|---|
-| Bulk water | Fixed population, full CUDA and mutual induction enable the dedicated path. Cell size, parameter compatibility and memory still matter. A fresh solve can bypass local reuse. Flexible-only controls include accepted-state warm starts and dedicated pressure options. |
+| Bulk water | Fixed population, full CUDA and mutual induction enable the dedicated path. Cell size, parameter compatibility and memory still matter. A fresh solve can bypass local reuse. Automatic warm starts require a positive squared residual tolerance of at most 1e-22 on new rigid PME and flexible water runs. |
 | Adsorbed water | The rigid host can supply cached fields. The default solver is native CG. No automatic graph, polling, packed results or ESP. Empty insertion states and population changes are distinct from bulk-water updates. |
 | Framework CO2 | The standard model defaults to molecular PCG. The cm590 model defaults to native CG. Their ESP prerequisites differ. Native cm590 pair tensor and permanent pair reuse are separate opt-ins. |
 | CO2 packing | Requires local monomer and accepted GPU dimer work, GPU real and reciprocal dispersion, no active trimer ledger and disabled 4B. Enabling a flag alone need not trigger a transfer. |

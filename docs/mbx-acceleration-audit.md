@@ -2,7 +2,7 @@
 
 [Switch inventory](mbx-acceleration-audit.csv) · [Input guide](mbx-options.md) · [Preset implementation](../src/raspakit/mbx/acceleration_plan.inc)
 
-This static comparison covers 108 reference and 128 current MBX system inputs and 40 runtime environment controls. It compares the checkout with [`f3ffe004`](https://github.com/Chung-Research-Group/RASPA3-MBX/commit/f3ffe00462bd845c588152afc80d1106fa3fdbc6). The inventory identifies 51 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
+This static comparison covers 108 reference and 132 current MBX system inputs and 40 runtime environment controls. It compares the checkout with [`f3ffe004`](https://github.com/Chung-Research-Group/RASPA3-MBX/commit/f3ffe00462bd845c588152afc80d1106fa3fdbc6). The inventory identifies 53 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
 
 ## What changed
 
@@ -21,16 +21,19 @@ This static comparison covers 108 reference and 128 current MBX system inputs an
 | `MBXGPUFP32DefectCorrection` | absent | outside preset |
 | `MBXGPUHylleraasEnergy` | absent | outside preset |
 | `MBXGPUInductionBatchedChecks` | preset incl. rigid fixed poll | preset guarded polling |
-| `MBXGPUInductionConditionalGraph` | absent | outside preset |
+| `MBXGPUInductionConditionalGraph` | absent | preset |
 | `MBXGPUInductionDeviceConvergence` | preset | preset guarded batching |
 | `MBXGPUInductionNeighborPreconditioner` | absent | outside preset |
 | `MBXGPUInductionPollInterval` | preset | preset guarded batching |
 | `MBXGPUOptimizedPMEInterpolation` | outside preset | preset |
 | `MBXGPUOverlapNonElectrostatics` | absent | outside preset |
 | `MBXGPURealSpaceCellList` | absent | outside preset |
+| `MBXGPUResidentWaterState` | absent | outside preset |
+| `MBXGPURigidWaterPressureVirial` | absent | preset |
 | `MBXGPUWaterCuFFTDx` | absent | outside preset |
 | `MBXGPUWaterESP` | explicit flexible only | explicit operator |
 | `MBXGPUWaterESPGuess` | absent | outside preset |
+| `MBXGPUWaterEvaluationGraph` | absent | outside preset |
 | `MBXGPUWaterIncrementalField` | preset flexible only | preset bulk water |
 | `MBXGPUWaterMixedGuess` | absent | outside preset |
 | `MBXGPUWaterPCGFusion` | preset flexible only | preset bulk water |
@@ -38,6 +41,7 @@ This static comparison covers 108 reference and 128 current MBX system inputs an
 | `MBXGPUWaterPermanentFieldOverlap` | absent | outside preset |
 | `MBXGPUWaterPermanentPairReuse` | preset flexible only | preset bulk water |
 | `MBXGPUWaterPolarizableSitesOnly` | preset flexible only | preset bulk water |
+| `MBXGPUWaterTrialRollback` | absent | outside preset |
 | `MBXMixtureClusterCache` | explicit + implicit native ledger | explicit / native ledger |
 | `MBXPCGLogEvery` | absent | outside preset |
 
@@ -59,7 +63,7 @@ The short pilot compares attempted moves on a copy of the starting state. It doe
 
 | Route | Automatic selection and limits |
 |---|---|
-| Bulk water | Fixed population, full CUDA and mutual induction enable the dedicated path. Cell size, parameter compatibility and memory still matter. A fresh solve can bypass local reuse. Flexible-only controls include accepted-state warm starts and dedicated pressure options. |
+| Bulk water | Fixed population, full CUDA and mutual induction enable the dedicated path. Cell size, parameter compatibility and memory still matter. A fresh solve can bypass local reuse. Automatic warm starts require a positive squared residual tolerance of at most 1e-22 on new rigid PME and flexible water runs. |
 | Adsorbed water | The rigid host can supply cached fields. The default solver is native CG. No automatic graph, polling, packed results or ESP. Empty insertion states and population changes are distinct from bulk-water updates. |
 | Framework CO2 | The standard model defaults to molecular PCG. The cm590 model defaults to native CG. Their ESP prerequisites differ. Native cm590 pair tensor and permanent pair reuse are separate opt-ins. |
 | CO2 packing | Requires local monomer and accepted GPU dimer work, GPU real and reciprocal dispersion, no active trimer ledger and disabled 4B. Enabling a flag alone need not trigger a transfer. |

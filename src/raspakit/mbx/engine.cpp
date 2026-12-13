@@ -28,6 +28,7 @@ extern "C" int raspa_gpu_water_trimer_workspace_eval(void*, unsigned int, const 
 extern "C" void raspa_gpu_water_trimer_workspace_release(void*) __attribute__((weak));
 extern "C" int raspa_gpu_water_trimer_energy_gradient(const double*, double*, double*) __attribute__((weak));
 extern "C" int raspa_mbx_gpu_dispersion_base_available() __attribute__((weak));
+extern "C" int raspa_water_evaluation_graph(int) __attribute__((weak));
 extern "C" void raspa_run_packed_terms(void (*)(void*), void*) __attribute__((weak));
 #else
 static constexpr auto raspa_gpu_water_trimer_workspace_create = static_cast<int (*)(unsigned int, unsigned int*, void**)>(nullptr);
@@ -36,6 +37,7 @@ static constexpr auto raspa_gpu_water_trimer_workspace_release = static_cast<voi
 static constexpr auto raspa_gpu_water_trimer_energy_gradient =
     static_cast<int (*)(const double*, double*, double*)>(nullptr);
 static constexpr auto raspa_mbx_gpu_dispersion_base_available = static_cast<int (*)()>(nullptr);
+static constexpr auto raspa_water_evaluation_graph = static_cast<int (*)(int)>(nullptr);
 static constexpr auto raspa_run_packed_terms = static_cast<void (*)(void (*)(void*), void*)>(nullptr);
 #endif
 #include "model_traits.hpp"
@@ -178,6 +180,8 @@ struct MBXEngine::Slot
   bool useWaterTrimers{}, gpuWaterTrimers{}, useCO2Clusters{};
   bool waterTrimerIncidentList{};
   bool gpuWaterTrimerParallelPIP{};
+  bool residentWater{}, evaluationGraph{};
+  std::vector<double> retainedXYZ{}, candidateXYZ{};
   bool gpuPackedTermResults{};
   bool overlapNonElectrostatics{}, overlapPolicySpecified{};
   bool gpuFusedDimerRows{};
@@ -273,9 +277,9 @@ struct WaterSolveScope
   bool active{};
   WaterSolveScope(const MBXEngine::Options& o, const MBXEngine::Configuration& next, const MBXEngine* owner,
                   bool bulkWaterSolver)
-      : request{o.gpuInductionWarmStart, o.gpuInductionDeviceConvergence, o.gpuInductionBlockCache,
+      : request{false, o.gpuInductionDeviceConvergence, o.gpuInductionBlockCache,
                 o.gpuWaterElectrostaticNeighborList, o.gpuOptimizedPMEInterpolation, next.xyz.data(),
-                o.acceptedWaterXYZ, next.xyz.size(), owner, o.espMeshCell}
+                nullptr, next.xyz.size(), owner, o.espMeshCell}
   {
     if ((o.withoutInduction && !o.gpuWaterESP) || o.guestEwaldPermanent) return;
     active = request.warm || (bulkWaterSolver && request.deviceChecks) || request.cacheBlocks || request.neighbors ||
@@ -286,6 +290,7 @@ struct WaterSolveScope
         (o.gpuWaterConcurrentPIP ? WaterConcurrentPIP : 0u) |
         (o.gpuWaterPCGFusion ? WaterPCGFusion : 0u) |
         (o.gpuWaterDimerWarps ? WaterDimerWarps : 0u) |
+        (o.gpuResidentWaterState ? WaterResidentSites : 0u) |
         (o.gpuWaterIncrementalField ? WaterIncrementalField : 0u) |
         (o.gpuInductionConditionalGraph ? WaterConditionalGraph : 0u) |
         (o.gpuWaterPermanentFieldOverlap ? WaterPermanentOverlap : 0u) |
@@ -297,9 +302,9 @@ struct WaterSolveScope
     if (requested && (!waterPathCapabilities || (waterPathCapabilities() & requested) != requested))
       throw std::invalid_argument("The selected water path requires a matching CUDA companion");
     const unsigned modes = requested;
-    // Rigid water uses the same four-site CUDA operator, with its usual PCG initial guess.
-    // Only the accepted-state warm start requires flexible water.
-    const bool rigidRequest = !o.flexibleWater && !request.warm;
+    // Both geometries use the four-site CUDA operator with its usual PCG initial guess.
+    // The accepted-state warm start travels separately (WarmStartScope) for water and CO2.
+    const bool rigidRequest = !o.flexibleWater;
     active = active || modes != 0;
     if (active)
     {
@@ -323,6 +328,42 @@ struct WaterSolveScope
   }
   WaterSolveScope(const WaterSolveScope&) = delete;
   WaterSolveScope& operator=(const WaterSolveScope&) = delete;
+};
+
+// The accepted-state warm start of the exact molecular-PCG solve (water, water in a framework and CO2). The
+// companion promotes a saved solution only when a later parent key equals its token.
+struct WarmStartScope
+{
+#ifdef MBX_HAS_WARM_START_KEY
+  MBXWarmStartKey key{};
+  const MBXWarmStartKey* saved{};
+#endif
+  bool active{};
+  WarmStartScope(const MBXEngine::Options& o, const MBXEngine::Configuration& next, const MBXEngine* owner,
+                 bool molecularPCG)
+  {
+    if (!o.gpuInductionWarmStart || !molecularPCG || (!o.warmParent && !o.warmToken)) return;
+#if defined(MBX_HAS_WARM_START_KEY) && defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
+    if (!&mbx_gpu_exchange_warm_start)
+      throw std::invalid_argument("MBXGPUInductionWarmStart requires the matching CUDA companion");
+    key = {o.warmParent, o.warmToken, owner, static_cast<int>(next.xyz.size() / 9), o.warmParentMolecules,
+           o.warmRemoved, o.warmAdded};
+    saved = mbx_gpu_exchange_warm_start(&key);
+    active = true;
+#else
+    (void)next;
+    (void)owner;
+    throw std::invalid_argument("MBXGPUInductionWarmStart requires the matching CUDA companion");
+#endif
+  }
+  ~WarmStartScope()
+  {
+#if defined(MBX_HAS_WARM_START_KEY) && defined(__ELF__) && !defined(RASPA_MBX_DEVICE_ELECTROSTATICS)
+    if (active) mbx_gpu_exchange_warm_start(saved);
+#endif
+  }
+  WarmStartScope(const WarmStartScope&) = delete;
+  WarmStartScope& operator=(const WarmStartScope&) = delete;
 };
 
 // The CUDA extension is switched on for the process; an evaluation sets it and puts it back.
@@ -1005,7 +1046,8 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       const auto prevfallbacks = cache.fallbacks;
       const double energy = cache.evaluate(
           mbx, slot.pairModel, slot.gpuPairCache, slot.dimerModelCutoff, slot.dimerLinearSearch, slot.gpuDimerList,
-          slot.gpuIncrementalDimerSum, slot.dimerSkipHostPairRecords, slot.gpuCompactDimerList, slot.gpuFusedDimerRows);
+          slot.gpuIncrementalDimerSum, slot.dimerSkipHostPairRecords, slot.gpuCompactDimerList, slot.gpuFusedDimerRows,
+          slot.retainedXYZ, slot.candidateXYZ);
       engine.statistics.pairUpdates += cache.updates - prevupdates;
       engine.statistics.pairRebuilds += cache.rebuilds - prevrebuilds;
       engine.statistics.pairOldPairsReused += cache.oldPairsReused - prevoldPairsReused;
@@ -1022,7 +1064,8 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       const auto newCount = trimers.newTermsEvaluated;
       const auto energy =
           trimers.evaluate(mbx, engine.statistics.waterTrimerUpdates, engine.statistics.waterTrimerRebuilds,
-                           slot.gpuWaterTrimers, slot.waterTrimerIncidentList, slot.gpuWaterTrimerParallelPIP);
+                           slot.gpuWaterTrimers, slot.waterTrimerIncidentList, slot.gpuWaterTrimerParallelPIP,
+                           slot.residentWater, slot.retainedXYZ, slot.candidateXYZ);
       engine.statistics.waterTrimerOldTerms += trimers.oldTermsReused - oldCount;
       engine.statistics.waterTrimerNewTerms += trimers.newTermsEvaluated - newCount;
       return energy;
@@ -1140,14 +1183,15 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
     }
   };
   // The CO2 route uses the same GPU dimer and dispersion result records as water.
-  // Batch only when 3B and 4B will both return zero without entering native MBX.
-  // Active CO2 trimers require individual host ledger entries and remain on the ordinary path.
+  // Batch only when 4B returns zero without entering native MBX and 3B is either omitted or
+  // summed by the device-resident CO2 trimer ledger, which returns through the same record.
+  const bool deviceCO2Trimers = slot.useGPUCO2Trimers && raspa_co2_clusters::gpuCO2TrimerStateAvailable();
   const bool packShortRange =
       slot.gpuPackedTermResults && !withGradients && slot.gpuPairCache &&
       (slot.dispersionMode == 3 || slot.dispersionMode == 5) && slot.gpuReciprocalDispersion &&
       ((slot.pairModel == raspa_pair_pip::Model::Water && slot.gpuWaterTrimers) ||
        ((slot.pairModel == raspa_pair_pip::Model::CO2CM590 || slot.pairModel == raspa_pair_pip::Model::CO2) &&
-        slot.usePairCache && slot.omitCO2Trimer && !slot.useWaterTrimers && useLocalMonomer &&
+        slot.usePairCache && (slot.omitCO2Trimer || deviceCO2Trimers) && !slot.useWaterTrimers && useLocalMonomer &&
         raspa_mbx::MonomerLedger::fourBodyDisabled(mbx)));
   // An omitted policy retains the original packed scheduler. A scalar CO2 trimer ledger must
   // finish before entering the deferred-result callback. In this case only dispersion overlaps
@@ -1168,6 +1212,18 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       unsigned next = 0;
       double elapsed = 0;
     } steps{runComponent, engine, totalSteps, firstStep};
+    struct GraphScope
+    {
+      int previous = 0;
+      bool enabled;
+      explicit GraphScope(bool on) : enabled(on)
+      {
+        if (!enabled) return;
+        if (!raspa_water_evaluation_graph) throw std::runtime_error("Missing water evaluation graph companion");
+        previous = raspa_water_evaluation_graph(1);
+      }
+      ~GraphScope() { if (enabled) raspa_water_evaluation_graph(previous); }
+    } graphScope(slot.evaluationGraph && packShortRange);
     ++engine.statistics.packedTermCalls;
     raspa_run_packed_terms(
         [](void* raw)
@@ -1283,6 +1339,15 @@ std::array<double, 10> evaluateBareHost(const std::string& settings, const MBXEn
 }  // namespace
 
 bool MBXEngine::available() noexcept { return true; }
+
+bool MBXEngine::supportsConditionalWaterGraph() noexcept
+{
+#if defined(BUILD_MBX_GPU_PME)
+  return waterPathCapabilities && (waterPathCapabilities() & WaterConditionalGraph) != 0;
+#else
+  return false;
+#endif
+}
 
 bool MBXEngine::supportsReciprocalDispersion() noexcept
 {
@@ -1765,6 +1830,18 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     slot.localWaterEligible = localWater && facts.builtInDatabase && raspa_water_clusters::supported(slot.system);
     slot.waterTrimerIncidentList = options.waterTrimerIncidentList;
     slot.gpuWaterTrimerParallelPIP = options.gpuWaterTrimerParallelPIP;
+    slot.residentWater = options.gpuResidentWaterState;
+    slot.evaluationGraph = options.gpuWaterEvaluationGraph;
+    slot.retainedXYZ.clear();
+    slot.candidateXYZ.clear();
+    if (options.gpuWaterTrialRollback && model.water && host.charges.empty())
+    {
+      // Use original RASPA Cartesian bytes for identity on both sides. SetPBC
+      // can otherwise shift or re-image an untouched atom by an ulp.
+      slot.candidateXYZ = configuration.xyz;
+      if (options.acceptedWaterXYZ)
+        slot.retainedXYZ.assign(options.acceptedWaterXYZ, options.acceptedWaterXYZ + configuration.xyz.size());
+    }
     slot.gpuPackedTermResults = options.gpuPackedTermResults;
     slot.overlapPolicySpecified = options.overlapPolicySpecified;
     slot.overlapNonElectrostatics = options.gpuOverlapNonElectrostatics;
@@ -1852,6 +1929,7 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
         capabilities.water && !capabilities.frameworkWater &&
         (options.flexibleWater ? options.gpuFlexibleWaterElectrostatics : options.gpuPME);
     const WaterSolveScope waterScope(options, configuration, this, bulkWaterSolver);
+    const WarmStartScope warmScope(options, configuration, this, molecularPCG);
 #endif
     const bool requireWaterSolve =
         (options.gpuFlexibleWaterElectrostatics || options.gpuWaterESP) && !options.withoutInduction;

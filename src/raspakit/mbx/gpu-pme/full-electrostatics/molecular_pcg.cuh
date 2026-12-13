@@ -336,6 +336,11 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
     const long long limit=static_cast<long long>(maxiter)+1; // The native solver permits steps numbered 0 through maxiter.
     *iterations=0;
     bool replacing=false;
+    auto queueTrueResidual=[&] {
+        matvec(w.mu.p);
+        buildResidual();
+        dot(w.residual.p,w.residual.p,&s->pap);
+    };
     while(true) {
         products();
         // On replacement the independently reduced physical residual has already failed
@@ -346,9 +351,17 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
         const long long remaining=limit-*iterations;
         long long scheduled=0;
         Progress state{};
+        double verifiedNorm2=0.0;
         if(loop) {
             loop->prepare(key,w.reciprocal,queue,s,remaining);
-            state=loop->run(s);
+            loop->launch();
+            // The loop guard preserves the first converged iterate, including
+            // a warm start already below tolerance. No host poll is needed
+            // before verifying it. A failed recurrence still fails below.
+            queueTrueResidual();
+            const Scalars result=loop->readVerified(s);
+            state=result.progress;
+            verifiedNorm2=result.pap;
             for(int j=0;j<state.iterations;++j) w.inductionStreams.countGraphReplay(split);
             w.iterationGraph.poll();
         } else while(scheduled<remaining) {
@@ -376,11 +389,12 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
 
         // Recurrence convergence is only a candidate. Independently compute b-Ax using
         // the full periodic operator at the current iterate and the original RHS.
-        matvec(w.mu.p);
-        buildResidual();
-        dot(w.residual.p,w.residual.p,&s->pap);
-        full_electrostatics::checkCuda(cudaMemcpy(residual,&s->pap,sizeof(double),cudaMemcpyDeviceToHost),
-                                       "verify molecular PCG true residual");
+        if(loop) *residual=verifiedNorm2;
+        else {
+            queueTrueResidual();
+            full_electrostatics::checkCuda(cudaMemcpy(residual,&s->pap,sizeof(double),cudaMemcpyDeviceToHost),
+                                           "verify molecular PCG true residual");
+        }
         if(!std::isfinite(*residual) || *residual<tolerance || *iterations>=limit ||
            (replacing && state.iterations==0)) break;
         // The residual gap crossed the stopping boundary. Keep x, reset r to the

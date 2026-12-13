@@ -204,7 +204,7 @@ struct MBXPlan
     }
   }
 
-  void resolve(auto& input, System& system, bool tmmc, CIFReader::UseChargesFrom charges)
+  void resolve(auto& input, System& system, bool tmmc, CIFReader::UseChargesFrom charges, bool binaryRestart)
   {
     // TMMC collects transition probabilities even for rejected trials. Check
     // the proposal force field also when individual options bypass Auto.
@@ -293,11 +293,32 @@ struct MBXPlan
       for (auto key : keys) set(input, key, true);
     };
     set(input,"MBXGPUInductionMolecularPCG",pcg);
+    const bool rigidBulkWater = cap.water && !framework && !flexible && !variableBulkWater && pcg;
+    // Continuations inherit the pressure estimator and PCG schedule from the archive.
+    // In particular, never inject the earlier two-iteration poll into a saved device loop.
+    const bool restoreWaterSchedule = binaryRestart && rigidBulkWater;
     if (!frameworkWater && (pcg || cap.cm590))
     {
       enable({"MBXGPUInductionStreamOverlap", "MBXGPUInductionGraph"});
-      if (pcg && !flexible && !flag(input,"MBXGPUInductionBatchedChecks") &&
-          !flag(input,"MBXGPUInductionDeviceConvergence"))
+      if (rigidBulkWater && !binaryRestart && !strict && !esp && !system.hasExternalField &&
+          system.mbxCBMCBlockLength.value_or(0) == 0 && !flag(input,"MBXBlockGuestEwald") &&
+          !flag(input,"MBXGPUFP32DefectCorrection") && !flag(input,"MBXGPUHylleraasEnergy"))
+      {
+        if (cache && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system)) enable({"MBXGPUInductionWarmStart"});
+        if (system.mc_moves_probabilities.getProbability(Move::Types::AnisotropicVolumeChange) == 0.0)
+          enable({"MBXGPURigidWaterPressureVirial"});
+        if (flag(input,"MBXGPUInductionGraph") && flag(input,"MBXGPUInductionConditionalGraph",true) &&
+            flag(input,"MBXGPUInductionDeviceConvergence",true) && !flag(input,"MBXGPUInductionBatchedChecks") &&
+            (!input.contains("MBXGPUInductionPollInterval") || input.at("MBXGPUInductionPollInterval") == 0) &&
+            !environment("MBX_PROFILE_INDUCTION_STREAMS") && MBXEngine::supportsConditionalWaterGraph())
+        {
+          enable({"MBXGPUInductionConditionalGraph", "MBXGPUInductionDeviceConvergence"});
+          set(input,"MBXGPUInductionPollInterval",0);
+          set(input,"MBXGPUInductionBatchedChecks",false);
+        }
+      }
+      if (pcg && !flexible && !flag(input,"MBXGPUInductionBatchedChecks") && !restoreWaterSchedule &&
+          !flag(input,"MBXGPUInductionDeviceConvergence") && !flag(input,"MBXGPUInductionConditionalGraph"))
         set(input,"MBXGPUInductionPollInterval",2);
       if ((framework || cap.bulkCO2) && flag(input,"MBXGPUInductionGraph")) enable({"MBXGPUInductionGraphReuse"});
     }
@@ -314,13 +335,13 @@ struct MBXPlan
       if (flexible)
       {
         if (esp) enable({"MBXGPUFlexibleWaterPressureVirial"});
-        if (cache) enable({"MBXGPUInductionWarmStart"});
+        if (cache && (strict || binaryRestart || allowWarmStart(system))) enable({"MBXGPUInductionWarmStart"});
         if (!polling && !flag(input,"MBXGPUInductionBatchedChecks"))
           enable({"MBXGPUInductionDeviceConvergence"});
       }
-      if (!polling && !flag(input,"MBXGPUInductionDeviceConvergence"))
+      if (!restoreWaterSchedule && !polling && !flag(input,"MBXGPUInductionDeviceConvergence") &&
+          !flag(input,"MBXGPUInductionConditionalGraph"))
         enable({"MBXGPUInductionBatchedChecks"});
-      // Only the flexible pressure estimator and the warm start above need internal motion.
       // Fixed-population rigid water uses the same GPU field and PCG kernels.
       if (!variableBulkWater && !flag(input, "MBXBlockGuestEwald"))
       {
@@ -349,6 +370,11 @@ struct MBXPlan
     {
       enable({"MBXLocalCO2Clusters"});
       if (cap.co2 && flag(input,"MBXLocalCO2Clusters")) enable({"MBXGPUCO2Trimers"});
+      // co2cm590 has no 3B polynomial. Standard CO2 returns 3B through the device trimer ledger.
+      if (flag(input,"MBXGPUFusedDimerRows") && flag(input,"MBXGPULocalRealSpaceDispersion") &&
+          flag(input,"MBXGPUReciprocalDispersion") && flag(input,"MBXLocalMonomerEnergy") &&
+          (cap.cm590 || flag(input,"MBXGPUCO2Trimers")))
+        enable({"MBXGPUPackedTermResults"});
       return;
     }
     if (!flexible && flag(input,"MBXGPUAcceptedDimerCache")) enable({"MBXDimerModelCutoff"});
@@ -367,6 +393,19 @@ struct MBXPlan
       enable({"MBXGPUWaterDimerWarps"});
       if (flag(input,"MBXGPUPackedTermResults") && flag(input,"MBXGPUWaterTrimers")) enable({"MBXGPUWaterConcurrentPIP"});
     }
+  }
+
+  // At loose residual thresholds the accepted-state guess can affect the
+  // converged energy. Only opt in automatically for a known tight solve.
+  static bool allowWarmStart(const System& system)
+  {
+    constexpr double maxResidualSquared = 1.0e-22;
+    const auto settings = nlohmann::json::parse(system.mbxSettings);
+    const auto& mbx = settings.at("MBX");
+    const auto tolerance = mbx.find("dipole_tolerance");
+    if (tolerance == mbx.end() || !tolerance->is_number()) return false;
+    const double limit = tolerance->get<double>();
+    return limit > 0.0 && limit <= maxResidualSquared;
   }
 };
 }

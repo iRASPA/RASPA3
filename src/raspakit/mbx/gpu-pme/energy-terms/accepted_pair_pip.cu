@@ -578,7 +578,10 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     const unsigned paths=water==1 ? mbx_water_current_modes() : 0u;
     // The short-range stream remains the trimer/dispersion stream. Wait at the
     // collector, including before reading any dimer membership data on the host.
-    const bool useSide = (paths & WaterConcurrentPIP) != 0;
+    // The evaluation graph already has a parallel dimer branch. Stage inputs
+    // on its parent stream so they are visible before any graph node executes.
+    auto* nodes=water==1 ? raspa_term_returns::reserveGraphNodes(raspa_term_returns::Pair,baseStream) : nullptr;
+    const bool useSide = !nodes && (paths & WaterConcurrentPIP) != 0;
     cudaStream_t stream = baseStream;
     if (useSide) { w.prepareSide(baseStream); stream = w.side; }
     struct SideGuard {
@@ -631,11 +634,19 @@ extern "C" int raspa_pair_pip_evaluate_v2(void* opaque, int water, int slot, int
     }
     const int width=paths & WaterDimerWarps ? 4 : 32;
     if(width==4) ++w.spread;
-    pp::patchIncidentPairs<<<(n+width-1)/width,width,0,stream>>>(n,removed,added,water,cutoff*cutoff,
-      w.slot[base].xyz.p,w.moved.p,w.box.p,w.inv.p,target.xyz.p,patch,w.keys.p,finished,
-      members ? w.members.p : nullptr);
-    pp::commitDimerRows<<<n,128,0,stream>>>(n,prev,removed,added,w.slot[base].energy.p,patch,w.keys.p,
-      target.energy.p,w.row.p,w.result.p,finished);
+    if(nodes) {
+      nodes[0].set((n+width-1)/width,width,0,pp::patchIncidentPairs,n,removed,added,water,cutoff*cutoff,
+                   w.slot[base].xyz.p,w.moved.p,w.box.p,w.inv.p,target.xyz.p,patch,w.keys.p,finished,
+                   members ? w.members.p : nullptr);
+      nodes[1].set(n,128,0,pp::commitDimerRows,n,prev,removed,added,w.slot[base].energy.p,patch,w.keys.p,
+                   target.energy.p,w.row.p,w.result.p,finished);
+    } else {
+      pp::patchIncidentPairs<<<(n+width-1)/width,width,0,stream>>>(n,removed,added,water,cutoff*cutoff,
+        w.slot[base].xyz.p,w.moved.p,w.box.p,w.inv.p,target.xyz.p,patch,w.keys.p,finished,
+        members ? w.members.p : nullptr);
+      pp::commitDimerRows<<<n,128,0,stream>>>(n,prev,removed,added,w.slot[base].energy.p,patch,w.keys.p,
+        target.energy.p,w.row.p,w.result.p,finished);
+    }
     pp::checkCuda(cudaGetLastError(),"launch changed dimer rows");
     if(useSide) {
         pp::checkCuda(cudaEventRecord(w.done,stream),"record pending dimer result");

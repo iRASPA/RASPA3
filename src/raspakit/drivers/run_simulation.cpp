@@ -101,6 +101,9 @@ void runSimulation(InputReader& inputReader)
             v != options.mc.requested.end() && v->second != system.mbxGPUFlexibleWaterPressureVirial)
           throw std::runtime_error(
               "Switch pressure estimators using a coordinate restart to keep pressure averages consistent.");
+        if (const auto v = options.mc.requested.find("MBXGPURigidWaterPressureVirial");
+            v != options.mc.requested.end() && v->second != system.mbxGPURigidWaterPressureVirial)
+          throw std::runtime_error("Switch rigid pressure estimators using a coordinate restart.");
         if (const auto selected = options.mc.requested.find("MBXGPUFlexibleWaterElectrostatics");
             selected != options.mc.requested.end() && selected->second != system.mbxGPUFlexibleWaterElectrostatics)
           throw std::runtime_error("Changing MBXGPUFlexibleWaterElectrostatics requires a coordinate restart.");
@@ -171,11 +174,13 @@ void runSimulation(InputReader& inputReader)
               "To change the dipole solver, start from the coordinate restart.");
         // Retained energies, pending block endpoints and accumulated statistics all use the archived solver.
         // Continue on the archived device when the solver or cluster options were active and the input omits it.
+        const bool rigidGPUPressure = !system.mbxFlexibleWater && system.mbxGPUFlexibleWaterPressureVirial;
         if (requestedPME != options.mc.requested.end())
           system.mbxUseGPUPME = requestedPME->second;
-        else if (!(system.mbxGPUFlexibleWaterElectrostatics || storedPCG || stored.mixedMolecularPCG ||
+        else if (!(system.mbxGPUFlexibleWaterElectrostatics || system.mbxGPURigidWaterPressureVirial ||
+                   storedPCG || stored.mixedMolecularPCG ||
                    stored.generatedPIPs || stored.generatedPIPGradients || storedWaterCache || storedCO2Cache ||
-                   storedBufferedCBMC || savedPairOptions.gpuAcceptedDimerCache ||
+                   storedBufferedCBMC || savedPairOptions.gpuAcceptedDimerCache || rigidGPUPressure ||
                    savedPairOptions.gpuWaterTwoBody || savedPairOptions.gpuWaterTwoBodyRebuilds ||
                    options.mc.gpuWaterPairTensorReuse ||
                    savedPairOptions.gpuInductionStreamOverlap || savedPairOptions.gpuCO2ESP ||
@@ -190,6 +195,8 @@ void runSimulation(InputReader& inputReader)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
         if (savedPairOptions.gpuBulkCO2Electrostatics && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses bulk CO2 CUDA electrostatics and requires MBXUseGPUPME.");
+        if (rigidGPUPressure && !system.mbxUseGPUPME)
+          throw std::runtime_error("The binary restart uses the rigid-water GPU pressure and requires MBXUseGPUPME.");
         system.mbxBlockGuestEwald = options.blockGuestEwald;
         if (options.blockClassical) system.mbxBlockClassicalReference = options.blockClassical;
         system.mbxMCAcceleration = options.mc;
@@ -222,6 +229,20 @@ void runSimulation(InputReader& inputReader)
           throw std::runtime_error("Rigid GPU water dimers require MBXUseGPUPME on restart.");
         system.mbxMCAcceleration.gpuCO2ESP = savedPairOptions.gpuCO2ESP;
         system.mbxMCAcceleration.gpuWaterESP = savedPairOptions.gpuWaterESP;
+        if (!options.mc.requested.contains("MBXGPUResidentWaterState"))
+          system.mbxMCAcceleration.gpuResidentWaterState = savedPairOptions.gpuResidentWaterState;
+        if (!options.mc.requested.contains("MBXGPUWaterEvaluationGraph"))
+          system.mbxMCAcceleration.gpuWaterEvaluationGraph = savedPairOptions.gpuWaterEvaluationGraph;
+        if (!options.mc.requested.contains("MBXGPUWaterTrialRollback"))
+          system.mbxMCAcceleration.gpuWaterTrialRollback = savedPairOptions.gpuWaterTrialRollback;
+        if (!options.mc.requested.contains("MBXGPUInductionWarmStart"))
+          system.mbxMCAcceleration.gpuInductionWarmStart = savedPairOptions.gpuInductionWarmStart;
+        if (!options.mc.requested.contains("MBXGPUInductionDeviceConvergence"))
+          system.mbxMCAcceleration.gpuInductionDeviceConvergence = savedPairOptions.gpuInductionDeviceConvergence;
+        if (!options.mc.requested.contains("MBXGPUWaterDimerWarps"))
+          system.mbxMCAcceleration.gpuWaterDimerWarps = savedPairOptions.gpuWaterDimerWarps;
+        if (!options.mc.requested.contains("MBXGPUWaterConcurrentPIP"))
+          system.mbxMCAcceleration.gpuWaterConcurrentPIP = savedPairOptions.gpuWaterConcurrentPIP;
         if (!options.mc.requested.contains("MBXGPUInductionConditionalGraph"))
           system.mbxMCAcceleration.gpuInductionConditionalGraph = savedPairOptions.gpuInductionConditionalGraph;
         if (!options.mc.requested.contains("MBXGPUWaterPermanentFieldOverlap"))
@@ -454,7 +475,9 @@ void runSimulation(InputReader& inputReader)
             fullSolver && bulkWaterRestart && system.mbxFlexibleWater && !system.framework &&
             system.components.size() == 1 && !system.components.front().swappable,
             fullSolver && (bulkWaterRestart || frameworkWaterExtensions || frameworkCO2Restart ||
-                           (bulkCO2Restart && accel.gpuBulkCO2Electrostatics)));
+                           (bulkCO2Restart && accel.gpuBulkCO2Electrostatics)),
+            fullSolver && bulkWaterRestart && rigidBulkWater && !system.hasExternalField &&
+                !system.components.front().swappable);
         if (accel.gpuBulkCO2Electrostatics &&
             (!system.usesMBX() || !bulkCO2Restart || !system.mbxUseGPUPME || !system.mbxMutualInduction ||
              accel.mixedMolecularPCG))
@@ -483,10 +506,18 @@ void runSimulation(InputReader& inputReader)
              !accel.gpuInductionMolecularPCG || accel.gpuInductionPollInterval))
           throw std::invalid_argument(
               "MBXGPUInductionDeviceConvergence requires a compatible water or CO2 molecular-PCG GPU restart");
-        if ((accel.gpuInductionWarmStart || waterPCGSchedules) &&
-            (!bulkWaterRestart || (accel.gpuInductionWarmStart && !system.mbxFlexibleWater) ||
-             !system.mbxMutualInduction || !system.mbxUseGPUPME || !accel.gpuInductionMolecularPCG))
+        if (waterPCGSchedules &&
+            (!bulkWaterRestart || !system.mbxMutualInduction || !system.mbxUseGPUPME || !accel.gpuInductionMolecularPCG))
           throw std::invalid_argument("Water PCG optimizations require a compatible bulk-water GPU restart");
+        const bool frameworkWaterRestart =
+            system.framework && system.framework->rigid && system.components.size() == 1 &&
+            system.components.front().rigid && system.components.front().name == "h2o";
+        if (accel.gpuInductionWarmStart &&
+            (!(bulkWaterRestart || frameworkWaterRestart || dedicatedCO2Restart) || !system.mbxMutualInduction ||
+             !system.mbxUseGPUPME || !accel.gpuInductionMolecularPCG))
+          throw std::invalid_argument(
+              "MBXGPUInductionWarmStart requires a water, water-in-framework or dedicated CUDA CO2 molecular-PCG GPU "
+              "restart");
         if (accel.gpuWaterIncrementalField && !accel.gpuWaterPermanentPairReuse)
           throw std::invalid_argument("MBXGPUWaterIncrementalField requires MBXGPUWaterPermanentPairReuse");
         if (accel.gpuWaterPMEFirst && !accel.gpuInductionStreamOverlap)

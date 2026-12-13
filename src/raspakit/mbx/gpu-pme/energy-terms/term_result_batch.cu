@@ -17,7 +17,98 @@ __global__ void collect(Sources sources, Record* record) {
             record->values[field][word]=sources.values[field][word];
     } else if(i<18 && sources.counts) record->counts[i-16]=sources.counts[i-16];
 }
+// One graph for a complete local water trial. Its four branches have disjoint
+// buffers. A single collector depends on all four before the pinned D2H copy.
+// The overlap scheduler can submit electrostatics (including its own PCG
+// graphs) while this graph runs. No host callback executes inside a graph.
+thread_local bool graphEnabled=false;
+struct EvaluationGraph {
+    static constexpr int begin[5]={0,2,5,7,10};
+    PendingKernel pending[11];
+    cudaGraph_t graph{};
+    cudaGraphExec_t exec{};
+    cudaGraphNode_t nodes[11]{};
+    void* functions[11]{};
+    unsigned long long builds{}, launches{}, replays{}, partial{}, rejected{};
+    void clear() {
+        if(exec) cudaGraphExecDestroy(exec);
+        if(graph) cudaGraphDestroy(graph);
+        graph=nullptr;
+        exec=nullptr;
+    }
+    ~EvaluationGraph() { clear(); }
+    cudaError_t prepare(Record* host, Record* gpu) {
+        for(int i=0;i<11 && exec;++i)
+            if(functions[i]!=pending[i].params.func) clear();
+        if(exec) {
+            // Refresh every argument, even after a buffer moved, a trial was
+            // rejected, or a volume change replaced the dispersion kernel.
+            for(int i=0;i<11;++i) {
+                const auto rc=cudaGraphExecKernelNodeSetParams(exec,nodes[i],&pending[i].params);
+                if(rc!=cudaSuccess) return rc;
+            }
+            return cudaSuccess;
+        }
+        cudaError_t rc=cudaGraphCreate(&graph,0);
+        if(rc!=cudaSuccess) return rc;
+        cudaGraphNode_t ends[4]{};
+        for(int k=0;k<4;++k) {
+            for(int i=begin[k];i<begin[k+1];++i) {
+                auto prev=i==begin[k] ? nullptr : &nodes[i-1];
+                rc=cudaGraphAddKernelNode(&nodes[i],graph,prev,prev?1:0,&pending[i].params);
+                if(rc!=cudaSuccess) return rc;
+                functions[i]=pending[i].params.func;
+            }
+            ends[k]=nodes[begin[k+1]-1];
+        }
+        functions[10]=pending[10].params.func;
+        rc=cudaGraphAddKernelNode(&nodes[10],graph,ends,4,&pending[10].params);
+        if(rc!=cudaSuccess) return rc;
+        cudaGraphNode_t copy{};
+        cudaMemcpy3DParms io{};
+        io.srcPtr=make_cudaPitchedPtr(gpu,sizeof(Record),sizeof(Record),1);
+        io.dstPtr=make_cudaPitchedPtr(host,sizeof(Record),sizeof(Record),1);
+        io.extent=make_cudaExtent(sizeof(Record),1,1);
+        io.kind=cudaMemcpyDeviceToHost;
+        rc=cudaGraphAddMemcpyNode(&copy,graph,&nodes[10],1,&io);
+        if(rc!=cudaSuccess) return rc;
+        rc=cudaGraphInstantiate(&exec,graph,nullptr,nullptr,0);
+        if(rc==cudaSuccess) ++builds;
+        return rc;
+    }
+    cudaError_t dispatch(unsigned mask, Sources sources, Record* host, Record* gpu, cudaStream_t stream) {
+        if(mask==15) {
+            pending[10].set(1,32,0,collect,sources,gpu);
+            const auto prev=builds;
+            auto rc=prepare(host,gpu);
+            if(rc==cudaSuccess) {
+                rc=cudaGraphLaunch(exec,stream);
+                if(rc==cudaSuccess) {
+                    ++launches;
+                    if(builds==prev) ++replays;
+                }
+                // A failed launch is never retried on a modified ledger.
+                return rc;
+            }
+            clear();
+            ++rejected;
+            return rc;
+        }
+        // A memo hit or a rebuild can skip parts of the graph. Launch only
+        // the submitted kernels in ordinary stream order without stale nodes.
+        ++partial;
+        for(int k=0;k<4;++k) if(mask&(1u<<k))
+            for(int i=begin[k];i<begin[k+1];++i) {
+                const auto& p=pending[i].params;
+                const auto rc=cudaLaunchKernel(p.func,p.gridDim,p.blockDim,p.kernelParams,p.sharedMemBytes,stream);
+                if(rc!=cudaSuccess) return rc;
+            }
+        return cudaSuccess;
+    }
+};
 struct Frame {
+    unsigned queued{};
+    bool submitted{};
     cudaEvent_t pairDone{};
     Sources sources{}; double* out[4]{}; int* countOut{};
     Callback next{}; void* ctx{}; unsigned mask{}, transfers{};
@@ -25,6 +116,7 @@ struct Frame {
 };
 thread_local Frame* active{};
 struct Buffers {
+    EvaluationGraph evaluation;
     int device=-1; Record* gpu{}; Record* pinned{};
     cudaStream_t shortStream{};
     unsigned long long masks[16]{}, evaluations{}, one{}, mixed{}, empty{}, over{};
@@ -38,6 +130,9 @@ struct Buffers {
         return cudaSuccess;
     }
     ~Buffers() {
+        if(evaluation.launches || evaluation.partial || evaluation.rejected)
+            std::fprintf(stderr,"MBX_WATER_EVALUATION_GRAPH builds=%llu launches=%llu replays=%llu partial=%llu errors=%llu\n",
+                         evaluation.builds,evaluation.launches,evaluation.replays,evaluation.partial,evaluation.rejected);
         if(evaluations) {
             std::fprintf(stderr,"MBX_PACKED_EVALUATIONS n=%llu single=%llu single_all_four=%llu empty=%llu multiple=%llu\n",evaluations,one,mixed,empty,over);
             for(unsigned i=1;i<16;++i) if(masks[i]) std::fprintf(stderr,"MBX_PACKED_D2H mask=%u count=%llu bytes=%zu\n",i,masks[i],sizeof(Record));
@@ -45,6 +140,7 @@ struct Buffers {
         // Keep shortStream handle valid across thread-local teardown order so
         // peer translation-unit destructors synchronizing lastStream stay safe.
         if(shortStream && cudaStreamSynchronize(shortStream)!=cudaSuccess) cudaGetLastError();
+        evaluation.clear();
         if(gpu)cudaFree(gpu);
         if(pinned)cudaFreeHost(pinned);
     }
@@ -58,19 +154,37 @@ bool deferPair(cudaEvent_t ready) {
     active->pairDone=ready;
     return true;
 }
-void flush(Frame& f) {
+PendingKernel* reserveGraphNodes(Kind k,cudaStream_t stream) {
+    if(!graphEnabled || !active || !stream || stream!=buffers.shortStream ||
+       active->submitted || ((active->queued|active->mask)&(1u<<k))) return nullptr;
+    active->queued|=1u<<k;
+    return buffers.evaluation.pending+EvaluationGraph::begin[k];
+}
+void submit(Frame& f) {
+    if(f.submitted) return;
     if(!f.mask || f.failure!=cudaSuccess)return;
     auto& b=buffers;
-    if((f.failure=b.prepare())!=cudaSuccess)return;
     cudaStream_t s=b.shortStream;
     if(f.pairDone) {
         if((f.failure=cudaStreamWaitEvent(s,f.pairDone,0))!=cudaSuccess)return;
         f.pairDone=nullptr;
     }
+    if(f.queued) {
+        f.failure=b.evaluation.dispatch(f.queued,f.sources,b.pinned,b.gpu,s);
+        if(f.failure!=cudaSuccess) return;
+        if(f.queued==15) { f.submitted=true; return; }
+    }
     collect<<<1,32,0,s>>>(f.sources,b.gpu);
     if((f.failure=cudaGetLastError())!=cudaSuccess)return;
     if((f.failure=cudaMemcpyAsync(b.pinned,b.gpu,sizeof(Record),cudaMemcpyDeviceToHost,s))!=cudaSuccess)return;
-    if((f.failure=cudaStreamSynchronize(s))!=cudaSuccess)return;
+    f.submitted=true;
+}
+void flush(Frame& f) {
+    if(!f.mask || f.failure!=cudaSuccess)return;
+    auto& b=buffers;
+    submit(f);
+    if(f.failure!=cudaSuccess)return;
+    if((f.failure=cudaStreamSynchronize(b.shortStream))!=cudaSuccess)return;
     for(unsigned i=0;i<4;++i) if(f.out[i])
         std::memcpy(f.out[i],b.pinned->values[i],f.sources.length[i]*sizeof(double));
     if(f.countOut)std::memcpy(f.countOut,b.pinned->counts,2*sizeof(int));
@@ -78,7 +192,7 @@ void flush(Frame& f) {
     ++f.transfers;
     if(f.mask==15 && f.transfers==1) ++b.mixed;
     f.sources={};for(auto& out:f.out)out=nullptr;
-    f.mask=0;f.countOut=nullptr;
+    f.mask=0;f.countOut=nullptr;f.submitted=false;f.queued=0;
 }
 cudaError_t read(Kind k,double* host,const double* device,int n,int* countHost,const int* countDevice) {
     if(!active) {
@@ -92,10 +206,17 @@ cudaError_t read(Kind k,double* host,const double* device,int n,int* countHost,c
     if(f.failure!=cudaSuccess)return f.failure;
     f.mask|=mask;f.sources.values[k]=device;f.sources.length[k]=n;f.out[k]=host;
     if(countHost){f.sources.counts=countDevice;f.countOut=countHost;}
+    if(f.queued && f.mask==15) submit(f);
+    if(f.failure!=cudaSuccess)return f.failure;
     if(f.next)f.next(f.ctx);
     flush(f);
     return f.failure;
 }
+}
+extern "C" int raspa_water_evaluation_graph(int enable) {
+    const bool previous=raspa_term_returns::graphEnabled;
+    raspa_term_returns::graphEnabled=enable!=0;
+    return previous?1:0;
 }
 extern "C" void raspa_run_packed_terms(void(*next)(void*),void* ctx) {
     using namespace raspa_term_returns;

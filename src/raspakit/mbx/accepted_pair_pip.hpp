@@ -69,7 +69,7 @@ struct Term
 };
 struct State
 {
-  std::vector<double> xyz;
+  std::vector<double> xyz, identity;
   std::vector<Term> terms;
   double total{};
   // Long-double update limits cancellation when propagating individual trial totals.
@@ -154,6 +154,7 @@ class Cache
   Model model_{Model::Native};
   bool gpu_{};
   unsigned mode_{}, epochTrials_{};
+  std::size_t retainedFront_{}, restoredSlot_{};
   bool verifyLists_{flag("MBX_VERIFY_GPU_DIMER_LIST")}, verifyEnergies_{flag("MBX_VERIFY_GPU_DIMER_UPDATES")};
   std::unique_ptr<void, DeviceDelete> device_;
   static int reindex(int k, int removed, int added)
@@ -174,6 +175,8 @@ class Cache
   Cache& operator=(Cache&&) noexcept = default;
   ~Cache()
   {
+    if ((retainedFront_ || restoredSlot_) && flag("MBX_DIMER_ROUTE_COUNTS"))
+      std::fprintf(stderr, "MBX_GPU_RETAINED_PAIRS front=%zu restored=%zu\n", retainedFront_, restoredSlot_);
     if ((rebuilds || fallbacks) && flag("MBX_DIMER_ROUTE_COUNTS"))
       std::fprintf(stderr,
                    "PIP25 linear_updates=%zu device_list_updates=%zu incremental_updates=%zu rebases=%zu "
@@ -183,7 +186,8 @@ class Cache
   }
   double evaluate(bblock::System& system, Model model, bool gpu, bool modelCutoff = false, bool linear = false,
                   bool deviceList = false, bool incremental = false, bool skipHostRecords = false,
-                  bool compactDeviceList = false, bool fusedRows = false)
+                  bool compactDeviceList = false, bool fusedRows = false,
+                  const std::vector<double>& retained = {}, const std::vector<double>& candidate = {})
   {
     if (model == Model::Native) throw std::invalid_argument("No specialized accepted-dimer polynomial for this model");
     const bool water = model == Model::Water;
@@ -212,6 +216,7 @@ class Cache
       epochTrials_ = 0;
     }
     State trial;
+    trial.identity = candidate;
     trial.xyz = system.GetRealXyz();
     const auto n = trial.xyz.size() / 9;
     if (!n) return 0;
@@ -219,6 +224,19 @@ class Cache
     systools::FixMonomerCoordinates(trial.xyz, cell, inverse, std::vector<std::size_t>(n, 3),
                                     raspa_co2_clusters::firstAtoms(n));
     system.SetPBC(cell);
+    // Commit lazily, even across memo hits. The current accepted state is the authority,
+    // never the last proposed state. Retaining one slot also releases speculative GPU rows.
+    if (gpu && !retained.empty())
+    {
+      const auto selected = std::find_if(states_.begin(), states_.end(),
+                                         [&](const auto& s) { return s.identity == retained; });
+      if (selected != states_.end())
+      {
+        ++(selected == states_.begin() ? retainedFront_ : restoredSlot_);
+        std::iter_swap(states_.begin(), selected);
+        states_.resize(1);
+      }
+    }
     auto parent = states_.end();
     int removed = -1, added = -1;
     for (auto it = states_.begin(); it != states_.end(); ++it)
