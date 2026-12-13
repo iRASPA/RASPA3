@@ -2094,6 +2094,20 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
   auto& sink = energyTermsLogSink;
   const auto trace = [&](std::size_t previousSamples, std::size_t previousSolves)
   {
+    // Trace the actual molecular trial, including pinned evaluations, without altering its energy path.
+    if (mbxFlexibleWater && !mbxMCAcceleration.probing && terms && replacedMolecule && trial.size() == 3)
+    {
+      const char* enabled = std::getenv("RASPA_MBX_TRACE_FLEX_TRIALS");
+      if (enabled && std::string_view(enabled) == "1")
+        std::println(std::cerr,
+                     "FLEX_TRIAL {} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} "
+                     "{:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}",
+                     *replacedMolecule, result.potentialEnergy() * Units::EnergyToKCalPerMol,
+                     (*terms)[MBXEngine::PermanentElectrostatics], (*terms)[MBXEngine::InducedElectrostatics],
+                     trial[0].position.x, trial[0].position.y, trial[0].position.z, trial[1].position.x,
+                     trial[1].position.y, trial[1].position.z, trial[2].position.x, trial[2].position.y,
+                     trial[2].position.z);
+    }
     if (!sink.numerical) return;
     const bool checked = diagnostics.espDeltaU.samples != previousSamples;
     const bool solved = diagnostics.experimentalPCGSolves != previousSolves;
@@ -2145,8 +2159,7 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
     }
     diagnostics.espReferenceSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   };
-  const bool traceFlexible = mbxFlexibleWater && std::getenv("RASPA_MBX_TRACE_FLEX_TRIALS");
-  if (window.owner == this && !traceFlexible && component == 0 && replacedMolecule && trial.size() == 3)
+  if (window.owner == this && component == 0 && replacedMolecule && trial.size() == 3)
   {
     if (mbx.performanceTracking) ++mbx.statistics.perfPinnedQueries;
     if (!window.retained)
@@ -2203,19 +2216,6 @@ RunningEnergy System::mbxTrialDifference(std::size_t component, std::optional<st
   result.mbxEnergy = mbxEnergy(component, replacedMolecule, trial, terms) - oldMBXEnergy;
   if (mbxMCAcceleration.espValidationEvery) checkTrial(previousSamples, oldMBXEnergy);
   trace(previousPairs, previousSolves);
-  if (mbxFlexibleWater && terms && replacedMolecule && trial.size() == 3)
-  {
-    const char* trace = std::getenv("RASPA_MBX_TRACE_FLEX_TRIALS");
-    if (trace && std::string_view(trace) == "1")
-      std::println(std::cerr,
-                   "FLEX_TRIAL {} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g} "
-                   "{:.17g} {:.17g} {:.17g} {:.17g} {:.17g} {:.17g}",
-                   *replacedMolecule, result.potentialEnergy() * Units::EnergyToKCalPerMol,
-                   (*terms)[MBXEngine::PermanentElectrostatics], (*terms)[MBXEngine::InducedElectrostatics],
-                   trial[0].position.x, trial[0].position.y, trial[0].position.z, trial[1].position.x,
-                   trial[1].position.y, trial[1].position.z, trial[2].position.x, trial[2].position.y,
-                   trial[2].position.z);
-  }
   return result;
 }
 
@@ -3278,8 +3278,11 @@ std::string System::writeMBXStatistics() const
     if (tr.contains("dispersion_full_rebuild_probe"))
     {
       const auto& dp = tr.at("dispersion_full_rebuild_probe");
-      std::print(stream, "  Dispersion full-rebuild probe (unweighted): status={} disp_err={:.3e} kcal/mol\n",
-                 dp.value("status", std::string{}), dp.value("max_dispersion_error_kcal_mol", 0.0));
+      std::print(stream, "  Dispersion full-rebuild probe (unweighted): status={}", dp.value("status", std::string{}));
+      if (dp.contains("max_dispersion_error_kcal_mol") && dp.at("max_dispersion_error_kcal_mol").is_number())
+        std::print(stream, " disp_err={:.3e} kcal/mol", dp.at("max_dispersion_error_kcal_mol").get<double>());
+      if (dp.contains("reason")) std::print(stream, " {}", dp.value("reason", std::string{}));
+      std::print(stream, "\n");
     }
   }
   std::print(stream, "\n{}", formatMBXW512Diagnostics("run-total lifetime", statistics, mbxPressureTotals));
@@ -5029,7 +5032,9 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
                            mc.gpuInductionConditionalGraph || mc.gpuInductionWarmStart ||
                            mc.gpuInductionDeviceConvergence || mc.gpuWaterDimerWarps || mc.gpuWaterConcurrentPIP;
   const bool rigidDispTune = mc.gpuRigidWaterDispersionRebuilds || mc.autoTunePressure;
-  const std::uint64_t archiveVersion = rigidDispTune ? 33 : waterTrials ? 32 : experimental ? 31 :
+  // The host check schedule cannot be inferred from poll=0 and device convergence off.
+  const std::uint64_t archiveVersion = mc.gpuInductionBatchedChecks ? 34 :
+      rigidDispTune ? 33 : waterTrials ? 32 : experimental ? 31 :
       mc.gpuBulkCO2Electrostatics ? 30 :
       (!mc.tuneSnapshot.empty() ? 29 : (solverOptions ? 28 : (extended ? 27 : (mc.gpuWaterESP ? 26 : 24))));
   archive << archiveVersion;
@@ -5277,6 +5282,7 @@ Archive<std::ofstream>& operator<<(Archive<std::ofstream>& archive, const System
             << mc.gpuWaterTrialRollback << mc.gpuInductionWarmStart << mc.gpuInductionDeviceConvergence
             << mc.gpuWaterDimerWarps << mc.gpuWaterConcurrentPIP;
   if (archiveVersion >= 33) archive << mc.gpuRigidWaterDispersionRebuilds << mc.autoTunePressure;
+  if (archiveVersion >= 34) archive << mc.gpuInductionBatchedChecks;
 
 #if DEBUG_ARCHIVE
   archive << static_cast<std::uint64_t>(0x6f6b6179);  // magic number 'okay' in hex
@@ -5769,6 +5775,8 @@ Archive<std::ifstream>& System::readArchive(Archive<std::ifstream>& archive, Sys
   mc.gpuRigidWaterDispersionRebuilds = false;
   mc.autoTunePressure = false;
   if (versionNumber >= 33) archive >> mc.gpuRigidWaterDispersionRebuilds >> mc.autoTunePressure;
+  mc.gpuInductionBatchedChecks = false;
+  if (versionNumber >= 34) archive >> mc.gpuInductionBatchedChecks;
   if (s.mbxMinimizationCluster && (!forMinimization || !s.usesMBX()))
     throw std::invalid_argument("An isolated MBX cluster checkpoint requires the minimization driver");
   if (versionNumber >= 3)

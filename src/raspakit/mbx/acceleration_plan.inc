@@ -359,7 +359,8 @@ struct MBXPlan
         // As for rigid water: only a fresh run with a known tight dipole tolerance opts in. Strict selects
         // the dedicated device route, not a tolerance-dependent initial iterate. A continuation inherits the
         // archived choice instead of a new automatic request (see the binary restart in runSimulation).
-        if (cache && !binaryRestart && allowWarmStart(system)) enable({"MBXGPUInductionWarmStart"});
+        if (cache && !binaryRestart && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system))
+          enable({"MBXGPUInductionWarmStart"});
         if (!polling && !flag(input,"MBXGPUInductionBatchedChecks"))
           enable({"MBXGPUInductionDeviceConvergence"});
       }

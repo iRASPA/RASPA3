@@ -80,10 +80,10 @@ void writeRigidWaterFixture(TemporaryDirectory& dir, double dipoleTolerance = 1.
       {"CriticalPressure", 22064000.0},
       {"AcentricFactor", 0.344},
       {"Type", "rigid"},
-      {"pseudoAtoms",
-       {{{"Ow", {0.0, 0.0, 0.0}}},
-        {{"Hw", {0.75695, 0.58588, 0.0}}},
-        {{"Hw", {-0.75695, 0.58588, 0.0}}}}}};
+      {"pseudoAtoms", nlohmann::json::array({
+         nlohmann::json::array({"Ow", {0.0, 0.0, 0.0}}),
+         nlohmann::json::array({"Hw", {0.75695, 0.58588, 0.0}}),
+         nlohmann::json::array({"Hw", {-0.75695, 0.58588, 0.0}})})}};
   const nlohmann::json mbx = {
       {"MBX",
        {{"box", nlohmann::json::array()},
@@ -119,7 +119,7 @@ void writeRigidWaterFixture(TemporaryDirectory& dir, double dipoleTolerance = 1.
 nlohmann::json baseSimulationJson()
 {
   return {{"SimulationType", "MonteCarlo"},
-          {"NumberOfCycles", 1},
+          {"NumberOfProductionCycles", 1},
           {"NumberOfInitializationCycles", 0},
           {"NumberOfEquilibrationCycles", 0},
           {"PrintEvery", 1},
@@ -280,6 +280,26 @@ TEST(mbx_autotune_options, legacy_v29_boolean_checkpoint_and_typed_v33_round_tri
   EXPECT_TRUE(restoredV33.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds);
   EXPECT_TRUE(restoredV33.mbxMCAcceleration.autoTunePressure);
   EXPECT_EQ(restoredV33.mbxMCAcceleration.tuneSnapshot, v33System.mbxMCAcceleration.tuneSnapshot);
+  EXPECT_FALSE(restoredV33.mbxMCAcceleration.gpuInductionBatchedChecks);
+
+  // A batched host schedule must survive a restart, including a locked poll interval of zero.
+  System v34System = original;
+  v34System.mbxMCAcceleration.gpuInductionBatchedChecks = true;
+  v34System.mbxMCAcceleration.gpuInductionPollInterval = 0;
+  const auto v34Path = dir.path() / "v34_checkpoint.bin";
+  {
+    std::ofstream out(v34Path, std::ios::binary);
+    Archive<std::ofstream> archive(out);
+    archive << v34System;
+  }
+  System restoredV34;
+  {
+    std::ifstream in(v34Path, std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    archive >> restoredV34;
+  }
+  EXPECT_TRUE(restoredV34.mbxMCAcceleration.gpuInductionBatchedChecks);
+  EXPECT_EQ(restoredV34.mbxMCAcceleration.gpuInductionPollInterval, 0);
 }
 
 TEST(mbx_autotune_options, unsupported_device_and_loose_tolerance_fallbacks)
@@ -290,7 +310,14 @@ TEST(mbx_autotune_options, unsupported_device_and_loose_tolerance_fallbacks)
 
   // 1. Flexible water with MBXDevice: Auto and MBX_GPU_ELECTROSTATICS=0 falls back cleanly to CPU Native MBX.
   nlohmann::json flexAuto = baseSimulationJson();
-  flexAuto["Components"][0]["Type"] = "flexible";
+  dir.write("h2o.json", R"json({
+      "Type":"flexible",
+      "PseudoAtoms":[["Ow",[0.0,0.0,0.0]], ["Hw",[0.958,0.0,0.0]], ["Hw",[-0.2401945,0.9274001,0.0]]],
+      "Connectivity":[[0,1],[0,2]],
+      "Bonds":[[["Ow","Hw"],"HARMONIC",[0.0,0.958]]],
+      "Bends":[[[1,0,2],"HARMONIC",[0.0,104.52]]]
+    })json");
+  flexAuto["Components"][0]["BeadDisplacementProbability"] = 1.0;
   auto& flexSys = flexAuto["Systems"][0];
   flexSys["MBXAcceleration"] = "Auto";
   flexSys["MBXDevice"] = "Auto";
@@ -309,6 +336,7 @@ TEST(mbx_autotune_options, unsupported_device_and_loose_tolerance_fallbacks)
   }
 
   // 2. Explicit ESP without full CUDA electrostatics is rejected rather than silently downgraded.
+  writeRigidWaterFixture(dir, 1.0e-9);
   nlohmann::json invalidESP = baseSimulationJson();
   invalidESP["Systems"][0]["MBXAcceleration"] = "Auto";
   invalidESP["Systems"][0]["MBXDevice"] = "Auto";

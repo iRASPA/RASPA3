@@ -89,6 +89,7 @@ struct EffectivePathSignature
 {
   MBXEngine::Options::LocalEnergyModes modes{};
   bool cbmcReusePacking{};
+  bool gpuCO2SplineReuse{};  // The spline workspace is outside the local energy cache key.
   bool operator==(const EffectivePathSignature&) const = default;
 };
 
@@ -97,7 +98,7 @@ EffectivePathSignature effectiveSignature(const System& system, const Options& p
   System copy(system);
   copy.mbxMCAcceleration = probeOpt;
   copy.forceField.gpuCBMCReusePacking = probeOpt.gpuCBMCReusePacking;
-  return {copy.mbxEffectiveLocalEnergyModes(), copy.forceField.gpuCBMCReusePacking};
+  return {copy.mbxEffectiveLocalEnergyModes(), copy.forceField.gpuCBMCReusePacking, probeOpt.gpuCO2SplineReuse};
 }
 
 struct Candidate
@@ -271,6 +272,16 @@ void buildStage1Candidates(const System& system, const RouteContext& ctx, std::v
                               {"MBXGPUInductionBatchedChecks", false},
                               {"MBXGPUInductionConditionalGraph", false}}});
     }
+
+    // A locked convergence schedule (e.g. host polling every iteration) can exclude
+    // both presets. Keep the input schedule available for independent warm-start
+    // and dispersion trials, without expanding the normal two-schedule grid.
+    const Changes currentSchedule{{"MBXGPUInductionDeviceConvergence", opt.gpuInductionDeviceConvergence},
+                                  {"MBXGPUInductionPollInterval", opt.gpuInductionPollInterval},
+                                  {"MBXGPUInductionBatchedChecks", opt.gpuInductionBatchedChecks},
+                                  {"MBXGPUInductionConditionalGraph", opt.gpuInductionConditionalGraph}};
+    if (std::ranges::none_of(convOptions, [&](const auto& c) { return c.settings == currentSchedule; }))
+      convOptions.push_back({"Configured", {}});
 
     std::vector<bool> dispValues{opt.gpuRigidWaterDispersionRebuilds};
     if (opt.tuneWater && !ctx.flexibleWater)
@@ -693,10 +704,24 @@ void compare(const Replay& ref, const Replay& trial, Candidate& c)
   }
 
   for (std::size_t i = 0; i < ref.terms.size(); ++i)
-    c.maxError = std::max(c.maxError, std::abs(ref.terms[i] - trial.terms[i]));
-  c.maxDispersionError = std::abs(ref.terms[MBXEngine::Dispersion] - trial.terms[MBXEngine::Dispersion]);
+  {
+    const double err = std::abs(ref.terms[i] - trial.terms[i]);
+    c.maxError = std::max(c.maxError, err);
+    if (err > energyGate && c.firstMismatch.empty())
+    {
+      // This cold evaluation is outside the trajectory and consumes no MC draw.
+      c.firstMismatch = {{"phase", "final_cold_evaluation"},
+                         {"term_index", i},
+                         {"reference_kcal_mol", ref.terms[i]},
+                         {"trial_kcal_mol", trial.terms[i]},
+                         {"reason", std::format("MBX term {} error {:.4e} > {:.1e} kcal/mol", i, err, energyGate)}};
+    }
+  }
+  c.maxDispersionError =
+      std::max(c.maxDispersionError, std::abs(ref.terms[MBXEngine::Dispersion] - trial.terms[MBXEngine::Dispersion]));
   c.maxPCGError = std::max(
-      {std::abs(ref.terms[MBXEngine::PermanentElectrostatics] - trial.terms[MBXEngine::PermanentElectrostatics]),
+      {c.maxPCGError,
+       std::abs(ref.terms[MBXEngine::PermanentElectrostatics] - trial.terms[MBXEngine::PermanentElectrostatics]),
        std::abs(ref.terms[MBXEngine::InducedElectrostatics] - trial.terms[MBXEngine::InducedElectrostatics]),
        std::abs((ref.terms[MBXEngine::PermanentElectrostatics] + ref.terms[MBXEngine::InducedElectrostatics]) -
                 (trial.terms[MBXEngine::PermanentElectrostatics] + trial.terms[MBXEngine::InducedElectrostatics]))});
@@ -754,7 +779,7 @@ void compare(const Replay& ref, const Replay& trial, Candidate& c)
   if (const auto poll = intOpt("MBXGPUInductionPollInterval"))
   {
     if (st.pcgCalls == 0) return failUnexercised("no molecular PCG solve in timed sample");
-    if (*poll > 0 && st.pcgHostPolls == 0 && st.pcgGraphCaptures > 0)
+    if (*poll > 0 && st.pcgHostPolls == 0)
       return failUnexercised("no host PCG poll executed in timed sample");
   }
   if (const auto cond = boolOpt("MBXGPUInductionConditionalGraph"))
@@ -767,21 +792,31 @@ void compare(const Replay& ref, const Replay& trial, Candidate& c)
   {
     if (*res && st.residentSiteCopies == 0 && st.residentPartialUploads == 0)
       return failUnexercised("no resident water state update in timed sample");
+    if (!*res && ((rst.residentSiteCopies == 0 && rst.residentPartialUploads == 0) ||
+                  st.residentSiteCopies != 0 || st.residentPartialUploads != 0))
+      return failUnexercised("resident water state updates did not switch off in timed sample");
   }
   if (const auto evalGraph = boolOpt("MBXGPUWaterEvaluationGraph"))
   {
     if (*evalGraph && (st.evalGraphLaunches == 0 || st.evalGraphRejected > 0))
       return failUnexercised("no water evaluation graph launch in timed sample");
+    if (!*evalGraph && (rst.evalGraphLaunches == 0 || st.evalGraphLaunches != 0))
+      return failUnexercised("water evaluation graph launches did not switch off in timed sample");
   }
   if (const auto rollback = boolOpt("MBXGPUWaterTrialRollback"))
   {
     if (*rollback && (st.pairRetainedFront + st.pairRestoredSlots) == 0)
       return failUnexercised("no water trial rollback slot retained or restored in timed sample");
+    if (!*rollback && ((rst.pairRetainedFront == 0 && rst.pairRestoredSlots == 0) ||
+                       st.pairRetainedFront != 0 || st.pairRestoredSlots != 0))
+      return failUnexercised("water trial rollback did not switch off in timed sample");
   }
   if (const auto permOverlap = boolOpt("MBXGPUWaterPermanentFieldOverlap"))
   {
     if (*permOverlap && st.permanentFieldOverlaps == 0)
       return failUnexercised("no permanent-field stream overlap in timed sample");
+    if (!*permOverlap && (rst.permanentFieldOverlaps == 0 || st.permanentFieldOverlaps != 0))
+      return failUnexercised("permanent-field stream overlap did not switch off in timed sample");
   }
   if (const auto packed = boolOpt("MBXGPUPackedTermResults"))
   {
@@ -865,7 +900,9 @@ bool runComparisonBlock(const System& system, const RouteContext& ctx, std::vect
         const auto& opt = system.mbxMCAcceleration;
         if (trial.evaluations < 2 || ((opt.tuneWater || opt.tuneCO2) && !trial.gpuCalls))
         {
-          fatalReason = "too few MBX evaluations or no CUDA electrostatics";
+          fatalReason = std::format("Auto pilot needs at least two uncached MBX evaluations and active CUDA "
+                                    "electrostatics for dedicated GPU routes (evaluations={}, GPU calls={})",
+                                    trial.evaluations, trial.gpuCalls);
           return false;
         }
         blockReference = trial;
@@ -888,15 +925,19 @@ bool runComparisonBlock(const System& system, const RouteContext& ctx, std::vect
 JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ctx, const Changes& baseChanges,
                                    std::size_t repeats)
 {
+  constexpr auto key = "MBXGPURigidWaterDispersionRebuilds";
+  if (initial.mbxMCAcceleration.locked(key))
+    return {{"status", "locked"}, {"reason", "Explicitly locked option MBXGPURigidWaterDispersionRebuilds"},
+            {"weighted_into_step_winner", false}};
+
   struct SideMeasurement
   {
     bool ok{};
     std::string error;
     double meanPairMs{};
-    double meanRebuildMs{};
     std::vector<double> pairMs;
     std::size_t fullRebuilds{}, gpuBases{}, baseFallbacks{};
-    std::array<double, 7> strainedTerms{}, restoredTerms{};
+    std::vector<MBXEngine::Terms> terms;
   };
 
   auto measureSide = [&](bool gpuRebuilds) -> SideMeasurement
@@ -932,6 +973,7 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
 
             using Clock = std::chrono::steady_clock;
             const auto statsBefore = s.mbx.statistics;
+            out.terms.resize(2 * repeats);
             for (std::size_t r = 0; r < repeats; ++r)
             {
               const auto saved = MC_Moves::saveVolumeState(s);
@@ -941,9 +983,9 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
               s.simulationBox = strainedBox;
               s.moleculeData = std::move(scaled.first);
               std::ranges::copy(scaled.second, s.spanOfMoleculeAtoms().begin());
-              (void)s.mbxEnergy(0, {}, {}, &out.strainedTerms);
+              (void)s.mbxEnergy(0, {}, {}, &out.terms[2 * r]);
               MC_Moves::restoreVolumeState(s, saved);
-              (void)s.mbxEnergy(0, {}, {}, &out.restoredTerms);
+              (void)s.mbxEnergy(0, {}, {}, &out.terms[2 * r + 1]);
               const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
               out.pairMs.push_back(ms);
             }
@@ -953,9 +995,6 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
             out.baseFallbacks = deltaStats.realDispNativeBaseFallbacks;
             out.meanPairMs =
                 std::accumulate(out.pairMs.begin(), out.pairMs.end(), 0.0) / static_cast<double>(out.pairMs.size());
-            out.meanRebuildMs = out.fullRebuilds ? (std::accumulate(out.pairMs.begin(), out.pairMs.end(), 0.0) /
-                                                    static_cast<double>(out.fullRebuilds))
-                                                 : 0.0;
             out.ok = true;
           }
           catch (const std::exception& e)
@@ -985,31 +1024,49 @@ JSON measureDispersionRebuildProbe(const System& initial, const RouteContext& ct
     probe["gpu_on_error"] = gpuOn.error;
     return probe;
   }
-  const double dispErr =
-      std::max(std::abs(cpuOff.strainedTerms[MBXEngine::Dispersion] - gpuOn.strainedTerms[MBXEngine::Dispersion]),
-               std::abs(cpuOff.restoredTerms[MBXEngine::Dispersion] - gpuOn.restoredTerms[MBXEngine::Dispersion]));
+  // Compare both box states on every repetition. The retained MBX energy of
+  // a rigid water box excludes 1B. A maximum over components is a different statistic.
+  double dispErr = 0.0;
   double maxTotalErr = 0.0;
-  for (std::size_t k = 0; k < 7; ++k)
+  double maxComponentErr = 0.0;
+  for (std::size_t i = 0; i < cpuOff.terms.size(); ++i)
   {
-    maxTotalErr = std::max(maxTotalErr, std::abs(cpuOff.strainedTerms[k] - gpuOn.strainedTerms[k]));
-    maxTotalErr = std::max(maxTotalErr, std::abs(cpuOff.restoredTerms[k] - gpuOn.restoredTerms[k]));
+    const auto& cpu = cpuOff.terms[i];
+    const auto& gpu = gpuOn.terms[i];
+    const double totalErr = std::abs(MBXEngine::retainedEnergy(cpu) - MBXEngine::retainedEnergy(gpu));
+    if (!std::isfinite(totalErr) || !std::ranges::all_of(cpu, [](double v) { return std::isfinite(v); }) ||
+        !std::ranges::all_of(gpu, [](double v) { return std::isfinite(v); }))
+    {
+      probe["status"] = "validation_failed";
+      probe["passed_accuracy_gate"] = false;
+      probe["reason"] = "nonfinite dispersion probe energy";
+      probe["failed_state_index"] = i;
+      return probe;
+    }
+    maxTotalErr = std::max(maxTotalErr, totalErr);
+    dispErr = std::max(dispErr, std::abs(cpu[MBXEngine::Dispersion] - gpu[MBXEngine::Dispersion]));
+    for (std::size_t k = 0; k < cpu.size(); ++k)
+      maxComponentErr = std::max(maxComponentErr, std::abs(cpu[k] - gpu[k]));
   }
+  probe["compared_states"] = cpuOff.terms.size();
+  probe["timing_scope"] = "cell update, two complete MBX evaluations and cell restoration";
+  probe["max_component_error_kcal_mol"] = maxComponentErr;
   const bool countersValid = cpuOff.fullRebuilds >= 2 * repeats && cpuOff.gpuBases == 0 &&
                              gpuOn.fullRebuilds == cpuOff.fullRebuilds && gpuOn.gpuBases == gpuOn.fullRebuilds &&
                              gpuOn.baseFallbacks == 0;
   const bool accuracyOk = std::isfinite(dispErr) && std::isfinite(maxTotalErr) && dispErr <= 1.0e-11 &&
-                          maxTotalErr <= 1.0e-8;
+                          maxTotalErr <= 1.0e-8 && maxComponentErr <= 1.0e-8;
   probe["status"] = (countersValid && accuracyOk) ? "measured" : "validation_failed";
   probe["full_rebuilds_per_mode"] = gpuOn.fullRebuilds;
   probe["cpu_off"] = {{"full_rebuilds_cpu", cpuOff.fullRebuilds - cpuOff.gpuBases},
                       {"full_rebuilds_gpu", cpuOff.gpuBases},
                       {"cell_change_restore_ms", cpuOff.pairMs},
-                      {"mean_ms_per_full_rebuild", cpuOff.meanRebuildMs}};
+                      {"mean_cell_change_restore_ms", cpuOff.meanPairMs}};
   probe["gpu_on"] = {{"full_rebuilds_cpu", gpuOn.fullRebuilds - gpuOn.gpuBases},
                      {"full_rebuilds_gpu", gpuOn.gpuBases},
                      {"gpu_attempted_fallbacks", gpuOn.baseFallbacks},
                      {"cell_change_restore_ms", gpuOn.pairMs},
-                     {"mean_ms_per_full_rebuild", gpuOn.meanRebuildMs}};
+                     {"mean_cell_change_restore_ms", gpuOn.meanPairMs}};
   probe["max_dispersion_error_kcal_mol"] = dispErr;
   probe["max_total_error_kcal_mol"] = maxTotalErr;
   probe["passed_accuracy_gate"] = accuracyOk;
@@ -1286,7 +1343,9 @@ void tune(System& system, std::size_t seed, bool singleSystem, std::size_t print
   auto result = std::make_shared<JSON>();
   opt.tuneReport = result;
   auto& report = *result;
+  const char* flexTrace = std::getenv("RASPA_MBX_TRACE_FLEX_TRIALS");
   report = {{"status", "skipped"},
+            {"production_flex_trial_trace", system.mbxFlexibleWater && flexTrace && std::string_view(flexTrace) == "1"},
             {"selected", "Auto"},
             {"steps_per_sample", opt.tuneSteps},
             {"warmup_steps", std::min<std::size_t>(32, opt.tuneSteps / 4)},
@@ -1435,6 +1494,8 @@ void tune(System& system, std::size_t seed, bool singleSystem, std::size_t print
     }
 
     const Candidate& base2 = stage2Block.front();
+    // Stage 2 times its own reference. Keep it separate from the stage-1 Auto row.
+    report["stage2_baseline"] = candidateJson(base2, nullptr, opt.tuneRepeats);
     const Candidate* bestStage2 = &base2;
     for (std::size_t k = 1; k < stage2Block.size(); ++k)
     {
@@ -1530,8 +1591,9 @@ void tune(System& system, std::size_t seed, bool singleSystem, std::size_t print
   const double winnerMeanMs = selectedChampion.delta.empty() ? autoMeanMs : meanTiming(selectedChampion);
   if (autoReplay)
   {
-    report["molecular_da_tests"] =
-        std::ranges::count_if(autoReplay->trajectory, [](const Step& s) { return s.delta.has_value(); });
+    report["molecular_da_tests"] = std::ranges::count_if(
+        autoReplay->trajectory.begin() + static_cast<std::ptrdiff_t>(autoReplay->warmSteps), autoReplay->trajectory.end(),
+        [](const Step& s) { return s.move != Move::Types::VolumeChange && s.delta.has_value(); });
     report["baseline_timed_execution"] = summarizeTimedExecution(*autoReplay);
   }
   report["status"] = selectedChampion.delta.empty() ? "baseline" : "selected";
@@ -1539,6 +1601,8 @@ void tune(System& system, std::size_t seed, bool singleSystem, std::size_t print
   report["overrides"] = changesToJson(selectedChampion.delta);
   opt.tuneElapsedSeconds = std::chrono::duration<double>(Clock::now() - start).count();
   report["elapsed_s"] = opt.tuneElapsedSeconds;
+  report["comparison_auto_mean_ms_per_step"] = autoMeanMs;
+  report["comparison_selected_mean_ms_per_step"] = winnerMeanMs;
   report["gain_vs_auto"] = (autoMeanMs > 0.0 && !selectedChampion.delta.empty()) ? (1.0 - winnerMeanMs / autoMeanMs) : 0.0;
   opt.tuneSnapshot =
       JSON{{"selected", selectedChampion.delta.empty() ? "Auto" : selectedChampion.name},

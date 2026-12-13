@@ -241,13 +241,15 @@ void runSimulation(InputReader& inputReader)
           system.mbxMCAcceleration.gpuWaterTrialRollback = savedPairOptions.gpuWaterTrialRollback;
         if (!options.mc.requested.contains("MBXGPUInductionWarmStart"))
           system.mbxMCAcceleration.gpuInductionWarmStart = savedPairOptions.gpuInductionWarmStart;
-        if (!options.mc.requested.contains("MBXGPUInductionDeviceConvergence"))
+        if (!options.mc.requested.contains("MBXGPUInductionDeviceConvergence") ||
+            (stored.gpuInductionBatchedChecks && !options.mc.locked("MBXGPUInductionDeviceConvergence")))
           system.mbxMCAcceleration.gpuInductionDeviceConvergence = savedPairOptions.gpuInductionDeviceConvergence;
         if (!options.mc.requested.contains("MBXGPUWaterDimerWarps"))
           system.mbxMCAcceleration.gpuWaterDimerWarps = savedPairOptions.gpuWaterDimerWarps;
         if (!options.mc.requested.contains("MBXGPUWaterConcurrentPIP"))
           system.mbxMCAcceleration.gpuWaterConcurrentPIP = savedPairOptions.gpuWaterConcurrentPIP;
-        if (!options.mc.requested.contains("MBXGPUInductionConditionalGraph"))
+        if (!options.mc.requested.contains("MBXGPUInductionConditionalGraph") ||
+            (stored.gpuInductionBatchedChecks && !options.mc.locked("MBXGPUInductionConditionalGraph")))
           system.mbxMCAcceleration.gpuInductionConditionalGraph = savedPairOptions.gpuInductionConditionalGraph;
         if (!options.mc.requested.contains("MBXGPUWaterPermanentFieldOverlap"))
           system.mbxMCAcceleration.gpuWaterPermanentFieldOverlap = savedPairOptions.gpuWaterPermanentFieldOverlap;
@@ -324,7 +326,9 @@ void runSimulation(InputReader& inputReader)
         system.mbxMCAcceleration.gpuInductionGeometryGuess = savedPairOptions.gpuInductionGeometryGuess;
         if (!options.mc.requested.contains("MBXGPUInductionGraph"))
           system.mbxMCAcceleration.gpuInductionGraph = savedPairOptions.gpuInductionGraph;
-        if (!options.mc.requested.contains("MBXGPUInductionPollInterval"))
+        // An Auto-injected poll interval must not override a saved batched host schedule.
+        if (!options.mc.requested.contains("MBXGPUInductionPollInterval") ||
+            (stored.gpuInductionBatchedChecks && !options.mc.locked("MBXGPUInductionPollInterval")))
           system.mbxMCAcceleration.gpuInductionPollInterval = savedPairOptions.gpuInductionPollInterval;
         if (!options.mc.requested.contains("MBXGPUWaterDampingTable"))
           system.mbxMCAcceleration.gpuWaterDampingTable = savedPairOptions.gpuWaterDampingTable;
@@ -361,6 +365,12 @@ void runSimulation(InputReader& inputReader)
           system.mbxMCAcceleration.mbxGPUCBMCTrialGeometry = false;
         }
         auto& resumed = system.mbxMCAcceleration;
+        // Restore the effective schedule even when AutoTune kept its baseline and archived no override.
+        // Explicit input (including false) or a new competing schedule takes precedence.
+        if (!options.mc.locked("MBXGPUInductionBatchedChecks"))
+          resumed.gpuInductionBatchedChecks = (stored.gpuInductionBatchedChecks || resumed.gpuInductionBatchedChecks) &&
+                                              !resumed.gpuInductionDeviceConvergence &&
+                                              !resumed.gpuInductionConditionalGraph && resumed.gpuInductionPollInterval == 0;
         if (resumed.autoTune && !stored.tuneSnapshot.empty())
         {
           // Only restore an AutoTune choice when continuing the same policy.
@@ -538,6 +548,12 @@ void runSimulation(InputReader& inputReader)
         const bool pcgConvergenceRestart =
             bulkWaterRestart ||
             (inputReader.simulationType == InputReader::SimulationType::MonteCarlo && dedicatedCO2Restart);
+        // Input validation cannot see conflicting schedule options inherited from the checkpoint.
+        if (accel.gpuInductionBatchedChecks &&
+            (accel.gpuInductionDeviceConvergence || accel.gpuInductionConditionalGraph || accel.gpuInductionPollInterval))
+          throw std::invalid_argument(
+              "MBXGPUInductionBatchedChecks conflicts with device convergence, a conditional graph or positive "
+              "polling on restart. Explicitly disable the conflicting archived option.");
         if (accel.gpuInductionDeviceConvergence &&
             (!pcgConvergenceRestart || !system.mbxMutualInduction || !system.mbxUseGPUPME ||
              !accel.gpuInductionMolecularPCG || accel.gpuInductionPollInterval))

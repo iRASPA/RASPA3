@@ -55,7 +55,7 @@ def environment(source):
     return env
 
 
-def inspect(case, locked):
+def inspect(case, locked, trace_flexible=False):
     output = case / "output"
     report, = output.glob("output_*.json")
     restart, = output.glob("restart_*.json")
@@ -77,7 +77,13 @@ def inspect(case, locked):
         accepted = list(csv.DictReader(handle))
     require(accepted and len(accepted) == sum(m["accepted"] for m in moves.values()),
             "Missing accepted moves or probe rows leaked into energy_terms")
+    trials = []
+    if trace_flexible:
+        trials = [line.split()[1:] for line in (case / "run.log").read_text(errors="replace").splitlines()
+                  if line.startswith("FLEX_TRIAL ")]
+        require(trials and all(len(row) == 13 for row in trials), "Missing or malformed flexible trial trace")
     return {
+        "trials": trials,
         "restart_sha256": hashlib.sha256(restart.read_bytes()).hexdigest(),
         "moves": moves,
         "steps": stats["selected_mc_steps_all_systems"],
@@ -100,13 +106,19 @@ def compare(base, tuned):
         require(base[field] == tuned[field], f"Different production {field}")
     require(base["final_terms"].keys() == tuned["final_terms"].keys(), "MBX energy fields changed")
     errors = [abs(v - tuned["final_terms"][k]) for k, v in base["final_terms"].items()]
+    require([(row[0], row[4:]) for row in base["trials"]] == [(row[0], row[4:]) for row in tuned["trials"]],
+            "Trial coordinates changed or AutoTune pilots leaked into the production trace")
+    # FLEX_TRIAL energies are already in kcal/mol, including proposals rejected at stage two.
+    for a, b in zip(base["trials"], tuned["trials"]):
+        errors.extend(abs(float(a[i]) - float(b[i])) for i in (1, 2, 3))
     require(len(base["accepted"]) == len(tuned["accepted"]), "Accepted row count changed")
     for a, b in zip(base["accepted"], tuned["accepted"]):
         require(all(a[k] == b[k] for k in ("type", "component", "N")), "Accepted move order changed")
         errors.extend(abs(float(a[k]) - float(b[k])) * KCAL for k in ("total", "E_diff"))
     require(all(math.isfinite(x) and x <= ATOL for x in errors), f"Energy mismatch, max {max(errors)}")
     return dict(restart_sha256=base["restart_sha256"], moves=base["moves"], steps=base["steps"],
-                accepted=len(base["accepted"]), max_abs_energy_delta_kcal_mol=max(errors), tuning=tune)
+                accepted=len(base["accepted"]), molecular_trials=len(base["trials"]),
+                max_abs_energy_delta_kcal_mol=max(errors), tuning=tune)
 
 
 def main():
@@ -157,6 +169,8 @@ def main():
         options["MBXAcceleration"] = mode
         if mode == "AutoTune":
             options.update(TUNE)
+        else:
+            options.pop("MBXAutoTunePressure", None)
         if locked:
             if isinstance(locked, dict):
                 options.update(locked)
@@ -171,11 +185,20 @@ def main():
                                     stdout=stream, stderr=subprocess.STDOUT, timeout=args.timeout)
         if invalid:
             message = log.read_text(encoding="utf-8", errors="replace")
-            require(result.returncode > 0 and next(iter(invalid)) in message,
+            matched = next(iter(invalid)) in message
+            if mode == "Auto" and "MBXAutoTunePressure" in invalid:
+                matched = matched or "MBXAutoTune controls require MBXAcceleration AutoTune" in message
+            require(result.returncode > 0 and matched,
                     f"Expected input rejection for {invalid}, inspect {log}")
             return None
         require(result.returncode == 0, f"{name} exited {result.returncode}, inspect {log}")
-        return inspect(case, locked)
+        trace_flexible = options.get("MBXFlexibleWater") and env.get("RASPA_MBX_TRACE_FLEX_TRIALS") == "1"
+        result = inspect(case, locked, trace_flexible)
+        if mode == "AutoTune" and "MBXAutoTunePressure" in options:
+            probe = (result["tune"] or {}).get("pressure_probe", {})
+            require(probe.get("auto_switch_requested") is options["MBXAutoTunePressure"],
+                    "Lost MBXAutoTunePressure override")
+        return result
 
     lock = "MBXGPUInductionGraphReuse" if system["Type"] == "Framework" else "MBXGPUWaterPCGFusion"
     cases = [("ordinary", None), ("explicit_false", lock)]
@@ -195,7 +218,8 @@ def main():
                {"MBXGPUInductionPollInterval": 3}, {"MBXGPUInductionPollInterval": True}]
     for i, item in enumerate(invalid):
         run(f"invalid-{i}", "AutoTune", invalid=item)
-    report.update(rejected_controls=invalid, status="passed")
+    run("invalid-pressure-auto", "Auto", invalid={"MBXAutoTunePressure": True})
+    report.update(rejected_controls=invalid, rejected_auto_pressure=True, status="passed")
     dump(root / "replay_checks.json", report)
     print(f"Passed. See {root / 'replay_checks.json'}")
 

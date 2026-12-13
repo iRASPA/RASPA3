@@ -144,7 +144,7 @@ export struct System
          bool useGPUPME = false, MBXSettingOverrides mbxSettingOverrides = {}, bool flexibleWater = false,
          bool gpuFlexibleWaterElectrostatics = false, bool forMBXMinimization = false);
 
-  std::uint64_t versionNumber{33};
+  std::uint64_t versionNumber{34};
 
   // Settings are captured when the input is read and carried in binary checkpoints.
   std::string mbxSettings{};
