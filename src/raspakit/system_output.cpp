@@ -1336,6 +1336,7 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXGPUAcceptedDimerCache", mbxMCAcceleration.gpuAcceptedDimerCache},
           {"MBXLocalRealSpaceDispersion", mbxMCAcceleration.localRealDispersion},
           {"MBXGPULocalRealSpaceDispersion", mbxMCAcceleration.gpuLocalRealDispersion},
+          {"MBXGPURigidWaterDispersionRebuilds", mbxMCAcceleration.gpuRigidWaterDispersionRebuilds},
           {"MBXProfileRealSpaceDispersion", mbxMCAcceleration.profileRealDispersion},
           {"MBXVerifyLocalRealSpaceDispersion", mbxMCAcceleration.verifyLocalRealDispersion},
           {"MBXGPUReciprocalDispersion", mbxMCAcceleration.gpuReciprocalDispersion},
@@ -1406,10 +1407,19 @@ nlohmann::json System::jsonMBXMCExecution() const
           {"MBXLocalWaterClusters", mbxMCAcceleration.localWaterClusters},
           {"MBXGPUInductionBatchedChecks", mbxMCAcceleration.gpuInductionBatchedChecks},
           {"MBXGPUCO2SplineReuse", mbxMCAcceleration.gpuCO2SplineReuse},
+          {"MBXAutoTunePressure", mbxMCAcceleration.autoTunePressure},
+          {"MBXAutoTuneStartupSeconds", mbxMCAcceleration.tuneElapsedSeconds},
+          {"MBXEffectiveTwoBodyRoute", mbxEffectiveTwoBodyRoute()},
+          {"MBXLifetimeDiagnostics", jsonMBXW512Diagnostics(mbx.statistics, mbxPressureTotals)},
           {"MBXGPUCBMCTrialEnergies", forceField.mbxGPUCBMCTrialEnergies},
           {"MBXGPUCBMCBufferedTransfers", forceField.mbxGPUCBMCBufferedTransfers},
           {"MBXGPUCBMCResidentGuests", forceField.mbxGPUCBMCResidentGuests},
           {"MBXParallelCO2CBMC", forceField.mbxParallelCO2CBMC.value_or(false)}};
+  for (const auto& [intKey, intVal] : mbxMCAcceleration.requestedInts)
+  {
+    result["MBXMCInputOverrides"][intKey] = intVal;
+  }
+  if (!mbxMCAcceleration.planNotes.empty()) result["MBXPlanNotes"] = mbxMCAcceleration.planNotes;
   const auto& diagnostics = mbx.statistics;
   if (const auto& sink = energyTermsLogSink; sink.numerical)
   {

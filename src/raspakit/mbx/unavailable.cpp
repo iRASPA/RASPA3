@@ -43,8 +43,10 @@ struct MBXEngine::DeviceField
 
 bool MBXEngine::available() noexcept { return false; }
 
-bool MBXEngine::supportsClusterDefault(const std::string&, const Host&, bool, bool, bool) { return false; }
+bool MBXEngine::supportsClusterDefault(const std::string&, const Host&, bool, bool, bool, bool) { return false; }
 bool MBXEngine::supportsReciprocalDispersion() noexcept { return false; }
+bool MBXEngine::supportsGPUDispersionBase() noexcept { return false; }
+bool MBXEngine::supportsWaterDispersionBase(const std::string&, const Host&) noexcept { return false; }
 bool MBXEngine::supportsConditionalWaterGraph() noexcept { return false; }
 
 bool MBXEngine::gradientsWithoutMutualInduction() noexcept { return false; }
@@ -103,6 +105,7 @@ void MBXEngine::clear() {}
 void MBXEngine::forgetEnergies() {}
 
 MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics&) noexcept { return *this; }
+MBXEngine::Statistics MBXEngine::Statistics::since(const Statistics&) const noexcept { return {}; }
 
 MBXEngine::MBXEngine() = default;
 MBXEngine::~MBXEngine() = default;

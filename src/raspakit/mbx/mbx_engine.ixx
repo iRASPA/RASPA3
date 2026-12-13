@@ -117,6 +117,7 @@ export struct MBXEngine
     bool gpuAcceptedDimerCache{};
     bool localRealDispersion{};
     bool gpuLocalRealDispersion{};
+    bool gpuRigidWaterDispersionRebuilds{};
     bool profileRealDispersion{};
     bool verifyLocalRealDispersion{};
     bool gpuReciprocalDispersion{};
@@ -190,7 +191,7 @@ export struct MBXEngine
     const double* espMeshCell{};
     /// Permanent guest and host energy of the block reference, in kcal/mol. Its MBX electrostatics is skipped.
     std::optional<double> guestEwaldPermanent{};
-    using LocalEnergyModes = std::array<bool, 76>;
+    using LocalEnergyModes = std::array<bool, 77>;
     LocalEnergyModes localEnergyModes(bool localWater) const
     {
       return std::array{localWater,
@@ -207,6 +208,7 @@ export struct MBXEngine
                         gpuAcceptedDimerCache,
                         localRealDispersion,
                         gpuLocalRealDispersion,
+                        gpuRigidWaterDispersionRebuilds,
                         profileRealDispersion,
                         verifyLocalRealDispersion,
                         gpuReciprocalDispersion,
@@ -287,8 +289,20 @@ export struct MBXEngine
     std::size_t mixedPCGCalls{}, mixedPCGFallbacks{}, mixedPCGIterations{}, mixedGPUCalls{}, mixedGPUFallbacks{};
     std::size_t generatedGradientCalls{};
     std::size_t pairUpdates{}, pairRebuilds{}, pairOldPairsReused{}, pairNewPairsEvaluated{}, pairGpuUpdates{},
-        pairGpuRebuilds{}, pairFallbacks{};
+        pairGpuRebuilds{}, pairFallbacks{}, pairRetainedFront{}, pairRestoredSlots{};
     std::size_t packedTermCalls{};   ///< Calls that reached the packed CUDA path.
+    std::size_t packedEvaluations{}, packedSingleTransfer{}, packedSingleAllFour{}, packedEmpty{},
+        packedMultipleTransfers{};
+    std::size_t evalGraphBuilds{}, evalGraphLaunches{}, evalGraphReplays{}, evalGraphPartial{}, evalGraphRejected{};
+    std::size_t realDispFull{}, realDispGPUBases{}, realDispNativeBaseFallbacks{}, realDispUpdates{},
+        realDispGPUDeltas{}, realDispGPUFallbacks{}, realDispGPUNative{}, realDispHits{}, realDispUnsupported{};
+    std::size_t recipDispIncremental{}, recipDispRebases{}, recipDispWhole{}, recipDispGPUDeltas{},
+        recipDispGPUBases{}, recipDispGPUWhole{}, recipDispGPUFallbacks{}, recipDispGPUSelf{};
+    std::size_t pcgCalls{}, pcgIterations{}, pcgResidualReplacements{};
+    std::size_t warmStartHits{}, warmStartCold{}, warmStartPredicted{};
+    std::size_t pcgGraphCaptures{}, pcgGraphReplays{}, pcgGraphFallbacks{}, pcgHostPolls{};
+    std::size_t condGraphCaptures{}, condGraphLaunches{}, condGraphActiveSteps{}, condGraphReadbacks{};
+    std::size_t pcgDeviceChecks{}, residentPartialUploads{}, residentSiteCopies{}, permanentFieldOverlaps{};
     std::size_t fieldBuilds{};      ///< Host meshes made.
     std::size_t fieldCalls{};       ///< Evaluations that took the host from its mesh.
     std::size_t siteEvaluations{};  ///< Sites the host field was sampled at.
@@ -345,6 +359,7 @@ export struct MBXEngine
     Difference espEnergy{}, espPermanent{}, espInduced{}, espDeltaU{};
 
     Statistics& operator+=(const Statistics& other) noexcept;
+    [[nodiscard]] Statistics since(const Statistics& baseline) const noexcept;
   };
 
   /// Whether this build can evaluate MBX.
@@ -364,6 +379,8 @@ export struct MBXEngine
   static bool supportsClusterDefault(const std::string& settings, const Host& host, bool framework,
                                      bool nativeCG = false, bool frameworkWater = false, bool bulkCO2 = false);
   static bool supportsReciprocalDispersion() noexcept;
+  static bool supportsGPUDispersionBase() noexcept;
+  static bool supportsWaterDispersionBase(const std::string& settings, const Host& host) noexcept;
   static bool supportsConditionalWaterGraph() noexcept;
 
   /// The energy terms of 'configuration' in 'host'. 'bareHostEnergy' is the electrostatic energy of the host

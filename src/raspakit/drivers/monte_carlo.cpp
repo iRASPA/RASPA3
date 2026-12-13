@@ -37,6 +37,7 @@ import property_widom;
 import property_simulationbox;
 import property_energy;
 import mc_moves;
+import mc_moves_volume;
 import mc_moves_acceptance;
 import system_preparation;
 import ideal_gas_reference;
@@ -390,7 +391,7 @@ void MonteCarlo::setup()
   {
     System& system=systems[i];
     if (!system.mbxMCAcceleration.autoTune) continue;
-    MBXTuning::tune(system,random.seed,systems.size()==1);
+    MBXTuning::tune(system, random.seed, systems.size() == 1, printEvery, numberOfProductionCycles);
     if (outputToFiles && system.mbxMCAcceleration.tuneReport)
       streams.at(i) << "MBX AutoTune " << system.mbxMCAcceleration.tuneReport->dump() << '\n';
   }
@@ -1268,6 +1269,7 @@ void MonteCarlo::production(std::function<void()> call_back_function, std::size_
 
     system.mc_moves_statistics.clearMoveStatistics();
     system.mbxAcceptance = {};
+    system.mbxPressureProductionBaseline = system.mbxPressureTotals;
     system.mc_moves_cputime.clearTimingStatistics();
 
     for (Component& component : system.components)

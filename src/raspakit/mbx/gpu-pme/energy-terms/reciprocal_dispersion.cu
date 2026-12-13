@@ -106,6 +106,10 @@ struct Ctx
   }
   bool bindStream(cudaStream_t stream)
   {
+    // A context owns memory and cuFFT plans on the device that created it. Refuse a call from
+    // another current device; the caller then uses the native mesh.
+    int now = -1;
+    if (device >= 0 && (cudaGetDevice(&now) != cudaSuccess || now != device)) return false;
     if (lastStream != stream)
     {
       if (cudaStreamSynchronize(lastStream) != cudaSuccess) return false;

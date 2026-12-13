@@ -495,3 +495,17 @@ extern "C" int raspa_mbx_set_dispersion_profile(int next)
   mc_local_dispersion::profile = next != 0;
   return old;
 }
+extern "C" void raspa_mbx_local_real_dispersion_counts(unsigned long long* values)
+{
+  if (!values) return;
+  const auto& m = mc_local_dispersion::metrics;
+  values[0] = m.full;
+  values[1] = m.gpu_bases;
+  values[2] = m.gpu_base_fallbacks;
+  values[3] = m.updates;
+  values[4] = m.gpu_deltas;
+  values[5] = m.gpu_fallbacks;
+  values[6] = m.gpu_native;
+  values[7] = m.hits;
+  values[8] = m.unsupported;
+}

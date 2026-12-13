@@ -207,13 +207,17 @@ struct CachedKernelConfig {
     ~CachedKernelConfig() {
         int previous = -1;
         const bool has_prev = cudaGetDevice(&previous) == cudaSuccess;
+        int current = previous;
         for (auto& e : entries) {
             if (!e.owned_coeffs) continue;
-            if (e.cfg.device >= 0 && (!has_prev || previous != e.cfg.device)) cudaSetDevice(e.cfg.device);
+            // Track the device actually current, not only the one at entry.
+            if (e.cfg.device >= 0 && e.cfg.device != current && cudaSetDevice(e.cfg.device) == cudaSuccess)
+                current = e.cfg.device;
             cudaFree(e.owned_coeffs);
             e.owned_coeffs = nullptr;
         }
-        if (has_prev) cudaSetDevice(previous);
+        if (has_prev && current != previous) cudaSetDevice(previous);
+        cudaGetLastError();
     }
 };
 thread_local CachedKernelConfig cached_kernel_config;

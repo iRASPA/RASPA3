@@ -170,6 +170,8 @@ class Cache
   std::size_t skippedHostRecords{}, compactUpdates{};
   std::size_t linearUpdates{}, deviceListUpdates{}, incrementalUpdates{}, rebases{}, verifiedLists{},
       verifiedEnergies{};
+  std::size_t retainedFront() const noexcept { return retainedFront_; }
+  std::size_t restoredSlots() const noexcept { return restoredSlot_; }
   Cache() = default;
   Cache(Cache&&) noexcept = default;
   Cache& operator=(Cache&&) noexcept = default;
@@ -345,13 +347,25 @@ class Cache
         std::vector<int> members;
         if (verifyLists_ && deviceList && local && added >= 0) members.resize(n);
         Raspa27Scope p27_device("dimers_GPU_search_and_PIP");
-        status = raspa_pair_pip_evaluate_v2(device_.get(), static_cast<int>(model), trial.slot, local ? parent->slot : -1,
-                                            static_cast<int>(n), local ? static_cast<int>(parent->xyz.size() / 9) : 0,
-                                            removed, added, incoming, cell.data(), inverse.data(), newPairs,
-                                            keys.data(), cutoff, (fusedRows && deviceList && !incremental && !compactDeviceList) ? 3 : (compactDeviceList ? 2 : int(deviceList)), incremental,
-                                            members.empty() ? nullptr : members.data(), value, &newPairs);
+        try
+        {
+          status = raspa_pair_pip_evaluate_v2(device_.get(), static_cast<int>(model), trial.slot, local ? parent->slot : -1,
+                                              static_cast<int>(n), local ? static_cast<int>(parent->xyz.size() / 9) : 0,
+                                              removed, added, incoming, cell.data(), inverse.data(), newPairs,
+                                              keys.data(), cutoff, (fusedRows && deviceList && !incremental && !compactDeviceList) ? 3 : (compactDeviceList ? 2 : int(deviceList)), incremental,
+                                              members.empty() ? nullptr : members.data(), value, &newPairs);
+        }
+        catch (...)
+        {
+          // The companion may have consumed a geometry id before the failure. Drop every retained state,
+          // so that the next call rebuilds the epoch instead of drifting towards an exhausted ledger.
+          states_.clear();
+          epochTrials_ = 0;
+          throw;
+        }
         p27_device.stop();
-        if (status == 2)
+        // Status 1 on a local incremental update means the geometry epoch is full: rebuild like an overflow.
+        if (status == 2 || (status == 1 && local && incremental))
         {
           ++fallbacks;
           states_.clear();

@@ -2,7 +2,7 @@
 
 [Switch inventory](mbx-acceleration-audit.csv) · [Input guide](mbx-options.md) · [Preset implementation](../src/raspakit/mbx/acceleration_plan.inc)
 
-This static comparison covers 108 reference and 132 current MBX system inputs and 40 runtime environment controls. It compares the checkout with [`f3ffe004`](https://github.com/Chung-Research-Group/RASPA3-MBX/commit/f3ffe00462bd845c588152afc80d1106fa3fdbc6). The inventory identifies 53 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
+This static comparison covers 108 reference and 134 current MBX system inputs and 40 runtime environment controls. It compares the checkout with [`f3ffe004`](https://github.com/Chung-Research-Group/RASPA3-MBX/commit/f3ffe00462bd845c588152afc80d1106fa3fdbc6). The inventory identifies 54 controls for which the preset can supply a value. A preset value may be false. Eligibility alone does not establish that a kernel ran or saved time.
 
 ## What changed
 
@@ -10,6 +10,7 @@ This static comparison covers 108 reference and 132 current MBX system inputs an
 |---|---|---|
 | `MBXAcceleration` | selector | selector incl. tuning |
 | `MBXAutoTuneMinGain` | absent | tuning input |
+| `MBXAutoTunePressure` | absent | tuning input |
 | `MBXAutoTuneRepeats` | absent | tuning input |
 | `MBXAutoTuneSteps` | absent | tuning input |
 | `MBXBlockClassicalReference` | absent | outside preset |
@@ -29,6 +30,7 @@ This static comparison covers 108 reference and 132 current MBX system inputs an
 | `MBXGPUOverlapNonElectrostatics` | absent | outside preset |
 | `MBXGPURealSpaceCellList` | absent | outside preset |
 | `MBXGPUResidentWaterState` | absent | outside preset |
+| `MBXGPURigidWaterDispersionRebuilds` | absent | preset |
 | `MBXGPURigidWaterPressureVirial` | absent | preset |
 | `MBXGPUWaterCuFFTDx` | absent | outside preset |
 | `MBXGPUWaterESP` | explicit flexible only | explicit operator |
@@ -55,7 +57,7 @@ The reference could request a fixed polling interval and batched checks together
 
 ### Pilot coverage
 
-[AutoTune](../src/raspakit/mbx/autotune.inc) can vary 15 of 15 fields in the [scheduling whitelist](../src/raspakit/system.ixx). Every whitelisted field has a candidate. This is a count of controls across the supported systems. Each actual run sees a smaller set of compatible configurations. An explicit JSON setting locks the corresponding field.
+[AutoTune](../src/raspakit/mbx/autotune.inc) can vary 25 of 25 fields in the [scheduling whitelist](../src/raspakit/system.ixx). Every whitelisted field has a candidate. This is a count of controls across the supported systems. Each actual run sees a smaller set of compatible configurations. An explicit JSON setting locks the corresponding field.
 
 The short pilot compares attempted moves on a copy of the starting state. It does not measure a production cycle with pressure, sampling and file output. Use an equilibrated representative loading for timing. An initially empty adsorption box, transition-matrix collection or a binary continuation can otherwise leave the initial preset or a stored profile in effect.
 

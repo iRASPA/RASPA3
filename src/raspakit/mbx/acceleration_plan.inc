@@ -5,11 +5,12 @@ namespace
 struct MBXPlan
 {
   bool enabled{}, strict{}, gpu{}, local{}, cache{}, full{}, esp{}, nativeClusters{}, generic{}, requireDevice{};
-  bool tune{};
+  bool tune{}, tunePressure{};
   std::size_t steps{128}, repeats{2};
   double minGain{0.02};
   std::string solver, route;
   std::vector<std::string> automatic;
+  std::vector<std::string> notes;
 
   void set(auto& input, const char* key, auto value)
   {
@@ -33,8 +34,9 @@ struct MBXPlan
 
   void prepare(auto& input, bool mc, bool framework)
   {
+    const bool wantAutoTunePressure = flag(input, "MBXAutoTunePressure", false);
     const bool tuneControls = input.contains("MBXAutoTuneSteps") || input.contains("MBXAutoTuneRepeats") ||
-                              input.contains("MBXAutoTuneMinGain");
+                              input.contains("MBXAutoTuneMinGain") || wantAutoTunePressure;
     if (tuneControls && !input.contains("MBXAcceleration"))
       throw std::invalid_argument("MBXAutoTune controls require MBXAcceleration AutoTune");
     if (!(input.contains("MBXAcceleration") || input.contains("MBXDevice") ||
@@ -59,6 +61,7 @@ struct MBXPlan
       throw std::invalid_argument("MBXAutoTune controls require MBXAcceleration AutoTune");
     if (tune)
     {
+      tunePressure = wantAutoTunePressure;
       auto integer = [&](const char* key, std::size_t fallback, std::size_t low, std::size_t high)
       {
         if (!input.contains(key)) return fallback;
@@ -102,10 +105,11 @@ struct MBXPlan
     if (gpu)
     {
       try { MBXEngine::requireGPUPME(); }
-      catch (const std::exception&)
+      catch (const std::exception& e)
       {
         if (explicitGPU || strict) throw;
         gpu = false;
+        notes.emplace_back(std::string("MBXDevice Auto fell back to CPU Native MBX: ") + e.what());
       }
     }
     const bool flexible = flag(input, "MBXFlexibleWater");
@@ -317,6 +321,23 @@ struct MBXPlan
           set(input,"MBXGPUInductionBatchedChecks",false);
         }
       }
+      if (rigidBulkWater && !binaryRestart && !strict && esp && !system.hasExternalField &&
+          system.mbxCBMCBlockLength.value_or(0) == 0 && !flag(input,"MBXBlockGuestEwald") &&
+          !flag(input,"MBXGPUFP32DefectCorrection") && !flag(input,"MBXGPUHylleraasEnergy"))
+      {
+        if (cache && flag(input,"MBXReuseStateEnergy") && allowWarmStart(system)) enable({"MBXGPUInductionWarmStart"});
+        const bool positivePoll =
+            input.contains("MBXGPUInductionPollInterval") &&
+            (!input.at("MBXGPUInductionPollInterval").is_number_integer() ||
+             input.at("MBXGPUInductionPollInterval").is_boolean() ||
+             input.at("MBXGPUInductionPollInterval").template get<int>() != 0);
+        if (!positivePoll && !flag(input,"MBXGPUInductionBatchedChecks") &&
+            flag(input,"MBXGPUInductionDeviceConvergence",true))
+        {
+          enable({"MBXGPUInductionDeviceConvergence"});
+          set(input,"MBXGPUInductionPollInterval",0);
+        }
+      }
       if (pcg && !flexible && !flag(input,"MBXGPUInductionBatchedChecks") && !restoreWaterSchedule &&
           !flag(input,"MBXGPUInductionDeviceConvergence") && !flag(input,"MBXGPUInductionConditionalGraph"))
         set(input,"MBXGPUInductionPollInterval",2);
@@ -335,7 +356,10 @@ struct MBXPlan
       if (flexible)
       {
         if (esp) enable({"MBXGPUFlexibleWaterPressureVirial"});
-        if (cache && (strict || binaryRestart || allowWarmStart(system))) enable({"MBXGPUInductionWarmStart"});
+        // As for rigid water: only a fresh run with a known tight dipole tolerance opts in. Strict selects
+        // the dedicated device route, not a tolerance-dependent initial iterate. A continuation inherits the
+        // archived choice instead of a new automatic request (see the binary restart in runSimulation).
+        if (cache && !binaryRestart && allowWarmStart(system)) enable({"MBXGPUInductionWarmStart"});
         if (!polling && !flag(input,"MBXGPUInductionBatchedChecks"))
           enable({"MBXGPUInductionDeviceConvergence"});
       }
@@ -378,6 +402,16 @@ struct MBXPlan
       return;
     }
     if (!flexible && flag(input,"MBXGPUAcceptedDimerCache")) enable({"MBXDimerModelCutoff"});
+    if (rigidBulkWater && !binaryRestart && esp && flag(input,"MBXGPULocalRealSpaceDispersion") &&
+        !input.contains("MBXGPURigidWaterDispersionRebuilds"))
+    {
+      if (MBXEngine::supportsWaterDispersionBase(system.mbxSettings, system.mbxHost()))
+        set(input, "MBXGPURigidWaterDispersionRebuilds", true);
+      else
+        notes.emplace_back(
+            "MBXGPURigidWaterDispersionRebuilds kept false in Auto: full-state GPU dispersion base is unavailable "
+            "for this companion or cell");
+    }
     if (flexible) enable({"MBXAcceptedDimerCache", "MBXLocalRealSpaceDispersion"});
     enable({"MBXLocalWaterClusters"});
     if (flag(input,"MBXLocalWaterClusters")) enable({"MBXWaterTrimerCache"});
@@ -400,12 +434,13 @@ struct MBXPlan
   static bool allowWarmStart(const System& system)
   {
     constexpr double maxResidualSquared = 1.0e-22;
-    const auto settings = nlohmann::json::parse(system.mbxSettings);
+    const auto settings = nlohmann::json::parse(system.mbxSettings, nullptr, false);
+    if (!settings.is_object() || !settings.contains("MBX") || !settings.at("MBX").is_object()) return false;
     const auto& mbx = settings.at("MBX");
     const auto tolerance = mbx.find("dipole_tolerance");
     if (tolerance == mbx.end() || !tolerance->is_number()) return false;
     const double limit = tolerance->get<double>();
-    return limit > 0.0 && limit <= maxResidualSquared;
+    return std::isfinite(limit) && limit > 0.0 && limit <= maxResidualSquared;
   }
 };
 }

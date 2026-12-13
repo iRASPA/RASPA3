@@ -378,6 +378,9 @@ extern "C" int raspa_gpu_co2_trimer_state(void* context, int n, const double* xy
   if (!w.waitH2D()) return 2;
   const std::size_t coordCount = 9 * std::size_t(n);
   const std::size_t count = 3 * std::size_t(nnew) + 2 * std::size_t(nrows) + 1 + std::size_t(nrefs);
+  // A larger coordinate buffer does not keep its contents. Forget the host mirror first: if a later
+  // allocation fails, the next call at the old population must not skip the upload into that buffer.
+  if (w.coords.capacity < coordCount) w.mirror.clear();
   if (!w.coords.reserve(coordCount, false, stream) || !w.topology.reserve(count, false, stream) ||
       !w.ledger.reserve(std::size_t(first) + std::size_t(nnew), first != 0, stream) ||
       !w.centers[target].reserve(std::size_t(n), false, stream) ||

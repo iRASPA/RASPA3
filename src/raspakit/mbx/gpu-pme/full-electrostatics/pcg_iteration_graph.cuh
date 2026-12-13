@@ -41,6 +41,11 @@ struct Key {
     }
 };
 
+struct Statistics {
+    unsigned long long captures{}, serialReplays{}, overlapReplays{}, fallbacks{}, polls{};
+};
+inline thread_local Statistics statistics;
+
 class Iteration {
     cudaStream_t stream_{};
     cudaGraphExec_t exec_{};
@@ -50,6 +55,7 @@ class Iteration {
     const char* species_;
     void fallback(cudaError_t error) {
         ++fallbackAttempts_;
+        ++statistics.fallbacks;
         if(fallbackAttempts_==1)
             std::fprintf(stderr,"MBX_PCG_GRAPH_FALLBACK species=%s reason=%s\n",species_,cudaGetErrorString(error));
         cudaGetLastError();
@@ -67,7 +73,7 @@ public:
         if(exec_) cudaGraphExecDestroy(exec_);
         if(stream_) cudaStreamDestroy(stream_);
     }
-    void poll() {++polls_;}
+    void poll() {++polls_; ++statistics.polls;}
     template<class Operator, class Queue>
     bool prepare(const Key& key, Operator& reciprocal, Queue queue) {
         if(haveKey_ && key==key_) return exec_!=nullptr;
@@ -114,14 +120,14 @@ public:
             status=cudaGraphInstantiate(&exec_,graph,nullptr,nullptr,0);
         cudaGraphDestroy(graph);
         if(status!=cudaSuccess){exec_=nullptr;fallback(status);return false;}
-        ++captures_;maxNodes_=std::max(maxNodes_,static_cast<unsigned long long>(nodes));
+        ++captures_; ++statistics.captures; maxNodes_=std::max(maxNodes_,static_cast<unsigned long long>(nodes));
         return true;
     }
     void launch(bool split) {
         // A failed launch or a later asynchronous fault must propagate. Never replay a
         // potentially partially executed PCG update on top of its modified iterate.
         full_electrostatics::checkCuda(cudaGraphLaunch(exec_,nullptr),"launch PCG iteration graph");
-        if(split)++overlap_;else ++serial_;
+        if(split){++overlap_; ++statistics.overlapReplays;} else {++serial_; ++statistics.serialReplays;}
     }
 };
 }

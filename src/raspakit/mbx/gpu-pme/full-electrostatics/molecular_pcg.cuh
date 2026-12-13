@@ -52,7 +52,7 @@ struct Workspace {
 };
 
 struct Statistics {
-    unsigned long long calls{}, iterations{}, residualReplacements{}, geometryGuessCalls{};
+    unsigned long long calls{}, iterations{}, residualReplacements{}, geometryGuessCalls{}, deviceChecks{};
     double largestResidual{};
     ~Statistics() {
         const char* flag=std::getenv("RASPA_MBX_CACHE_STATS");
@@ -262,6 +262,7 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
     if(mbx_gpu::fp32DefectCorrection &&
        defect::refine<Sites>(w,n,tolerance,self,maxiter,matvec,dot,buildResidual,batch,iterations,residual,deviceChecks,firstPME)) {
         ++statistics.calls;
+        if(deviceChecks && pcg_graph::pollInterval()==0) ++statistics.deviceChecks;
         statistics.iterations+=*iterations;
         if(*residual>statistics.largestResidual) statistics.largestResidual=*residual;
         return;
@@ -408,6 +409,7 @@ void solve(Work& w,int n,double tolerance,double self,int maxiter,Matvec matvec,
         if(ws.recentCount<8) ++ws.recentCount;
     }
     ++statistics.calls;
+    if(adaptive) ++statistics.deviceChecks;
     statistics.iterations+=*iterations;
     if(*residual>statistics.largestResidual) statistics.largestResidual=*residual;
 }

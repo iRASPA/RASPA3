@@ -3,6 +3,7 @@ module;
 module mc_moves_volume;
 
 import std;
+import units;
 import mbx_proposal_performance;
 import finite_double;
 
@@ -247,19 +248,33 @@ std::optional<RunningEnergy> MC_Moves::volumeMove(RandomNumber& random, System& 
   const double energyDifference = newTotalEnergy.potentialEnergy() - oldEnergy;
   double probability = MC_Moves::boundedExp((numberOfMolecules + 1.0) * std::log(newVolume / oldVolume) -
                                             (pressureWork + energyDifference) * system.beta);
-  bool accepted = stageOne.decision(random.uniform() < probability);
+  const double firstDraw = random.uniform();
+  bool accepted = stageOne.decision(firstDraw < probability);
+  if (system.mbxMCAcceleration.probing && !mbxDelayedAcceptance)
+  {
+    system.mbxMCAcceleration.probeDelta = energyDifference * Units::EnergyToKCalPerMol;
+    system.mbxMCAcceleration.probeAcceptance = std::min(1.0, probability);
+    system.mbxMCAcceleration.probeDraw = firstDraw;
+  }
   if (accepted && mbxDelayedAcceptance)
   {
     // The first ratio already includes pressure work and the log-volume proposal Jacobian.
     newTotalEnergy =
         timed(system, move, Move::Timing::MBX, [&] { return system.computeMBXEnergies(nullptr, logTerms); });
-    const double correction = MC_Moves::boundedExp(
-        -system.beta * ((newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy()) - energyDifference));
+    const double sampledDiff = newTotalEnergy.potentialEnergy() - oldTotalEnergy.potentialEnergy();
+    const double correction = MC_Moves::boundedExp(-system.beta * (sampledDiff - energyDifference));
     std::array<std::size_t, 2>& counts = system.mbxAcceptance[std::to_underlying(move)];
     ++counts[0];
-    accepted = random.uniform() < correction;
+    const double secondDraw = random.uniform();
+    accepted = secondDraw < correction;
     if (accepted) ++counts[1];
     probability = std::min(1.0, probability) * std::min(1.0, correction);
+    if (system.mbxMCAcceleration.probing)
+    {
+      system.mbxMCAcceleration.probeDelta = sampledDiff * Units::EnergyToKCalPerMol;
+      system.mbxMCAcceleration.probeAcceptance = std::min(1.0, correction);
+      system.mbxMCAcceleration.probeDraw = secondDraw;
+    }
   }
   if (accepted)
   {

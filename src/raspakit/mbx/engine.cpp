@@ -28,8 +28,12 @@ extern "C" int raspa_gpu_water_trimer_workspace_eval(void*, unsigned int, const 
 extern "C" void raspa_gpu_water_trimer_workspace_release(void*) __attribute__((weak));
 extern "C" int raspa_gpu_water_trimer_energy_gradient(const double*, double*, double*) __attribute__((weak));
 extern "C" int raspa_mbx_gpu_dispersion_base_available() __attribute__((weak));
+extern "C" void raspa_mbx_local_real_dispersion_counts(unsigned long long*) __attribute__((weak));
+extern "C" void raspa_mbx_gpu_reciprocal_dispersion_counts(unsigned long long*) __attribute__((weak));
 extern "C" int raspa_water_evaluation_graph(int) __attribute__((weak));
 extern "C" void raspa_run_packed_terms(void (*)(void*), void*) __attribute__((weak));
+extern "C" void raspa_packed_terms_counters(unsigned long long*) noexcept __attribute__((weak));
+extern "C" void mbx_gpu_solver_diagnostic_counters(unsigned long long*) noexcept __attribute__((weak));
 #else
 static constexpr auto raspa_gpu_water_trimer_workspace_create = static_cast<int (*)(unsigned int, unsigned int*, void**)>(nullptr);
 static constexpr auto raspa_gpu_water_trimer_workspace_eval = static_cast<int (*)(void*, unsigned int, const double*, double*)>(nullptr);
@@ -37,8 +41,12 @@ static constexpr auto raspa_gpu_water_trimer_workspace_release = static_cast<voi
 static constexpr auto raspa_gpu_water_trimer_energy_gradient =
     static_cast<int (*)(const double*, double*, double*)>(nullptr);
 static constexpr auto raspa_mbx_gpu_dispersion_base_available = static_cast<int (*)()>(nullptr);
+static constexpr auto raspa_mbx_local_real_dispersion_counts = static_cast<void (*)(unsigned long long*)>(nullptr);
+static constexpr auto raspa_mbx_gpu_reciprocal_dispersion_counts = static_cast<void (*)(unsigned long long*)>(nullptr);
 static constexpr auto raspa_water_evaluation_graph = static_cast<int (*)(int)>(nullptr);
 static constexpr auto raspa_run_packed_terms = static_cast<void (*)(void (*)(void*), void*)>(nullptr);
+static constexpr auto raspa_packed_terms_counters = static_cast<void (*)(unsigned long long*) noexcept>(nullptr);
+static constexpr auto mbx_gpu_solver_diagnostic_counters = static_cast<void (*)(unsigned long long*) noexcept>(nullptr);
 #endif
 #include "model_traits.hpp"
 #include "gpu-pme/electrostatics_dispatch.h"
@@ -1044,6 +1052,8 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       const auto prevgpuUpdates = cache.gpuUpdates;
       const auto prevgpuRebuilds = cache.gpuRebuilds;
       const auto prevfallbacks = cache.fallbacks;
+      const auto prevretained = cache.retainedFront();
+      const auto prevrestored = cache.restoredSlots();
       const double energy = cache.evaluate(
           mbx, slot.pairModel, slot.gpuPairCache, slot.dimerModelCutoff, slot.dimerLinearSearch, slot.gpuDimerList,
           slot.gpuIncrementalDimerSum, slot.dimerSkipHostPairRecords, slot.gpuCompactDimerList, slot.gpuFusedDimerRows,
@@ -1055,6 +1065,8 @@ MBXEngine::Terms evaluate(MBXEngine& engine, Slot& slot, double bareHostEnergy, 
       engine.statistics.pairGpuUpdates += cache.gpuUpdates - prevgpuUpdates;
       engine.statistics.pairGpuRebuilds += cache.gpuRebuilds - prevgpuRebuilds;
       engine.statistics.pairFallbacks += cache.fallbacks - prevfallbacks;
+      engine.statistics.pairRetainedFront += cache.retainedFront() - prevretained;
+      engine.statistics.pairRestoredSlots += cache.restoredSlots() - prevrestored;
       return energy;
     }
     if (!withGradients && order == 3 && slot.useWaterTrimers)
@@ -1355,6 +1367,41 @@ bool MBXEngine::supportsReciprocalDispersion() noexcept
   const char* enabled = std::getenv("MBX_DISPERSION_ENERGY_ONLY");
   return (!enabled || std::strcmp(enabled, "0") != 0) && raspa_reciprocal_create && raspa_reciprocal_base &&
          raspa_reciprocal_delta && raspa_reciprocal_destroy && raspa_reciprocal_invalidate_pairs;
+#else
+  return false;
+#endif
+}
+
+bool MBXEngine::supportsGPUDispersionBase() noexcept
+{
+#if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_LOCAL_DISPERSION)
+  return raspa_mbx_gpu_dispersion_base_available && raspa_mbx_gpu_dispersion_base_available() != 0;
+#else
+  return false;
+#endif
+}
+
+bool MBXEngine::supportsWaterDispersionBase([[maybe_unused]] const std::string& settings,
+                                            [[maybe_unused]] const Host& host) noexcept
+{
+  if (!supportsGPUDispersionBase() || !host.charges.empty()) return false;
+#if defined(BUILD_MBX_GPU_PME) && defined(MBX_HAS_RASPA_LOCAL_DISPERSION)
+  try
+  {
+    bblock::System probe;
+    probe.SetUpFromJson(settings);
+    const auto config = probe.GetJsonConfig().at("MBX");
+    if (config.at("monomers_file") != "" || config.at("nonbonded_file") != "" || config.at("connectivity_file") != "")
+      return false;
+    const double cutoff = probe.GetRealspaceCutoff();
+    if (!(cutoff > 0.0 && hostFieldSupports(host.cell, cutoff))) return false;
+    probe.SetPBC(boxOf(host));
+    return raspa_water_clusters::supported(probe);
+  }
+  catch (const std::exception&)
+  {
+    return false;
+  }
 #else
   return false;
 #endif
@@ -1709,6 +1756,16 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
       !(raspa_mbx_gpu_dispersion_base_available && raspa_mbx_gpu_dispersion_base_available()))
     throw std::invalid_argument(
         "Flexible GPU real dispersion requires MBX and CUDA companions with full-state dispersion support");
+  if (options.gpuRigidWaterDispersionRebuilds)
+  {
+    if (options.flexibleWater || !options.gpuLocalRealDispersion || !host.charges.empty() ||
+        (!configuration.xyz.empty() && !model.water))
+      throw std::invalid_argument(
+          "MBXGPURigidWaterDispersionRebuilds requires pure rigid bulk MB-pol water with MBXGPULocalRealSpaceDispersion");
+    if (!(raspa_mbx_gpu_dispersion_base_available && raspa_mbx_gpu_dispersion_base_available()))
+      throw std::invalid_argument(
+          "MBXGPURigidWaterDispersionRebuilds requires MBX and CUDA companions with full-state dispersion support");
+  }
   if (options.gpuInductionStreamOverlap || options.gpuInductionGeometryGuess)
   {
 #ifndef BUILD_MBX_GPU_PME
@@ -1777,7 +1834,8 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     throw std::invalid_argument("Specialized MBX dispersion requires a single supported water or CO2 model");
   const bool localWater = options.localWaterClusters.value_or(raspa_water_clusters::requested()) && model.water;
   if (localWater || options.gpuCO2Trimers || options.acceptedDimerCache || options.gpuAcceptedDimerCache ||
-      options.waterTrimerCache || options.localCO2Clusters || options.genericLocalClusters || options.generatedPIPs || options.reuseEnergies ||
+      options.waterTrimerCache || options.localCO2Clusters || options.genericLocalClusters || options.generatedPIPs ||
+      options.gpuRigidWaterDispersionRebuilds || options.reuseEnergies ||
       (options.hostField && !host.charges.empty()))
     readFacts(*this);
 
@@ -1894,8 +1952,14 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     slot.dispersionMode = options.gpuLocalRealDispersion ? (options.verifyLocalRealDispersion ? 4 : 3)
                           : options.localRealDispersion  ? (options.verifyLocalRealDispersion ? 2 : 1)
                                                          : 0;
+    if (options.gpuRigidWaterDispersionRebuilds &&
+        (!facts.builtInDatabase || !raspa_water_clusters::supported(slot.system)))
+      throw std::invalid_argument(
+          "MBXGPURigidWaterDispersionRebuilds requires the built-in MB-pol water model and a supported periodic cell");
     // Modes 5/6 extend the real-space GPU path to cold states and changed cells.
-    if (model.water && options.flexibleWater && options.gpuLocalRealDispersion) slot.dispersionMode += 2;
+    if (model.water && (options.flexibleWater || options.gpuRigidWaterDispersionRebuilds) &&
+        options.gpuLocalRealDispersion)
+      slot.dispersionMode += 2;
     slot.profileDispersion = options.profileRealDispersion;
     if ((slot.useCO2Clusters || slot.useGPUCO2Trimers) && !co2Clusters) co2Clusters = std::make_unique<CO2Clusters>();
     const bool requestWaterDimers = slot.localWaterEligible || !options.allowNativeWaterClusters;
@@ -1946,9 +2010,78 @@ MBXEngine::Terms MBXEngine::energy(const std::string& settings, const Host& host
     };
     const auto beginMixed = snapshot();
 #endif
+    std::array<unsigned long long, 9> beginRealDisp{}, endRealDisp{};
+    std::array<unsigned long long, 8> beginRecipDisp{}, endRecipDisp{};
+    std::array<unsigned long long, 10> beginPacked{}, endPacked{};
+    std::array<unsigned long long, 18> beginSolver{}, endSolver{};
+    if (raspa_mbx_local_real_dispersion_counts) raspa_mbx_local_real_dispersion_counts(beginRealDisp.data());
+    if (raspa_mbx_gpu_reciprocal_dispersion_counts) raspa_mbx_gpu_reciprocal_dispersion_counts(beginRecipDisp.data());
+    if (raspa_packed_terms_counters) raspa_packed_terms_counters(beginPacked.data());
+    if (mbx_gpu_solver_diagnostic_counters) mbx_gpu_solver_diagnostic_counters(beginSolver.data());
     const FrameworkRequest request{options.reuseSiteFields, systemAtFault};
     terms = evaluate(*this, slot, bareHostEnergy, {}, nullptr, options.guestEwaldPermanent,
                      hostMode == Slot::HostMode::Field && gpuFramework ? &request : nullptr);
+    if (raspa_mbx_local_real_dispersion_counts)
+    {
+      raspa_mbx_local_real_dispersion_counts(endRealDisp.data());
+      statistics.realDispFull += endRealDisp[0] - beginRealDisp[0];
+      statistics.realDispGPUBases += endRealDisp[1] - beginRealDisp[1];
+      statistics.realDispNativeBaseFallbacks += endRealDisp[2] - beginRealDisp[2];
+      statistics.realDispUpdates += endRealDisp[3] - beginRealDisp[3];
+      statistics.realDispGPUDeltas += endRealDisp[4] - beginRealDisp[4];
+      statistics.realDispGPUFallbacks += endRealDisp[5] - beginRealDisp[5];
+      statistics.realDispGPUNative += endRealDisp[6] - beginRealDisp[6];
+      statistics.realDispHits += endRealDisp[7] - beginRealDisp[7];
+      statistics.realDispUnsupported += endRealDisp[8] - beginRealDisp[8];
+    }
+    if (raspa_mbx_gpu_reciprocal_dispersion_counts)
+    {
+      raspa_mbx_gpu_reciprocal_dispersion_counts(endRecipDisp.data());
+      statistics.recipDispIncremental += endRecipDisp[0] - beginRecipDisp[0];
+      statistics.recipDispRebases += endRecipDisp[1] - beginRecipDisp[1];
+      statistics.recipDispWhole += endRecipDisp[2] - beginRecipDisp[2];
+      statistics.recipDispGPUDeltas += endRecipDisp[3] - beginRecipDisp[3];
+      statistics.recipDispGPUBases += endRecipDisp[4] - beginRecipDisp[4];
+      statistics.recipDispGPUWhole += endRecipDisp[5] - beginRecipDisp[5];
+      statistics.recipDispGPUFallbacks += endRecipDisp[6] - beginRecipDisp[6];
+      statistics.recipDispGPUSelf += endRecipDisp[7] - beginRecipDisp[7];
+    }
+    if (raspa_packed_terms_counters)
+    {
+      raspa_packed_terms_counters(endPacked.data());
+      statistics.packedEvaluations += endPacked[0] - beginPacked[0];
+      statistics.packedSingleTransfer += endPacked[1] - beginPacked[1];
+      statistics.packedSingleAllFour += endPacked[2] - beginPacked[2];
+      statistics.packedEmpty += endPacked[3] - beginPacked[3];
+      statistics.packedMultipleTransfers += endPacked[4] - beginPacked[4];
+      statistics.evalGraphBuilds += endPacked[5] - beginPacked[5];
+      statistics.evalGraphLaunches += endPacked[6] - beginPacked[6];
+      statistics.evalGraphReplays += endPacked[7] - beginPacked[7];
+      statistics.evalGraphPartial += endPacked[8] - beginPacked[8];
+      statistics.evalGraphRejected += endPacked[9] - beginPacked[9];
+    }
+    if (mbx_gpu_solver_diagnostic_counters)
+    {
+      mbx_gpu_solver_diagnostic_counters(endSolver.data());
+      statistics.pcgCalls += endSolver[0] - beginSolver[0];
+      statistics.pcgIterations += endSolver[1] - beginSolver[1];
+      statistics.pcgResidualReplacements += endSolver[2] - beginSolver[2];
+      statistics.warmStartHits += endSolver[3] - beginSolver[3];
+      statistics.warmStartCold += endSolver[4] - beginSolver[4];
+      statistics.warmStartPredicted += endSolver[5] - beginSolver[5];
+      statistics.pcgGraphCaptures += endSolver[6] - beginSolver[6];
+      statistics.pcgGraphReplays += endSolver[7] - beginSolver[7];
+      statistics.pcgGraphFallbacks += endSolver[8] - beginSolver[8];
+      statistics.pcgHostPolls += endSolver[9] - beginSolver[9];
+      statistics.condGraphCaptures += endSolver[10] - beginSolver[10];
+      statistics.condGraphLaunches += endSolver[11] - beginSolver[11];
+      statistics.condGraphActiveSteps += endSolver[12] - beginSolver[12];
+      statistics.condGraphReadbacks += endSolver[13] - beginSolver[13];
+      statistics.pcgDeviceChecks += endSolver[14] - beginSolver[14];
+      statistics.residentPartialUploads += endSolver[15] - beginSolver[15];
+      statistics.residentSiteCopies += endSolver[16] - beginSolver[16];
+      statistics.permanentFieldOverlaps += endSolver[17] - beginSolver[17];
+    }
 #if defined(__ELF__)
     if (useMixed)
     {
@@ -2507,6 +2640,54 @@ MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other
   pairGpuUpdates += other.pairGpuUpdates;
   pairGpuRebuilds += other.pairGpuRebuilds;
   pairFallbacks += other.pairFallbacks;
+  pairRetainedFront += other.pairRetainedFront;
+  pairRestoredSlots += other.pairRestoredSlots;
+  packedTermCalls += other.packedTermCalls;
+  packedEvaluations += other.packedEvaluations;
+  packedSingleTransfer += other.packedSingleTransfer;
+  packedSingleAllFour += other.packedSingleAllFour;
+  packedEmpty += other.packedEmpty;
+  packedMultipleTransfers += other.packedMultipleTransfers;
+  evalGraphBuilds += other.evalGraphBuilds;
+  evalGraphLaunches += other.evalGraphLaunches;
+  evalGraphReplays += other.evalGraphReplays;
+  evalGraphPartial += other.evalGraphPartial;
+  evalGraphRejected += other.evalGraphRejected;
+  realDispFull += other.realDispFull;
+  realDispGPUBases += other.realDispGPUBases;
+  realDispNativeBaseFallbacks += other.realDispNativeBaseFallbacks;
+  realDispUpdates += other.realDispUpdates;
+  realDispGPUDeltas += other.realDispGPUDeltas;
+  realDispGPUFallbacks += other.realDispGPUFallbacks;
+  realDispGPUNative += other.realDispGPUNative;
+  realDispHits += other.realDispHits;
+  realDispUnsupported += other.realDispUnsupported;
+  recipDispIncremental += other.recipDispIncremental;
+  recipDispRebases += other.recipDispRebases;
+  recipDispWhole += other.recipDispWhole;
+  recipDispGPUDeltas += other.recipDispGPUDeltas;
+  recipDispGPUBases += other.recipDispGPUBases;
+  recipDispGPUWhole += other.recipDispGPUWhole;
+  recipDispGPUFallbacks += other.recipDispGPUFallbacks;
+  recipDispGPUSelf += other.recipDispGPUSelf;
+  pcgCalls += other.pcgCalls;
+  pcgIterations += other.pcgIterations;
+  pcgResidualReplacements += other.pcgResidualReplacements;
+  warmStartHits += other.warmStartHits;
+  warmStartCold += other.warmStartCold;
+  warmStartPredicted += other.warmStartPredicted;
+  pcgGraphCaptures += other.pcgGraphCaptures;
+  pcgGraphReplays += other.pcgGraphReplays;
+  pcgGraphFallbacks += other.pcgGraphFallbacks;
+  pcgHostPolls += other.pcgHostPolls;
+  condGraphCaptures += other.condGraphCaptures;
+  condGraphLaunches += other.condGraphLaunches;
+  condGraphActiveSteps += other.condGraphActiveSteps;
+  condGraphReadbacks += other.condGraphReadbacks;
+  pcgDeviceChecks += other.pcgDeviceChecks;
+  residentPartialUploads += other.residentPartialUploads;
+  residentSiteCopies += other.residentSiteCopies;
+  permanentFieldOverlaps += other.permanentFieldOverlaps;
   waterClusterUpdates += other.waterClusterUpdates;
   waterClusterRebuilds += other.waterClusterRebuilds;
   waterGPURebuilds += other.waterGPURebuilds;
@@ -2573,6 +2754,129 @@ MBXEngine::Statistics& MBXEngine::Statistics::operator+=(const Statistics& other
     perfGradientTermSeconds[i] += other.perfGradientTermSeconds[i];
   }
   return *this;
+}
+
+MBXEngine::Statistics MBXEngine::Statistics::since(const Statistics& baseline) const noexcept
+{
+  constexpr auto sub = [](std::size_t cur, std::size_t base) noexcept { return cur >= base ? cur - base : 0uz; };
+  Statistics out{};
+  out.exactCalls = sub(exactCalls, baseline.exactCalls);
+  out.surrogateCalls = sub(surrogateCalls, baseline.surrogateCalls);
+  out.exactHits = sub(exactHits, baseline.exactHits);
+  out.surrogateHits = sub(surrogateHits, baseline.surrogateHits);
+  out.waterClusterUpdates = sub(waterClusterUpdates, baseline.waterClusterUpdates);
+  out.waterClusterRebuilds = sub(waterClusterRebuilds, baseline.waterClusterRebuilds);
+  out.waterGPURebuilds = sub(waterGPURebuilds, baseline.waterGPURebuilds);
+  out.waterGPURebuildDimers = sub(waterGPURebuildDimers, baseline.waterGPURebuildDimers);
+  out.waterTrimerUpdates = sub(waterTrimerUpdates, baseline.waterTrimerUpdates);
+  out.waterTrimerRebuilds = sub(waterTrimerRebuilds, baseline.waterTrimerRebuilds);
+  out.waterTrimerOldTerms = sub(waterTrimerOldTerms, baseline.waterTrimerOldTerms);
+  out.waterTrimerNewTerms = sub(waterTrimerNewTerms, baseline.waterTrimerNewTerms);
+  out.co2ClusterUpdates = sub(co2ClusterUpdates, baseline.co2ClusterUpdates);
+  out.co2ClusterRebuilds = sub(co2ClusterRebuilds, baseline.co2ClusterRebuilds);
+  for (std::size_t i = 0; i < genericReused.size(); ++i)
+  {
+    out.genericReused[i] = sub(genericReused[i], baseline.genericReused[i]);
+    out.genericEvaluated[i] = sub(genericEvaluated[i], baseline.genericEvaluated[i]);
+    out.genericFallbacks[i] = sub(genericFallbacks[i], baseline.genericFallbacks[i]);
+    out.genericGenerated[i] = sub(genericGenerated[i], baseline.genericGenerated[i]);
+  }
+  out.mixedPCGCalls = sub(mixedPCGCalls, baseline.mixedPCGCalls);
+  out.mixedPCGFallbacks = sub(mixedPCGFallbacks, baseline.mixedPCGFallbacks);
+  out.mixedPCGIterations = sub(mixedPCGIterations, baseline.mixedPCGIterations);
+  out.mixedGPUCalls = sub(mixedGPUCalls, baseline.mixedGPUCalls);
+  out.mixedGPUFallbacks = sub(mixedGPUFallbacks, baseline.mixedGPUFallbacks);
+  out.generatedGradientCalls = sub(generatedGradientCalls, baseline.generatedGradientCalls);
+  out.pairUpdates = sub(pairUpdates, baseline.pairUpdates);
+  out.pairRebuilds = sub(pairRebuilds, baseline.pairRebuilds);
+  out.pairOldPairsReused = sub(pairOldPairsReused, baseline.pairOldPairsReused);
+  out.pairNewPairsEvaluated = sub(pairNewPairsEvaluated, baseline.pairNewPairsEvaluated);
+  out.pairGpuUpdates = sub(pairGpuUpdates, baseline.pairGpuUpdates);
+  out.pairGpuRebuilds = sub(pairGpuRebuilds, baseline.pairGpuRebuilds);
+  out.pairFallbacks = sub(pairFallbacks, baseline.pairFallbacks);
+  out.pairRetainedFront = sub(pairRetainedFront, baseline.pairRetainedFront);
+  out.pairRestoredSlots = sub(pairRestoredSlots, baseline.pairRestoredSlots);
+  out.packedTermCalls = sub(packedTermCalls, baseline.packedTermCalls);
+  out.packedEvaluations = sub(packedEvaluations, baseline.packedEvaluations);
+  out.packedSingleTransfer = sub(packedSingleTransfer, baseline.packedSingleTransfer);
+  out.packedSingleAllFour = sub(packedSingleAllFour, baseline.packedSingleAllFour);
+  out.packedEmpty = sub(packedEmpty, baseline.packedEmpty);
+  out.packedMultipleTransfers = sub(packedMultipleTransfers, baseline.packedMultipleTransfers);
+  out.evalGraphBuilds = sub(evalGraphBuilds, baseline.evalGraphBuilds);
+  out.evalGraphLaunches = sub(evalGraphLaunches, baseline.evalGraphLaunches);
+  out.evalGraphReplays = sub(evalGraphReplays, baseline.evalGraphReplays);
+  out.evalGraphPartial = sub(evalGraphPartial, baseline.evalGraphPartial);
+  out.evalGraphRejected = sub(evalGraphRejected, baseline.evalGraphRejected);
+  out.realDispFull = sub(realDispFull, baseline.realDispFull);
+  out.realDispGPUBases = sub(realDispGPUBases, baseline.realDispGPUBases);
+  out.realDispNativeBaseFallbacks = sub(realDispNativeBaseFallbacks, baseline.realDispNativeBaseFallbacks);
+  out.realDispUpdates = sub(realDispUpdates, baseline.realDispUpdates);
+  out.realDispGPUDeltas = sub(realDispGPUDeltas, baseline.realDispGPUDeltas);
+  out.realDispGPUFallbacks = sub(realDispGPUFallbacks, baseline.realDispGPUFallbacks);
+  out.realDispGPUNative = sub(realDispGPUNative, baseline.realDispGPUNative);
+  out.realDispHits = sub(realDispHits, baseline.realDispHits);
+  out.realDispUnsupported = sub(realDispUnsupported, baseline.realDispUnsupported);
+  out.recipDispIncremental = sub(recipDispIncremental, baseline.recipDispIncremental);
+  out.recipDispRebases = sub(recipDispRebases, baseline.recipDispRebases);
+  out.recipDispWhole = sub(recipDispWhole, baseline.recipDispWhole);
+  out.recipDispGPUDeltas = sub(recipDispGPUDeltas, baseline.recipDispGPUDeltas);
+  out.recipDispGPUBases = sub(recipDispGPUBases, baseline.recipDispGPUBases);
+  out.recipDispGPUWhole = sub(recipDispGPUWhole, baseline.recipDispGPUWhole);
+  out.recipDispGPUFallbacks = sub(recipDispGPUFallbacks, baseline.recipDispGPUFallbacks);
+  out.recipDispGPUSelf = sub(recipDispGPUSelf, baseline.recipDispGPUSelf);
+  out.pcgCalls = sub(pcgCalls, baseline.pcgCalls);
+  out.pcgIterations = sub(pcgIterations, baseline.pcgIterations);
+  out.pcgResidualReplacements = sub(pcgResidualReplacements, baseline.pcgResidualReplacements);
+  out.warmStartHits = sub(warmStartHits, baseline.warmStartHits);
+  out.warmStartCold = sub(warmStartCold, baseline.warmStartCold);
+  out.warmStartPredicted = sub(warmStartPredicted, baseline.warmStartPredicted);
+  out.pcgGraphCaptures = sub(pcgGraphCaptures, baseline.pcgGraphCaptures);
+  out.pcgGraphReplays = sub(pcgGraphReplays, baseline.pcgGraphReplays);
+  out.pcgGraphFallbacks = sub(pcgGraphFallbacks, baseline.pcgGraphFallbacks);
+  out.pcgHostPolls = sub(pcgHostPolls, baseline.pcgHostPolls);
+  out.condGraphCaptures = sub(condGraphCaptures, baseline.condGraphCaptures);
+  out.condGraphLaunches = sub(condGraphLaunches, baseline.condGraphLaunches);
+  out.condGraphActiveSteps = sub(condGraphActiveSteps, baseline.condGraphActiveSteps);
+  out.condGraphReadbacks = sub(condGraphReadbacks, baseline.condGraphReadbacks);
+  out.pcgDeviceChecks = sub(pcgDeviceChecks, baseline.pcgDeviceChecks);
+  out.residentPartialUploads = sub(residentPartialUploads, baseline.residentPartialUploads);
+  out.residentSiteCopies = sub(residentSiteCopies, baseline.residentSiteCopies);
+  out.permanentFieldOverlaps = sub(permanentFieldOverlaps, baseline.permanentFieldOverlaps);
+  out.fieldBuilds = sub(fieldBuilds, baseline.fieldBuilds);
+  out.fieldCalls = sub(fieldCalls, baseline.fieldCalls);
+  out.siteEvaluations = sub(siteEvaluations, baseline.siteEvaluations);
+  out.siteHits = sub(siteHits, baseline.siteHits);
+  out.guestEwaldCalls = sub(guestEwaldCalls, baseline.guestEwaldCalls);
+  out.guestEwaldSkipped = sub(guestEwaldSkipped, baseline.guestEwaldSkipped);
+  out.guestEwaldRebuilds = sub(guestEwaldRebuilds, baseline.guestEwaldRebuilds);
+  out.guestEwaldCommits = sub(guestEwaldCommits, baseline.guestEwaldCommits);
+  out.guestEwaldTrials = sub(guestEwaldTrials, baseline.guestEwaldTrials);
+  out.gradientCalls = sub(gradientCalls, baseline.gradientCalls);
+  out.rebuilds = sub(rebuilds, baseline.rebuilds);
+  out.reuses = sub(reuses, baseline.reuses);
+  out.gpuPMECalls = sub(gpuPMECalls, baseline.gpuPMECalls);
+  out.gpuFrameworkCalls = sub(gpuFrameworkCalls, baseline.gpuFrameworkCalls);
+  out.gpuFrameworkFallbacks = sub(gpuFrameworkFallbacks, baseline.gpuFrameworkFallbacks);
+  out.perfSCFSolves = sub(perfSCFSolves, baseline.perfSCFSolves);
+  out.perfSCFIterations = sub(perfSCFIterations, baseline.perfSCFIterations);
+  out.perfPinWindows = sub(perfPinWindows, baseline.perfPinWindows);
+  out.perfPinnedQueries = sub(perfPinnedQueries, baseline.perfPinnedQueries);
+  out.perfEmptyExact = sub(perfEmptyExact, baseline.perfEmptyExact);
+  out.perfEmptySurrogate = sub(perfEmptySurrogate, baseline.perfEmptySurrogate);
+  out.perfEmptyGradient = sub(perfEmptyGradient, baseline.perfEmptyGradient);
+  out.perfSCFCounterAvailable = perfSCFCounterAvailable;
+  out.perfExactWallSeconds = std::max(0.0, perfExactWallSeconds - baseline.perfExactWallSeconds);
+  out.perfHitWallSeconds = std::max(0.0, perfHitWallSeconds - baseline.perfHitWallSeconds);
+  out.perfSurrogateWallSeconds = std::max(0.0, perfSurrogateWallSeconds - baseline.perfSurrogateWallSeconds);
+  out.perfGradientWallSeconds = std::max(0.0, perfGradientWallSeconds - baseline.perfGradientWallSeconds);
+  for (std::size_t i = 0; i < seconds.size(); ++i)
+  {
+    out.seconds[i] = std::max(0.0, seconds[i] - baseline.seconds[i]);
+    out.perfExactTermSeconds[i] = std::max(0.0, perfExactTermSeconds[i] - baseline.perfExactTermSeconds[i]);
+    out.perfSurrogateTermSeconds[i] = std::max(0.0, perfSurrogateTermSeconds[i] - baseline.perfSurrogateTermSeconds[i]);
+    out.perfGradientTermSeconds[i] = std::max(0.0, perfGradientTermSeconds[i] - baseline.perfGradientTermSeconds[i]);
+  }
+  return out;
 }
 
 MBXEngine::MBXEngine() = default;

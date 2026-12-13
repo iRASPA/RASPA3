@@ -7,6 +7,11 @@ static __global__ void setPCGContinue(cudaGraphConditionalHandle handle,const Sc
 }
 #endif
 
+struct ConditionalStatistics {
+    unsigned long long captures{}, launches{}, activeSteps{}, readbacks{};
+};
+inline thread_local ConditionalStatistics conditionalStatistics;
+
 struct ConditionalPCG {
     cudaStream_t stream{};
     cudaGraphExec_t exec{};
@@ -54,7 +59,12 @@ struct ConditionalPCG {
             spec.conditional.handle=handle;
             spec.conditional.type=cudaGraphCondTypeWhile;
             spec.conditional.size=1;
+#if CUDART_VERSION >= 13000
+            // CUDA 13 takes optional per-edge data before the dependency count.
+            checkCuda(cudaGraphAddNode(&loop,graph,&guard,nullptr,1,&spec),"add PCG while node");
+#else
             checkCuda(cudaGraphAddNode(&loop,graph,&guard,1,&spec),"add PCG while node");
+#endif
             auto body=spec.conditional.phGraph_out[0];
             reciprocal.setPlanStream(stream);
             checkCuda(cudaStreamBeginCaptureToGraph(stream,body,nullptr,nullptr,0,cudaStreamCaptureModeThreadLocal),
@@ -76,18 +86,20 @@ struct ConditionalPCG {
             }
             cudaGraphDestroy(graph);
             reciprocal.setPlanStream(nullptr);
+            // Do not leave the capture or cleanup status for the next launch check of this thread.
+            cudaGetLastError();
             throw;
         }
         cudaGraphDestroy(graph);
         key=next;limit=budget;
-        ++captures;
+        ++captures; ++conditionalStatistics.captures;
 #else
         throw std::runtime_error("Conditional PCG requires a CUDA 12.4 or newer build");
 #endif
     }
     void launch() {
         full_electrostatics::checkCuda(cudaGraphLaunch(exec,nullptr),"launch conditional PCG");
-        ++launches;
+        ++launches; ++conditionalStatistics.launches;
     }
     // The caller enqueues a fresh b-Ax norm in pap after the graph on the
     // same stream. Read it together with the final recurrence status.
@@ -95,8 +107,9 @@ struct ConditionalPCG {
         Scalars result{};
         full_electrostatics::checkCuda(cudaMemcpy(&result,s,sizeof(result),cudaMemcpyDeviceToHost),
                                        "read conditional PCG progress and true residual");
-        ++readbacks;
+        ++readbacks; ++conditionalStatistics.readbacks;
         iterations+=result.progress.iterations;
+        conditionalStatistics.activeSteps+=result.progress.iterations;
         return result;
     }
 };

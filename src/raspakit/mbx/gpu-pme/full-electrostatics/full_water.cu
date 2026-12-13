@@ -1022,4 +1022,26 @@ extern "C" unsigned long long mbx_gpu_pme_induction_geometry_guess_calls() noexc
     return molecular_pcg::statistics.geometryGuessCalls;
 }
 
+extern "C" void mbx_gpu_solver_diagnostic_counters(unsigned long long* values) noexcept {
+    if(!values) return;
+    values[0]=molecular_pcg::statistics.calls;
+    values[1]=molecular_pcg::statistics.iterations;
+    values[2]=molecular_pcg::statistics.residualReplacements;
+    values[3]=warm_start::statistics.warm;
+    values[4]=warm_start::statistics.cold;
+    values[5]=warm_start::statistics.predicted;
+    values[6]=pcg_graph::statistics.captures;
+    values[7]=pcg_graph::statistics.serialReplays + pcg_graph::statistics.overlapReplays;
+    values[8]=pcg_graph::statistics.fallbacks;
+    values[9]=pcg_graph::statistics.polls;
+    values[10]=molecular_pcg::conditionalStatistics.captures;
+    values[11]=molecular_pcg::conditionalStatistics.launches;
+    values[12]=molecular_pcg::conditionalStatistics.activeSteps;
+    values[13]=molecular_pcg::conditionalStatistics.readbacks;
+    values[14]=std::max(molecular_pcg::statistics.deviceChecks, water_full::trialStats.checks);
+    values[15]=water_full::trialStats.partialUploads;
+    values[16]=water_full::trialStats.siteCopies;
+    values[17]=water_full::pathStats.overlap;
+}
+
 #include "water_derivatives.cuh"

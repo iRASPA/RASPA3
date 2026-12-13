@@ -4136,10 +4136,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       const bool flexibleWater = cacheOption("MBXFlexibleWater").value_or(false);
       if (flexibleWater && mbxTMMC) throw std::invalid_argument("MBX MonteCarloTransitionMatrix requires rigid guests");
       if (flexibleWater && !useMBXCalculator) throw std::invalid_argument("MBXFlexibleWater requires UseMBX");
-      const auto flexibleElectrostatics = cacheOption("MBXGPUFlexibleWaterElectrostatics");
-      const bool gpuFlexibleWater = flexibleElectrostatics.value_or(false);
-      const auto requestedGPUPME = cacheOption("MBXUseGPUPME");
-      const bool useGPUPME = requestedGPUPME.value_or(gpuFlexibleWater);
+      auto flexibleElectrostatics = cacheOption("MBXGPUFlexibleWaterElectrostatics");
+      bool gpuFlexibleWater = flexibleElectrostatics.value_or(false);
+      auto requestedGPUPME = cacheOption("MBXUseGPUPME");
+      bool useGPUPME = requestedGPUPME.value_or(gpuFlexibleWater);
       // A binary checkpoint supplies the flexible electrostatics mode. Construct the temporary input system
       // on CPU if this key is absent. Check an explicit PME choice against the restored mode in runSimulation.
       const bool inheritFlexibleDevice = restartFromBinary && flexibleWater && !flexibleElectrostatics.has_value();
@@ -5116,8 +5116,16 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         current.mbxMinimizationGPUWaterTrimerCalls = std::make_shared<std::atomic_size_t>(0);
       auto& execution = current.mbxMCAcceleration;
       plan.resolve(value, current, mbxTMMC, useChargesFrom, restartFromBinary);
+      // The plan can move automatic flexible water back to the CPU after the input system was built.
+      // Reread the resolved device choice, so that later checks, defaults and the restart record
+      // describe the system that runs.
+      flexibleElectrostatics = cacheOption("MBXGPUFlexibleWaterElectrostatics");
+      gpuFlexibleWater = flexibleElectrostatics.value_or(false);
+      requestedGPUPME = cacheOption("MBXUseGPUPME");
+      useGPUPME = requestedGPUPME.value_or(gpuFlexibleWater);
       execution.accelerationPlan = plan.route;
       execution.automaticOptions = plan.automatic;
+      execution.planNotes = plan.notes;
       execution.autoTune = plan.tune;
       execution.tuneSteps = plan.steps;
       execution.tuneRepeats = plan.repeats;
@@ -5140,6 +5148,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
           throw std::invalid_argument(
               "MBXGPUFlexibleWaterPressureVirial requires bulk flexible MB-pol MonteCarlo or EnergyEvaluation, "
               "or rigid bulk MB-pol MonteCarlo with MBXUseGPUPME.");
+        // The isotropic GPU virial differentiates the full mutual-induction energy (System::waterIsotropicMBXVirial).
+        // Refuse here instead of at the first pressure sample.
+        if (*mode && !mutualInduction.value_or(true))
+          throw std::invalid_argument("MBXGPUFlexibleWaterPressureVirial requires MBXMutualInduction.");
         if (*mode) MBXEngine::requireGPUPME();
         current.mbxGPUFlexibleWaterPressureVirial = *mode;
         execution.requested.emplace("MBXGPUFlexibleWaterPressureVirial", *mode);
@@ -5214,6 +5226,9 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
       execution.keepCacheOnCheckpointWrite = executionOption("MBXKeepCacheOnCheckpointWrite", nullptr, false, false);
       execution.bufferedEnergyLog = executionOption("MBXBufferedEnergyLog", nullptr, false, false);
+      execution.autoTunePressure = executionOption("MBXAutoTunePressure", nullptr, plan.tunePressure, false);
+      if (execution.autoTunePressure && !execution.autoTune)
+        throw std::invalid_argument("MBXAutoTunePressure requires MBXAcceleration AutoTune");
       (void)executionOption("MBXPerformanceSummary", nullptr, useMBXCalculator, false);
       if (executionOption("MBXWriteProductionFrames", nullptr, false, false) &&
           (!ordinaryMC || effectiveBlockLength != 0))
@@ -5310,6 +5325,8 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       execution.gpuAcceptedDimerCache = executionOption("MBXGPUAcceptedDimerCache", nullptr, false, true);
       execution.localRealDispersion = executionOption("MBXLocalRealSpaceDispersion", nullptr, false, false);
       execution.gpuLocalRealDispersion = executionOption("MBXGPULocalRealSpaceDispersion", nullptr, false, true);
+      execution.gpuRigidWaterDispersionRebuilds =
+          executionOption("MBXGPURigidWaterDispersionRebuilds", nullptr, false, requireExplicitDevice);
       execution.profileRealDispersion = executionOption("MBXProfileRealSpaceDispersion", nullptr, false, false);
       execution.verifyLocalRealDispersion = executionOption("MBXVerifyLocalRealSpaceDispersion", nullptr, false, false);
       execution.gpuReciprocalDispersion = executionOption("MBXGPUReciprocalDispersion", nullptr, false, true);
@@ -5444,10 +5461,11 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       if (value.contains("MBXGPUInductionPollInterval"))
       {
         const auto& interval = value["MBXGPUInductionPollInterval"];
-        if (!interval.is_number_integer() || interval < 0 || interval > 2)
+        if (!interval.is_number_integer() || interval.is_boolean() || interval < 0 || interval > 2)
           throw std::invalid_argument("MBXGPUInductionPollInterval must be 0, 1 or 2");
         execution.gpuInductionPollInterval = interval.get<int>();
-        execution.requested.emplace("MBXGPUInductionPollInterval", true);
+        execution.requested.emplace("MBXGPUInductionPollInterval", execution.gpuInductionPollInterval != 0);
+        execution.requestedInts.emplace("MBXGPUInductionPollInterval", execution.gpuInductionPollInterval);
       }
       if (flexibleWater && (execution.gpuWaterDampingTable || execution.gpuPrelayoutInfluence ||
                             execution.gpuInductionBatchedChecks || execution.gpuInductionGraph ||
@@ -5508,6 +5526,10 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
       }
       if (execution.gpuInductionDeviceConvergence && execution.gpuInductionPollInterval)
         throw std::invalid_argument("Device convergence requires MBXGPUInductionPollInterval = 0");
+      if (execution.gpuInductionBatchedChecks &&
+          (execution.gpuInductionPollInterval || execution.gpuInductionDeviceConvergence))
+        throw std::invalid_argument(
+            "MBXGPUInductionBatchedChecks conflicts with a positive poll interval and device convergence");
       if (execution.gpuInductionGeometryGuess && (!(ordinaryMC && waterTermModel) || !mutualInduction.value_or(true) ||
                                                   (!restartFromBinary && !execution.gpuInductionMolecularPCG)))
         throw std::invalid_argument(
@@ -5541,6 +5563,19 @@ void InputReader::parseMolecularSimulations(const nlohmann::basic_json<nlohmann:
         throw std::invalid_argument("MBX dimer updates require single-component water or dedicated CUDA CO2");
       if ((execution.localRealDispersion || execution.gpuLocalRealDispersion) && !waterTermModel && !dedicatedCO2ModelMC)
         throw std::invalid_argument("Local dispersion requires bulk water or dedicated CUDA CO2");
+      if (execution.gpuRigidWaterDispersionRebuilds)
+      {
+        if (!bulkWater || hasExternalField || current.components.front().swappable ||
+            (!execution.gpuLocalRealDispersion &&
+             (!restartFromBinary || value.contains("MBXGPULocalRealSpaceDispersion"))))
+          throw std::invalid_argument(
+              "MBXGPURigidWaterDispersionRebuilds requires fixed-N rigid bulk MB-pol water MC with "
+              "MBXGPULocalRealSpaceDispersion");
+        if (!restartFromBinary && !MBXEngine::supportsWaterDispersionBase(current.mbxSettings, current.mbxHost()))
+          throw std::invalid_argument(
+              "MBXGPURigidWaterDispersionRebuilds requires MBX and CUDA companions with full-state dispersion support "
+              "and a supported periodic cell");
+      }
       if (frameworkWater && execution.gpuPackedTermResults)
         throw std::invalid_argument("MBXGPUPackedTermResults is unavailable for water in a framework");
       if (execution.waterTrimerCache && !waterClusters)
@@ -8665,6 +8700,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXAutoTuneSteps",
     "MBXAutoTuneRepeats",
     "MBXAutoTuneMinGain",
+    "MBXAutoTunePressure",
     "MBXDevice",
     "MBXElectrostatics",
     "MBXPolarizationSolver",
@@ -8703,6 +8739,7 @@ const std::set<std::string, InputReader::InsensitiveCompare> InputReader::system
     "MBXGPUAcceptedDimerCache",
     "MBXLocalRealSpaceDispersion",
     "MBXGPULocalRealSpaceDispersion",
+    "MBXGPURigidWaterDispersionRebuilds",
     "MBXProfileRealSpaceDispersion",
     "MBXVerifyLocalRealSpaceDispersion",
     "MBXGPUReciprocalDispersion",

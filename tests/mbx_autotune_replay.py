@@ -66,8 +66,12 @@ def inspect(case, locked):
     require(stats["evaluations"]["uncached_exact_scalar"] > 0, "No uncached MBX energy")
     require(stats["gpu_and_cache"]["gpu_pme_calls"] > 0, "Expected a CUDA evaluation")
     if locked:
-        require(execution[locked] is False, f"Explicit {locked}=false was overwritten")
-        require(execution["MBXMCInputOverrides"].get(locked) is False, "Override lost")
+        for k, expected in (locked.items() if isinstance(locked, dict) else ((locked, False),)):
+            require(execution[k] == expected and type(execution[k]) is type(expected),
+                    f"Explicit {k}={expected!r} was overwritten")
+            require(execution["MBXMCInputOverrides"].get(k) == expected and
+                    type(execution["MBXMCInputOverrides"].get(k)) is type(expected),
+                    f"Override lost or wrong type for {k}")
     moves = {name: {k: m[k] for k in COUNTERS if k in m} for name, m in stats["moves"].items()}
     with (output / "energy_terms.s0.csv").open(newline="") as handle:
         accepted = list(csv.DictReader(handle))
@@ -154,7 +158,10 @@ def main():
         if mode == "AutoTune":
             options.update(TUNE)
         if locked:
-            options[locked] = False
+            if isinstance(locked, dict):
+                options.update(locked)
+            else:
+                options[locked] = False
         if invalid:
             options.update(invalid)
         dump(case / "simulation.json", config)
@@ -171,14 +178,21 @@ def main():
         return inspect(case, locked)
 
     lock = "MBXGPUInductionGraphReuse" if system["Type"] == "Framework" else "MBXGPUWaterPCGFusion"
+    cases = [("ordinary", None), ("explicit_false", lock)]
+    if system["Type"] != "Framework":
+        cases.append(("explicit_zero_poll",
+                      {"MBXGPUInductionDeviceConvergence": False,
+                       "MBXGPUInductionConditionalGraph": False,
+                       "MBXGPUInductionPollInterval": 0}))
     report = {"seed": args.seed, "input_dir": str(source), "executable": str(binary)}
-    for label, locked in (("ordinary", None), ("explicit_false", lock)):
+    for label, locked in cases:
         base = run(label + "-auto", "Auto", locked)
         tuned = run(label + "-tune", "AutoTune", locked)
         report[label] = compare(base, tuned)
         print(label, tuned["tune"]["selected"], len(tuned["accepted"]), "accepted", flush=True)
     invalid = [{"MBXAutoTuneSteps": 15}, {"MBXAutoTuneSteps": 4097},
-               {"MBXAutoTuneRepeats": 3}, {"MBXAutoTuneMinGain": -0.01}, {"MBXAutoTuneMinGain": 1}]
+               {"MBXAutoTuneRepeats": 3}, {"MBXAutoTuneMinGain": -0.01}, {"MBXAutoTuneMinGain": 1},
+               {"MBXGPUInductionPollInterval": 3}, {"MBXGPUInductionPollInterval": True}]
     for i, item in enumerate(invalid):
         run(f"invalid-{i}", "AutoTune", invalid=item)
     report.update(rejected_controls=invalid, status="passed")

@@ -187,9 +187,13 @@ void runSimulation(InputReader& inputReader)
                    savedPairOptions.gpuBulkCO2Electrostatics ||
                    savedPairOptions.gpuCO2PairTensorReuse || savedPairOptions.gpuWaterDampingTable ||
                    savedPairOptions.gpuPrelayoutInfluence || savedPairOptions.gpuLocalRealDispersion ||
+                   savedPairOptions.gpuRigidWaterDispersionRebuilds ||
                    savedPairOptions.gpuReciprocalDispersion || savedPairOptions.gpuCO2Trimers ||
                    savedPairOptions.gpuFrameworkPairDifference || savedPairOptions.gpuCBMCReusePacking ||
-                   savedPairOptions.mbxGPUCBMCTrialGeometry || savedPairOptions.gpuPackedTermResults))
+                   savedPairOptions.mbxGPUCBMCTrialGeometry || savedPairOptions.gpuPackedTermResults ||
+                   // (the native co2cm590 CG graph has no PCG flag; the cell list is a CUDA kernel option)
+                   savedPairOptions.gpuInductionGraph || savedPairOptions.gpuInductionPollInterval ||
+                   savedPairOptions.gpuRealSpaceCellList))
           system.mbxUseGPUPME = options.useGPUPME;
         if (storedPCG && !system.mbxUseGPUPME)
           throw std::runtime_error("The binary restart uses molecular PCG and requires MBXUseGPUPME.");
@@ -276,6 +280,10 @@ void runSimulation(InputReader& inputReader)
           system.mbxMCAcceleration.localRealDispersion = savedPairOptions.localRealDispersion;
         if (!options.mc.requested.contains("MBXGPULocalRealSpaceDispersion"))
           system.mbxMCAcceleration.gpuLocalRealDispersion = savedPairOptions.gpuLocalRealDispersion;
+        if (!options.mc.requested.contains("MBXGPURigidWaterDispersionRebuilds"))
+          system.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds = savedPairOptions.gpuRigidWaterDispersionRebuilds;
+        if (!options.mc.requested.contains("MBXAutoTunePressure"))
+          system.mbxMCAcceleration.autoTunePressure = savedPairOptions.autoTunePressure;
         if (!options.mc.requested.contains("MBXProfileRealSpaceDispersion"))
           system.mbxMCAcceleration.profileRealDispersion = savedPairOptions.profileRealDispersion;
         if (!options.mc.requested.contains("MBXVerifyLocalRealSpaceDispersion"))
@@ -359,27 +367,49 @@ void runSimulation(InputReader& inputReader)
           // Never start pilot moves on a resumed chain.
           auto snapshot = nlohmann::json::parse(stored.tuneSnapshot);
           const auto flags = resumed.schedulingOptions();
-          for (const auto& [key,value] : snapshot.at("overrides").items())
+          System::MBXMCAcceleration::TunedMap parsedOverrides;
+          for (const auto& [key, value] : snapshot.at("overrides").items())
           {
             const auto it = flags.find(key);
-            if (it == flags.end() || !value.is_boolean() ||
-                (resumed.locked(key) && *it->second != value.get<bool>()) ||
-                (value.get<bool>() && key=="MBXMixtureClusterCache" && !resumed.tuneGeneric) ||
-                (value.get<bool>() && (key=="MBXGPUCO2PairTensorReuse" || key=="MBXGPUCO2PermanentPairReuse") &&
-                 !resumed.tunePairs) ||
-                (value.get<bool>() && key=="MBXGPUPackedTermResults" &&
-                 (!resumed.gpuFusedDimerRows || !resumed.gpuLocalRealDispersion ||
-                  !resumed.gpuReciprocalDispersion || !resumed.localMonomerEnergy)) ||
-                (!system.mbxUseGPUPME && key.starts_with("MBXGPU") && value.get<bool>()))
+            if (it == flags.end())
               throw std::invalid_argument("Incompatible AutoTune continuation option " + key);
-            *it->second = value.get<bool>();
+            const auto parsed = System::MBXMCAcceleration::parseTunedJsonValue(it->second, value);
+            if (!parsed.has_value())
+              throw std::invalid_argument("Incompatible AutoTune continuation value type for " + key);
+            parsedOverrides.emplace(key, *parsed);
           }
-          if ((resumed.gpuWaterPMEFirst && !resumed.gpuInductionStreamOverlap) ||
-              (resumed.gpuWaterPermanentPairReuse && !resumed.gpuWaterPairTensorReuse) ||
-              (resumed.gpuWaterIncrementalField && !resumed.gpuWaterPermanentPairReuse) ||
-              (resumed.gpuWaterConcurrentPIP && !resumed.gpuPackedTermResults) ||
-              (resumed.gpuCO2PermanentPairReuse && !resumed.gpuCO2PairTensorReuse))
-            throw std::invalid_argument("Incompatible AutoTune dependencies on binary continuation");
+          const bool rigidWater = !system.mbxFlexibleWater && !system.framework && system.components.size() == 1 &&
+                                  system.components.front().rigid && system.components.front().name == "h2o";
+          const bool bulkWaterCont =
+              inputReader.simulationType == InputReader::SimulationType::MonteCarlo &&
+              (system.mbxFlexibleWater ? system.mbxGPUFlexibleWaterElectrostatics : rigidWater);
+          const bool frameworkWaterCont =
+              system.framework && system.components.size() == 1 &&
+              system.components.front().name == "h2o" && system.components.front().rigid;
+          const bool frameworkCO2Cont =
+              system.framework && system.framework->rigid && system.components.size() == 1 &&
+              system.components.front().rigid &&
+              (system.components.front().name == "co2" || system.components.front().name == "co2cm590");
+          const bool bulkCO2Cont =
+              !system.framework && !system.hasExternalField && system.components.size() == 1 &&
+              system.components.front().rigid &&
+              (system.components.front().name == "co2" || system.components.front().name == "co2cm590");
+          const bool fullSolverCont = system.usesMBX() && system.mbxUseGPUPME && system.mbxMutualInduction &&
+                                      !resumed.genericElectrostatics && !resumed.mixedMolecularPCG;
+          const bool rigidDispSupported =
+              rigidWater && !system.hasExternalField && !system.components.front().swappable &&
+              MBXEngine::supportsWaterDispersionBase(system.mbxSettings, system.mbxHost());
+          std::string reason;
+          if (!resumed.applyTunedOverrides(
+                  parsedOverrides, system.mbxUseGPUPME, system.mbxFlexibleWater,
+                  fullSolverCont && bulkWaterCont && system.mbxFlexibleWater && !system.framework &&
+                      system.components.size() == 1 && !system.components.front().swappable,
+                  fullSolverCont && (bulkWaterCont || frameworkWaterCont || frameworkCO2Cont ||
+                                     (bulkCO2Cont && resumed.gpuBulkCO2Electrostatics)),
+                  fullSolverCont && bulkWaterCont && rigidWater && !system.hasExternalField &&
+                      !system.components.front().swappable,
+                  rigidDispSupported, &reason))
+            throw std::invalid_argument("Incompatible AutoTune continuation option: " + reason);
           resumed.tuneSnapshot = stored.tuneSnapshot;
           snapshot["status"] = "restored";
           resumed.tuneReport = std::make_shared<nlohmann::json>(snapshot);
@@ -478,6 +508,13 @@ void runSimulation(InputReader& inputReader)
                            (bulkCO2Restart && accel.gpuBulkCO2Electrostatics)),
             fullSolver && bulkWaterRestart && rigidBulkWater && !system.hasExternalField &&
                 !system.components.front().swappable);
+        if (accel.gpuRigidWaterDispersionRebuilds &&
+            (!system.usesMBX() || !rigidBulkWater || system.hasExternalField ||
+             system.components.front().swappable || !system.mbxUseGPUPME || !accel.gpuLocalRealDispersion ||
+             !MBXEngine::supportsWaterDispersionBase(system.mbxSettings, system.mbxHost())))
+          throw std::runtime_error(
+              "Archived MBXGPURigidWaterDispersionRebuilds requires fixed-N rigid bulk MB-pol water with "
+              "MBXUseGPUPME, MBXGPULocalRealSpaceDispersion and full-state GPU dispersion support.");
         if (accel.gpuBulkCO2Electrostatics &&
             (!system.usesMBX() || !bulkCO2Restart || !system.mbxUseGPUPME || !system.mbxMutualInduction ||
              accel.mixedMolecularPCG))

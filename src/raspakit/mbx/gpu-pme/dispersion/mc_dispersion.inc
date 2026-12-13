@@ -714,3 +714,15 @@ extern "C" void raspa_mbx_mc_dispersion_forget() { ++mc_dispersion::forgotten; }
 extern "C" int raspa_mbx_set_gpu_reciprocal_dispersion(int mode) {
     const int old=mc_dispersion::gpu_mode;mc_dispersion::gpu_mode=mode;return old;
 }
+
+extern "C" void raspa_mbx_gpu_reciprocal_dispersion_counts(unsigned long long* values) {
+    if (!values) return;
+    values[0] = mc_dispersion::counts.incremental;
+    values[1] = mc_dispersion::counts.rebases;
+    values[2] = mc_dispersion::counts.whole;
+    values[3] = mc_dispersion::gpu_stats.deltas;
+    values[4] = mc_dispersion::gpu_stats.bases;
+    values[5] = mc_dispersion::gpu_stats.whole;
+    values[6] = mc_dispersion::gpu_stats.fallbacks;
+    values[7] = mc_dispersion::gpu_stats.self;
+}

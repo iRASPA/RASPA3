@@ -36,6 +36,7 @@ extern "C" void* raspa_mixed_real_create(int n, const void* rows, int edges, con
         cudaMemcpy(d->rows,rows,n*sizeof(Row),cudaMemcpyHostToDevice)!=cudaSuccess ||
         cudaMemcpy(d->pairs,pairs,edges*sizeof(Pair),cudaMemcpyHostToDevice)!=cudaSuccess) {
         delete d;
+        cudaGetLastError();  // the caller falls back to MBX; do not leave this record for its next launch check
         return nullptr;
     }
     return d;
@@ -45,9 +46,14 @@ extern "C" int raspa_mixed_real_apply(void* handle, const double* input, double*
     auto* d=static_cast<DeviceMatrix*>(handle);
     if (!d || !input || !output) return 0;
     const auto bytes=3*d->count*sizeof(double);
-    if (cudaMemcpy(d->input,input,bytes,cudaMemcpyHostToDevice)!=cudaSuccess) return 0;
-    multiply<<<(3*d->count+127)/128,128>>>(d->count,d->rows,d->pairs,d->input,d->output);
-    return cudaGetLastError()==cudaSuccess && cudaMemcpy(output,d->output,bytes,cudaMemcpyDeviceToHost)==cudaSuccess;
+    bool done=cudaMemcpy(d->input,input,bytes,cudaMemcpyHostToDevice)==cudaSuccess;
+    if (done) {
+        multiply<<<(3*d->count+127)/128,128>>>(d->count,d->rows,d->pairs,d->input,d->output);
+        done=cudaGetLastError()==cudaSuccess &&
+             cudaMemcpy(output,d->output,bytes,cudaMemcpyDeviceToHost)==cudaSuccess;
+    }
+    if (!done) cudaGetLastError();  // MBX takes this matrix-vector product; clear the record for later checks
+    return done;
 }
 
 extern "C" void raspa_mixed_real_destroy(void* handle) noexcept {

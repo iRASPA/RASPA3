@@ -280,3 +280,17 @@ extern "C" void raspa_packed_dispersion_components(void(*real)(void*),void(*rec)
     f.next=Once::advanceFromRead;f.ctx=&step;
     real(ctx);Once::advance(&step);
 }
+extern "C" void raspa_packed_terms_counters(unsigned long long* values) noexcept {
+    if(!values) return;
+    const auto& b=raspa_term_returns::buffers;
+    values[0]=b.evaluations;
+    values[1]=b.one;
+    values[2]=b.mixed;
+    values[3]=b.empty;
+    values[4]=b.over;
+    values[5]=b.evaluation.builds;
+    values[6]=b.evaluation.launches;
+    values[7]=b.evaluation.replays;
+    values[8]=b.evaluation.partial;
+    values[9]=b.evaluation.rejected;
+}

@@ -1,0 +1,325 @@
+#include <cstdlib>
+#include <gtest/gtest.h>
+
+#include "../test_support.hpp"
+
+import std;
+import archive;
+import json;
+import input_reader;
+import system;
+import forcefield;
+import component;
+import simulationbox;
+
+namespace
+{
+class ScopedCurrentPath
+{
+ public:
+  explicit ScopedCurrentPath(const std::filesystem::path& path) : originalPath(std::filesystem::current_path())
+  {
+    std::filesystem::current_path(path);
+  }
+  ~ScopedCurrentPath() { std::filesystem::current_path(originalPath); }
+
+ private:
+  std::filesystem::path originalPath;
+};
+
+class ScopedEnvVar
+{
+ public:
+  ScopedEnvVar(const char* name, const char* value) : key(name)
+  {
+    if (const char* cur = std::getenv(name)) previous = std::string(cur);
+    set(value);
+  }
+  ~ScopedEnvVar() { set(previous ? previous->c_str() : nullptr); }
+
+ private:
+  void set(const char* val)
+  {
+#ifdef _WIN32
+    _putenv_s(key.c_str(), val ? val : "");
+#else
+    if (val)
+      setenv(key.c_str(), val, 1);
+    else
+      unsetenv(key.c_str());
+#endif
+  }
+  std::string key;
+  std::optional<std::string> previous;
+};
+
+void writeRigidWaterFixture(TemporaryDirectory& dir, double dipoleTolerance = 1.0e-22)
+{
+  const nlohmann::json ff = {
+      {"PseudoAtoms",
+       {{{"name", "Ow"},
+         {"framework", false},
+         {"print_to_output", true},
+         {"element", "O"},
+         {"print_as", "O"},
+         {"mass", 15.9994},
+         {"charge", -0.8476},
+         {"selfInteraction", {{"type", "lennard-jones"}, {"parameters", {78.197, 3.1655}}}}},
+        {{"name", "Hw"},
+         {"framework", false},
+         {"print_to_output", true},
+         {"element", "H"},
+         {"print_as", "H"},
+         {"mass", 1.00794},
+         {"charge", 0.4238},
+         {"selfInteraction", {{"type", "none"}, {"parameters", nlohmann::json::array()}}}}}},
+      {"MixingRule", "Lorentz-Berthelot"},
+      {"TruncationMethod", "truncated"}};
+  const nlohmann::json h2o = {
+      {"CriticalTemperature", 647.096},
+      {"CriticalPressure", 22064000.0},
+      {"AcentricFactor", 0.344},
+      {"Type", "rigid"},
+      {"pseudoAtoms",
+       {{{"Ow", {0.0, 0.0, 0.0}}},
+        {{"Hw", {0.75695, 0.58588, 0.0}}},
+        {{"Hw", {-0.75695, 0.58588, 0.0}}}}}};
+  const nlohmann::json mbx = {
+      {"MBX",
+       {{"box", nlohmann::json::array()},
+        {"twobody_cutoff", 9.0},
+        {"threebody_cutoff", 4.5},
+        {"max_n_eval_1b", 500},
+        {"max_n_eval_2b", 500},
+        {"max_n_eval_3b", 500},
+        {"dipole_tolerance", dipoleTolerance},
+        {"dipole_max_it", 100},
+        {"dipole_method", "cg"},
+        {"alpha_ewald_elec", 0.6},
+        {"grid_density_elec", 2.5},
+        {"spline_order_elec", 6},
+        {"alpha_ewald_disp", 0.6},
+        {"grid_density_disp", 2.5},
+        {"spline_order_disp", 6},
+        {"realspace_cutoff", 9.0},
+        {"monomers_file", ""},
+        {"connectivity_file", ""},
+        {"nonbonded_file", ""},
+        {"grid_fftdim_elec", nlohmann::json::array()},
+        {"grid_fftdim_disp", nlohmann::json::array()},
+        {"ignore_1b_poly", nlohmann::json::array()},
+        {"ignore_2b_poly", nlohmann::json::array()},
+        {"ignore_3b_poly", nlohmann::json::array()},
+        {"ignore_4b_poly", {"h2o", "h2o", "h2o", "h2o"}}}}};
+  dir.write("force_field.json", ff.dump(2));
+  dir.write("h2o.json", h2o.dump(2));
+  dir.write("mbx.json", mbx.dump(2));
+}
+
+nlohmann::json baseSimulationJson()
+{
+  return {{"SimulationType", "MonteCarlo"},
+          {"NumberOfCycles", 1},
+          {"NumberOfInitializationCycles", 0},
+          {"NumberOfEquilibrationCycles", 0},
+          {"PrintEvery", 1},
+          {"Systems",
+           {{{"Type", "Box"},
+             {"BoxLengths", {25.0, 25.0, 25.0}},
+             {"ExternalTemperature", 298.15},
+             {"UseMBX", true},
+             {"MBXSettingsFile", "mbx.json"},
+             {"MBXAcceleration", "AutoTune"},
+             {"MBXDevice", "CPU"}}}},
+          {"Components",
+           {{{"Name", "h2o"},
+             {"TranslationProbability", 0.5},
+             {"RotationProbability", 0.5},
+             {"CreateNumberOfMolecules", 2}}}}};
+}
+}  // namespace
+
+TEST(mbx_autotune_options, explicit_false_and_zero_are_locked_and_preserved)
+{
+  TemporaryDirectory dir;
+  writeRigidWaterFixture(dir, 1.0e-22);
+  nlohmann::json sim = baseSimulationJson();
+  auto& sysJson = sim["Systems"][0];
+  sysJson["MBXGPUInductionWarmStart"] = false;
+  sysJson["MBXGPURigidWaterDispersionRebuilds"] = false;
+  sysJson["MBXGPUInductionDeviceConvergence"] = false;
+  sysJson["MBXGPUInductionPollInterval"] = 0;
+  sysJson["MBXAutoTunePressure"] = false;
+  dir.write("simulation.json", sim.dump(2));
+
+  ScopedCurrentPath cwd(dir.path());
+  InputReader reader("simulation.json");
+  ASSERT_EQ(reader.systems.size(), 1u);
+  auto& sys = reader.systems.front();
+  auto& mc = sys.mbxMCAcceleration;
+
+  EXPECT_FALSE(mc.gpuInductionWarmStart);
+  EXPECT_FALSE(mc.gpuRigidWaterDispersionRebuilds);
+  EXPECT_FALSE(mc.gpuInductionDeviceConvergence);
+  EXPECT_EQ(mc.gpuInductionPollInterval, 0);
+  EXPECT_FALSE(mc.autoTunePressure);
+
+  EXPECT_TRUE(mc.locked("MBXGPUInductionWarmStart"));
+  EXPECT_TRUE(mc.locked("MBXGPURigidWaterDispersionRebuilds"));
+  EXPECT_TRUE(mc.locked("MBXGPUInductionDeviceConvergence"));
+  EXPECT_TRUE(mc.locked("MBXGPUInductionPollInterval"));
+  EXPECT_TRUE(mc.locked("MBXAutoTunePressure"));
+
+  const auto execJson = sys.jsonMBXMCExecution();
+  ASSERT_TRUE(execJson.contains("MBXMCInputOverrides"));
+  const auto& overrides = execJson.at("MBXMCInputOverrides");
+  EXPECT_EQ(overrides.at("MBXGPUInductionWarmStart"), nlohmann::json(false));
+  EXPECT_EQ(overrides.at("MBXGPURigidWaterDispersionRebuilds"), nlohmann::json(false));
+  EXPECT_EQ(overrides.at("MBXGPUInductionDeviceConvergence"), nlohmann::json(false));
+  ASSERT_TRUE(overrides.at("MBXGPUInductionPollInterval").is_number_integer());
+  EXPECT_FALSE(overrides.at("MBXGPUInductionPollInterval").is_boolean());
+  EXPECT_EQ(overrides.at("MBXGPUInductionPollInterval").get<int>(), 0);
+
+  // Bundled candidates attempting to change any locked false or 0 must be rejected as locked conflicts.
+  std::string reason;
+  bool lockedConflict = false;
+  EXPECT_FALSE(mc.applyTunedOverrides({{"MBXGPUInductionWarmStart", true}}, true, false, false, true, true, true,
+                                      &reason, &lockedConflict));
+  EXPECT_TRUE(lockedConflict);
+
+  lockedConflict = false;
+  EXPECT_FALSE(mc.applyTunedOverrides(
+      {{"MBXGPUInductionDeviceConvergence", false}, {"MBXGPUInductionPollInterval", 2}}, true, false, false, true, true,
+      true, &reason, &lockedConflict));
+  EXPECT_TRUE(lockedConflict);
+  EXPECT_EQ(mc.gpuInductionPollInterval, 0);
+}
+
+TEST(mbx_autotune_options, legacy_v29_boolean_checkpoint_and_typed_v33_round_trip)
+{
+  TemporaryDirectory dir;
+  writeRigidWaterFixture(dir, 1.0e-22);
+  nlohmann::json sim = baseSimulationJson();
+  dir.write("simulation.json", sim.dump(2));
+
+  ScopedCurrentPath cwd(dir.path());
+  InputReader reader("simulation.json");
+  ASSERT_EQ(reader.systems.size(), 1u);
+  System original = reader.systems.front();
+
+  // Only tuneSnapshot is active -> writes archive format v29 (legacy boolean-only snapshot layout).
+  original.mbxMCAcceleration.tuneSnapshot =
+      nlohmann::json{{"selected", "Single stream"},
+                     {"overrides", {{"MBXGPUInductionStreamOverlap", false}, {"MBXGPUWaterPMEFirst", false}}}}
+          .dump();
+
+  const auto v29Path = dir.path() / "v29_checkpoint.bin";
+  {
+    std::ofstream out(v29Path, std::ios::binary);
+    Archive<std::ofstream> archive(out);
+    archive << original;
+  }
+  {
+    std::ifstream raw(v29Path, std::ios::binary);
+    Archive<std::ifstream> headerReader(raw);
+    std::uint64_t writtenVersion = 0;
+    headerReader >> writtenVersion;
+    EXPECT_EQ(writtenVersion, 29u);
+  }
+
+  System restoredV29;
+  {
+    std::ifstream in(v29Path, std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    archive >> restoredV29;
+  }
+  EXPECT_EQ(restoredV29.mbxMCAcceleration.tuneSnapshot, original.mbxMCAcceleration.tuneSnapshot);
+  EXPECT_FALSE(restoredV29.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds);
+  EXPECT_FALSE(restoredV29.mbxMCAcceleration.autoTunePressure);
+
+  // Verify strict JSON type parsing for both legacy boolean keys and integer 0/1/2 poll intervals.
+  auto slots = restoredV29.mbxMCAcceleration.schedulingOptions();
+  EXPECT_FALSE(
+      System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(false))
+          .has_value());
+  EXPECT_FALSE(
+      System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(3))
+          .has_value());
+  EXPECT_FALSE(
+      System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionWarmStart"), nlohmann::json(1))
+          .has_value());
+  const auto poll2 =
+      System::MBXMCAcceleration::parseTunedJsonValue(slots.at("MBXGPUInductionPollInterval"), nlohmann::json(2));
+  ASSERT_TRUE(poll2.has_value());
+  EXPECT_EQ(std::get<int>(*poll2), 2);
+
+  // Now enable v33 fields and verify binary round-trip preservation.
+  System v33System = original;
+  v33System.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds = true;
+  v33System.mbxMCAcceleration.autoTunePressure = true;
+  v33System.mbxMCAcceleration.tuneSnapshot =
+      nlohmann::json{{"selected", "Core(Cold,HostPoll2,DispBaseCPU)"},
+                     {"overrides",
+                      {{"MBXGPUInductionDeviceConvergence", false},
+                       {"MBXGPUInductionPollInterval", 2},
+                       {"MBXGPURigidWaterDispersionRebuilds", false}}}}
+          .dump();
+
+  const auto v33Path = dir.path() / "v33_checkpoint.bin";
+  {
+    std::ofstream out(v33Path, std::ios::binary);
+    Archive<std::ofstream> archive(out);
+    archive << v33System;
+  }
+  System restoredV33;
+  {
+    std::ifstream in(v33Path, std::ios::binary);
+    Archive<std::ifstream> archive(in);
+    archive >> restoredV33;
+  }
+  EXPECT_TRUE(restoredV33.mbxMCAcceleration.gpuRigidWaterDispersionRebuilds);
+  EXPECT_TRUE(restoredV33.mbxMCAcceleration.autoTunePressure);
+  EXPECT_EQ(restoredV33.mbxMCAcceleration.tuneSnapshot, v33System.mbxMCAcceleration.tuneSnapshot);
+}
+
+TEST(mbx_autotune_options, unsupported_device_and_loose_tolerance_fallbacks)
+{
+  ScopedEnvVar disableFullCUDA("MBX_GPU_ELECTROSTATICS", "0");
+  TemporaryDirectory dir;
+  writeRigidWaterFixture(dir, 1.0e-9);  // Loose tolerance (> 1e-22) must never auto-enable warm start.
+
+  // 1. Flexible water with MBXDevice: Auto and MBX_GPU_ELECTROSTATICS=0 falls back cleanly to CPU Native MBX.
+  nlohmann::json flexAuto = baseSimulationJson();
+  flexAuto["Components"][0]["Type"] = "flexible";
+  auto& flexSys = flexAuto["Systems"][0];
+  flexSys["MBXAcceleration"] = "Auto";
+  flexSys["MBXDevice"] = "Auto";
+  flexSys["MBXFlexibleWater"] = true;
+  dir.write("simulation_flex_auto.json", flexAuto.dump(2));
+
+  ScopedCurrentPath cwd(dir.path());
+  {
+    InputReader reader("simulation_flex_auto.json");
+    ASSERT_EQ(reader.systems.size(), 1u);
+    const auto& sys = reader.systems.front();
+    EXPECT_FALSE(sys.mbxUseGPUPME);
+    EXPECT_FALSE(sys.mbxGPUFlexibleWaterElectrostatics);
+    EXPECT_FALSE(sys.mbxMCAcceleration.gpuInductionWarmStart);
+    EXPECT_EQ(sys.mbxMCAcceleration.accelerationPlan, "Native MBX");
+  }
+
+  // 2. Explicit ESP without full CUDA electrostatics is rejected rather than silently downgraded.
+  nlohmann::json invalidESP = baseSimulationJson();
+  invalidESP["Systems"][0]["MBXAcceleration"] = "Auto";
+  invalidESP["Systems"][0]["MBXDevice"] = "Auto";
+  invalidESP["Systems"][0]["MBXElectrostatics"] = "ESP";
+  dir.write("simulation_invalid_esp.json", invalidESP.dump(2));
+  EXPECT_THROW({ InputReader bad("simulation_invalid_esp.json"); }, std::exception);
+
+  // 3. MBXAutoTunePressure: true without MBXAcceleration: AutoTune is rejected.
+  nlohmann::json invalidTunePressure = baseSimulationJson();
+  invalidTunePressure["Systems"][0]["MBXAcceleration"] = "Auto";
+  invalidTunePressure["Systems"][0]["MBXAutoTunePressure"] = true;
+  dir.write("simulation_invalid_pressure_tune.json", invalidTunePressure.dump(2));
+  EXPECT_THROW({ InputReader bad("simulation_invalid_pressure_tune.json"); }, std::exception);
+}
